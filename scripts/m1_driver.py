@@ -70,11 +70,14 @@ TOKEN_PATH = Path.home() / ".config" / "df-agent-harness" / "token"
 JWT_PATH = Path.home() / ".free-pi" / "agent" / "jwt.txt"
 FREEPI_BASE = "https://api.freepi.ai"
 DEFAULT_MODEL = "deepseek-v4.1-flash"
-#: deepseek-v4-flash: glm-5.3-flash was the first pick, but
+#: qwen3.6-35b: glm-5.3-flash was the first pick, but
 #: Mikey's FreeInference key does not have it (verified live
 #: 2026-11-28: GET /v1/models lists only qwen3.6-35b,
-#: deepseek-v4-flash, bge-m3; glm chat answers 404).
-FREEINFERENCE_DEFAULT_MODEL = "deepseek-v4-flash"
+#: deepseek-v4-flash, bge-m3; glm chat answers 404). qwen became
+#: the default on 2026-11-28 (Mikey's call): its comparison day
+#: scored v1 92.8 vs deepseek-v4-flash's day-tier mean 89.9,
+#: and it is ~5x cheaper per token.
+FREEINFERENCE_DEFAULT_MODEL = "qwen3.6-35b"
 
 TICKS_PER_DAY = 1200
 DEFAULT_WINDOW = 150  # game ticks advanced per driver tick
@@ -762,7 +765,7 @@ class M1Driver:
         elif provider == "freeinference":
             # --model still defaults to the Free Pi model id; on
             # this provider that means "not specified", so use the
-            # FreeInference default (deepseek-v4-flash). An explicit
+            # FreeInference default (qwen3.6-35b). An explicit
             # --model is respected as given. args.model is written
             # back so the run-start record and the model fallback
             # in _call_model log the model that actually ran.
@@ -1685,7 +1688,7 @@ def main() -> int:
     # the default) or freeinference (FreeInference, key at
     # ~/.freeinference/api_key.txt). --model still defaults to the
     # Free Pi model id; on freeinference that resolves to
-    # deepseek-v4-flash unless --model is given explicitly.
+    # qwen3.6-35b unless --model is given explicitly.
     ap.add_argument("--provider", default="freepi",
                     choices=["freepi", "freeinference"])
     ap.add_argument("--out", default=None)

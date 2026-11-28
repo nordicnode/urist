@@ -10,15 +10,20 @@ https://doc.freeinference.org/models
 
 The API key lives at ~/.freeinference/api_key.txt (mode 0600) —
 the same pattern as the Free Pi JWT at ~/.free-pi/agent/jwt.txt.
-The default model is deepseek-v4-flash. (glm-5.3-flash is
-documented Free and was the first pick, but this key does not
-have it: GET /v1/models on 2026-11-28 lists only qwen3.6-35b,
-deepseek-v4-flash and bge-m3, and a glm-5.3-flash chat call
-answers 404 "Model 'glm-5.3-flash' not found". The docs say a
-key limited to certain models lists only those — this key is
-limited. If glm-5.3-flash ever appears in the list, it can
-become the default; until then deepseek-v4-flash, the same model
-class as the Free Pi route, is the working pick.)
+The default model is qwen3.6-35b (since 2026-11-28, by Mikey's
+call). Evidence: a one-day comparison run on qwen scored v1 92.8
+(valid, 2 actions, 0 idle ticks) against deepseek-v4-flash's
+day-tier mean of 89.9 (9 valid runs); qwen is also ~5x cheaper
+per token at Mikey's FreeInference rates and answered in ~1-2 s.
+n=1 vs n=9, so the comparison is suggestive, not conclusive.
+(glm-5.3-flash is documented Free and was the first pick, but
+this key does not have it: GET /v1/models on 2026-11-28 lists
+only qwen3.6-35b, deepseek-v4-flash and bge-m3, and a
+glm-5.3-flash chat call answers 404 "Model 'glm-5.3-flash' not
+found". The docs say a key limited to certain models lists only
+those — this key is limited. If glm-5.3-flash ever appears in the
+list, it can be reconsidered; until then qwen is the working pick
+and deepseek-v4-flash stays available via an explicit --model.)
 
 Terms cautions (docs, 2026-11-28): do not submit sensitive,
 confidential or secret data — prompts/responses may be logged for
@@ -47,12 +52,14 @@ from .freepi import MAX_ATTEMPTS, RETRYABLE_STATUS, _retry_wait
 
 API_KEY_PATH = Path.home() / ".freeinference" / "api_key.txt"
 FREEINFERENCE_BASE = "https://freeinference.org"
-#: deepseek-v4-flash: the working default. glm-5.3-flash is
+#: qwen3.6-35b: the working default (Mikey, 2026-11-28: one-day
+#: comparison run scored v1 92.8 vs deepseek-v4-flash's day-tier
+#: mean 89.9, and qwen is ~5x cheaper per token). glm-5.3-flash is
 #: documented Free but this key does not have it (verified live
 #: 2026-11-28: GET /v1/models lists only qwen3.6-35b,
 #: deepseek-v4-flash, bge-m3; glm chat answers 404). If glm ever
-#: appears in the list it can become the default.
-DEFAULT_MODEL = "deepseek-v4-flash"
+#: appears in the list it can be reconsidered.
+DEFAULT_MODEL = "qwen3.6-35b"
 
 #: FreeInference sits behind Cloudflare, which answers 403
 #: (error code 1010, "bad browser") to urllib's default

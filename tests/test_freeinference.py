@@ -64,8 +64,8 @@ class TestFreeInferenceChat(unittest.TestCase):
     def _chat(self):
         return self.client.chat([{"role": "user", "content": "hi"}])
 
-    def test_default_model_is_deepseek_flash(self):
-        self.assertEqual(self.client.model, "deepseek-v4-flash")
+    def test_default_model_is_qwen(self):
+        self.assertEqual(self.client.model, "qwen3.6-35b")
         self.assertEqual(self.client.base,
                          "https://freeinference.org")
 
@@ -88,7 +88,7 @@ class TestFreeInferenceChat(unittest.TestCase):
         self.assertNotIn("Python-urllib",
                          req.get_header("User-agent"))
         body = json.loads(req.data.decode())
-        self.assertEqual(body["model"], "deepseek-v4-flash")
+        self.assertEqual(body["model"], "qwen3.6-35b")
         self.assertEqual(body["temperature"], 0.2)
 
     def test_429_then_success(self):

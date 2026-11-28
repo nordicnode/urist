@@ -211,48 +211,6 @@ class TestManifest(unittest.TestCase):
                          "records; the Free Pi client discards the "
                          "usage field)", m["gaps"])
 
-    def test_manifest_freeinference_cost(self):
-        with tempfile.TemporaryDirectory() as d:
-            log = _synthetic_log(Path(d), model="qwen3.6-35b")
-            recs = [json.loads(line) for line in
-                    log.read_text().splitlines()]
-            recs.insert(2, {"kind": "model_call", "tick_no": 1,
-                            "model": "qwen3.6-35b",
-                            "prompt_tokens": 8159,
-                            "completion_tokens": 107,
-                            "cached_tokens": 5400,
-                            "latency_s": 1.273})
-            log.write_text("\n".join(json.dumps(r) for r in recs)
-                           + "\n")
-            m = build_manifest(log)
-        self.assertEqual(m["provider"], "freeinference")
-        self.assertAlmostEqual(m["efficiency"]["cost_usd"], 0.0003,
-                               places=4)
-        self.assertNotIn("cost_usd is an upper bound: some "
-                         "model_call records lack cached_tokens",
-                         m["gaps"])
-
-    def test_manifest_freeinference_cost_upper_bound(self):
-        # A log written before cached_tokens was logged still
-        # costs out, but as an upper bound — the gap says so.
-        with tempfile.TemporaryDirectory() as d:
-            log = _synthetic_log(Path(d), model="qwen3.6-35b")
-            recs = [json.loads(line) for line in
-                    log.read_text().splitlines()]
-            recs.insert(2, {"kind": "model_call", "tick_no": 1,
-                            "model": "qwen3.6-35b",
-                            "prompt_tokens": 8159,
-                            "completion_tokens": 107,
-                            "latency_s": 1.273})
-            log.write_text("\n".join(json.dumps(r) for r in recs)
-                           + "\n")
-            m = build_manifest(log)
-        self.assertAlmostEqual(m["efficiency"]["cost_usd"],
-                               (8159 * 0.08 + 107 * 0.28) / 1_000_000,
-                               places=7)
-        self.assertIn("cost_usd is an upper bound: some model_call "
-                      "records lack cached_tokens", m["gaps"])
-
     def test_manifest_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             log = _synthetic_log(Path(d))

@@ -648,6 +648,22 @@ def embark(client: DFHackClient, wid: str, display: str,
     verified before the next key. Returns the fort verification dict.
     """
     _wait_screen(client, SCREEN_EMBARK, timeout=timeout)
+    # The overlay swallows 'e' while it is open, so close it and
+    # verify it is gone. The overlay draws the green X, so an empty
+    # match grid with the cursor on a known match means it is
+    # closed. 'q' is the overlay's quit key; retry it, then Escape.
+    for _ in range(3):
+        try:
+            grid = read_match_grid(client, timeout=timeout)
+            if grid.get("ok") and int(grid.get("count", 0)) == 0:
+                break
+        except Exception:  # noqa: BLE001 - best-effort check
+            pass
+        _keys_one(wid, display, "q", delay=0.5)
+        time.sleep(1.0)
+    else:
+        _keys_one(wid, display, "Escape", delay=0.5)
+        time.sleep(1.0)
     for _ in range(3):
         _keys_one(wid, display, "e", delay=0.5)
         try:
@@ -658,8 +674,13 @@ def embark(client: DFHackClient, wid: str, display: str,
                 last = _screen_name(client)
             except Exception as exc:  # noqa: BLE001 - diagnostic only
                 last = f"probe failed: {exc}"
-            print(f"embark: 'e' try failed, screen now: {last!r}",
-                  flush=True)
+            try:
+                st = probe_embark(client, timeout=timeout)
+                rect = st.get("rect_min") if st.get("ok") else st.get("error")
+            except Exception as exc:  # noqa: BLE001 - diagnostic only
+                rect = f"probe failed: {exc}"
+            print(f"embark: 'e' try failed, screen now: {last!r}, "
+                  f"rect_min: {rect!r}", flush=True)
             continue
     else:
         raise EmbarkError(

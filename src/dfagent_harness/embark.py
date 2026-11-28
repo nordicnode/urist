@@ -336,6 +336,26 @@ def _keys_one(wid: str, display: str, key: str,
     ui._keys(wid, display, key, delay=delay)
 
 
+def _keys_hold(wid: str, display: str, key: str, hold: float = 0.2,
+               delay: float = 0.35) -> None:
+    """Send one key held down for ``hold`` seconds, then release.
+
+    A rapid down+up can be missed by SDL2's state polling at a low
+    frame rate (the game never sees the press). Holding the key
+    guarantees it is observed. The hold is short (well under key
+    repeat), so it registers as exactly one press.
+    """
+    env = dict(os.environ)
+    env["DISPLAY"] = display
+    subprocess.run(["xdotool", "keydown", "--window", wid, key],
+                   capture_output=True, timeout=10, env=env, check=True)
+    time.sleep(hold)
+    subprocess.run(["xdotool", "keyup", "--window", wid, key],
+                   capture_output=True, timeout=10, env=env, check=True)
+    if delay:
+        time.sleep(delay)
+
+
 # ----------------------------------------------------------------------
 # Finder profile
 # ----------------------------------------------------------------------
@@ -652,20 +672,29 @@ def embark(client: DFHackClient, wid: str, display: str,
     # verify it is gone. The overlay draws the green X, so an empty
     # match grid with the cursor on a known match means it is
     # closed. 'q' is the overlay's quit key; retry it, then Escape.
+    overlay_closed = False
     for _ in range(3):
         try:
             grid = read_match_grid(client, timeout=timeout)
             if grid.get("ok") and int(grid.get("count", 0)) == 0:
+                overlay_closed = True
                 break
         except Exception:  # noqa: BLE001 - best-effort check
             pass
         _keys_one(wid, display, "q", delay=0.5)
         time.sleep(1.0)
-    else:
+    if not overlay_closed:
         _keys_one(wid, display, "Escape", delay=0.5)
         time.sleep(1.0)
+        try:
+            grid = read_match_grid(client, timeout=timeout)
+            overlay_closed = bool(grid.get("ok")) and int(
+                grid.get("count", 0)) == 0
+        except Exception:  # noqa: BLE001 - best-effort check
+            overlay_closed = False
+    print(f"embark: overlay closed: {overlay_closed}", flush=True)
     for _ in range(3):
-        _keys_one(wid, display, "e", delay=0.5)
+        _keys_hold(wid, display, "e", hold=0.2, delay=0.5)
         try:
             _wait_screen(client, SCREEN_SETUP, timeout=10.0)
             break

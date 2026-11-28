@@ -749,7 +749,9 @@ class TestGenerateScenario(unittest.TestCase):
         self.assertEqual(seen["timeout"], 3600.0)
         self.assertEqual(seen["reuse_world"], True)
         self.assertEqual(seen["region"], 6)
-        self.assertEqual(seen["seed"], 20261127)
+        # Registry seed for S1 (was 20261127 until 2026-11-28: that
+        # seed yields 0 fileresult matches; 20261128 yields 42).
+        self.assertEqual(seen["seed"], 20261128)
 
     def test_set_rpc_port_writes_config(self):
         # The gen DF copy was cloned from m2-embark/df (port 5001)
@@ -790,6 +792,131 @@ class TestGenerateScenario(unittest.TestCase):
         with mock.patch.object(gs.ui, "df_window_id",
                               lambda display: None):
             self.assertIsNone(gs._wait_window(":97", timeout=0.5))
+
+    def test_save_fort_uses_autosave_flag_and_unpause(self):
+        # The daemon's verified mechanism (not quicksave, whose
+        # overlay never renders while paused): set autosave_request
+        # via Lua, unpause, wait for the dated backup dir, re-pause.
+        import threading
+        import generate_scenario as gs
+        from unittest import mock
+
+        class FakeClient:
+            def __init__(self):
+                self.lua = []
+
+            def run_lua(self, code, timeout=30.0):
+                self.lua.append(code)
+                return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            save = Path(d) / "data" / "save"
+            (save / "region6").mkdir(parents=True)
+            target = save / "region6-01050-01-14"
+            paused = []
+
+            def fake_set_paused(client, paused_flag):
+                paused.append(paused_flag)
+                return True
+
+            def create_later():
+                import time as _t
+                _t.sleep(0.3)
+                target.mkdir()
+
+            t = threading.Thread(target=create_later)
+            client = FakeClient()
+            with mock.patch.object(gs, "set_paused", fake_set_paused):
+                t.start()
+                try:
+                    got = gs._save_fort(client, Path(d), 6,
+                                        timeout=10.0)
+                finally:
+                    t.join()
+            self.assertEqual(got, target)
+            self.assertEqual(client.lua,
+                             ["df.global.ui.main.autosave_request = true"])
+            self.assertEqual(paused, [False, True])
+
+    def test_save_fort_unpause_timeout_still_polls(self):
+        # A timeout on the unpause RPC does not mean the game stayed
+        # paused (S1 gen 1, 2026-11-28: SetPauseState timed out, yet
+        # the autosave still wrote the dated dir). Poll anyway.
+        import threading
+        import generate_scenario as gs
+        from unittest import mock
+
+        class FakeClient:
+            def run_lua(self, code, timeout=30.0):
+                return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            save = Path(d) / "data" / "save"
+            (save / "region6").mkdir(parents=True)
+            target = save / "region6-01050-01-15"
+            calls = []
+
+            def flaky_set_paused(client, paused_flag):
+                calls.append(paused_flag)
+                if paused_flag is False:
+                    raise TimeoutError("timed out reading 12 bytes")
+                return True
+
+            def create_later():
+                import time as _t
+                _t.sleep(0.3)
+                target.mkdir()
+
+            t = threading.Thread(target=create_later)
+            with mock.patch.object(gs, "set_paused", flaky_set_paused):
+                t.start()
+                try:
+                    got = gs._save_fort(FakeClient(), Path(d), 6,
+                                        timeout=10.0)
+                finally:
+                    t.join()
+            self.assertEqual(got, target)
+            self.assertEqual(calls, [False, True])
+
+    def test_save_fort_timeout_repauses(self):
+        # No backup dir appears: return None, but the game is still
+        # re-paused (a save must never leave it running).
+        import generate_scenario as gs
+        from unittest import mock
+
+        class FakeClient:
+            def run_lua(self, code, timeout=30.0):
+                return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            save = Path(d) / "data" / "save"
+            (save / "region6").mkdir(parents=True)
+            paused = []
+            with mock.patch.object(
+                    gs, "set_paused",
+                    lambda c, f: paused.append(f) or True):
+                got = gs._save_fort(FakeClient(), Path(d), 6,
+                                    timeout=0.5)
+            self.assertIsNone(got)
+            self.assertEqual(paused, [False, True])
+
+    def test_save_fort_flag_failure_returns_none(self):
+        # The Lua flag fails: no save, and set_paused is never called
+        # (the game was never unpaused).
+        import generate_scenario as gs
+        from unittest import mock
+
+        class FakeClient:
+            def run_lua(self, code, timeout=30.0):
+                raise RuntimeError("lua down")
+
+        with tempfile.TemporaryDirectory() as d:
+            save = Path(d) / "data" / "save"
+            (save / "region6").mkdir(parents=True)
+            with mock.patch.object(gs, "set_paused") as sp:
+                got = gs._save_fort(FakeClient(), Path(d), 6)
+            self.assertIsNone(got)
+            sp.assert_not_called()
 
     def test_cli_defaults_no_reuse(self):
         # Without the flags, gen 1 regenerates with the 1800 s

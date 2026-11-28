@@ -37,6 +37,7 @@ sys.path.insert(0, str(HARNESS / "src"))
 sys.path.insert(0, str(HARNESS / "scripts"))
 
 from dfagent_harness import embark  # noqa: E402
+from dfagent_harness.actions import set_paused  # noqa: E402
 from dfagent_harness import evaluation as ev  # noqa: E402
 from dfagent_harness import ui  # noqa: E402
 from dfhack_rpc import DFHackClient  # noqa: E402
@@ -111,6 +112,60 @@ def _clear_other_regions(df_dir: Path, region: int) -> None:
         print(f"generate_scenario: cleared {child.name}", flush=True)
 
 
+def _save_fort(client, df_dir: Path, region: int,
+               timeout: float = 120.0) -> Path | None:
+    """Save the fort via the daemon's verified autosave mechanism.
+
+    DFHack's `quicksave` command shows an overlay whose render()
+    sets the autosave flag — but the overlay never renders while the
+    game is paused, so no save lands (daemon._quicksave_if_due,
+    verified live 2026-11-27). Set the flag directly via Lua and
+    unpause so the main loop processes it; the autosave writes a
+    dated backup folder. The game is re-paused in a finally — a save
+    must never leave it running. Returns the new backup dir, or None
+    if none appeared. The quicksave-then-poll approach does NOT work
+    here: the dated dir never appears while the game stays paused
+    (S1 gen 1, 2026-11-28: 180 s of polling after quicksave, no dir).
+    """
+    save_root = df_dir / "data" / "save"
+    before = {p.name for p in save_root.iterdir()
+              if p.is_dir() and p.name.startswith(f"region{region}")}
+    try:
+        client.run_lua("df.global.ui.main.autosave_request = true",
+                       timeout=30.0)
+    except Exception as exc:  # noqa: BLE001 - flag failed, no save
+        print(f"generate_scenario: autosave flag failed: {exc}",
+              file=sys.stderr)
+        return None
+    try:
+        set_paused(client, False)
+    except Exception as exc:  # noqa: BLE001 - unpause may still land
+        # A timeout here does NOT mean the game stayed paused: the
+        # request can land while its response is lost (the game is
+        # busy writing the save). The dated dir is the ground truth,
+        # so poll for it anyway instead of giving up (S1 gen 1,
+        # 2026-11-28: SetPauseState timed out after 30 s, yet the
+        # autosave still wrote region6-01050-01-15).
+        print(f"generate_scenario: unpause uncertain ({exc}); "
+              "polling for the save dir anyway", file=sys.stderr)
+    try:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(2.0)
+            now = {p.name for p in save_root.iterdir()
+                   if p.is_dir()
+                   and p.name.startswith(f"region{region}")}
+            new = now - before
+            if new:
+                return sorted(save_root / n for n in new)[-1]
+    finally:
+        try:
+            set_paused(client, True)
+        except Exception:  # noqa: BLE001 - re-pause is best-effort
+            pass
+    return None
+
+
 def _find_fort_save(df_dir: Path, region: int) -> Path:
     """The fort save dir created by the embark (region<N>-...)."""
     save_dir = df_dir / "data" / "save"
@@ -165,8 +220,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--reuse-world", action="store_true",
                     help="skip -gen when a complete world.dat already "
                     "exists for the region (a timed-out run whose DF "
-                    "finished the world afterwards). Never for gen 2: "
-                    "a comparison run must regenerate from the seed.")
+                    "finished the world afterwards). Single-use: a "
+                    "save replaces world.dat with world.sav, so a "
+                    "later re-run regenerates. Never for gen 2: a "
+                    "comparison run must regenerate from the seed.")
     ap.add_argument("--df-dir", default=str(GEN_DF_DIR))
     ap.add_argument("--display", default=DISPLAY)
     ap.add_argument("--port", type=int, default=PORT)
@@ -234,12 +291,13 @@ def main(argv: list[str] | None = None) -> int:
                 profile=dict(embark.M2_PROFILE))
             print(f"generate_scenario: FORT LOADED: {fort}",
                   flush=True)
-            try:
-                client.run_command("quicksave", timeout=120.0)
-                print("generate_scenario: quicksaved", flush=True)
-            except Exception as exc:  # noqa: BLE001
-                print(f"generate_scenario: quicksave failed "
-                      f"(non-fatal): {exc}", flush=True)
+            saved = _save_fort(client, df_dir, args.region)
+            if saved is None:
+                print("generate_scenario: fort save did not land",
+                      file=sys.stderr)
+                return 2
+            print(f"generate_scenario: fort saved at {saved}",
+                  flush=True)
     finally:
         _kill_gen_df(df_dir)
         try:

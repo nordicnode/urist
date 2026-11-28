@@ -698,10 +698,12 @@ def generate_world(df_dir: Path, region_num: int, seed: int,
     skipped and the existing world is returned (``reused: True``):
     world gen is deterministic for a fixed seed, and an interrupted
     gen leaves no region dir at all, so a present world.dat means
-    a completed world. Never pass ``reuse_world`` for a generation
-    whose purpose is to prove determinism (a gen-2 comparison run
-    must regenerate from the same seed, or the agreement is
-    vacuous).
+    a completed world. A save replaces world.dat with world.sav in
+    the region dir, so reuse is single-use per generation: once the
+    world has been embarked and saved, a re-run regenerates. Never
+    pass ``reuse_world`` for a generation whose purpose is to prove
+    determinism (a gen-2 comparison run must regenerate from the
+    same seed, or the agreement is vacuous).
     """
     df_dir = Path(df_dir)
     world_dat = df_dir / "data" / "save" / f"region{region_num}" / "world.dat"
@@ -717,7 +719,14 @@ def generate_world(df_dir: Path, region_num: int, seed: int,
     env = dict(os.environ)
     env["DISPLAY"] = env.get("DISPLAY", ":99")
     # libSDL lives in the extracted deblibs (see scratch/deblibs-ldpath.txt).
-    ldpath = Path(__file__).resolve().parent.parent / "scratch" / "deblibs-ldpath.txt"
+    # Three parents from src/dfagent_harness/embark.py: the repo root.
+    # (Was parent.parent — src/scratch/ — which does not exist, so
+    # LD_LIBRARY_PATH was never set and -gen failed with libSDL
+    # missing after VM replacement #10 wiped the system libs that
+    # had been masking it. The DF launch path in reload_fort.py uses
+    # the repo root correctly; this is the same path.)
+    ldpath = (Path(__file__).resolve().parent.parent.parent
+              / "scratch" / "deblibs-ldpath.txt")
     if ldpath.is_file():
         env["LD_LIBRARY_PATH"] = ldpath.read_text().strip()
     cmd = ["./dfhack", "-gen", str(region_num), str(seed), preset]

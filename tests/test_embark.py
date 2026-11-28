@@ -318,3 +318,37 @@ def test_escape_to_title_gives_up(monkeypatch):
                         keys.append(key))
     assert embark._escape_to_title(object(), "1", ":97") is False
     assert keys == ["Escape"] * 3
+
+
+def test_generate_world_sets_deblibs_ld_library_path(monkeypatch,
+                                                     tmp_path):
+    # -gen needs libSDL from the extracted deblibs. The ldpath was
+    # computed with one parent too few (src/scratch/, which does not
+    # exist), so LD_LIBRARY_PATH was never set and -gen failed with
+    # libSDL missing after VM replacement #10. Skip where the
+    # (gitignored) deblibs file is absent — e.g. CI.
+    repo_ldpath = (Path(__file__).resolve().parent.parent / "scratch"
+                   / "deblibs-ldpath.txt")
+    if not repo_ldpath.is_file():
+        import pytest
+        pytest.skip("no deblibs ldpath file in this checkout")
+    partial = tmp_path / "data" / "save" / "region6"
+    calls = {}
+
+    class FakeProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        calls["env"] = kwargs.get("env", {})
+        partial.mkdir(parents=True, exist_ok=True)
+        (partial / "world.dat").write_bytes(b"WORLD")
+        return FakeProc()
+
+    monkeypatch.setattr(embark.subprocess, "run", fake_run)
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    res = embark.generate_world(tmp_path, 6, 20261128)
+    assert res["ok"] is True
+    assert calls["env"]["LD_LIBRARY_PATH"] == repo_ldpath.read_text().strip()
+    assert "libsdl1.2debian" in calls["env"]["LD_LIBRARY_PATH"]

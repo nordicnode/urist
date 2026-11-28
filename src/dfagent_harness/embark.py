@@ -654,6 +654,12 @@ def embark(client: DFHackClient, wid: str, display: str,
             _wait_screen(client, SCREEN_SETUP, timeout=10.0)
             break
         except EmbarkError:
+            try:
+                last = _screen_name(client)
+            except Exception as exc:  # noqa: BLE001 - diagnostic only
+                last = f"probe failed: {exc}"
+            print(f"embark: 'e' try failed, screen now: {last!r}",
+                  flush=True)
             continue
     else:
         raise EmbarkError(

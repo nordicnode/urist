@@ -6,7 +6,25 @@ Generated from scores.db (`eval_runs`). No hand editing: regenerate with `script
 
 The headline is the median v2 composite across the full two-year suite (6 scenarios x 2 repeats = 12 runs), with the interquartile range and the survival rate next to it. When the interquartile ranges of two models overlap, no ordering is established.
 
-No benchmark suite has completed yet. The two verified 1-day runs (DeepSeek V4.1 Flash, 91.8 and 91.7) are smoke-tier, not benchmark results, and are listed below under v1 smoke runs — not as a headline.
+| model | median v2 | IQR | survival | score/token | score/$ | harness | protocol |
+|---|---|---|---|---|---|---|---|
+| deepseek-v4.1-flash | n/a | n/a | 100% | n/a | n/a | n/a | 1 |
+| noop | n/a | n/a | 100% | n/a | n/a | n/a | 1 |
+| scripted | n/a | n/a | 100% | n/a | n/a | n/a | 1 |
+
+Every row links to a run manifest. No run is listed without its manifest.
+
+- deepseek-v4.1-flash / S0 / repeat 1 / day: v1 88.6, v2 None, manifest: /home/hatch/workspace/df-agent-harness/logs/eval-day-S0-r1-20261128-111546.jsonl.manifest.json
+- deepseek-v4.1-flash / S0 / repeat 2 / day: v1 86.6, v2 None, manifest: /home/hatch/workspace/df-agent-harness/logs/eval-day-S0-r2-20261128-111546.jsonl.manifest.json
+- deepseek-v4.1-flash / S0 / repeat 3 / day: v1 92.8, v2 None, manifest: /home/hatch/workspace/df-agent-harness/logs/eval-day-S0-r3-20261128-111546.jsonl.manifest.json
+- deepseek-v4.1-flash / S0 / repeat 4 / day: v1 91.1, v2 None, manifest: /home/hatch/workspace/df-agent-harness/logs/eval-day-S0-r4-20261128-111546.jsonl.manifest.json
+- deepseek-v4.1-flash / S0 / repeat 5 / day: v1 91.1, v2 None, manifest: /home/hatch/workspace/df-agent-harness/logs/eval-day-S0-r5-20261128-111546.jsonl.manifest.json
+- deepseek-v4.1-flash / S0 / repeat 7 / day: v1 91.6, v2 None, manifest: /home/hatch/workspace/df-agent-harness/logs/eval-day-S0-r7-20261128-111546.jsonl.manifest.json
+- deepseek-v4.1-flash / S0 / repeat 8 / day: v1 92.8, v2 None, manifest: /home/hatch/workspace/df-agent-harness/logs/eval-day-S0-r8-20261128-111546.jsonl.manifest.json
+- deepseek-v4.1-flash / S0 / repeat 9 / day: v1 88.6, v2 None, manifest: /home/hatch/workspace/df-agent-harness/logs/eval-day-S0-r9-20261128-111546.jsonl.manifest.json
+- deepseek-v4.1-flash / S0 / repeat 10 / day: v1 86.1, v2 None, manifest: /home/hatch/workspace/df-agent-harness/logs/eval-day-S0-r10-20261128-111546.jsonl.manifest.json
+- noop / S0 / repeat 1 / day: v1 83.0, v2 None, manifest: /home/hatch/workspace/df-agent-harness/logs/eval-baseline-noop-S0-20261128-085200.jsonl.manifest.json
+- scripted / S0 / repeat 1 / day: v1 84.0, v2 None, manifest: /home/hatch/workspace/df-agent-harness/logs/eval-baseline-scripted-S0-20261128-085431.jsonl.manifest.json
 
 ## v1 smoke runs (not benchmark results)
 

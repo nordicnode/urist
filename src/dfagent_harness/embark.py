@@ -1097,7 +1097,19 @@ def embark_site(client: DFHackClient, df_dir: Path, wid: str,
     time.sleep(1.0)
     _keys_one(wid, display, "f", delay=0.5)  # finder f -> Find
     time.sleep(2.0)
-    matches = scan_matches(client, wid, display, timeout=timeout)
+    # The Find runs async and only paints green X once it finishes;
+    # on a slow frame rate the first sweep can read an empty grid
+    # even though fileresult (the file) already counted matches.
+    # Re-sweep a few times so the Find can finish, instead of
+    # failing on a still-running search.
+    matches: list[dict[str, int]] = []
+    for _attempt in range(3):
+        matches = scan_matches(client, wid, display, timeout=timeout)
+        if matches:
+            break
+        print(f"embark_site: match grid empty (attempt {_attempt + 1}/3), "
+              "waiting for Find to finish", flush=True)
+        time.sleep(10.0)
     if not matches:
         raise EmbarkError(
             "embark_site: fileresult said "

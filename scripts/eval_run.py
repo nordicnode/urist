@@ -40,6 +40,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import evaluation as ev  # noqa: E402
+from dfagent_harness.freepi import DEFAULT_MODEL as FREEPI_MODEL  # noqa: E402
+from dfagent_harness.freeinference import (  # noqa: E402
+    DEFAULT_MODEL as FREEINFERENCE_MODEL)
 from dfagent_harness.scoring import (  # noqa: E402
     Leaderboard, default_scores_db_path)
 
@@ -333,9 +336,16 @@ def cmd_run(args) -> int:
     by_id = {s["id"]: s for s in registry["scenarios"]}
     days = TIERS[args.tier]["days"]
     commit = _harness_commit()
+    # The driver resolves a bare Free Pi default to the
+    # FreeInference default (m1_driver.M1Driver); mirror it here
+    # so the suite log records the model that actually ran.
+    model = args.model
+    if args.provider == "freeinference" and model == FREEPI_MODEL:
+        model = FREEINFERENCE_MODEL
     suite_ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     suite_log: dict[str, object] = {
-        "tier": args.tier, "model": args.model,
+        "tier": args.tier, "model": model,
+        "provider": args.provider,
         "harness_commit": commit, "runs": [],
         "discarded_reruns": [],
     }
@@ -371,7 +381,8 @@ def cmd_run(args) -> int:
                 rc = subprocess.run(
                     [str(VENV_PYTHON),
                      str(HARNESS / "scripts" / "m1_driver.py"),
-                     "--days", str(days), "--model", args.model,
+                     "--days", str(days), "--model", model,
+                     "--provider", args.provider,
                      "--out", str(log_path)]).returncode
                 if rc != 0:
                     print(f"driver exited {rc}; treating as "
@@ -513,6 +524,8 @@ def main(argv: list[str] | None = None) -> int:
     p_run = sub.add_parser("run", help="execute a tier live")
     p_run.add_argument("--tier", required=True, choices=TIERS)
     p_run.add_argument("--model", required=True)
+    p_run.add_argument("--provider", default="freepi",
+                       choices=["freepi", "freeinference"])
     p_run.add_argument("--allow-live", action="store_true")
     p_run.add_argument("--db", default=None)
     p_run.set_defaults(fn=cmd_run)

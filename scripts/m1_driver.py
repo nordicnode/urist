@@ -50,6 +50,7 @@ Usage:
     .venv/bin/python scripts/m1_driver.py [--days 1] [--window 150]
         [--max-ticks N] [--mock] [--model ID] [--out logs/m1-<ts>.jsonl]
         [--resume] [--noop] [--scripted] [--guidance-off {a,b,c,d}]
+        [--provider {freepi,freeinference}]
 """
 import argparse
 import json
@@ -69,6 +70,11 @@ TOKEN_PATH = Path.home() / ".config" / "df-agent-harness" / "token"
 JWT_PATH = Path.home() / ".free-pi" / "agent" / "jwt.txt"
 FREEPI_BASE = "https://api.freepi.ai"
 DEFAULT_MODEL = "deepseek-v4.1-flash"
+#: deepseek-v4-flash: glm-5.3-flash was the first pick, but
+#: Mikey's FreeInference key does not have it (verified live
+#: 2026-11-28: GET /v1/models lists only qwen3.6-35b,
+#: deepseek-v4-flash, bge-m3; glm chat answers 404).
+FREEINFERENCE_DEFAULT_MODEL = "deepseek-v4-flash"
 
 TICKS_PER_DAY = 1200
 DEFAULT_WINDOW = 150  # game ticks advanced per driver tick
@@ -307,6 +313,8 @@ class DaemonClient:
 # FreePiClient lives in the package now (dfagent_harness.freepi)
 # so the daemon's diary writer can use the same model.
 from dfagent_harness.freepi import FreePiClient  # noqa: E402
+from dfagent_harness.freeinference import (  # noqa: E402
+    API_KEY_PATH, FreeInferenceClient)
 # The evaluation manifest reads these off the run log; the driver
 # is the only thing that can record them at run time.
 from dfagent_harness.evaluation import (  # noqa: E402
@@ -748,9 +756,22 @@ class M1Driver:
         # No model client for --mock or --scripted: neither route
         # calls a model (mock runs the suggestion as a plumbing
         # test; scripted runs it as the baseline).
-        self.model = (None if args.mock
-                      or getattr(args, "scripted", False)
-                      else FreePiClient(args.model))
+        provider = getattr(args, "provider", "freepi")
+        if args.mock or getattr(args, "scripted", False):
+            self.model = None
+        elif provider == "freeinference":
+            # --model still defaults to the Free Pi model id; on
+            # this provider that means "not specified", so use the
+            # FreeInference default (deepseek-v4-flash). An explicit
+            # --model is respected as given. args.model is written
+            # back so the run-start record and the model fallback
+            # in _call_model log the model that actually ran.
+            model = (FREEINFERENCE_DEFAULT_MODEL
+                     if args.model == DEFAULT_MODEL else args.model)
+            args.model = model
+            self.model = FreeInferenceClient(model)
+        else:
+            self.model = FreePiClient(args.model)
         self.out = Path(args.out)
         self.out.parent.mkdir(parents=True, exist_ok=True)
         self.start_tick: int | None = None
@@ -1660,6 +1681,13 @@ def main() -> int:
     ap.add_argument("--max-ticks", type=int, default=0)
     ap.add_argument("--mock", action="store_true")
     ap.add_argument("--model", default=DEFAULT_MODEL)
+    # Which model provider to call: freepi (DeepSeek via Free Pi,
+    # the default) or freeinference (FreeInference, key at
+    # ~/.freeinference/api_key.txt). --model still defaults to the
+    # Free Pi model id; on freeinference that resolves to
+    # deepseek-v4-flash unless --model is given explicitly.
+    ap.add_argument("--provider", default="freepi",
+                    choices=["freepi", "freeinference"])
     ap.add_argument("--out", default=None)
     # The no-op baseline (EVALUATION.md): never call the model,
     # never act — the fort runs on its own for the day. Takes
@@ -1681,10 +1709,17 @@ def main() -> int:
     if args.out is None:
         ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         args.out = str(HARNESS / "logs" / f"m1-{ts}.jsonl")
-    if not args.mock and not args.scripted and not JWT_PATH.exists():
-        print(f"m1: no JWT at {JWT_PATH} — run the Free Pi device "
-              "flow first", file=sys.stderr)
-        return 2
+    if not args.mock and not args.scripted:
+        if args.provider == "freeinference" \
+                and not API_KEY_PATH.exists():
+            print(f"m1: no API key at {API_KEY_PATH} — save your "
+                  "FreeInference key there first (0600)",
+                  file=sys.stderr)
+            return 2
+        if args.provider == "freepi" and not JWT_PATH.exists():
+            print(f"m1: no JWT at {JWT_PATH} — run the Free Pi device "
+                  "flow first", file=sys.stderr)
+            return 2
     if not TOKEN_PATH.exists():
         print(f"m1: no daemon token at {TOKEN_PATH} — start the "
               "daemon first (dfh start)", file=sys.stderr)

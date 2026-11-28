@@ -215,6 +215,135 @@ def test_generate_world_no_reuse_deletes_partial_and_runs(monkeypatch,
     assert not (partial / "stray").exists()
 
 
+def _make_region(tmp_path, name="world.dat", extra=2):
+    """A fake region dir with a world file and a few extra files."""
+    region = tmp_path / "data" / "save" / "region6"
+    region.mkdir(parents=True)
+    (region / name).write_bytes(b"WORLD")
+    for i in range(extra):
+        (region / f"feature-{i}.dat").write_bytes(b"F")
+    return region
+
+
+def test_generate_world_reuse_accepts_world_sav(monkeypatch, tmp_path):
+    # A save renames world.dat to world.sav, so reuse must accept
+    # world.sav too — otherwise every post-save re-run regenerates.
+    _make_region(tmp_path, name="world.sav")
+    monkeypatch.setattr(embark.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("must not run -gen")))
+    res = embark.generate_world(tmp_path, 6, 20261127, reuse_world=True)
+    assert res["ok"] is True and res["reused"] is True
+    assert res["world_file"].endswith("world.sav")
+
+
+def test_backup_world_copies_whole_region_dir(tmp_path):
+    _make_region(tmp_path, name="world.dat", extra=3)
+    backup_root = tmp_path / "backups"
+    res = embark.backup_world(tmp_path, 6, 20261128, backup_root)
+    dest = backup_root / "region6-seed20261128"
+    assert res["ok"] is True and res["files"] == 4
+    assert res["world_file"] == "world.dat"
+    assert (dest / "world.dat").read_bytes() == b"WORLD"
+    assert len(list(dest.iterdir())) == 4
+    assert not list(backup_root.glob(".region6-seed20261128.tmp-*"))
+
+
+def test_backup_world_sav_state(tmp_path):
+    # A post-save world (world.sav, no world.dat) backs up whole —
+    # a world.dat-only backup would be empty after any save.
+    _make_region(tmp_path, name="world.sav", extra=1)
+    backup_root = tmp_path / "backups"
+    res = embark.backup_world(tmp_path, 6, 20261128, backup_root)
+    assert res["world_file"] == "world.sav"
+    assert (backup_root / "region6-seed20261128"
+            / "world.sav").is_file()
+
+
+def test_backup_world_refuses_partial_and_keeps_previous(tmp_path):
+    # No world file in the source: refuse, and the previous good
+    # backup stays exactly as it was.
+    region = _make_region(tmp_path, name="world.dat", extra=0)
+    backup_root = tmp_path / "backups"
+    embark.backup_world(tmp_path, 6, 20261128, backup_root)
+    (region / "world.dat").unlink()
+    (region / "stray.dat").write_bytes(b"X")
+    import pytest
+    with pytest.raises(embark.EmbarkError):
+        embark.backup_world(tmp_path, 6, 20261128, backup_root)
+    dest = backup_root / "region6-seed20261128"
+    assert (dest / "world.dat").read_bytes() == b"WORLD"
+    assert len(list(dest.iterdir())) == 1
+
+
+def test_backup_world_replaces_only_after_verify(tmp_path):
+    # A second backup replaces the first, and no temp dir is left
+    # behind — the swap happens only after the new copy verifies.
+    region = _make_region(tmp_path, name="world.dat", extra=0)
+    backup_root = tmp_path / "backups"
+    embark.backup_world(tmp_path, 6, 20261128, backup_root)
+    (region / "world.dat").write_bytes(b"WORLD2")
+    res = embark.backup_world(tmp_path, 6, 20261128, backup_root)
+    dest = backup_root / "region6-seed20261128"
+    assert (dest / "world.dat").read_bytes() == b"WORLD2"
+    assert res["files"] == 1
+    assert not list(backup_root.glob(".region6-seed20261128.tmp-*"))
+    assert not list(backup_root.glob(".region6-seed20261128.old"))
+
+
+def test_restore_world_restores_missing_region(tmp_path):
+    region = _make_region(tmp_path, name="world.sav", extra=2)
+    backup_root = tmp_path / "backups"
+    embark.backup_world(tmp_path, 6, 20261128, backup_root)
+    import shutil
+    shutil.rmtree(region)
+    assert not region.exists()
+    res = embark.restore_world(tmp_path, 6, 20261128, backup_root)
+    assert res["restored"] is True and res["files"] == 3
+    assert res["world_file"] == "world.sav"
+    assert (region / "world.sav").is_file()
+    assert len(list(region.iterdir())) == 3
+
+
+def test_restore_world_never_clobbers_good_world(tmp_path):
+    region = _make_region(tmp_path, name="world.dat", extra=0)
+    backup_root = tmp_path / "backups"
+    embark.backup_world(tmp_path, 6, 20261128, backup_root)
+    (region / "world.dat").write_bytes(b"KEEP-ME")
+    res = embark.restore_world(tmp_path, 6, 20261128, backup_root)
+    assert res["restored"] is False
+    assert res["reason"] == "world already present"
+    assert (region / "world.dat").read_bytes() == b"KEEP-ME"
+
+
+def test_restore_world_missing_backup_returns_false(tmp_path):
+    region = _make_region(tmp_path, name="world.dat", extra=0)
+    import shutil
+    shutil.rmtree(region)
+    res = embark.restore_world(tmp_path, 6, 20261128,
+                               tmp_path / "backups")
+    assert res["restored"] is False
+    assert res["reason"] == "no backup"
+    assert not region.exists()
+
+
+def test_restore_world_replaces_partial_dir(tmp_path):
+    # A partial region dir (no world file) is removed, not kept
+    # alongside the restored world.
+    _make_region(tmp_path, name="world.sav", extra=1)
+    backup_root = tmp_path / "backups"
+    embark.backup_world(tmp_path, 6, 20261128, backup_root)
+    region = tmp_path / "data" / "save" / "region6"
+    import shutil
+    shutil.rmtree(region)
+    region.mkdir(parents=True)
+    (region / "stray.dat").write_bytes(b"X")
+    res = embark.restore_world(tmp_path, 6, 20261128, backup_root)
+    assert res["restored"] is True
+    assert not (region / "stray.dat").exists()
+    assert (region / "world.sav").is_file()
+
+
 def _nav_mocks(monkeypatch, wait_either, screen_names):
     """Mock the screen/key helpers behind navigate_to_embark_screen.
 

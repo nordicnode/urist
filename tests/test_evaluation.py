@@ -700,6 +700,46 @@ class TestGenerateScenario(unittest.TestCase):
         b = {"matches": 3}
         self.assertEqual(gs.records_agree(a, b), ["citizens"])
 
+    def test_reused_world_is_embarkable(self):
+        # A reused world is embarkable only when pre-save
+        # (world.dat). A post-save (world.sav) world has a fort,
+        # and the title screen offers no fresh embark on one
+        # (restore proof 2026-11-28: nav failed 3 tries on a
+        # restored world.sav world) — the script fails fast.
+        import generate_scenario as gs
+        fresh = {"reused": False, "world_file": "world.dat"}
+        self.assertTrue(gs._reused_world_is_embarkable(fresh))
+        dat = {"reused": True, "world_file": ".../world.dat"}
+        self.assertTrue(gs._reused_world_is_embarkable(dat))
+        sav = {"reused": True, "world_file": ".../world.sav"}
+        self.assertFalse(gs._reused_world_is_embarkable(sav))
+
+    def test_restore_failure_falls_back_to_regen(self):
+        # A restore that fails verification must not kill the run:
+        # the regen from seed is the last resort, and it is still
+        # available. The helper logs and returns restored=False.
+        import generate_scenario as gs
+        from unittest import mock
+        with mock.patch.object(
+                gs.embark, "restore_world",
+                side_effect=gs.embark.EmbarkError("boom")):
+            res = gs._restore_if_needed("/nonexistent", 6, 20261128,
+                                        "/nonexistent")
+        self.assertEqual(res, {"restored": False})
+
+    def test_backup_failure_warns_and_continues(self):
+        # A backup failure must never kill a good generation: the
+        # 30+ min that went into generating the world is already
+        # spent. The helper logs and returns None.
+        import generate_scenario as gs
+        from unittest import mock
+        with mock.patch.object(
+                gs.embark, "backup_world",
+                side_effect=gs.embark.EmbarkError("boom")):
+            res = gs._backup_fresh_world("/nonexistent", 6, 20261128,
+                                         "/nonexistent")
+        self.assertIsNone(res)
+
     def test_clear_other_regions(self):
         import generate_scenario as gs
         with tempfile.TemporaryDirectory() as d:
@@ -754,7 +794,8 @@ class TestGenerateScenario(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     gs.main(["--scenario", "S1", "--region", "6",
                              "--generation", "1", "--df-dir", d,
-                             "--timeout", "3600", "--reuse-world"])
+                             "--timeout", "3600", "--reuse-world",
+                             "--backup-root", str(Path(d) / "backups")])
         self.assertEqual(cm.exception.code, 3)
         self.assertEqual(seen["timeout"], 3600.0)
         self.assertEqual(seen["reuse_world"], True)

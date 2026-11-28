@@ -48,6 +48,12 @@ PORT = 5002
 HOST = "127.0.0.1"
 RECORDS_DIR = HARNESS / "scenarios" / "records"
 SAVES_DIR = HARNESS / "scenario-saves"
+#: World backups live outside the scratch DF tree (gitignored via
+#: scratch/; home survives VM replacements), one dir per world:
+#: scratch/scenario-world-backups/region<N>-seed<S>/. A lost world
+#: is restored from here instead of regenerated (30+ min); the
+#: deterministic regen from seed is the last resort, not the first.
+BACKUP_ROOT = HARNESS / "scratch" / "scenario-world-backups"
 
 # Fields that must agree between two generations for the scenario
 # to count as verified (registry: match count + start state).
@@ -62,6 +68,54 @@ def records_agree(a: dict, b: dict) -> list[str]:
     so a record written by an older script shape still compares.
     """
     return [f for f in AGREE_FIELDS if a.get(f) != b.get(f)]
+
+
+def _reused_world_is_embarkable(gen: dict) -> bool:
+    """A reused world is embarkable only when it is pre-save.
+
+    A save renames world.dat to world.sav, and the title screen
+    offers "Start Playing" only for a world WITHOUT a fort
+    (verified live 2026-11-27: absent while every world had a fort;
+    and again by the restore proof 2026-11-28: the nav failed 3
+    tries on a restored world.sav world). A reused post-save world
+    therefore cannot be freshly embarked through this script — the
+    caller fails fast instead of launching DF and flailing at the
+    title screen. A restored world.sav backup is still worth
+    keeping: it preserves the world + fort for Continue Playing.
+    """
+    if not gen.get("reused"):
+        return True
+    return not str(gen.get("world_file", "")).endswith("world.sav")
+
+
+def _restore_if_needed(df_dir, region: int, seed: int,
+                       backup_root) -> dict:
+    """Restore a backed-up world, falling back to regen on failure.
+
+    A restore that fails verification must not kill the run: the
+    deterministic regen from seed is the last resort, and it is
+    still available. The failure is logged, not swallowed silently.
+    """
+    try:
+        return embark.restore_world(df_dir, region, seed, backup_root)
+    except embark.EmbarkError as exc:  # noqa: BLE001 - fall back
+        print(f"generate_scenario: world restore failed ({exc}); "
+              "regenerating from seed", file=sys.stderr)
+        return {"restored": False}
+
+
+def _backup_fresh_world(df_dir, region: int, seed: int,
+                        backup_root) -> dict | None:
+    """Back up a freshly generated world; a backup failure warns
+    but never kills a good generation. The world was already
+    generated — losing the run over a backup failure would waste
+    the 30+ min that just went into it."""
+    try:
+        return embark.backup_world(df_dir, region, seed, backup_root)
+    except embark.EmbarkError as exc:  # noqa: BLE001 - warn only
+        print(f"generate_scenario: world backup failed ({exc}); "
+              "continuing without a backup", file=sys.stderr)
+        return None
 
 
 def _wait_rpc(host: str, port: int, timeout: float = 180.0) -> None:
@@ -218,12 +272,20 @@ def main(argv: list[str] | None = None) -> int:
                     "measured 25+ min CPU on this VM, so pass 3600 "
                     "for a fresh generation)")
     ap.add_argument("--reuse-world", action="store_true",
-                    help="skip -gen when a complete world.dat already "
+                    help="skip -gen when a complete world already "
                     "exists for the region (a timed-out run whose DF "
-                    "finished the world afterwards). Single-use: a "
-                    "save replaces world.dat with world.sav, so a "
-                    "later re-run regenerates. Never for gen 2: a "
-                    "comparison run must regenerate from the seed.")
+                    "finished the world afterwards). A complete world "
+                    "is world.dat (pristine) or world.sav (embarked "
+                    "and saved); when the region dir is missing but "
+                    "a backup exists, it is restored first (see "
+                    "--backup-root). A reused post-save (world.sav) "
+                    "world is refused before DF launches: the title "
+                    "screen offers no fresh embark on a fort-bearing "
+                    "world. Never for gen 2: a comparison "
+                    "run must regenerate from the seed.")
+    ap.add_argument("--backup-root", default=str(BACKUP_ROOT),
+                    help="where whole-region world backups live "
+                    "(default scratch/scenario-world-backups)")
     ap.add_argument("--df-dir", default=str(GEN_DF_DIR))
     ap.add_argument("--display", default=DISPLAY)
     ap.add_argument("--port", type=int, default=PORT)
@@ -259,10 +321,38 @@ def main(argv: list[str] | None = None) -> int:
     _clear_other_regions(df_dir, args.region)
     print(f"generate_scenario: {args.scenario} gen{args.generation} "
           f"region{args.region} seed={seed} ...", flush=True)
-    gen = embark.generate_world(df_dir, args.region, seed,
-                                timeout=args.timeout,
-                                reuse_world=args.reuse_world)
+    # A lost world is restored from backup instead of regenerated
+    # (30+ min) — but only on a gen-1 run, which establishes the
+    # world. A gen-2 run must regenerate from the seed to prove
+    # determinism, so it never restores, reuses, or backs up. A
+    # restored world is then reused, never regenerated over.
+    restored = {"restored": False}
+    if args.generation == 1:
+        restored = _restore_if_needed(df_dir, args.region, seed,
+                                      args.backup_root)
+        print(f"generate_scenario: world restore: {restored}",
+              flush=True)
+    gen = embark.generate_world(
+        df_dir, args.region, seed,
+        timeout=args.timeout,
+        reuse_world=args.reuse_world or restored.get("restored", False))
     print(f"generate_scenario: world generated: {gen}", flush=True)
+    if not _reused_world_is_embarkable(gen):
+        print("generate_scenario: reused world is post-save "
+              "(world.sav) — the title screen offers no fresh embark "
+              "on a fort-bearing world (verified live 2026-11-28). "
+              "Regenerate from seed, or restore a pre-save "
+              "(world.dat) backup.", file=sys.stderr)
+        return 2
+    # A freshly generated world is backed up whole (world.dat state,
+    # before any embark) so a later loss costs a copy, not a regen.
+    # Gen-2 skips this: its world is identical by determinism and
+    # gen 1 already backed it up.
+    if not gen["reused"] and args.generation == 1:
+        backed = _backup_fresh_world(df_dir, args.region, seed,
+                                     args.backup_root)
+        print(f"generate_scenario: world backed up: {backed}",
+              flush=True)
 
     _set_rpc_port(df_dir, args.port)
 

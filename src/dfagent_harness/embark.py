@@ -694,23 +694,36 @@ def generate_world(df_dir: Path, region_num: int, seed: int,
     1050) on 1.5 CPUs, so the 1800 s default can time out even on
     a quiet box — pass a longer ``timeout`` for a fresh generation
     instead of re-running and hoping. With ``reuse_world`` and a complete
-    ``world.dat`` already present for the region, the -gen step is
-    skipped and the existing world is returned (``reused: True``):
-    world gen is deterministic for a fixed seed, and an interrupted
-    gen leaves no region dir at all, so a present world.dat means
-    a completed world. A save replaces world.dat with world.sav in
-    the region dir, so reuse is single-use per generation: once the
-    world has been embarked and saved, a re-run regenerates. Never
+    world already present for the region, the -gen step is skipped
+    and the existing world is returned (``reused: True``): world gen
+    is deterministic for a fixed seed, and an interrupted gen leaves
+    no region dir at all, so a present world file means a completed
+    world. Either world file counts for the reuse CHECK:
+    ``world.dat`` (pristine, before any embark) or ``world.sav``
+    (embarked and saved — a save renames world.dat to world.sav in
+    the region dir, so reuse would otherwise be single-use per
+    generation). But only a pristine world is EMBARKABLE through the
+    script's navigation: the title screen offers "Start Playing"
+    only for a world without a fort (verified live 2026-11-27, and
+    by the restore proof 2026-11-28), so generate_scenario refuses
+    a reused world.sav world before launching DF. A restored
+    world.sav backup still preserves the world + fort for Continue
+    Playing; the reuse path that avoids a regen is the backup taken
+    right after -gen, while the world is still world.dat. Never
     pass ``reuse_world`` for a generation whose purpose is to prove
     determinism (a gen-2 comparison run must regenerate from the
     same seed, or the agreement is vacuous).
     """
     df_dir = Path(df_dir)
     world_dat = df_dir / "data" / "save" / f"region{region_num}" / "world.dat"
-    if reuse_world and world_dat.is_file():
-        return {"ok": True, "region": region_num, "seed": seed,
-                "preset": preset, "world_dat": str(world_dat),
-                "reused": True}
+    world_sav = df_dir / "data" / "save" / f"region{region_num}" / "world.sav"
+    if reuse_world:
+        for candidate in (world_dat, world_sav):
+            if candidate.is_file():
+                return {"ok": True, "region": region_num, "seed": seed,
+                        "preset": preset, "world_dat": str(world_dat),
+                        "world_file": str(candidate),
+                        "reused": True}
     partial = df_dir / "data" / "save" / f"region{region_num}"
     if partial.is_dir():
         # A partial region dir aborts -gen; remove it first.
@@ -740,7 +753,145 @@ def generate_world(df_dir: Path, region_num: int, seed: int,
             f"stderr tail: {proc.stderr[-500:]!r}")
     return {"ok": True, "region": region_num, "seed": seed,
             "preset": preset, "world_dat": str(world_dat),
+            "world_file": str(world_dat),
             "reused": False}
+
+
+def world_backup_dir(backup_root: Path, region: int, seed: int) -> Path:
+    """Backup dir for one generated world: <root>/region<N>-seed<S>."""
+    return Path(backup_root) / f"region{region}-seed{seed}"
+
+
+def _world_file(region_dir: Path) -> Path | None:
+    """The world file in a region dir: world.dat (pristine) or
+    world.sav (embarked and saved). None when neither is present —
+    a partial -gen, never a complete world."""
+    for name in ("world.dat", "world.sav"):
+        candidate = region_dir / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _count_files(d: Path) -> int:
+    return sum(1 for _ in d.rglob("*") if _.is_file())
+
+
+def backup_world(df_dir: Path, region: int, seed: int,
+                 backup_root: Path | None = None) -> dict[str, Any]:
+    """Copy the WHOLE region dir to the backup location.
+
+    The backup lives outside the scratch DF tree (default
+    ``scratch/scenario-world-backups/``, gitignored; home survives
+    VM replacements), so a lost or clobbered gen copy never takes
+    the backup with it. A save renames world.dat to world.sav, so
+    the backup is the whole dir, never just world.dat — a
+    world.dat-only backup is empty after any save.
+
+    Standing rule: never rebuild in place. The copy is built in a
+    temp dir, verified (same file count as the source and a world
+    file present), and only then swapped into place: the previous
+    good backup is kept until the new one is verified, then moved
+    aside and removed. A source with no world file (a partial -gen)
+    is refused, never backed up.
+    """
+    import shutil
+
+    df_dir = Path(df_dir)
+    if backup_root is None:
+        backup_root = (Path(__file__).resolve().parent.parent.parent
+                       / "scratch" / "scenario-world-backups")
+    backup_root = Path(backup_root)
+    source = df_dir / "data" / "save" / f"region{region}"
+    if _world_file(source) is None:
+        raise EmbarkError(
+            f"backup_world: no world file in {source} (partial -gen?)")
+    backup_root.mkdir(parents=True, exist_ok=True)
+    dest = world_backup_dir(backup_root, region, seed)
+    tmp = backup_root / f".region{region}-seed{seed}.tmp-{os.getpid()}"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    try:
+        shutil.copytree(source, tmp)
+        src_count = _count_files(source)
+        if _world_file(tmp) is None or _count_files(tmp) != src_count:
+            raise EmbarkError(
+                f"backup_world: temp copy failed verification "
+                f"({tmp}, source files={src_count})")
+        if dest.exists():
+            old = backup_root / f".region{region}-seed{seed}.old"
+            if old.exists():
+                shutil.rmtree(old)
+            dest.rename(old)
+            try:
+                tmp.rename(dest)
+            except Exception:
+                old.rename(dest)
+                raise
+            shutil.rmtree(old)
+        else:
+            tmp.rename(dest)
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp)
+    return {"ok": True, "region": region, "seed": seed,
+            "backup": str(dest), "files": src_count,
+            "world_file": _world_file(dest).name}
+
+
+def restore_world(df_dir: Path, region: int, seed: int,
+                  backup_root: Path | None = None) -> dict[str, Any]:
+    """Restore a backed-up world into the DF tree.
+
+    Returns ``{"restored": False}`` when there is nothing to do: no
+    backup for this (region, seed), or the region dir already holds
+    a world file — a good world is never clobbered. A partial region
+    dir (no world file) is removed first. The copy goes through a
+    temp dir and is verified before the rename, so a failed restore
+    never leaves a half region dir behind. The caller still passes
+    ``reuse_world=True`` to generate_world afterwards: the restored
+    world must be reused, not regenerated over. Note the restored
+    world is only EMBARKABLE when it is pre-save (world.dat): a
+    restored world.sav world preserves the world + fort for
+    Continue Playing, but the title screen offers no fresh embark
+    on a fort-bearing world (generate_scenario refuses it before
+    launching DF — verified live by the restore proof 2026-11-28).
+    """
+    import shutil
+
+    df_dir = Path(df_dir)
+    if backup_root is None:
+        backup_root = (Path(__file__).resolve().parent.parent.parent
+                       / "scratch" / "scenario-world-backups")
+    backup_root = Path(backup_root)
+    backup = world_backup_dir(backup_root, region, seed)
+    if _world_file(backup) is None:
+        return {"restored": False, "reason": "no backup",
+                "backup": str(backup)}
+    target = df_dir / "data" / "save" / f"region{region}"
+    if _world_file(target) is not None:
+        return {"restored": False, "reason": "world already present",
+                "target": str(target)}
+    tmp = target.parent / f".region{region}.restore-{os.getpid()}"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    try:
+        shutil.copytree(backup, tmp)
+        src_count = _count_files(backup)
+        if _world_file(tmp) is None or _count_files(tmp) != src_count:
+            raise EmbarkError(
+                f"restore_world: temp copy failed verification "
+                f"({tmp}, backup files={src_count})")
+        if target.exists():
+            shutil.rmtree(target)
+        tmp.rename(target)
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp)
+    return {"restored": True, "region": region, "seed": seed,
+            "backup": str(backup), "target": str(target),
+            "files": src_count,
+            "world_file": _world_file(target).name}
 
 
 # ----------------------------------------------------------------------

@@ -166,10 +166,23 @@ def ensure_map_view(client: DFHackClient, wid: str, display: str = ":99",
 
 
 def df_window_id(display: str = ":99") -> Optional[str]:
-    """X window id of the Dwarf Fortress window, or None."""
+    """X window id of the Dwarf Fortress window, or None.
+
+    Searched by WM_CLASS, not by name. The game window's WM_NAME
+    is UTF-8-typed once DFHack's title-start-rename tweak runs, and
+    xdotool --name only sees STRING-typed names, so a --name query
+    is blind to the real window (verified 2026-11-28: --name
+    "Dwarf Fortress" returned nothing on :99, :98 and :97 while
+    the game was up on all three). The 10x10 unmapped helper
+    window carries the STRING name "Dwarf_Fortress" (underscore),
+    which --name "Dwarf Fortress" does not match either. --class
+    finds both windows; --onlyvisible excludes the unmapped helper
+    and leaves exactly the viewable game window.
+    """
     try:
         out = subprocess.run(
-            ["xdotool", "search", "--name", "Dwarf Fortress"],
+            ["xdotool", "search", "--onlyvisible", "--class",
+             "Dwarf_Fortress"],
             capture_output=True, text=True, timeout=10,
             env={"DISPLAY": display, "PATH": "/usr/bin:/bin"},
         )

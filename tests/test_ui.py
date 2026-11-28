@@ -11,7 +11,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from dfagent_harness.ui import DIALOG_KEYS, dismiss_dialog, fort_loaded
+from dfagent_harness.ui import (DIALOG_KEYS, df_window_id,
+                                dismiss_dialog, fort_loaded)
 
 
 class TestFortLoaded(unittest.TestCase):
@@ -65,6 +66,52 @@ class TestDialogKeys(unittest.TestCase):
         self.assertFalse(out["ok"])
         self.assertEqual(out["focus"], "no DF window")
         self.assertEqual(out["steps"], [])
+
+
+class TestDfWindowId(unittest.TestCase):
+    def test_searches_by_visible_class(self):
+        # --name "Dwarf Fortress" is blind: the game window's
+        # WM_NAME is UTF-8-typed after DFHack's title-start-rename
+        # tweak, and the helper window is named "Dwarf_Fortress"
+        # (underscore). --onlyvisible --class finds exactly the
+        # viewable game window (verified live 2026-11-28 on :99,
+        # :98 and :97).
+        import subprocess
+        import unittest.mock as mock
+
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen["argv"] = argv
+            seen["env"] = kwargs.get("env")
+            return subprocess.CompletedProcess(argv, 0,
+                                             stdout="4194312\n")
+
+        with mock.patch("dfagent_harness.ui.subprocess.run", fake_run):
+            self.assertEqual(df_window_id(":97"), "4194312")
+        self.assertEqual(seen["argv"],
+                         ["xdotool", "search", "--onlyvisible",
+                          "--class", "Dwarf_Fortress"])
+        self.assertEqual(seen["env"]["DISPLAY"], ":97")
+
+    def test_empty_result_is_none(self):
+        import subprocess
+        import unittest.mock as mock
+
+        def fake_run(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 1, stdout="")
+
+        with mock.patch("dfagent_harness.ui.subprocess.run", fake_run):
+            self.assertIsNone(df_window_id(":99"))
+
+    def test_xdotool_missing_is_none(self):
+        import unittest.mock as mock
+
+        def fake_run(argv, **kwargs):
+            raise OSError("no xdotool")
+
+        with mock.patch("dfagent_harness.ui.subprocess.run", fake_run):
+            self.assertIsNone(df_window_id(":99"))
 
 
 if __name__ == "__main__":

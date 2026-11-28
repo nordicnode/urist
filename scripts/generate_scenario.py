@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Generate one benchmark scenario live from its registry entry.
+
+Usage:
+  .venv/bin/python scripts/generate_scenario.py --scenario S1 \\
+      --region 6 --generation 1
+  .venv/bin/python scripts/generate_scenario.py --scenario S1 \\
+      --region 6 --generation 2 --compare scenarios/records/S1-gen1.json
+
+One invocation = one generation: world gen (seed from the registry)
++ embark at the first match (topmost, then leftmost) + quicksave +
+a JSON record (match count, picked site, start state). Run it twice
+per scenario; the second run re-generates from the same entry and
+compares match count + start state. A scenario is verified only
+when both generations agree; the registry is updated then, not
+before.
+
+Runs on its own DF copy (scratch/scenario-gen-df, :97, RPC 5002)
+so it never disturbs the supervised main+scratch stack. The
+navigation loads the (only) world without a fort, so every other
+region dir is cleared from the gen copy before generating.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+HARNESS = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HARNESS / "src"))
+sys.path.insert(0, str(HARNESS / "scripts"))
+
+from dfagent_harness import embark  # noqa: E402
+from dfagent_harness import evaluation as ev  # noqa: E402
+from dfagent_harness import ui  # noqa: E402
+from dfhack_rpc import DFHackClient  # noqa: E402
+
+GEN_DF_DIR = HARNESS / "scratch" / "scenario-gen-df"
+DISPLAY = ":97"
+PORT = 5002
+HOST = "127.0.0.1"
+RECORDS_DIR = HARNESS / "scenarios" / "records"
+SAVES_DIR = HARNESS / "scenario-saves"
+
+# Fields that must agree between two generations for the scenario
+# to count as verified (registry: match count + start state).
+AGREE_FIELDS = ("matches", "citizens", "drink_units", "year",
+                "season", "target_x", "target_y")
+
+
+def records_agree(a: dict, b: dict) -> list[str]:
+    """Fields in AGREE_FIELDS that differ between two records.
+
+    Empty means the generations agree. Comparison is by value,
+    so a record written by an older script shape still compares.
+    """
+    return [f for f in AGREE_FIELDS if a.get(f) != b.get(f)]
+
+
+def _wait_rpc(host: str, port: int, timeout: float = 180.0) -> None:
+    import socket
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=2.0):
+                return
+        except OSError:
+            time.sleep(2.0)
+    raise SystemExit(f"generate_scenario: RPC port {port} never came up")
+
+
+def _wait_window(display: str, timeout: float = 120.0) -> str | None:
+    """Poll for the DF window; a single check after RPC is racy.
+
+    The second gen-1 re-run died on a single df_window_id check
+    right after RPC came up: the window lookup returned None even
+    though the DF was healthy (a manual launch the same hour had
+    the window up before RPC). One xdotool call is one sample of
+    a moving target on a slow box — poll for up to two minutes
+    instead of betting the run on a single sample.
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        wid = ui.df_window_id(display)
+        if wid is not None:
+            return wid
+        time.sleep(2.0)
+    return None
+
+
+def _clear_other_regions(df_dir: Path, region: int) -> None:
+    """Remove every region dir except the one being generated.
+
+    The embark navigation loads the (only) world without a fort;
+    leftover worlds would make it load the wrong one. The gen copy
+    is disposable (the originals live in scratch/m2-embark/df).
+    """
+    save_dir = df_dir / "data" / "save"
+    for child in save_dir.iterdir():
+        if not child.is_dir() or not child.name.startswith("region"):
+            continue
+        if child.name == f"region{region}":
+            continue
+        shutil.rmtree(child)
+        print(f"generate_scenario: cleared {child.name}", flush=True)
+
+
+def _find_fort_save(df_dir: Path, region: int) -> Path:
+    """The fort save dir created by the embark (region<N>-...)."""
+    save_dir = df_dir / "data" / "save"
+    cands = [c for c in save_dir.iterdir()
+             if c.is_dir() and c.name.startswith(f"region{region}-")]
+    if not cands:
+        raise SystemExit(
+            f"generate_scenario: no fort save dir for region{region}")
+    cands.sort(key=lambda c: c.stat().st_mtime)
+    return cands[-1]
+
+
+def _kill_gen_df(df_dir: Path) -> None:
+    """Stop the gen DF by PID after confirming its cwd."""
+    import reload_fort as rf
+    killed = rf.kill_df(df_dir)
+    print(f"generate_scenario: killed gen DF pids {killed}", flush=True)
+
+
+def _set_rpc_port(df_dir: Path, port: int) -> None:
+    """Point the gen DF copy's remote server at ``port``.
+
+    The copy was cloned from scratch/m2-embark/df, whose
+    remote-server.json says 5001 — but this script waits on 5002.
+    The first gen-1 re-run died exactly that way: the DF loaded
+    fine and stderr.log said "Listening on port 5001" while the
+    script waited 180 s on 5002 and gave up. Writing the config
+    here (and setting DFHACK_PORT, the documented override, to
+    the same value) makes the script own its port instead of
+    trusting whatever the disposable copy happens to carry.
+    """
+    cfg = df_dir / "dfhack-config" / "remote-server.json"
+    cfg.write_text(json.dumps({"allow_remote": False, "port": port},
+                              indent="\t") + "\n")
+    print(f"generate_scenario: RPC port set to {port}", flush=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--scenario", required=True,
+                    help="registry id, e.g. S1")
+    ap.add_argument("--region", type=int, required=True,
+                    help="world region number, e.g. 6")
+    ap.add_argument("--generation", type=int, required=True,
+                    choices=[1, 2])
+    ap.add_argument("--compare", default=None,
+                    help="gen-1 record to compare a gen-2 run against")
+    ap.add_argument("--timeout", type=float, default=1800.0,
+                    help="seconds allowed for world gen (default 1800; "
+                    "measured 25+ min CPU on this VM, so pass 3600 "
+                    "for a fresh generation)")
+    ap.add_argument("--reuse-world", action="store_true",
+                    help="skip -gen when a complete world.dat already "
+                    "exists for the region (a timed-out run whose DF "
+                    "finished the world afterwards). Never for gen 2: "
+                    "a comparison run must regenerate from the seed.")
+    ap.add_argument("--df-dir", default=str(GEN_DF_DIR))
+    ap.add_argument("--display", default=DISPLAY)
+    ap.add_argument("--port", type=int, default=PORT)
+    args = ap.parse_args(argv)
+
+    registry = ev.load_scenarios()
+    by_id = {s["id"]: s for s in registry["scenarios"]}
+    scenario = by_id.get(args.scenario)
+    if scenario is None:
+        print(f"generate_scenario: unknown scenario {args.scenario}",
+              file=sys.stderr)
+        return 2
+    if scenario.get("kind") != "seeded-embark":
+        print(f"generate_scenario: {args.scenario} is not a "
+              "seeded embark", file=sys.stderr)
+        return 2
+    seed = scenario["world_seed"]
+    profile = scenario.get("profile", "M2_PROFILE")
+    if profile != "M2_PROFILE":
+        print(f"generate_scenario: unknown profile {profile}",
+              file=sys.stderr)
+        return 2
+
+    df_dir = Path(args.df_dir)
+    if not df_dir.is_dir():
+        print(f"generate_scenario: no such DF dir: {df_dir}",
+              file=sys.stderr)
+        return 2
+    # World gen and the DF itself both need the gen display (not
+    # :99 — that belongs to the supervised main DF).
+    os.environ["DISPLAY"] = args.display
+
+    _clear_other_regions(df_dir, args.region)
+    print(f"generate_scenario: {args.scenario} gen{args.generation} "
+          f"region{args.region} seed={seed} ...", flush=True)
+    gen = embark.generate_world(df_dir, args.region, seed,
+                                timeout=args.timeout,
+                                reuse_world=args.reuse_world)
+    print(f"generate_scenario: world generated: {gen}", flush=True)
+
+    _set_rpc_port(df_dir, args.port)
+
+    env = dict(os.environ)
+    env["DISPLAY"] = args.display
+    env["DFHACK_PORT"] = str(args.port)
+    ldpath = HARNESS / "scratch" / "deblibs-ldpath.txt"
+    if ldpath.is_file():
+        env["LD_LIBRARY_PATH"] = ldpath.read_text().strip()
+    proc = subprocess.Popen(["./dfhack"], cwd=df_dir, env=env,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    try:
+        _wait_rpc(HOST, args.port)
+        wid = _wait_window(args.display)
+        if wid is None:
+            print("generate_scenario: no DF window on "
+                  f"{args.display}", file=sys.stderr)
+            return 2
+        with DFHackClient(HOST, args.port, timeout=30.0) as client:
+            nav = embark.navigate_to_embark_screen(
+                client, wid, args.display)
+            print(f"generate_scenario: {nav}", flush=True)
+            fort = embark.embark_site(
+                client, df_dir, wid, args.display,
+                profile=dict(embark.M2_PROFILE))
+            print(f"generate_scenario: FORT LOADED: {fort}",
+                  flush=True)
+            try:
+                client.run_command("quicksave", timeout=120.0)
+                print("generate_scenario: quicksaved", flush=True)
+            except Exception as exc:  # noqa: BLE001
+                print(f"generate_scenario: quicksave failed "
+                      f"(non-fatal): {exc}", flush=True)
+    finally:
+        _kill_gen_df(df_dir)
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+    fort_save = _find_fort_save(df_dir, args.region)
+    dest = SAVES_DIR / args.scenario / f"gen{args.generation}-{fort_save.name}"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(fort_save, dest)
+    print(f"generate_scenario: fort save preserved at {dest}",
+          flush=True)
+
+    target = fort.get("target") or {}
+    record = {
+        "scenario": args.scenario,
+        "generation": args.generation,
+        "region": args.region,
+        "world_seed": seed,
+        "preset": gen.get("preset", "SMALL REGION"),
+        "matches": fort.get("matches"),
+        "scanned": fort.get("scanned"),
+        "target_x": target.get("x"),
+        "target_y": target.get("y"),
+        "citizens": fort.get("citizens"),
+        "drink_units": fort.get("drink_units"),
+        "food_units": fort.get("food_units"),
+        "wood": fort.get("wood"),
+        "year": fort.get("year"),
+        "season": fort.get("season"),
+        "year_tick": fort.get("year_tick"),
+        "paused": fort.get("paused"),
+        "save": str(dest.relative_to(HARNESS)),
+        "harness_commit": ev.current_harness_commit(),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    RECORDS_DIR.mkdir(parents=True, exist_ok=True)
+    record_path = RECORDS_DIR / f"{args.scenario}-gen{args.generation}.json"
+    record_path.write_text(json.dumps(record, indent=2),
+                           encoding="utf-8")
+    print(f"generate_scenario: record {record_path}", flush=True)
+    print(json.dumps(record, indent=2), flush=True)
+
+    if args.compare:
+        prev = json.loads(Path(args.compare).read_text(
+            encoding="utf-8"))
+        differing = records_agree(prev, record)
+        if differing:
+            print("generate_scenario: GENERATIONS DIFFER on: "
+                  + ", ".join(differing), file=sys.stderr)
+            return 1
+        print("generate_scenario: generations AGREE on "
+              + ", ".join(AGREE_FIELDS), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

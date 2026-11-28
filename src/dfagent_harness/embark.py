@@ -174,6 +174,7 @@ SCREEN_SETUP = "viewscreen_setupdwarfgamest"
 SCREEN_ARRIVAL = "viewscreen_textviewerst"
 SCREEN_FORT = "viewscreen_dwarfmodest"
 SCREEN_TITLE = "viewscreen_titlest"
+SCREEN_LOAD = "viewscreen_loadgamest"
 
 #: xdotool delay (seconds) between keys in a fast batch. The cursor
 #: arrows are exact at 0.08; the rect keys need re-reads regardless.
@@ -681,16 +682,33 @@ def verify_fort_loaded(client: DFHackClient,
 
 def generate_world(df_dir: Path, region_num: int, seed: int,
                    preset: str = "SMALL REGION",
-                   timeout: float = 1800.0) -> dict[str, Any]:
+                   timeout: float = 1800.0,
+                   reuse_world: bool = False) -> dict[str, Any]:
     """Generate a world with ``./dfhack -gen <n> <seed> "<preset>"``.
 
     A partial ``data/save/region<N>`` left by an aborted -gen makes
     later -gen runs abort, so a stale partial dir is deleted first.
     -gen generates the world and exits; it does NOT land on the
-    embark screen. World gen takes ~15 min for SMALL REGION with
-    history; this blocks until the process exits (or times out).
+    embark screen. World gen is slow on this VM: measured ~56 min
+    CPU (~86 min wall) for SMALL REGION with history (END_YEAR
+    1050) on 1.5 CPUs, so the 1800 s default can time out even on
+    a quiet box — pass a longer ``timeout`` for a fresh generation
+    instead of re-running and hoping. With ``reuse_world`` and a complete
+    ``world.dat`` already present for the region, the -gen step is
+    skipped and the existing world is returned (``reused: True``):
+    world gen is deterministic for a fixed seed, and an interrupted
+    gen leaves no region dir at all, so a present world.dat means
+    a completed world. Never pass ``reuse_world`` for a generation
+    whose purpose is to prove determinism (a gen-2 comparison run
+    must regenerate from the same seed, or the agreement is
+    vacuous).
     """
     df_dir = Path(df_dir)
+    world_dat = df_dir / "data" / "save" / f"region{region_num}" / "world.dat"
+    if reuse_world and world_dat.is_file():
+        return {"ok": True, "region": region_num, "seed": seed,
+                "preset": preset, "world_dat": str(world_dat),
+                "reused": True}
     partial = df_dir / "data" / "save" / f"region{region_num}"
     if partial.is_dir():
         # A partial region dir aborts -gen; remove it first.
@@ -705,7 +723,6 @@ def generate_world(df_dir: Path, region_num: int, seed: int,
     cmd = ["./dfhack", "-gen", str(region_num), str(seed), preset]
     proc = subprocess.run(cmd, cwd=df_dir, capture_output=True,
                           text=True, timeout=timeout, env=env)
-    world_dat = df_dir / "data" / "save" / f"region{region_num}" / "world.dat"
     if proc.returncode != 0 or not world_dat.is_file():
         raise EmbarkError(
             f"generate_world: -gen failed (rc={proc.returncode}, "
@@ -713,21 +730,43 @@ def generate_world(df_dir: Path, region_num: int, seed: int,
             f"stdout tail: {proc.stdout[-500:]!r} "
             f"stderr tail: {proc.stderr[-500:]!r}")
     return {"ok": True, "region": region_num, "seed": seed,
-            "preset": preset, "world_dat": str(world_dat)}
+            "preset": preset, "world_dat": str(world_dat),
+            "reused": False}
 
 
 # ----------------------------------------------------------------------
 # Navigation: title -> embark screen
 # ----------------------------------------------------------------------
 
+def _escape_to_title(client: DFHackClient, wid: str,
+                     display: str) -> bool:
+    """Escape back to the title screen and verify we are there.
+
+    A single Escape from the load-screen wrapper lands on Options,
+    not the title, so Escape up to 3 times, checking the screen
+    after each. Returns True when the title is confirmed.
+    """
+    for _ in range(3):
+        try:
+            cur = _screen_name(client, timeout=10.0)
+        except Exception:  # noqa: BLE001 - probe failed, retry
+            cur = "?"
+        if SCREEN_TITLE in cur:
+            return True
+        _keys_one(wid, display, "Escape", delay=0.5)
+        time.sleep(1.0)
+    try:
+        return SCREEN_TITLE in _screen_name(client, timeout=10.0)
+    except Exception:  # noqa: BLE001 - probe failed at the end
+        return False
+
+
 def navigate_to_embark_screen(client: DFHackClient, wid: str,
                               display: str,
                               timeout: float = 60.0) -> dict[str, Any]:
     """Title -> Start Playing -> Dwarf Fortress -> embark screen.
 
-    From the title screen "Continue Playing" is selected; Down once
-    selects "Start Playing", Return opens the world/mode selection,
-    Return on "Dwarf Fortress" loads the world (viewscreen_adopt_
+    Return on "Start Playing" loads the world (viewscreen_adopt_
     regionst) and lands on viewscreen_choose_start_sitest. Keys
     sometimes do not register on first press (and the first keypress
     after a relaunch can hit a black/loading screen and be lost), so
@@ -735,11 +774,25 @@ def navigate_to_embark_screen(client: DFHackClient, wid: str,
     with retries. "Continue Playing" only loads saved forts; it is
     never the embark path.
 
+    The title menu has two layouts and the function must not assume
+    one. When fort saves exist, "Continue Playing" is first and
+    selected, so "Start Playing" needs Down once. When no fort save
+    exists, "Continue Playing" is absent and "Start Playing" is
+    already selected — Down overshoots to "Create New World"
+    (verified live 2026-11-28: the S1 gen DF, region6 with no fort,
+    showed exactly that menu, and three Down+Return tries all
+    landed on viewscreen_new_regionst). So each round presses Return
+    first and reads the resulting screen: adopt/embark means done;
+    the load screen means "Continue Playing" was selected, so Escape
+    back to the title and use Down+Return; still on the title means
+    the key was lost, so retry Return. The layout is re-derived from
+    the screen every round, so an overshoot cannot repeat.
+
     "Start Playing" appears on the title screen only when a world
     without a fort exists (verified live 2026-11-27: it was absent
     while region1/region3 both had forts, and appeared once region4
     was generated). If no such world exists, generate one first
-    (generate_world) — do not press Down expecting Start Playing.
+    (generate_world) — do not press keys expecting Start Playing.
     """
     _wait_screen(client, SCREEN_TITLE, timeout=timeout)
     time.sleep(2.0)  # let the title screen finish rendering
@@ -748,38 +801,41 @@ def navigate_to_embark_screen(client: DFHackClient, wid: str,
     # the time we look — so accept any of them here.
     _ADOPT_OR_EMBARK = ("viewscreen_adopt_regionst",
                         "viewscreen_update_regionst", SCREEN_EMBARK)
+    last = ""
     for _ in range(3):
-        _keys_one(wid, display, "Down", delay=0.5)
-        time.sleep(1.0)
-        # Down from Continue Playing selects Start Playing; Return
-        # loads the world.
         _keys_one(wid, display, "Return", delay=0.5)
         try:
             _wait_either_screen(
                 client, _ADOPT_OR_EMBARK, timeout=30.0)
             break
         except EmbarkError:
-            # Still on the title (Down or Return did not register) —
-            # or we landed on the load screen (Continue Playing was
-            # still selected). Escape back to the title and VERIFY
-            # we are there before retrying: a single Escape from the
-            # load-screen wrapper lands on Options, not the title,
-            # and pressing Down+Return on Options desyncs the whole
-            # navigation (it once landed on the Adventurer setup).
-            for _esc in range(3):
-                try:
-                    cur = _screen_name(client, timeout=10.0)
-                except Exception:  # noqa: BLE001
-                    cur = "?"
-                if SCREEN_TITLE in cur:
-                    break
-                _keys_one(wid, display, "Escape", delay=0.5)
-                time.sleep(1.0)
-            continue
+            pass
+        try:
+            last = _screen_name(client, timeout=10.0)
+        except Exception:  # noqa: BLE001 - probe failed, retry
+            last = "?"
+        if SCREEN_LOAD in last:
+            # "Continue Playing" was selected. Back to the title,
+            # then Down once to "Start Playing" and Return.
+            _escape_to_title(client, wid, display)
+            _keys_one(wid, display, "Down", delay=0.5)
+            time.sleep(1.0)
+            _keys_one(wid, display, "Return", delay=0.5)
+            try:
+                _wait_either_screen(
+                    client, _ADOPT_OR_EMBARK, timeout=30.0)
+                break
+            except EmbarkError:
+                pass
+        # Otherwise still on the title (Return lost), on the
+        # new-world screen (an earlier Down overshot), or somewhere
+        # unexpected: Escape back to the title and retry. The next
+        # round re-derives the layout from the screen.
+        _escape_to_title(client, wid, display)
     else:
         raise EmbarkError(
             "navigate_to_embark_screen: could not leave the title "
-            "screen via Start Playing after 3 tries")
+            f"screen via Start Playing after 3 tries (last: {last!r})")
     # World/mode selection: "Start Playing" loads the (only) world
     # without a fort. The adopt screen (viewscreen_adopt_regionst)
     # is purely a world-LOADING screen (cur_step/progress, no mode

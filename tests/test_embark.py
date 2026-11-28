@@ -166,3 +166,155 @@ def test_read_match_grid_normalises_dict_matches(monkeypatch):
     res = embark.read_match_grid(None)
     assert res["matches"] == [{"x": 10, "y": 41}, {"x": 14, "y": 50}]
     assert res["count"] == 2
+
+
+def test_generate_world_reuse_skips_regen(monkeypatch, tmp_path):
+    # A complete world.dat + reuse_world=True must not run -gen at all:
+    # the timeout that orphaned the generating DF is the live case
+    # (S1 gen 1, 2026-11-28: -gen timed out at 1800 s, the DF finished
+    # the world afterwards, and the re-run must reuse it, not delete
+    # it and start over).
+    world_dat = tmp_path / "data" / "save" / "region6" / "world.dat"
+    world_dat.parent.mkdir(parents=True)
+    world_dat.write_bytes(b"WORLD")
+    monkeypatch.setattr(embark.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("must not run -gen")))
+    res = embark.generate_world(tmp_path, 6, 20261127, reuse_world=True)
+    assert res["ok"] is True and res["reused"] is True
+    assert res["world_dat"] == str(world_dat)
+    assert world_dat.is_file()
+
+
+def test_generate_world_no_reuse_deletes_partial_and_runs(monkeypatch,
+                                                         tmp_path):
+    # Without reuse_world, a partial region dir (no world.dat) is
+    # deleted first and -gen runs with the given timeout.
+    partial = tmp_path / "data" / "save" / "region6"
+    (partial / "stray").mkdir(parents=True)
+    calls = {}
+
+    class FakeProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        calls["cmd"] = cmd
+        calls["timeout"] = kwargs.get("timeout")
+        # -gen recreates the region dir it was deleted from.
+        partial.mkdir(parents=True, exist_ok=True)
+        (partial / "world.dat").write_bytes(b"WORLD")
+        return FakeProc()
+
+    monkeypatch.setattr(embark.subprocess, "run", fake_run)
+    res = embark.generate_world(tmp_path, 6, 20261127, timeout=3600.0)
+    assert res["ok"] is True and res["reused"] is False
+    assert calls["cmd"][:4] == ["./dfhack", "-gen", "6", "20261127"]
+    assert calls["timeout"] == 3600.0
+    assert not (partial / "stray").exists()
+
+
+def _nav_mocks(monkeypatch, wait_either, screen_names):
+    """Mock the screen/key helpers behind navigate_to_embark_screen.
+
+    ``wait_either`` is a list: each call pops an entry — None means
+    the adopt/embark screen was reached, "raise" means it timed out.
+    ``screen_names`` is the list _screen_name returns in order.
+    Returns the recorded key presses and escape calls.
+    """
+    keys = []
+    escapes = []
+    monkeypatch.setattr(
+        embark, "_wait_screen", lambda *a, **k: embark.SCREEN_TITLE)
+    it = iter(wait_either)
+
+    def fake_wait_either(client, wants, timeout=30.0, poll=1.0):
+        nxt = next(it)
+        if nxt == "raise":
+            raise embark.EmbarkError("timed out")
+        return nxt
+
+    monkeypatch.setattr(embark, "_wait_either_screen", fake_wait_either)
+    names = iter(screen_names)
+    monkeypatch.setattr(embark, "_screen_name",
+                        lambda *a, **k: next(names))
+    monkeypatch.setattr(embark, "_keys_one",
+                        lambda wid, display, key, delay=0.5:
+                        keys.append(key))
+    monkeypatch.setattr(embark, "_escape_to_title",
+                        lambda *a, **k: escapes.append(1) or True)
+    return keys, escapes
+
+
+def test_nav_no_saves_return_only(monkeypatch):
+    # No fort saves: "Start Playing" is already selected, so a bare
+    # Return reaches adopt. No Down must be pressed (Down overshoots
+    # to "Create New World" — the S1 gen-1 failure, 2026-11-28).
+    keys, escapes = _nav_mocks(
+        monkeypatch, ["viewscreen_adopt_regionst"], [])
+    res = embark.navigate_to_embark_screen(object(), "1", ":97")
+    assert res == {"ok": True, "screen": embark.SCREEN_EMBARK}
+    assert keys == ["Return"]
+    assert escapes == []
+
+
+def test_nav_with_saves_down_after_load_screen(monkeypatch):
+    # Fort saves exist: Return lands on the load screen ("Continue
+    # Playing" was selected), so Escape back and use Down+Return.
+    keys, escapes = _nav_mocks(
+        monkeypatch, ["raise", "viewscreen_adopt_regionst"],
+        [embark.SCREEN_LOAD])
+    res = embark.navigate_to_embark_screen(object(), "1", ":97")
+    assert res == {"ok": True, "screen": embark.SCREEN_EMBARK}
+    assert keys == ["Return", "Down", "Return"]
+    assert len(escapes) == 1
+
+
+def test_nav_lost_key_retries_return(monkeypatch):
+    # Return lost (still on the title): retry Return, never Down —
+    # Down from "Start Playing" would overshoot to Create New World.
+    keys, escapes = _nav_mocks(
+        monkeypatch, ["raise", "viewscreen_adopt_regionst"],
+        [embark.SCREEN_TITLE])
+    res = embark.navigate_to_embark_screen(object(), "1", ":97")
+    assert res == {"ok": True, "screen": embark.SCREEN_EMBARK}
+    assert keys == ["Return", "Return"]
+    assert len(escapes) == 1
+
+
+def test_nav_gives_up_after_three_rounds(monkeypatch):
+    keys, escapes = _nav_mocks(
+        monkeypatch, ["raise"] * 3,
+        [embark.SCREEN_TITLE] * 3)
+    import pytest
+    with pytest.raises(embark.EmbarkError) as exc:
+        embark.navigate_to_embark_screen(object(), "1", ":97")
+    assert "after 3 tries" in str(exc.value)
+    assert keys == ["Return"] * 3
+
+
+def test_escape_to_title_escapes_until_title(monkeypatch):
+    # Escape from the load screen may land on Options first; the
+    # helper Escapes until the title is confirmed (max 3).
+    keys = []
+    screens = iter(["viewscreen_loadgamest", "viewscreen_optionst",
+                    "viewscreen_titlest"])
+    monkeypatch.setattr(embark, "_screen_name",
+                        lambda *a, **k: next(screens))
+    monkeypatch.setattr(embark, "_keys_one",
+                        lambda wid, display, key, delay=0.5:
+                        keys.append(key))
+    assert embark._escape_to_title(object(), "1", ":97") is True
+    assert keys == ["Escape", "Escape"]
+
+
+def test_escape_to_title_gives_up(monkeypatch):
+    keys = []
+    monkeypatch.setattr(embark, "_screen_name",
+                        lambda *a, **k: "viewscreen_optionst")
+    monkeypatch.setattr(embark, "_keys_one",
+                        lambda wid, display, key, delay=0.5:
+                        keys.append(key))
+    assert embark._escape_to_title(object(), "1", ":97") is False
+    assert keys == ["Escape"] * 3

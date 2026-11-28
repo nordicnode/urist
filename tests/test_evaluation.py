@@ -663,6 +663,156 @@ class TestReloadAnchor(unittest.TestCase):
                     self.assertFalse(eval_run._anchor_loaded())
 
 
+class TestGenerateScenario(unittest.TestCase):
+    """Offline tests for the scenario generator's pure parts
+    (record comparison, region clearing, fort-save discovery).
+    The driver itself is live-verified by running it (S1 gen 1+2)."""
+
+    def test_records_agree_identical(self):
+        import generate_scenario as gs
+        a = {"matches": 3, "citizens": 7, "drink_units": 38,
+             "year": 125, "season": "Spring", "target_x": 10,
+             "target_y": 20}
+        self.assertEqual(gs.records_agree(a, dict(a)), [])
+
+    def test_records_agree_names_differing_fields(self):
+        import generate_scenario as gs
+        a = {"matches": 3, "citizens": 7, "drink_units": 38,
+             "year": 125, "season": "Spring", "target_x": 10,
+             "target_y": 20}
+        b = dict(a, matches=5, target_y=21)
+        self.assertEqual(gs.records_agree(a, b),
+                         ["matches", "target_y"])
+
+    def test_records_agree_missing_field_differs(self):
+        import generate_scenario as gs
+        a = {"matches": 3, "citizens": 7}
+        b = {"matches": 3}
+        self.assertEqual(gs.records_agree(a, b), ["citizens"])
+
+    def test_clear_other_regions(self):
+        import generate_scenario as gs
+        with tempfile.TemporaryDirectory() as d:
+            save = Path(d) / "data" / "save"
+            for name in ("region3", "region4", "region6",
+                         "region6-00125-04-01", "current"):
+                (save / name).mkdir(parents=True)
+            gs._clear_other_regions(Path(d), 6)
+            left = sorted(p.name for p in save.iterdir())
+            self.assertEqual(left, ["current", "region6"])
+
+    def test_find_fort_save_newest(self):
+        import generate_scenario as gs
+        import os
+        with tempfile.TemporaryDirectory() as d:
+            save = Path(d) / "data" / "save"
+            old = save / "region6-00125-04-01"
+            new = save / "region6-00126-04-01"
+            old.mkdir(parents=True)
+            new.mkdir(parents=True)
+            os.utime(old, (1000000, 1000000))
+            os.utime(new, (2000000, 2000000))
+            self.assertEqual(gs._find_fort_save(Path(d), 6), new)
+
+    def test_find_fort_save_none_raises(self):
+        import generate_scenario as gs
+        with tempfile.TemporaryDirectory() as d:
+            save = Path(d) / "data" / "save"
+            save.mkdir(parents=True)
+            with self.assertRaises(SystemExit):
+                gs._find_fort_save(Path(d), 6)
+
+    def test_cli_timeout_and_reuse_world_plumbed(self):
+        # --timeout and --reuse-world must reach generate_world
+        # (S1 gen 1, 2026-11-28: -gen timed out at the 1800 s default
+        # on a quiet box, and the re-run needed both a longer timeout
+        # and reuse of the world the orphaned DF finished).
+        import generate_scenario as gs
+        from unittest import mock
+        seen = {}
+
+        def fake_gen(df_dir, region, seed, **kwargs):
+            seen.update(kwargs)
+            seen["region"] = region
+            seen["seed"] = seed
+            raise SystemExit(3)
+
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "data" / "save").mkdir(parents=True)
+            with mock.patch.object(gs.embark, "generate_world",
+                                  fake_gen):
+                with self.assertRaises(SystemExit) as cm:
+                    gs.main(["--scenario", "S1", "--region", "6",
+                             "--generation", "1", "--df-dir", d,
+                             "--timeout", "3600", "--reuse-world"])
+        self.assertEqual(cm.exception.code, 3)
+        self.assertEqual(seen["timeout"], 3600.0)
+        self.assertEqual(seen["reuse_world"], True)
+        self.assertEqual(seen["region"], 6)
+        self.assertEqual(seen["seed"], 20261127)
+
+    def test_set_rpc_port_writes_config(self):
+        # The gen DF copy was cloned from m2-embark/df (port 5001)
+        # while the script waits on 5002; the first gen-1 re-run
+        # died that way ("Listening on port 5001" in stderr.log).
+        # _set_rpc_port must point the copy at the script's port.
+        import json
+        import generate_scenario as gs
+        with tempfile.TemporaryDirectory() as d:
+            cfgdir = Path(d) / "dfhack-config"
+            cfgdir.mkdir(parents=True)
+            (cfgdir / "remote-server.json").write_text(
+                '{"allow_remote": false, "port": 5001}\n')
+            gs._set_rpc_port(Path(d), 5002)
+            got = json.loads(
+                (cfgdir / "remote-server.json").read_text())
+            self.assertEqual(got, {"allow_remote": False, "port": 5002})
+
+    def test_wait_window_polls_until_found(self):
+        # A single df_window_id check after RPC is racy (second
+        # gen-1 re-run died on it); _wait_window must retry.
+        import generate_scenario as gs
+        from unittest import mock
+        calls = {"n": 0}
+
+        def flaky(display):
+            calls["n"] += 1
+            return None if calls["n"] < 3 else "424242"
+
+        with mock.patch.object(gs.ui, "df_window_id", flaky):
+            self.assertEqual(gs._wait_window(":97", timeout=30.0),
+                             "424242")
+        self.assertEqual(calls["n"], 3)
+
+    def test_wait_window_times_out(self):
+        import generate_scenario as gs
+        from unittest import mock
+        with mock.patch.object(gs.ui, "df_window_id",
+                              lambda display: None):
+            self.assertIsNone(gs._wait_window(":97", timeout=0.5))
+
+    def test_cli_defaults_no_reuse(self):
+        # Without the flags, gen 1 regenerates with the 1800 s
+        # default — gen 2 must never silently reuse a gen-1 world.
+        import generate_scenario as gs
+        from unittest import mock
+        seen = {}
+
+        def fake_gen(df_dir, region, seed, **kwargs):
+            seen.update(kwargs)
+            raise SystemExit(3)
+
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "data" / "save").mkdir(parents=True)
+            with mock.patch.object(gs.embark, "generate_world",
+                                  fake_gen):
+                with self.assertRaises(SystemExit):
+                    gs.main(["--scenario", "S1", "--region", "6",
+                             "--generation", "2", "--df-dir", d])
+        self.assertEqual(seen["timeout"], 1800.0)
+        self.assertEqual(seen["reuse_world"], False)
+
+
 if __name__ == "__main__":
     unittest.main()
 

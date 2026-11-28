@@ -694,7 +694,11 @@ def embark(client: DFHackClient, wid: str, display: str,
             overlay_closed = False
     print(f"embark: overlay closed: {overlay_closed}", flush=True)
     for _ in range(3):
-        _keys_hold(wid, display, "e", hold=0.2, delay=0.5)
+        # Send 'e' the same way the arrow keys go (one batched
+        # xdotool call with --delay): the single-key and keydown
+        # routes both silently did nothing on the sdl12-compat path,
+        # while the batched arrow keys demonstrably move the cursor.
+        _keys_fast(wid, display, "e")
         try:
             _wait_screen(client, SCREEN_SETUP, timeout=10.0)
             break

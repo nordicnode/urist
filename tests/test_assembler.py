@@ -266,6 +266,21 @@ class TestAssemble(unittest.TestCase):
         self.assertIn("drink is falling 2.0/day", stocks)
         self.assertIn("4.5 days left", stocks)
 
+    def test_suspended_job_lists_as_blocked(self):
+        # R2-3: jobs.lua emits "suspend" (job.flags.suspend), not
+        # "suspended". The blocked-jobs section must read the real
+        # field, or a suspended job is never surfaced. (Before the
+        # fix this test failed: the section rendered no blocked
+        # line for a job with suspend=True.)
+        state = _state()
+        state["jobs"] = {"list": [
+            {"type": "Mine", "id": 1},
+            {"type": "ConstructBuilding", "id": 3, "suspend": True}],
+            "manager_orders": []}
+        text, _short = assembler._jobs(state)
+        self.assertIn("Blocked/cancelled: 1.", text)
+        self.assertIn("ConstructBuilding", text)
+
 
 class TestAccountant(unittest.TestCase):
     def test_count_is_conservative(self):

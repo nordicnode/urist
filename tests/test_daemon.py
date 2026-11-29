@@ -484,5 +484,56 @@ class PostconditionTests(unittest.TestCase):
             daemon.journal.close()
 
 
+class SuspendedJobTests(unittest.TestCase):
+    """R2-3 wiring: Daemon._diagnose_suspended_jobs journals a
+    job_stuck event for each new or changed stuck-job diagnosis,
+    and never ends the tick on a diagnosis failure."""
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def _state(self, tick=100000):
+        return {
+            "status": {"year_tick": tick},
+            "jobs": {"list": [{"id": 1, "type": "ConstructBuilding",
+                               "suspend": True,
+                               "pos": [95, 106, 175]}]},
+        }
+
+    def _job_stuck(self, daemon):
+        return [e for e in daemon.journal.recent_events()
+                if e["kind"] == "job_stuck"]
+
+    def test_diagnose_journals_new_suspended_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._diagnose_suspended_jobs(self._state())
+            stuck = self._job_stuck(daemon)
+            self.assertEqual(len(stuck), 1, stuck)
+            self.assertIn("suspended", stuck[0]["detail"])
+            self.assertIn("Construction job 1", stuck[0]["detail"])
+            self.assertEqual(stuck[0]["tick"], 100000)
+            daemon.journal.close()
+
+    def test_diagnose_does_not_rejournal_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._diagnose_suspended_jobs(self._state())
+            daemon._diagnose_suspended_jobs(self._state())
+            self.assertEqual(len(self._job_stuck(daemon)), 1)
+            daemon.journal.close()
+
+    def test_diagnose_failure_does_not_raise(self):
+        # A state with no jobs section: observe() raises, and the
+        # helper must swallow it (the tick continues).
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._diagnose_suspended_jobs(
+                {"status": {"year_tick": 100000}})
+            self.assertEqual(self._job_stuck(daemon), [])
+            daemon.journal.close()
+
+
 if __name__ == "__main__":
     unittest.main()

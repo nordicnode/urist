@@ -53,6 +53,7 @@ from .events import (
 from .planner import Journal, Planner, state_summary
 from .server import create_server
 from .store import Store, diagnose_death
+from .suspended_job import SuspendedJobDiagnoser
 from .ui import appoint_noble as ui_appoint_noble
 from .ui import create_stockpile as ui_create_stockpile
 
@@ -507,6 +508,12 @@ class Daemon:
         # the first derivation — with no entrance known the gate
         # fails closed.
         self._dig_site: Optional[dict[str, Any]] = None
+        # R2-3: one suspended-job diagnoser per daemon run, fed once
+        # per planner tick from the full paused collect. Pure state
+        # (no I/O), so it lives in __init__ next to the other
+        # per-daemon state — not in start(), which the offline tests
+        # never call.
+        self._suspended_jobs = SuspendedJobDiagnoser()
 
     # -- lifecycle -------------------------------------------------------
     def start(self) -> None:
@@ -798,6 +805,10 @@ class Daemon:
         # handled by the fix hint, not a bad build.
         self._sites_cache = sites
         self._sites_cache_at = time.monotonic()
+        # R2-3: diagnose suspended/stuck jobs from this tick's full
+        # paused collect, before the planner decides (see
+        # _diagnose_suspended_jobs).
+        self._diagnose_suspended_jobs(state)
         _from = self._placement_cache.get("from") \
             if self._placement_cache else None
         records = self.planner.tick(
@@ -1548,6 +1559,26 @@ class Daemon:
                                  "tiles_plantable"),
                              "tiles": result.detail.get("tiles")},
                 "took_ms": took_ms}
+
+    def _diagnose_suspended_jobs(self, state: dict[str, Any]) -> None:
+        """Diagnose suspended/stuck jobs from a full state (R2-3).
+
+        observe() returns only new or changed diagnoses, so a stuck
+        job is journaled once per cause, not every tick. The daemon
+        does NOT act on the diagnosis (no auto-resume, no
+        auto-cancel): it names the cause and the fix, and the model
+        decides. A diagnosis failure must not skip the tick — log
+        it and let the planner decide from the state as collected.
+        """
+        try:
+            for diagnosis in self._suspended_jobs.observe(state):
+                self.journal.log_event(
+                    "job_stuck", diagnosis["detail"],
+                    tick=state["status"]["year_tick"])
+        except Exception as exc:  # noqa: BLE001 - diagnosis is
+            # advisory; a bad state must not end the tick.
+            print(f"dfh planner: suspended-job diagnosis failed: "
+                  f"{exc}", flush=True)
 
     def _verify_task_postcondition(self, name: str,
                                    kwargs: dict[str, Any],

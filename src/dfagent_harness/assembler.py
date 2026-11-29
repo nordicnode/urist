@@ -513,9 +513,13 @@ def _jobs(state: dict[str, Any]) -> tuple[str, str]:
     # Failure feedback (never dropped): blocked/cancelled jobs
     # with their reason. The planner's decide() surfaces these;
     # the snapshot carries the count + the first few.
+    # jobs.lua emits "suspend" (job.flags.suspend); "suspended" is
+    # honoured too in case another path ever enriches the records.
+    # (R2-3: the old check read only "suspended", a field jobs.lua
+    # never emits, so this section could never fire.)
     blocked = [j for j in lst
-               if (j.get("suspended") or j.get("cancelled")
-                   or j.get("blocked"))]
+               if (j.get("suspend") or j.get("suspended")
+                   or j.get("cancelled") or j.get("blocked"))]
     if blocked:
         lines.append(f"  Blocked/cancelled: {len(blocked)}.")
         for j in blocked[:MAX_EXCEPTION_ITEMS]:

@@ -308,6 +308,30 @@ UNVERIFIED. A unit test alone is not verification (repo rule).
   rejected). If a `game_over` event is ever observed without a
   fall, or a fall without the event, that is a new gap item
   with its own evidence — not a silent extension of this one.
+
+## 8. VG-10 addendum — the fall without the event (2026-11-29)
+
+The §7 case happened, live, 2026-11-29 23:09:54–23:10:12 UTC:
+the fort fell, DF died on map unload, the daemon's RPC died
+with it, no `game_over` was ever written, and the watcher
+stayed idle while `urist-df-main` loop-failed 20 times on the
+missing `world.sav` (base folder `world.dat`-only) to
+start-limit-hit. VG-10 closes it with a second trigger in the
+watcher alone (`scripts/fort_watch.py`): DF-death evidence from
+the watcher's own observations (df-main unit `failed`, or DF
+absent a full poll interval under an active/activating unit) +
+base save `world.dat`-only + last known live fort (newest
+ticked journal row within 24 h) → preserve evidence, preserve
+the fallen save aside, restore the base from the newest dated
+backup, `reset-failed`, restart, verify the post-restore guards
+(paused; drink ≥ 10) before resuming. The N=3 guard is shared
+with the `game_over` path; a deliberate `systemctl stop`
+(unit `inactive`) never fires. Full detail, exact trigger
+conditions, and the live-proof bar are in
+`INTEGRATION-VG10.md`. `fort_reload.py`'s "journal event ONLY"
+statement in §2 / its module docstring is superseded for the
+watcher by VG-10; the LP-19 `game_over` path itself is
+unchanged.
 - **Recovery uses the daemon HTTP API with the state-dir
   token.** If the daemon's auth setup changes (token rotation,
   `--no-auth`), the watcher's resume step must be re-checked;

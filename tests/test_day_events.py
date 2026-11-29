@@ -105,6 +105,25 @@ class TestReadDayEvents(unittest.TestCase):
         self.assertEqual(out["dropped_reports"], 3)
         self.assertTrue(out["has_events"])
 
+    def test_world_announcement_popup_text_reaches_the_feed(self):
+        # LP-17: the Metfevries conquest popup is captured into the
+        # bus as a report event (announcement_popup.resolve_popup).
+        # The feed must KEEP it — before the "conquered" substring
+        # it was dropped as unrecognised noise (dropped_reports),
+        # so the diary would never have seen the conquest.
+        path = _write([
+            _event("report", 100900, text=(
+                "The hamlet of Metfevries, a half day's travel to"
+                " the northeast, has been conquered and now looks"
+                " to your thriving economy for its future"
+                " prosperity. Press Enter to close window.")),
+        ])
+        out = read_day_events(path, 125, DAY)
+        self.assertEqual(len(out["reports"]), 1)
+        self.assertIn("Metfevries", out["reports"][0])
+        self.assertIn("has been conquered", out["reports"][0])
+        self.assertEqual(out["dropped_reports"], 0)
+
     def test_year_filter_ignores_the_other_fort(self):
         path = _write([
             _event("report", 100900, year=306, text=(

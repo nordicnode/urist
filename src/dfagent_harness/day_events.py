@@ -178,6 +178,13 @@ _KEEP_SUBSTRINGS = (
     "were abducted", "has become a", "were unable to complete",
     "has been spotted", "thief", "has been wounded",
     "nothing to catch",
+    # LP-17: a world-event announcement popup ("The hamlet of
+    # Metfevries ... has been conquered ...") is captured into the
+    # bus as a report event by announcement_popup.resolve_popup.
+    # Without this the feed drops it as unrecognised noise and the
+    # diary never sees the conquest — the exact loss LP-17 exists
+    # to prevent.
+    "conquered",
 )
 _WEATHER_SUBSTRINGS = (
     "has started raining", "weather has cleared", "has started snowing",

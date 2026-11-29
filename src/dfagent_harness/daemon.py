@@ -1260,7 +1260,13 @@ class Daemon:
                                     feed_is_writable,
                                     merge_driver_record,
                                     write_ai_entry)
-                from .freepi import FreePiClient
+                # Diary (GOAL.md step 4): when a new day is sampled, the day
+                # that just ended gets its entry. Written via
+                # FreeInference (qwen3.6-35b, the live model route since
+                # 2026-11-28) — Free Pi is avoided (Mikey 2026-11-28);
+                # the Free Pi diary writes failed every tick with an
+                # SSL WRONG_VERSION_NUMBER error (live, 2026-11-29).
+                from .freeinference import FreeInferenceClient
                 prev_start = (tick // _TPD - 1) * _TPD
                 fort = (state.get("status") or {}).get("fort_name") or ""
                 year = (state.get("status") or {}).get("year") or 0
@@ -1302,7 +1308,7 @@ class Daemon:
                     self.journal.log_event(
                         "diary_error", f"diary write skipped: {why}")
                 else:
-                    write_ai_entry(FreePiClient(), feed,
+                    write_ai_entry(FreeInferenceClient(), feed,
                                    self.state_dir)
             except Exception as exc:  # noqa: BLE001 - never kill tick
                 self.journal.log_event(

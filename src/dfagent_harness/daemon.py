@@ -1778,15 +1778,36 @@ class Daemon:
     def _derive_gather_box(self, state: dict[str, Any]
                            ) -> Optional[tuple[int, ...]]:
         """The planner's gather box, derived from a shrub probe on
-        the surface (never the hardcoded GATHER_BOX). Returns None
-        when there are no shrubs or the probe fails — the planner
-        then falls back to GATHER_BOX. A paused read, no game time
-        advances."""
+        the surface (never the hardcoded GATHER_BOX). The box is the
+        11x11 rect around the richest cluster of UNMARKED brewable
+        shrubs at the surface z, scored by unmarked brewable count
+        (tie-breaks: more unmarked shrubs of any kind, then nearest
+        the fort centre) — so the planner gathers where the drink
+        plants actually are instead of re-designating the first
+        shrub in probe order (LP-4, 2026-11-29: the old code anchored
+        on shrubs[0] at min-citizen-z, re-derived identically every
+        tick, and spawned ~11 duplicate designations of the same
+        6 brewable shrubs). Returns None when there are no unmarked
+        brewable shrubs, no shrubs, or the probe fails — the planner
+        then does not gather rather than designating a stale box.
+        The surface z comes from the areas (same source as the dig
+        site); min-citizen-z is only the fallback when the areas are
+        not cached yet (a miner at z170 moved the old box into the
+        hills). A paused read, no game time advances."""
         from .actions import _run_helper
         citizens = (state.get("units") or {}).get("citizens") or []
         if not citizens:
             return None
-        surface_z = min(c["pos"][2] for c in citizens if c.get("pos"))
+        cache = getattr(self.server, "spatial_cache", None) \
+            if self.server is not None else None
+        areas = cache.get("areas") if cache else None
+        surface_z = None
+        if isinstance(areas, dict):
+            z = areas.get("surface_z")
+            if isinstance(z, int) and not isinstance(z, bool):
+                surface_z = z
+        if surface_z is None:
+            surface_z = min(c["pos"][2] for c in citizens if c.get("pos"))
         try:
             probe = _run_helper(
                 self.client, "probe_plants.lua",
@@ -1796,11 +1817,47 @@ class Daemon:
         except Exception:  # noqa: BLE001 - no box is "no gather"
             return None
         shrubs = probe.get("plants") or []
-        if not shrubs:
+        # Validate each entry (malformed-input rule): pos 3 ints,
+        # marked a bool, brewable a bool-or-absent. A malformed
+        # entry is skipped, never counted; an absent brewable flag
+        # (old probe) counts as NOT brewable — fail closed.
+        brew: list[tuple[int, int]] = []
+        unmarked: list[tuple[int, int]] = []
+        for p in shrubs:
+            if not isinstance(p, dict):
+                continue
+            pos = p.get("pos")
+            if (not isinstance(pos, (list, tuple)) or len(pos) != 3
+                    or not all(isinstance(v, int)
+                               and not isinstance(v, bool)
+                               for v in pos)):
+                continue
+            if pos[2] != surface_z:
+                continue
+            marked = p.get("marked")
+            if not isinstance(marked, bool):
+                continue
+            if not marked:
+                unmarked.append((pos[0], pos[1]))
+                if p.get("brewable") is True:
+                    brew.append((pos[0], pos[1]))
+        if not brew:
             return None
-        sx, sy = shrubs[0]["pos"][0], shrubs[0]["pos"][1]
-        return (max(0, sx - 5), max(0, sy - 5), surface_z,
-                min(191, sx + 5), min(191, sy + 5), surface_z)
+        centre = _fort_centre(areas) if isinstance(areas, dict) else None
+        best: Optional[tuple[tuple[int, int, int], tuple[int, ...]]] = None
+        for ax, ay in brew:
+            x0, y0 = max(0, ax - 5), max(0, ay - 5)
+            x1, y1 = min(191, ax + 5), min(191, ay + 5)
+            score = sum(1 for x, y in brew
+                        if x0 <= x <= x1 and y0 <= y <= y1)
+            total = sum(1 for x, y in unmarked
+                        if x0 <= x <= x1 and y0 <= y <= y1)
+            d2 = ((ax - centre[0]) ** 2 + (ay - centre[1]) ** 2
+                  if centre is not None else 0)
+            key = (score, total, -d2)
+            if best is None or key > best[0]:
+                best = (key, (x0, y0, surface_z, x1, y1, surface_z))
+        return best[1] if best is not None else None
 
     def _nobles(self) -> Optional[dict[str, Any]]:
         """The nobles probe (probe_nobles.lua), cached per planner

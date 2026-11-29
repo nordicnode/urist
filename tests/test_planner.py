@@ -110,7 +110,9 @@ class DecideDrinkTests(unittest.TestCase):
         state["stocks"]["by_material"] = [
             e for e in state["stocks"]["by_material"]
             if e.get("type") != "PLANT"]
-        decisions = decide(state)
+        # An explicit gather box: without one the planner does not
+        # gather at all (LP-4 — no stale-box fallback).
+        decisions = decide(state, gather_box=(70, 87, 175, 92, 98, 175))
         gathers = [d for d in decisions if d.goal_key == "drink:gather"]
         self.assertEqual(len(gathers), 1)
         self.assertEqual(gathers[0].action, "designate_gather")
@@ -136,9 +138,52 @@ class DecideFoodTests(unittest.TestCase):
     def test_food_critical_no_kitchen_gathers(self):
         state = load_state()
         _set_stock(state, food_units=3)
-        decisions = decide(state)
+        # An explicit gather box: without one the planner does not
+        # gather at all (LP-4 — no stale-box fallback).
+        decisions = decide(state, gather_box=(70, 87, 175, 92, 98, 175))
         gathers = [d for d in decisions if d.goal_key == "food:gather"]
         self.assertEqual(len(gathers), 1)
+
+
+class DecideGatherBoxTests(unittest.TestCase):
+    """No gather box, no gather (LP-4): the stale GATHER_BOX
+    fallback is gone, so a None gather_box must skip the gather
+    rules instead of designating the wrong fort at z42."""
+
+    def test_no_gather_box_no_drink_gather(self):
+        state = load_state()
+        _set_stock(state, drink_units=0)
+        _add_building(state, "Workshop", "Still", bid=10)
+        state["stocks"]["by_material"] = [
+            e for e in state["stocks"]["by_material"]
+            if e.get("type") != "PLANT"]
+        decisions = decide(state)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "drink:gather"])
+
+    def test_no_gather_box_no_food_gather(self):
+        state = load_state()
+        _set_stock(state, food_units=3)
+        decisions = decide(state)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "food:gather"])
+
+    def test_no_gather_box_no_barrels_when_no_brewable(self):
+        # The barrels branch must not fire on the fall-through when
+        # there is nothing to brew: with no brewable plants and no
+        # gather box, making barrels is a wasted tick.
+        state = load_state()
+        _set_stock(state, drink_units=0, barrels=0)
+        _add_building(state, "Workshop", "Still", bid=10)
+        _add_building(state, "Workshop", "Carpenters", bid=12)
+        state["stocks"]["by_material"] = [
+            e for e in state["stocks"]["by_material"]
+            if e.get("type") != "PLANT"]
+        decisions = decide(state)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "drink:barrels"])
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "drink:gather"])
 
 
 class DecideThreatTests(unittest.TestCase):

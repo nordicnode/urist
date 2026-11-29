@@ -113,8 +113,12 @@ DEFAULT_BACKOFF_S = 180.0
 #: derived from the areas by digging.derive_dig_site (the Surface
 #: area + the fort centre) and passed in as ``dig_site``; when none
 #: is available the planner does not dig rather than digging blind.
-#: Gather area (surface shrubs — phase-2 verified tiles).
-GATHER_BOX: tuple[int, ...] = (70, 87, 42, 92, 98, 42)
+#: Gather area (surface shrubs — phase-2 verified tiles): the last
+#: stale Athelunol constant, GATHER_BOX (70, 87, 42, 92, 98, 42),
+#: was removed 2026-11-29 (LP-4): the daemon derives the box from a
+#: shrub probe and passes it in as ``gather_box``; when none is
+#: available the planner does not gather rather than designating a
+#: box on the wrong fort at the wrong level.
 
 
 @dataclass
@@ -360,8 +364,9 @@ def decide(state: dict[str, Any],
     on the wrong fort is worse than not building. Callers that need
     build decisions (the offline tests) pass explicit sites.
     ``gather_box`` is the shrub-probed gather box (the daemon
-    derives it, like the dig site); when None the planner falls
-    back to GATHER_BOX. ``readiness`` is the fort-readiness dict
+    derives it, like the dig site); when None the planner does not
+    gather — no fallback to a stale box (LP-4: the old GATHER_BOX
+    fallback designated the wrong fort at z42). ``readiness`` is the
     (military._readiness_block shape: squads, forge, sealable,
     traps, weapons/armor stocked); None means "unknown, never
     zero" — until the phase-2 observation lands, the only threat
@@ -389,7 +394,7 @@ def decide(state: dict[str, Any],
         bed_origin = sites.get("bed_origin")
         farm_site = sites.get("farm_site")
         food_box = sites.get("food_stockpile_box")
-    gather = gather_box or GATHER_BOX
+    gather = gather_box
 
     def _blocked(key: str) -> bool:
         return key in blocked
@@ -538,14 +543,17 @@ def decide(state: dict[str, Any],
                     {"building_id": still["id"], "job": "brew",
                      "count": min(5, brewable)},
                     goal_key="drink:brew"))
-            elif brewable == 0:
+            elif brewable == 0 and gather is not None:
                 decisions.append(Decision(
                     1, "needs", "gather plants for brewing",
                     f"drink {drink}u (critical) and no brewable plants "
                     f"in stock — gather surface shrubs",
                     "designate_gather", {"box": list(gather)},
                     goal_key="drink:gather"))
-            elif s["barrels"] == 0:
+            elif s["barrels"] == 0 and brewable > 0:
+                # Barrels only matter when there is something to
+                # brew; with no brewable plants and no gather box
+                # the tick goes to the next-best goal instead.
                 carpenter0 = _workshop(s, "Carpenters")
                 if carpenter0 is not None:
                     decisions.append(Decision(
@@ -605,7 +613,7 @@ def decide(state: dict[str, Any],
                 {"building_id": kitchen["id"], "job": "cook",
                  "count": 2},
                 goal_key="food:cook"))
-        elif kitchen is None:
+        elif kitchen is None and gather is not None:
             decisions.append(Decision(
                 2, "needs", "gather plants for food",
                 f"food {food}u (critical) and no kitchen — gather "

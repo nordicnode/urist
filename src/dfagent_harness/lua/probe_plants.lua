@@ -47,10 +47,27 @@ local ok, err = pcall(function()
       local is_marked = b.designation[dx % 16][dy % 16].dig
         == df.tile_dig_designation.Default
       if is_marked then marked = marked + 1 end
+      -- LP-3/LP-4, 2026-11-29: the gather-box derivation needs to
+      -- know which shrubs are brewable (the fort's drink comes from
+      -- them) and which species each is, so it can pick the richest
+      -- UNMARKED brewable cluster instead of the first shrub in
+      -- probe order. The raw lookup is pcall-guarded: a plant whose
+      -- raw cannot be read reports no species and brewable=false
+      -- (fail closed — unknown is never counted as brewable).
+      local raw = nil
+      local ok_raw, raw_or_err = pcall(function()
+        return df.global.world.raws.plants.all[p.material]
+      end)
+      if ok_raw then raw = raw_or_err end
+      local species = raw and raw.id or nil
+      local brewable = raw ~= nil and raw.flags ~= nil
+        and raw.flags.DRINK == true
       plants[#plants+1] = {
         pos = dfh_arr({p.pos.x, p.pos.y, p.pos.z}),
         des = dfh_arr({dx, dy, dz}),
         marked = is_marked,
+        species = species,
+        brewable = brewable,
       }
     end
   end

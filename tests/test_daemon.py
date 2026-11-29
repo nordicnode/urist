@@ -1232,5 +1232,123 @@ class HistoryWiringTests(unittest.TestCase):
             self._close(daemon2)
 
 
+class GatherBoxTests(unittest.TestCase):
+    """_derive_gather_box (LP-4): the richest UNMARKED brewable
+    cluster at the surface z, never the first shrub in probe order,
+    never min-citizen-z, and None when nothing brewable is left
+    unmarked (so the planner skips gather instead of re-designating
+    the same marked box)."""
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _areas(self, surface_z=175):
+        return {"surface_z": surface_z,
+                "areas": [{"kind": "surface",
+                           "bbox": {"x0": 0, "y0": 0,
+                                    "x1": 192, "y1": 192}}]}
+
+    def _shrub(self, x, y, z=175, marked=False, brewable=True,
+               species="BILBERRY"):
+        return {"pos": [x, y, z], "des": [x, y, z], "marked": marked,
+                "species": species, "brewable": brewable}
+
+    def _state(self):
+        # A miner at z170 must NOT drag the box down (LP-4): the
+        # surface z comes from the areas, not min-citizen-z.
+        return {"units": {"citizens": [
+            {"pos": [97, 97, 175]}, {"pos": [60, 60, 170]}]}}
+
+    def _box(self, daemon, shrubs):
+        probe = {"ok": True, "plants": shrubs}
+        with mock.patch("dfagent_harness.actions._run_helper",
+                        return_value=probe) as run:
+            box = daemon._derive_gather_box(self._state())
+            return box, run
+
+    def test_richest_unmarked_brewable_cluster_wins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            # Cluster A first in probe order (the old code anchored
+            # on shrubs[0]); cluster B is richer and must win.
+            shrubs = [self._shrub(50, 50), self._shrub(51, 50),
+                      self._shrub(50, 51),
+                      self._shrub(100, 100), self._shrub(101, 100),
+                      self._shrub(100, 101), self._shrub(101, 101),
+                      self._shrub(102, 100), self._shrub(100, 102),
+                      self._shrub(100, 100, marked=True),
+                      self._shrub(101, 101, marked=True)]
+            box, run = self._box(daemon, shrubs)
+            self.assertEqual(box, (95, 95, 175, 105, 105, 175))
+            # The probe ran at the areas' surface z, not the
+            # miner's z170.
+            self.assertEqual(run.call_args[0][2]["z0"], 175)
+            self._close(daemon)
+
+    def test_fully_marked_returns_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            shrubs = [self._shrub(100, 100, marked=True),
+                      self._shrub(101, 100, marked=True)]
+            box, _ = self._box(daemon, shrubs)
+            self.assertIsNone(box)
+            self._close(daemon)
+
+    def test_no_brewable_returns_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            shrubs = [self._shrub(100, 100, brewable=False,
+                                  species="DIMPLE_CUP"),
+                      self._shrub(101, 100, brewable=False,
+                                  species="QUARRY_BUSH")]
+            box, _ = self._box(daemon, shrubs)
+            self.assertIsNone(box)
+            self._close(daemon)
+
+    def test_malformed_entries_skipped(self):
+        # Malformed-input rule: a bad entry never counts and never
+        # crashes the derivation; the valid brewables still win.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            shrubs = [{"pos": "bad", "marked": False,
+                       "brewable": True},
+                      {"pos": [100, 100, 175], "marked": "yes",
+                       "brewable": True},
+                      {"marked": False, "brewable": True},
+                      {"pos": [100, 100, 175], "marked": False,
+                       "brewable": "yes"},
+                      self._shrub(100, 100), self._shrub(101, 100)]
+            box, _ = self._box(daemon, shrubs)
+            self.assertEqual(box, (95, 95, 175, 105, 105, 175))
+            self._close(daemon)
+
+    def test_no_areas_falls_back_to_min_citizen_z(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            # No server: no areas, so the old min-citizen-z fallback
+            # is the only source — pinned, not preferred.
+            shrubs = [self._shrub(100, 100, z=170)]
+            with mock.patch("dfagent_harness.actions._run_helper",
+                            return_value={"ok": True,
+                                          "plants": shrubs}) as run:
+                box = daemon._derive_gather_box(self._state())
+            self.assertEqual(run.call_args[0][2]["z0"], 170)
+            self.assertEqual(box, (95, 95, 170, 105, 105, 170))
+            self._close(daemon)
+
+
 if __name__ == "__main__":
     unittest.main()

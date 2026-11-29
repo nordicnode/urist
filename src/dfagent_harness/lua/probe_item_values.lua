@@ -63,7 +63,9 @@
 -- through to the Python goods (can_trade) — see INTEGRATION.md,
 -- it needs a one-line follow-up in trade_screen.sellable before
 -- the sell list refuses on it.
--- CONTAINERS: is_container is by type (BARREL/BIN/BOX/BAG/CAGE);
+-- CONTAINERS: is_container is by type (BARREL/BIN/BOX/CAGE — there
+-- is no BAG in the 0.47.05 item_type enum; referencing it is nil
+-- and kills the whole probe with "table index is nil").
 -- empty is getContainedItems == 0. A non-empty container's value
 -- is its own only — its contents are separate IN_PLAY items with
 -- their own records.
@@ -128,7 +130,7 @@ local ok, err = pcall(function()
   end
   local CONTAINERS = {
     [df.item_type.BARREL] = true, [df.item_type.BIN] = true,
-    [df.item_type.BOX] = true, [df.item_type.BAG] = true,
+    [df.item_type.BOX] = true,
     [df.item_type.CAGE] = true,
   }
   local items = dfh_arr()

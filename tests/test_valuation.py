@@ -19,6 +19,8 @@ quality items mismatch live, this table (not the live read)
 is what needs correcting.
 """
 
+import json
+import re
 import sys
 from pathlib import Path
 
@@ -502,3 +504,27 @@ def test_probe_goods_feed_the_real_sell_list():
     # The wooden barrel is a container and empty, so it lands in
     # sell, not never_sell (no race given, so no elf refusal).
     assert result["never_sell"] == []
+
+
+def test_probe_lua_references_only_real_item_types():
+    """The probe Lua must not name an item_type that does not exist.
+
+    Regression for the live failure 2026-11-29: probe_item_values.lua
+    referenced df.item_type.BAG, which is not in the 0.47.05 enum
+    (92 types, live-verified) — the CONTAINERS table constructor
+    failed with "table index is nil" and the whole probe returned
+    ok: False. There is no Lua interpreter on this VM, so the live
+    run is the first parse; this test is the offline guard.
+    """
+    repo = Path(__file__).resolve().parent.parent
+    enums = json.loads(
+        (repo / "tests" / "fixtures"
+         / "runtime-enums-0.47.05-r8.json").read_text())
+    real = set(enums["item_types"])
+    lua = (repo / "src" / "dfagent_harness" / "lua"
+           / "probe_item_values.lua").read_text()
+    refs = set(re.findall(r"df\.item_type\.([A-Z_]+)", lua))
+    assert refs, "probe references no item types at all?"
+    assert refs <= real, (
+        f"probe names item_type values that do not exist in 0.47.05: "
+        f"{sorted(refs - real)}")

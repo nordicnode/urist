@@ -1298,3 +1298,303 @@ here is proven until the coordinator runs it live.
   report to the parent (numbers recorded there, not here).
 * NOT verified: anything live. The coordinator owns §2 above.
 
+
+---
+
+# INTEGRATION.md — trading depot site derivation (track/trading-depot-site)
+
+Depot site derivation with a wagon probe. Unblocks the R2-5 live
+probe: `plan_depot` needed candidate site dicts and nothing produced
+them. This track delivers the probe + wrapper + offline tests only.
+It does NOT wire anything into the daemon or planner, does NOT run
+against any live fort, and does NOT change `depot_site_ok` /
+`plan_depot` semantics.
+
+Status: **code complete, offline-verified only.** The Lua probe has
+never executed (no Lua interpreter exists on this VM; see §5). The
+live-proof bar in §4 is the coordinator's job.
+
+## 1. What changed, per file
+
+New files only — no existing file was modified (`git status` shows
+three untracked files; `trading.py`, `placement.py`, `daemon.py`,
+`actions.py` are untouched).
+
+- **`src/dfagent_harness/lua/probe_depot.lua`** (new, ~340 lines) —
+  the probe. One RPC call checks many candidate 5x5 rects and
+  returns per-rect: `free` (+ `problems`), `inside` (+
+  `outside_tiles`), `edge_distance`, `parking_free` (+
+  `parking_side`), `near_stockpile` (+ `stockpile_distance`),
+  `blocks_corridor` (+ `corridor_distance`), `wagon_accessible` (+
+  `wagon_path_length`, `wagon_capped`). PARAMS: `rects` (array of
+  `[x,y,z]` top-left corners), `stockpile` (`[x,y,z]` or nil),
+  `corridor` (`[[x1,y1,z1],[x2,y2,z2]]` or nil), `max_steps`
+  (optional, default 120000 BFS expansions). Prints one JSON object
+  via the usual `pcall` + `dfh_print(result)` convention; on error
+  `{ok=false, probe='depot', error=...}`.
+- **`src/dfagent_harness/depot_probe.py`** (new, ~330 lines) — the
+  Python wrapper. `probe_depot_sites(client, rects, *,
+  stockpile_pos=None, corridor=None, max_steps=None, timeout=30.0)`
+  runs the probe once via `actions._run_helper`, assembles the
+  candidates, ranks them, and returns `{"candidates", "sites_checked",
+  "legal", "map"}`. `plan_depot_from_probe(client, state, rects, ...)`
+  feeds the ranked candidates to `trading.plan_depot` and returns
+  `{"plan", "candidates", "sites_checked", "legal"}`.
+  `assemble_candidates(probe)` (pure) and
+  `rank_depot_candidates(candidates)` (pure) are separately testable.
+  `rects_from_placement_sites(sites)` extracts 5x5 rect corners from
+  `placement.find_sites` output. `DepotProbeError(ValueError)` is
+  raised for a failed or malformed probe; transport failures
+  (`DFHackError`, non-object JSON) propagate unchanged.
+- **`tests/test_depot_probe.py`** (new, 42 tests) — offline tests
+  over canned probe output with a `FakeClient` (same shape as the
+  `FakeClient` in `tests/test_actions.py`). Covers: assembly of all
+  gates, a missing gate refusing as unknown, wagon path present vs
+  absent vs BFS-capped, ranking order (legal first, then edge
+  distance, then stockpile distance; illegal fewest-refusals first),
+  `plan_depot_from_probe` buildable / no-legal-site, input
+  validation, transport-error propagation, `rects_from_placement_sites`,
+  and a 25-case malformed-input table for the probe JSON consumer
+  (non-dict, missing keys, wrong types, negative coords — per the
+  repo's malformed-input test rule).
+- **`INTEGRATION.md`** (this section).
+
+### Fail-closed rules (both layers)
+
+- Lua: a tile the probe cannot classify is blocked, never passable;
+  an out-of-bounds rect reports `inside = nil` (unknown), never
+  assumed; a BFS that hits `max_steps` reports `wagon_accessible =
+  nil` (unknown), not false; `stockpile` / `corridor` nil in PARAMS
+  means those gates are nil (unknown), never assumed near/clear.
+- Python: a gate key missing from a site becomes `None` (unknown →
+  refused by `depot_site_ok`); a gate with the wrong type, a bad
+  position, or a malformed envelope raises `DepotProbeError`
+  (absence is unknown, corruption is an error); empty rects raise
+  `ValueError` (probing nothing answers nothing).
+
+## 2. Wagon-passability rules (what the flood-fill implements)
+
+Source: DF wiki **"Wagon"** and **"Trade depot"**, read from the
+local DF wiki export (`~/workspace/df-wiki-export/dfq.py`, 2026-11-29)
+— the same export `docs/TRADING.md` cites. The movement rules are
+the classic ones applying to 0.47 as well as v50.
+
+- A wagon has a **3x3 footprint**. The flood-fill walks wagon
+  CENTERS; a center is passable only when its whole 3x3 is
+  passable (the depot-access screen shows only the center line of
+  Ws; a 3-wide path shows as 1-wide). Start nodes are the passable
+  centers in the 1-tile ring around the depot rect; the goal is any
+  center within 1 tile of the map border (its 3x3 touches the edge).
+- **Passable tile shapes** (from `df.tiletype.attrs`, same read as
+  `probe_site.lua`): `FLOOR`, `PEBBLES`, `RAMP`, `RAMP_TOP`, `SHRUB`,
+  `SAPLING`, `TWIG` (small plants are crossable, per the wiki).
+  Everything else blocks: `WALL`, `TREE` (trunk), `BOULDER`,
+  `STAIR_UP/DOWN/UPDOWN` (all stairs blocked — the down-stair-with-
+  hatch-cover exception is NOT modelled, conservative), `BROOK_BED` /
+  `BROOK_TOP`, `EMPTY` (open space), `FORTIFICATION`.
+- **Water/magma**: `designation.flow_size > 0` blocks (same read as
+  `slice.lua`).
+- **Trees**: any plant with `tree_info` set blocks its footprint
+  tiles (same classification as `probe_plants.lua`). Shrubs/grass do
+  not block.
+- **Buildings**: ANY building tile blocks, including workshops. The
+  wiki allows passable buildings (workshops, restraints), so this is
+  deliberately conservative: a route through a workshop is missed,
+  never falsely approved. Traps, doors and statues are buildings, so
+  they are covered by the same rule. Stale building occupancy (a
+  deconstructed building's flag) does NOT block the wagon path
+  (no physical obstacle) but DOES block the `free` check, because
+  `constructBuilding` refuses such a tile (same rule as
+  `probe_site.lua`).
+- **Minecart tracks**: the tiletype name contains `"Track"`
+  (`tostring(df.tiletype[tt])`, same enum read as
+  `probe_jobs_at.lua`'s `df.job_type` read). If the name cannot be
+  read the tile is blocked.
+- **Z-levels**: up a ramp when the wagon stands on a `RAMP` tile
+  with a 3-wide ramp line through it (either direction) and the tile
+  above is `FLOOR` / `PEBBLES` / `RAMP_TOP` with a passable center;
+  down a ramp when standing on the `RAMP_TOP` hole over a `RAMP`
+  tile with a 3-wide line below (wiki: "a ramp that is at least 3
+  tiles wide").
+- **Parking**: a free 3x4 rect on any side of the 5x5 (north/south
+  3-wide x 4-deep, east/west 4-wide x 3-tall), checked with the same
+  five free layers as `probe_site.lua` (shape, stale occupancy,
+  plants, units, overlapping buildings). First free side wins.
+- **Inside**: every tile's `designation.outside` false (the same
+  read `probe_site.lua`'s cover summary uses).
+- **Edge distance**: `min(x, y, x_count-(x+5), y_count-(y+5))` for
+  the rect; `depot_site_ok` enforces >= 10.
+- **Near stockpile**: Chebyshev distance from the rect centre to
+  `PARAMS.stockpile` <= **20 tiles** (`NEAR_TILES`). A judgement
+  call, not a doc number — TRADING.md says "near" without a
+  distance. The Python module mirrors it as
+  `NEAR_STOCKPILE_TILES = 20`; keep the two in sync.
+- **Blocks corridor**: any rect tile within **1 tile** of the
+  corridor centreline segment (the 3-wide corridor band). Also a
+  judgement call; same reasoning as above.
+
+### Known limits (all fail closed — see §1)
+
+- **3x2 diagonal ramp tunnels are NOT modelled.** The wiki says
+  wagons can climb them with parts clipping inside walls. A depot
+  whose only wagon route is such a tunnel is refused by this probe,
+  never falsely approved.
+- **Drained murky-pool / river floors are NOT detected.** They look
+  like ordinary floor to this probe. Rare on a wagon route; the live
+  caravan is the arbiter.
+- **The natural-land edge-spawn rule is NOT modelled.** Wagons will
+  not appear on non-natural surface tiles at a map edge (e.g. a
+  "bridge to nowhere"). Edge-reached is any border tile; the live
+  caravan is the arbiter.
+- **DFHack exposes no wagon-path query.** `dfhack.maps.canWalkBetween`
+  is dwarf pathfinding (1-wide, stairs allowed) and cannot prove a
+  wagon route — that is why the flood-fill exists. If a future
+  DFHack adds one, the probe should prefer it and keep the
+  flood-fill as a cross-check.
+- The `free` check duplicates `probe_site.lua`'s five layers
+  (helpers are standalone chunks); keep the two in sync.
+
+## 3. Wiring the coordinator must do
+
+Do NOT wire this in this track. The coordinator's steps:
+
+1. **Candidate rects.** In the daemon (or a planner rule consuming
+   the trading cache), call `placement.find_sites(client,
+   kind="depot", width=5, height=5, centre=..., surface_z=...,
+   from_pos=..., ctx=ctx)` — it returns verified-free 5x5 rects
+   near the fort centre, scored. Extract corners with
+   `depot_probe.rects_from_placement_sites(result["sites"])`.
+   `ctx` is the `placement.ScoreContext` from
+   `build_score_context(state, ...)` (daemon `_derive_sites` /
+   `get_placement` already build it).
+2. **Stockpile position.** `ctx.stockpiles` (derived from the
+   state's buildings section, which carries Stockpile rects)
+   holds every stockpile. The coordinator names the trade stockpile
+   (the one holding trade goods) and passes its centre as
+   `stockpile_pos`. If no trade stockpile is known yet, pass `None`:
+   every site is then refused (fail closed) until one is named —
+   do NOT guess a stockpile.
+3. **Corridor.** `ctx.entrance` is the planned fort entrance and
+   `ctx.centre` the fort centre. Pass
+   `corridor=[list(entrance), [centre_x, centre_y, depot_z]]`.
+   If the entrance is unknown, pass `None` (refused until known).
+4. **Plan.** `out = depot_probe.plan_depot_from_probe(client, state,
+   rects, stockpile_pos=..., corridor=...)`. The `state` is the
+   observe state (stocks + buildings sections), the same shape
+   `trading.plan_depot` already takes. The natural home for this
+   call is `daemon._compute_trading` (`daemon.py` ~line 2840),
+   where the comment at ~line 2860 says the depot decision needs
+   exactly this derivation — or the planner rule that consumes the
+   trading cache. Either way, the result belongs in the trading
+   cache / snapshot Trade section next to the buy list, so
+   `plan_depot`'s refusals are visible to the model.
+5. **Build.** When `out["plan"]["buildable"]` is true:
+   `actions.build_depot(client, tuple(out["plan"]["site"]["pos"]),
+   material=out["plan"]["material"]["stock"])`. `build_depot`
+   re-probes the 5x5 free check and the material, places via
+   `act_build.lua` (type `TradeDepot`), and waits for the
+   `ConstructBuilding` job — see `actions.py` ~line 1335 and
+   `TRADING.md` §8.1. Exactly one depot is ever built;
+   `plan_depot` refuses when a `TradeDepot` already exists.
+
+## 4. Live-proof bar (coordinator, on the scratch fort)
+
+None of this is done yet. The bar, in order:
+
+1. **Probe runs.** Run `probe_depot.lua` against the scratch fort
+   (via `probe_depot_sites` with rects from `find_sites`, or a
+   scratch RPC call): expect `{ok: true, probe: 'depot'}` with one
+   site entry per rect and every gate populated (no `null` where
+   the stockpile/corridor were supplied). An `ok: false` result
+   carries the Lua error string — fix the Lua, do not work around
+   it in Python.
+2. **Site derived live.** `plan_depot_from_probe` returns a plan
+   with `buildable == true` on the scratch fort: a legal site
+   exists, no depot exists yet, and a material is available.
+   Record the site pos, `wagon_path_length`, `parking_side`, and
+   `edge_distance` in the coordinator log.
+3. **Build.** `build_depot` places the depot at the planned pos
+   and the `ConstructBuilding` job completes (depot present in the
+   buildings section afterwards). This is the R2-5 unblock.
+4. **Wagon path is real.** The flood-fill is an approximation (§2
+   limits). Two checks: (a) cross-check the reported path against
+   the in-game depot-access screen for the built depot
+   ("depot accessible" shown); (b) the eventual caravan arrival
+   (R2-5 probe) — a wagon reaching the depot is the final proof the
+   flood-fill is right, and a bypass is proof it is wrong. If the
+   caravan bypasses, re-probe and compare the reported
+   `wagon_path_length` / route against the map before changing the
+   flood-fill.
+5. **Spot-check the blockers (cheap, worth doing).** On the scratch
+   fort, confirm the probe reports `wagon_accessible == false`
+   for a rect whose only approach crosses a trap, a stair, and a
+   minecart track respectively (place each, re-probe, remove). The
+   track case matters most: the `"Track"` tiletype-name check is
+   the least certain API read in the probe.
+
+## 5. Verification done on this track (offline only)
+
+- Full offline suite, exact AGENTS.md invocation (ignore
+  `*_live.py`, deselect the six live classes by name):
+  **2207 passed, 2 skipped, 13 deselected, 232 subtests passed**
+  in ~149s. `tests/test_depot_probe.py` alone: **42 passed**.
+- `ruff check` on the two new Python files: **clean**.
+- No live game, daemon, M1 driver, RPC, `generate_scenario`, or
+  `screen_seeds` was run. The Lua file was **not executed**: no Lua
+  interpreter exists on this VM (no `lua`/`luajit`/`luac`, no
+  `lupa`), so the only Lua check was a bracket/keyword balance
+  pass (braces/parens/brackets balanced; `end` count matches
+  `function`+`if`+`for`+`while`; `then` matches `if`+`elseif`).
+  Treat the first live run (§4 step 1) as the Lua syntax check.
+- Pre-push self-review gate (AGENTS.md): this track does not push.
+  The gate still applies to the coordinator's push of this work:
+  re-read the diff as a critic before pushing. Self-review notes
+  from this track: (a) the `and/or` Lua idiom was caught and fixed
+  for `site.inside` (a real `false` must not collapse to `nil`);
+  (b) `assemble_candidates` converts gate type errors to
+  `DepotProbeError` but lets position errors raise raw `TypeError`
+  / `ValueError` — both are `ValueError`-family for callers, and
+  the tests pin the behaviour; (c) `probe_depot_sites` calls
+  `depot_site_ok` a second time to count legal sites — wasteful
+  but harmless, and it keeps the count derived from the same
+  verdicts the ranking used.
+
+## 6. Findings for the coordinator (no behaviour changed)
+
+No bug was found in `depot_site_ok` / `plan_depot` — per the task,
+nothing there was changed. Three design notes, for the coordinator
+to decide (not this track):
+
+1. **Chicken-and-egg on the trade stockpile.** `depot_site_ok`
+   requires `near_stockpile == True`, so a fort with no trade
+   stockpile yet can never get a buildable depot plan. That is the
+   intended fail-closed posture, but it means the trade stockpile
+   must be created (and named to the probe) before the depot plan
+   can succeed. If the intended flow is "depot first, stockpile
+   after", `plan_depot` needs a deliberate relaxation — not a
+   silent one here.
+2. **No wagon re-check at build time.** `build_depot` re-probes
+   the 5x5 free check and the material, but it does not re-check
+   wagon access. If the fort changes between plan and build (a
+   trap built on the route, a door installed), the depot could be
+   built inaccessible. Consider re-running the probe (or at least
+   the wagon leg) inside `build_depot` before placing, or document
+   that the plan must be fresh.
+3. **Ranking tie-break is a judgement call.** Legal sites rank by
+   edge distance ascending (shortest wagon haul), then stockpile
+   distance, then position. Nothing in TRADING.md orders legal
+   sites; the alternative (closest to the stockpile first) is
+   equally defensible. If the first live depot ends up in an odd
+   spot, this is the knob.
+
+## 7. Follow-ups
+
+- Live-proof bar (§4) on the scratch fort; then the R2-5 live
+  probe (caravan reaching the depot).
+- If the track-name check (§4 step 5) fails, fix the minecart-track
+  detection in the probe — do not weaken the tile test to pass.
+- `NEAR_TILES = 20` and the 1-tile corridor band are tunable
+  judgement calls (§2); revisit if live sites rank oddly.
+- The flood-fill's 3x2 ramp-tunnel and drained-pool gaps (§2) are
+  accepted limits; only revisit if a live caravan bypasses a site
+  this probe approved.

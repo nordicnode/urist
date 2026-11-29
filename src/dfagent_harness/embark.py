@@ -699,6 +699,20 @@ def embark(client: DFHackClient, wid: str, display: str,
         except Exception:  # noqa: BLE001 - best-effort check
             overlay_closed = False
     print(f"embark: overlay closed: {overlay_closed}", flush=True)
+    # Diagnostic: log the cursor + rect + screen before the embark
+    # confirm, so a rejected match shows exactly what the game
+    # thought the selection was (S2 gen1 run 10, 2026-11-28: the Lua
+    # feed fired with no error and 'e' was swallowed, with no state
+    # logged before the tries — the rect was (34,23) but nothing
+    # said whether the cursor agreed or the screen was ready).
+    try:
+        _pre = probe_embark(client, timeout=timeout)
+        if _pre.get("ok"):
+            print(f"embark: pre-confirm cursor={_pre.get('cursor')} "
+                  f"rect_min={_pre.get('rect_min')} "
+                  f"screen={_screen_name(client)!r}", flush=True)
+    except Exception:  # noqa: BLE001 - diagnostic only
+        pass
     # Embark by feeding the interface key straight to the viewscreen
     # (DFHack simulateInput): no X11 key, so the sdl12-compat path
     # cannot swallow it. Fall back to the xdotool 'e' (which works
@@ -1207,17 +1221,44 @@ def embark_site(client: DFHackClient, df_dir: Path, wid: str,
     # with the overlay open, but the rect keys do not.
     _keys_one(wid, display, "q", delay=0.5)
     time.sleep(1.0)
-    target = matches[0]
-    move_cursor_to(client, wid, display, target["x"], target["y"],
-                   timeout=timeout)
-    # Position the rect by Lua (set_rect): the keys-only move_rect_to
-    # stalls on long moves (the rect keys do not move the rect after
-    # a Lua write / over distance — verified live 2026-11-27). The
-    # Lua write is verified by probe, and ``e`` in embark() is the
-    # real acceptance test.
-    set_rect(client, wid, display, target["x"], target["y"],
-             timeout=timeout)
-    fort = embark(client, wid, display, timeout=timeout)
+    # Try matches in order (up to 3): the embark screen can reject a
+    # match's rect without saying why (the Lua feed fires, 'e' is
+    # swallowed, the screen never changes — seen live on S2 gen1
+    # run 10, 2026-11-28, where matches[0] at (34,23) was rejected
+    # by both paths). A rejected match is not a failed run; the next
+    # match may embark fine. Each attempt re-moves the cursor and
+    # re-sets the rect, so a stale rect from a failed match cannot
+    # leak into the next try.
+    last_err: Optional[Exception] = None
+    fort: Optional[dict[str, Any]] = None
+    target: Optional[dict[str, int]] = None
+    for _attempt, _target in enumerate(matches[:3]):
+        target = _target
+        print(f"embark_site: trying match {_attempt + 1}/"
+              f"{min(3, len(matches))} at "
+              f"({target['x']},{target['y']})", flush=True)
+        try:
+            move_cursor_to(client, wid, display, target["x"],
+                           target["y"], timeout=timeout)
+            # Position the rect by Lua (set_rect): the keys-only
+            # move_rect_to stalls on long moves (the rect keys do not
+            # move the rect after a Lua write / over distance —
+            # verified live 2026-11-27). The Lua write is verified by
+            # probe, and ``e`` in embark() is the real acceptance
+            # test.
+            set_rect(client, wid, display, target["x"], target["y"],
+                     timeout=timeout)
+            fort = embark(client, wid, display, timeout=timeout)
+            break
+        except EmbarkError as exc:
+            print(f"embark_site: match at ({target['x']},"
+                  f"{target['y']}) rejected: {exc}", flush=True)
+            last_err = exc
+            continue
+    if fort is None or target is None:
+        raise EmbarkError(
+            f"embark_site: all {min(3, len(matches))} matches "
+            f"rejected (last: {last_err})")
     fort["matches"] = count
     fort["target"] = target
     fort["scanned"] = len(matches)

@@ -592,3 +592,69 @@ def test_generate_world_keeps_explicit_video_driver(monkeypatch,
     res = embark.generate_world(tmp_path, 6, 20261128)
     assert res["ok"] is True
     assert calls["env"]["SDL_VIDEODRIVER"] == "wayland"
+
+
+def _embark_site_mocks(monkeypatch, matches, embark_side_effect):
+    """Mock the helpers behind embark_site: fileresult, finder keys,
+    scan, cursor/rect moves, and the embark itself."""
+    monkeypatch.setattr(embark, "run_fileresult",
+                        lambda *a, **k: 6)
+    monkeypatch.setattr(embark, "_keys_one",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(embark, "scan_matches",
+                        lambda *a, **k: list(matches))
+    moved = []
+
+    def fake_move_cursor(client, wid, display, x, y, timeout=30.0):
+        moved.append((x, y))
+        return {"ok": True, "cursor": {"x": x, "y": y}}
+
+    monkeypatch.setattr(embark, "move_cursor_to", fake_move_cursor)
+    monkeypatch.setattr(embark, "set_rect",
+                        lambda *a, **k: {"ok": True})
+    calls = {"n": 0}
+
+    def fake_embark(client, wid, display, timeout=30.0):
+        calls["n"] += 1
+        effect = embark_side_effect[calls["n"] - 1]
+        if isinstance(effect, Exception):
+            raise effect
+        return effect
+
+    monkeypatch.setattr(embark, "embark", fake_embark)
+    monkeypatch.setattr(embark.time, "sleep", lambda s: None)
+    return moved, calls
+
+
+def test_embark_site_retries_next_match(monkeypatch, tmp_path):
+    # S2 gen1 run 10 (2026-11-28, local): matches[0] at (34,23) was
+    # rejected by both the Lua feed and 'e' with no reason given.
+    # embark_site must try the next match instead of dying.
+    matches = [{"x": 34, "y": 23}, {"x": 35, "y": 24},
+               {"x": 36, "y": 25}]
+    moved, calls = _embark_site_mocks(
+        monkeypatch, matches,
+        [embark.EmbarkError("rejected"),
+         {"ok": True, "citizens": 7}])
+    fort = embark.embark_site(None, tmp_path, "1", ":97")
+    assert fort["target"] == {"x": 35, "y": 24}
+    assert fort["matches"] == 6
+    assert fort["scanned"] == 3
+    assert moved == [(34, 23), (35, 24)]
+    assert calls["n"] == 2
+
+
+def test_embark_site_all_matches_rejected_raises(monkeypatch, tmp_path):
+    # Every match rejected: the error must name how many were tried
+    # and carry the last rejection, not just the first.
+    matches = [{"x": 34, "y": 23}, {"x": 35, "y": 24}]
+    moved, calls = _embark_site_mocks(
+        monkeypatch, matches,
+        [embark.EmbarkError("rejected 1"),
+         embark.EmbarkError("rejected 2")])
+    with pytest.raises(embark.EmbarkError) as excinfo:
+        embark.embark_site(None, tmp_path, "1", ":97")
+    assert "all 2 matches rejected" in str(excinfo.value)
+    assert "rejected 2" in str(excinfo.value)
+    assert moved == [(34, 23), (35, 24)]
+    assert calls["n"] == 2

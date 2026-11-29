@@ -37,16 +37,15 @@ if ! sudo apt-get install -y xvfb x11-apps imagemagick xdotool \
   echo "apt install failed (locked?) — continuing with cached libs"
 fi
 
-# 1a. xdotool/scrot fallback (2026-11-26): if apt could not install
-#     them, extract the already-cached .debs into scratch/tools.
+# 1a. xdotool fallback (2026-11-26): if apt could not install
+#     it, extract the already-cached .debs into scratch/tools.
 #     Idempotent. Consumers (ui.py, shot.sh, dfh.py) resolve bare
-#     `xdotool`/`scrot` via PATH, so source scratch/tools-env.sh (or
+#     `xdotool` via PATH, so source scratch/tools-env.sh (or
 #     export its PATH/LD_LIBRARY_PATH) before driving the game.
-if ! command -v xdotool >/dev/null 2>&1 \
-    || ! command -v scrot >/dev/null 2>&1; then
+if ! command -v xdotool >/dev/null 2>&1; then
   TOOLS="$HARNESS/scratch/tools"
   mkdir -p "$TOOLS"
-  for spec in "xdotool_:xdotool" "scrot_:scrot" "libxdo3_:libxdo3" \
+  for spec in "xdotool_:xdotool" "libxdo3_:libxdo3" \
               "libxtst6_:libxtst6" "libimlib2t64_:libimlib2"; do
     deb="${spec%%:*}"; dir="${spec##*:}"
     f=$(ls /var/cache/apt/archives/${deb}*.deb 2>/dev/null | head -1 || true)
@@ -63,10 +62,10 @@ if ! command -v xdotool >/dev/null 2>&1 \
   cat > "$TOOLS-env.sh" <<EOF
 # Sourced by callers that drive DF while apt packages are missing
 # (post-reboot, before the system replay restores them).
-export PATH="$TOOLS/xdotool/usr/bin:$TOOLS/scrot/usr/bin:\$PATH"
+export PATH="$TOOLS/xdotool/usr/bin:\$PATH"
 export LD_LIBRARY_PATH="$TOOLS/libxdo3/usr/lib/x86_64-linux-gnu:$TOOLS/libxtst6/usr/lib/x86_64-linux-gnu:$TOOLS/libimlib2/usr/lib/x86_64-linux-gnu\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 EOF
-  echo "xdotool/scrot missing system-wide; extracted to $TOOLS (source $TOOLS-env.sh)"
+  echo "xdotool missing system-wide; extracted to $TOOLS (source $TOOLS-env.sh)"
 fi
 
 # 1b. Autosave (2026-11-26): a VM replacement wiped ~2 months of play

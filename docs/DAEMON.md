@@ -28,10 +28,10 @@ cd ~/workspace/df-agent-harness
   probe, poller skips) and resumes when DF is back on the map — but it
   does NOT reinstall the watcher into a relaunched DF on its own;
   restart the daemon after a reload.
-- After a VM/cell reboot, apt packages (xdotool, scrot, SDL/GL libs)
+- After a VM/cell reboot, apt packages (xdotool, SDL/GL libs)
   are gone until the system package replay restores them.
   `scripts/recover.sh` handles it: the apt step is non-fatal, and
-  xdotool/scrot are extracted from cached .debs into
+  xdotool is extracted from cached .debs into
   `scratch/tools/` (source `scratch/tools-env.sh` for PATH/LD_LIBRARY_PATH)
   and the SDL/GL libs into `scratch/deblibs/` (LD_LIBRARY_PATH).
   The daemon resolves bare `xdotool` via PATH, so start it with that

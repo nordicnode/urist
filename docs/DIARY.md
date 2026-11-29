@@ -22,6 +22,13 @@ same feed construction. The validator
 (`hidden_files/validate_diary.py` in the goal workspace) checks every
 checkable number and name against the feed.
 
+## Model presentation
+
+The diary is output-only: entries never go on the per-tick snapshot.
+The model reads them on demand with `GET /v1/diary`, and the write
+path feeds it the last few entries for continuity when it writes the
+next one.
+
 ## The gate
 
 No diary entry lands without both: the validator passing on all

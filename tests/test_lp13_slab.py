@@ -61,6 +61,14 @@ class TestParseGhostAnnouncement(unittest.TestCase):
                 "Lòr Mebzuthkin, Ghostly Carpenter has risen and "
                 "is haunting the fortress!"),
             "Lòr Mebzuthkin")
+        # The follow shape (live journal, 2026-11-29): Lòr has no
+        # rise announcement in the journal, only "is following"
+        # reports — the same name, the same extraction.
+        self.assertEqual(
+            parse_ghost_announcement(
+                "Lòr Mebzuthkin, Ghostly Carpenter is following "
+                "Litast Aknûnònul, Planter!"),
+            "Lòr Mebzuthkin")
 
     # Malformed-input table: untrusted report text must return
     # None, never raise, never invent a name.

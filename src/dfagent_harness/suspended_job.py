@@ -164,6 +164,11 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     ("PlantSeeds", None): "PLANT",
     ("PrepareMeal", None): "COOK",
     ("MakeBarrel", None): "CARPENTER",
+    # LP-13: memorial slabs. MASONRY -> MASON (unit_labors[14]);
+    # DETAILSTONE is a skill only (job_skills[4]) — the labor for
+    # engraving is DETAIL (unit_labors, "stone detailing").
+    ("ConstructSlab", None): "MASON",
+    ("EngraveSlab", None): "DETAIL",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT"): "BREWER",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT_GROWTH"): "BREWER",
     ("CustomReaction", "MAKE WOODEN BED"): "CARPENTER",
@@ -231,6 +236,13 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     ("CustomReaction", "MAKE WOODEN CABINET"): [("wood_units", 1, "1 wood")],
     ("PrepareMeal", None): [("food_stacks", 2, "2 distinct food stacks")],
     ("MakeBarrel", None): [("wood_units", 1, "1 wood")],
+    # LP-13: memorial slabs. ConstructSlab takes 1 stone; the
+    # engraving takes the slab itself ("SLAB" is not a
+    # stocks-section key — see materials._SLAB_1 — so the
+    # no-material check skips it as unknown; the planner gates the
+    # engrave on items_by_type SLAB > 0 instead).
+    ("ConstructSlab", None): [("stone_units", 1, "1 stone")],
+    ("EngraveSlab", None): [("SLAB", 1, "1 slab in stock")],
 }
 
 #: Causes, in the order they are checked. The first match wins.

@@ -14,12 +14,18 @@ local ok, err = pcall(function()
   local livestock = dfh_arr()
   local citizen_pos = dfh_arr()
   -- Compact record for a non-citizen unit (design §4.1): five
-  -- fields, ~15 tokens each.
+  -- fields, ~15 tokens each. LP-13 (D1): the profession rides
+  -- along so find_ghosts can see a ghost — a ghost is not a
+  -- citizen (isCitizen is false for the dead), so without this
+  -- the compact record has no profession and the ghost is
+  -- invisible to the harness. Additive field, the reconciliation
+  -- invariant is untouched.
   local function compact(u, kind, role)
     return {
       id = u.id,
       name = dfhack.TranslateName(dfhack.units.getVisibleName(u)),
       race = dfhack.units.getRaceName(u),
+      profession = dfhack.units.getProfessionName(u),
       pos = dfh_arr({u.pos.x, u.pos.y, u.pos.z}),
       kind = kind, role = role,
     }

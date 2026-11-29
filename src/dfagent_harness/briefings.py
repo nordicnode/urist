@@ -174,6 +174,38 @@ BRIEFINGS: dict[str, dict[str, str]] = {
                  "dwarves work slowly, grow unhappy, and "
                  "eventually die."),
     },
+    "distress": {
+        "what": ("A citizen is past a distress line — starving, "
+                 "thirsty, miserable, or wounded. Distress is the "
+                 "fort's early warning: it precedes tantrums, "
+                 "madness, and dwarf-on-dwarf killing."),
+        "matters": ("Whether drink and food stocks are holding, "
+                    "and how many citizens are affected. Chronic "
+                    "stress from an earlier shortage outlives the "
+                    "shortage itself."),
+        "options": ("Fix the stocks first (brew, cook, gather). "
+                    "There is no hospital zone yet; a wounded "
+                    "dwarf gets no treatment beyond rest."),
+        "cost": ("Ignoring distress risks a tantrum spiral: one "
+                 "berserk dwarf can kill others, and each death "
+                 "stresses the survivors further."),
+    },
+    "ghost": {
+        "what": ("A ghost haunts the fort — a citizen who died "
+                 "without a memorial. Ghosts follow the living, "
+                 "frighten them, and never leave on their own."),
+        "matters": ("Only a memorial slab laid to rest ends it. "
+                    "The slab is made at a mason's workshop from "
+                    "stone, engraved with the ghost's name, and "
+                    "placed as a memorial."),
+        "options": ("Build a mason's workshop if there is none, "
+                    "make a slab, engrave it for the ghost, and "
+                    "place the memorial. The ghost must be named "
+                    "— a blank slab does not lay them to rest."),
+        "cost": ("Ignoring a ghost keeps frightening dwarves and "
+                 "adds stress to a fort that may already be on "
+                 "the edge."),
+    },
 }
 
 # Cache of wiki references per event kind (the wiki is static).

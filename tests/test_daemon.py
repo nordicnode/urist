@@ -1517,6 +1517,11 @@ class DigSiteTests(unittest.TestCase):
             self._close(daemon)
 
     def test_room_exhausted_when_centre_open(self):
+        # LP-13: a dug-out z174 room no longer returns None — the
+        # site comes back marked deep, and the planner's deep
+        # branch carries the stair column down to z173 for stone.
+        # The deep stage starts unclaimed (None) until its first
+        # dig job is seen in the jobs list.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             daemon.server = mock.Mock()
@@ -1533,7 +1538,10 @@ class DigSiteTests(unittest.TestCase):
                     mock.patch(
                         "dfagent_harness.digging.derive_room_box",
                         return_value=(94, 96, 174, 98, 98, 174)):
-                self.assertIsNone(daemon._derive_dig_site(self._state()))
+                site = daemon._derive_dig_site(self._state())
+            self.assertIsNotNone(site)
+            self.assertTrue(site.get("deep"))
+            self.assertIsNone(site.get("deep_stage"))
             self._close(daemon)
 
     def test_no_rectangle_means_exhausted(self):

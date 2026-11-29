@@ -1083,6 +1083,44 @@ def _check_task_make_barrel(kwargs: dict[str, Any],
         f"job is queued")
 
 
+def _check_task_make_slab(kwargs: dict[str, Any],
+                          before: dict[str, Any],
+                          after: dict[str, Any]) -> Verdict:
+    # LP-13: ConstructSlab is job_type 209, a plain job (no
+    # reaction). Same shape as make_bed: the queued job is the
+    # effect, else the SLAB item count must have risen.
+    _optional_int(kwargs, "count", 1)
+    if _task_job_present(after, 209, None):
+        return _pass("make-slab job queued")
+    slabs_before = _item_units(before, "SLAB")
+    slabs_after = _item_units(after, "SLAB")
+    if slabs_before is None or slabs_after is None:
+        return _cannot("one of the states has no items section")
+    if slabs_after > slabs_before:
+        return _pass(f"slab made: SLAB items {slabs_before} -> "
+                     f"{slabs_after}")
+    return _fail(
+        f"expected a slab to be made, but SLAB items went "
+        f"{slabs_before} -> {slabs_after} and no make-slab job is "
+        f"queued")
+
+
+def _check_task_engrave_slab(kwargs: dict[str, Any],
+                             before: dict[str, Any],
+                             after: dict[str, Any]) -> Verdict:
+    # LP-13: EngraveSlab is job_type 210, a plain job. The queued
+    # job is the verifiable effect — the items section cannot tell
+    # a blank slab from an engraved one, so a finished engraving
+    # with no queued job is unverifiable here (the daemon counts
+    # completed slab:engrave decisions from the journal instead).
+    _optional_int(kwargs, "count", 1)
+    if _task_job_present(after, 210, None):
+        return _pass("engrave-slab job queued")
+    return _cannot(
+        "engraved slabs cannot be read from state — the items "
+        "section cannot tell blank from engraved")
+
+
 def _check_task_gather(kwargs: dict[str, Any],
                        before: dict[str, Any],
                        after: dict[str, Any]) -> Verdict:
@@ -1203,6 +1241,8 @@ _CHECKS: dict[str, Any] = {
     "task:cook": _check_task_cook,
     "task:make_bed": _check_task_make_bed,
     "task:make_barrel": _check_task_make_barrel,
+    "task:make_slab": _check_task_make_slab,
+    "task:engrave_slab": _check_task_engrave_slab,
     "task:gather": _check_task_gather,
     "task:farm": _check_task_farm,
     "task:stock_drink": _check_task_stock_drink,

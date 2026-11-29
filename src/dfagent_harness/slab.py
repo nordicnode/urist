@@ -90,8 +90,15 @@ SLAB_JOB_SPECS: dict[str, dict[str, Any]] = {
 GHOST_PROFESSION_PREFIX = "Ghostly "
 
 #: "<name>, Ghostly <profession> has risen and is haunting ..."
+#: or "<name>, Ghostly <profession> is following <dwarf> ..."
+#: — the rise announcement and the follow reports both name the
+#: ghost before ", Ghostly ". The follow shape matters: Lòr
+#: Mebzuthkin has NO rise announcement in the journal (his rise
+#: predates it) — only 7 "is following" reports (verified live
+#: 2026-11-29). Without the second alternative he is invisible
+#: to the journal seed.
 _GHOST_ANNOUNCEMENT = re.compile(
-    r"^(.+?), Ghostly .+ has risen and is haunting")
+    r"^(.+?), Ghostly .+ (?:has risen and is haunting|is following)")
 
 
 def parse_ghost_announcement(text: Any) -> Optional[str]:

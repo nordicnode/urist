@@ -455,14 +455,16 @@ class TestTablesGrounded(unittest.TestCase):
         from dfagent_harness.actions import JOB_SPECS
 
         skill_to_labor = {"BREWING": "BREWER", "CARPENTRY": "CARPENTER",
-                          "COOK": "COOK"}
+                          "COOK": "COOK", "MASONRY": "MASON",
+                          "DETAILSTONE": "DETAIL"}
         for _name, spec in JOB_SPECS.items():
             reaction = spec.get("reaction_name")
             skill = spec.get("skill")
             expected = skill_to_labor[skill]
             if reaction is None:
                 # Plain job (cook): keyed by type.
-                job_type = {115: "PrepareMeal"}.get(spec["job_type"])
+                job_type = {115: "PrepareMeal", 209: "ConstructSlab",
+                            210: "EngraveSlab"}.get(spec["job_type"])
                 got = suspended_job._JOB_LABOR.get((job_type, None))
             else:
                 got = suspended_job._JOB_LABOR.get(
@@ -478,7 +480,8 @@ class TestTablesGrounded(unittest.TestCase):
         for name, spec in JOB_SPECS.items():
             reaction = spec.get("reaction_name")
             if reaction is None:
-                job_type = {115: "PrepareMeal"}.get(spec["job_type"])
+                job_type = {115: "PrepareMeal", 209: "ConstructSlab",
+                            210: "EngraveSlab"}.get(spec["job_type"])
                 mine = suspended_job._JOB_MATERIALS.get((job_type, None))
             else:
                 mine = suspended_job._JOB_MATERIALS.get(

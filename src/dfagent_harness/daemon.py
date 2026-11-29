@@ -243,6 +243,12 @@ TASK_DEFS: dict[str, dict[str, Any]] = {
                  "need": "carpenter", "wait_job": "CustomReaction"},
     "make_barrel": {"action": "queue_job", "job": "make_barrel",
                     "need": "carpenter", "wait_job": "CustomReaction"},
+    # LP-13: memorial slabs (mason's workshop; the planner rule is
+    # the primary route, these let the model run them as tasks).
+    "make_slab": {"action": "queue_job", "job": "make_slab",
+                  "need": "mason", "wait_job": "ConstructSlab"},
+    "engrave_slab": {"action": "queue_job", "job": "engrave_slab",
+                     "need": "mason", "wait_job": "EngraveSlab"},
     "gather": {"action": "designate_gather",
                "need": None, "wait_job": "GatherPlants"},
     "farm": {"action": "set_farm_crop",
@@ -505,6 +511,11 @@ class Daemon:
         # Store per daemon; the HTTP server reuses it (daemon.store).
         self.store = Store(self.state_dir / "world.db")
         self._deaths_recorded: set[int] = set()
+        # LP-13: ghost names seeded from the bus journal at start
+        # (report events naming a risen ghost); the live observe
+        # state refreshes them each tick. Empty until start().
+        self._ghost_names: set[str] = set()
+        self._ghosts_cache: list[dict[str, Any]] = []
         self.server = None
         self._stop = threading.Event()
         # stop() idempotency, separate from _stop: the SIGTERM
@@ -669,6 +680,39 @@ class Daemon:
             # is per unit id.
             for death in backfilled:
                 self._deaths_recorded.add(death.unit_id)
+        # LP-13: seed known ghost names from the bus journal, so
+        # the slab route can name the ghost even before the Lua
+        # profession read (D1) observes it live. Ghost-rise
+        # announcements are report events ("<name>, Ghostly <job>
+        # is following ..."); the names come from the game's own
+        # reports, never a hardcoded string. Best-effort: a corrupt
+        # journal line must not kill daemon start.
+        try:
+            from .slab import parse_ghost_announcement
+            import json as _json
+            with open(self.state_dir / "events.jsonl",
+                      encoding="utf-8", errors="replace") as _fh:
+                for _line in _fh:
+                    try:
+                        _ev = _json.loads(_line)
+                    except Exception:  # noqa: BLE001 - skip bad line
+                        continue
+                    if not isinstance(_ev, dict) \
+                            or _ev.get("type") != "report":
+                        continue
+                    _name = parse_ghost_announcement(
+                        (_ev.get("data") or {}).get("text"))
+                    if _name:
+                        self._ghost_names.add(_name)
+        except Exception as exc:  # noqa: BLE001 - best-effort seed
+            self.journal.log_event(
+                "daemon_error", f"ghost seed failed: {exc}")
+        else:
+            if self._ghost_names:
+                self.journal.log_event(
+                    "ghosts_seeded",
+                    f"{len(self._ghost_names)} ghost name(s) from "
+                    f"journal: {', '.join(sorted(self._ghost_names))}")
         self.poller = EventPoller(
             self.client, self.bus, drainer=drainer,
             fast_interval=self.config.fast_interval,
@@ -1020,6 +1064,53 @@ class Daemon:
         # nothing — the unknown list is the read-back gap, not a
         # trap problem.
         self._sweep_traps(state)
+        # LP-13: trends for the trend rules (same numbers the
+        # snapshot's attention items see — one helper, one source),
+        # the ghost name for the slab route (first cached ghost),
+        # the engraved-slab count from the journal (items_by_type
+        # SLAB cannot tell blank from engraved), and a verified
+        # 1x1 furniture site for the memorial (first free bed
+        # site — a slab is 1x1 furniture like a bed). All
+        # best-effort: a failure degrades to no trend rule / no
+        # slab step this tick, never a dead tick.
+        try:
+            from .assembler import trends_dict
+            _trends = trends_dict(self.store,
+                                  state_summary(state)["tick"],
+                                  state.get("stocks"))
+        except Exception:  # noqa: BLE001 - no trends is "no rule"
+            _trends = {}
+        _ghost_name = None
+        for _g in self._ghosts_cache:
+            if isinstance(_g, dict) and _g.get("name"):
+                _ghost_name = _g["name"]
+                break
+        _engraved = 0
+        try:
+            import sqlite3 as _sqlite3
+            _con = _sqlite3.connect(
+                f"file:{self.state_dir / 'journal.db'}?mode=ro",
+                uri=True, timeout=5.0)
+            try:
+                _row = _con.execute(
+                    "SELECT COUNT(*) FROM decisions WHERE "
+                    "goal_key = 'slab:engrave' AND ok = 1").fetchone()
+                _engraved = _row[0] if _row else 0
+            finally:
+                _con.close()
+        except Exception:  # noqa: BLE001 - 0 is "engrave again"
+            _engraved = 0
+        _slab_site = None
+        try:
+            from .planner import _site_occupied
+            _bed_sites = (sites or {}).get("bed_sites") or []
+            for _cand in _bed_sites:
+                if not _site_occupied(state.get("buildings") or [],
+                                      tuple(_cand)):
+                    _slab_site = tuple(_cand)
+                    break
+        except Exception:  # noqa: BLE001 - no site is "no place"
+            _slab_site = None
         _from = self._placement_cache.get("from") \
             if self._placement_cache else None
         records = self.planner.tick(
@@ -1028,7 +1119,9 @@ class Daemon:
             sites=sites,
             gather_box=self._derive_gather_box(state),
             placement=self._placement_cache,
-            from_pos=tuple(_from) if _from else None)
+            from_pos=tuple(_from) if _from else None,
+            trends=_trends, ghost_name=_ghost_name,
+            engraved_slabs=_engraved, slab_site=_slab_site)
         self._check_goals(state)
         self._quicksave_if_due()
         # R2-8 tick timing: the "tick done" line carries the
@@ -1495,12 +1588,44 @@ class Daemon:
         # detected and the section is simply absent.
         loops = (self.planner.loop_warnings()
                  if self.planner is not None else None)
+        # LP-13: ghosts for the snapshot's attention items. Live
+        # observation first (find_ghosts, needs the D1 profession
+        # read); when it sees nothing, fall back to recent report
+        # text, then to the journal-seeded names from start(). The
+        # fallback is a fallback, NOT a union: a ghost laid to
+        # rest stays in the journal forever, so unioning the
+        # seeded names would keep targeting the dead after they
+        # are at rest. Cached for the planner tick below.
+        try:
+            from .slab import find_ghosts, parse_ghost_announcement
+            _live_ghosts = find_ghosts(state)
+            if _live_ghosts:
+                self._ghosts_cache = _live_ghosts
+            else:
+                _names: list[str] = []
+                _seen: set[str] = set()
+                for _ev in self._recent_events:
+                    if _ev.get("type") != "report":
+                        continue
+                    _name = parse_ghost_announcement(
+                        (_ev.get("data") or {}).get("text"))
+                    if _name and _name not in _seen:
+                        _names.append(_name)
+                        _seen.add(_name)
+                if not _names:
+                    _names = sorted(self._ghost_names)
+                self._ghosts_cache = [
+                    {"id": None, "name": _n, "race": None,
+                     "pos": None} for _n in _names]
+        except Exception:  # noqa: BLE001 - no ghosts is "no item"
+            self._ghosts_cache = []
         try:
             snap = assemble(state, store=self.store,
                             detector=detector, areas=areas,
                             survey=survey_data,
                             trading=self._trading_cache,
-                            loops=loops, surface_z=surface_z)
+                            loops=loops, surface_z=surface_z,
+                            ghosts=self._ghosts_cache)
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
                                    f"assemble failed: {exc}")
@@ -1735,8 +1860,34 @@ class Daemon:
             except Exception:  # noqa: BLE001 - unknown is "not done"
                 centre = None
             if centre in _open:
-                self._dig_site = None
-                return None
+                # LP-13 deep-stone dig: the z174 room is dug out,
+                # so the shallow site is exhausted — but the stair
+                # column is known and the room below (z173) is
+                # undug stone. Mark the site deep and keep
+                # returning it; the planner's deep branch takes
+                # over. deep_stage is tracked in the cached site
+                # dict and advances only when the stage's dig job
+                # was SEEN and has since left the jobs list (see
+                # _deep_advance). When the deep room centre reads
+                # open the deep site is exhausted for real: return
+                # None and clear the cache so a later stone
+                # shortage re-derives cleanly.
+                site["deep"] = True
+                site["room"] = room
+                cached = self._dig_site
+                if (isinstance(cached, dict)
+                        and cached.get("stairs") == site["stairs"]
+                        and cached.get("deep") is True):
+                    site["deep_stage"] = cached.get("deep_stage")
+                    site["deep_room"] = cached.get("deep_room")
+                    site["deep_seen"] = cached.get("deep_seen")
+                else:
+                    site["deep_stage"] = None
+                if self._deep_advance(site, state):
+                    self._dig_site = None
+                    return None
+                self._dig_site = site
+                return site
             site["room"] = room
         elif stair_cls == "passage":
             site["stage"] = "upstairs"
@@ -1746,6 +1897,106 @@ class Daemon:
             site["stage"] = "stairs"
         self._dig_site = site
         return site
+
+    def _deep_advance(self, site: dict[str, Any],
+                      state: dict[str, Any]) -> bool:
+        """Advance the deep-dig stage machine (LP-13). Returns True
+        when the deep site is exhausted (deep room dug out, or no
+        deep room derivable). Mutates site's deep_stage / deep_room
+        / deep_room_centre_class / deep_seen in place.
+
+        Stages: None (not started — the planner emits the
+        down-stair plan; the stage becomes "deep_stairs" only once
+        its Dig job is SEEN in the jobs list, so a plan that was
+        never designated is never skipped) -> "deep_stairs" ->
+        "deep_upstairs" -> "deep_room" -> exhausted. A stage
+        advances only when its Dig job was seen and has since left
+        the list — a job that disappears was worked; one still
+        listed is still running.
+        """
+        from . import digging
+        stairs = site["stairs"]
+        room_z = site["room"][2]
+        jobs = (state.get("jobs") or {}).get("list") or []
+
+        def _dig_in(box: list[int]) -> bool:
+            for j in jobs:
+                if not isinstance(j, dict) \
+                        or j.get("type") != "Dig":
+                    continue
+                pos = j.get("pos")
+                if (isinstance(pos, list) and len(pos) == 3
+                        and all(isinstance(v, int)
+                                and not isinstance(v, bool)
+                                for v in pos)
+                        and box[0] <= pos[0] <= box[3]
+                        and box[1] <= pos[1] <= box[4]
+                        and box[2] <= pos[2] <= box[5]):
+                    return True
+            return False
+
+        _open = ("floor", "passage", "air", "open space", "open sky",
+                 "cavern space")
+        stage = site.get("deep_stage")
+        if stage is None:
+            if _dig_in([stairs[0], stairs[1], room_z,
+                        stairs[0], stairs[1], room_z]):
+                site["deep_stage"] = "deep_stairs"
+                site["deep_seen"] = True
+            return False
+        if stage == "deep_stairs":
+            if _dig_in([stairs[0], stairs[1], room_z,
+                        stairs[0], stairs[1], room_z]):
+                site["deep_seen"] = True
+            elif site.get("deep_seen"):
+                site["deep_stage"] = "deep_upstairs"
+                site["deep_seen"] = False
+            return False
+        if stage == "deep_upstairs":
+            if _dig_in([stairs[0], stairs[1], room_z - 1,
+                        stairs[0], stairs[1], room_z - 1]):
+                site["deep_seen"] = True
+            elif site.get("deep_seen"):
+                site["deep_stage"] = "deep_room"
+                site["deep_seen"] = False
+                # Derive the z173 room now (once per transition,
+                # like the z174 room above).
+                try:
+                    room = digging.derive_room_box(
+                        self.client,
+                        (stairs[0], stairs[1], room_z),
+                        site.get("surface_z"),
+                        entrance=(stairs[0], stairs[1]))
+                except Exception:  # noqa: BLE001 - no room is exhausted
+                    room = None
+                site["deep_room"] = list(room) if room else None
+                if room is None:
+                    return True
+            return False
+        if stage == "deep_room":
+            room = site.get("deep_room")
+            if not (isinstance(room, (list, tuple))
+                    and len(room) == 6):
+                return True
+            if _dig_in(list(room)):
+                site["deep_seen"] = True
+                return False
+            if not site.get("deep_seen"):
+                # No job yet: the planner emits the room plan this
+                # tick; do not call the room done before it starts.
+                return False
+            # No dig jobs left in the room: check the centre.
+            cx = (room[0] + room[3]) // 2
+            cy = (room[1] + room[4]) // 2
+            try:
+                centre = digging.column_classes_at(
+                    self.client, cx, cy, [room[2]]).get(room[2])
+            except Exception:  # noqa: BLE001 - unknown is "not done"
+                centre = None
+            site["deep_room_centre_class"] = centre
+            return centre in _open
+        # Unknown stage: exhausted, never dig blind.
+        return True
 
     def _derive_sites(self, state: dict[str, Any]
                       ) -> Optional[dict[str, Any]]:
@@ -3003,7 +3254,8 @@ class Daemon:
                                        kwargs)
         need = spec["need"]
         subtype = {"still": "Still", "kitchen": "Kitchen",
-                   "carpenter": "Carpenters"}[need]
+                   "carpenter": "Carpenters",
+                   "mason": "Masons"}[need]
         workshop = _find_workshop(state, subtype)
         if workshop is None:
             return {"ok": False, "action": f"task:{name}",

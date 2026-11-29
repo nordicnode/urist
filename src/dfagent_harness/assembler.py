@@ -206,10 +206,12 @@ def _briefing_lines(briefing: Any) -> list[str]:
 
 def _attention(state: dict[str, Any], detector: Any,
                surface_z: Optional[int],
-               loops: Optional[list[dict[str, Any]]] = None
+               loops: Optional[list[dict[str, Any]]] = None,
+               trends: Optional[dict[str, Any]] = None,
+               ghosts: Optional[list[dict[str, Any]]] = None
                ) -> tuple[str, str]:
     items = build_attention(state, detector, surface_z=surface_z,
-                            loops=loops)
+                            loops=loops, trends=trends, ghosts=ghosts)
     return _attention_items(items)
 
 
@@ -276,6 +278,40 @@ def _materials(state: dict[str, Any]) -> tuple[str, str]:
     text = "Materials (have / need for the next jobs):\n" + \
         "\n".join(f"  - {line}" for line in lines)
     return text, f"{len(lines)} requirement(s)"
+
+
+def trends_dict(store: Optional[Store], tick: Optional[int],
+                stocks: Any) -> dict[str, dict[str, Any]]:
+    """Burn-rate trends for the four stocks, in the shape
+    survival.parse_trends validates: {metric: {"level",
+    "burn_rate", "days_left"}}. One copy, used by assemble()
+    (attention) and the daemon's planner tick (trend rules) — the
+    same numbers drive both, so the trend decision and the trend
+    attention item never disagree. A Store failure degrades to {}
+    (no trend rule fires, no trend item), never a crash. The
+    current snapshot's stock value is passed as ``current`` (same
+    rule as _stocks: a stale zero sample must not print "0.0 days
+    left" while the real stock is positive)."""
+    trends: dict[str, dict[str, Any]] = {}
+    if store is None or not isinstance(tick, int):
+        return trends
+    stocks = stocks if isinstance(stocks, dict) else {}
+    for metric, key in (("drink", "drink_units"),
+                        ("food", "food_units"),
+                        ("wood", "wood_units"),
+                        ("stone", "stone_units")):
+        try:
+            rate = store.burn_rate(metric, tick)
+            current = stocks.get(key)
+            current = (float(current)
+                       if isinstance(current, (int, float))
+                       and not isinstance(current, bool) else None)
+            days = store.days_remaining(metric, tick, current=current)
+        except Exception:  # noqa: BLE001 - no trend is "no rule"
+            continue
+        trends[metric] = {"level": current, "burn_rate": rate,
+                          "days_left": days}
+    return trends
 
 
 def _stocks(state: dict[str, Any], store: Optional[Store],
@@ -1014,6 +1050,7 @@ def assemble(state: dict[str, Any],
              placement: Optional[dict[str, Any]] = None,
              trading: Optional[dict[str, Any]] = None,
              loops: Optional[list[dict[str, Any]]] = None,
+             ghosts: Optional[list[dict[str, Any]]] = None,
              accountant: Optional[TokenAccountant] = None
              ) -> dict[str, Any]:
     """Build the per-tick snapshot (text first, diff + index).
@@ -1043,9 +1080,14 @@ def assemble(state: dict[str, Any],
     # The attention items are computed once and shared by the
     # attention section and the suggestion. Always built — the
     # threats + stocks checks need no detector; only the arrivals
-    # need one (and are skipped without it).
-    att_items = build_attention(state, detector,
-                                surface_z=surface_z, loops=loops)
+    # need one (and are skipped without it). LP-13: the trend
+    # dict (same numbers the planner's trend rules see) and the
+    # ghost list ride the same call, so the trend/distress/ghost
+    # items agree with the trend decisions.
+    att_items = build_attention(
+        state, detector, surface_z=surface_z, loops=loops,
+        trends=trends_dict(store, tick, state.get("stocks")),
+        ghosts=ghosts)
     att_text, att_short = _attention_items(att_items)
     header_text, header_short = _header(state)
     goals_text, goals_short = _goals(goals)

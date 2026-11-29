@@ -441,7 +441,13 @@ def decide(state: dict[str, Any],
            dig_site: Optional[dict[str, Any]] = None,
            sites: Optional[dict[str, Any]] = None,
            gather_box: Optional[tuple[int, ...]] = None,
-           readiness: Optional[dict[str, Any]] = None
+           readiness: Optional[dict[str, Any]] = None,
+           trends: Optional[dict[str, Any]] = None,
+           ghost_name: Optional[str] = None,
+           engraved_slabs: int = 0,
+           slab_site: Optional[tuple[int, int, int]] = None,
+           distress_sig: Optional[tuple] = None,
+           distress_tick: Optional[int] = None
            ) -> list[Decision]:
     """Decide what to do next from one snapshot (+ recent events).
 
@@ -478,6 +484,14 @@ def decide(state: dict[str, Any],
     Returns decisions sorted by priority.
     """
     s = _summary(state)
+    # LP-13: trend data (Store burn/days-left, threaded from the
+    # daemon) parsed once; the trend rules and the labor extension
+    # below share it. A missing trend abstains everywhere — unknown
+    # is never read as safe or critical, and the level rules still
+    # run. parse_trends is idempotent, so passing the parsed dict
+    # into trend_survival_actions (which re-parses) is safe.
+    from .survival import parse_trends
+    _trends = parse_trends(trends)
     decisions: list[Decision] = []
     events = events or []
     blocked = blocked or frozenset()
@@ -584,8 +598,15 @@ def decide(state: dict[str, Any],
     # only that dwarf, never the labor for everyone. A citizen
     # without a labors list is skipped (fail closed: unknown
     # labors are never read as "lacks it").
+    # LP-13: the same critical condition, extended by the trend —
+    # hands get enabled before the level hits 5, when the trend
+    # says the stock has 7 days or fewer left.
+    _food_days = (_trends.get("food") or {}).get("days_left")
+    _drink_days = (_trends.get("drink") or {}).get("days_left")
     if has_u and (s["drink"] <= DRINK_CRITICAL
-                  or s["food"] <= FOOD_CRITICAL):
+                  or s["food"] <= FOOD_CRITICAL
+                  or (_food_days is not None and _food_days <= 7)
+                  or (_drink_days is not None and _drink_days <= 7)):
         # LP-11: one brewer per Still (capped at 2) — a second
         # Still brews nothing without a second brewer to work it.
         # With 1 Still the want is 1, as before.
@@ -767,9 +788,59 @@ def decide(state: dict[str, Any],
                  "count": 2},
                 goal_key="food:cook"))
 
+    # -- 2b2. Survival: trends (LP-13) ----------------------------------
+    # Fires on DAYS LEFT, not levels: food 26u with 11 days left
+    # fires a gather here while every level rule stays silent. The
+    # module returns job+count only for queue_job (it does not know
+    # which Still/Kitchen is idle) and {"gather": True} as a marker
+    # for designate_gather — both are filled here, mirroring the
+    # level rules. A decision with no building to run it is
+    # skipped, never emitted blind.
+    from .survival import trend_survival_actions
+    for _td in trend_survival_actions(
+            s, _trends,
+            {"kitchen": kitchen is not None,
+             "stills": len(stills),
+             "brewable": _brewable_plants(s),
+             "barrels": s["barrels"],
+             "gather": gather is not None,
+             "workshop_sites": len(workshop_sites)}):
+        _kwargs = dict(_td["kwargs"])
+        if _td["action"] == "queue_job":
+            if _td["kwargs"].get("job") == "brew":
+                _idle = [b for b in stills
+                         if _queued_at(s, b, "CustomReaction") == 0]
+                if not _idle:
+                    continue
+                _kwargs["building_id"] = _idle[0]["id"]
+            elif _td["kwargs"].get("job") == "cook":
+                if kitchen is None \
+                        or _count_jobs(s, "PrepareMeal") != 0:
+                    continue
+                _kwargs["building_id"] = kitchen["id"]
+            else:
+                continue
+        elif _td["action"] == "designate_gather":
+            if gather is None:
+                continue
+            _kwargs = {"box": list(gather)}
+        else:
+            continue
+        decisions.append(Decision(_td["priority"], _td["domain"],
+                                  _td["decision"], _td["reason"],
+                                  _td["action"], _kwargs,
+                                  goal_key=_td["goal_key"]))
+
     # -- 2c. Distress (starving/thirsty/wounded) ------------------------
+    # LP-13: rate-limited — the ungated rule logged every tick
+    # (the last ~12 ticks were all distress logs, zero production).
+    # Fires on a set change or once per in-game day; the Planner
+    # keeps the last signature + tick (tick() updates them after
+    # decide() returns, since decide() is pure).
+    from .survival import should_log_distress
     distressed = _distressed(s)
-    if distressed:
+    if distressed and should_log_distress(
+            distressed, distress_sig, distress_tick, s["tick"]):
         names = ", ".join(
             f"{d['name']} ({'/'.join(d['kinds'])})" for d in distressed)
         decisions.append(Decision(
@@ -817,6 +888,42 @@ def decide(state: dict[str, Any],
             "build_workshop",
             {"kind": "kitchen", "pos": list(workshop_sites[2])},
             goal_key="production:kitchen"))
+
+    # -- 4a. Memorial slab (LP-13) --------------------------------------
+    # One step at a time (build mason -> make slab -> engrave ->
+    # place). The module's mason-build step carries sites[0] as a
+    # placeholder — the mason must NOT take [0] when a still is
+    # still unbuilt (convention: [0]=still, [1]=carpenter,
+    # [2]=kitchen), so the site is re-pinned here to the first
+    # workshop site no earlier rule claimed this tick. No site,
+    # no mason build. The ghost name arrives as state (live
+    # observation / report / journal) — never hardcoded here.
+    from .slab import next_slab_step
+    _slab = next_slab_step(
+        s, ghost_name, s["jobs"], s["items_by_type"],
+        workshop_sites, engraved_slabs=engraved_slabs,
+        place_site=slab_site)
+    if _slab is not None:
+        _slab_kwargs = dict(_slab["kwargs"])
+        if _slab["action"] == "build_workshop":
+            _claimed = {tuple(d.kwargs["pos"])
+                        for d in decisions
+                        if d.action == "build_workshop"
+                        and isinstance(d.kwargs.get("pos"),
+                                      (list, tuple))
+                        and len(d.kwargs["pos"]) == 3}
+            _free = [w for w in workshop_sites
+                     if tuple(w) not in _claimed]
+            if not _free:
+                _slab = None
+            else:
+                _slab_kwargs["pos"] = list(_free[0])
+        if _slab is not None:
+            decisions.append(Decision(
+                _slab["priority"], _slab["domain"],
+                _slab["decision"], _slab["reason"],
+                _slab["action"], _slab_kwargs,
+                goal_key=_slab["goal_key"]))
 
     # -- 4b. Beds --------------------------------------------------------
     beds = s["building_summary"].get("Bed", 0)
@@ -880,7 +987,8 @@ def decide(state: dict[str, Any],
     # is open — the room is the stone source and the underground
     # farm room, and re-digging the already-dug stair is what the
     # gate refused every tick before staging.
-    if has_s and s["stone"] == 0 and dig_site is not None and not any(
+    if has_s and s["stone"] == 0 and dig_site is not None \
+            and dig_site.get("deep") is not True and not any(
             d.goal_key.startswith("drink:") and not _blocked(d.goal_key)
             for d in decisions):
         stairs = dig_site["stairs"]
@@ -944,6 +1052,32 @@ def decide(state: dict[str, Any],
                  # model-supplied (act() still overrides any model
                  # value at the route).
                  "entrance": [stairs[0], stairs[1]]},
+                goal_key="expansion:dig"))
+    # Deep-stone dig (LP-13): once the z174 room is dug out the
+    # site is exhausted for the shallow stages — the daemon marks
+    # it deep=True and the stage machine (stone_dig.deep_dig_plan)
+    # carries the stair column down to z173 for stone. Same guard
+    # shape as the shallow dig, plus the deep flag. The shallow
+    # block above and this one are mutually exclusive (a site is
+    # either shallow-staged or deep).
+    if has_s and s["stone"] == 0 and dig_site is not None \
+            and dig_site.get("deep") is True and not any(
+            d.goal_key.startswith("drink:") and not _blocked(d.goal_key)
+            for d in decisions):
+        from .stone_dig import deep_dig_plan
+        _deep = deep_dig_plan(
+            dig_site, dig_site.get("deep_stage"),
+            deep_room=dig_site.get("deep_room"),
+            room_173_centre_class=dig_site.get(
+                "deep_room_centre_class"))
+        if _deep is not None:
+            decisions.append(Decision(
+                5, "expansion", _deep["reason"],
+                f"stone {s['stone']}u — {_deep['reason']}",
+                "dig_to_completion",
+                {"box": _deep["box"], "mode": _deep["mode"],
+                 "surface_z": _deep["surface_z"],
+                 "entrance": _deep["entrance"]},
                 goal_key="expansion:dig"))
     if has_b and s["building_summary"].get("Stockpile", 0) == 0 \
             and food_box is not None:
@@ -1308,6 +1442,11 @@ class Planner:
         # and the freed ticks go to the next decision in the list
         # (brew / gather while the fort runs dry).
         self._failed: dict[tuple[str, str, tuple], dict[str, Any]] = {}
+        # LP-13 distress gate: the last logged distress signature
+        # + tick, so decide() fires the log on a set change or
+        # once per in-game day, not every tick.
+        self._distress_sig: Optional[tuple] = None
+        self._distress_tick: Optional[int] = None
         self.ticks = 0
         self.decisions_made = 0
         self.actions_ok = 0
@@ -1321,7 +1460,11 @@ class Planner:
              sites: Optional[dict[str, Any]] = None,
              gather_box: Optional[tuple[int, ...]] = None,
              placement: Optional[dict[str, Any]] = None,
-             from_pos: Optional[tuple[int, int, int]] = None
+             from_pos: Optional[tuple[int, int, int]] = None,
+             trends: Optional[dict[str, Any]] = None,
+             ghost_name: Optional[str] = None,
+             engraved_slabs: int = 0,
+             slab_site: Optional[tuple[int, int, int]] = None
              ) -> list[dict[str, Any]]:
         """Decide + execute. Returns one journal-ready record per
         decision considered (executed, logged, or skipped).
@@ -1331,6 +1474,11 @@ class Planner:
         verified-site cache and ``from_pos`` the walkable origin —
         both are forwarded to the placement-aware build actions so
         a site-not-free failure names a verified alternative.
+        ``trends`` is the Store's burn/days-left dict (LP-13),
+        ``ghost_name`` the haunting ghost's name or None,
+        ``engraved_slabs`` the count of engraved slabs in stock
+        (from the journal), ``slab_site`` a verified 1x1 furniture
+        site for the memorial — all forwarded to decide().
         """
         self.ticks += 1
         s = _summary(state)
@@ -1354,11 +1502,22 @@ class Planner:
         try:
             decisions = decide(state, events, manager=manager,
                                blocked=blocked, dig_site=dig_site,
-                               sites=sites, gather_box=gather_box)
+                               sites=sites, gather_box=gather_box,
+                               trends=trends, ghost_name=ghost_name,
+                               engraved_slabs=engraved_slabs,
+                               slab_site=slab_site,
+                               distress_sig=self._distress_sig,
+                               distress_tick=self._distress_tick)
         except Exception as exc:  # noqa: BLE001 - planner must not die
             self.journal.log_event(
                 "planner_error", f"decide() failed: {exc}", tick=tick)
             return records
+        # LP-13: record the distress log, so the gate fires again
+        # only on a set change or the next in-game day.
+        if any(d.goal_key == "needs:distress" for d in decisions):
+            from .survival import distress_signature
+            self._distress_sig = distress_signature(_distressed(s))
+            self._distress_tick = s["tick"]
         executed = 0
         for d in decisions:
             if executed >= self.max_actions_per_tick:

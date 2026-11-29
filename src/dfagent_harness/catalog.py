@@ -517,6 +517,16 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
                   "find the workshop, queue the job, wait."),
         "needs": ("a Carpenter's workshop; 1 wood"),
     },
+    "make_slab": {
+        "about": ("Make a memorial slab at a Mason's workshop: "
+                  "find the workshop, queue the job, wait for it."),
+        "needs": ("a Masons workshop; 1 stone"),
+    },
+    "engrave_slab": {
+        "about": ("Engrave a memorial slab at a Mason's workshop: "
+                  "find the workshop, queue the job, wait for it."),
+        "needs": ("a Masons workshop; 1 slab in stock"),
+    },
     "gather": {
         "about": ("Gather plants on the surface: find shrubs, "
                   "designate the gathering box, wait for the "

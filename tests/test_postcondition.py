@@ -830,6 +830,8 @@ class TestCoverage(unittest.TestCase):
         "task:cook": {},
         "task:make_bed": {},
         "task:make_barrel": {},
+        "task:make_slab": {},
+        "task:engrave_slab": {},
         "task:gather": {},
         "task:farm": {},
         "task:stock_drink": {},

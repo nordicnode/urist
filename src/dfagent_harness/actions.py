@@ -173,6 +173,14 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                     "skill": "CARPENTRY"},
     "make_bucket": {"job_type": 211, "reaction_name": "MAKE WOODEN BUCKET",
                     "skill": "CARPENTRY"},
+    # Mason (LP-13, 2026-11-29): memorial slabs for ghosts. Plain
+    # job types (slab.SLAB_JOB_SPECS), NOT CustomReaction — same
+    # shape as cook (job_type 115). ConstructSlab 209, EngraveSlab
+    # 210, pinned from the 0.47.05 runtime enums by the LP-13 track.
+    "make_slab": {"job_type": 209, "reaction_name": None,
+                  "skill": "MASONRY"},
+    "engrave_slab": {"job_type": 210, "reaction_name": None,
+                     "skill": "DETAILSTONE"},
     "make_bin": {"job_type": 211, "reaction_name": "MAKE WOODEN BIN",
                  "skill": "CARPENTRY"},
     "make_chest": {"job_type": 211, "reaction_name": "MAKE WOODEN CHEST",
@@ -189,7 +197,7 @@ FURNITURE_ITEMS: dict[str, str] = {
     "Coffin": "COFFIN", "Chest": "CHEST", "Cabinet": "CABINET",
     "ArmorStand": "ARMORSTAND", "WeaponRack": "WEAPONRACK",
     "Statue": "STATUE", "Floodgate": "FLOODGATE", "Hatch": "HATCH",
-    "Grate": "GRATE",
+    "Grate": "GRATE", "Slab": "SLAB",
 }
 
 #: Noble responsibility -> raw position id (probed live 2026-11-26

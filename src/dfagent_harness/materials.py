@@ -88,6 +88,29 @@ _FOOD_STACKS_2 = {
               "a meal needs 2 distinct food stacks",
 }
 
+#: 1 stone (boulder) — one memorial slab at the mason's (LP-13).
+_STONE_1 = {
+    "stock": "stone_units",
+    "per_job": 1,
+    "label": "1 stone",
+    "gather": "dig for stone first (the deep-stone dig — stone "
+              "comes from below the surface)",
+}
+
+#: 1 slab in stock — one engraving at the mason's (LP-13). "SLAB"
+#: is NOT a stocks-section key (slabs live in items_by_type), so
+#: stock_count returns None and the check skips it as unknown —
+#: the engrave step is gated on items_by_type SLAB > 0 by the
+#: planner instead. The row still documents the need, and the
+#: drift test requires the two material tables to agree on it.
+_SLAB_1 = {
+    "stock": "SLAB",
+    "per_job": 1,
+    "label": "1 slab in stock",
+    "gather": "make a slab first (queue make_slab at the mason's "
+              "— 1 stone each)",
+}
+
 JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     "brew": [_PLANT_1, _BARREL_1],
     # brew_fruit brews PLANT_GROWTH, whose drink stock is not split
@@ -107,6 +130,9 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     "make_bin": [_WOOD_1],
     "make_chest": [_WOOD_1],
     "make_cabinet": [_WOOD_1],
+    # LP-13: memorial slabs at the mason's.
+    "make_slab": [_STONE_1],
+    "engrave_slab": [_SLAB_1],
 }
 
 #: Workshop build materials, by WORKSHOP_CATALOG kind. Each entry is

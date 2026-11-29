@@ -324,7 +324,9 @@ def build_attention(state: dict[str, Any],
                     detector: Any,
                     surface_z: Optional[int] = None,
                     window_ticks: int = ATTENTION_WINDOW_TICKS,
-                    loops: Optional[list[dict[str, Any]]] = None
+                    loops: Optional[list[dict[str, Any]]] = None,
+                    trends: Optional[dict[str, Any]] = None,
+                    ghosts: Optional[list[dict[str, Any]]] = None
                     ) -> list[dict[str, Any]]:
     """Build the attention list: threats first, then low stocks,
     then new arrivals.
@@ -426,6 +428,29 @@ def build_attention(state: dict[str, Any],
                 "at_baseline": False,
                 "briefing": _briefing_for(f"low_{label.lower()}"),
             })
+    # LP-13 survival items (trend / distress / ghost): after the
+    # low-stocks block, before arrivals, so a threat-heavy tick
+    # can push a trend item out of the 8-item cap (a hostile at
+    # the door outranks a 15-day food trend) while the trend
+    # decision still fires regardless of attention. The items
+    # carry briefing_kind; distress/ghost carry None there, so
+    # they fall back to their kind (the new BRIEFINGS entries).
+    # A failure here degrades to no survival items, never a dead
+    # attention section.
+    try:
+        from .planner import _distressed, state_summary
+        from .survival import survival_attention_items
+        _summary = state_summary(state)
+        for _it in survival_attention_items(
+                _summary, trends, _distressed(_summary),
+                ghosts or []):
+            _kind = _it.pop("briefing_kind", None) \
+                or _it.get("kind")
+            _it["briefing"] = _briefing_for(_kind) \
+                if _kind else None
+            items.append(_it)
+    except Exception:  # noqa: BLE001 - attention must not die
+        pass
     # New arrivals (priority 2 for visitors and near wildlife, 3 for
     # the rest): from the detector's record, inside the window.
     # Baseline arrivals get the long window (7 in-game days): they

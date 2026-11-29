@@ -256,9 +256,16 @@ RECIPE_DEFS: dict[str, dict[str, Any]] = {
 TASK_DEFS.update(RECIPE_DEFS)
 
 #: Surface crops the farm task knows, verified live 2026-11-27
-#: (depth 0-0, biome flags + seasons from the plant raws).
-#: Underground plots always plant plump helmets.
-_FARM_SURFACE_CROPS = ("REED_ROPE", "GRASS_LONGLAND")
+#: (depth 0-0, biome flags + seasons from the plant raws) and
+#: 2026-11-29 (brewability from the DF wiki Crop table's [Drink]
+#: column: bilberry, raspberry, turnip, finger millet and kaniwa
+#: all brew; muskmelon, chicory and garden cress do not, so they
+#: are not here). Underground plots always plant plump helmets.
+#: Twin of the planner's _FARM_CROPS (same surface set) — the two
+#: lists must agree; test_planner pins it.
+_FARM_SURFACE_CROPS = ("REED_ROPE", "GRASS_LONGLAND", "BILBERRY",
+                       "RASPBERRY", "TURNIP", "FINGER_MILLET",
+                       "KANIWA")
 
 
 #: Maximum recipe nesting: a recipe step may run another recipe,

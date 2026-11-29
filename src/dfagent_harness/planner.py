@@ -73,6 +73,31 @@ FOOD_CRITICAL = 5
 THREAT_NEAR_TILES = 15
 THREAT_CRITICAL_TILES = 5
 
+#: Farm crops the planner may set, keyed by plant raw id: the
+#: seasons the crop grows (0-3 spring..winter) and whether it
+#: grows underground. Every row is brewable — the crop's job is
+#: drink first (food second: bilberry, raspberry and turnip are
+#: also edible raw). Brewability + seasons verified against the
+#: DF wiki Crop table ([Drink] column) 2026-11-29; the
+#: set_farm_crop action re-verifies seasons, light, biome and
+#: seeds against the live plant raws before anything is written,
+#: so a wrong row here is refused with a named cause, never
+#: planted. Twin of the farm task's _FARM_SURFACE_CROPS in
+#: daemon.py (same surface set, plus the underground staple) —
+#: the two lists must agree; test_planner pins it.
+_FARM_CROPS: dict[str, tuple[frozenset, bool]] = {
+    # Underground staple: drink + food, every season.
+    "MUSHROOM_HELMET_PLUMP": (frozenset((0, 1, 2, 3)), True),
+    # Surface brewables, every season, any temperate biome.
+    "BILBERRY": (frozenset((0, 1, 2, 3)), False),
+    "RASPBERRY": (frozenset((0, 1, 2, 3)), False),
+    "TURNIP": (frozenset((0, 1, 2, 3)), False),
+    "FINGER_MILLET": (frozenset((0, 1, 2, 3)), False),
+    "KANIWA": (frozenset((0, 1, 2, 3)), False),
+    "REED_ROPE": (frozenset((0, 1, 2, 3)), False),
+    "GRASS_LONGLAND": (frozenset((0, 1, 2, 3)), False),
+}
+
 #: How long a failed goal waits before the planner retries it (s).
 DEFAULT_BACKOFF_S = 180.0
 
@@ -138,6 +163,11 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         "has_items": "items" in state,
         "tick": status.get("year_tick"),
         "year": status.get("year"),
+        # Current season 0-3 (spring..winter). status.lua emits
+        # season_index; older collects lack it, so derive it from
+        # year_tick (a season is 100800 ticks) rather than
+        # guessing spring.
+        "season": _season_index(status),
         "paused": status.get("paused"),
         "citizens": len(citizens),
         "animals": (status.get("population") or {}).get("animals", 0),
@@ -189,6 +219,39 @@ def _brewable_plants(summary: dict[str, Any]) -> int:
     from . import materials as _materials
     return _materials.brewable_plants(
         {"by_material": summary.get("by_material") or []})
+
+
+def _season_index(status: dict[str, Any]) -> Optional[int]:
+    """Current season 0-3 (spring..winter) from the status section,
+    or derived from year_tick when the collect predates the
+    season_index field. None when neither is available — the
+    caller treats that as "unknown", never as spring."""
+    idx = status.get("season_index")
+    if isinstance(idx, int) and not isinstance(idx, bool) \
+            and 0 <= idx <= 3:
+        return idx
+    tick = status.get("year_tick")
+    if isinstance(tick, int) and not isinstance(tick, bool) \
+            and tick >= 0:
+        return (tick // 100800) % 4
+    return None
+
+
+def _seeds_by_plant(summary: dict[str, Any]) -> dict[str, int]:
+    """Seed units on hand per plant raw id, from the stocks
+    by_material list (SEEDS entries carry PLANT:<RAW>:SEED)."""
+    out: dict[str, int] = {}
+    for e in summary.get("by_material") or []:
+        if not isinstance(e, dict) or e.get("type") != "SEEDS":
+            continue
+        parts = str(e.get("material") or "").split(":")
+        if len(parts) != 3 or parts[0] != "PLANT" \
+                or parts[2] != "SEED":
+            continue
+        units = e.get("units")
+        if isinstance(units, int) and not isinstance(units, bool):
+            out[parts[1]] = out.get(parts[1], 0) + units
+    return out
 
 
 def _proposal_text(proposal: dict[str, Any]) -> str:
@@ -605,7 +668,15 @@ def decide(state: dict[str, Any],
              # The embark level rides with the site so the dig
              # action's site check can tell surface from cavern/dug
              # space (2026-11-27, external review Table 5 row 6).
-             "surface_z": dig_site.get("surface_z")},
+             "surface_z": dig_site.get("surface_z"),
+             # LP-1 (2026-11-29): the planned entrance rides with
+             # the dig, or the §7.2 gate fails closed every tick
+             # ("no planned entrance is known") — the dig IS the
+             # entrance, so the gate passes on (x, y). The
+             # entrance is the daemon-derived site, never
+             # model-supplied (act() still overrides any model
+             # value at the route).
+             "entrance": [stairs[0], stairs[1]]},
             goal_key="expansion:dig"))
     if has_b and s["building_summary"].get("Stockpile", 0) == 0 \
             and food_box is not None:
@@ -636,6 +707,68 @@ def decide(state: dict[str, Any],
             {"x": farm_site[0], "y": farm_site[1], "z": farm_site[2],
              "width": 3, "height": 3},
             goal_key="expansion:farm"))
+
+    # Set the crop on a built farm plot that has none for this
+    # season (LP-2, 2026-11-29). The build rule above makes the
+    # plot; without this one the plot grows nothing and the fort
+    # never brews — that was the live state for weeks (plot #9
+    # built, no crop, drink 0). The plot's current crop rides in
+    # the buildings section (buildings.lua crop_index/crop); a
+    # missing crop_index means "unknown", never "fallow", so the
+    # rule fails closed. Light is read from the plot's z against
+    # the derived surface_z (at/above it is sunlit, below it is
+    # dark); set_farm_crop re-verifies the real light, biome and
+    # season against the live raws before writing, so a wrong
+    # guess is refused with a named cause. One plot per tick; once
+    # the crop is set the rule stops firing for it. A plot growing
+    # a crop outside the brewable table is only overridden while
+    # drink is critical — never destroy a growing food crop for a
+    # marginal gain.
+    if has_b and has_s and farm_plots > 0:
+        season = s.get("season")
+        surface_z = (dig_site or {}).get("surface_z")
+        if season is not None and surface_z is not None:
+            seeds = _seeds_by_plant(s)
+            for plot in s["buildings"]:
+                if plot.get("type") != "FarmPlot":
+                    continue
+                if plot.get("construction_stage") not in (None, 3):
+                    continue
+                if "crop_index" not in plot:
+                    continue  # unknown crop state: fail closed
+                current = plot.get("crop")
+                if current is not None and current in _FARM_CROPS:
+                    continue  # already planted with a brewable
+                if current is not None and drink > DRINK_CRITICAL:
+                    continue  # growing food; override only for drink
+                z = plot.get("z")
+                if not isinstance(z, int) or isinstance(z, bool):
+                    continue  # malformed plot entry: fail closed
+                underground = z < surface_z
+                best: Optional[tuple[str, int]] = None
+                for raw, (seasons, under) in _FARM_CROPS.items():
+                    if under != underground:
+                        continue
+                    if season not in seasons:
+                        continue
+                    have = seeds.get(raw, 0)
+                    if have < 1:
+                        continue
+                    if best is None or have > best[1]:
+                        best = (raw, have)
+                if best is not None:
+                    decisions.append(Decision(
+                        2, "needs",
+                        f"plant {best[0]} on farm plot",
+                        f"farm plot #{plot['id']} has no brewable "
+                        f"crop for this season; {best[1]} {best[0]} "
+                        f"seeds on hand (drink {drink}u, food "
+                        f"{food}u)",
+                        "set_farm_crop",
+                        {"building_id": plot["id"],
+                         "plant": best[0]},
+                        goal_key="needs:farm-crop"))
+                    break  # one plot per tick
 
     decisions.sort(key=lambda d: (d.priority, d.domain))
     # Dedup identical actions (same act + kwargs): the drink-gather

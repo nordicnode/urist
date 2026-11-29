@@ -27,6 +27,24 @@ local ok, err = pcall(function()
       end
       return nil
     end, nil)
+    -- FarmPlot crop for the current season (best-effort): the
+    -- plant raw index planted this season (-1 = fallow), plus the
+    -- raw id when one is planted. The planner needs to SEE the
+    -- crop to know whether a plot still needs one (LP-2: the
+    -- planner never set a crop because the state never showed
+    -- one). plant_id is 0-based, -1 = fallow (act_farm_crop.lua);
+    -- a missing crop_index means the read failed, never "fallow".
+    local crop_index = dfh_try(function()
+      if tname ~= 'FarmPlot' then return nil end
+      return b.plant_id[df.global.cur_season]
+    end, nil)
+    local crop = dfh_try(function()
+      if tname ~= 'FarmPlot' then return nil end
+      if crop_index == nil or crop_index < 0 then return nil end
+      local raw = df.global.world.raws.plants.all[crop_index]
+      if raw == nil then return nil end
+      return tostring(raw.id)
+    end, nil)
     local entry = {
       id = b.id,
       type = tname,
@@ -38,6 +56,8 @@ local ok, err = pcall(function()
     }
     if stage ~= nil then entry.construction_stage = stage end
     if subtype ~= nil then entry.subtype = subtype end
+    if crop_index ~= nil then entry.crop_index = crop_index end
+    if crop ~= nil then entry.crop = crop end
     list[#list+1] = entry
   end
   local summary = dfh_arr()

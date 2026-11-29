@@ -298,6 +298,9 @@ class DecideProductionTests(unittest.TestCase):
         self.assertEqual(digs[0].action, "dig_to_completion")
         self.assertEqual(digs[0].kwargs["box"],
                          [97, 97, 175, 97, 97, 175])
+        # LP-1: the planned entrance rides with the dig, or the
+        # §7.2 gate fails closed every tick.
+        self.assertEqual(digs[0].kwargs["entrance"], [97, 97])
 
     def test_priority_order_survival_first(self):
         state = load_state()
@@ -305,6 +308,124 @@ class DecideProductionTests(unittest.TestCase):
         decisions = decide(state)
         self.assertLess(decisions[0].priority, 4)
         self.assertIn(decisions[0].domain, ("needs", "threat"))
+
+
+class DecideFarmTests(unittest.TestCase):
+    """LP-2: the planner sets the crop on a built farm plot.
+
+    The plot's current crop rides in the buildings section
+    (buildings.lua crop_index/crop); a missing crop_index means
+    "unknown", never "fallow"."""
+
+    def _add_farm_plot(self, state, bid=21, z=175, crop_index=-1,
+                       crop=None):
+        _add_building(state, "FarmPlot", bid=bid)
+        plot = state["buildings"]["list"][-1]
+        plot["z"] = z
+        plot["center"] = [89, 86, z]
+        if crop_index is not None:
+            plot["crop_index"] = crop_index
+        if crop is not None:
+            plot["crop"] = crop
+        return plot
+
+    def _add_seeds(self, state, plant, units):
+        state["stocks"]["by_material"].append(
+            {"type": "SEEDS", "units": units,
+             "material": f"PLANT:{plant}:SEED"})
+
+    def _dig_site(self):
+        return {"stairs": (97, 97, 175), "surface_z": 175}
+
+    def test_no_farm_plot_sets_no_crop(self):
+        state = load_state()
+        decisions = decide(state, dig_site=self._dig_site())
+        self.assertFalse(any(d.action == "set_farm_crop"
+                             for d in decisions))
+
+    def test_fallow_surface_plot_plants_most_seeded_brewable(self):
+        state = load_state()
+        self._add_farm_plot(state, bid=21, z=175, crop_index=-1)
+        self._add_seeds(state, "BILBERRY", 8)
+        self._add_seeds(state, "RASPBERRY", 5)
+        decisions = decide(state, dig_site=self._dig_site())
+        crops = [d for d in decisions
+                 if d.goal_key == "needs:farm-crop"]
+        self.assertEqual(len(crops), 1)
+        self.assertEqual(crops[0].action, "set_farm_crop")
+        self.assertEqual(crops[0].kwargs["building_id"], 21)
+        self.assertEqual(crops[0].kwargs["plant"], "BILBERRY")
+
+    def test_plot_with_brewable_crop_sets_nothing(self):
+        state = load_state()
+        self._add_farm_plot(state, bid=21, z=175, crop_index=100,
+                            crop="BILBERRY")
+        self._add_seeds(state, "BILBERRY", 8)
+        decisions = decide(state, dig_site=self._dig_site())
+        self.assertFalse(any(d.action == "set_farm_crop"
+                             for d in decisions))
+
+    def test_underground_plot_plants_plump_helmet(self):
+        state = load_state()
+        self._add_farm_plot(state, bid=21, z=174, crop_index=-1)
+        self._add_seeds(state, "MUSHROOM_HELMET_PLUMP", 21)
+        self._add_seeds(state, "BILBERRY", 8)
+        decisions = decide(state, dig_site=self._dig_site())
+        crops = [d for d in decisions
+                 if d.goal_key == "needs:farm-crop"]
+        self.assertEqual(len(crops), 1)
+        self.assertEqual(crops[0].kwargs["plant"],
+                         "MUSHROOM_HELMET_PLUMP")
+
+    def test_no_seeds_sets_nothing(self):
+        state = load_state()
+        self._add_farm_plot(state, bid=21, z=175, crop_index=-1)
+        decisions = decide(state, dig_site=self._dig_site())
+        self.assertFalse(any(d.action == "set_farm_crop"
+                             for d in decisions))
+
+    def test_missing_crop_index_fails_closed(self):
+        state = load_state()
+        self._add_farm_plot(state, bid=21, z=175, crop_index=None)
+        self._add_seeds(state, "BILBERRY", 8)
+        decisions = decide(state, dig_site=self._dig_site())
+        self.assertFalse(any(d.action == "set_farm_crop"
+                             for d in decisions))
+
+    def test_no_surface_z_fails_closed(self):
+        state = load_state()
+        self._add_farm_plot(state, bid=21, z=175, crop_index=-1)
+        self._add_seeds(state, "BILBERRY", 8)
+        decisions = decide(state, dig_site={"stairs": (97, 97, 175)})
+        self.assertFalse(any(d.action == "set_farm_crop"
+                             for d in decisions))
+
+    def test_non_brewable_crop_overridden_only_when_drink_critical(
+            self):
+        state = load_state()
+        self._add_farm_plot(state, bid=21, z=175, crop_index=90,
+                            crop="BUSH_QUARRY")
+        self._add_seeds(state, "BILBERRY", 8)
+        _set_stock(state, drink_units=0)
+        decisions = decide(state, dig_site=self._dig_site())
+        crops = [d for d in decisions
+                 if d.goal_key == "needs:farm-crop"]
+        self.assertEqual(len(crops), 1)
+        self.assertEqual(crops[0].kwargs["plant"], "BILBERRY")
+        # Drink fine: the growing food crop is left alone.
+        _set_stock(state, drink_units=30)
+        decisions = decide(state, dig_site=self._dig_site())
+        self.assertFalse(any(d.action == "set_farm_crop"
+                             for d in decisions))
+
+    def test_farm_crop_lists_agree(self):
+        # The planner's table and the farm task's list are twins;
+        # a crop added to one and not the other is a drift bug.
+        from dfagent_harness.daemon import _FARM_SURFACE_CROPS
+        from dfagent_harness.planner import _FARM_CROPS
+        surface = {raw for raw, (_, under) in _FARM_CROPS.items()
+                   if not under}
+        self.assertEqual(surface, set(_FARM_SURFACE_CROPS))
 
 
 class DecideMissingSectionTests(unittest.TestCase):

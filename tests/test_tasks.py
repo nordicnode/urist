@@ -257,6 +257,41 @@ class TestFarmTaskOffline(unittest.TestCase):
                                            "AUTUMN", "WINTER"],
                                "biome_flags": ["BIOME_SWAMP_TEMPERATE_SALTWATER"],
                                "cur_season": 0},
+            # LP-2 (2026-11-29): the task also knows the seeded
+            # surface brewables. They carry the same probe shape;
+            # their biome flags exclude this plot's swamp biome, so
+            # they lose to REED_ROPE here.
+            "BILBERRY": {"ok": True, "crop": "BILBERRY",
+                         "index": 100, "depth_min": 0, "depth_max": 0,
+                         "seasons": ["SPRING", "SUMMER", "AUTUMN",
+                                     "WINTER"],
+                         "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                         "cur_season": 0},
+            "RASPBERRY": {"ok": True, "crop": "RASPBERRY",
+                          "index": 101, "depth_min": 0, "depth_max": 0,
+                          "seasons": ["SPRING", "SUMMER", "AUTUMN",
+                                      "WINTER"],
+                          "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                          "cur_season": 0},
+            "TURNIP": {"ok": True, "crop": "TURNIP",
+                       "index": 102, "depth_min": 0, "depth_max": 0,
+                       "seasons": ["SPRING", "SUMMER", "AUTUMN",
+                                   "WINTER"],
+                       "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                       "cur_season": 0},
+            "FINGER_MILLET": {"ok": True, "crop": "FINGER_MILLET",
+                              "index": 103, "depth_min": 0,
+                              "depth_max": 0,
+                              "seasons": ["SPRING", "SUMMER",
+                                          "AUTUMN", "WINTER"],
+                              "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                              "cur_season": 0},
+            "KANIWA": {"ok": True, "crop": "KANIWA",
+                       "index": 104, "depth_min": 0, "depth_max": 0,
+                       "seasons": ["SPRING", "SUMMER", "AUTUMN",
+                                   "WINTER"],
+                       "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                       "cur_season": 0},
         }
         seeds = {"ok": True, "by_plant": {
             "REED_ROPE": {"units": 9, "in_wagon_units": 0, "stacks": 1},
@@ -268,6 +303,73 @@ class TestFarmTaskOffline(unittest.TestCase):
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["evidence"]["plant"], "REED_ROPE")
         self.assertEqual(calls["act"][0][1]["plant"], "REED_ROPE")
+
+    def test_light_plot_picks_seeded_brewable(self):
+        # LP-2 (2026-11-29): the live fort has no rope reed or
+        # longland grass seeds — only bilberry (8), raspberry (5),
+        # turnip (4), finger millet (3), kaniwa (2). The task must
+        # plant the most-seeded brewable it knows, not fail for
+        # want of the original two.
+        site = {"ok": True, "farm": {
+            "soil_tiles": 9, "stone_tiles": 0, "other_tiles": 0,
+            "light_tiles": 9, "total_tiles": 9, "light": "all",
+            "biomes": ["ANY_TEMPERATE"]}}
+        crops = {
+            "REED_ROPE": {"ok": True, "crop": "REED_ROPE",
+                          "index": 185, "depth_min": 0, "depth_max": 0,
+                          "seasons": ["SPRING", "SUMMER", "AUTUMN",
+                                      "WINTER"],
+                          "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                          "cur_season": 0},
+            "GRASS_LONGLAND": {"ok": True, "crop": "GRASS_LONGLAND",
+                               "index": 181, "depth_min": 0,
+                               "depth_max": 0,
+                               "seasons": ["SPRING", "SUMMER",
+                                           "AUTUMN", "WINTER"],
+                               "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                               "cur_season": 0},
+            "BILBERRY": {"ok": True, "crop": "BILBERRY",
+                         "index": 100, "depth_min": 0, "depth_max": 0,
+                         "seasons": ["SPRING", "SUMMER", "AUTUMN",
+                                     "WINTER"],
+                         "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                         "cur_season": 0},
+            "RASPBERRY": {"ok": True, "crop": "RASPBERRY",
+                          "index": 101, "depth_min": 0, "depth_max": 0,
+                          "seasons": ["SPRING", "SUMMER", "AUTUMN",
+                                      "WINTER"],
+                          "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                          "cur_season": 0},
+            "TURNIP": {"ok": True, "crop": "TURNIP",
+                       "index": 102, "depth_min": 0, "depth_max": 0,
+                       "seasons": ["SPRING", "SUMMER", "AUTUMN",
+                                   "WINTER"],
+                       "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                       "cur_season": 0},
+            "FINGER_MILLET": {"ok": True, "crop": "FINGER_MILLET",
+                              "index": 103, "depth_min": 0,
+                              "depth_max": 0,
+                              "seasons": ["SPRING", "SUMMER",
+                                          "AUTUMN", "WINTER"],
+                              "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                              "cur_season": 0},
+            "KANIWA": {"ok": True, "crop": "KANIWA",
+                       "index": 104, "depth_min": 0, "depth_max": 0,
+                       "seasons": ["SPRING", "SUMMER", "AUTUMN",
+                                   "WINTER"],
+                       "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                       "cur_season": 0},
+        }
+        seeds = {"ok": True, "by_plant": {
+            "BILBERRY": {"units": 8, "in_wagon_units": 0, "stacks": 1},
+            "RASPBERRY": {"units": 5, "in_wagon_units": 0, "stacks": 1},
+            "TURNIP": {"units": 4, "in_wagon_units": 0, "stacks": 1}},
+            "total_stacks": 3}
+        res, calls = self._run(self._plot_state(), site=site,
+                               seeds=seeds, crops=crops)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["evidence"]["plant"], "BILBERRY")
+        self.assertEqual(calls["act"][0][1]["plant"], "BILBERRY")
 
     def test_light_plot_no_plantable_crop_fails(self):
         site = {"ok": True, "farm": {
@@ -288,6 +390,37 @@ class TestFarmTaskOffline(unittest.TestCase):
                                            "AUTUMN", "WINTER"],
                                "biome_flags": ["BIOME_SWAMP_TEMPERATE_SALTWATER"],
                                "cur_season": 0},
+            "BILBERRY": {"ok": True, "crop": "BILBERRY",
+                         "index": 100, "depth_min": 0, "depth_max": 0,
+                         "seasons": ["SPRING", "SUMMER", "AUTUMN",
+                                     "WINTER"],
+                         "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                         "cur_season": 0},
+            "RASPBERRY": {"ok": True, "crop": "RASPBERRY",
+                          "index": 101, "depth_min": 0, "depth_max": 0,
+                          "seasons": ["SPRING", "SUMMER", "AUTUMN",
+                                      "WINTER"],
+                          "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                          "cur_season": 0},
+            "TURNIP": {"ok": True, "crop": "TURNIP",
+                       "index": 102, "depth_min": 0, "depth_max": 0,
+                       "seasons": ["SPRING", "SUMMER", "AUTUMN",
+                                   "WINTER"],
+                       "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                       "cur_season": 0},
+            "FINGER_MILLET": {"ok": True, "crop": "FINGER_MILLET",
+                              "index": 103, "depth_min": 0,
+                              "depth_max": 0,
+                              "seasons": ["SPRING", "SUMMER",
+                                          "AUTUMN", "WINTER"],
+                              "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                              "cur_season": 0},
+            "KANIWA": {"ok": True, "crop": "KANIWA",
+                       "index": 104, "depth_min": 0, "depth_max": 0,
+                       "seasons": ["SPRING", "SUMMER", "AUTUMN",
+                                   "WINTER"],
+                       "biome_flags": ["BIOME_ANY_TEMPERATE"],
+                       "cur_season": 0},
         }
         seeds = {"ok": True, "by_plant": {}, "total_stacks": 0}
         res, calls = self._run(self._plot_state(), site=site,

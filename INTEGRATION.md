@@ -354,3 +354,425 @@ Diagnosis shape:
    suspended construction is diagnosed `suspended`, and a brew
    with no brewer is diagnosed `no_worker` (the fort's known
    live shapes: the carpenter queue and the brew chain).
+
+---
+
+# INTEGRATION.md — LP-13 fort survival (track branch)
+
+Track branch: `track/lp13-fort-survival`, base `0cfb22a`.
+Design doc: `docs/LP13_FORT_SURVIVAL.md` (UNVERIFIED marks inside).
+
+This track touched NO shared files. Everything below is for the
+coordinator to apply at merge. New files on this branch:
+
+- `src/dfagent_harness/survival.py` (+ `tests/test_lp13_survival.py`)
+- `src/dfagent_harness/stone_dig.py` (+ `tests/test_lp13_stone_dig.py`)
+- `src/dfagent_harness/slab.py` (+ `tests/test_lp13_slab.py`)
+- `docs/LP13_FORT_SURVIVAL.md`
+
+## 0. What the coordinator verified first (do not redo)
+
+- The trend data already exists: `Store.burn_rate` /
+  `days_remaining` (`src/dfagent_harness/store.py:451,482`,
+  7-day window `TREND_WINDOW_DAYS = 7`, `store.py:46`), sampled
+  once/day by `assembler.sample_daily` (`assembler.py:1215`,
+  called from `daemon._record_snapshot`, `daemon.py:1442`), and
+  printed in the Stocks section (`assembler._stocks`,
+  `assembler.py:281`). No new measurement is needed — only
+  plumbing from the Store into `decide()` and `build_attention()`.
+- A `log` decision does NOT consume one of the 2 actions/tick
+  (`planner.py:1386` logs and continues without incrementing
+  `executed`; cap at `planner.py:1364`, config
+  `daemon.py:134`). The distress bug is "the tick has nothing
+  else to do", not "the log eats a slot" — the trend rules and
+  the gate must land together.
+- R2-11 is UNMERGED (branch `track/r2-11-hospital`, commit
+  `e243794`); `hospital.py` is not on this branch. Step 6 below
+  waits for its merge.
+
+## 1. Merge order (which piece first)
+
+1. **Trends plumbing + trend rules + distress gate (B + A).**
+   One change set: the `trends` parameter threads through
+   daemon → `Planner.tick` → `decide()`, and the same tick the
+   trend rules first fire, the distress gate stops the journal
+   flood. Landing the gate without the rules leaves a quiet
+   dying fort; landing the rules without the gate leaves the
+   journal unreadable. Both ride the same parameter.
+2. **Attention (E).** Rides the same `trends` dict (the
+   assembler already receives the Store — see step 2b, no extra
+   daemon call needed). Land after step 1 so the trend items and
+   the trend decisions agree on the same numbers.
+3. **Deep-stone dig (C).** Needs no other piece, but it is the
+   unblocker for steps 4–5, so it goes third. The daemon's
+   `_derive_dig_site` change and the planner §5 change land
+   together (a plan with no stage tracking stalls; stage
+   tracking with no plan is dead code).
+4. **Slab JOB_SPECS / FURNITURE_ITEMS + slab route (D).**
+   Needs stone (step 3) for the mason's and the slab. The
+   `actions.py` additions and the planner rule land together.
+5. **Ghost detection Lua (D1/D2).** Independent of steps 1–4;
+   land any time, but it only matters once step 4 exists (the
+   route needs a ghost name; until then it keys on the
+   announcement / the coordinator's live read).
+6. **Hospital hookup (F). Last, after R2-11 merges.** It takes
+   `hospital.hospital_summary` as input, which does not exist on
+   this branch.
+
+## 2. Wiring points (exact)
+
+### 2a. Trends into the planner — daemon.py + planner.py
+
+**daemon.py `_planner_tick` (~line 798; the `planner.tick` call
+is lines 1002–1010).** Before the call, compute the trends dict
+from the Store and the current stocks (same pattern as
+`assembler._stocks`, `assembler.py:281` — `burn_rate` /
+`days_remaining` with `current=` the snapshot's stock value,
+never the last sample):
+
+```python
+trends = {}
+for metric in ("drink", "food", "wood", "stone"):
+    rate = self.store.burn_rate(metric, tick)
+    current = stocks.get(f"{metric}_units")
+    days = self.store.days_remaining(metric, tick, current=current)
+    trends[metric] = {"level": current, "burn_rate": rate,
+                      "days_left": days}
+```
+
+Guard it like the trading compute above it (try/except, stale
+`{}` on failure — never kill the tick). Pass
+`trends=trends` into `self.planner.tick(...)`.
+
+**planner.py `Planner.tick` (line 1317) and `decide` (line 437).**
+Add a `trends: Optional[dict[str, Any]] = None` parameter to
+both, forwarded tick → decide. Inside `decide()`, after the
+`# -- 2b. Survival: food` block and before `# -- 2c. Distress`
+(~line 771):
+
+```python
+from .survival import trend_survival_actions
+for _td in trend_survival_actions(
+        s, trends,
+        {"kitchen": kitchen is not None,
+         "stills": len(stills),
+         "brewable": _brewable_plants(s),
+         "barrels": s["barrels"],
+         "gather": gather is not None,
+         "workshop_sites": len(workshop_sites)}):
+    # queue_job needs the building id: the module returns the
+    # job name only (it does not know which Still/Kitchen is
+    # idle). Fill building_id here: brew -> first idle Still
+    # (_queued_at(s, b, "CustomReaction") == 0), cook -> the
+    # kitchen when _count_jobs(s, "PrepareMeal") == 0, else skip
+    # that decision (do not emit a job with no building).
+    decisions.append(Decision(_td["priority"], _td["domain"],
+                              _td["decision"], _td["reason"],
+                              _td["action"], _td["kwargs"],
+                              goal_key=_td["goal_key"]))
+```
+
+Note the `kwargs` the module returns for `queue_job` carry
+`job` + `count` only — the coordinator MUST add `building_id`
+at this point (see the comment above); emitting a brew/cook
+without one would fail in `act()`. `designate_gather` kwargs
+carry `{"gather": True}` as a marker — replace with
+`{"box": list(gather)}` here, mirroring the existing food/drink
+gather decisions. The `goal_key`s (`food:cook:trend`,
+`food:gather:trend`, `drink:brew:trend`, `drink:gather:trend`)
+are distinct from the level rules' keys, so backoff is
+independent. `decide()` sorts by (priority, domain) at line
+1080, so trend decisions interleave correctly with level rules.
+
+**Labor rule extension — planner.py §1b (~line 587).** Extend
+the critical condition with the trend so hands get enabled
+before the level hits 5:
+
+```python
+_food_days = (parse_trends(trends).get("food") or {}).get("days_left")
+_drink_days = (parse_trends(trends).get("drink") or {}).get("days_left")
+if has_u and (s["drink"] <= DRINK_CRITICAL
+              or s["food"] <= FOOD_CRITICAL
+              or (_food_days is not None and _food_days <= 7)
+              or (_drink_days is not None and _drink_days <= 7)):
+```
+
+`parse_trends` is imported from `.survival` at the top of the
+same block (or reuse the parsed dict from step 2a — do not
+parse twice in one tick).
+
+### 2b. Distress gate — planner.py
+
+**planner.py §2c Distress (~line 771–781).** `Planner`
+(`__init__`, line 1266) gains two fields,
+`self._distress_sig: Optional[tuple] = None` and
+`self._distress_tick: Optional[int] = None`. `decide()` (line
+437) gains matching optional parameters `distress_sig` and
+`distress_tick`, passed from `tick()` (line 1356 call site).
+The §2c block wraps its existing append in the gate:
+
+```python
+from .survival import should_log_distress
+if should_log_distress(distressed, distress_sig,
+                       distress_tick, s["tick"]):
+    ... append the log decision as today ...
+```
+
+`decide()` is pure and cannot mutate the Planner, so `tick()`
+updates the stored state after `decide()` returns: if any
+returned decision has `goal_key == "needs:distress"`, set
+`self._distress_sig = distress_signature(_distressed(s))` and
+`self._distress_tick = s["tick"]` (import
+`distress_signature` from `.survival`; `_distressed` is
+`planner._distressed`, line 354). Follow-up (after step 1 is
+proven live): delete the `log` decision entirely — the Store's
+snapshot already carries distressed citizens in its Units
+exception list — but do NOT delete it in this merge.
+
+### 2c. Attention — assembler.py + attention.py + briefings.py
+
+**assembler.py `assemble` (line 1004).** `assemble` already
+receives `store=` (`daemon._record_snapshot` passes it,
+`daemon.py:1476`). Inside `assemble`, where the attention items
+are built (~line 1043–1049), compute the same trends dict as
+step 2a (from `store` + `state["stocks"]`; factor the 10-line
+loop into a helper in `assembler.py` and reuse it in step 2a's
+daemon code if the coordinator prefers one copy — do NOT
+duplicate the loop in three places) and pass it through:
+
+**assembler.py `_attention` (lines 207–213).** Add a
+`trends: Optional[dict] = None` parameter; forward to
+`build_attention(state, detector, surface_z=surface_z,
+loops=loops, trends=trends)`.
+
+**attention.py `build_attention` (line 323).** Add
+`trends: Optional[dict] = None`. After the low-stocks block
+(~line 404) and before the arrivals block, append the survival
+items:
+
+```python
+from .survival import survival_attention_items
+for _it in survival_attention_items(
+        state_summary(state), trends,
+        _distressed(state_summary(state)),
+        ghosts or []):
+    _it["briefing"] = _briefing_for(_it.pop("briefing_kind"))
+    items.append(_it)
+```
+
+Notes: (a) `state_summary` is `planner.state_summary` —
+`attention.py` currently imports nothing from planner; the
+coordinator either imports it (check for a cycle: planner
+imports military + loop_detector + actions, not attention — no
+cycle) or inlines the two fields the function needs (it only
+reads `trends`, `distressed`, `ghosts`; the `summary` argument
+is accepted for call-site symmetry and its levels are NOT read
+— see the module docstring). Prefer passing a prebuilt summary
+from `assemble` (it already builds one for the suggestion path).
+(b) `_distressed` is `planner._distressed` — same import note.
+(c) `ghosts` is the list from step 2e (`slab.find_ghosts` +
+announcement parse); thread it from `assemble` the same way as
+`loops` (daemon `_record_snapshot` computes it, `assemble`
+takes a `ghosts=` parameter). (d) The items carry
+`briefing_kind`, NOT `briefing` — resolve it here via the
+existing `_briefing_for` (line 43). (e) `_attention_items`
+(`assembler.py:159`) caps at 8 items (`MAX_ATTENTION_ITEMS`);
+the survival items are appended after threats/loops, so a
+threat-heavy tick can push a trend item out — acceptable: a
+hostile at the door outranks a 15-day food trend, and the trend
+decision (step 2a) still fires regardless of attention.
+
+**briefings.py `BRIEFINGS` (line 25), `brief_for` (line 183).**
+Add two entries, `distress` and `ghost`, in the existing shape
+(`what` / `matters` / `options` / `cost` / `wiki` slugs):
+`ghost` → wiki `["ghost", "slab"]`, options name the slab
+route; `distress` → wiki `["health-care"]` (stress) — confirm
+the slug exists in the wiki index before adding (search
+`dfq.py`; do not guess a slug). Until they exist, those items'
+briefing is None and they stand on their text.
+
+### 2d. Deep-stone dig — daemon.py + planner.py + digging.py
+
+**daemon.py `_derive_dig_site` (lines 1608–~1720).** Today it
+returns None when the z174 room centre reads open ("the site is
+exhausted"). Change the exhausted branch: instead of returning
+None, set `site["deep"] = True` and keep returning the site
+(the room is dug, the stair column is known, the surface_z is
+known — everything the deep dig needs). Track `deep_stage` in
+the cached `self._dig_site` dict (same cache that already holds
+the derived `room`): initialise `deep_stage` to None on first
+deep entry; advance it when the current stage's dig job leaves
+the jobs list (read `state["jobs"]["list"]` in
+`_planner_tick` — the same end-effect check `TASK_DEFS` uses;
+a job that disappears was worked, a job still listed is still
+running). Advance order: None → `deep_stairs` (job queued) →
+job gone → `deep_upstairs` → job gone → `deep_room` → room
+centre at z173 reads open → exhausted (return None again, and
+clear the cache so a later stone shortage re-derives cleanly).
+The z173 room box comes from `digging.derive_room_box(client,
+(stairs_x, stairs_y, 174), surface_z, entrance=(x, y))`
+(`digging.py:591`) — the same call as the z174 room, one level
+down; cache it in the site dict like the z174 room (it costs
+~50 gate checks, so once per stage transition, not per tick).
+If `derive_room_box` returns None at z173, the deep site is
+exhausted (return None — do not designate a blind box).
+
+**planner.py §5 Expansion: digging (~lines 871–940).** After
+the existing `if has_s and s["stone"] == 0 and dig_site is not
+None ...` block, add the deep branch (same guard shape, plus
+`dig_site.get("deep") is True`):
+
+```python
+from .stone_dig import deep_dig_plan
+_deep = deep_dig_plan(dig_site, dig_site.get("deep_stage"),
+                      deep_room=dig_site.get("deep_room"),
+                      room_173_centre_class=dig_site.get(
+                          "deep_room_centre_class"))
+if _deep is not None:
+    decisions.append(Decision(
+        5, "expansion", _deep["reason"],
+        f"stone {s['stone']}u — {_deep['reason']}",
+        "dig_to_completion",
+        {"box": _deep["box"], "mode": _deep["mode"],
+         "surface_z": _deep["surface_z"],
+         "entrance": _deep["entrance"]},
+        goal_key="expansion:dig"))
+```
+
+The daemon supplies `deep_room_centre_class` (one column read
+at the deep room centre, same as the existing room-centre
+exhaustion check in `_derive_dig_site`). `deep_dig_plan`
+returns None for a finished deep room, an unknown stage, or
+malformed input — the planner then emits no dig decision rather
+than digging blind. No change to `digging.py` itself is needed:
+`derive_room_box`, `check_dig_site` (§7.2 gate), and
+`verify_dig` are reused as-is.
+
+### 2e. Slab route — actions.py + planner.py + lua/units.lua
+
+**actions.py `JOB_SPECS` (line 156).** Add the two entries
+from `slab.SLAB_JOB_SPECS` verbatim:
+
+```python
+"make_slab": {"job_type": 209, "reaction_name": None,
+              "skill": "MASONRY"},
+"engrave_slab": {"job_type": 210, "reaction_name": None,
+                 "skill": "DETAILSTONE"},
+```
+
+Plain job types, NOT CustomReaction (same shape as `cook`,
+job_type 115). `queue_job` (`actions.py:1561`) needs no change
+— it already handles plain jobs. Also add the task-def entries
+in `daemon.py` `TASK_DEFS` (~line 238) if the model should be
+able to run them as tasks (`make_slab`: need `mason`,
+wait_job `ConstructSlab`; `engrave_slab`: need `mason`,
+wait_job `EngraveSlab`) — optional; the planner rule is the
+primary route.
+
+**actions.py `FURNITURE_ITEMS` (line 187).** Add
+`"Slab": "SLAB"` — `build_furniture` (`actions.py:1934`)
+then accepts kind `"Slab"`. This is the UNVERIFIED-D3 step:
+whether it can select the ENGRAVED slab for Lòr is unknown
+(see §4). If live testing shows it places a blank slab, do NOT
+ship the place step — the placement needs a new action
+(constructBuilding with the engraved item id) and D3 stays open.
+
+**planner.py `decide()`, after the §4 production block
+(~line 819, kitchen build).** One call, one step:
+
+```python
+from .slab import next_slab_step
+_step = next_slab_step(
+    s, ghost_name, s["jobs"], s["items_by_type"],
+    workshop_sites, engraved_slabs=_engraved,
+    place_site=_slab_site)
+if _step is not None:
+    decisions.append(Decision(_step["priority"], _step["domain"],
+                              _step["decision"], _step["reason"],
+                              _step["action"], _step["kwargs"],
+                              goal_key=_step["goal_key"]))
+```
+
+`decide()` gains an optional `ghost_name: Optional[str] = None`
+parameter, threaded from `Planner.tick` like `trends`. The
+daemon computes it in `_planner_tick` from (a)
+`slab.find_ghosts(state)` and (b)
+`slab.parse_ghost_announcement` over recent report/event text
+(whether reports surface the announcement is UNVERIFIED-D2 —
+if they do not, the daemon passes the coordinator-confirmed
+name "Lòr Mebzuthkin" from the journal's ghost record, NOT from
+a hardcoded string in the planner: hardcoding a dead dwarf's
+name in `decide()` is forbidden — the name must arrive as
+state, and when no source names a ghost the route does not
+run). `_engraved` comes from the journal: count decisions with
+`goal_key == "slab:engrave"` and `ok == 1` (a completed
+EngraveSlab job). `_slab_site` is a verified 1x1 furniture
+site — reuse the `bed_sites` derivation
+(`placement.find_sites("furniture", 1x1, ...)`) or the first
+free site from `_derive_sites`; no site, no place. The mason
+build uses the next free workshop site — the coordinator pins
+the index at wiring time (the module uses `sites[0]` as a
+placeholder; `decide()`'s existing convention is
+workshop_sites[0] = still, [1] = carpenter, [2] = kitchen, so
+the mason must NOT blindly take [0] when a still is still
+unbuilt — take the first site not already claimed by an
+earlier rule in the same tick).
+
+**lua/units.lua `compact()` (~lines 17–24) — D1.** Add the
+profession to the compact record (`profession =
+dfhack.units.getProfessionName(u)`) — or, if that proves
+expensive per unit, a boolean `ghost` flag set when the
+profession starts with "Ghostly ". Either lets `find_ghosts`
+see Lòr. Keep the reconciliation invariant (citizens +
+hostiles + wildlife + visitors + livestock =
+total_active_units): this is additive fields, not a new list.
+
+### 2f. Hospital hookup — after R2-11 merges (LAST)
+
+In `daemon._planner_tick`, after the R2-3 diagnoser runs (same
+place R2-11's own INTEGRATION.md names), call
+`hospital_summary(state)` once per tick; pass its result plus
+`planner._wounded(summary)` into
+`survival.hospital_next_step(wounded, hospital)` and append the
+returned decision (if any) to `decide()`'s output. Do NOT
+import `hospital` on this branch — the function takes the
+summary dict, so the call site is three lines once R2-11 lands.
+A surgery proposal is never auto-queued: R2-11 marks it
+`requires_model_decision`, so surface it to the model instead
+(attention item or suggestion, coordinator's choice at that
+merge).
+
+## 3. Files the coordinator must NOT touch for this track
+
+The six uncommitted FreeInference/cost-track files
+(`scripts/eval_run.py`, `scripts/m1_driver.py`,
+`src/dfagent_harness/evaluation.py`,
+`src/dfagent_harness/freeinference.py`,
+`tests/test_freeinference.py`,
+`tests/test_m1_driver_emission.py`) — untouched by this track,
+leave them alone at merge too.
+
+## 4. Live-proof bars (for the coordinator — also in the design doc)
+
+| Piece | Bar (live, real game, real mechanics) |
+| --- | --- |
+| Distress gate (A) | Daemon >= 2 in-game days with citizens distressed: journal holds at most 2 distress `log` decisions/day (one on set change, one daily repeat) AND >= 1 production decision per tick while food trends down |
+| Trend gather/cook (B) | Tick with food > 15 and days-left <= 20 emits `food:gather:trend` (or `food:cook:trend` with a kitchen), reason naming the days-left figure; the gather designation / cook job appears in the jobs list |
+| Labor on trend (B ext.) | With food days-left <= 7, an idle adult gains HERBALIST/PLANT/BREWER/COOK (whichever is short) via `labor_toggle`, read back in the next collect |
+| Deep dig (C) | Down-stair z174 → up-stair z173 → room z173, each verified by tile-class change (`verify_dig`); `stone_units` 0 → >= 1 |
+| Kitchen + cook (C→B) | Kitchen built from the dug stone; a `cook` job queued and leaves the jobs list (worked); food rises or its burn rate falls in the next trend sample |
+| Slab (D) | Mason's built → `make_slab` worked (SLAB in stock) → `engrave_slab` worked → memorial placed → game report "Lòr Mebzuthkin, Ghostly Carpenter has been put to rest." AND Lòr gone from the units lists |
+| Attention (E) | Live snapshot Attention names food days-left + a distressed citizen + Lòr, with the snapshot token count within budget (no new section, <= 3 new items) |
+| Ghost detection (D1/D2) | Live collect shows Lòr with profession "Ghostly Carpenter" (D1), or the rise announcement surfaces through reports (D2) |
+| Slab placement (D3) | The placed memorial is the one engraved for Lòr (read back its engraving/name), not a blank slab |
+| Hospital (F) | After R2-11 merges: a live wounded dwarf yields a `needs:hospital:*` decision whose triage numbers match the live wounds |
+
+## 5. Offline gate (this track, done)
+
+- New tests only: 51 passed, 65 subtests passed
+  (`tests/test_lp13_survival.py`, `tests/test_lp13_stone_dig.py`,
+  `tests/test_lp13_slab.py`).
+- Ruff clean on all six new files (`ruff check`, F rules).
+- Full offline suite + pristine-worktree commit gate: see the
+  completion report (numbers recorded there, not here — this
+  file is wiring, not a log).

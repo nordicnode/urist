@@ -1732,6 +1732,9 @@ class DiaryCatchUpWiringTests(unittest.TestCase):
         # Absolute starts crossing the year boundary: 402000 is
         # year 0 (year_tick 402000), 403200 is year 1 day 0,
         # 404400 is year 1 day 1; 405600 is the current day.
+        # The diary also owes the day before the first newly
+        # sampled day (400800, year 0) — it ended before this
+        # call's window and was sampled in a previous call.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             daemon.server = None
@@ -1741,11 +1744,30 @@ class DiaryCatchUpWiringTests(unittest.TestCase):
                 daemon, [402000, 403200, 404400, 405600])
             self.assertEqual(
                 [c.args[2] for c in build.call_args_list],
-                [402000, 0, 1200])
+                [400800, 402000, 0, 1200])
             self.assertEqual(
                 [c.args[4] for c in build.call_args_list],
-                [0, 1, 1])
-            self.assertEqual(write.call_count, 3)
+                [0, 0, 1, 1])
+            self.assertEqual(write.call_count, 4)
+            self._close(daemon)
+
+    def test_steady_state_single_boundary_writes_previous_day(self):
+        # The regression the first wiring missed: in steady state
+        # one call samples exactly one new day (the current one),
+        # so days[:-1] is empty — without the pre-day the diary
+        # would never write at all. A single-day list must still
+        # write the day that just ended.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = None
+            daemon.poller = None
+            daemon.planner = None
+            build, _, _, write = self._drive(daemon, [403200])
+            self.assertEqual(
+                [c.args[2] for c in build.call_args_list], [402000])
+            self.assertEqual(
+                [c.args[4] for c in build.call_args_list], [0])
+            self.assertEqual(write.call_count, 1)
             self._close(daemon)
 
     def test_fresh_stocks_merged_only_for_last_day(self):
@@ -1781,7 +1803,7 @@ class DiaryCatchUpWiringTests(unittest.TestCase):
                         "FreeInferenceClient",
                         return_value=mock.Mock()):
                 daemon._record_snapshot(self._state())
-            self.assertEqual(len(feeds), 3)
+            self.assertEqual(len(feeds), 4)
             self.assertEqual(merge.call_count, 1)
             # The merge went to the LAST day's feed summary only.
             self.assertIs(merge.call_args.args[0],
@@ -1812,9 +1834,9 @@ class DiaryCatchUpWiringTests(unittest.TestCase):
             daemon.planner = None
             build, _, _, write = self._drive(
                 daemon, [402000, 403200, 404400, 405600],
-                write_side=[Exception("boom"), None, None])
-            self.assertEqual(build.call_count, 3)
-            self.assertEqual(write.call_count, 3)
+                write_side=[Exception("boom"), None, None, None])
+            self.assertEqual(build.call_count, 4)
+            self.assertEqual(write.call_count, 4)
             failed = [d for k, d in self._events(daemon)
                       if k == "diary_error"
                       and "diary write failed" in d]
@@ -1831,8 +1853,9 @@ class DiaryCatchUpWiringTests(unittest.TestCase):
             _, _, _, write = self._drive(
                 daemon, [402000, 403200, 404400, 405600],
                 writable_side=[(False, "feed too thin or stale"),
-                               (True, "ok"), (True, "ok")])
-            self.assertEqual(write.call_count, 2)
+                               (True, "ok"), (True, "ok"),
+                               (True, "ok")])
+            self.assertEqual(write.call_count, 3)
             skipped = [d for k, d in self._events(daemon)
                        if k == "diary_error"
                        and "diary write skipped" in d]

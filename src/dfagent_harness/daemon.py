@@ -1691,7 +1691,8 @@ class Daemon:
         # template list is never written instead.
         if days and isinstance(tick, int) and tick >= TICKS_PER_DAY:
             try:
-                from .diary import (build_diary_feed,
+                from .diary import (TICKS_PER_DAY as _TPD,
+                                    build_diary_feed,
                                     feed_is_writable,
                                     merge_driver_record,
                                     write_ai_entry)
@@ -1705,16 +1706,27 @@ class Daemon:
                 from .freeinference import FreeInferenceClient
                 from .store import TICKS_PER_YEAR
                 # LP-8: days are absolute day starts and INCLUDE
-                # the current (not yet ended) day; diary days are
-                # all but the last element, oldest first. A
+                # the current (not yet ended) day. The diary owes
+                # an entry for every sampled day that has ended:
+                # all sampled days except the current one — AND
+                # the day before the first newly sampled day. That
+                # day was sampled in a previous call (as that
+                # call's current day) and its entry is due now; in
+                # steady state (one boundary per call) it is the
+                # ONLY write — without it the diary would never
+                # write at all (caught by the coordinator before
+                # any boundary crossed on the first deploy). A
                 # catch-up can cross a year boundary, so each
                 # day's year-local start AND year are derived
                 # from its absolute start, never from the live
-                # status (which is the current year's).
+                # status (which is the current year's). The
+                # writability guard is the backstop for a pre-day
+                # with no data (reload / cap-drop): it is skipped,
+                # never invented.
                 fort = (state.get("status") or {}).get("fort_name") or ""
-                ended = days[:-1]
+                ended = [days[0] - _TPD] + days[:-1]
                 for _i, _d in enumerate(ended):
-                    if _d == 0:
+                    if _d <= 0:
                         continue
                     try:
                         prev_start = year_tick_of(_d)

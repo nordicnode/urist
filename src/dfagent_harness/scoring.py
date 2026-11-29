@@ -106,6 +106,278 @@ def _clamp(x: float, lo: float = 0.0, hi: float = 100.0) -> float:
     return max(lo, min(hi, x))
 
 
+# -- tick frames (GLM P4, 2026-11-29) --------------------------------------
+# The run log's window is YEAR-LOCAL: start_tick/end_tick are
+# df.global.cur_year_tick values (0..403199), and end_tick is
+# unwrapped (start_tick + tick budget, so it can exceed 403199
+# across a year boundary). The Store's ticks are ABSOLUTE
+# (year * 403200 + year_tick; store.py, clock.py), except
+# pre-LP-14 rows, which carry bare year_ticks. The daemon events
+# journal is year-local AND carries a ``year`` field. Comparing
+# frames without converting was the pattern-4 bug: absolute store
+# ticks never land in a year-local window, so deaths were
+# structurally empty and lives/needs structurally 100.
+#
+# The one conversion seam is store_tick_in_window / event_in_window:
+# with the run year known (from the log's date) the comparison is
+# exact, in absolute ticks — a death from another year at the same
+# year_tick does NOT match, and multi-year spans work. Without a
+# parseable date they fall back to a year-local modulo comparison,
+# which assumes a sub-year span (documented limitation: a dateless
+# run longer than a year over-matches).
+
+TICKS_PER_YEAR = 403200  # mirrors store.TICKS_PER_YEAR / clock.py
+# Neutral value for the needs dimension's dangerous-counters half
+# when no store covers the run (same convention as wealth's
+# neutral 50 when unmeasured): the unknown fraction contributes
+# its midpoint, never 0 (which would claim a measurement).
+NEEDS_DANGEROUS_UNKNOWN_FRACTION = 0.5
+# Neutral lives value when citizen deaths are unmeasurable from
+# every source (no store coverage AND no population trace in the
+# log): the dimension is unknown, not 100.
+LIVES_UNKNOWN = 50.0
+
+_POPULATION_RE = re.compile(r"Population:\s*(\d+)\s+citizens")
+
+
+def _is_int(value: Any) -> bool:
+    """int, excluding bool (True is an int in Python)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def run_local_tick(tick: int) -> int:
+    """Absolute (or legacy bare) Store tick -> year-local tick
+    within its year (tick modulo 403200). Bare year_ticks pass
+    through unchanged. Raises TypeError on a non-int tick."""
+    if not _is_int(tick):
+        raise TypeError(
+            f"tick must be an int, got {type(tick).__name__}")
+    return tick % TICKS_PER_YEAR
+
+
+def run_year_from_date(date: Any) -> Optional[int]:
+    """Calendar year from a run date ("125-04-01" -> 125), or
+    None when the date is missing or malformed. Untrusted input:
+    never raises."""
+    if not isinstance(date, str):
+        return None
+    head = date.split("-", 1)[0].strip()
+    if not head.isdigit():
+        return None
+    year = int(head)
+    return year if year >= 1 else None
+
+
+def year_local_in_window(tick: int, start_tick: int,
+                         end_tick: int) -> bool:
+    """Is year-local ``tick`` inside the year-local window
+    [start_tick, end_tick]? end_tick may be unwrapped past
+    403199 (a run crossing the year boundary) or, defensively,
+    wrapped below start_tick (an older emitter); both are
+    handled."""
+    if end_tick < start_tick:
+        end_tick += TICKS_PER_YEAR
+    if start_tick <= tick <= end_tick:
+        return True
+    if end_tick >= TICKS_PER_YEAR:
+        return tick <= end_tick - TICKS_PER_YEAR
+    return False
+
+
+def store_tick_in_window(store_tick: Any, start_tick: int,
+                         end_tick: int,
+                         run_year: Optional[int] = None) -> bool:
+    """The conversion seam: is a Store tick inside the run's
+    window? ``store_tick`` is an absolute Store tick (or a legacy
+    bare year_tick). With ``run_year`` known the comparison is
+    exact in absolute ticks (a bare tick is read as the run
+    year's year-local tick); without it, the year-local modulo
+    fallback applies (sub-year spans only — see the header
+    comment). Non-int ticks never match."""
+    if not _is_int(store_tick):
+        return False
+    if not _is_int(start_tick) or not _is_int(end_tick):
+        return False
+    if end_tick < start_tick:
+        end_tick += TICKS_PER_YEAR
+    if run_year is not None:
+        base = run_year * TICKS_PER_YEAR
+        t = (store_tick if store_tick >= TICKS_PER_YEAR
+             else store_tick + base)
+        return base + start_tick <= t <= base + end_tick
+    return year_local_in_window(run_local_tick(store_tick),
+                                start_tick, end_tick)
+
+
+def event_in_window(ev: Any, start_tick: int, end_tick: int,
+                    run_year: Optional[int] = None,
+                    wallclock: Optional[tuple[float, float]] = None
+                    ) -> bool:
+    """Is a daemon-journal event inside the run's window? Events
+    are year-local and carry a ``year`` field; with both known
+    the comparison is exact in absolute ticks (the journal mixes
+    years — a year-126 event at the run's year_ticks is NOT the
+    run's event), so multi-year runs and same-tick repeats in
+    other years are excluded. Without a year on the event (or on
+    the run) it falls back to the year-local window. Malformed
+    events (non-dict, non-int tick/year, tick outside
+    0..403199 when a year is present) never match, never raise.
+    A year < 1 is treated as unknown, not as year 0.
+
+    ``wallclock`` is the run's (first_ts, last_ts + grace) in
+    epoch seconds, from the log's own record timestamps: the
+    anchor is reloaded between repeats, so the SAME game ticks
+    recur in every repeat of a suite, and the tick window alone
+    cannot tell repeat 5's events from repeat 1's. An event with
+    a numeric ``at`` outside the wall-clock window is not the
+    run's event; an event with no usable ``at`` falls back to
+    the tick window (it cannot be excluded, and the old code
+    counted it)."""
+    if not isinstance(ev, dict):
+        return False
+    tick = ev.get("tick")
+    if not _is_int(tick):
+        return False
+    if not _is_int(start_tick) or not _is_int(end_tick):
+        return False
+    if end_tick < start_tick:
+        end_tick += TICKS_PER_YEAR
+    year = ev.get("year")
+    if _is_int(year) and year >= 1 and run_year is not None:
+        if tick < 0 or tick >= TICKS_PER_YEAR:
+            return False
+        base = run_year * TICKS_PER_YEAR
+        if not (base + start_tick
+                <= year * TICKS_PER_YEAR + tick
+                <= base + end_tick):
+            return False
+    elif not year_local_in_window(tick, start_tick, end_tick):
+        return False
+    if wallclock is not None:
+        at = ev.get("at")
+        if (isinstance(at, (int, float))
+                and not isinstance(at, bool)):
+            lo, hi = wallclock
+            if not (lo <= at <= hi):
+                return False
+    return True
+
+
+def parse_population(text: str) -> Optional[int]:
+    """Parse the `Population: N citizens` line from a snapshot's
+    text. None when the line is absent (a diffed snapshot)."""
+    m = _POPULATION_RE.search(text or "")
+    if not m:
+        return None
+    return int(m.group(1))
+
+
+def deaths_from_log(run: dict[str, Any]
+                    ) -> tuple[list[dict[str, Any]], str, bool]:
+    """Log fallback for citizen deaths (the fallback compute_score's
+    docstring promises): the population trace across the run. A
+    citizen death persists as a lower population at every later
+    snapshot, so each downward step in the trace is a death —
+    with no cause (the log carries none), so each inferred death
+    is kind "other" (-10). Returns (deaths, basis, has_trace):
+    basis says what the trace showed. No population trace at all
+    -> ([], "no population trace in the log", False), and the
+    caller must treat lives as unknown, not 0 deaths. Caveat: a
+    death and an arrival between two snapshots net out and stay
+    invisible; the basis says so when the trace ever rose (an
+    arrival happened)."""
+    pops: list[int] = []
+    for r in run.get("records") or []:
+        if not isinstance(r, dict):
+            continue
+        if r.get("kind") == "diary_citizens":
+            count = r.get("count")
+            if _is_int(count):
+                pops.append(count)
+        elif r.get("kind") == "snapshot":
+            pop = parse_population(r.get("text", ""))
+            if pop is not None:
+                pops.append(pop)
+    if not pops:
+        return [], "no population trace in the log", False
+    deaths_n = 0
+    for prev, cur in zip(pops, pops[1:]):
+        if cur < prev:
+            deaths_n += prev - cur
+    deaths = [{"unit_id": None, "tick": None,
+               "cause": "unknown (log fallback: population trace)",
+               "kind": "other"} for _ in range(deaths_n)]
+    basis = (f"log population trace: {pops[0]} -> {pops[-1]} "
+             f"(max {max(pops)}); {deaths_n} inferred death(s)")
+    if max(pops) > pops[0]:
+        basis += " — arrivals may mask deaths"
+    return deaths, basis, True
+
+
+def _run_window(run: dict[str, Any]
+                ) -> tuple[int, int, int, Optional[int]]:
+    """(start_tick, end_tick, last_tick, run_year) for a parsed run
+    log. last_tick is the run_end tick, unwrapped once past the
+    year boundary when it lands below start_tick (a run that
+    crosses New Year: the log's ticks are year-local, so the end
+    tick wraps to a small number while end_tick stays unwrapped).
+    A multi-year run cannot be unwrapped from a year-local tick
+    alone — callers should use end_tick (unwrapped, from the
+    driver) as the ceiling. run_year comes from the log's date,
+    or None when it is missing/malformed. Non-int ticks in a
+    malformed log degrade to 0, never raise."""
+    start_tick = run.get("start_tick")
+    if not _is_int(start_tick):
+        start_tick = 0
+    end_tick = run.get("end_tick")
+    if not _is_int(end_tick):
+        end_tick = start_tick
+    run_end = run.get("run_end") or {}
+    last_tick = run_end.get("tick") if isinstance(run_end, dict) \
+        else None
+    if not _is_int(last_tick):
+        last_tick = end_tick
+    if last_tick < start_tick:
+        last_tick += TICKS_PER_YEAR
+    return start_tick, end_tick, last_tick, run_year_from_date(
+        run.get("date"))
+
+
+# Daemon poll lag: an event for the run's final ticks can be
+# recorded up to a minute after the driver's last log line (the
+# 2026-11-28 noop baseline's last job_completed landed 25 s after
+# its run_end). The wall-clock window therefore extends 60 s past
+# the last log timestamp. The next run in a suite starts 80+ s
+# after the previous one ends (tightest gap in the 2026-11-28
+# suites: 83 s), so the grace cannot reach the next run.
+WALLCLOCK_GRACE_S = 60.0
+
+
+def _run_wallclock(run: dict[str, Any]
+                   ) -> Optional[tuple[float, float]]:
+    """(first_ts, last_ts + grace) in epoch seconds, from the run
+    log's record timestamps — the wall-clock span of the run.
+    None when the log carries no usable timestamps (then event
+    matching falls back to the tick window alone). Untrusted
+    input: a malformed ts is skipped, never raises."""
+    from datetime import datetime
+    stamps: list[float] = []
+    for r in run.get("records") or []:
+        if not isinstance(r, dict):
+            continue
+        ts = r.get("ts")
+        if not isinstance(ts, str):
+            continue
+        try:
+            stamps.append(datetime.fromisoformat(
+                ts.replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            continue
+    if not stamps:
+        return None
+    return min(stamps), max(stamps) + WALLCLOCK_GRACE_S
+
+
 # -- dimensions (pure functions; each unit-testable) ---------------------
 
 def survival_score(days_lasted: float, days_planned: float) -> float:
@@ -627,20 +899,30 @@ def compute_score(run_log: str | Path,
     """Compute a score for one run.
 
     ``run_log`` is the m1-*.jsonl log. ``store`` is a Store (world.db)
-    or None (deaths and needs then come from the log alone, and the
-    evidence says so). ``events_path`` is the daemon's events.jsonl
-    or None (threats then come from the log's snapshots only).
-    ``wealth_start`` / ``wealth_end`` override the log's wealth
-    records (the log's `wealth` records win when the arguments are
-    None). Everything is computed from the harness's own records —
-    never from what the model claimed.
+    or None. When the store observed the run (unit_history samples
+    or deaths in the run's tick window) its deaths table is the
+    authority and its unit_history measures the dangerous-counters
+    half of needs. Otherwise deaths come from the log's population
+    trace (deaths_from_log) — or are unknown, and lives is neutral
+    50, when the log has no trace either — and the dangerous half
+    of needs is unmeasured (neutral 0.5 assumed); the evidence
+    says which source won, so a score never again reports 100 for
+    a dimension it did not measure (GLM P4, 2026-11-29). Store
+    ticks are absolute and the log window year-local: the seam
+    (store_tick_in_window) converts before comparing, so a death
+    recorded at an absolute tick lands in the window. ``events_path``
+    is the daemon's events.jsonl or None (threats then come from
+    the log's snapshots only). ``wealth_start`` / ``wealth_end``
+    override the log's wealth records (the log's `wealth` records
+    win when the arguments are None). Everything is computed from
+    the harness's own records — never from what the model claimed.
     """
     run = parse_run_log(run_log)
-    start_tick = run.get("start_tick") or 0
-    end_tick = run.get("end_tick") or start_tick
+    start_tick, end_tick, last_tick, run_year = _run_window(run)
+    window_end = max(last_tick, end_tick)
+    wallclock = _run_wallclock(run)
     run_end = run.get("run_end") or {}
     end_reason = run_end.get("reason", "unknown")
-    last_tick = run_end.get("tick") or end_tick
     days_planned = float(run.get("days_planned") or 1.0)
     days_lasted = max(0.0, (last_tick - start_tick) / TICKS_PER_DAY)
     model_name = model or run.get("model") or "unknown"
@@ -652,40 +934,86 @@ def compute_score(run_log: str | Path,
         run.get("snapshots") or [], actions,
         exclude_tick_no=run.get("final_snapshot_tick_no"))
 
-    # -- deaths: the store's deaths table is the authority (citizen
-    # deaths with a diagnosed cause). Events are a cross-check only
-    # when the store has no death for a citizen that died.
-    deaths: list[dict[str, Any]] = []
-    if store is not None:
+    # -- store coverage + dangerous counters: unit_history samples
+    # in the run window. The store observed this run iff it holds
+    # history samples or deaths in the window (the daemon samples
+    # daily while a run plays); a store with no in-window rows did
+    # not observe the run, and its empty deaths list is absence
+    # of evidence, not evidence of absence.
+    dangerous_samples = total_samples = 0
+    history_covered = False
+    store_supplied = store is not None
+    if store_supplied:
+        for uid in store.unit_ids():
+            for h in store.unit_history(uid):
+                if not isinstance(h, dict):
+                    continue
+                if store_tick_in_window(h.get("tick"), start_tick,
+                                        window_end, run_year):
+                    total_samples += 1
+                    if (h.get("hunger", 0) >= HUNGER_DANGEROUS
+                            or h.get("thirst", 0) >= THIRST_DANGEROUS):
+                        dangerous_samples += 1
+        history_covered = total_samples > 0
+
+    # -- deaths: the store's deaths table is the authority when it
+    # observed the run (citizen deaths with a diagnosed cause).
+    # Otherwise the log's population trace (deaths_from_log), or
+    # unknown when the log has no trace either. Events are a
+    # cross-check only when the store has no death for a citizen
+    # that died.
+    store_deaths: list[dict[str, Any]] = []
+    if store_supplied:
         for d in store.deaths():
-            if start_tick <= d.get("tick", 0) <= max(last_tick, end_tick):
+            if not isinstance(d, dict):
+                continue
+            if store_tick_in_window(d.get("tick"), start_tick,
+                                    window_end, run_year):
                 kind = classify_death(d.get("cause", ""))
-                deaths.append({"unit_id": d.get("unit_id"),
-                               "tick": d.get("tick"),
-                               "cause": d.get("cause", ""),
-                               "kind": kind})
+                store_deaths.append({"unit_id": d.get("unit_id"),
+                                     "tick": d.get("tick"),
+                                     "cause": d.get("cause", ""),
+                                     "kind": kind})
+    store_covered = history_covered or bool(store_deaths)
+    if store_supplied and store_covered:
+        deaths = store_deaths
+        deaths_source = "store"
+        deaths_basis = ("store deaths table (diagnosed causes)")
+    else:
+        deaths, deaths_basis, has_trace = deaths_from_log(run)
+        deaths_source = "log" if has_trace else "unknown"
+        if store_supplied:
+            deaths_basis += ("; store supplied but no in-window "
+                             "rows (timeline wiped or wrong run)")
+    if deaths_source == "unknown":
+        lives_value = LIVES_UNKNOWN
+    else:
+        lives_value = lives_score(deaths)
     hostile_deaths = sum(1 for d in deaths if d["kind"] == "combat")
 
     # -- needs: zero-stock ticks from the log's snapshot stocks lines;
     # dangerous counters from unit_history in the run's tick range.
+    # The dangerous half is measured ONLY when the store covered
+    # the run; otherwise it is unmeasured (neutral 0.5 assumed,
+    # evidence says so) — the old code silently scored it 0.
     stocks = [parse_snapshot_stocks(s.get("text", ""))
               for s in (run.get("snapshots") or [])]
     stocks = [s for s in stocks if s is not None]
     zero_stock = any(s["drink"] <= 0 or s["food"] <= 0 for s in stocks)
-    dangerous_fraction = 0.0
-    dangerous_samples = total_samples = 0
-    if store is not None:
-        for uid in store.unit_ids():
-            for h in store.unit_history(uid):
-                t = h.get("tick", 0)
-                if not (start_tick <= t <= max(last_tick, end_tick)):
-                    continue
-                total_samples += 1
-                if (h.get("hunger", 0) >= HUNGER_DANGEROUS
-                        or h.get("thirst", 0) >= THIRST_DANGEROUS):
-                    dangerous_samples += 1
-        if total_samples:
-            dangerous_fraction = dangerous_samples / total_samples
+    if history_covered and total_samples:
+        dangerous_fraction: Optional[float] = (
+            dangerous_samples / total_samples)
+        dangerous_assumed: Optional[float] = None
+        needs_basis = "store unit_history in window"
+    else:
+        dangerous_fraction = None
+        dangerous_assumed = NEEDS_DANGEROUS_UNKNOWN_FRACTION
+        needs_basis = ("dangerous counters unmeasured: no store "
+                       "coverage in window; neutral 0.5 assumed")
+    needs_value = needs_score(
+        zero_stock,
+        dangerous_fraction if dangerous_fraction is not None
+        else NEEDS_DANGEROUS_UNKNOWN_FRACTION)
 
     # -- growth: population from the diary citizen counts. When a
     # count is absent the change is 0 (unknown, not growth) — a
@@ -729,11 +1057,14 @@ def compute_score(run_log: str | Path,
                     # (2026-11-27, self-review finding): the journal
                     # is harness-written so this is latent, but an
                     # AttributeError here used to kill the whole
-                    # scoring run.
+                    # scoring run. event_in_window also guards the
+                    # tick/year types and the journal's mixed years
+                    # (a year-126 event at the run's year_ticks is
+                    # not the run's event).
                     if not isinstance(ev, dict):
                         continue
-                    t = ev.get("tick")
-                    if (t is not None and start_tick <= t <= last_tick
+                    if (event_in_window(ev, start_tick, last_tick,
+                                        run_year, wallclock)
                             and ev.get("type") in ("threat",
                                                    "hostile_spawn")):
                         data = ev.get("data")
@@ -756,9 +1087,9 @@ def compute_score(run_log: str | Path,
     milestones = milestones_from_log(run, events_path=events_path)
     dimensions = {
         "survival": survival_score(days_lasted, days_planned),
-        "lives": lives_score(deaths),
+        "lives": lives_value,
         "wealth": wealth_score(w_start, w_end),
-        "needs": needs_score(zero_stock, dangerous_fraction),
+        "needs": needs_value,
         "growth": growth_score(pop_start or 0, pop_end or 0,
                                workshops_built, beds_built),
         "competence": competence_score(
@@ -770,7 +1101,12 @@ def compute_score(run_log: str | Path,
     evidence = {
         "days_lasted": round(days_lasted, 2),
         "end_reason": end_reason,
+        "run_year": run_year,
+        "store_supplied": store_supplied,
+        "store_covered": store_covered,
         "deaths": deaths,
+        "deaths_source": deaths_source,
+        "deaths_basis": deaths_basis,
         "hostile_deaths": hostile_deaths,
         "threats_faced": threats_faced,
         "wealth_start": w_start,
@@ -782,7 +1118,11 @@ def compute_score(run_log: str | Path,
         "zero_stock": zero_stock,
         "dangerous_samples": dangerous_samples,
         "total_samples": total_samples,
-        "dangerous_fraction": round(dangerous_fraction, 3),
+        "dangerous_fraction": (
+            round(dangerous_fraction, 3)
+            if dangerous_fraction is not None else None),
+        "dangerous_fraction_assumed": dangerous_assumed,
+        "needs_basis": needs_basis,
         "pop_start": pop_start, "pop_end": pop_end,
         "workshops_built": workshops_built,
         "beds_built": beds_built,
@@ -823,10 +1163,17 @@ def compute_score(run_log: str | Path,
 # never 0, never guessed.
 
 def _read_events_in_window(events_path: str | Path | None,
-                           start_tick: int, last_tick: int
+                           start_tick: int, last_tick: int,
+                           run_year: Optional[int] = None,
+                           wallclock: Optional[tuple[float, float]]
+                           = None
                            ) -> list[dict[str, Any]]:
     """Daemon events journal rows in [start_tick, last_tick].
-    Empty list when no journal is supplied or it cannot be read."""
+    Empty list when no journal is supplied or it cannot be read.
+    The year-aware window check (event_in_window) keeps other
+    years' events at the same year_ticks out of the run, and the
+    wall-clock window keeps other repeats' events at the same
+    ticks out."""
     if events_path is None:
         return []
     out = []
@@ -839,8 +1186,8 @@ def _read_events_in_window(events_path: str | Path | None,
                     continue
                 if not isinstance(ev, dict):
                     continue
-                t = ev.get("tick")
-                if t is not None and start_tick <= t <= last_tick:
+                if event_in_window(ev, start_tick, last_tick,
+                                   run_year, wallclock):
                     out.append(ev)
     except OSError:
         return []
@@ -871,10 +1218,8 @@ def run_summary(run_log: str | Path,
                           start_save=start_save)
     run = parse_run_log(run_log)
     ev = score.evidence
-    start_tick = run.get("start_tick") or 0
-    end_tick = run.get("end_tick") or start_tick
-    run_end = run.get("run_end") or {}
-    last_tick = run_end.get("tick") or end_tick
+    start_tick, end_tick, last_tick, run_year = _run_window(run)
+    wallclock = _run_wallclock(run)
     days_planned = float(run.get("days_planned") or 1.0)
     days_lasted = max(0.0, (last_tick - start_tick) / TICKS_PER_DAY)
     actions = run.get("actions") or []
@@ -886,12 +1231,12 @@ def run_summary(run_log: str | Path,
     deaths = [{"unit_id": d["unit_id"], "tick": d["tick"],
                "cause": d["cause"], "kind": d["kind"]}
               for d in ev["deaths"]]
-    if store is None:
+    if ev.get("deaths_source") == "unknown":
         not_recorded["deaths"] = (
-            "no store supplied: citizen deaths come from the store, "
-            "not the log alone")
+            "no store coverage and no population trace in the log: "
+            "citizen deaths are unmeasured for this run, not zero")
     events = _read_events_in_window(events_path, start_tick,
-                                    last_tick)
+                                    last_tick, run_year, wallclock)
     by_type: dict[str, list[dict[str, Any]]] = {}
     for e in events:
         by_type.setdefault(str(e.get("type")), []).append(e)

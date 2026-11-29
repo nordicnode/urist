@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -752,6 +753,7 @@ class Planner:
                  display: str = ":99",
                  ui_appoint: Optional[Callable[..., dict]] = None,
                  ui_stockpile: Optional[Callable[..., dict]] = None,
+                 lock: Optional[threading.RLock] = None,
                  ) -> None:
         self.client = client
         self.journal = journal
@@ -760,6 +762,13 @@ class Planner:
         self.display = display
         self._ui_appoint = ui_appoint
         self._ui_stockpile = ui_stockpile
+        # The daemon's RPC lock, for the postcondition verifier's
+        # paused read (R2-2): paused_read requires the caller to
+        # hold the lock so no other thread can unpause between the
+        # pause check and the read. None (tests, standalone use)
+        # means verification is skipped (unverifiable), never an
+        # unsafe read.
+        self._lock = lock
         self._last_attempt: dict[str, float] = {}
         self._last_failure: dict[str, float] = {}
         # R2-1 loop detector: one instance per daemon run, fed once
@@ -862,11 +871,27 @@ class Planner:
             recorded = result.reason
             if result.fix:
                 recorded = f"{result.reason} {result.fix}"
-            self._record(d, tick, year, result.ok, recorded, now,
+            # R2-2: verify the claimed effect against a fresh
+            # paused state. A fail means the action reported ok but
+            # its effect is absent — journal it and treat the
+            # action as failed for backoff / loop-detector purposes.
+            # A pass or unverifiable leaves the action's own ok.
+            verdict = self._verify_postcondition(d, state)
+            postcondition_failed = (
+                verdict is not None and verdict.outcome == "fail")
+            effective_ok = result.ok and not postcondition_failed
+            if postcondition_failed:
+                recorded = (f"{recorded} [postcondition failed: "
+                            f"{verdict.reason}]")
+                self.journal.log_event(
+                    "postcondition_failed",
+                    f"{d.action} {d.kwargs} :: {verdict.reason}",
+                    tick=tick)
+            self._record(d, tick, year, effective_ok, recorded, now,
                          records, took_ms=took_ms)
-            self._feed_loop_detector(d, result.ok, tick, now)
+            self._feed_loop_detector(d, effective_ok, tick, now)
             self._last_attempt[d.goal_key] = now
-            if result.ok:
+            if effective_ok:
                 self.actions_ok += 1
                 executed += 1
             else:
@@ -877,10 +902,41 @@ class Planner:
                 # old code listed the three non-transport kinds and
                 # then re-checked != "transport" inside — dead, since
                 # the outer tuple already excluded it. 2026-11-27,
-                # external review Table 4 row 9.)
-                if result.error_kind != "transport":
+                # external review Table 4 row 9.) A postcondition
+                # fail backs off even on a transport error: the
+                # verifier independently confirmed the effect absent.
+                if (result.error_kind != "transport"
+                        or postcondition_failed):
                     self._last_failure[d.goal_key] = now
         return records
+
+    def _verify_postcondition(self, d: Decision,
+                              state_before: dict[str, Any]
+                              ) -> Optional[Any]:
+        """Verify one executed action's claimed effect (R2-2).
+
+        Collects a fresh PAUSED state right after the action and
+        checks the effect against the tick's before-state. Returns
+        the Verdict, or None when verification could not run (no
+        RPC lock, read refused, malformed input) — the caller
+        treats None as unverifiable, never as a failure.
+        """
+        if self._lock is None:
+            return None
+        try:
+            from . import observe
+            from .postcondition import verify as verify_postcondition
+            from .read_safety import paused_read
+            with self._lock:
+                state_after = paused_read(
+                    self.client,
+                    lambda: observe.collect(self.client))
+            return verify_postcondition(d.action, d.kwargs,
+                                        state_before, state_after)
+        except Exception:  # noqa: BLE001 - verification is advisory;
+            # a failed check must not turn a good action bad, and a
+            # refused read means the effect is simply unverifiable.
+            return None
 
     def _feed_loop_detector(self, d: Decision, ok: bool,
                             tick: Optional[int], now: float) -> None:

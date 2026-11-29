@@ -648,5 +648,168 @@ class PlannerLoopDetectorTests(unittest.TestCase):
             journal.close()
 
 
+class PlannerPostconditionTests(unittest.TestCase):
+    """R2-2 wiring: Planner.tick verifies an executed action's
+    claimed effect against a fresh paused state. A fail verdict
+    turns an ok action into a failure (journal + backoff + loop
+    detector); pass/unverifiable leave the action's own ok."""
+
+    def _brew(self) -> Decision:
+        return Decision(priority=1, domain="needs",
+                        decision="brew drink", reason="drink 2 < 20",
+                        action="queue_job",
+                        kwargs={"job": "brew", "building_id": 8},
+                        goal_key="drink:brew")
+
+    def _ok_act(self):
+        result = mock.Mock()
+        result.ok = True
+        result.reason = "done"
+        result.fix = None
+        result.error_kind = None
+        return result
+
+    def _planner(self, tmp, **kw):
+        import threading
+        journal = Journal(Path(tmp) / "j.db")
+        return Planner(client=object(), journal=journal,
+                       backoff_s=60.0, max_actions_per_tick=1,
+                       lock=threading.RLock(), **kw)
+
+    def _postcondition_events(self, journal: Journal) -> list[dict]:
+        return [e for e in journal.recent_events()
+                if e["kind"] == "postcondition_failed"]
+
+    def test_verify_returns_verdict(self):
+        from dfagent_harness.postcondition import Verdict
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            verdict = Verdict("pass", "drink 2 -> 5")
+            with mock.patch(
+                    "dfagent_harness.read_safety.paused_read",
+                    return_value={"stocks": {"drink_units": 5}}), \
+                    mock.patch(
+                        "dfagent_harness.postcondition.verify",
+                        return_value=verdict) as mock_verify:
+                got = planner._verify_postcondition(self._brew(), state)
+            self.assertIs(got, verdict)
+            mock_verify.assert_called_once()
+            self.assertEqual(
+                mock_verify.call_args[0][0], "queue_job")
+            planner.journal.close()
+
+    def test_verify_none_without_lock(self):
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=60.0, max_actions_per_tick=1)
+            self.assertIsNone(
+                planner._verify_postcondition(self._brew(), state))
+            journal.close()
+
+    def test_verify_none_on_read_refused(self):
+        from dfagent_harness.read_safety import ReadRefused
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch(
+                    "dfagent_harness.read_safety.paused_read",
+                    side_effect=ReadRefused("cannot pause")):
+                self.assertIsNone(
+                    planner._verify_postcondition(self._brew(), state))
+            planner.journal.close()
+
+    def test_tick_postcondition_fail_marks_action_failed(self):
+        from dfagent_harness.postcondition import Verdict
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            brew = self._brew()
+            fail = Verdict("fail", "expected drink to increase, "
+                           "but drink went 2 -> 2")
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[brew]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()), \
+                    mock.patch.object(
+                        Planner, "_verify_postcondition",
+                        return_value=fail):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(records[0]["status"], "failed")
+            self.assertEqual(records[0]["ok"], False)
+            self.assertIn("postcondition failed",
+                          records[0]["result"])
+            events = self._postcondition_events(planner.journal)
+            self.assertEqual(len(events), 1)
+            self.assertIn("drink:brew", planner._last_failure)
+            planner.journal.close()
+
+    def test_tick_postcondition_pass_leaves_ok(self):
+        from dfagent_harness.postcondition import Verdict
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            brew = self._brew()
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[brew]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()), \
+                    mock.patch.object(
+                        Planner, "_verify_postcondition",
+                        return_value=Verdict("pass", "drink 2 -> 5")):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(records[0]["status"], "executed")
+            self.assertEqual(records[0]["ok"], True)
+            self.assertEqual(
+                self._postcondition_events(planner.journal), [])
+            planner.journal.close()
+
+    def test_tick_postcondition_unverifiable_leaves_ok(self):
+        from dfagent_harness.postcondition import Verdict
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            brew = self._brew()
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[brew]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()), \
+                    mock.patch.object(
+                        Planner, "_verify_postcondition",
+                        return_value=Verdict(
+                            "unverifiable", "no drink stock")):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(records[0]["status"], "executed")
+            self.assertEqual(records[0]["ok"], True)
+            self.assertEqual(
+                self._postcondition_events(planner.journal), [])
+            planner.journal.close()
+
+    def test_tick_no_lock_skips_verification(self):
+        # No RPC lock (standalone/test use): verification is
+        # skipped, never an unsafe read, and the action's own ok
+        # stands.
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=60.0, max_actions_per_tick=1)
+            brew = self._brew()
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[brew]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(records[0]["status"], "executed")
+            self.assertEqual(records[0]["ok"], True)
+            journal.close()
+
+
 if __name__ == "__main__":
     unittest.main()

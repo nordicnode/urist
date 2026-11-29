@@ -546,7 +546,8 @@ class Daemon:
             max_actions_per_tick=self.config.planner_max_actions,
             display=self.config.display,
             ui_appoint=ui_appoint_noble,
-            ui_stockpile=ui_create_stockpile)
+            ui_stockpile=ui_create_stockpile,
+            lock=self.lock)
         self.poller.start()
         self.bus.publish(make_event(
             "daemon_started", "info",
@@ -1548,6 +1549,33 @@ class Daemon:
                              "tiles": result.detail.get("tiles")},
                 "took_ms": took_ms}
 
+    def _verify_task_postcondition(self, name: str,
+                                   kwargs: dict[str, Any],
+                                   state_before: dict[str, Any]
+                                   ) -> Optional[Any]:
+        """Verify a completed task's claimed effect (R2-2).
+
+        Collects a fresh PAUSED state right after the task and
+        checks the effect against the task's start state. Returns
+        the Verdict, or None when verification could not run (read
+        refused, malformed input) — the caller treats None as
+        unverifiable, never as a failure.
+        """
+        try:
+            from . import observe
+            from .postcondition import verify as verify_postcondition
+            from .read_safety import paused_read
+            with self.lock:
+                state_after = paused_read(
+                    self.client,
+                    lambda: observe.collect(self.client))
+            return verify_postcondition(name, kwargs,
+                                        state_before, state_after)
+        except Exception:  # noqa: BLE001 - verification is advisory;
+            # a failed check must not turn a good task bad, and a
+            # refused read means the effect is simply unverifiable.
+            return None
+
     def run_task(self, name: str, wait: float = 120.0,
                  count: int = 1, _depth: int = 0,
                  **kwargs: Any) -> dict[str, Any]:
@@ -1941,6 +1969,21 @@ class Daemon:
             # not turn a completed job into a failure; the job did
             # leave the list, so report it as completed.
             pass
+        # R2-2: verify the claimed effect against a fresh paused
+        # state. A fail means the task reported success but its
+        # effect is absent — journal it and report the task as
+        # failed instead of a false success. A pass or
+        # unverifiable leaves the success standing.
+        verdict = self._verify_task_postcondition(
+            f"task:{name}", kwargs, state)
+        if verdict is not None and verdict.outcome == "fail":
+            msg = (f"task {name} reported success but the effect "
+                   f"is absent: {verdict.reason}")
+            self.journal.log_event("postcondition_failed", msg)
+            return {"ok": False, "action": f"task:{name}",
+                    "reason": msg, "detail": msg,
+                    "evidence": {"job_ids": sorted(job_ids)},
+                    "took_ms": took_ms}
         return {"ok": True, "action": f"task:{name}",
                 "reason": f"{job_name} x{count} completed on building "
                           f"#{workshop['id']}",

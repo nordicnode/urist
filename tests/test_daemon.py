@@ -443,5 +443,46 @@ class TestQuicksaveLocks(unittest.TestCase):
             server.server_close()
 
 
+class PostconditionTests(unittest.TestCase):
+    """R2-2 wiring: Daemon._verify_task_postcondition verifies a
+    completed task's claimed effect against a fresh paused state."""
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def test_verify_task_returns_verdict(self):
+        from dfagent_harness.postcondition import Verdict
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = object()
+            verdict = Verdict("pass", "brew completed: drink 2 -> 5")
+            with mock.patch(
+                    "dfagent_harness.read_safety.paused_read",
+                    return_value={"stocks": {"drink_units": 5}}), \
+                    mock.patch(
+                        "dfagent_harness.postcondition.verify",
+                        return_value=verdict) as mock_verify:
+                got = daemon._verify_task_postcondition(
+                    "task:brew", {"count": 1}, {"stocks": {}})
+            self.assertIs(got, verdict)
+            mock_verify.assert_called_once()
+            self.assertEqual(mock_verify.call_args[0][0], "task:brew")
+            daemon.journal.close()
+
+    def test_verify_task_none_on_read_refused(self):
+        from dfagent_harness.read_safety import ReadRefused
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = object()
+            with mock.patch(
+                    "dfagent_harness.read_safety.paused_read",
+                    side_effect=ReadRefused("cannot pause")):
+                self.assertIsNone(
+                    daemon._verify_task_postcondition(
+                        "task:brew", {}, {"stocks": {}}))
+            daemon.journal.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dfagent_harness import actions, daemon as daemon_mod  # noqa: E402
+from dfagent_harness.postcondition import Verdict  # noqa: E402
 from dfhack_rpc import DFHackClient, DFHackError  # noqa: E402
 
 HOST = os.environ.get("DFH_TEST_HOST", "127.0.0.1")
@@ -358,6 +359,12 @@ class TestCancelBoundaryOffline(unittest.TestCase):
         def fake_wait(client, fn, timeout):
             return fn()
 
+        # The postcondition verifier (R2-2) is mocked to pass: the
+        # fake game returns a fixed state, so a real verification
+        # would see no effect and fail — this test is about the
+        # cancellation boundary, not the verifier. The verifier
+        # itself is covered by its own 75 tests, the wiring tests,
+        # and the live proof.
         with mock.patch.object(daemon_mod.observe, "collect",
                                side_effect=fake_collect), \
             mock.patch.object(daemon_mod, "act",
@@ -365,7 +372,10 @@ class TestCancelBoundaryOffline(unittest.TestCase):
             mock.patch("dfagent_harness.read_safety.paused_read",
                        side_effect=fake_paused_read), \
             mock.patch.object(actions, "_wait_for_paused",
-                              side_effect=fake_wait):
+                              side_effect=fake_wait), \
+            mock.patch.object(
+                daemon_mod.Daemon, "_verify_task_postcondition",
+                return_value=Verdict("pass", "mocked pass")):
             return daemon.run_task("brew")
 
     def test_cancellation_at_start_tick_is_skipped(self):

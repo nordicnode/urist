@@ -155,8 +155,13 @@ def _clear_other_regions(df_dir: Path, region: int) -> None:
     The embark navigation loads the (only) world without a fort;
     leftover worlds would make it load the wrong one. The gen copy
     is disposable (the originals live in scratch/m2-embark/df).
+    A fresh DF copy has no data/save dir yet (DF creates it on
+    first launch) — nothing to clear, so return instead of
+    crashing (found on a fresh clone 2026-11-28).
     """
     save_dir = df_dir / "data" / "save"
+    if not save_dir.is_dir():
+        return
     for child in save_dir.iterdir():
         if not child.is_dir() or not child.name.startswith("region"):
             continue
@@ -359,6 +364,12 @@ def main(argv: list[str] | None = None) -> int:
     env = dict(os.environ)
     env["DISPLAY"] = args.display
     env["DFHACK_PORT"] = str(args.port)
+    # SDL2 (via sdl12-compat) prefers the Wayland driver when
+    # WAYLAND_DISPLAY is set and ignores DISPLAY — on a Wayland
+    # desktop the DF window would open on the real screen instead
+    # of the Xvfb display. Force X11 unless the caller set a
+    # driver explicitly (found on a Wayland desktop 2026-11-28).
+    env.setdefault("SDL_VIDEODRIVER", "x11")
     ldpath = HARNESS / "scratch" / "deblibs-ldpath.txt"
     if ldpath.is_file():
         env["LD_LIBRARY_PATH"] = ldpath.read_text().strip()

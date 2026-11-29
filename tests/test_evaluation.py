@@ -751,6 +751,16 @@ class TestGenerateScenario(unittest.TestCase):
             left = sorted(p.name for p in save.iterdir())
             self.assertEqual(left, ["current", "region6"])
 
+    def test_clear_other_regions_missing_save_dir(self):
+        # A fresh DF copy has no data/save dir yet (DF creates it
+        # on first launch) — there is nothing to clear, so return
+        # instead of crashing (fresh-clone crash 2026-11-28).
+        import generate_scenario as gs
+        with tempfile.TemporaryDirectory() as d:
+            gs._clear_other_regions(Path(d), 6)
+            # No exception, and no dir created as a side effect.
+            self.assertFalse((Path(d) / "data").exists())
+
     def test_find_fort_save_newest(self):
         import generate_scenario as gs
         import os
@@ -993,6 +1003,112 @@ class TestGenerateScenario(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestScreenSeeds(unittest.TestCase):
+    """Offline tests for the seed screener's pure parts (seed walk,
+    accept rule, control validation). screen_one itself is
+    live-verified by running it (S2 screening)."""
+
+    def test_candidates_walk_from_registry_seed(self):
+        import screen_seeds as ss
+        self.assertEqual(ss.candidates(110273, 3),
+                         [110273, 110274, 110275])
+        # S1's accepted seed was its dead seed + 1.
+        self.assertEqual(ss.candidates(20261127, 2),
+                         [20261127, 20261128])
+
+    def test_accept_bar(self):
+        import screen_seeds as ss
+        self.assertTrue(ss.accept(42))
+        self.assertTrue(ss.accept(5))
+        self.assertFalse(ss.accept(4))
+        self.assertFalse(ss.accept(0))
+
+    def test_validate_control(self):
+        # The control seed must give exactly 0 matches, or
+        # short-history screening no longer predicts full-history.
+        import screen_seeds as ss
+        self.assertTrue(ss.validate_control(0))
+        self.assertFalse(ss.validate_control(1))
+        self.assertFalse(ss.validate_control(42))
+
+    def test_reuse_world_only_first_seed(self):
+        # --reuse-world recovers ONE world (the first seed's, the
+        # one a replacement killed the run on). generate_world's
+        # reuse path does not check the seed, so reusing past the
+        # first seed would re-screen the same world and report its
+        # count as the new seed's (burned the first S2 run:
+        # 110274-110277 all "measured" 110273's world, 3 each).
+        import screen_seeds as ss
+        from unittest import mock
+        import tempfile
+        registry = {"scenarios": [
+            {"id": "S2", "kind": "seeded-embark",
+             "world_seed": 110273}]}
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(
+                    ss, "screen_one",
+                    return_value=(3, False)) as scr, \
+                    mock.patch.object(
+                        ss.ev, "load_scenarios",
+                        return_value=registry), \
+                    mock.patch.object(
+                        ss.ev, "current_harness_commit",
+                        return_value="test"), \
+                    mock.patch.object(ss, "SCREENING_DIR",
+                                      Path(d)):
+                rc = ss.main(["--scenario", "S2", "--region", "7",
+                              "--seeds", "110273", "110274",
+                              "--reuse-world", "--df-dir", d])
+        self.assertEqual(rc, 1)  # 3 < bar 5, none accepted
+        self.assertEqual(len(scr.call_args_list), 2)
+        self.assertTrue(
+            scr.call_args_list[0].kwargs["reuse_world"])
+        self.assertFalse(
+            scr.call_args_list[1].kwargs["reuse_world"])
+
+    def test_crashed_seed_is_skipped_not_fatal(self):
+        # A seed whose world gen crashes DF is a dead seed, not a
+        # screening failure: the walk records it and moves on.
+        # (S2: 110275 crashes 250y -gen at ~15s, rc=134.)
+        import screen_seeds as ss
+        from unittest import mock
+        import tempfile
+        import json
+        registry = {"scenarios": [
+            {"id": "S2", "kind": "seeded-embark",
+             "world_seed": 110273}]}
+        calls = {"n": 0}
+
+        def fake_screen(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise ss.embark.EmbarkError("-gen failed (rc=134)")
+            return (10, False)
+
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(
+                    ss, "screen_one",
+                    side_effect=fake_screen), \
+                    mock.patch.object(
+                        ss.ev, "load_scenarios",
+                        return_value=registry), \
+                    mock.patch.object(
+                        ss.ev, "current_harness_commit",
+                        return_value="test"), \
+                    mock.patch.object(ss, "SCREENING_DIR",
+                                      Path(d)):
+                rc = ss.main(["--scenario", "S2", "--region", "7",
+                              "--seeds", "110275", "110276",
+                              "--df-dir", d])
+            record = json.loads((Path(d) / "S2.json").read_text())
+        self.assertEqual(rc, 0)
+        self.assertEqual(record["accepted_seed"], 110276)
+        self.assertEqual(record["tried"][0],
+                         {"seed": 110275, "matches": None,
+                          "crashed": True})
+        self.assertEqual(record["tried"][1]["matches"], 10)
 
 
 class TestRunSummary(unittest.TestCase):

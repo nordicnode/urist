@@ -804,6 +804,10 @@ def generate_world(df_dir: Path, region_num: int, seed: int,
         shutil.rmtree(partial)
     env = dict(os.environ)
     env["DISPLAY"] = env.get("DISPLAY", ":99")
+    # Same as the generate_scenario.py launch env: SDL2 prefers
+    # Wayland when WAYLAND_DISPLAY is set and ignores DISPLAY, so
+    # force X11 unless the caller set a driver explicitly.
+    env.setdefault("SDL_VIDEODRIVER", "x11")
     # libSDL lives in the extracted deblibs (see scratch/deblibs-ldpath.txt).
     # Three parents from src/dfagent_harness/embark.py: the repo root.
     # (Was parent.parent — src/scratch/ — which does not exist, so

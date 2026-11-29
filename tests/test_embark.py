@@ -496,3 +496,56 @@ def test_generate_world_sets_deblibs_ld_library_path(monkeypatch,
     assert res["ok"] is True
     assert calls["env"]["LD_LIBRARY_PATH"] == repo_ldpath.read_text().strip()
     assert "libsdl1.2debian" in calls["env"]["LD_LIBRARY_PATH"]
+
+
+def test_generate_world_forces_x11_video_driver(monkeypatch, tmp_path):
+    # SDL2 prefers the Wayland driver when WAYLAND_DISPLAY is set
+    # and ignores DISPLAY — on a Wayland desktop the DF window
+    # would open on the real screen instead of the Xvfb display
+    # (found 2026-11-28). The launch env must force X11 unless
+    # the caller set a driver explicitly.
+    partial = tmp_path / "data" / "save" / "region6"
+    calls = {}
+
+    class FakeProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        calls["env"] = kwargs.get("env", {})
+        partial.mkdir(parents=True, exist_ok=True)
+        (partial / "world.dat").write_bytes(b"WORLD")
+        return FakeProc()
+
+    monkeypatch.setattr(embark.subprocess, "run", fake_run)
+    monkeypatch.delenv("SDL_VIDEODRIVER", raising=False)
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
+    res = embark.generate_world(tmp_path, 6, 20261128)
+    assert res["ok"] is True
+    assert calls["env"]["SDL_VIDEODRIVER"] == "x11"
+
+
+def test_generate_world_keeps_explicit_video_driver(monkeypatch,
+                                                    tmp_path):
+    # An explicitly set SDL_VIDEODRIVER is respected, not
+    # overridden by the x11 default.
+    partial = tmp_path / "data" / "save" / "region6"
+    calls = {}
+
+    class FakeProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        calls["env"] = kwargs.get("env", {})
+        partial.mkdir(parents=True, exist_ok=True)
+        (partial / "world.dat").write_bytes(b"WORLD")
+        return FakeProc()
+
+    monkeypatch.setattr(embark.subprocess, "run", fake_run)
+    monkeypatch.setenv("SDL_VIDEODRIVER", "wayland")
+    res = embark.generate_world(tmp_path, 6, 20261128)
+    assert res["ok"] is True
+    assert calls["env"]["SDL_VIDEODRIVER"] == "wayland"

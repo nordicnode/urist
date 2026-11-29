@@ -124,7 +124,7 @@ def run_caravan_dump(client: DFHackClient,
 
 
 def run_item_values_dump(client: DFHackClient,
-                         timeout: float = 30.0) -> dict[str, Any]:
+                         timeout: float = 120.0) -> dict[str, Any]:
     """Run the per-item value probe (trading value-read) and parse it.
 
     Returns ``{"ok": True, "records": [...]}`` (an empty list is a
@@ -133,6 +133,13 @@ def run_item_values_dump(client: DFHackClient,
     when the probe fails or its output is malformed. Mirrors
     :func:`run_caravan_dump`; like wealth.lua, this is an
     on-demand read (per-run / per-caravan), never a FAST_SECTION.
+    The timeout is 120 s, not the usual 30 s: measured live
+    2026-11-29 at 35.5 s for 3,132 IN_PLAY items on Erushtathtat
+    (the walk is O(items) with a dozen DFHack calls per item),
+    so 30 s fails a fort of this size. The probe runs at most
+    once per 600 s (daemon ITEM_VALUES_REPROBE_S), on the tick
+    thread while the game is paused, so a slow probe costs wall
+    time, never game time.
     """
     from .valuation import parse_item_values_probe
     try:

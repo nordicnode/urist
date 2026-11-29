@@ -1053,7 +1053,7 @@ class Daemon:
                 continue
             if not isinstance(event, dict):
                 continue
-            kind = mapping.get(event.get("kind"))
+            kind = mapping.get(event.get("type"))
             if kind is None:
                 continue
             tick = event.get("tick")
@@ -1363,6 +1363,34 @@ class Daemon:
                 self._build_season_record(rec["year"],
                                           rec["season"], state)
 
+    def _record_recent_deaths(
+            self, tick: Optional[int],
+            reports: list[dict[str, Any]]) -> None:
+        """Record Store deaths from the recent UNIT_DEATH bus events.
+
+        LP-9 (2026-11-29): this loop read ev["kind"] while bus
+        events built by make_event carry "type" (events.py) — the
+        check never matched, so no death was ever recorded (Store
+        deaths 0 rows while events.jsonl held 593 unit_death
+        events, incl. Olon 126-06-03). The field is "type": the
+        assembler's _events and day_events read the same bus
+        events by "type", and the diary knew about deaths the
+        Store never saw. Idempotent per unit id.
+        """
+        for ev in self._recent_events:
+            if ev.get("type") != "unit_death":
+                continue
+            uid = (ev.get("data") or {}).get("unit_id")
+            if not isinstance(uid, int) \
+                    or uid in self._deaths_recorded:
+                continue
+            self._deaths_recorded.add(uid)
+            dtick = ev.get("tick") if isinstance(ev.get("tick"), int) \
+                else (tick or 0)
+            history = self.store.unit_history(uid)
+            cause, ref = diagnose_death(uid, history, reports)
+            self.store.record_death(dtick, uid, cause, ref)
+
     def _record_snapshot(self, state: dict[str, Any]) -> None:
         """Build the per-tick assembled snapshot (milestone 5) and
         record it in the State Store: diff baselines, daily trend +
@@ -1472,19 +1500,7 @@ class Daemon:
                     "diary_error", f"diary write failed: {exc}")
         reports = (state.get("reports") or {}).get("announcements") \
             or []
-        for ev in self._recent_events:
-            if ev.get("kind") != "unit_death":
-                continue
-            uid = (ev.get("data") or {}).get("unit_id")
-            if not isinstance(uid, int) \
-                    or uid in self._deaths_recorded:
-                continue
-            self._deaths_recorded.add(uid)
-            dtick = ev.get("tick") if isinstance(ev.get("tick"), int) \
-                else (tick or 0)
-            history = self.store.unit_history(uid)
-            cause, ref = diagnose_death(uid, history, reports)
-            self.store.record_death(dtick, uid, cause, ref)
+        self._record_recent_deaths(tick, reports)
         # Fortress history (wiring point 1): the season-boundary
         # write goes here, after the deaths are recorded (so a death
         # in the ending season is in the record) and after the full

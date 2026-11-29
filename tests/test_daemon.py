@@ -1029,6 +1029,36 @@ class HistoryWiringTests(unittest.TestCase):
                 daemon._season_tracker.current_key())
             self._close(daemon)
 
+    def test_record_recent_deaths_reads_bus_type(self):
+        # LP-9: the death loop read ev["kind"] while bus events
+        # carry "type" — no death was ever recorded (Store deaths
+        # 0 rows; events.jsonl held 593 unit_death events). A
+        # bus-shaped event records the death; a "kind"-shaped one
+        # (the old fake) does not; a repeat for the same unit does
+        # not double-record.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._recent_events = [
+                {"kind": "unit_death", "tick": 59000,
+                 "data": {"unit_id": 5}},
+            ]
+            daemon._record_recent_deaths(60000, [])
+            self.assertEqual(daemon.store.deaths(), [])
+            daemon._recent_events = [
+                {"type": "unit_death", "tick": 60000,
+                 "data": {"unit_id": 7}},
+                {"type": "new_arrival", "tick": 60001,
+                 "data": {"unit_id": 42}},
+            ]
+            daemon._record_recent_deaths(60000, [])
+            deaths = daemon.store.deaths()
+            self.assertEqual(len(deaths), 1)
+            self.assertEqual(deaths[0]["unit_id"], 7)
+            self.assertEqual(deaths[0]["tick"], 60000)
+            daemon._record_recent_deaths(60000, [])
+            self.assertEqual(len(daemon.store.deaths()), 1)
+            self._close(daemon)
+
     def test_boundary_write_lands_complete_record(self):
         # Spring (ticks 0..100799) ends when the first Summer
         # collect arrives: a complete record with this tick's
@@ -1071,14 +1101,14 @@ class HistoryWiringTests(unittest.TestCase):
             daemon.store.record_unit_history(60000, 7,
                                            name="Urist McDwarf")
             events = [
-                {"kind": "new_arrival", "tick": 70000, "year": 125,
+                {"type": "new_arrival", "tick": 70000, "year": 125,
                  "data": {"unit_id": 42, "name": "Migrant Name",
                           "race": "Human"}},
-                {"kind": "caravan", "tick": 80000, "year": 125,
+                {"type": "caravan", "tick": 80000, "year": 125,
                  "data": {"summary": "Human caravan at the depot"}},
-                {"kind": "new_arrival", "tick": 150000, "year": 125,
+                {"type": "new_arrival", "tick": 150000, "year": 125,
                  "data": {"unit_id": 43, "name": "Summer Migrant"}},
-                {"kind": "unit_death", "tick": 60000, "year": 125,
+                {"type": "unit_death", "tick": 60000, "year": 125,
                  "data": {"unit_id": 7, "name": "Urist McDwarf"}},
             ]
             with open(Path(tmp) / "events.jsonl", "w") as fh:

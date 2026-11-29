@@ -128,14 +128,19 @@ def find_ghosts(state: Any) -> list[dict[str, Any]]:
     """Ghosts visible in the observe state: every unit list
     (citizens, hostiles, visitors, wildlife, livestock) scanned
     for a profession starting with "Ghostly ". Returns
-    {id, name, race, pos} per ghost. On the CURRENT observe state
-    this returns [] — units.lua's compact() never emits
-    ``profession`` for non-citizens, so the field this scans is
-    absent, not negative. That is the Lua gap (INTEGRATION.md),
-    not a "no ghost" verdict: callers must not read [] as "the
-    ghost is gone". A ghost confirmed by other means (the
-    announcement, the coordinator's live read) is passed to
-    next_slab_step by name instead.
+    {id, name, race, pos} per ghost. PROBED LIVE 2026-11-29
+    and it CANNOT work: the four journal-confirmed ghosts
+    (Lòr, Litast, Olon, Zulban) are in the visitors list with
+    their LIVING professions — profession enum CARPENTER /
+    JEWELER / FISH_CLEANER / BOWYER, display name "Carpenter"
+    etc. — and flags1/flags2 carry no ghost (or dead) field
+    at all in 0.47.05 DFHack. The "Ghostly " prefix exists
+    only in announcement text. So this returns [] on the live
+    fort, and callers must use the report/journal names
+    (parse_ghost_announcement) instead — never read [] as
+    "the ghost is gone". A ghost confirmed by other means
+    (the announcement, the coordinator's live read) is passed
+    to next_slab_step by name instead.
     """
     if not isinstance(state, dict):
         return []

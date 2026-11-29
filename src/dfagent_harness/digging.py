@@ -323,13 +323,19 @@ def check_dig_site(client: DFHackClient, x: int, y: int, z: int,
     # -- reachability: can a dwarf stand where the digging happens --
     reachable: Optional[bool] = None
     if mode in ("down-stair", "channel", "up-down-stair"):
-        # The dwarf stands ON the tile at z (it must be a FLOOR, a
-        # surface a dwarf can stand on) and digs down. A buried
-        # WALL (soil/stone with no floor) has no dwarf able to dig
-        # it — that is the designation that never spawns a job.
-        # Once on a floor, the floor must be on the surface (open
-        # sky above) or inside a reachable area (a dug room).
-        if _class_at(col, z) == "floor":
+        # The dwarf stands ON the tile at z (it must be a FLOOR,
+        # or a PASSAGE — a stair/ramp is a surface a dwarf can
+        # stand on — and digs down). A buried WALL (soil/stone
+        # with no floor) has no dwarf able to dig it — that is
+        # the designation that never spawns a job. The passage
+        # case is how a stairwell is extended: the deep down-stair
+        # (LP-13) stands on the up-stair landing at z174, which
+        # reads "passage", not "floor" — refusing it strands the
+        # fort at stone 0 (found live 2026-11-29: decision 1005
+        # refused exactly there). Once on a floor/passage, it must
+        # be on the surface (open sky above) or inside a reachable
+        # area (a dug room).
+        if _class_at(col, z) in ("floor", "passage"):
             # Open sky above means the tile is on the surface — but
             # only at or above the embark level (2026-11-27,
             # external review Table 5 row 6: the surface_z
@@ -354,7 +360,8 @@ def check_dig_site(client: DFHackClient, x: int, y: int, z: int,
         else:
             reachable = False
             detail["access"] = (f"tile at z{z} is "
-                                f"{_class_at(col, z)}, not a floor — "
+                                f"{_class_at(col, z)}, not a floor "
+                                f"or passage — "
                                 f"no dwarf can stand on it to dig down")
     elif mode == "up-stair":
         # The dwarf stands below (z-1, open) and digs up.

@@ -317,20 +317,28 @@ the trend attention item is the only new numbers the model sees
   snapshot's token count stays within budget (no new section, <=
   3 new items). Offline proof so far: `survival_attention_items`
   unit tests only.
-- **UNVERIFIED-D1 — ghost detection via observe state.** The
-  observe state cannot see the ghost today (`find_ghosts`
-  returns [] — units.lua `compact()` emits no profession). Bar:
-  after the Lua change (emit `profession` on compact records, or
-  a `ghost` flag), a live collect shows Lòr in `visitors` (or
-  its own class) with profession "Ghostly Carpenter" and
-  `find_ghosts` returns him. Until then the route keys on the
-  announcement / the coordinator's live read, never on [].
+- **UNVERIFIED-D1 — ghost detection via observe state — CLOSED
+  AS IMPOSSIBLE, 2026-11-29 (live probe).** The observe state
+  cannot see the ghost, and no Lua change fixes it: the four
+  journal-confirmed ghosts are in `visitors` with their LIVING
+  professions (profession enum CARPENTER / JEWELER / FISH_CLEANER
+  / BOWYER, display "Carpenter" etc. — the D1 `profession` field
+  IS emitted now, it just never carries "Ghostly "), and
+  flags1/flags2 carry no ghost (or dead) field at all in 0.47.05
+  DFHack. The "Ghostly " prefix exists only in announcement
+  text. So `find_ghosts` returns [] live by construction, and
+  the detection path is D2 (reports / journal), not D1. The
+  route keys on the announcement / the journal seed, never on [].
 - **UNVERIFIED-D2 — ghost detection via reports.** Bar: a live
   game report carrying "has risen and is haunting" is visible
   through `reports.lua` / the events poller, and
   `parse_ghost_announcement` returns the name from that live
-  text. If reports never surface it, this route is dead and D1
-  is the only detection path.
+  text. PROVEN LIVE 2026-11-29 in the journal: 3 rise
+  announcements (Litast, Olon, Zulban) and 7 "is following"
+  reports for Lòr — the follow shape is the only journal
+  evidence for Lòr, so the parser matches both shapes. The
+  daemon seeds its ghost names from the journal at start
+  (`ghosts_seeded`) and re-parses recent reports each tick.
 - **UNVERIFIED-D3 — placing the ENGRAVED slab for Lòr.**
   `build_furniture` kind `"Slab"` (after adding it to
   `FURNITURE_ITEMS`) places A slab — whether the harness can

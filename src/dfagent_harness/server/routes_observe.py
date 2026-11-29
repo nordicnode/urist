@@ -146,11 +146,24 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
                     loops = planner.loop_warnings()
                 except Exception:  # noqa: BLE001 - no loops
                     loops = None  # is "no block", not fatal
+        # LP-13: the ghost list rides the snapshot the same way
+        # the loop blocks do — the daemon's _record_snapshot
+        # passes its _ghosts_cache, and this route assembles
+        # fresh (it does not read the Store's snapshot), so it
+        # must pass it too, or the model — which reads via this
+        # route — never sees the ghost item. Without it the
+        # attention names the trend and the distress but not the
+        # ghost (found live 2026-11-29: the daemon's per-tick
+        # snapshot had the ghosts, GET /v1/snapshot did not).
+        ghosts = None
+        if ctx.daemon is not None:
+            ghosts = getattr(ctx.daemon, "_ghosts_cache", None)
         snap = assembler.assemble(
             state, store=store, detector=detector,
             areas=(ctx.spatial_cache.get("areas") or {}).get("areas"),
             survey=ctx.spatial_cache.get("survey"),
             sites=sites, placement=placement, loops=loops,
+            ghosts=ghosts,
             # The attention's vertical-distance text ("174
             # levels below the fort") needs the fort's
             # surface z — without it _where returns "" and

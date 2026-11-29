@@ -140,6 +140,39 @@ class TestCheckDigSite(unittest.TestCase):
         self.assertTrue(out["ok"], out["reason"])
         self.assertTrue(out["reachable"])
 
+    def test_down_stair_on_passage_in_reachable_area_is_ok(self):
+        # LP-13, found live 2026-11-29 (decision 1005): the deep
+        # down-stair stands on the up-stair landing at z174, which
+        # reads "passage", not "floor" — a stair IS a surface a
+        # dwarf can stand on, and refusing it strands the fort at
+        # stone 0. Column: the surface down-stair above (z175,
+        # passage), the landing itself (z174, passage), soil below.
+        col = _col(95, 95, [
+            {"z0": 175, "z1": 175, "class": "passage"},
+            {"z0": 174, "z1": 174, "class": "passage"},
+            {"z0": 173, "z1": 173, "class": "soil"},
+            {"z0": 0, "z1": 172, "class": "stone"},
+        ])
+        out = self._check(col, x=95, y=95, z=174, areas=_areas(),
+                          surface_z=175, entrance=(95, 95))
+        self.assertTrue(out["ok"], out["reason"])
+        self.assertTrue(out["reachable"])
+
+    def test_down_stair_on_passage_without_areas_is_unknown(self):
+        # Same landing, no areas data: standable (not refused as
+        # "not a floor") but unproven — unknown, not reachable.
+        col = _col(95, 95, [
+            {"z0": 175, "z1": 175, "class": "passage"},
+            {"z0": 174, "z1": 174, "class": "passage"},
+            {"z0": 173, "z1": 173, "class": "soil"},
+            {"z0": 0, "z1": 172, "class": "stone"},
+        ])
+        out = self._check(col, x=95, y=95, z=174, surface_z=175,
+                          entrance=(95, 95))
+        self.assertIsNone(out["reachable"])
+        self.assertIn("unknown", out["reason"])
+        self.assertNotIn("not a floor", out["reason"])
+
     def test_up_stair_under_water_is_refused(self):
         col = _col(97, 97, [
             {"z0": 176, "z1": 176, "class": "water"},

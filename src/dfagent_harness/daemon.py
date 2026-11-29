@@ -1416,6 +1416,7 @@ class Daemon:
         from .assembler import assemble, sample_daily
         areas = None
         survey_data = None
+        surface_z = None
         cache = getattr(self.server, "spatial_cache", None) \
             if self.server is not None else None
         if cache:
@@ -1423,6 +1424,11 @@ class Daemon:
             # assembler takes the areas LIST (passing the dict made
             # _areas slice a dict: KeyError slice(None, 15, None)).
             areas = (cache.get("areas") or {}).get("areas")
+            # LP-10: the assembler needs the pinned surface level
+            # for the 'on the surface' attention test — the HTTP
+            # route passes it from the same cache, the tick snapshot
+            # did not, so _where got None and returned "".
+            surface_z = (cache.get("areas") or {}).get("surface_z")
             survey_data = cache.get("survey")
         detector = self.poller.detector if self.poller is not None \
             else None
@@ -1438,7 +1444,7 @@ class Daemon:
                             detector=detector, areas=areas,
                             survey=survey_data,
                             trading=self._trading_cache,
-                            loops=loops)
+                            loops=loops, surface_z=surface_z)
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
                                    f"assemble failed: {exc}")

@@ -83,12 +83,15 @@ class ServerContext:
                                   "status"))
             scan = spatial.scan_blocks(self.client)
             holder["scan"] = scan
-            # Pin the surface level at the embark level from the
-            # store (2026-11-27, external review Table 5 row 8):
-            # the citizen-minimum heuristic drifts down as miners
-            # dig, but the embark level never moves. A store read
-            # failure here must not fail the derivation — fall back
-            # to the heuristic.
+            # The embark level from the store (2026-11-27, external
+            # review Table 5 row 8) is the fallback for the surface
+            # level — since LP-10 (2026-11-29) the modal building z
+            # wins inside _surface_z, so a clear_timeline wipe
+            # cannot re-pin the surface below the fort. The
+            # citizen-minimum heuristic drifts down as miners dig,
+            # but the embark level never moves. A store read failure
+            # here must not fail the derivation — fall back to the
+            # heuristic.
             try:
                 store = (self.daemon.store if self.daemon is not None
                          and getattr(self.daemon, "store", None) is not None

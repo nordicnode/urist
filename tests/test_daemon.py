@@ -1572,5 +1572,68 @@ class DigSiteTests(unittest.TestCase):
             self._close(daemon)
 
 
+class RecordSnapshotSurfaceZTests(unittest.TestCase):
+    """_record_snapshot (LP-10 follow-up): the tick snapshot passes
+    the areas cache's pinned surface_z to assemble() — the HTTP
+    route did, the tick snapshot did not, so attention's _where
+    got None and the 'on the surface' text was empty in the
+    snapshot the planner and the diary feed read."""
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _areas(self, surface_z=175):
+        return {"surface_z": surface_z,
+                "areas": [{"kind": "surface",
+                           "bbox": {"x0": 0, "y0": 0,
+                                    "x1": 192, "y1": 192}}]}
+
+    def _state(self):
+        return {"status": {"year_tick": 1000, "year": 127,
+                           "season": 0, "fort_name": "Test",
+                           "population": 13},
+                "units": {"citizens": []},
+                "buildings": {"list": []}}
+
+    def _snap(self):
+        return {"text": "", "sections": {}, "tokens": 0,
+                "wire_tokens": 0, "tick": 1000, "cuts": [],
+                "suggestion": "", "cost": {}}
+
+    def test_tick_snapshot_passes_pinned_surface_z(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            daemon.poller = None
+            daemon.planner = None
+            with mock.patch("dfagent_harness.assembler.assemble",
+                            return_value=self._snap()) as asm, \
+                    mock.patch("dfagent_harness.assembler.sample_daily",
+                               return_value=None):
+                daemon._record_snapshot(self._state())
+            self.assertEqual(asm.call_args.kwargs["surface_z"], 175)
+            self._close(daemon)
+
+    def test_no_server_means_no_surface_z_not_a_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = None
+            daemon.poller = None
+            daemon.planner = None
+            with mock.patch("dfagent_harness.assembler.assemble",
+                            return_value=self._snap()) as asm, \
+                    mock.patch("dfagent_harness.assembler.sample_daily",
+                               return_value=None):
+                daemon._record_snapshot(self._state())
+            self.assertIsNone(asm.call_args.kwargs["surface_z"])
+            self._close(daemon)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -537,6 +537,81 @@ class SuspendedJobTests(unittest.TestCase):
             daemon.journal.close()
 
 
+class TrapSweepTests(unittest.TestCase):
+    """R2-13 wiring: Daemon._sweep_traps journals a trap_attention
+    event for each new or changed needs_attention diagnosis, never
+    journals "unknown" (the read-back gap), and never ends the tick
+    on a sweep failure."""
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def _state(self, tick=100000, traps=None):
+        return {
+            "status": {"year_tick": tick},
+            "units": {"hostiles": [], "citizens": []},
+            "buildings": {"list": traps if traps is not None else []},
+        }
+
+    def _jammed(self, tid=8):
+        return {"id": tid, "type": "Trap", "trap_type": "WeaponTrap",
+                "loaded": True, "jammed": True, "contents": [],
+                "prisoner": None, "center": [95, 106, 175]}
+
+    def _attention(self, daemon):
+        return [e for e in daemon.journal.recent_events()
+                if e["kind"] == "trap_attention"]
+
+    def test_sweep_journals_jammed_trap_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._sweep_traps(self._state(traps=[self._jammed()]))
+            found = self._attention(daemon)
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("stuck", found[0]["detail"])
+            self.assertEqual(found[0]["tick"], 100000)
+            # A second sweep with the same status does not re-journal.
+            daemon._sweep_traps(self._state(traps=[self._jammed()]))
+            self.assertEqual(len(self._attention(daemon)), 1)
+            daemon.journal.close()
+
+    def test_sweep_never_journals_unknown(self):
+        # A plain buildings-list record (no trap_type yet — the
+        # read-back has not landed) diagnoses "unknown", which is
+        # the read-back gap, not a trap problem: nothing is
+        # journaled.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._sweep_traps(self._state(traps=[
+                {"id": 8, "type": "Trap",
+                 "center": [95, 106, 175]}]))
+            self.assertEqual(self._attention(daemon), [])
+            daemon.journal.close()
+
+    def test_sweep_rejournals_after_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._sweep_traps(self._state(traps=[self._jammed()]))
+            self.assertEqual(len(self._attention(daemon)), 1)
+            # The trap clears (armed) — the entry drops.
+            armed = self._jammed()
+            armed["jammed"] = False
+            daemon._sweep_traps(self._state(traps=[armed]))
+            self.assertEqual(len(self._attention(daemon)), 1)
+            # It jams again — journaled again.
+            daemon._sweep_traps(self._state(traps=[self._jammed()]))
+            self.assertEqual(len(self._attention(daemon)), 2)
+            daemon.journal.close()
+
+    def test_sweep_failure_does_not_raise(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._sweep_traps({"status": {"year_tick": 100000}})
+            self.assertEqual(self._attention(daemon), [])
+            daemon.journal.close()
+
+
 class WatcherContinuityTests(unittest.TestCase):
     """R2-4 wiring: Daemon._on_continuity_report reinstalls the
     watcher and journals the outcome."""

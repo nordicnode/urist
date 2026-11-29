@@ -2060,6 +2060,160 @@ def build_furniture(client: DFHackClient, kind: str,
         took_ms=took_ms, detail=base)
 
 
+def build_trap(client: DFHackClient, trap_type: str,
+               pos: tuple[int, int, int],
+               weapons: int = 1,
+               build_timeout: float = DEFAULT_BUILD_TIMEOUT,
+               timeout: float = 30.0,
+               placement: Optional[dict[str, Any]] = None,
+               from_pos: Optional[tuple[int, int, int]] = None
+               ) -> ActionResult:
+    """Place one trap (1x1) and wait for its construction to finish.
+
+    The trap build (TRAPS.md / INTEGRATION-R2-13 §2): the design
+    comes from traps.design_trap (type, df.trap_type, components),
+    the placement from traps.build_params (kind "Trap", the
+    df.trap_type name, x/y/z). Mirrors build_furniture: probe the
+    1x1 site, probe the construction material, place via
+    act_build.lua (type Trap — the subtype lookup is type-aware
+    since the R2-13 wiring, df.trap_type for Trap), verify the
+    placement and the material, then wait for the
+    ConstructBuilding job to finish.
+
+    The construction material is a MECHANISM (item type TRAPCOMP):
+    every trap needs exactly one. When none is accessible the
+    action fails precondition — a mechanism must be made at a
+    Mechanic's workshop first, and the make_mechanism job is NOT
+    wired yet (INTEGRATION-R2-13 §2: its exact job type /
+    reaction is UNVERIFIED and must be settled live, never
+    guessed), so the failure names that instead of a queue_job
+    that does not exist.
+
+    The payload (stone for a stonefall trap, weapons for a weapon
+    trap, a cage for a cage trap) is NOT loaded by this action:
+    whether constructBuilding loads it automatically is an open
+    question for the live proof (INTEGRATION-R2-13). The trap is
+    verified as a Trap building at the pos, not as a loaded trap.
+    """
+    started = time.monotonic()
+    from . import traps
+    try:
+        design = traps.design_trap(trap_type, pos, weapons=weapons)
+        params = traps.build_params(design)
+    except ValueError as exc:
+        raise _Fail("precondition", str(exc))
+    if len(pos) != 3 or not all(isinstance(v, int) for v in pos):
+        raise _Fail("precondition", f"bad pos: {pos!r} (want 3 ints)")
+    site = _run_helper(client, "probe_site.lua",
+                       {"x": pos[0], "y": pos[1], "z": pos[2],
+                        "width": 1, "height": 1,
+                        "from_x": from_pos[0] if from_pos else None,
+                        "from_y": from_pos[1] if from_pos else None,
+                        "from_z": from_pos[2] if from_pos else None},
+                       timeout=timeout)
+    if not site.get("ok", False):
+        raise _Fail("transport",
+                    f"site read-back failed: {site.get('error')}")
+    if not site.get("free", False):
+        problems = site.get("problems") or []
+        raise _Fail("precondition",
+                    "site not free: " + "; ".join(problems) + ". "
+                    + _site_fix_hint(problems) + " "
+                    + _alternative_site(client, "trap", 1, 1,
+                                        tuple(pos), placement,
+                                        from_pos, timeout=timeout))
+    # The construction material is a mechanism (TRAPCOMP). The
+    # availability is the ACCESSIBLE count, not the items
+    # section's by_type total — the same probe build_workshop
+    # uses (see build_furniture).
+    probe = _run_helper(client, "probe_material.lua",
+                        {"item_type": "TRAPCOMP"}, timeout=timeout)
+    if not probe.get("ok", False):
+        raise _Fail("transport",
+                    f"material probe failed: {probe.get('error')}")
+    if probe.get("accessible", 0) < 1:
+        raise _Fail(
+            "precondition",
+            "no mechanism in stock to build a trap — make one first "
+            "at a Mechanic's workshop (the make_mechanism job is not "
+            "wired yet; its exact job type is UNVERIFIED and must be "
+            "settled live, never guessed)")
+    mat = probe
+    before = _read_section(client, "buildings", timeout=timeout)
+    out = _helper_or_fail(client, "act_build.lua",
+                          {"type": "Trap",
+                           "subtype": params["subtype"],
+                           "x": pos[0], "y": pos[1], "z": pos[2],
+                           "width": 1, "height": 1,
+                           "mat_type": mat.get("mat_type"),
+                           "mat_index": mat.get("mat_index")},
+                          timeout=timeout)
+    building_id = out["id"]
+    after_place = _read_section(client, "buildings", timeout=timeout)
+    placed = next((b for b in after_place.get("list") or []
+                   if b.get("id") == building_id), None)
+    if placed is None:
+        raise _Fail("verification",
+                    f"trap #{building_id} placed but not found in "
+                    f"buildings on re-read")
+    if placed.get("type") != "Trap":
+        raise _Fail("verification",
+                    f"trap #{building_id} placed as "
+                    f"{placed.get('type')!r}, not a Trap")
+    placed_mat = _run_helper(client, "probe_bldg_mat.lua",
+                             {"building_id": building_id}, timeout=timeout)
+    if not placed_mat.get("ok", False):
+        raise _Fail("transport",
+                    f"material read-back failed: "
+                    f"{placed_mat.get('error')}")
+    if placed_mat.get("mat_type", -1) in (None, -1):
+        return ActionResult(
+            ok=False, action="build_trap",
+            before={"building_count": before.get("count")},
+            after={"building_count": after_place.get("count"),
+                   "building": placed},
+            reason=(f"trap #{building_id} placed with no material "
+                    f"(mat NONE) — the game assigned no construction "
+                    f"item; deconstruct it and retry"),
+            error_kind="verification",
+            took_ms=round((time.monotonic() - started) * 1000),
+            detail={"trap_type": trap_type, "pos": list(pos),
+                    "building_id": building_id})
+    done = _wait_construction(client, building_id, build_timeout,
+                              timeout=timeout)
+    took_ms = round((time.monotonic() - started) * 1000)
+    base = {"trap_type": trap_type, "pos": list(pos),
+            "building_id": building_id,
+            "stage_at_placement": out.get("construction_stage")}
+    if done is None:
+        return ActionResult(
+            ok=False, action="build_trap",
+            before={"building_count": before.get("count")},
+            after={"building_count": after_place.get("count"),
+                   "building": placed},
+            reason=(f"trap #{building_id} placed but construction did "
+                    f"not finish within {build_timeout}s"),
+            error_kind="timeout", took_ms=took_ms, detail=base)
+    if done.get("cancelled"):
+        return ActionResult(
+            ok=False, action="build_trap",
+            before={"building_count": before.get("count")},
+            after={"building_count": after_place.get("count")},
+            reason=(f"trap #{building_id} placed but the game "
+                    f"cancelled its construction"
+                    f"{_cancel_reason(client, timeout=timeout)}"),
+            error_kind="verification", took_ms=took_ms, detail=base)
+    return ActionResult(
+        ok=True, action="build_trap",
+        before={"building_count": before.get("count")},
+        after={"building_count": after_place.get("count"),
+               "building": done["building"]},
+        reason=(f"{trap_type} trap #{building_id} built at "
+                f"{done['building'].get('center')} (payload not "
+                f"loaded by this action — see the live proof)"),
+        took_ms=took_ms, detail=base)
+
+
 #: Stockpile categories (settings.flags names, verified live on a
 #: fresh stockpile 2026-11-26). The category flag is what the action
 #: sets; the category's sub-vectors are left as constructBuilding
@@ -2291,6 +2445,7 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "manager_order_remove": manager_order_remove,
     "build_workshop": build_workshop,
     "build_depot": build_depot,
+    "build_trap": build_trap,
     "labor_toggle": labor_toggle,
     "queue_job": queue_job,
     "build_farm_plot": build_farm_plot,

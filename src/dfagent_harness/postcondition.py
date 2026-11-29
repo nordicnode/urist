@@ -439,6 +439,35 @@ def _check_build_depot(kwargs: dict[str, Any],
         f"in state_after at all")
 
 
+def _check_build_trap(kwargs: dict[str, Any],
+                      before: dict[str, Any],
+                      after: dict[str, Any]) -> Verdict:
+    pos = _require_pos(kwargs, "pos")
+    after_list = _buildings(after)
+    if after_list is None:
+        return _cannot("state_after has no buildings section")
+    before_list = _buildings(before)
+
+    def predicate(b: dict[str, Any]) -> bool:
+        return (b.get("type") == "Trap"
+                and _rect_overlap(b, pos[0], pos[1], pos[2], 1, 1))
+
+    matched, is_new = _appeared(before_list, after_list, predicate)
+    if matched and is_new:
+        found = _describe_building(matched[0])
+        return _pass(f"trap built at {pos}: {found}"
+                     f"{_new_note(before_list)}")
+    traps = [b for b in after_list if b.get("type") == "Trap"]
+    if traps:
+        places = ", ".join(_describe_building(b) for b in traps[:3])
+        return _fail(
+            f"expected a new trap at {pos} (1x1); the traps in "
+            f"state_after are {places} — none is new at that site")
+    return _fail(
+        f"expected a new trap at {pos} (1x1); no trap in "
+        f"state_after at all")
+
+
 def _check_build_farm_plot(kwargs: dict[str, Any],
                            before: dict[str, Any],
                            after: dict[str, Any]) -> Verdict:
@@ -1161,6 +1190,7 @@ _CHECKS: dict[str, Any] = {
     "manager_order_remove": _check_manager_order_remove,
     "build_workshop": _check_build_workshop,
     "build_depot": _check_build_depot,
+    "build_trap": _check_build_trap,
     "labor_toggle": _check_labor_toggle,
     "queue_job": _check_queue_job,
     "build_farm_plot": _check_build_farm_plot,

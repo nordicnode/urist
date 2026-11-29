@@ -14,9 +14,16 @@ local ok, err = pcall(function()
   if btype == nil then error('unknown building type: ' .. tostring(PARAMS.type)) end
   local subtype = -1
   if PARAMS.subtype ~= nil then
-    subtype = df.workshop_type[PARAMS.subtype]
+    -- The subtype enum depends on the building type: workshops
+    -- use df.workshop_type, traps use df.trap_type (R2-13).
+    -- A trap subtype looked up in df.workshop_type errors as
+    -- "unknown workshop subtype"; the lookup must match the type.
+    local enum = df.workshop_type
+    if PARAMS.type == 'Trap' then enum = df.trap_type end
+    subtype = enum[PARAMS.subtype]
     if subtype == nil then
-      error('unknown workshop subtype: ' .. tostring(PARAMS.subtype))
+      error('unknown subtype for ' .. tostring(PARAMS.type) .. ': '
+            .. tostring(PARAMS.subtype))
     end
   end
   local b, berr = dfhack.buildings.constructBuilding{

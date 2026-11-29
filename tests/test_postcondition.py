@@ -292,6 +292,56 @@ class TestBuildDepot(unittest.TestCase):
         self.assertEqual(out.outcome, UNVERIFIABLE)
 
 
+class TestBuildTrap(unittest.TestCase):
+    def test_trap_that_appears_passes(self):
+        before = _state(buildings=[])
+        after = _state(buildings=[_building(id=8, type="Trap",
+                                            center=(95, 106, 175),
+                                            x1=95, y1=106, x2=95,
+                                            y2=106, z=175)])
+        out = verify("build_trap",
+                     {"trap_type": "stonefall", "pos": [95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+        self.assertIn("trap", out.reason)
+
+    def test_trap_that_does_not_appear_fails(self):
+        before = _state(buildings=[])
+        after = _state(buildings=[])
+        out = verify("build_trap",
+                     {"trap_type": "stonefall", "pos": [95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("95", out.reason)
+
+    def test_trap_elsewhere_fails(self):
+        before = _state(buildings=[])
+        after = _state(buildings=[_building(id=8, type="Trap",
+                                            center=(50, 52, 175),
+                                            x1=50, y1=52, x2=50,
+                                            y2=52, z=175)])
+        out = verify("build_trap",
+                     {"trap_type": "stonefall", "pos": [95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_pre_existing_trap_does_not_count(self):
+        trap = _building(id=8, type="Trap", center=(95, 106, 175),
+                         x1=95, y1=106, x2=95, y2=106, z=175)
+        before = _state(buildings=[trap])
+        after = _state(buildings=[trap])
+        out = verify("build_trap",
+                     {"trap_type": "stonefall", "pos": [95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_missing_buildings_section_is_unverifiable(self):
+        out = verify("build_trap",
+                     {"trap_type": "stonefall", "pos": [95, 106, 175]},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
 class TestBuildFarmPlot(unittest.TestCase):
     def test_plot_that_appears_passes(self):
         plot = _building(9, "FarmPlot", center=(100, 100, 175),
@@ -762,6 +812,8 @@ class TestCoverage(unittest.TestCase):
         "build_workshop": {"kind": "still", "pos": [95, 106, 175]},
         "build_depot": {"pos": [95, 106, 175],
                         "material": "stone_units"},
+        "build_trap": {"trap_type": "stonefall",
+                       "pos": [95, 106, 175]},
         "labor_toggle": {"unit": "Mestthos", "labor": "BREWING",
                          "on": True},
         "queue_job": {"building_id": 8, "job": "brew", "count": 1},

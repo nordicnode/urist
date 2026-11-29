@@ -187,6 +187,37 @@ NOTES: dict[str, dict[str, Any]] = {
         "example": {"pos": [95, 95, 175],
                     "material": "stone_units"},
     },
+    "build_trap": {
+        "params": {
+            "trap_type": "The trap type: \"stonefall\", \"weapon\", or "
+                         "\"cage\" (placement subtype names). "
+                         "\"upright_spear\" is refused — its "
+                         "df.trap_type name is UNVERIFIED.",
+            "pos": "A 3-element (x, y, z) position on the ground — "
+                   "use a site traps.plan_trap_line approved; never "
+                   "guess coordinates.",
+            "weapons": "Weapon count for a weapon trap (1-10). "
+                       "Defaults to 1; ignored for other types.",
+        },
+        "constraints": [
+            "Every trap needs exactly 1 mechanism in stock "
+            "(TRAPCOMP) — the action fails fast without one. The "
+            "make_mechanism job is not wired yet, so a mechanism "
+            "must already be in stock.",
+            "The payload (stone / weapons / cage) is NOT loaded by "
+            "this action — whether the game loads it automatically "
+            "is an open question for the live proof. The trap is "
+            "verified as a Trap building at the pos, not as a "
+            "loaded trap.",
+            "Traps are never linked to a lever by this action — "
+            "there is no DFHack link-lever API. Use self-triggered "
+            "traps (stone-fall, weapon, cage), which need no link.",
+            "A trap on the entrance tile or blocking the only "
+            "entrance is refused by traps.plan_trap_line; never "
+            "override that refusal.",
+        ],
+        "example": {"trap_type": "stonefall", "pos": [95, 95, 175]},
+    },
     "labor_toggle": {
         "params": {
             "unit": "A dwarf's id (or name).",

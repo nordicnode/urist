@@ -852,6 +852,69 @@ class TestBuildDepot(unittest.TestCase):
         self.assertTrue(self.game.paused)
 
 
+class TestBuildTrap(unittest.TestCase):
+    def setUp(self):
+        self.game = FakeGame()
+        self.client = _run_with_fake(self, self.game)
+        # A mechanism in stock: 1 accessible TRAPCOMP.
+        self.game.material["TRAPCOMP"] = {
+            "total": 2, "accessible": 1,
+            "mat_type": 0, "mat_index": 0}
+
+    def test_trap_build_completes(self):
+        r = actions.act(self.client, "build_trap",
+                        trap_type="stonefall", pos=(85, 85, 42),
+                        build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["building"]["type"], "Trap")
+        self.assertEqual(r.after["building"]["construction_stage"], 2)
+        self.assertTrue(self.game.paused)
+
+    def test_trap_build_weapon(self):
+        r = actions.act(self.client, "build_trap",
+                        trap_type="weapon", pos=(85, 85, 42),
+                        weapons=3, build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["building"]["type"], "Trap")
+
+    def test_trap_no_mechanism_is_precondition(self):
+        self.game.material["TRAPCOMP"] = {
+            "total": 0, "accessible": 0,
+            "mat_type": 0, "mat_index": 0}
+        r = actions.act(self.client, "build_trap",
+                        trap_type="stonefall", pos=(85, 85, 42))
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("mechanism", r.reason)
+        self.assertIn("make_mechanism", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+
+    def test_trap_unknown_type_is_precondition(self):
+        r = actions.act(self.client, "build_trap",
+                        trap_type="spike", pos=(85, 85, 42))
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+
+    def test_trap_upright_spear_refused(self):
+        # The df.trap_type name for upright spear traps is
+        # UNVERIFIED — the action refuses rather than emitting a
+        # PARAMS the game would reject.
+        r = actions.act(self.client, "build_trap",
+                        trap_type="upright_spear", pos=(85, 85, 42))
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("UNVERIFIED", r.reason)
+
+    def test_trap_timeout_reports_and_repauses(self):
+        self.game.complete_builds = False
+        r = actions.act(self.client, "build_trap",
+                        trap_type="stonefall", pos=(85, 85, 42),
+                        build_timeout=2.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "timeout")
+        self.assertTrue(self.game.paused)
+
+
 class TestBuildFurniture(unittest.TestCase):
     def setUp(self):
         self.game = FakeGame()

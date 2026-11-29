@@ -516,6 +516,11 @@ class Daemon:
         # per-daemon state — not in start(), which the offline tests
         # never call.
         self._suspended_jobs = SuspendedJobDiagnoser()
+        # Trap maintenance (R2-13): trap id -> last journaled
+        # needs_attention status, so a jammed trap is journaled
+        # once per status, not every tick. Dropped when the trap
+        # leaves needs_attention, so a recurrence journals again.
+        self._last_trap_status: dict[int, str] = {}
         # Trading cache (TRADING.md phases 1-3): the buy list, depot
         # state, caravan state, broker, and liaison agreement plan,
         # computed once per planner tick from the full paused collect
@@ -926,6 +931,12 @@ class Daemon:
         # paused collect, before the planner decides (see
         # _diagnose_suspended_jobs).
         self._diagnose_suspended_jobs(state)
+        # R2-13: trap maintenance sweep from the same collect (see
+        # _sweep_traps). Until the buildings.lua read-back lands,
+        # every trap diagnoses "unknown" and the sweep journals
+        # nothing — the unknown list is the read-back gap, not a
+        # trap problem.
+        self._sweep_traps(state)
         _from = self._placement_cache.get("from") \
             if self._placement_cache else None
         records = self.planner.tick(
@@ -2116,6 +2127,55 @@ class Daemon:
             # advisory; a bad state must not end the tick.
             print(f"dfh planner: suspended-job diagnosis failed: "
                   f"{exc}", flush=True)
+
+    def _sweep_traps(self, state: dict[str, Any]) -> None:
+        """Trap maintenance sweep from a full state (R2-13).
+
+        Collects the Trap buildings, runs traps.maintenance_sweep,
+        and journals each needs_attention diagnosis once per trap
+        + status (a jammed trap is journaled once, not every tick;
+        when it clears, the entry is dropped so a recurrence
+        journals again). The daemon does NOT act on the diagnosis
+        (no auto re-arm, no auto-clean): a prisoner_held diagnosis
+        is a decision owed to the model, and a re-arm that would
+        send a mechanic near a hostile is urgent, never
+        auto-sent. The "unknown" diagnoses are never journaled —
+        they are the buildings.lua read-back gap, not a trap
+        problem. A sweep failure must not skip the tick.
+        """
+        try:
+            from . import traps
+            buildings = state.get("buildings") or {}
+            records = [b for b in (buildings.get("list") or [])
+                       if isinstance(b, dict)
+                       and b.get("type") == "Trap"]
+            hostiles = (state.get("units") or {}).get("hostiles") or []
+            threats = [h.get("pos") for h in hostiles
+                       if isinstance(h, dict) and h.get("pos")]
+            sweep = traps.maintenance_sweep(records, state,
+                                            threats=threats or None)
+            seen: set[int] = set()
+            for diag in sweep["needs_attention"]:
+                trap_id = diag.get("trap_id")
+                status = diag.get("status")
+                if trap_id is None or status is None:
+                    continue
+                seen.add(trap_id)
+                if self._last_trap_status.get(trap_id) == status:
+                    continue
+                self._last_trap_status[trap_id] = status
+                detail = diag["detail"]
+                if diag.get("urgent"):
+                    detail += " (URGENT: do not send the mechanic)"
+                self.journal.log_event(
+                    "trap_attention", detail,
+                    tick=state["status"]["year_tick"])
+            for trap_id in [t for t in self._last_trap_status
+                            if t not in seen]:
+                del self._last_trap_status[trap_id]
+        except Exception as exc:  # noqa: BLE001 - sweep is advisory
+            print(f"dfh planner: trap sweep failed: {exc}",
+                  flush=True)
 
     def _verify_task_postcondition(self, name: str,
                                    kwargs: dict[str, Any],

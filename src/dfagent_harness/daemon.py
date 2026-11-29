@@ -925,6 +925,25 @@ class Daemon:
                 print(f"dfh planner: dismissed {audit.get('focus')} "
                       f"dialog programmatically",
                       flush=True)
+            # LP-16: a cleared export_region means the fort has
+            # fallen and the game-over flow was dismissed. Stop
+            # the loop cleanly instead of spinning no-fort ticks
+            # on the title screen. set_loop_paused persists the
+            # pause (a restart starts paused too — right for a
+            # fallen fort; a resurrection must resume the loop
+            # explicitly) and pauses the game. Do NOT kill DF:
+            # the title screen is a valid state and the
+            # supervisor/reload path owns DF.
+            if res.get("game_over"):
+                self.journal.log_event(
+                    "game_over",
+                    "fort has fallen; export_region dismissed, "
+                    "title screen reached; stopping the planner "
+                    "loop cleanly")
+                print("dfh planner: game over; stopping the loop",
+                      flush=True)
+                self.set_loop_paused(True)
+                return
             if not res.get("ok"):
                 blocked = res.get("blocked_by")
                 # A surfaced liaison meeting is journaled once per

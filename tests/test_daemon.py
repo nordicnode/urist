@@ -1783,5 +1783,87 @@ class TickTimingTests(unittest.TestCase):
             self._close(daemon)
 
 
+class GameOverWiringTests(unittest.TestCase):
+    """LP-16 wiring: a cleared export_region stops the loop cleanly.
+
+    The dialogs-side flag is proven by test_dialogs.py; these
+    tests prove the daemon side: on game_over the tick journals a
+    game_over event, pauses the loop, and never reaches the
+    planner — while an ordinary dismiss or a failed dismiss does
+    none of that.
+    """
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+        daemon.client = object()
+        daemon.poller = mock.Mock()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _events(self, daemon):
+        return [e["kind"] for e in daemon.journal.recent_events()]
+
+    def _drive_dialog_tick(self, daemon, advance_result):
+        """Run one _planner_tick with focus export_region and a
+        canned dialogs.advance result. No game, no RPC."""
+        daemon.planner = mock.Mock()
+        daemon._at_depot_caravan = lambda: None
+        daemon._trading_cache = {}
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True, "focus": "export_region"}), \
+                mock.patch("dfagent_harness.dialogs.advance",
+                           return_value=advance_result):
+            daemon._planner_tick()
+
+    def test_game_over_journals_event_and_pauses_loop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._drive_dialog_tick(daemon, {
+                "ok": True,
+                "cleared": [{"focus": "export_region",
+                             "focus_after": "title",
+                             "dismissed": True, "removed": True}],
+                "blocked_by": None,
+                "reason": "clock advancing after dismiss rounds",
+                "game_over": True})
+            self.assertIn("game_over", self._events(daemon))
+            self.assertTrue(daemon._loop_paused)
+            daemon.planner.tick.assert_not_called()
+            self._close(daemon)
+
+    def test_ordinary_dismiss_does_not_stop_loop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._drive_dialog_tick(daemon, {
+                "ok": True,
+                "cleared": [{"focus": "textviewer",
+                             "focus_after": "dwarfmode/Default",
+                             "dismissed": True, "removed": True}],
+                "blocked_by": None,
+                "reason": "clock advancing after dismiss rounds",
+                "game_over": False})
+            self.assertNotIn("game_over", self._events(daemon))
+            self.assertFalse(daemon._loop_paused)
+            self._close(daemon)
+
+    def test_failed_export_region_dismiss_is_not_game_over(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._drive_dialog_tick(daemon, {
+                "ok": False,
+                "cleared": [],
+                "blocked_by": "export_region",
+                "reason": "dismiss of 'export_region' did not "
+                          "remove the screen",
+                "game_over": False})
+            self.assertNotIn("game_over", self._events(daemon))
+            self.assertFalse(daemon._loop_paused)
+            self._close(daemon)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -889,8 +889,18 @@ class Daemon:
                 self._pause_guard()
                 self._planner_tick()
             except Exception as exc:  # noqa: BLE001 - loop must not die
-                self.journal.log_event("daemon_error",
-                                       f"planner tick failed: {exc}")
+                # LP-20 (2026-11-29): the bare "{exc}" hid the
+                # failing site — every tick died with "'NoneType'
+                # object is not iterable" and no traceback, costing
+                # a 40-minute hand-diagnosis to find daemon.py
+                # _derive_sites. The full traceback goes in the
+                # journal event (same shape as the diary's LP-15
+                # diagnostic) so the next tick failure names its
+                # site.
+                self.journal.log_event(
+                    "daemon_error",
+                    f"planner tick failed: {exc}\n"
+                    f"{traceback.format_exc()}")
             self._stop.wait(self.config.planner_interval)
 
     def _planner_tick(self) -> None:
@@ -2361,7 +2371,17 @@ class Daemon:
             "zone": sp.get("sites") or [],
             "furniture": bed.get("sites") or [],
             "centre": [cx, cy, surface_z],
-            "from": list(from_pos),
+            # LP-20 (2026-11-29): placement_anchor returns
+            # from_pos=None BY DESIGN when there are no citizen
+            # positions — the sole citizen went insane, so
+            # dfhack.units.isCitizen no longer counts him and the
+            # collect lists 0 citizens. list(None) here killed
+            # every planner tick (game frozen at tick 162827)
+            # before planner.tick was even called. The find_sites
+            # calls above already handle None ("reachability
+            # unchecked"), so the cache carries None too and the
+            # tick completes with 0 decisions instead of dying.
+            "from": list(from_pos) if from_pos is not None else None,
         }
         self._placement_cache_at = time.monotonic()
         # Underground farm site (LP-3): the plump-helmet staple

@@ -2138,6 +2138,11 @@ def _coverage_lines(feed: dict[str, Any],
             continue
         last_tick = src.get("last_tick")
         in_day = src.get("in_day") or 0
+        # Bus/watch ticks are YEAR-LOCAL: bus rows carry
+        # status["year_tick"] (events._tick_year) and watch rows
+        # carry df.global.cur_year_tick — so date_words takes
+        # them as-is. Do NOT convert these (contrast the samples'
+        # latest_tick below, which is absolute).
         if isinstance(last_tick, int) and last_tick < day_start:
             dead = True
             lines.append(f"The {label} ends on "
@@ -2162,9 +2167,17 @@ def _coverage_lines(feed: dict[str, Any],
     else:
         latest_tick = samples.get("latest_tick")
         if isinstance(latest_tick, int):
+            # LP-15 (2026-11-29): the samples' latest_tick is an
+            # ABSOLUTE Store tick post-LP-14 (~52M at year 128),
+            # but date_words takes a YEAR-LOCAL tick — the raw
+            # value computed month 1553 and raised IndexError
+            # (tuple index out of range), killing the diary write.
+            # Convert first; year_tick_of is the identity on
+            # pre-LP-14 year-local rows (< 403200), so legacy
+            # samples render the same date.
             lines.append("No per-dwarf sample falls in this day — "
                          "the last record is from "
-                         f"{date_words(latest_tick, year)}.")
+                         f"{date_words(year_tick_of(latest_tick), year)}.")
         else:
             lines.append("No per-dwarf sample exists at or before "
                          "this day.")

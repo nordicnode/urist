@@ -907,6 +907,57 @@ class TestPromptCoverage(unittest.TestCase):
         self.assertNotIn("nothing happened today", user)
 
 
+class TestPromptCoverageAbsoluteTicks(unittest.TestCase):
+    """LP-15 (2026-11-29): the samples' latest_tick is an ABSOLUTE
+    Store tick post-LP-14 (~52M at year 128) while date_words
+    takes a YEAR-LOCAL tick. The raw value computed month 1553
+    and raised IndexError (tuple index out of range), killing
+    the diary write. The coverage path must convert with
+    year_tick_of and render the right date. The bus/watch
+    last_tick stays year-local and is covered by
+    TestPromptCoverage (210526 -> "14th of Galena, 125")."""
+
+    def _feed(self, tick, year, day_start=181200):
+        # Sampled before the day (06-03), so no sample falls in
+        # the day and the prompt takes the "last record is from"
+        # branch — the one that crashed.
+        store = FakeStore()
+        store.add_unit(101, tick, name="Olon Medtobalod",
+                       profession="Brewer", mood=-1, mood_name="none",
+                       stress_level=40000, stress_category=3,
+                       needs=[], wounds=[], job="Brewer",
+                       relations=[])
+        store.add_trend("drink", tick, 6)
+        feed = diary.build_diary_feed(store, FakeJournal(),
+                                      day_start, "Erushtathtat", year)
+        feed["coverage"].update({
+            "bus": {"present": True, "first_tick": 100800,
+                    "last_tick": 210526, "in_day": 0},
+            "watch": {"present": True, "first_tick": 100800,
+                      "last_tick": 183723, "in_day": 0},
+        })
+        feed["events"] = {"has_events": False}
+        return feed
+
+    def test_absolute_latest_tick_renders_year_local_date(self):
+        # Year 128, year_tick 171344 -> 3rd of Galena, 128.
+        feed = self._feed(absolute_tick(128, 171344), 128)
+        self.assertEqual(feed["coverage"]["samples"]["latest_tick"],
+                         absolute_tick(128, 171344))
+        user = diary.diary_prompt(feed)[1]["content"]
+        self.assertIn("No per-dwarf sample falls in this day — the "
+                      "last record is from 3rd of Galena, 128.", user)
+
+    def test_absolute_tick_in_year_125_matches_legacy_date(self):
+        # year_tick_of is the identity on pre-LP-14 year-local
+        # rows, so an absolute tick in year 125 renders exactly
+        # what the old year-local row rendered.
+        feed = self._feed(absolute_tick(125, 171344), 125)
+        user = diary.diary_prompt(feed)[1]["content"]
+        self.assertIn("No per-dwarf sample falls in this day — the "
+                      "last record is from 3rd of Galena, 125.", user)
+
+
 class TestPrompt(unittest.TestCase):
     def test_prompt_names_the_featured_dwarf_and_forbids_lists(self):
         feed = diary.build_diary_feed(_olons(), FakeJournal(),

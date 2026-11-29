@@ -40,6 +40,7 @@ from dfhack_rpc import DFHackClient
 
 from .actions import act
 from .loop_detector import LoopDetector
+from .military import assess_threat, select_response
 
 __all__ = [
     "Decision",
@@ -190,6 +191,29 @@ def _brewable_plants(summary: dict[str, Any]) -> int:
         {"by_material": summary.get("by_material") or []})
 
 
+def _proposal_text(proposal: dict[str, Any]) -> str:
+    """One-line rendering of a military proposal for the model.
+
+    The proposal's reason (the numbers on both sides), then the
+    proposed/blocked steps with their detail, the refusals, and the
+    proposed alert. The model reads this and decides — the harness
+    never acts on a proposal by itself.
+    """
+    parts = [proposal["reason"]]
+    steps = [f"{s['stage']}: {s['detail']}"
+             for s in proposal["steps"]
+             if s["status"] in ("propose", "blocked")]
+    if steps:
+        parts.append("Steps: " + "; ".join(steps))
+    refusals = [f"{r['action']} refused ({r['reason']})"
+                for r in proposal["refusals"]]
+    if refusals:
+        parts.append("Refusals: " + "; ".join(refusals))
+    if proposal.get("alert"):
+        parts.append(f"Proposed alert: {proposal['alert']}.")
+    return " ".join(parts)
+
+
 def _nearest_hostile_distance(summary: dict[str, Any]) -> Optional[int]:
     """Chebyshev distance from the nearest hostile to the nearest
     citizen, or None when there are no hostiles/citizens."""
@@ -250,7 +274,8 @@ def decide(state: dict[str, Any],
            blocked: Optional[frozenset] = None,
            dig_site: Optional[dict[str, Any]] = None,
            sites: Optional[dict[str, Any]] = None,
-           gather_box: Optional[tuple[int, ...]] = None
+           gather_box: Optional[tuple[int, ...]] = None,
+           readiness: Optional[dict[str, Any]] = None
            ) -> list[Decision]:
     """Decide what to do next from one snapshot (+ recent events).
 
@@ -273,7 +298,12 @@ def decide(state: dict[str, Any],
     build decisions (the offline tests) pass explicit sites.
     ``gather_box`` is the shrub-probed gather box (the daemon
     derives it, like the dig site); when None the planner falls
-    back to GATHER_BOX. Returns decisions sorted by priority.
+    back to GATHER_BOX. ``readiness`` is the fort-readiness dict
+    (military._readiness_block shape: squads, forge, sealable,
+    traps, weapons/armor stocked); None means "unknown, never
+    zero" — until the phase-2 observation lands, the only threat
+    responses possible are hold_paused, watch, and none.
+    Returns decisions sorted by priority.
     """
     s = _summary(state)
     decisions: list[Decision] = []
@@ -312,29 +342,60 @@ def decide(state: dict[str, Any],
     has_i = s["has_items"]
 
     # -- 1. Threats (safety) -------------------------------------------
-    dist = _nearest_hostile_distance(s)
-    hostile_names = [h.get("race") or h.get("name") or "?"
-                     for h in s["hostiles"]]
-    if has_u and s["hostiles"] and dist is not None:
-        if dist <= THREAT_CRITICAL_TILES:
+    # Military assessment (military.py): the tier and the response
+    # come from the module, so the planner's threat decisions and
+    # the snapshot's Military section agree on the numbers. Until
+    # the readiness observation lands (MILITARY.md phase 2), the
+    # only responses possible are hold_paused, watch, and none —
+    # exactly what this section did before. The old inline
+    # distance block is gone; _nearest_hostile_distance is still
+    # used by the daemon's threat-hold in _planner_tick (it
+    # journals "threat_hold" and holds the game paused at dist
+    # <= 5). Note: the module's _chebyshev counts |dz| in the max,
+    # the planner's did not — so a hostile many z-levels away can
+    # read "far" (no decision) where the old code said "near"
+    # (watch). The critical tier cannot diverge: a critical hold
+    # needs dz == 0, where both distances are identical.
+    if has_u:
+        assessment = assess_threat(state, readiness=readiness)
+        proposal = select_response(assessment)
+        response = proposal["response"]
+        if response == "hold_paused":
             decisions.append(Decision(
                 1, "threat",
                 "hold the fort: hostile within 5 tiles of a citizen",
-                f"{len(s['hostiles'])} hostile(s) ({', '.join(hostile_names)}) "
-                f"nearest {dist} tiles from a citizen — keep the game "
-                f"paused, do not send anyone out",
+                proposal["reason"],
                 "pause", {"paused": True},
                 goal_key="threat:hold"))
-        elif dist <= THREAT_NEAR_TILES:
+        elif response == "watch":
             decisions.append(Decision(
                 2, "threat",
                 "watch hostile, keep work away from it",
-                f"{len(s['hostiles'])} hostile(s) ({', '.join(hostile_names)}) "
-                f"nearest {dist} tiles from a citizen — wildlife-grade, "
-                f"no military exists; shelter by pausing only if it "
-                f"closes in",
+                proposal["reason"],
                 "log", {"message": "hostile near, watching"},
                 goal_key="threat:watch"))
+        elif response in ("seal_and_wait", "muster_at_choke"):
+            # No harness action seals or musters yet (MILITARY.md
+            # phases 5/8/9): the proposal is logged for the model
+            # to decide on, never auto-executed. commits_to_fight
+            # is True only for muster — the model must approve it.
+            text = _proposal_text(proposal)
+            title = ("muster at the choke point (proposal, needs "
+                     "approval)" if response == "muster_at_choke"
+                     else "seal the entrance and wait (proposal, "
+                     "needs approval)")
+            decisions.append(Decision(
+                1, "threat", title, text,
+                "log", {"message": text},
+                goal_key="threat:propose"))
+        elif response == "stand_down":
+            decisions.append(Decision(
+                3, "threat",
+                "stand down: no hostiles remain",
+                proposal["reason"],
+                "log", {"message": proposal["reason"]},
+                goal_key="threat:stand_down"))
+        # "none" -> no decision.
 
     # -- 2. Survival: drink --------------------------------------------
     citizens = max(s["citizens"], 1)

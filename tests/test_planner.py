@@ -173,6 +173,65 @@ class DecideThreatTests(unittest.TestCase):
         decisions = decide(state)
         self.assertFalse([d for d in decisions if d.domain == "threat"])
 
+    def test_winnable_critical_proposes_muster(self):
+        # R2-10 wiring: with readiness (a squad that can win), a
+        # critical goblin is a muster proposal, never an executed
+        # fight — a log Decision carrying the proposal, priority 1.
+        state = load_state()
+        citizen = state["units"]["citizens"][0]
+        pos = list(citizen["pos"])
+        _add_hostile(state, [pos[0] + 2, pos[1], pos[2]],
+                     race="GOBLIN")
+        readiness = {"squads": [{"id": 1, "name": "Test Squad",
+                                 "size": 3, "equipped": 3,
+                                 "state": "active", "wounded": 0}],
+                     "forge": True, "sealable": False}
+        decisions = decide(state, readiness=readiness)
+        proposed = [d for d in decisions
+                    if d.goal_key == "threat:propose"]
+        self.assertEqual(len(proposed), 1)
+        self.assertEqual(proposed[0].priority, 1)
+        self.assertEqual(proposed[0].action, "log")
+        self.assertIn("muster", proposed[0].decision)
+        self.assertIn("muster", proposed[0].reason.lower())
+        self.assertIn("Kill order is winnable", proposed[0].reason)
+        self.assertIn("Proposed alert: Invasion", proposed[0].reason)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "threat:hold"])
+
+    def test_sealable_critical_proposes_seal(self):
+        # R2-10 wiring: no squads but a sealable entrance is a
+        # seal proposal, not a hold — the model decides.
+        state = load_state()
+        citizen = state["units"]["citizens"][0]
+        pos = list(citizen["pos"])
+        _add_hostile(state, [pos[0] + 2, pos[1], pos[2]],
+                     race="GOBLIN")
+        readiness = {"squads": [], "forge": False, "sealable": True}
+        decisions = decide(state, readiness=readiness)
+        proposed = [d for d in decisions
+                    if d.goal_key == "threat:propose"]
+        self.assertEqual(len(proposed), 1)
+        self.assertEqual(proposed[0].action, "log")
+        self.assertIn("seal", proposed[0].decision)
+        self.assertIn("kill refused", proposed[0].reason)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "threat:hold"])
+
+    def test_no_readiness_never_proposes(self):
+        # R2-10 wiring: readiness None (the live state until phase
+        # 2) can only ever hold or watch — no propose decision.
+        state = load_state()
+        citizen = state["units"]["citizens"][0]
+        pos = list(citizen["pos"])
+        _add_hostile(state, [pos[0] + 2, pos[1], pos[2]],
+                     race="GOBLIN")
+        decisions = decide(state)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "threat:propose"])
+        self.assertTrue([d for d in decisions
+                         if d.goal_key == "threat:hold"])
+
 
 class DecideNoblesTests(unittest.TestCase):
     def test_no_manager_appoints_leader(self):

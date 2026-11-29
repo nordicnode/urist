@@ -85,6 +85,24 @@ class TestBriefingsOffline(WikiFixtureMixin, unittest.TestCase):
         slugs = [w["slug"] for w in b["wiki"]]
         self.assertIn("still", slugs)
 
+    def test_hostile_and_invasion_promise_nothing(self):
+        # R2-10 wiring (MILITARY.md phase 1): the briefings used to
+        # promise "muster the military" and "seal the entrance" —
+        # neither exists. The options now name only what the
+        # harness can actually do today: watch, hold paused, log.
+        hostile = briefings.brief_for("hostile")
+        self.assertIn("Watch the hostile and keep work away",
+                      hostile["options"])
+        self.assertIn("no military to muster", hostile["options"])
+        self.assertNotIn("Muster the military", hostile["options"])
+        self.assertNotIn("seal the entrance", hostile["options"])
+        invasion = briefings.brief_for("invasion")
+        self.assertIn("Hold the game paused", invasion["options"])
+        self.assertIn("no entrance seal yet", invasion["options"])
+        self.assertNotIn("Seal the entrance immediately",
+                         invasion["options"])
+        self.assertNotIn("muster the military", invasion["options"])
+
     def test_attention_arrival_carries_briefing(self):
         # build_attention attaches the briefing to arrival items.
         class FakeDetector:

@@ -78,9 +78,8 @@ BRIEFINGS: dict[str, dict[str, str]] = {
         "matters": ("How many there are, how close they are, and "
                     "whether your military can handle them. A single "
                     "wild animal is a nuisance; a group is a fight."),
-        "options": ("Muster the military, seal the entrance "
-                    "(raise the drawbridge / lock the door), or let "
-                    "the military intercept them away from civilians."),
+        "options": ("Watch the hostile and keep work away from it. "
+                    "There is no military to muster yet."),
         "cost": ("Ignoring a hostile near the fort risks dwarf "
                  "deaths. Dwarves will keep working outside unless "
                  "you stop them."),
@@ -92,10 +91,9 @@ BRIEFINGS: dict[str, dict[str, str]] = {
         "matters": ("Their numbers and whether they have siege "
                     "engines or trolls. Your military strength and "
                     "whether the entrance can be sealed."),
-        "options": ("Seal the entrance immediately, muster the "
-                    "military behind cover, and wait them out — "
-                    "sieges end when the attackers give up or die. "
-                    "Do not send civilians outside."),
+        "options": ("Hold the game paused and keep dwarves inside. "
+                    "There is no military to muster and no entrance "
+                    "seal yet, so do not send anyone out."),
         "cost": ("A siege left unanswered can destroy the fort. "
                  "Even a survived siege costs lives and months."),
     },

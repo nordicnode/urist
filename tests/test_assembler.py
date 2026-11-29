@@ -101,12 +101,38 @@ class TestAssemble(unittest.TestCase):
         for name in ("header", "attention", "goals", "status",
                      "stocks", "units", "entities", "buildings",
                      "jobs", "reports", "areas", "events",
-                     "history"):
+                     "history", "placement", "trade", "military"):
             self.assertIn(name, snap["sections"], name)
         self.assertEqual(snap["tick"], 72000)
         self.assertGreater(snap["tokens"], 0)
         self.assertIn("Erushtathtat", snap["text"])
         self.assertIn("125-06-02", snap["text"])
+
+    def test_military_section_renders_quiet_fort(self):
+        # R2-10 wiring: the Military section is in the snapshot.
+        # Readiness is unknown until phase 2, so the first line
+        # says so, never zero; a quiet fort has no threat.
+        snap = assemble(_state(), store=self.store,
+                        detector=_Detector())
+        self.assertIn("military", snap["sections"])
+        military = snap["sections"]["military"]
+        self.assertIn("Military: state unknown", military)
+        self.assertIn("Threat: none in range", military)
+
+    def test_military_section_names_hostile(self):
+        # R2-10 wiring: with a hostile on the map the section
+        # names it with its kind and distance.
+        state = _state()
+        citizen = state["units"]["citizens"][0]
+        pos = list(citizen["pos"])
+        state["units"]["hostiles"] = [
+            {"id": 9001, "name": "goblin", "race": "GOBLIN",
+             "pos": [pos[0] + 2, pos[1], pos[2]]}]
+        snap = assemble(state, store=self.store,
+                        detector=_Detector())
+        military = snap["sections"]["military"]
+        self.assertIn("Threat: 1 goblin (ambush)", military)
+        self.assertIn("nearest 2 tiles", military)
 
     def test_trade_section_renders_buy_list(self):
         trading = {

@@ -577,6 +577,24 @@ def _placement(placement: Optional[dict[str, Any]]
     return text, short
 
 
+def _military(state: dict[str, Any]) -> tuple[str, str]:
+    """Compact Military section (MILITARY.md §15.1): readiness,
+    threat, wounded. Readiness is None until the phase-2
+    observation lands, so the first line says the state is
+    unknown, never zero. Capped by construction (3 squads, 1
+    threat clause, 1 exception line). A failure in the lines is a
+    short error line, never a crash — the section is advisory, the
+    tick must not die on it.
+    """
+    from .military import military_snapshot_lines
+    try:
+        lines = military_snapshot_lines(state)
+    except (ValueError, TypeError) as exc:
+        return (f"Military: unavailable ({exc}).", "unavailable")
+    short = lines[0] if lines else "no military info"
+    return "\n".join(lines), short
+
+
 def _trade(state: dict[str, Any],
            trading: Optional[dict[str, Any]]) -> tuple[str, str]:
     """Compact Trade section (TRADING.md §13.1): depot / caravan /
@@ -1041,6 +1059,14 @@ def assemble(state: dict[str, Any],
     # unchanged placement renders as a one-liner.
     placement_text, placement_short = _placement(placement)
 
+    # Military (readiness / threat / wounded, MILITARY.md §15.1).
+    # Readiness is None until the phase-2 observation lands, so
+    # the first line says the state is unknown, never zero. The
+    # section is capped by construction (3 squads, 1 threat clause,
+    # 1 exception line) and must not grow with population, hostile
+    # count, or stockpile size.
+    military_text, military_short = _military(state)
+
     # Trade (depot / caravan / broker; top 3 buy items; sell
     # readiness). The daemon feeds its trading cache (buy list,
     # caravan, broker); the section is capped at three buy items by
@@ -1083,6 +1109,8 @@ def assemble(state: dict[str, Any],
                  cut=lambda: ""),
         _section("trade", trade_text, trade_short, 55,
                  cut=lambda: trade_text.split("\n")[0]),
+        _section("military", military_text, military_short, 75,
+                 cut=lambda: military_text.split("\n")[0]),
         _section("events", events_text, events_short, 75,
                  cut=lambda: ""),
         _section("history", history_text, history_short, 30,

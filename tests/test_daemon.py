@@ -775,9 +775,11 @@ class TradingWiringTests(unittest.TestCase):
             self.assertIsNone(cache.get("caravan"))
             self.assertIsNone(cache.get("broker"))
             self.assertFalse(cache.get("leader_available"))
-            # The sell list is honestly unavailable, not faked.
+            # The sell list is honestly unavailable, not faked:
+            # no DFHack client in this test, so the probe cannot
+            # run and the status names the block.
             self.assertIsNone(cache.get("sell"))
-            self.assertIn("per-item value read",
+            self.assertIn("no DFHack client",
                           cache.get("sell_status", ""))
             self.assertIsNotNone(cache.get("agreement_plan"))
             self._close(daemon)

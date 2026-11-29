@@ -393,7 +393,13 @@ def cmd_status(ctx: WatchContext) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """The fort_watch CLI parser (extracted so tests can prove
+    the systemd unit's ExecStart line parses — the LP-19 unit
+    shipped `run --save ...`, which argparse rejects because
+    --save is a global option that must precede the subcommand,
+    and the watcher crash-looped until a coordinator caught it
+    live on 2026-11-29)."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--state-dir", default=None,
                     help="daemon state dir (default: "
@@ -419,6 +425,11 @@ def main(argv: list[str] | None = None) -> int:
                        help="one poll cycle, then exit")
     sub.add_parser("reset", help="deliberately reset the count/guard")
     sub.add_parser("status", help="print state + unhandled falls")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = build_parser()
     args = ap.parse_args(argv)
     try:
         fr.validate_save_name(args.save)

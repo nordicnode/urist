@@ -672,6 +672,32 @@ class TestResetAndStatusCommands(unittest.TestCase):
         ctx = _ctx(self.tmp, db)
         self.assertEqual(fw.cmd_status(ctx), 0)
 
+    def test_systemd_unit_execstart_parses(self):
+        # LP-19 live catch (2026-11-29): the shipped unit ran
+        # `fort_watch.py run --save ...`, which argparse rejects
+        # (--save is a global option, it must precede the
+        # subcommand) — the watcher crash-looped with exit 2
+        # until a coordinator caught it live. The unit's
+        # ExecStart args must parse under the real parser.
+        unit = (Path(__file__).resolve().parent.parent
+                / "systemd" / "urist-fort-watch.service")
+        execstart = None
+        for line in unit.read_text().splitlines():
+            if line.startswith("ExecStart="):
+                execstart = line[len("ExecStart="):]
+        self.assertIsNotNone(execstart)
+        args = execstart.split()[2:]  # drop interpreter + script
+        parsed = fw.build_parser().parse_args(args)
+        self.assertEqual(parsed.command, "run")
+        self.assertEqual(parsed.save, SAVE)
+
+    def test_run_before_save_is_rejected(self):
+        # The order the old unit used: argparse puts --save
+        # after the subcommand, where it is unrecognised.
+        with self.assertRaises(SystemExit):
+            fw.build_parser().parse_args(
+                ["run", "--save", SAVE])
+
 
 if __name__ == "__main__":
     unittest.main()

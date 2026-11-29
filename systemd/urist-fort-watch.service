@@ -28,7 +28,7 @@ PartOf=urist-stack.target
 Type=simple
 Environment=HOME=/home/hatch
 WorkingDirectory=/home/hatch/workspace/df-agent-harness
-ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/fort_watch.py run --save region2-00125-04-12
+ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/fort_watch.py --save region2-00125-04-12 run
 Restart=on-failure
 RestartSec=30
 

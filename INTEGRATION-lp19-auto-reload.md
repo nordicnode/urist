@@ -185,7 +185,7 @@ run ends (`systemctl start urist-fort-watch.service`).
   watchdog does not share its watched process's import chain.
 - **`systemd/urist-fort-watch.service`** (new) — `Type=simple`,
   `Restart=on-failure`, `PartOf=urist-stack.target`, runs
-  `fort_watch.py run --save region2-00125-04-12` as root with
+  `fort_watch.py --save region2-00125-04-12 run` as root with
   `HOME=/home/hatch`.
 - **`systemd/urist-stack.target`** — watcher added to `Wants`
   and `After`, so it comes up and goes down with the stack.

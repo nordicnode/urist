@@ -1,0 +1,195 @@
+# Stress-first intervention (breaking-dwarf protocol)
+
+Design-complete; **NOT proven live**. Every `UNVERIFIED` mark below
+carries its live-verification bar. Nothing in this doc is verified
+until the coordinator runs it against the real fort (AGENTS.md:
+a unit test alone is not verification, and this track runs offline
+only — no daemon, no live tests, no RPC calls, no game).
+
+## 0. The live fort (the spec — do not re-probe)
+
+Fort Erushtathtat, 129-04-10, verified by the coordinator
+2026-11-29 ~17:20-17:30 UTC:
+
+| Fact | Value |
+| --- | --- |
+| Citizens | 1: Logem Uzolònul (5073), expedition leader, **stress level 99994, category 0 ("at breaking point")**, wounded (1 wound), labors BREWER / HERBALIST / MINE / PLANT, currently on PickupEquipment 5756 at [29,22,180] |
+| Drink / food / stone | 27u / 5u / **0u**; brewable plants 3, food stacks 3 |
+| Buildings | Carpenters #7, Still #8, Bed x8, FarmPlot x2, Stockpile x1. **No kitchen, no mason's workshop** |
+| Ghosts | Litast, Lòr, Mestthos, Olon Medtobalod, Dastot (battering Logem), Äs — 6+ haunting, none laid to rest |
+| Deaths | Atîs died of thirst year 129 tick 97673 (drink 27 in stock); Kikrost starved year 128 tick 371109; Kogan @296109, Olon @261878 |
+| Planner behaviour | dig_to_completion still proposed (tick 118552, ok=0, "no Dig job appeared within 60s"); gather ok=1; distress log ok=1 |
+
+Root chain (proven live): the year-126 starvation crisis left
+chronic stress → depression / berserk / madness → dwarf-on-dwarf
+killing → more stress → ghosts battering the living →
+cancellations → no stone → no slab → ghosts keep battering.
+The circle is closed: no stone without a dig, no slab without
+stone, no rest without a slab.
+
+Mikey's direction (2026-11-29 ~17:00 UTC): the harness has NO
+stress-first intervention path. A dwarf at max stress who cancels
+every job cannot be helped by a rule that proposes more digs.
+This needs a design, not a bandage; if it is designed, it is
+verified live.
+
+## 1. Root causes (verified in code + live)
+
+### A. Distress is observed and logged, never acted on
+
+`_distressed` (planner.py:365) detects citizens past a distress
+line (stress category 0/1) and decide() 2a logs them through the
+distress gate (~0.5 logs/day, survival.py). No production rule
+reads the distress list. The early-warning half works; the
+early-action half does not exist.
+
+### B. Idle-first labor sort picks the breaking dwarf
+
+Rules 1b/1c (planner.py:597, ~670) sort candidates idle-first,
+then peasants, then lowest id, with NO stress term. A dwarf at
+breaking point cancels jobs and wanders, which reads as idle — so
+he sorts FIRST for every new labor. Live: Logem holds MINE (and
+BREWER / HERBALIST / PLANT) at stress 100000, and the 1c miner
+rule exists because Kogan held MINE alone for an hour without
+mining while stressed. The sort is the bug, not the want.
+
+### C. The dig rule has no stress gate
+
+The dig rule proposes dig_to_completion while stone is 0 and the
+room is dug out, regardless of whether any miner can actually
+dig. Live: 6 cancellations with an EMPTY reason before the
+pick-629 flag clear, plus 3 more after it (year-129 ticks 40917,
+61282, 88490) — the pick was ruled out as the cause (DIG
+VERDICT, CLOSED: STRESS, not the pick). Each proposal wastes a
+tick and each cancellation is a failed job on a dwarf who is
+already breaking.
+
+### D. The loop detector blocks late and forgets
+
+It needs 3 failures of the same key to block (loop_detector.py:
+REPEAT/RECURRING thresholds), and its failure memory is
+in-memory per daemon run (LP-6) — every restart wipes it and the
+doomed dig is re-proposed. The failure memory's
+`_cause_still_holds` (planner.py:1823) fails closed on
+unrecognised reasons, but the dig's failure reason is EMPTY (the
+game's own cancellation, no reason given — verified via
+dfh-observe.py reports), and nothing records the ACTOR's stress
+as the cause. So the block, when it fires, has no stress
+semantics and cannot clear on stress recovery.
+
+## 2. The design — breaking-dwarf protocol (new pure module `stress.py`)
+
+Three mechanisms, all pure logic over the snapshot + decisions
+(no RPC), mirroring survival.py / clock.py. The track implements
+the module + tests + INTEGRATION.md; the coordinator wires it
+at merge time.
+
+### 2.1 Stress-aware candidate ranking
+
+- `classify(citizen)` → (level, category, words) from
+  dwarves.STRESS_WORDS. Categories
+  (dfhack.units.getStressCategory: 0 most stressed, 6 least):
+  0 "at breaking point", 1 "highly stressed", 2 "stressed",
+  3 "content" (baseline), 4 "relaxed", 5 "very relaxed",
+  6 "serene".
+- `rank_candidates(citizens)` — sort key: stress band FIRST
+  (category >= 2 before 1 before 0), then idle-first, then
+  peasant, then lowest id WITHIN a band. Category 0 citizens
+  are EXCLUDED from labor candidacy entirely (they cannot be
+  given a new labor); category 1 sorts last.
+- Wiring: planner rules 1b/1c use `rank_candidates` instead of
+  their inline sort.
+- UNVERIFIED: no labor_toggle on a category-0 dwarf for a full
+  planner cycle after deploy (live on Logem); in a multi-dwarf
+  fort, a stressed dwarf is passed over for a calmer one
+  (conditional — needs a migrant wave or a later fort).
+
+### 2.2 Stress-gated dig
+
+- `dig_allowed(miners)` → False when no MINE holder is
+  category >= 2 (every holder breaking/highly stressed, or no
+  holder at all). When False, the dig rule stays silent and
+  decide() emits a `log` decision naming the reason ("no miner
+  able to dig — Logem at breaking point; waiting on stress
+  recovery or migrants") instead of proposing a doomed dig.
+- Wiring: the dig rule in decide() checks `dig_allowed` before
+  proposing dig_to_completion.
+- UNVERIFIED: no dig_to_completion decision while Logem is
+  category 0 (live); the dig resumes within a few ticks if his
+  category rises to >= 2 or a calmer migrant arrives
+  (conditional — may not be observable in this fort).
+
+### 2.3 Stress-cause failure block
+
+- `stress_cause(actor, reason)` — an empty/unknown failure
+  reason from a category-0/1 actor is recorded as stress-caused:
+  reason string "cancelled by a dwarf at breaking point
+  (stress category 0)" (or "highly stressed", 1).
+- `_cause_still_holds` gains a stress branch: a stress-caused
+  record holds while every citizen who could take that action is
+  still category <= 1; it clears when the acting dwarf's
+  category rises to >= 2 or a calmer candidate exists.
+  State-based, matching the existing failure-memory semantics
+  (NOT a timer).
+- Wiring: the planner's failure-recording path passes the
+  actor's stress at failure time; `_cause_still_holds` stress
+  branch; `loop_warnings` suggestion names stress and the
+  unblock condition.
+- UNVERIFIED: the dig block carries a stress cause in
+  loop_warnings after deploy (live); the block clears on stress
+  recovery (conditional).
+
+### 2.4 Breaking-dwarf attention item
+
+- When a citizen is category 0, the snapshot carries a P1 item:
+  "<name> is at breaking point — no production is proposed for
+  them; what would unblock it is stress recovery, a calmer
+  dwarf, or migrants." The model sees WHY nothing is proposed,
+  instead of a silent fort.
+- Wiring: attention.build_attention breaking-dwarf item.
+- UNVERIFIED: the item appears in GET /v1/snapshot while
+  Logem is category 0 (live).
+
+## 3. Honest limits (what this does NOT do)
+
+- No cure for a 1-dwarf fort at max stress. The protocol keeps
+  Logem fed and watered (gather continues) and waits for
+  migrants or stress recovery. It does not invent stone, slabs,
+  or migrants.
+- No burrow/isolation: no DFHack burrow create API in r8
+  (R2-15); raw struct manipulation is UNVERIFIED and out of
+  scope.
+- No hospital: R2-11 unmerged, on hold per the live-proof halt.
+- No forced rest: no such harness action exists.
+- No ghost relief without a slab: the slab chain still needs
+  stone, which needs a dig, which needs a working miner. The
+  protocol breaks the WASTED-TICK half of the circle, not the
+  stone half.
+- The value is early: in a multi-dwarf fort, stressed dwarves
+  come off frustrating work BEFORE they break, and the failing
+  job goes to a calmer dwarf. That is the driver-level fix
+  Mikey asked for ("early-action on the drivers").
+
+## 4. Live-proof bar (the whole design)
+
+On the live fort with Logem at category 0, after the daemon
+restarts on the merged + wired code:
+
+1. No dig_to_completion decision for a full planner cycle
+   (>= 5 ticks), while gather decisions continue. UNVERIFIED.
+2. No labor_toggle on Logem in the same window. UNVERIFIED.
+3. loop_warnings / journal loop_blocked carries a stress cause
+   for the dig site. UNVERIFIED.
+4. The snapshot carries the breaking-dwarf P1 item. UNVERIFIED.
+5. (Conditional) The dig resumes if his category rises to >= 2
+   or a calmer migrant arrives. UNVERIFIED — may not be
+   observable in this fort; do not claim it without the event.
+
+## 5. Files
+
+- New: src/dfagent_harness/stress.py (pure),
+  tests/test_stress.py, docs/STRESS.md (this doc).
+- Wiring (coordinator at merge): planner.py 1b/1c sort, dig
+  rule gate, `_cause_still_holds` stress branch,
+  attention.py breaking-dwarf item. INTEGRATION.md in the track
+  worktree lists the exact wiring points.

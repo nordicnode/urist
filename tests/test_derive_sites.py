@@ -105,14 +105,21 @@ class TestDeriveSitesColdCache(unittest.TestCase):
 class TestUndergroundFarmSite(unittest.TestCase):
     """LP-3: _derive_sites offers a verified underground farm_plot
     rect (the plump-helmet staple site) while no underground plot
-    exists, and skips the search once one does."""
+    exists, and skips that search once one does. The surface
+    farm_site is likewise the first VERIFIED farm_plot site, never
+    derive_sites' fixed offset (which lands on WALL on a hilly
+    map)."""
 
     def _find(self, calls):
         def _fake(client, kind, w, h, centre, surface_z, from_pos,
                   limit=5, **kw):
-            calls.append(kind)
-            if kind == "farm_plot":
+            calls.append((kind, kw.get("z_levels")))
+            if kind == "farm_plot" and kw.get("z_levels") == (174,):
                 return {"sites": [{"pos": [96, 97, 174],
+                                   "kind": kind}],
+                        "blocked": []}
+            if kind == "farm_plot":
+                return {"sites": [{"pos": [90, 95, 175],
                                    "kind": kind}],
                         "blocked": []}
             return {"sites": [{"pos": [97, 96, 175], "kind": kind}],
@@ -128,9 +135,10 @@ class TestUndergroundFarmSite(unittest.TestCase):
             out = d._derive_sites(_state())
         self.assertIsNotNone(out)
         self.assertEqual(out["underground_farm_site"], (96, 97, 174))
-        self.assertIn("farm_plot", calls)
+        self.assertEqual(out["farm_site"], (90, 95, 175))
+        self.assertIn(("farm_plot", (174,)), calls)
 
-    def test_no_search_once_underground_plot_exists(self):
+    def test_no_underground_search_once_underground_plot_exists(self):
         server = _FakeServer(_areas_dict())
         d = _daemon(server, _FakeClientPausable())
         state = _state()
@@ -143,7 +151,10 @@ class TestUndergroundFarmSite(unittest.TestCase):
             out = d._derive_sites(state)
         self.assertIsNotNone(out)
         self.assertIsNone(out["underground_farm_site"])
-        self.assertNotIn("farm_plot", calls)
+        self.assertNotIn(("farm_plot", (174,)), calls)
+        # The surface search still runs (the fort still wants
+        # surface plots up to its target).
+        self.assertEqual(out["farm_site"], (90, 95, 175))
 
 
 class TestGetPlacementColdCache(unittest.TestCase):

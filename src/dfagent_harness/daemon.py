@@ -1689,6 +1689,10 @@ class Daemon:
         and the build actions' verified-alternative naming. The
         food_stockpile_box is the first verified 5x5 stockpile site
         (not the fixed offset derive_sites would otherwise use).
+        The farm_site is likewise the first verified farm_plot site
+        at the surface level (LP-3: the fixed offset lands on WALL
+        on a hilly map), and underground_farm_site the first verified
+        farm_plot site one level below it, in the dug room.
         """
         from . import placement as placement_mod
         from . import sites as sites_mod
@@ -1786,6 +1790,25 @@ class Daemon:
                     underground_farm_site = tuple(found[0]["pos"])
             except Exception:  # noqa: BLE001 - no site is "no build"
                 underground_farm_site = None
+        # Surface farm site (LP-3): derive_sites' fixed offset
+        # lands on WALL on this hilly map — the surface build
+        # failed there under the old code too (decisions 239/242)
+        # and under the new one (761/770), burning a tick per
+        # failure. Override it with the first VERIFIED farm_plot
+        # site at the surface level (same pattern as the food
+        # stockpile box). No fallback to the unverified offset: a
+        # site the search cannot verify is "no build", not a doomed
+        # build.
+        surface_farm_site = None
+        try:
+            farm_sur = placement_mod.find_sites(
+                self.client, "farm_plot", 3, 3, centre, surface_z,
+                from_pos, limit=3, ctx=score_ctx)
+            found_sur = farm_sur.get("sites") or []
+            if found_sur:
+                surface_farm_site = tuple(found_sur[0]["pos"])
+        except Exception:  # noqa: BLE001 - no site is "no build"
+            surface_farm_site = None
         try:
             out = sites_mod.derive_sites(areas, centre, surface_z,
                                           floor_rects=workshop_sites)
@@ -1797,6 +1820,7 @@ class Daemon:
             sx, sy, sz = stockpile_sites[0]
             out["food_stockpile_box"] = (sx, sy, sz, sx + 4, sy + 4, sz)
         out["underground_farm_site"] = underground_farm_site
+        out["farm_site"] = surface_farm_site
         return out
 
     def get_placement(self, kind: str, width: int, height: int,

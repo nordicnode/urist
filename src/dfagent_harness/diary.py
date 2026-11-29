@@ -33,8 +33,9 @@ from typing import Any
 from .clock import year_tick_of
 from .day_events import read_day_events, read_workshop_map
 from .dwarves import (FEATURE_THRESHOLD, JOB_VERBS,
-                      diff_unit_samples, dwarf_record, job_words,
-                      recent_emotions, salient_traits, social_ties)
+                      diff_unit_samples, dwarf_record, is_minor,
+                      job_words, recent_emotions, salient_traits,
+                      social_ties)
 from .materials import JOB_MATERIALS
 
 # DF calendar: 12 months of 28 days, 1,200 ticks/day, 33,600
@@ -999,6 +1000,34 @@ def remove_entry(state_dir: str | Path, date: str) -> bool:
 # ----------------------------------------------------------------------
 
 
+def _dead_uids(store: Any, abs_day_end: int) -> set[int]:
+    """Unit ids dead at or before an ABSOLUTE day-end tick (LP-8:
+    the per-dwarf feed must be built from the living — a dwarf
+    whose last sample predates their death was listed as alive
+    days after they died). A death row is the Store's diagnosis,
+    recorded only on a real UNIT_DEATH event / journal backfill,
+    so a row here means dead, never "maybe". Pre-LP-14 rows carry
+    year_ticks (< 403200) instead of absolute ticks; they compare
+    as ancient, which is right — those units are long dead. A
+    unit with no death row, or a death after the day end, is
+    alive for this day. A store without a deaths() method (an
+    older test fake) yields no dead — the feed keeps its old
+    behaviour rather than crashing."""
+    getter = getattr(store, "deaths", None)
+    if not callable(getter):
+        return set()
+    dead: set[int] = set()
+    for d in getter() or []:
+        if not isinstance(d, dict):
+            continue
+        tick = d.get("tick")
+        uid = d.get("unit_id")
+        if (isinstance(tick, int) and isinstance(uid, int)
+                and tick <= abs_day_end):
+            dead.add(uid)
+    return dead
+
+
 def _is_full_sample(sample: dict[str, Any] | None) -> bool:
     """A sample recorded the per-dwarf detail the feed diffs on
     (name, relations, needs). The daemon's poller records lite
@@ -1079,6 +1108,12 @@ def open_threads(store: Any, day_start_tick: int,
     it — that dropped real threads like Olon's 06-28 distress
     from the feed, audit R4)."""
     first, last = day_range(day_start_tick)
+    # LP-8: threads are for the living. A dead dwarf's last
+    # sample is their pre-death state — wound, stress and mood
+    # threads built from it would keep them "alive" in the feed
+    # days after they died. Deaths are absolute ticks (LP-14);
+    # the day end is year-local, so the comparison converts.
+    dead = _dead_uids(store, year * TICKS_PER_YEAR + last)
     # The store's earliest sample tick, once: _since needs it for
     # the pre-record boundary (a run reaching the first recorded
     # moment with the condition already true predates the record).
@@ -1097,6 +1132,8 @@ def open_threads(store: Any, day_start_tick: int,
                     earliest_tick = _t
     threads: list[dict[str, Any]] = []
     for uid in store.unit_ids():
+        if uid in dead:
+            continue
         samples = [s for s in store.unit_history(uid)
                    if isinstance(s.get("tick"), int)
                    and year_tick_of(s["tick"]) <= last]
@@ -1235,7 +1272,9 @@ def open_threads(store: Any, day_start_tick: int,
                 "since": date_str(year_tick_of(since), year) if since else None,
                 "first_sighting": first_sighting})
         mood = curr.get("mood")
-        if isinstance(mood, int) and mood != -1:
+        # LP-8: a minor has no strange mood (see dwarves.is_minor)
+        # — the thread is the same bad data as the feed record.
+        if isinstance(mood, int) and mood != -1 and not is_minor(curr):
             since, first_sighting = _since(
                 lambda s: isinstance(s.get("mood"), int)
                 and s.get("mood") != -1)
@@ -1343,17 +1382,29 @@ _LITE_STALE_TICKS = 10 * TICKS_PER_DAY
 _LITE_STRESS_DELTA = 150
 
 
-def _day_has_full_samples(store: Any, day_start: int) -> bool:
-    """True when any citizen has a full per-dwarf sample inside
+def _day_has_full_samples(store: Any, day_start: int,
+                          year: int = 0,
+                          dead_uids: set[int] | None = None
+                          ) -> bool:
+    """True when any LIVING citizen has a full per-dwarf sample inside
     the day starting at day_start. The feed's curr is the last
     full sample at or before the day end; when no full sample
     falls inside the day, curr is an older day's sample and the
     feed's per-dwarf record is stale for this day (04-05: the
     last full samples are 101999, from 04-01; the June/July days:
     the last full is 101999 for the originals, and the migrants
-    never had one)."""
+    never had one). LP-8: a dead dwarf's in-day sample does not
+    make the day fresh — their record is excluded from the feed,
+    so it must not be what marks the feed fresh either.
+    ``dead_uids`` is the caller's precomputed dead set for the
+    day end (build_diary_feed computes it once); when omitted it
+    is derived here from the year and day end."""
     day_end = day_start + TICKS_PER_DAY - 1
+    if dead_uids is None:
+        dead_uids = _dead_uids(store, year * TICKS_PER_YEAR + day_end)
     for uid in store.unit_ids():
+        if uid in dead_uids:
+            continue
         for s in store.unit_history(uid):
             tick = s.get("tick")
             if (isinstance(tick, int)
@@ -1364,7 +1415,7 @@ def _day_has_full_samples(store: Any, day_start: int) -> bool:
 
 
 def _lite_dwarf_feed(store: Any, day_start: int, population: int,
-                     year: int):
+                     year: int, dead_uids: set[int] | None = None):
     """The day's per-dwarf record from LITE samples — the only
     per-dwarf data the June/July days have. For each citizen, the
     latest sample (full or lite) at or before the day end: wounds
@@ -1397,7 +1448,15 @@ def _lite_dwarf_feed(store: Any, day_start: int, population: int,
     in_day_sampled = 0
     in_day_wounded = 0
     latest_ticks: list[int] = []
+    # LP-8: dead dwarves are skipped — a lite record is still a
+    # per-dwarf record, and a dead dwarf's is stale by the same
+    # rule as the full feed's. Derived here when the caller did
+    # not pass the set.
+    if dead_uids is None:
+        dead_uids = _dead_uids(store, year * TICKS_PER_YEAR + day_end)
     for uid in store.unit_ids():
+        if uid in dead_uids:
+            continue
         samples = store.unit_history(uid)
         latest = None
         prev = None
@@ -1603,6 +1662,15 @@ def build_diary_feed(store: Any, journal: Any,
     summary = build_daily_summary(store, journal, day_start_tick,
                                   fort_name, year)
     first, last = day_range(day_start_tick)
+    # LP-8: the feed is built from the living. A dwarf dead at or
+    # before this day's end is excluded from every per-dwarf
+    # record below — their last sample is pre-death state, and
+    # presenting it as today's listed them as alive days after
+    # they died. Their death itself still reaches the entry
+    # through summary["deaths"] (named below) and the threads.
+    # Deaths are absolute ticks (LP-14); the day bounds are
+    # year-local, so the set is computed on the absolute day end.
+    dead = _dead_uids(store, year * TICKS_PER_YEAR + last)
     # The day's events, from the daemon's bus event log
     # (day_events) plus the raw DFHack watch log, which is the
     # fuller completion source (the bus misses CustomReaction and
@@ -1654,6 +1722,8 @@ def build_diary_feed(store: Any, journal: Any,
             featured_ids.add(d["unit_id"])
     dwarves: list[dict[str, Any]] = []
     for uid in store.unit_ids():
+        if uid in dead:
+            continue
         prev, curr = _feed_samples(store, uid, first, last)
         if curr is None:
             continue
@@ -1662,6 +1732,8 @@ def build_diary_feed(store: Any, journal: Any,
         for r in curr.get("relations") or []:
             ruid = r.get("unit_id")
             if isinstance(ruid, int) and r.get("in_fort"):
+                if ruid in dead:
+                    continue
                 # Only full samples: a lite latest would make the
                 # diff report every deity as "lost" and mark the
                 # dwarf changed when they did not (same bug as
@@ -1672,8 +1744,14 @@ def build_diary_feed(store: Any, journal: Any,
                     latest = rsamples[-1]
                     prev_r = rsamples[-2] \
                         if len(rsamples) > 1 else None
+                    # LP-8: a minor relation has no mood — the
+                    # same strip as the dwarf's own record, so a
+                    # baby's mood never rides in as "how that
+                    # person is doing".
+                    rel_mood = ("none" if is_minor(latest)
+                                else latest.get("mood_name"))
                     related[ruid] = {
-                        "mood_name": latest.get("mood_name"),
+                        "mood_name": rel_mood,
                         "stress_category":
                             latest.get("stress_category"),
                         "changed": bool(diff_unit_samples(
@@ -1725,6 +1803,8 @@ def build_diary_feed(store: Any, journal: Any,
         pop = pop_end if isinstance(pop_end, int) else 0
     sampled_uids = 0
     for uid in store.unit_ids():
+        if uid in dead:
+            continue
         if any(isinstance(s.get("tick"), int)
                and year_tick_of(s["tick"]) <= last
                for s in store.unit_history(uid)):
@@ -1732,7 +1812,7 @@ def build_diary_feed(store: Any, journal: Any,
     pop = max(pop, sampled_uids)
     feed["population"] = pop
     record_tick: int | None = None
-    if _day_has_full_samples(store, first):
+    if _day_has_full_samples(store, first, year, dead):
         # Citizens with no full sample ever (the migrants) are
         # missing from the dwarves list: name the gap instead of
         # letting the counts pretend the fort is smaller.
@@ -1743,7 +1823,7 @@ def build_diary_feed(store: Any, journal: Any,
                 g["total"] = pop
     else:
         feed["feed_fresh"] = False
-        lite = _lite_dwarf_feed(store, first, pop, year)
+        lite = _lite_dwarf_feed(store, first, pop, year, dead)
         if lite is None:
             feed["dwarves"] = []
             feed["group_counts"] = []
@@ -1863,7 +1943,7 @@ def build_diary_feed(store: Any, journal: Any,
         present = {r.get("unit_id") for r in feed["dwarves"]}
         named_missing = []
         for uid in store.unit_ids():
-            if uid in present or uid not in known:
+            if uid in present or uid not in known or uid in dead:
                 continue
             samples = store.unit_history(uid)
             if any(_is_full_sample(s) for s in samples):

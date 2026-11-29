@@ -37,6 +37,31 @@ SIG_MINOR = 1
 SIG_NOTABLE = 2
 SIG_MAJOR = 3
 
+# Professions of dwarves too young to work — and too young for a
+# strange mood. dfhack.units.getProfessionName reports babies as
+# "Dwarven Baby" and children as "Dwarven Child" (the planner's
+# _NONWORKING_PROFESSIONS is the same pair); the endswith match
+# covers other races' "Human Baby"-style names. LP-8 (diary
+# feed): the live feed claimed "Atîs Ginettun was in a strange
+# mood" — Atîs is a baby. Babies and children cannot take a
+# strange mood, so a mood on such a sample is bad game data (or a
+# stale carry-over), never a fact: it is stripped wherever a
+# record is built, never filtered out of rendered text.
+_MINOR_PROFESSIONS = ("Dwarven Baby", "Dwarven Child")
+
+
+def is_minor(sample: dict[str, Any] | None) -> bool:
+    """True when a unit sample is a baby or a child, by
+    profession. A missing/non-string profession is not a minor —
+    unknown is unknown, never assumed young."""
+    if not sample:
+        return False
+    prof = sample.get("profession")
+    if not isinstance(prof, str):
+        return False
+    return prof in _MINOR_PROFESSIONS or prof.endswith(
+        (" Baby", " Child"))
+
 # Stress category (dfhack.units.getStressCategory: 0 = most
 # stressed, 6 = least; baseline fort is category 3) in plain
 # words. These are the HARNESS's words for the category, not game
@@ -379,8 +404,16 @@ def diff_unit_samples(prev: dict[str, Any] | None,
             changes.append({"kind": kind, "text": text,
                             "significance": sig})
 
-    # Mood (raw df.mood_type; -1 = none).
+    # Mood (raw df.mood_type; -1 = none). LP-8: a minor has no
+    # mood — a mood on a baby/child sample is bad data, never a
+    # change, so either side's mood reads as -1 when that side is
+    # a minor (an adult mood first seen after childhood reads as
+    # "fell into", the diff's standard first-sighting line).
     pm, cm = prev.get("mood"), curr.get("mood")
+    if is_minor(prev):
+        pm = -1
+    if is_minor(curr):
+        cm = -1
     if (isinstance(pm, int) and isinstance(cm, int)
             and pm != -1 and cm != -1 and pm != cm):
         pn = prev.get("mood_name") or "a strange mood"
@@ -606,11 +639,24 @@ def dwarf_record(sample: dict[str, Any],
     ties, outside = social_ties(sample, prev_social, related_states)
     sig = max((c.get("significance", 0) for c in changes),
               default=0)
+    # LP-8: a minor has no mood. The sample may still carry one
+    # (bad game data / stale carry-over — the live feed's "Atîs
+    # was in a strange mood"), so the record reports "none" and
+    # drops any mood change, here at the record builder rather
+    # than in the prompt renderer.
+    record_mood = "none" if is_minor(sample) \
+        else sample.get("mood_name") or "none"
+    record_changes = [
+        {**c} for c in changes
+        if not (is_minor(sample) and c.get("kind") == "mood_changed")]
+    if is_minor(sample):
+        sig = max((c.get("significance", 0)
+                   for c in record_changes), default=0)
     return {
         "unit_id": sample.get("unit_id", sample.get("id")),
         "name": sample.get("name") or "",
         "profession": sample.get("profession") or "",
-        "mood": sample.get("mood_name") or "none",
+        "mood": record_mood,
         "stress": {
             "level": sample.get("stress"),
             "category": cat,
@@ -632,7 +678,7 @@ def dwarf_record(sample: dict[str, Any],
                    if isinstance(s, dict) and s.get("skill")],
         "changes": [{"kind": c.get("kind"), "text": c.get("text"),
                      "significance": c.get("significance", 0)}
-                    for c in changes],
+                    for c in record_changes],
         "significance": sig,
     }
 

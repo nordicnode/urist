@@ -14,7 +14,8 @@ from dfagent_harness import assembler  # noqa: E402
 from dfagent_harness.assembler import (TokenAccountant, _attention_items,  # noqa: E402
                                        _buildings,
                                        _stocks, assemble,
-                                       sample_daily, suggest)
+                                       sample_daily, sample_daily_days,
+                                       suggest)
 from dfagent_harness.clock import absolute_tick  # noqa: E402
 from dfagent_harness.store import Store, TICKS_PER_DAY  # noqa: E402
 
@@ -744,6 +745,117 @@ class TestSampleDaily(unittest.TestCase):
             self.store.unit_history(100)[0]["tick"],
             absolute_tick(125, 85 * TICKS_PER_DAY))
         self.assertEqual(self.store.deaths(), [])
+
+
+class TestSampleDailyCatchUp(unittest.TestCase):
+    """LP-8: a planner tick spanning two day boundaries used to
+    sample only the latest day, silently dropping the
+    intermediate day's diary entry (entries landed ~1 in 3 game
+    days). sample_daily_days catches every missed day up, so the
+    daemon can write an entry for each ended day."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "world.db")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def _at(self, year_tick):
+        state = _state()
+        state["status"] = dict(state["status"])
+        state["status"]["year_tick"] = year_tick
+        return state
+
+    def test_catches_up_missed_days(self):
+        # Day 60 sampled, then the next tick is mid-day 62: both
+        # missed day 61 and current day 62 are sampled, and each
+        # gets its own trend + unit-history rows.
+        self.assertEqual(
+            sample_daily_days(self._at(60 * TICKS_PER_DAY),
+                              self.store),
+            [absolute_tick(125, 60 * TICKS_PER_DAY)])
+        days = sample_daily_days(
+            self._at(62 * TICKS_PER_DAY + 100), self.store)
+        self.assertEqual(days, [
+            absolute_tick(125, 61 * TICKS_PER_DAY),
+            absolute_tick(125, 62 * TICKS_PER_DAY)])
+        # Day 61's stamp is its last tick; day 62's is the real
+        # observation tick.
+        pts = self.store.trend_samples("drink")
+        self.assertEqual([p[0] for p in pts], [
+            absolute_tick(125, 60 * TICKS_PER_DAY),
+            absolute_tick(125, 62 * TICKS_PER_DAY - 1),
+            absolute_tick(125, 62 * TICKS_PER_DAY + 100)])
+        rows = self.store.unit_history(100)
+        self.assertEqual([r["tick"] for r in rows],
+                         [p[0] for p in pts])
+
+    def test_same_day_returns_empty(self):
+        state = self._at(60 * TICKS_PER_DAY)
+        self.assertEqual(sample_daily_days(state, self.store),
+                         [absolute_tick(125, 60 * TICKS_PER_DAY)])
+        self.assertEqual(sample_daily_days(state, self.store), [])
+        self.assertEqual(
+            sample_daily_days(self._at(60 * TICKS_PER_DAY + 500),
+                              self.store),
+            [])
+
+    def test_long_gap_is_capped_to_a_week(self):
+        # A 10-day gap (daemon down while the game ran on): only
+        # the most recent 7 days are caught up. The older days
+        # have no distinct observation left — stamping this
+        # tick's state back across weeks would fabricate a
+        # history — so they stay unwritten, as before.
+        sample_daily_days(self._at(60 * TICKS_PER_DAY), self.store)
+        days = sample_daily_days(
+            self._at(70 * TICKS_PER_DAY + 100), self.store)
+        self.assertEqual(len(days), 7)
+        self.assertEqual(days[0],
+                         absolute_tick(125, 64 * TICKS_PER_DAY))
+        self.assertEqual(days[-1],
+                         absolute_tick(125, 70 * TICKS_PER_DAY))
+
+    def test_reload_returns_only_the_current_day(self):
+        sample_daily_days(self._at(200 * TICKS_PER_DAY), self.store)
+        days = sample_daily_days(
+            self._at(85 * TICKS_PER_DAY), self.store)
+        self.assertEqual(days, [absolute_tick(125,
+                                              85 * TICKS_PER_DAY)])
+        self.assertEqual(len(self.store.trend_samples("drink")), 1)
+
+    def test_sample_daily_stays_a_bool_wrapper(self):
+        self.assertTrue(sample_daily(
+            self._at(60 * TICKS_PER_DAY), self.store))
+        self.assertFalse(sample_daily(
+            self._at(60 * TICKS_PER_DAY + 500), self.store))
+        self.assertTrue(sample_daily(
+            self._at(62 * TICKS_PER_DAY + 100), self.store))
+
+    def test_missed_day_feed_is_fresh(self):
+        # The point of the catch-up: the missed day's feed is
+        # fresh (an in-day full sample exists), so the daemon's
+        # writability guard lets its entry through instead of
+        # skipping it as stale.
+        from dfagent_harness import diary
+
+        class _Journal:
+            def recent_decisions(self, limit=100):
+                return []
+
+            def recent_events(self, limit=100):
+                return []
+
+        sample_daily_days(self._at(60 * TICKS_PER_DAY), self.store)
+        sample_daily_days(self._at(62 * TICKS_PER_DAY + 100),
+                          self.store)
+        feed = diary.build_diary_feed(
+            self.store, _Journal(), 61 * TICKS_PER_DAY,
+            "Erushtathtat", 125)
+        self.assertTrue(feed["feed_fresh"])
+        self.assertEqual(len(feed["dwarves"]), 10)
+        self.assertTrue(diary.feed_is_writable(feed)[0])
 
 
 class TestReportsOneLine(unittest.TestCase):

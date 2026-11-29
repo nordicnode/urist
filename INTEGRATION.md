@@ -1298,3 +1298,238 @@ here is proven until the coordinator runs it live.
   report to the parent (numbers recorded there, not here).
 * NOT verified: anything live. The coordinator owns §2 above.
 
+
+---
+
+# INTEGRATION.md — LP-8 diary half (track/lp8-diary)
+
+Missed-days catch-up + fresh per-dwarf feed. Base: 22cba42.
+This track does NOT wire anything into the daemon — the coordinator
+does the wiring (see "Merge order / wiring" below). It does NOT
+touch the LP-15 diary-except clause (daemon.py:1729) or the write
+path it guards.
+
+## What changed per file
+
+### `src/dfagent_harness/assembler.py` — missed-days catch-up
+- New `sample_daily_days(state, store) -> list[int]`: the
+  sampling body of the old `sample_daily`, factored into
+  `_sample_state_at(state, store, tick)`, now run once per newly
+  covered day instead of once per tick. Returns the ABSOLUTE
+  day-start ticks newly sampled (`[]` when skipped / unparseable
+  clock / same day). A tick spanning two day boundaries now
+  samples both days instead of only the latest.
+- Stamping rule: the current day is stamped at the real
+  observation tick (`now`); each missed day is stamped at its
+  LAST tick, carrying the state as first observed after the day
+  ended — the same convention the old code already used for the
+  latest day (it sampled at `now`, inside the new day, and the
+  diary wrote the day that just ended from it). Consecutive
+  missed days stamped with the same state diff to no changes,
+  which is honest: nothing was observed to change. The day's
+  events, deaths and decisions still come from the Journal /
+  Store by tick, so a missed day with real events gets a real
+  entry.
+- Cap: `MAX_CATCHUP_DAYS = 7`. Past a week there is no distinct
+  observation left to attribute per day — stamping this tick's
+  state back across weeks would fabricate a history — so only
+  the most recent 7 days are caught up and the older days stay
+  unwritten (as they were before the catch-up).
+- Reload / skip / fail-closed behaviour is unchanged (reload
+  still clears the timeline and returns only the current day).
+- `sample_daily` is now a bool wrapper over `sample_daily_days`
+  (same True/False contract the daemon uses today), and
+  `sample_daily_days` is exported in `__all__`.
+- No-invention guard: the catch-up only surfaces feed the day
+  already has. A missed day with nothing in any source gets no
+  entry, because `feed_is_writable` (unchanged) refuses a feed
+  with no fresh per-dwarf record, no usable lite record, no
+  decisions and only trend stocks. Pinned by test:
+  a day with no feed data at all, and a day whose only record
+  is a 4-day-old lite sample, are both refused.
+
+### `src/dfagent_harness/dwarves.py` — babies/children carry no mood
+- New `is_minor(sample)`: True for profession "Dwarven Baby" /
+  "Dwarven Child" (the planner's `_NONWORKING_PROFESSIONS` pair)
+  or any profession ending in " Baby" / " Child" (other races).
+  A missing/non-string profession is not a minor — unknown is
+  unknown, never assumed young.
+- `diff_unit_samples`: either side's mood reads as -1 when that
+  side is a minor, so no mood change is ever reported out of
+  (or into) a baby/child sample. An adult mood first seen after
+  childhood reads as "fell into", the diff's standard
+  first-sighting line.
+- `dwarf_record`: a minor's record reports `mood: "none"` and
+  drops any `mood_changed` change (and recomputes significance
+  without it), at the record builder — not by filtering rendered
+  text. This covers the diary feed and the snapshot's citizen
+  section, which share this builder.
+
+### `src/dfagent_harness/diary.py` — feed built from the living
+- New `_dead_uids(store, abs_day_end) -> set[int]`: unit ids with
+  a Store death row at or before the absolute day-end tick. A
+  death row is recorded only on a real UNIT_DEATH event /
+  journal backfill, so a row here means dead, never "maybe".
+  Pre-LP-14 rows carry year_ticks (< 403200) and compare as
+  ancient — right, those units are long dead. A store without a
+  `deaths()` method yields no dead (old test fakes keep working).
+- `build_diary_feed`: the dead set (computed once, from the
+  absolute day end — the day bounds are year-local, LP-14 form
+  M) is excluded from the per-dwarf `dwarves` list, from the
+  `related` states of living dwarves, from the `sampled_uids`
+  population floor, from the `named_missing` migrant naming, and
+  is passed into `_day_has_full_samples` and
+  `_lite_dwarf_feed`. A dead dwarf's name is still used to name
+  their death in `summary["deaths"]` (`store_names` is
+  untouched) — exclusion is from the living record only, the
+  death itself still reaches the entry, named, with its cause.
+- `_day_has_full_samples(store, day_start, year=0,
+  dead_uids=None)`: a dead dwarf's in-day sample no longer marks
+  the day fresh — their record is excluded from the feed, so it
+  must not be what marks the feed fresh either.
+- `_lite_dwarf_feed(..., dead_uids=None)`: the lite fallback
+  skips dead dwarves too (same staleness rule as the full feed).
+- `open_threads`: skips dead dwarves (their pre-death wound /
+  stress / mood threads no longer persist) and skips the
+  `strange_mood` thread for minors.
+- Related-state moods: a minor relation's `mood_name` is forced
+  to `"none"` at the build site, so a baby's mood never rides in
+  as "how that person is doing".
+- Signatures are backward compatible (optional params only):
+  `scripts/rebuild_diary.py` and `scripts/m1_driver.py` call
+  the old forms unchanged.
+
+## Merge order / wiring (coordinator — NOT done here)
+
+1. Merge this track onto main (fast-forward if main is still
+   22cba42; otherwise resolve — the touched files are
+   `assembler.py`, `dwarves.py`, `diary.py`,
+   `tests/test_assembler.py`, `tests/test_diary_feed.py`, plus
+   this INTEGRATION.md section only).
+2. Wire the daemon diary block (`daemon.py` `_record_snapshot`,
+   the `if sampled ...` block): replace
+   `sampled = sample_daily(state, self.store)` with
+   `days = sample_daily_days(state, self.store)` and loop over
+   the ENDED days, oldest first:
+   - The returned list is absolute day starts and INCLUDES the
+     current (not yet ended) day. Diary days are all but the
+     last element: `ended = days[:-1]`.
+   - For each absolute day start `d` in `ended`: the diary's
+     year-local start is `year_tick_of(d)` and the year is
+     `d // TICKS_PER_YEAR` (`from .clock import year_tick_of`;
+     `TICKS_PER_YEAR` from `.store` — note the current block
+     computes `prev_start` from the live `year_tick` and `year`
+     from status; per catch-up day, derive BOTH from `d`,
+     because a catch-up can cross a year boundary and the live
+     status year is the current year's, not the missed day's).
+   - Guard: keep the existing `tick >= TICKS_PER_DAY` shape per
+     day (a day-0 fort has no ended day to write) — with
+     `ended` empty on the first-ever sample this is automatic,
+     but do not write an entry for a day whose absolute start is
+     0.
+   - Fresh-stocks merge: the existing block merges the current
+     tick's stocks as `"fresh"` via `merge_driver_record`. Do
+     that ONLY for the most recent ended day (the existing
+     behaviour — the sample at `now` IS that day's end state).
+     For older catch-up days SKIP the merge: the backfilled
+     trend rows already carry that day's stocks, and merging
+     the current tick's stocks would misdate today's numbers
+     onto an older day. `feed_is_writable` passes on the fresh
+     per-dwarf record alone, so no merge is needed there.
+   - Each day goes through the unchanged
+     `feed_is_writable` gate + `write_ai_entry` + the LP-15
+     except clause exactly as today: a day with no feed data is
+     logged `diary write skipped: ...` and skipped, never
+     written from stale. One model call per ended day, oldest
+     first, so entries land in chronological order in diary.md
+     (`write_entry` sorts anyway, but the recent-entries
+     continuity reads better in order).
+   - Keep the `sampled` bool semantics for anything else that
+     reads it: `bool(days)` is the replacement.
+3. No other wiring: `scripts/rebuild_diary.py` needs nothing
+   (it builds feeds per day itself and benefits from the dead /
+   minor fixes automatically); the retry route is unchanged.
+
+## Live-proof bar (coordinator)
+
+- Diary entries land for CONSECUTIVE days: after the deploy,
+  watch diary.md headings over the next several planner ticks
+  (game days, not real days — the fort crawls at ~2.5
+  ticks/min under the daemon, so a game day is ~8 real hours;
+  do not expect same-day proof). No skipped day between two
+  written entries unless the journal shows that day's write was
+  skipped as `feed too thin or stale` — and a skipped day must
+  never later appear with invented events.
+- Per-dwarf feed shows no dead dwarves and no baby moods:
+  read the next few entries' feeds (daemon journal /
+  `build_diary_feed` on the live Store): no record for a dwarf
+  with a Store death at or before that day's end; no record
+  with `mood != "none"` for a "Dwarven Baby" / "Dwarven Child"
+  profession; no `strange_mood` thread naming a minor.
+- Regression watch: burn-rate trends must not jump — the
+  backfill stamps identical values at consecutive day ends, so
+  the 7-day least-squares slopes should stay flat-to-smooth,
+  not step. If a slope steps, the backfill tick (day-end vs
+  `now`) is the suspect, not the diary.
+- LP-15 is still OPEN and separate: if a diary write fails
+  with "tuple index out of range" after this deploy, read the
+  traceback the 22cba42 diagnostic logs (daemon.py:1729) and
+  fix that raising site at root cause — do not touch this
+  track's code in response.
+
+## LP-15 interaction (checked, no action)
+
+- This track does not touch daemon.py at all — the LP-15
+  except clause at daemon.py:1729 and the write path it guards
+  (`write_ai_entry` call) are byte-identical. The only
+  interaction is volume: the catch-up writes one entry per
+  ended day instead of one per tick, so a systematic LP-15
+  failure would now fail once per missed day (each logged with
+  its traceback by the 22cba42 diagnostic) instead of once per
+  tick. That is diagnostic signal, not a new failure mode — but
+  if LP-15 is still failing at deploy time, consider deploying
+  the wiring with the diary block's per-day loop capped to the
+  most recent ended day until the LP-15 site is found, so the
+  traceback volume stays readable.
+
+## Follow-ups (not done here)
+
+- The 7-day cap is a judgment call: a daemon outage longer
+  than a week leaves the older days unwritten by design. If
+  Mikey wants those days covered, the honest route is the
+  Journal/events record for them (which the daemon did not
+  write while down) — not a longer backfill.
+- `planner.py` keeps its own `_NONWORKING_PROFESSIONS` pair
+  rather than importing `dwarves.is_minor` (avoiding a new
+  import edge into the planner for a two-string constant).
+  If the minor definition ever grows (e.g. other races), unify
+  them then.
+- The Store has no age column: minority is detected by
+  profession, which is what the live collect reports. If a
+  future collect ever reports a baby with an adult profession
+  string, the mood strip misses it — the age field
+  (`units.lua:136`, already in the citizen record) would need
+  to be stored to close that.
+
+## What this track verified (offline only)
+
+- New tests: 6 in `tests/test_assembler.py`
+  (`TestSampleDailyCatchUp`: catch-up returns each missed day
+  with its own trend/unit rows, same-day empty, 10-day gap
+  capped to 7, reload returns only the current day, bool
+  wrapper preserved, missed-day feed is fresh + writable) and
+  7 in `tests/test_diary_feed.py` (`TestFeedFreshPerDwarf`:
+  dead excluded from feed/counts/threads/lite fallback while
+  the death stays named with cause; death after day end still
+  listed; baby + child carry no mood in record/diff/threads/
+  counts while the adult control keeps theirs; dead relation
+  carries no state; a day with no feed data — empty store, and
+  a day with only a 4-day-old lite sample — is refused by
+  `feed_is_writable`).
+- Full offline suite (exact AGENTS.md invocation, worktree,
+  main repo's venv): 2178 passed, 2 skipped, 13 deselected,
+  232 subtests passed. Ruff clean on all touched files.
+- Commit-alone gate: see the track's final report (pristine
+  worktree re-run numbers recorded there).
+- NOT verified: anything live. The coordinator owns the wiring
+  and the live-proof bar above.

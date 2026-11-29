@@ -1399,5 +1399,67 @@ class GatherBoxTests(unittest.TestCase):
             self._close(daemon)
 
 
+class DigSiteTests(unittest.TestCase):
+    """_derive_dig_site (LP-10): the stair goes at the
+    placement_anchor level (modal building z), not the areas'
+    surface_z — live 2026-11-29 the areas pinned z170 while the
+    fort lives at z175, and the gate refused every dig there
+    ("tile at z170 is stone, not a floor")."""
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _areas(self, surface_z=170):
+        return {"surface_z": surface_z,
+                "areas": [{"kind": "surface",
+                           "bbox": {"x0": 0, "y0": 0,
+                                    "x1": 192, "y1": 192}}]}
+
+    def _state(self, buildings=True):
+        state = {"units": {"citizens": [{"pos": [97, 97, 175]}]}}
+        if buildings:
+            state["buildings"] = {"list": [
+                {"center": [97, 97, 175]},
+                {"center": [98, 98, 175]},
+                {"center": [96, 96, 175]}]}
+        return state
+
+    def test_anchor_level_used_when_areas_wrong(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(170)
+            site = daemon._derive_dig_site(self._state())
+            self.assertIsNotNone(site)
+            self.assertEqual(site["stairs"][2], 175)
+            self.assertEqual(site["room"][2], 174)
+            self.assertEqual(site["surface_z"], 175)
+            self._close(daemon)
+
+    def test_falls_back_to_areas_when_no_anchor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(170)
+            # No buildings, no citizens: placement_anchor raises,
+            # so the areas' level is the fallback.
+            site = daemon._derive_dig_site(
+                {"units": {"citizens": []}})
+            self.assertIsNotNone(site)
+            self.assertEqual(site["stairs"][2], 170)
+            self._close(daemon)
+
+    def test_no_areas_returns_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self.assertIsNone(daemon._derive_dig_site(self._state()))
+            self._close(daemon)
+
+
 if __name__ == "__main__":
     unittest.main()

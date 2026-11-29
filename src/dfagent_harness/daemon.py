@@ -1514,6 +1514,43 @@ class Daemon:
             f"cuts={','.join(snap['cuts']) or 'none'}",
             tick=tick if isinstance(tick, int) else None)
 
+    def _ground_levels(
+            self, state: dict[str, Any],
+            areas: Optional[dict[str, Any]]
+            ) -> tuple[Optional[tuple[int, int]], list[int]]:
+        """Candidate ground levels, best first, and the fort centre
+        for distance scoring — one definition shared by the dig
+        site and the gather box, so they cannot drift apart.
+
+        First is placement_anchor's level (the modal building z —
+        buildings sit on the ground — the same definition placement
+        uses); second is the areas' surface_z. The areas' level
+        alone is not trusted: it is pinned by
+        Store.earliest_unit_z, and after a clear_timeline reload
+        the unit_history window starts mid-game, so it pins
+        whatever level a citizen happened to stand on (live
+        2026-11-29: 170 while the fort lives at 175, LP-10). A
+        level is validated (int, not bool) before it is listed;
+        placement_anchor raising ValueError just means no anchor
+        level, never a crash."""
+        from . import placement as placement_mod
+        centre: Optional[tuple[int, int]] = None
+        levels: list[int] = []
+        try:
+            (cx, cy), anchor_z, _from = placement_mod.placement_anchor(
+                state, areas)
+            centre = (cx, cy)
+            if isinstance(anchor_z, int) and not isinstance(anchor_z, bool):
+                levels.append(anchor_z)
+        except ValueError:
+            pass
+        if isinstance(areas, dict):
+            z = areas.get("surface_z")
+            if (isinstance(z, int) and not isinstance(z, bool)
+                    and z not in levels):
+                levels.append(z)
+        return centre, levels
+
     def _derive_dig_site(self, state: dict[str, Any]
                          ) -> Optional[dict[str, Any]]:
         """The planner's dig site, derived from the areas (never
@@ -1521,7 +1558,14 @@ class Daemon:
         citizen position) + the surface z. Returns None when the
         areas are not cached yet — the planner then does not dig
         rather than digging blind. Failures are None, never fatal
-        to the tick."""
+        to the tick.
+
+        Ground level: the first candidate from _ground_levels
+        (placement_anchor's modal-building-z, areas.surface_z
+        second). The areas' level alone is not trusted (LP-10:
+        live 2026-11-29 it pinned 170 while the fort lives at
+        175, and the gate refused every dig there: "tile at z170
+        is stone, not a floor")."""
         from . import digging
         cache = getattr(self.server, "spatial_cache", None) \
             if self.server is not None else None
@@ -1529,10 +1573,11 @@ class Daemon:
         if not areas:
             self._dig_site = None
             return None
-        surface_z = areas.get("surface_z")
-        if not isinstance(surface_z, int):
+        _centre, levels = self._ground_levels(state, areas)
+        if not levels:
             self._dig_site = None
             return None
+        surface_z = levels[0]
         # The fort centre is the Surface area's bbox centre (the
         # embark centre, where the wagon lands) — NOT the median
         # citizen position. The citizens scatter (gathering, fishing)
@@ -1791,21 +1836,20 @@ class Daemon:
         shrubs, no shrubs, or the probe fails — the planner then
         does not gather rather than designating a stale box.
 
-        Ground level: BOTH candidate levels are probed and the
-        richest box wins. The areas' surface_z alone is not
-        trusted: it is pinned by Store.earliest_unit_z, and after a
-        clear_timeline reload the unit_history window starts
-        mid-game, so it pins whatever level a citizen happened to
-        stand on (live 2026-11-29: 170 while the fort lives at 175
-        — all 10 buildings at z175, 389 shrubs at z175 vs 10 at
-        z170). The first candidate is placement_anchor's level
-        (the modal building z — buildings sit on the ground — the
-        same definition placement uses); the second
-        is the areas' surface_z, so a dug-in fort's surface shrubs
-        still win by richness. With no anchor and no areas, the
-        fallback is min-citizen-z. A paused read, no game time
-        advances."""
-        from . import placement as placement_mod
+        Ground level: BOTH candidate levels from _ground_levels
+        are probed and the richest box wins. The areas' surface_z
+        alone is not trusted: it is pinned by
+        Store.earliest_unit_z, and after a clear_timeline reload
+        the unit_history window starts mid-game, so it pins
+        whatever level a citizen happened to stand on (live
+        2026-11-29: 170 while the fort lives at 175 — all 10
+        buildings at z175, 389 shrubs at z175 vs 10 at z170).
+        The first candidate is placement_anchor's level (the modal
+        building z — buildings sit on the ground — the same
+        definition placement uses); the second is the areas'
+        surface_z, so a dug-in fort's surface shrubs still win by
+        richness. With no anchor and no areas, the fallback is
+        min-citizen-z. A paused read, no game time advances."""
         from .actions import _run_helper
         citizens = (state.get("units") or {}).get("citizens") or []
         if not citizens:
@@ -1813,21 +1857,7 @@ class Daemon:
         cache = getattr(self.server, "spatial_cache", None) \
             if self.server is not None else None
         areas = cache.get("areas") if cache else None
-        centre: Optional[tuple[int, int]] = None
-        levels: list[int] = []
-        try:
-            (cx, cy), anchor_z, _from = placement_mod.placement_anchor(
-                state, areas)
-            centre = (cx, cy)
-            if isinstance(anchor_z, int) and not isinstance(anchor_z, bool):
-                levels.append(anchor_z)
-        except ValueError:
-            pass
-        if isinstance(areas, dict):
-            z = areas.get("surface_z")
-            if (isinstance(z, int) and not isinstance(z, bool)
-                    and z not in levels):
-                levels.append(z)
+        centre, levels = self._ground_levels(state, areas)
         if not levels:
             zs = [c["pos"][2] for c in citizens if c.get("pos")]
             if not zs:

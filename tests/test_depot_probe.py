@@ -22,6 +22,7 @@ from dfagent_harness.depot_probe import (
     probe_depot_sites,
     rank_depot_candidates,
     rects_from_placement_sites,
+    trade_stockpile_pos,
 )
 from dfagent_harness.trading import depot_site_ok
 
@@ -368,3 +369,72 @@ def test_assemble_malformed_probe_output(bad, match):
     with pytest.raises((DepotProbeError, TypeError, ValueError),
                        match=match):
         assemble_candidates(bad)
+
+class TestTradeStockpilePos:
+    """trade_stockpile_pos: which stockpile anchors the depot's
+    near-stockpile gate — the trade stockpile, or None."""
+
+    def _sp(self, cats, pos):
+        return {"categories": list(cats), "pos": list(pos), "size": 25}
+
+    def test_finished_goods_preferred(self):
+        stockpiles = [
+            self._sp(["food"], [90, 90, 175]),
+            self._sp(["finished_goods"], [100, 100, 175]),
+            self._sp(["wood"], [95, 95, 175]),
+        ]
+        assert trade_stockpile_pos(stockpiles) == [100, 100, 175]
+
+    def test_finished_goods_beats_furniture(self):
+        stockpiles = [
+            self._sp(["furniture"], [90, 90, 175]),
+            self._sp(["finished_goods"], [100, 100, 175]),
+        ]
+        assert trade_stockpile_pos(stockpiles) == [100, 100, 175]
+
+    def test_furniture_when_no_finished_goods(self):
+        stockpiles = [
+            self._sp(["food"], [90, 90, 175]),
+            self._sp(["furniture"], [100, 100, 175]),
+        ]
+        assert trade_stockpile_pos(stockpiles) == [100, 100, 175]
+
+    def test_single_stockpile_named(self):
+        stockpiles = [self._sp(["food"], [90, 90, 175])]
+        assert trade_stockpile_pos(stockpiles) == [90, 90, 175]
+
+    def test_several_without_trade_categories_is_none(self):
+        # Several stockpiles, none holding trade goods: naming one
+        # would be a guess, so the plan is refused instead.
+        stockpiles = [
+            self._sp(["food"], [90, 90, 175]),
+            self._sp(["wood"], [95, 95, 175]),
+            self._sp(["stone"], [100, 100, 175]),
+        ]
+        assert trade_stockpile_pos(stockpiles) is None
+
+    def test_empty_and_non_list_are_none(self):
+        assert trade_stockpile_pos([]) is None
+        assert trade_stockpile_pos(None) is None
+        assert trade_stockpile_pos("food") is None
+
+    def test_malformed_entries_skipped(self):
+        stockpiles = [
+            {"categories": ["finished_goods"]},  # no pos
+            {"categories": ["finished_goods"],
+             "pos": [100, 100]},  # short pos
+            {"categories": ["finished_goods"],
+             "pos": [100, 100, True]},  # bool z
+            "not a dict",
+            self._sp(["food"], [90, 90, 175]),
+        ]
+        # Only the food stockpile is usable, and it is the only
+        # one — so it is named.
+        assert trade_stockpile_pos(stockpiles) == [90, 90, 175]
+
+    def test_malformed_entries_do_not_mask_a_trade_stockpile(self):
+        stockpiles = [
+            {"categories": ["finished_goods"]},
+            self._sp(["finished_goods"], [100, 100, 175]),
+        ]
+        assert trade_stockpile_pos(stockpiles) == [100, 100, 175]

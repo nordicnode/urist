@@ -458,7 +458,8 @@ def decide(state: dict[str, Any],
            engraved_slabs: int = 0,
            slab_site: Optional[tuple[int, int, int]] = None,
            distress_sig: Optional[tuple] = None,
-           distress_tick: Optional[int] = None
+           distress_tick: Optional[int] = None,
+           depot_plan: Optional[dict[str, Any]] = None
            ) -> list[Decision]:
     """Decide what to do next from one snapshot (+ recent events).
 
@@ -1304,6 +1305,40 @@ def decide(state: dict[str, Any],
                         goal_key="needs:farm-crop"))
                     break  # one plot per tick
 
+    # -- Trade depot (TRADING.md §8, depot track f32cb13) ----------
+    # Lowest priority: a depot is infrastructure, never survival.
+    # Fires only on a buildable plan from the daemon's derivation
+    # (wagon-path probe + plan_depot) and only while no depot
+    # exists. The site and material come from the plan, never from
+    # the model — a model-supplied site would bypass the wagon
+    # gates. A malformed plan is no decision, never a guessed
+    # build; the plan's own refusals already say why it is not
+    # buildable.
+    if depot_plan is not None and has_b:
+        _depot_exists = any(
+            isinstance(b, dict) and b.get("type") == "TradeDepot"
+            for b in s["buildings"])
+        if depot_plan.get("buildable") and not _depot_exists:
+            _site = depot_plan.get("site")
+            _mat = depot_plan.get("material")
+            _pos = _site.get("pos") if isinstance(_site, dict) else None
+            _stock = _mat.get("stock") if isinstance(_mat, dict) else None
+            if (isinstance(_pos, (list, tuple)) and len(_pos) == 3
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool) for v in _pos)
+                    and isinstance(_stock, str) and _stock):
+                _path = _site.get("wagon_path_length")
+                _path_text = (f", wagon path {_path}"
+                              if isinstance(_path, (int, float))
+                              else "")
+                decisions.append(Decision(
+                    5, "needs", "build the trade depot",
+                    f"depot plan buildable at {list(_pos)}{_path_text}, "
+                    f"material {_stock} — no depot exists yet",
+                    "build_depot",
+                    {"pos": list(_pos), "material": _stock},
+                    goal_key="trade:depot"))
+
     decisions.sort(key=lambda d: (d.priority, d.domain))
     # Dedup identical actions (same act + kwargs): the drink-gather
     # and food-gather rules can both fire on the same box in one
@@ -1557,7 +1592,8 @@ class Planner:
              trends: Optional[dict[str, Any]] = None,
              ghost_name: Optional[str] = None,
              engraved_slabs: int = 0,
-             slab_site: Optional[tuple[int, int, int]] = None
+             slab_site: Optional[tuple[int, int, int]] = None,
+             depot_plan: Optional[dict[str, Any]] = None
              ) -> list[dict[str, Any]]:
         """Decide + execute. Returns one journal-ready record per
         decision considered (executed, logged, or skipped).
@@ -1572,6 +1608,8 @@ class Planner:
         ``engraved_slabs`` the count of engraved slabs in stock
         (from the journal), ``slab_site`` a verified 1x1 furniture
         site for the memorial — all forwarded to decide().
+        ``depot_plan`` is the trading cache's plan_depot result
+        (or None) — forwarded to decide() for the depot rule.
         """
         self.ticks += 1
         s = _summary(state)
@@ -1600,7 +1638,8 @@ class Planner:
                                engraved_slabs=engraved_slabs,
                                slab_site=slab_site,
                                distress_sig=self._distress_sig,
-                               distress_tick=self._distress_tick)
+                               distress_tick=self._distress_tick,
+                               depot_plan=depot_plan)
         except Exception as exc:  # noqa: BLE001 - planner must not die
             self.journal.log_event(
                 "planner_error", f"decide() failed: {exc}", tick=tick)

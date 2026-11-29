@@ -1843,7 +1843,8 @@ SNAPSHOT_BUY_MAX = 3
 def trade_snapshot_lines(state: Any, *, buy: Any = None,
                          sell: Any = None,
                          caravan: Any = None,
-                         broker: Any = None) -> list[str]:
+                         broker: Any = None,
+                         depot_plan: Any = None) -> list[str]:
     """The snapshot Trade section (§13.1), three lines.
 
     ``state`` is the observe state (``buildings`` for the
@@ -1852,11 +1853,16 @@ def trade_snapshot_lines(state: Any, *, buy: Any = None,
     ``caravan`` is a :func:`trade_screen.describe_caravan`
     result (or None when no caravan is present).
     ``broker`` is the broker's name (or None when none is
-    appointed).
+    appointed). ``depot_plan`` is the ``trading.plan_depot``
+    result from the daemon's depot derivation (or None when
+    no plan exists — the line then names why, never a guess).
 
     Line 1 names the depot, the caravan, and the broker. A
     missing depot is an exception, not a blank: the line
-    names the fix. Line 2 names the top three buy-list
+    names the fix — and when a depot plan exists it names
+    the planned site (buildable) or the refusal (not
+    buildable), so the model sees the derivation's verdict.
+    Line 2 names the top three buy-list
     items with quantity wanted and in stock. Line 3 names
     how many trade goods are ready and their total computed
     value, capped at one clause. At 7 dwarves the section
@@ -1875,6 +1881,20 @@ def trade_snapshot_lines(state: Any, *, buy: Any = None,
     else:
         depot_line = ("no depot. Build one: wagon-accessible, "
                       "near the stockpiles")
+        if isinstance(depot_plan, dict):
+            site = depot_plan.get("site")
+            if depot_plan.get("buildable") and isinstance(site, dict):
+                pos = site.get("pos")
+                path = site.get("wagon_path_length")
+                depot_line += (f" Plan: buildable at {pos}"
+                               + (f" (wagon path {path})"
+                                  if isinstance(path, (int, float))
+                                  else ""))
+            else:
+                summary = depot_plan.get("summary")
+                depot_line += (f" Plan refused: {summary}"
+                               if isinstance(summary, str) and summary
+                               else " Plan refused.")
     if caravan is not None:
         car = _require_dict(caravan, "caravan")
         caravan_line = car.get("summary", "caravan present")

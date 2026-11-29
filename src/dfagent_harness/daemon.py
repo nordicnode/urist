@@ -300,6 +300,16 @@ _FARM_SURFACE_CROPS = ("REED_ROPE", "GRASS_LONGLAND", "BILBERRY",
 _MAX_RECIPE_DEPTH = 3
 
 
+#: Depot-plan re-probe interval (seconds of wall clock): the depot
+#: site derivation (placement slice renders + the Lua wagon-path
+#: flood-fill) is the most expensive part of _compute_trading, so a
+#: cached plan — buildable or refused — is reused until this long
+#: has passed. A re-probe also refreshes the site after a failed
+#: build, so a doomed site is not re-proposed forever. 600 s is ~9
+#: planner ticks at the live ~60-70 s tick period.
+DEPOT_PLAN_REPROBE_S = 600.0
+
+
 def _step_label(step: Any) -> str:
     """One step as a short label ("task:brew", "build_furniture",
     "verify workshop_exists"). Malformed steps label as such — the
@@ -576,10 +586,26 @@ class Daemon:
         # sell list is NOT in the cache: it needs a per-item value
         # read (wealth.lua emits totals only), which does not exist
         # yet — the cache carries an explicit sell_status instead of
-        # a faked list. The depot build decision is also not here:
-        # it needs depot site derivation (wagon-path probe), which
-        # does not exist yet — see _compute_trading.
+        # a faked list. The depot plan IS in the cache: the depot
+        # site derivation (wagon-path probe, depot_probe) runs in
+        # _compute_trading, cached and re-probed at most once per
+        # DEPOT_PLAN_REPROBE_S.
         self._trading_cache: Optional[dict[str, Any]] = None
+        # The ScoreContext _derive_sites built last tick (threats,
+        # buildings, stockpiles, entrance, centre, surface_z):
+        # _compute_trading runs BEFORE _derive_sites in the tick,
+        # so it reads the previous tick's context — one tick stale
+        # at most, the same staleness the dialog path already
+        # accepts for the trading cache. None until the first
+        # _derive_sites.
+        self._score_ctx: Any = None
+        # The depot plan _compute_trading derived (plan_depot_from_
+        # probe output) + when it was probed (monotonic). A cached
+        # plan is reused until DEPOT_PLAN_REPROBE_S have passed,
+        # so the probe (slice renders + a Lua flood-fill) does not
+        # run every tick. None until the first derivation.
+        self._depot_plan: Optional[dict[str, Any]] = None
+        self._depot_plan_at: float = 0.0
         # The nobles probe (probe_nobles.lua), cached per planner
         # tick: _manager_present and _compute_trading both read it
         # (manager, broker, expedition leader), and one probe per
@@ -1142,7 +1168,8 @@ class Daemon:
             placement=self._placement_cache,
             from_pos=tuple(_from) if _from else None,
             trends=_trends, ghost_name=_ghost_name,
-            engraved_slabs=_engraved, slab_site=_slab_site)
+            engraved_slabs=_engraved, slab_site=_slab_site,
+            depot_plan=(self._trading_cache or {}).get("depot_plan"))
         self._check_goals(state)
         self._quicksave_if_due()
         # R2-8 tick timing: the "tick done" line carries the
@@ -2205,6 +2232,11 @@ class Daemon:
                 dig_site=self._derive_dig_site(state))
         except Exception:  # noqa: BLE001 - neutral context then
             score_ctx = None
+        # Cached for _compute_trading (which runs before this
+        # method in the tick): the depot derivation needs the
+        # entrance, centre, surface_z and stockpiles, and rebuilding
+        # the context there would double the work.
+        self._score_ctx = score_ctx
         # Workshop sites (3x3) and stockpile sites (5x5), verified
         # free + reachable from the fort centre. A site with no path
         # is not a free site.
@@ -2925,14 +2957,17 @@ class Daemon:
         ``sell`` None + an explicit ``sell_status`` naming the
         block, never a faked list.
 
-        The depot build decision is NOT here either: it needs
-        depot site derivation (a wagon-path probe — no DFHack
-        wagon-path API is wired — plus parking/edge/near-stockpile
-        gates), which does not exist yet. ``plan_depot`` refuses
-        any candidate with an unknown gate, so a planner rule
-        fed with workshop_sites would never fire (and feeding it
-        unverified wagon access would be building on a guess).
-        The depot decision is a follow-up track, not this wiring.
+        The depot build decision IS here now (wired 2026-11-29,
+        depot track f32cb13): _derive_depot_plan runs the wagon-path
+        probe against verified 5x5 rects from placement.find_sites
+        and feeds the candidates to trading.plan_depot. The plan is
+        cached and re-probed at most once per DEPOT_PLAN_REPROBE_S
+        (the probe is the most expensive part of this method). The
+        cache carries ``depot_plan`` (the plan_depot result, or
+        None) + ``depot_plan_status`` (its summary, or the reason
+        no plan exists) — never a faked site, and a refused plan
+        names every block so the model sees why no depot is
+        planned.
         """
         from . import trading
         status = state.get("status") or {}
@@ -2962,6 +2997,8 @@ class Daemon:
         depot = any(isinstance(b, dict)
                     and b.get("type") == "TradeDepot"
                     for b in (buildings or []))
+        depot_plan, depot_plan_status = self._derive_depot_plan(
+            state, depot)
         caravan = self._at_depot_caravan()
         broker = self._broker_name()
         leader = self._leader_available()
@@ -2979,6 +3016,8 @@ class Daemon:
                             "per-item value read (wealth.lua emits "
                             "totals only); no list is faked"),
             "depot": depot,
+            "depot_plan": depot_plan,
+            "depot_plan_status": depot_plan_status,
             "caravan": caravan,
             "broker": broker,
             "leader_available": leader,
@@ -2986,6 +3025,82 @@ class Daemon:
             "next_caravan_race": race,
             "agreement_plan": agreement,
         }
+
+    def _derive_depot_plan(
+            self, state: dict[str, Any], depot_exists: bool
+            ) -> tuple[Optional[dict[str, Any]], str]:
+        """The depot plan for the trading cache (TRADING.md §8).
+
+        Runs ``depot_probe.plan_depot_from_probe`` against verified
+        5x5 rects from ``placement.find_sites(kind="depot")`` and
+        returns ``(plan, status)``: the ``trading.plan_depot``
+        result (or None) and its summary (or the reason no plan
+        exists). Fail closed at every step — a missing placement
+        context, an unnamed trade stockpile, an unknown entrance,
+        no verified rect, or a probe failure all return None with
+        a status naming the block, never a guessed site. A cached
+        plan (buildable or refused) is reused until
+        DEPOT_PLAN_REPROBE_S have passed, so the probe — slice
+        renders + a Lua flood-fill — does not run every tick. A
+        failure here never kills the tick: it is journaled as a
+        trading_error and the cache carries the status.
+        """
+        if depot_exists:
+            return None, "depot already built"
+        now = time.monotonic()
+        if (self._depot_plan is not None
+                and now - self._depot_plan_at < DEPOT_PLAN_REPROBE_S):
+            plan = self._depot_plan
+            return plan, str(plan.get("summary") or "depot plan cached")
+        ctx = self._score_ctx
+        if ctx is None:
+            return None, ("no placement context yet (depot plan waits "
+                          "for _derive_sites)")
+        try:
+            from . import depot_probe, placement as placement_mod
+            centre = tuple(ctx.centre)
+            surface_z = int(ctx.surface_z)
+            cached = self._placement_cache or {}
+            _from = cached.get("from")
+            if (isinstance(_from, list) and len(_from) == 3
+                    and all(isinstance(v, int) for v in _from)):
+                from_pos = tuple(_from)
+            else:
+                from_pos = (centre[0], centre[1], surface_z)
+            found = placement_mod.find_sites(
+                self.client, "depot", 5, 5, centre, surface_z,
+                from_pos, limit=5, ctx=ctx)
+            rects = depot_probe.rects_from_placement_sites(
+                found.get("sites") or [])
+            if not rects:
+                return None, ("no verified 5x5 depot rects near the "
+                              "fort centre")
+            stockpile_pos = depot_probe.trade_stockpile_pos(
+                ctx.stockpiles)
+            if stockpile_pos is None:
+                return None, ("no trade stockpile named (no "
+                              "finished-goods stockpile and not "
+                              "exactly one stockpile)")
+            entrance = ctx.entrance
+            if entrance is None:
+                return None, ("no planned fort entrance yet (depot "
+                              "plan waits for the dig site)")
+            corridor = [list(entrance),
+                        [centre[0], centre[1], surface_z]]
+            out = depot_probe.plan_depot_from_probe(
+                self.client, state, rects,
+                stockpile_pos=stockpile_pos, corridor=corridor)
+        except Exception as exc:  # noqa: BLE001 - a failed probe
+            # is a status, never a dead tick
+            self.journal.log_event(
+                "trading_error", f"depot plan failed: {exc}")
+            return None, f"depot probe failed: {exc}"
+        plan = out.get("plan") if isinstance(out, dict) else None
+        if not isinstance(plan, dict):
+            return None, "depot probe returned no plan"
+        self._depot_plan = plan
+        self._depot_plan_at = now
+        return plan, str(plan.get("summary") or "depot plan derived")
 
     def _on_continuity_report(self, report: dict[str, Any]) -> None:
         """Act on a watcher-continuity report (R2-4).

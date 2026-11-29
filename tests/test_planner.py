@@ -2355,5 +2355,73 @@ class StressWiringTests(unittest.TestCase):
             planner.journal.close()
 
 
+class DecideDepotTests(unittest.TestCase):
+    """Depot rule: a buildable plan from the daemon's derivation
+    proposes build_depot at the plan's site, lowest priority.
+    Anything else is silence — never a guessed site."""
+
+    def _plan(self, **over):
+        plan = {"buildable": True,
+                "site": {"pos": [40, 40, 175],
+                         "wagon_path_length": 37},
+                "material": {"stock": "stone_units",
+                             "job_type": "masonry"},
+                "summary": "buildable at (40, 40, 175)"}
+        plan.update(over)
+        return plan
+
+    def _depot_decisions(self, state, plan):
+        return [d for d in decide(state, depot_plan=plan)
+                if d.goal_key == "trade:depot"]
+
+    def test_buildable_plan_proposes_build_depot(self):
+        state = load_state()
+        found = self._depot_decisions(state, self._plan())
+        self.assertEqual(len(found), 1)
+        d = found[0]
+        self.assertEqual(d.action, "build_depot")
+        self.assertEqual(d.kwargs["pos"], [40, 40, 175])
+        self.assertEqual(d.kwargs["material"], "stone_units")
+        self.assertEqual(d.priority, 5)
+        self.assertIn("wagon path 37", d.reason)
+
+    def test_refused_plan_is_silence(self):
+        state = load_state()
+        plan = self._plan(buildable=False, site=None, material=None,
+                          summary="no legal site")
+        self.assertEqual(self._depot_decisions(state, plan), [])
+
+    def test_no_plan_is_silence(self):
+        state = load_state()
+        self.assertEqual(self._depot_decisions(state, None), [])
+
+    def test_existing_depot_is_silence(self):
+        state = load_state()
+        _add_building(state, "TradeDepot", bid=12)
+        self.assertEqual(
+            self._depot_decisions(state, self._plan()), [])
+
+    def test_malformed_plan_is_silence(self):
+        state = load_state()
+        # Buildable flag but no usable site/material: no decision,
+        # never a guessed build.
+        for bad in (self._plan(site=None),
+                    self._plan(site={"pos": [40, 40]}),
+                    self._plan(site={"pos": [40, 40, True]}),
+                    self._plan(material=None),
+                    self._plan(material={"stock": ""}),
+                    self._plan(site={"pos": "40,40,175"})):
+            with self.subTest(bad=bad):
+                self.assertEqual(self._depot_decisions(state, bad), [])
+
+    def test_missing_buildings_section_is_silence(self):
+        # A failed collect must not make the planner build a depot
+        # it cannot see the buildings of (the has_b guard).
+        state = load_state()
+        del state["buildings"]
+        self.assertEqual(
+            self._depot_decisions(state, self._plan()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

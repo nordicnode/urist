@@ -644,12 +644,15 @@ def _trade(state: dict[str, Any],
     broker; top 3 buy items; sell readiness.
 
     ``trading`` is the daemon's trading cache (buy list, sell list,
-    caravan, broker — see daemon._compute_trading), or None before
-    the first compute. The buy list is the build_buy_list dict's
-    ``buy`` list; the sell list is the build_sell_list dict's
-    ``sell`` list, or None when uncomputed (the per-item value read
-    does not exist yet — the line then says uncomputed, never a
-    faked readiness). A None cache renders as the uncomputed line,
+    caravan, broker, depot plan — see daemon._compute_trading), or
+    None before the first compute. The buy list is the
+    build_buy_list dict's ``buy`` list; the sell list is the
+    build_sell_list dict's ``sell`` list, or None when uncomputed
+    (the per-item value read does not exist yet — the line then
+    says uncomputed, never a faked readiness). The depot plan is
+    the plan_depot result from the depot derivation, or None when
+    no plan exists (the line then names why, never a guessed
+    site). A None cache renders as the uncomputed line,
     never as no depot. The three lines come from
     trading.trade_snapshot_lines, joined. A failure in the
     snapshot lines is a short error line, never a crash — the
@@ -667,7 +670,8 @@ def _trade(state: dict[str, Any],
         lines = trade_snapshot_lines(
             state, buy=buy_list, sell=sell_list,
             caravan=trading.get("caravan"),
-            broker=trading.get("broker"))
+            broker=trading.get("broker"),
+            depot_plan=trading.get("depot_plan"))
     except (ValueError, TypeError) as exc:
         return (f"Trade: unavailable ({exc}).", "unavailable")
     short = lines[0] if lines else "no trade info"

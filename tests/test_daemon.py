@@ -861,6 +861,171 @@ class TradingWiringTests(unittest.TestCase):
             self._close(daemon)
 
 
+class DepotPlanDerivationTests(unittest.TestCase):
+    """Depot wiring: Daemon._derive_depot_plan runs the wagon-path
+    probe against verified rects and caches the plan_depot result.
+    Fail closed at every step; a probe failure is a status, never
+    a dead tick."""
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def _state(self):
+        return {"status": {"season": "Autumn", "year": 125,
+                           "year_tick": 214190,
+                           "population": {"citizens": 9}},
+                "stocks": {"drink_units": 64, "food_units": 93,
+                           "wood_units": 86, "stone_units": 40,
+                           "metal_bar_units": 0, "cloth_units": 5,
+                           "thread_units": 0},
+                "buildings": []}
+
+    def _ctx(self, stockpiles=None, entrance=(95, 95, 175)):
+        from dfagent_harness.placement import ScoreContext
+        return ScoreContext(
+            centre=(95, 95), surface_z=175,
+            stockpiles=stockpiles if stockpiles is not None else [
+                {"categories": ["finished_goods"],
+                 "pos": [100, 100, 175], "size": 25}],
+            entrance=entrance)
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def test_depot_exists_skips_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._score_ctx = self._ctx()
+            with mock.patch(
+                    "dfagent_harness.placement.find_sites",
+                    side_effect=AssertionError("must not probe")):
+                plan, status = daemon._derive_depot_plan(
+                    self._state(), True)
+            self.assertIsNone(plan)
+            self.assertEqual(status, "depot already built")
+            self._close(daemon)
+
+    def test_no_placement_context_is_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            plan, status = daemon._derive_depot_plan(
+                self._state(), False)
+            self.assertIsNone(plan)
+            self.assertIn("no placement context", status)
+            self._close(daemon)
+
+    def test_no_trade_stockpile_is_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._score_ctx = self._ctx(stockpiles=[
+                {"categories": ["food"], "pos": [90, 90, 175],
+                 "size": 25},
+                {"categories": ["wood"], "pos": [95, 95, 175],
+                 "size": 25}])
+            with mock.patch(
+                    "dfagent_harness.placement.find_sites",
+                    return_value={"sites": [
+                        {"pos": [40, 40, 175], "width": 5,
+                         "height": 5}]}):
+                plan, status = daemon._derive_depot_plan(
+                    self._state(), False)
+            self.assertIsNone(plan)
+            self.assertIn("no trade stockpile", status)
+            self._close(daemon)
+
+    def test_no_entrance_is_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._score_ctx = self._ctx(entrance=None)
+            with mock.patch(
+                    "dfagent_harness.placement.find_sites",
+                    return_value={"sites": [
+                        {"pos": [40, 40, 175], "width": 5,
+                         "height": 5}]}):
+                plan, status = daemon._derive_depot_plan(
+                    self._state(), False)
+            self.assertIsNone(plan)
+            self.assertIn("no planned fort entrance", status)
+            self._close(daemon)
+
+    def test_happy_path_plans_and_caches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._score_ctx = self._ctx()
+            daemon._placement_cache = {"from": [95, 95, 175]}
+            wanted = {"buildable": True,
+                      "site": {"pos": (40, 40, 175),
+                               "wagon_path_length": 37},
+                      "material": {"stock": "stone_units"},
+                      "summary": "buildable at (40, 40, 175)"}
+            calls = {"find": 0, "plan": 0}
+
+            def fake_find(client, kind, w, h, centre, z, from_pos,
+                          limit=5, ctx=None):
+                calls["find"] += 1
+                self.assertEqual(kind, "depot")
+                self.assertEqual((w, h), (5, 5))
+                self.assertEqual(centre, (95, 95))
+                return {"sites": [{"pos": [40, 40, 175], "width": 5,
+                                   "height": 5}]}
+
+            def fake_plan(client, state, rects, stockpile_pos=None,
+                          corridor=None, max_steps=None, timeout=30.0):
+                calls["plan"] += 1
+                self.assertEqual(rects, [[40, 40, 175]])
+                self.assertEqual(stockpile_pos, [100, 100, 175])
+                self.assertEqual(corridor,
+                                 [[95, 95, 175], [95, 95, 175]])
+                return {"plan": wanted, "candidates": [],
+                        "sites_checked": 1, "legal": 1}
+
+            with mock.patch("dfagent_harness.placement.find_sites",
+                            side_effect=fake_find), \
+                    mock.patch(
+                        "dfagent_harness.depot_probe."
+                        "plan_depot_from_probe",
+                        side_effect=fake_plan):
+                plan, status = daemon._derive_depot_plan(
+                    self._state(), False)
+                self.assertEqual(plan, wanted)
+                self.assertIn("buildable", status)
+                # Second call reuses the cache: no second probe.
+                plan2, _ = daemon._derive_depot_plan(
+                    self._state(), False)
+                self.assertEqual(plan2, wanted)
+            self.assertEqual(calls, {"find": 1, "plan": 1})
+            self._close(daemon)
+
+    def test_probe_failure_is_status_not_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._score_ctx = self._ctx()
+            with mock.patch(
+                    "dfagent_harness.placement.find_sites",
+                    side_effect=RuntimeError("slice render failed")):
+                plan, status = daemon._derive_depot_plan(
+                    self._state(), False)
+            self.assertIsNone(plan)
+            self.assertIn("depot probe failed", status)
+            self._close(daemon)
+
+    def test_compute_trading_carries_depot_plan(self):
+        # _compute_trading returns the derived plan + status in
+        # the cache (no placement context here, so the status
+        # names the block rather than a plan).
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.poller = mock.Mock()
+            daemon.poller.last_state = {}
+            cache = daemon._compute_trading(self._state())
+            self.assertIsNone(cache.get("depot_plan"))
+            self.assertIn("no placement context",
+                          cache.get("depot_plan_status", ""))
+            self._close(daemon)
+
+
 class HistoryWiringTests(unittest.TestCase):
     """Fortress history wiring: the season-boundary write, the
     run-end partial write, and the evidence each record is built

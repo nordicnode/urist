@@ -863,3 +863,54 @@ def test_snapshot_lines_malformed():
         trade_snapshot_lines("not a state")
     with pytest.raises(TypeError):
         trade_snapshot_lines(_state(), buy=["not a dict"])
+
+def test_snapshot_lines_depot_plan_buildable():
+    plan = {"buildable": True,
+            "site": {"pos": [40, 40, 100], "wagon_path_length": 37},
+            "material": {"stock": "stone_units"},
+            "summary": "buildable at (40, 40, 100)"}
+    lines = trade_snapshot_lines(_state(), buy=[], sell=[],
+                                 depot_plan=plan)
+    assert len(lines) == 3
+    assert "no depot" in lines[0]
+    assert "Plan: buildable at [40, 40, 100]" in lines[0]
+    assert "wagon path 37" in lines[0]
+
+
+def test_snapshot_lines_depot_plan_refused():
+    plan = {"buildable": False, "site": None, "material": None,
+            "summary": "no legal site: all 3 rects refused"}
+    lines = trade_snapshot_lines(_state(), buy=[], sell=[],
+                                 depot_plan=plan)
+    assert "Plan refused: no legal site" in lines[0]
+
+
+def test_snapshot_lines_depot_plan_refused_without_summary():
+    plan = {"buildable": False, "site": None, "material": None}
+    lines = trade_snapshot_lines(_state(), buy=[], sell=[],
+                                 depot_plan=plan)
+    assert "Plan refused." in lines[0]
+
+
+def test_snapshot_lines_depot_exists_ignores_plan():
+    # A built depot wins: the plan is history, not the line.
+    state = _state(buildings=[{"id": 12, "type": "TradeDepot"}])
+    plan = {"buildable": True,
+            "site": {"pos": [40, 40, 100], "wagon_path_length": 37},
+            "material": {"stock": "stone_units"},
+            "summary": "buildable at (40, 40, 100)"}
+    lines = trade_snapshot_lines(state, buy=[], sell=[],
+                                 depot_plan=plan)
+    assert "depot #12" in lines[0]
+    assert "Plan:" not in lines[0]
+
+
+def test_snapshot_lines_depot_plan_malformed_site_is_refused():
+    # A buildable flag with an unreadable site is a refusal, not
+    # a buildable line — the site is what the model would act on.
+    plan = {"buildable": True, "site": "not a dict",
+            "material": {"stock": "stone_units"},
+            "summary": "buildable at (40, 40, 100)"}
+    lines = trade_snapshot_lines(_state(), buy=[], sell=[],
+                                 depot_plan=plan)
+    assert "Plan refused: buildable at (40, 40, 100)" in lines[0]

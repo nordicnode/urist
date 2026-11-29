@@ -305,6 +305,52 @@ def rects_from_placement_sites(sites: Any) -> list[list[int]]:
     return rects
 
 
+#: Stockpile categories that hold trade goods (the sell list's
+#: finished goods live here — TRADING.md §8). A stockpile carrying
+#: one of these is the trade stockpile the depot should sit near.
+TRADE_STOCKPILE_CATEGORIES = ("finished_goods", "furniture")
+
+
+def trade_stockpile_pos(stockpiles: Any) -> Optional[list[int]]:
+    """The trade stockpile's centre, or None when none is named.
+
+    ``stockpiles`` is the ``ScoreContext.stockpiles`` list
+    (``{"categories": [...], "pos": [x, y, z], "size": n}`` entries
+    from ``placement.build_score_context``). The depot's
+    near-stockpile gate needs ONE stockpile to be near — the one
+    holding trade goods. Preference order: a stockpile carrying a
+    trade-goods category (finished goods first, then furniture);
+    else the fort's only stockpile, when there is exactly one
+    (naming the only storage is not a guess); else None — the
+    depot plan is then refused (fail closed) until a trade
+    stockpile is named. Malformed entries are skipped, never
+    trusted; a stockpile without a readable 3-pos cannot anchor
+    the gate.
+    """
+    if not isinstance(stockpiles, list):
+        return None
+    usable: list[tuple[list[str], list[int]]] = []
+    for raw in stockpiles:
+        if not isinstance(raw, dict):
+            continue
+        pos = raw.get("pos")
+        if (not isinstance(pos, list) or len(pos) != 3
+                or not all(isinstance(v, int)
+                           and not isinstance(v, bool) for v in pos)):
+            continue
+        cats = raw.get("categories") or []
+        if not isinstance(cats, list):
+            cats = []
+        usable.append(([str(c) for c in cats], list(pos)))
+    for wanted in TRADE_STOCKPILE_CATEGORIES:
+        for cats, pos in usable:
+            if wanted in cats:
+                return pos
+    if len(usable) == 1:
+        return usable[0][1]
+    return None
+
+
 def _validate_probe_inputs(rects: Any, stockpile_pos: Any,
                            corridor: Any, max_steps: Any
                            ) -> tuple[list[list[int]],

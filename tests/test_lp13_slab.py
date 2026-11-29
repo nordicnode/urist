@@ -1,0 +1,194 @@
+"""Offline tests for LP-13 memorial slab route (slab.py).
+
+No game needed. Pinned enum facts: job_types[209] ConstructSlab,
+job_types[210] EngraveSlab, item_types[87] SLAB (verified against
+tests/fixtures/runtime-enums-0.47.05-r8.json in
+test_slab_job_spec_indices).
+"""
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from dfagent_harness.slab import (  # noqa: E402
+    CONSTRUCT_SLAB_JOB_TYPE,
+    ENGRAVE_SLAB_JOB_TYPE,
+    SLAB_ITEM_TYPE,
+    SLAB_JOB_SPECS,
+    count_jobs,
+    find_ghosts,
+    next_slab_step,
+    parse_ghost_announcement,
+)
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+GHOST = "Lòr Mebzuthkin"
+
+
+def _summary(stone=0, mason=True):
+    buildings = []
+    if mason:
+        buildings.append({"id": 8, "type": "Workshop",
+                          "subtype": "Masons", "x1": 90, "y1": 90,
+                          "x2": 92, "y2": 92, "z": 174})
+    return {"stone": stone, "buildings": buildings}
+
+
+class TestPinnedEnums(unittest.TestCase):
+    def test_slab_job_spec_indices(self):
+        enums = json.loads(
+            (FIXTURES / "runtime-enums-0.47.05-r8.json").read_text())
+        self.assertEqual(enums["job_types"][209], "ConstructSlab")
+        self.assertEqual(enums["job_types"][210], "EngraveSlab")
+        self.assertEqual(enums["item_types"][87], "SLAB")
+        self.assertEqual(CONSTRUCT_SLAB_JOB_TYPE, 209)
+        self.assertEqual(ENGRAVE_SLAB_JOB_TYPE, 210)
+        self.assertEqual(SLAB_ITEM_TYPE, 87)
+        self.assertEqual(SLAB_JOB_SPECS["make_slab"]["job_type"], 209)
+        self.assertIsNone(
+            SLAB_JOB_SPECS["make_slab"]["reaction_name"])
+        self.assertEqual(SLAB_JOB_SPECS["engrave_slab"]["job_type"],
+                         210)
+
+
+class TestParseGhostAnnouncement(unittest.TestCase):
+    def test_live_announcement(self):
+        self.assertEqual(
+            parse_ghost_announcement(
+                "Lòr Mebzuthkin, Ghostly Carpenter has risen and "
+                "is haunting the fortress!"),
+            "Lòr Mebzuthkin")
+
+    # Malformed-input table: untrusted report text must return
+    # None, never raise, never invent a name.
+    def test_malformed_inputs(self):
+        cases = [None, "", "   ", 42, True, [], {},
+                 "Lòr Mebzuthkin has risen",
+                 "Ghostly Carpenter has risen and is haunting",
+                 "Urist, Ghostly Cheesemaker has been put to rest.",
+                 "Lòr Mebzuthkin, Ghostly Carpenter has risen",
+                 ", Ghostly Carpenter has risen and is haunting",
+                 "Lòr, Ghostly Carpenter has risen and is "
+                 "haunting the fortress! (extra)"]
+        for text in cases:
+            with self.subTest(text=text):
+                if text == ("Lòr, Ghostly Carpenter has risen and "
+                            "is haunting the fortress! (extra)"):
+                    self.assertEqual(
+                        parse_ghost_announcement(text), "Lòr")
+                else:
+                    self.assertIsNone(parse_ghost_announcement(text))
+
+
+class TestFindGhosts(unittest.TestCase):
+    def test_finds_ghostly_profession(self):
+        state = {"units": {"visitors": [
+            {"id": 99, "name": "Lòr Mebzuthkin", "race": "Dwarf",
+             "profession": "Ghostly Carpenter",
+             "pos": [97, 100, 174]}],
+            "citizens": [], "hostiles": []}}
+        ghosts = find_ghosts(state)
+        self.assertEqual(len(ghosts), 1)
+        self.assertEqual(ghosts[0]["name"], "Lòr Mebzuthkin")
+
+    def test_current_observe_state_cannot_see_ghosts(self):
+        # units.lua compact() emits no profession: the ghost is
+        # invisible to this scan today. [] is "no data", not "no
+        # ghost" — the design doc says so explicitly.
+        state = {"units": {"visitors": [
+            {"id": 99, "name": "Lòr Mebzuthkin", "race": "Dwarf",
+             "pos": [97, 100, 174], "kind": "visitor",
+             "role": "visitor"}],
+            "citizens": [], "hostiles": []}}
+        self.assertEqual(find_ghosts(state), [])
+
+    def test_malformed_state(self):
+        for state in (None, "x", {}, {"units": None},
+                      {"units": {"visitors": "x"}},
+                      {"units": {"visitors": [None, 42, {"id": 1}]}}):
+            with self.subTest(state=state):
+                self.assertEqual(find_ghosts(state), [])
+
+
+class TestCountJobs(unittest.TestCase):
+    def test_counts_by_name_and_index(self):
+        jobs = [{"type": "ConstructSlab"}, {"type": 209},
+                {"type": "EngraveSlab"}, {"type": "Dig"},
+                None, {"type": None}]
+        self.assertEqual(count_jobs(jobs, "ConstructSlab"), 2)
+        self.assertEqual(count_jobs(jobs, 209), 2)
+        self.assertEqual(count_jobs(jobs, "EngraveSlab"), 1)
+        self.assertEqual(count_jobs(None, "ConstructSlab"), 0)
+
+    def test_unknown_job_type_matches_nothing(self):
+        # The old shape counted None-typed entries for an unknown
+        # name; an unknown name/index must match nothing.
+        jobs = [{"type": None}, {"type": "Dig"}, {"type": 999}]
+        self.assertEqual(count_jobs(jobs, "Dig"), 0)
+        # An int query is a direct index match by design: 999
+        # matches the entry typed 999. An index no entry carries
+        # matches nothing.
+        self.assertEqual(count_jobs(jobs, 999), 1)
+        self.assertEqual(count_jobs(jobs, 12345), 0)
+        self.assertEqual(count_jobs(jobs, None), 0)
+
+
+class TestNextSlabStep(unittest.TestCase):
+    def test_full_chain(self):
+        sites = [[90, 90, 174]]
+        # 1. No mason, stone available -> build one.
+        step = next_slab_step(_summary(stone=1, mason=False),
+                              GHOST, [], {}, sites)
+        self.assertEqual(step["goal_key"], "slab:mason")
+        self.assertEqual(step["kwargs"]["kind"], "mason")
+        # 2. Mason, stone, no slab -> make one.
+        step = next_slab_step(_summary(stone=1), GHOST, [], {}, [])
+        self.assertEqual(step["goal_key"], "slab:make")
+        self.assertEqual(step["kwargs"]["job"], "make_slab")
+        # 3. Blank slab in stock -> engrave it.
+        step = next_slab_step(_summary(stone=1), GHOST, [],
+                              {"SLAB": 1}, [])
+        self.assertEqual(step["goal_key"], "slab:engrave")
+        self.assertEqual(step["kwargs"]["job"], "engrave_slab")
+        # 4. Engraved slab + site -> place it.
+        step = next_slab_step(_summary(stone=1), GHOST, [],
+                              {"SLAB": 1}, [], engraved_slabs=1,
+                              place_site=[96, 96, 174])
+        self.assertEqual(step["goal_key"], "slab:place")
+        self.assertEqual(step["kwargs"]["pos"], [96, 96, 174])
+
+    def test_blocked_cases_are_none(self):
+        # No ghost known: the route does not run on a rumour.
+        self.assertIsNone(next_slab_step(
+            _summary(stone=1), None, [], {}, [[90, 90, 174]]))
+        self.assertIsNone(next_slab_step(
+            _summary(stone=1), "", [], {}, [[90, 90, 174]]))
+        # No stone: no mason, no slab.
+        self.assertIsNone(next_slab_step(
+            _summary(stone=0, mason=False), GHOST, [], {},
+            [[90, 90, 174]]))
+        self.assertIsNone(next_slab_step(
+            _summary(stone=0), GHOST, [], {}, []))
+        # No workshop site: no mason.
+        self.assertIsNone(next_slab_step(
+            _summary(stone=1, mason=False), GHOST, [], {}, []))
+        # A slab already queued: wait, do not double-queue.
+        self.assertIsNone(next_slab_step(
+            _summary(stone=1), GHOST, [{"type": "ConstructSlab"}],
+            {}, []))
+        # Engraved slab but no place site: no place.
+        self.assertIsNone(next_slab_step(
+            _summary(stone=1), GHOST, [], {"SLAB": 1}, [],
+            engraved_slabs=1))
+        # Malformed summary.
+        self.assertIsNone(next_slab_step(
+            None, GHOST, [], {}, []))
+        self.assertIsNone(next_slab_step(
+            {"stone": 1}, GHOST, [], {}, []))
+
+
+if __name__ == "__main__":
+    unittest.main()

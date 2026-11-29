@@ -15,6 +15,12 @@ compares match count + start state. A scenario is verified only
 when both generations agree; the registry is updated then, not
 before.
 
+With --diagnose it stops on the embark screen instead of embarking
+and runs the key/rect diagnostic battery (run-11 follow-up: the
+batched sender's arrows and the Lua confirm both failed there while
+the one-key sender's f/l/q worked), prints one PASS/FAIL line per
+test, and exits without saving a fort or writing a record.
+
 Runs on its own DF copy (scratch/scenario-gen-df, :97, RPC 5002)
 so it never disturbs the supervised main+scratch stack. The
 navigation loads the (only) world without a fort, so every other
@@ -262,6 +268,227 @@ def _set_rpc_port(df_dir: Path, port: int) -> None:
     print(f"generate_scenario: RPC port set to {port}", flush=True)
 
 
+def _probe_str(state: dict) -> str:
+    """One-line summary of a probe_embark result (full rect included).
+
+    rect_max/w/h matter here, not just rect_min: run 11 never
+    showed them, so a degenerate rect (Lua-written min with a max
+    that did not take) is still compatible with everything seen.
+    """
+    if not state.get("ok"):
+        return f"NOT-OK: {state.get('error', state)}"
+    return (
+        f"cursor=({state['cursor']['x']},{state['cursor']['y']}) "
+        f"rect_min=({state['rect_min']['x']},{state['rect_min']['y']}) "
+        f"rect_max=({state['rect_max']['x']},{state['rect_max']['y']}) "
+        f"rect={state['rect_w']}x{state['rect_h']} "
+        f"biome={state.get('biome_idx')}")
+
+
+def _diagnose_embark(client: DFHackClient, df_dir: Path, wid: str,
+                     display: str, timeout: float = 30.0) -> dict:
+    """Run the embark key/rect diagnostic battery, print verdicts.
+
+    Run-11 facts it discriminates (S2 gen1, 2026-11-28): the scan
+    swept the cursor through 10 viewport centres, so the batched
+    sender's arrows WORKED with the overlay open; after the overlay
+    closed, the same sender's arrows did not move the cursor at
+    all, and both the xdotool 'e' and the Lua SETUP_EMBARK feed
+    left the screen unchanged — while the one-key sender's f/l/q
+    worked throughout. Each test isolates one variable:
+
+    - windows: more than one visible Dwarf_Fortress window means
+      the window id itself is suspect.
+    - arrow-closed-fast / arrow-closed-slow: the same Left arrow
+      through the batched sender vs the one-key sender, overlay
+      closed. Tells us whether the sender or the screen state is
+      at fault.
+    - rect-4x4-after-lua: whether set_rect's Lua write leaves a
+      real 4x4 rect (max included), or a degenerate one the game
+      would refuse to embark from.
+    - arrow-after-lua-rect: whether the Lua rect write itself is
+      what breaks the arrows.
+    - e-via-slow-keys / e-via-lua-confirm: the 'e' itself, each
+      route on its own. A pass here stops the battery: the game
+      embarked, so the diagnostic has done its job.
+    - rect-key-u: whether a rect key moves the rect through the
+      one-key sender (the keys-only rect path, if the Lua rect
+      turns out to be the problem).
+
+    Never embarks except when a test itself succeeds (T5/T6), and
+    never saves a fort or writes a record.
+    """
+    verdicts: dict[str, str] = {}
+
+    def _note(name: str, ok: bool, detail: str = "") -> None:
+        verdicts[name] = ("PASS" if ok else "FAIL") + (
+            f": {detail}" if detail else "")
+        print(f"diagnose: {name}: {verdicts[name]}", flush=True)
+
+    # 0. Windows on the display (rule out a stale-window id).
+    try:
+        xdotool = shutil.which("xdotool")
+        out = subprocess.run(
+            [xdotool, "search", "--onlyvisible", "--class",
+             "Dwarf_Fortress"],
+            capture_output=True, text=True, timeout=10,
+            env={"DISPLAY": display, "PATH": "/usr/bin:/bin"},
+        )
+        wins = [ln.strip() for ln in out.stdout.splitlines()
+                if ln.strip()]
+        print(f"diagnose: windows on {display}: {wins} "
+              f"(in use: {wid})", flush=True)
+        _note("windows", len(wins) == 1,
+              f"{len(wins)} window(s), in use {wid}")
+    except Exception as exc:  # noqa: BLE001 - diagnostic only
+        _note("windows", False, f"list failed: {exc}")
+
+    # Prelude (the same calls embark_site makes): profile,
+    # fileresult, f/l/f, scan, q.
+    embark.write_profile(df_dir, dict(embark.M2_PROFILE))
+    count = embark.run_fileresult(client, df_dir, wid=wid,
+                                  display=display)
+    print(f"diagnose: fileresult count={count}", flush=True)
+    embark._keys_one(wid, display, "f", delay=0.5)
+    time.sleep(1.0)
+    embark._keys_one(wid, display, "l", delay=0.5)
+    time.sleep(1.0)
+    embark._keys_one(wid, display, "f", delay=0.5)
+    time.sleep(2.0)
+    matches: list[dict] = []
+    for _attempt in range(3):
+        matches = embark.scan_matches(client, wid, display,
+                                      timeout=timeout)
+        if matches:
+            break
+        print(f"diagnose: match grid empty (attempt {_attempt + 1}/3)",
+              flush=True)
+        time.sleep(10.0)
+    if not matches:
+        _note("scan", False,
+              "fileresult said matches but the grid showed none")
+        return verdicts
+    _note("scan", True, f"{len(matches)} match(es), first {matches[0]}")
+    target = matches[0]
+
+    # Overlay off before the key tests (the same 'q' embark_site sends).
+    embark._keys_one(wid, display, "q", delay=0.5)
+    time.sleep(1.0)
+    state = embark.probe_embark(client, timeout=timeout)
+    print(f"diagnose: probe after overlay close: {_probe_str(state)}",
+          flush=True)
+
+    def _cursor(st: dict) -> tuple[int, int]:
+        c = st.get("cursor", {})
+        return (int(c.get("x", -1)), int(c.get("y", -1)))
+
+    def _move_test(name: str, send) -> tuple[bool, object]:
+        """Send one Left arrow via ``send``; report if the cursor moved."""
+        try:
+            before = _cursor(embark.probe_embark(client,
+                                                 timeout=timeout))
+            send()
+            time.sleep(0.5)
+            after = _cursor(embark.probe_embark(client,
+                                                timeout=timeout))
+            moved = after != before
+            _note(name, moved, f"{before} -> {after}")
+            return moved, after
+        except Exception as exc:  # noqa: BLE001 - diagnostic only
+            _note(name, False, f"error: {exc}")
+            return False, None
+
+    # T1: arrow via the batched sender, overlay closed.
+    moved_fast, _ = _move_test(
+        "arrow-closed-fast",
+        lambda: embark._keys_fast(wid, display, "Left"))
+    if moved_fast:
+        embark._keys_fast(wid, display, "Right")
+        time.sleep(0.5)
+    # T2: arrow via the one-call-per-key sender, overlay closed.
+    moved_slow, _ = _move_test(
+        "arrow-closed-slow",
+        lambda: ui._keys(wid, display, "Left"))
+    if moved_slow:
+        ui._keys(wid, display, "Right")
+        time.sleep(0.5)
+
+    # T3: the rect after a Lua write — full size, not just rect_min.
+    try:
+        embark.set_rect(client, wid, display, target["x"],
+                        target["y"], timeout=timeout)
+        st = embark.probe_embark(client, timeout=timeout)
+        print(f"diagnose: probe after set_rect: {_probe_str(st)}",
+              flush=True)
+        ok_rect = (st.get("ok") and int(st["rect_w"]) == 4
+                   and int(st["rect_h"]) == 4)
+        _note("rect-4x4-after-lua", bool(ok_rect),
+              f"rect={st.get('rect_w')}x{st.get('rect_h')}"
+              if st.get("ok") else str(st.get("error")))
+    except Exception as exc:  # noqa: BLE001 - diagnostic only
+        _note("rect-4x4-after-lua", False, f"error: {exc}")
+
+    # T4: arrow again after the Lua rect write.
+    moved_after, _ = _move_test(
+        "arrow-after-lua-rect",
+        lambda: embark._keys_fast(wid, display, "Left"))
+    if moved_after:
+        embark._keys_fast(wid, display, "Right")
+        time.sleep(0.5)
+
+    # T5/T6: 'e' itself. Cursor back on the match first, with the
+    # sender that worked (slow one if it did, else fast).
+    sender = ui._keys if moved_slow else embark._keys_fast
+    try:
+        cur = _cursor(embark.probe_embark(client, timeout=timeout))
+        dx = target["x"] - cur[0]
+        dy = target["y"] - cur[1]
+        keys = ((["Right"] * dx if dx > 0 else ["Left"] * (-dx))
+                + (["Down"] * dy if dy > 0 else ["Up"] * (-dy)))
+        if keys:
+            sender(wid, display, *keys)
+            time.sleep(0.5)
+        cur2 = _cursor(embark.probe_embark(client, timeout=timeout))
+        print(f"diagnose: cursor for 'e' test: {cur2} "
+              f"(target {target})", flush=True)
+    except Exception as exc:  # noqa: BLE001 - diagnostic only
+        print(f"diagnose: cursor reposition failed: {exc}", flush=True)
+
+    for name, fn in (
+            ("e-via-slow-keys",
+             lambda: ui._keys(wid, display, "e")),
+            ("e-via-lua-confirm",
+             lambda: embark.confirm_embark(client, timeout=timeout))):
+        try:
+            fn()
+            try:
+                embark._wait_screen(client, embark.SCREEN_SETUP,
+                                    timeout=10.0)
+                _note(name, True, "reached setup screen")
+                return verdicts  # embarked; stop the battery here
+            except embark.EmbarkError:
+                scr = embark._screen_name(client)
+                _note(name, False, f"screen still {scr!r}")
+        except Exception as exc:  # noqa: BLE001 - diagnostic only
+            _note(name, False, f"error: {exc}")
+
+    # T7: rect keys via the slow sender (does 'u' move the rect?).
+    try:
+        before = embark.probe_embark(client, timeout=timeout)
+        ui._keys(wid, display, "u")
+        time.sleep(0.5)
+        after = embark.probe_embark(client, timeout=timeout)
+        r0 = (before.get("rect_min", {}).get("x"),
+              before.get("rect_min", {}).get("y"))
+        r1 = (after.get("rect_min", {}).get("x"),
+              after.get("rect_min", {}).get("y"))
+        _note("rect-key-u", r1 != r0, f"rect_min {r0} -> {r1}")
+    except Exception as exc:  # noqa: BLE001 - diagnostic only
+        _note("rect-key-u", False, f"error: {exc}")
+
+    return verdicts
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--scenario", required=True,
@@ -294,6 +521,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--df-dir", default=str(GEN_DF_DIR))
     ap.add_argument("--display", default=DISPLAY)
     ap.add_argument("--port", type=int, default=PORT)
+    ap.add_argument("--diagnose", action="store_true",
+                    help="stop on the embark screen and run the "
+                    "key/rect diagnostic battery instead of "
+                    "embarking; prints one PASS/FAIL line per test "
+                    "and exits 0 without saving a fort or writing "
+                    "a record")
     args = ap.parse_args(argv)
 
     registry = ev.load_scenarios()
@@ -387,6 +620,13 @@ def main(argv: list[str] | None = None) -> int:
             nav = embark.navigate_to_embark_screen(
                 client, wid, args.display)
             print(f"generate_scenario: {nav}", flush=True)
+            if args.diagnose:
+                verdicts = _diagnose_embark(client, df_dir, wid,
+                                            args.display)
+                print("diagnose: verdicts:", flush=True)
+                for name, verdict in verdicts.items():
+                    print(f"diagnose:   {name}: {verdict}", flush=True)
+                return 0
             fort = embark.embark_site(
                 client, df_dir, wid, args.display,
                 profile=dict(embark.M2_PROFILE))

@@ -347,6 +347,25 @@ class DecideProductionTests(unittest.TestCase):
         # §7.2 gate fails closed every tick.
         self.assertEqual(digs[0].kwargs["entrance"], [97, 97])
 
+    def test_room_stage_digs_room(self):
+        # LP-10: once the stair is dug the site's stage is "room"
+        # and the rule digs the 7x7 room out (stone source +
+        # underground farm room) instead of re-digging the stair.
+        state = load_state()  # stone 0 in the fixture
+        site = {"stairs": (97, 97, 175),
+                "room": (94, 94, 174, 100, 100, 174),
+                "stage": "room"}
+        decisions = decide(state, dig_site=site)
+        digs = [d for d in decisions if d.goal_key == "expansion:dig"]
+        self.assertEqual(len(digs), 1)
+        self.assertEqual(digs[0].action, "dig_to_completion")
+        self.assertEqual(digs[0].kwargs["mode"], "dig")
+        self.assertEqual(digs[0].kwargs["box"],
+                         [94, 94, 174, 100, 100, 174])
+        # The entrance is still the stair (x, y): the room is dug
+        # space reached through it, never a new hole to open sky.
+        self.assertEqual(digs[0].kwargs["entrance"], [97, 97])
+
     def test_priority_order_survival_first(self):
         state = load_state()
         _set_stock(state, drink_units=1, food_units=2)

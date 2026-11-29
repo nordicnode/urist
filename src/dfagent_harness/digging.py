@@ -114,6 +114,35 @@ def _class_at(col: dict[str, Any], z: int) -> Optional[str]:
     return s.get("class") if s else None
 
 
+def tile_class_at(client: DFHackClient, x: int, y: int, z: int
+                  ) -> Optional[str]:
+    """The tile class at one tile (paused read), or None when the
+    column cannot be read. One column read covers every z at
+    (x, y), so callers needing two levels at the same (x, y) make
+    one call, not two. The class is the gate's own vocabulary
+    ("floor", "soil", "passage", "stone", ...) — the derivation
+    stages the dig on it (stairs while the stair tile is a floor,
+    the room once it is a passage) instead of duplicating tile
+    knowledge."""
+    try:
+        col = column_mod.read_column(client, x, y)
+    except Exception:  # noqa: BLE001 - unreadable is "unknown"
+        return None
+    return _class_at(col, z)
+
+
+def column_classes_at(client: DFHackClient, x: int, y: int,
+                      zs: list[int]) -> dict[int, Optional[str]]:
+    """The tile classes at several z levels of one column, from a
+    single paused read. Unknown levels (unreadable column) map to
+    None — the caller treats None as "unknown", never as a class."""
+    try:
+        col = column_mod.read_column(client, x, y)
+    except Exception:  # noqa: BLE001 - unreadable is "unknown"
+        return {z: None for z in zs}
+    return {z: _class_at(col, z) for z in zs}
+
+
 def _hazard_at(col: dict[str, Any], z: int,
                mclass: Optional[str] = None,
                allow_cavern: bool = False) -> Optional[str]:

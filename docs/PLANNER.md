@@ -76,9 +76,10 @@ that could unblock it.
   barrels are 0 (see drink rule).
 
 ### Expansion
-- **Dig:** stone 0 → designate a down-stair at DIG_STAIRS
-  (100,100,42) so the fort can reach stone (kitchen / still-from-
-  stone / mason all need it).
+- **Dig:** stone 0 → dig the daemon-derived dig site: the
+  down-stair first, then the 7×7 room one level below once the
+  stair is dug (the room is the stone source and the underground
+  farm room). The site is area-derived, never hardcoded (LP-10).
 - **Stockpile:** no stockpile → create a food stockpile
   (`p` menu, category `f`) at FOOD_STOCKPILE_BOX (96,90–100,94,42).
   Cursor rule: open `p` FIRST, then set the cursor while the menu

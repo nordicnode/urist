@@ -718,32 +718,56 @@ def decide(state: dict[str, Any],
     # hardcoded: a down-stair on the Surface near the fort centre,
     # then a room one z-level below. The action is dig_to_completion
     # (check -> designate -> job -> terrain change), not a bare
-    # designation. No site, no dig.
+    # designation. No site, no dig. The site carries a "stage"
+    # (LP-10): "stairs" digs the down-stair; "room" digs the 7x7
+    # room out once the stair is dug — the room is the stone source
+    # and the underground farm room, and re-digging the already-dug
+    # stair is what the gate refused every tick before staging.
     if has_s and s["stone"] == 0 and dig_site is not None and not any(
             d.goal_key.startswith("drink:") and not _blocked(d.goal_key)
             for d in decisions):
         stairs = dig_site["stairs"]
-        decisions.append(Decision(
-            5, "expansion", "dig down for stone",
-            "stone 0u — no mason/kitchen/still-from-stone until the "
-            "fort digs below the surface",
-            "dig_to_completion",
-            {"box": [stairs[0], stairs[1], stairs[2],
-                     stairs[0], stairs[1], stairs[2]],
-             "mode": "down-stair",
-             # The embark level rides with the site so the dig
-             # action's site check can tell surface from cavern/dug
-             # space (2026-11-27, external review Table 5 row 6).
-             "surface_z": dig_site.get("surface_z"),
-             # LP-1 (2026-11-29): the planned entrance rides with
-             # the dig, or the §7.2 gate fails closed every tick
-             # ("no planned entrance is known") — the dig IS the
-             # entrance, so the gate passes on (x, y). The
-             # entrance is the daemon-derived site, never
-             # model-supplied (act() still overrides any model
-             # value at the route).
-             "entrance": [stairs[0], stairs[1]]},
-            goal_key="expansion:dig"))
+        if dig_site.get("stage") == "room":
+            room = dig_site["room"]
+            decisions.append(Decision(
+                5, "expansion", "dig out the underground room",
+                "stone 0u — the down-stair is dug, so dig the 7x7 "
+                "room out below it for stone and farm space",
+                "dig_to_completion",
+                {"box": list(room),
+                 "mode": "dig",
+                 # The embark level rides with the site so the dig
+                 # action's site check can tell surface from
+                 # cavern/dug space (2026-11-27, external review
+                 # Table 5 row 6).
+                 "surface_z": dig_site.get("surface_z"),
+                 # The planned entrance is the stair (x, y): the
+                 # room is dug space reached through it, never a
+                 # new hole to open sky (§7.2).
+                 "entrance": [stairs[0], stairs[1]]},
+                goal_key="expansion:dig"))
+        else:
+            decisions.append(Decision(
+                5, "expansion", "dig down for stone",
+                "stone 0u — no mason/kitchen/still-from-stone until the "
+                "fort digs below the surface",
+                "dig_to_completion",
+                {"box": [stairs[0], stairs[1], stairs[2],
+                         stairs[0], stairs[1], stairs[2]],
+                 "mode": "down-stair",
+                 # The embark level rides with the site so the dig
+                 # action's site check can tell surface from cavern/dug
+                 # space (2026-11-27, external review Table 5 row 6).
+                 "surface_z": dig_site.get("surface_z"),
+                 # LP-1 (2026-11-29): the planned entrance rides with
+                 # the dig, or the §7.2 gate fails closed every tick
+                 # ("no planned entrance is known") — the dig IS the
+                 # entrance, so the gate passes on (x, y). The
+                 # entrance is the daemon-derived site, never
+                 # model-supplied (act() still overrides any model
+                 # value at the route).
+                 "entrance": [stairs[0], stairs[1]]},
+                goal_key="expansion:dig"))
     if has_b and s["building_summary"].get("Stockpile", 0) == 0 \
             and food_box is not None:
         # Programmatic stockpile (create_stockpile, constructBuilding

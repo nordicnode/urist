@@ -1596,6 +1596,38 @@ class Daemon:
             return None
         # Cache it: the HTTP route injects the planned entrance
         # into dig actions from here (§7.2 gate).
+        # Stage the dig on the live tile classes (LP-10, 2026-11-29):
+        # the derivation used to always return the stairs, so once
+        # the LP-1 stair was dug at (95, 95, 175) every later dig
+        # targeted the same already-dug tile and the gate refused
+        # it ("passage, not a floor") while the 7x7 room below sat
+        # undug (soil). One column read at the stairs (x, y) covers
+        # both levels: a "floor" stair tile means stage "stairs"
+        # (dig the down-stair); a dug stair ("passage") means stage
+        # "room" (dig the room box out — the stone source and the
+        # underground farm room); an already-open room means the
+        # site is exhausted (None — expansion digging past one room
+        # is a follow-up, not a silent re-dig). An unreadable
+        # column defaults to "stairs": the gate is the backstop and
+        # refuses a wrong guess as a precondition, never a crash.
+        try:
+            classes = digging.column_classes_at(
+                self.client, site["stairs"][0], site["stairs"][1],
+                [site["stairs"][2], site["room"][2]])
+        except Exception:  # noqa: BLE001 - unknown stage is "stairs"
+            classes = {}
+        stair_cls = classes.get(site["stairs"][2])
+        room_cls = classes.get(site["room"][2])
+        if stair_cls == "passage":
+            if room_cls in ("floor", "passage", "air", "open space",
+                            "open sky", "cavern space"):
+                self._dig_site = None
+                return None
+            site["stage"] = "room"
+            site["reason"] += ("; stair already dug, digging the "
+                               "room out next")
+        else:
+            site["stage"] = "stairs"
         self._dig_site = site
         return site
 

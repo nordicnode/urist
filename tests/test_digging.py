@@ -678,5 +678,36 @@ class TestMultiZBoxes(unittest.TestCase):
                 mock.Mock(), (97, 97, 175, 98, 98, 176), "dig")
 
 
+class TestTileClassAt(unittest.TestCase):
+    """tile_class_at / column_classes_at (LP-10): the dig staging
+    read — one column read, classes per z, unknown on failure."""
+
+    def test_classes_from_one_read(self):
+        with mock.patch.object(digging.column_mod, "read_column",
+                               return_value=_surface_col()) as read:
+            out = digging.column_classes_at(mock.Mock(), 97, 97,
+                                            [175, 174, 173])
+        self.assertEqual(out, {175: "floor", 174: "soil",
+                               173: "stone"})
+        self.assertEqual(read.call_count, 1)
+
+    def test_single_level(self):
+        with mock.patch.object(digging.column_mod, "read_column",
+                               return_value=_surface_col()):
+            self.assertEqual(
+                digging.tile_class_at(mock.Mock(), 97, 97, 175),
+                "floor")
+
+    def test_unreadable_is_none(self):
+        with mock.patch.object(digging.column_mod, "read_column",
+                               side_effect=Exception("no game")):
+            self.assertIsNone(
+                digging.tile_class_at(mock.Mock(), 97, 97, 175))
+            self.assertEqual(
+                digging.column_classes_at(mock.Mock(), 97, 97,
+                                          [175, 174]),
+                {175: None, 174: None})
+
+
 if __name__ == "__main__":
     unittest.main()

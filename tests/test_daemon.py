@@ -1460,6 +1460,58 @@ class DigSiteTests(unittest.TestCase):
             self.assertIsNone(daemon._derive_dig_site(self._state()))
             self._close(daemon)
 
+    def test_room_stage_when_stair_dug(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(170)
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    return_value={175: "passage", 174: "soil"}):
+                site = daemon._derive_dig_site(self._state())
+            self.assertIsNotNone(site)
+            self.assertEqual(site["stage"], "room")
+            self.assertEqual(site["stairs"][2], 175)
+            self._close(daemon)
+
+    def test_stairs_stage_when_floor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(170)
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    return_value={175: "floor", 174: "soil"}):
+                site = daemon._derive_dig_site(self._state())
+            self.assertIsNotNone(site)
+            self.assertEqual(site["stage"], "stairs")
+            self._close(daemon)
+
+    def test_exhausted_when_room_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(170)
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    return_value={175: "passage", 174: "open space"}):
+                site = daemon._derive_dig_site(self._state())
+            self.assertIsNone(site)
+            self._close(daemon)
+
+    def test_unreadable_column_defaults_stairs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(170)
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=Exception("no client")):
+                site = daemon._derive_dig_site(self._state())
+            self.assertIsNotNone(site)
+            self.assertEqual(site["stage"], "stairs")
+            self._close(daemon)
+
 
 if __name__ == "__main__":
     unittest.main()

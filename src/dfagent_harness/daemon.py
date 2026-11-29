@@ -1144,6 +1144,52 @@ class Daemon:
         pop = (prev.get("population") or {}).get("end")
         return stocks, (pop if isinstance(pop, int) else None)
 
+    def _season_end_closest(
+            self, year: int, season: str, boundary_tick: int,
+            state: dict[str, Any], stocks_end: dict[str, Any],
+            pop_end: Optional[int]) -> tuple[dict[str, Any],
+                                              Optional[int]]:
+        """End stocks/population for a closing season, from the
+        capture closest to the season's end tick.
+
+        The boundary write normally uses the current collect (one
+        tick into the new season). After a restart across the
+        boundary the current collect is far into the next season,
+        while an existing partial record holds values captured
+        inside the ended season — those are closer to the boundary
+        and win. Missing keys are filled from the other capture.
+        No partial, a non-partial record, or an unparseable tick:
+        the current collect stands.
+        """
+        from .history import read_season_record
+        try:
+            existing = read_season_record(self.state_dir, year,
+                                          season)
+        except Exception:  # noqa: BLE001 - no partial, use current
+            return stocks_end, pop_end
+        if existing is None or not existing.get("partial"):
+            return stocks_end, pop_end
+        partial_end = (existing.get("stocks") or {}).get("end") or {}
+        partial_pop = (existing.get("population") or {}).get("end")
+        partial_tick = existing.get("tick_end")
+        if not isinstance(partial_tick, int):
+            return stocks_end, pop_end
+        partial_dist = abs(boundary_tick - partial_tick)
+        current_tick = (state.get("status") or {}).get("year_tick")
+        current_dist = (abs(boundary_tick - current_tick)
+                        if isinstance(current_tick, int) else None)
+        if current_dist is not None and current_dist < partial_dist:
+            return stocks_end, pop_end
+        # The partial wins: its captured values stand, the current
+        # collect only fills keys the partial lacks.
+        merged_stocks = dict(partial_end)
+        for key, val in stocks_end.items():
+            if key not in merged_stocks:
+                merged_stocks[key] = val
+        merged_pop = (partial_pop if isinstance(partial_pop, int)
+                      else pop_end)
+        return merged_stocks, merged_pop
+
     def _build_season_record(
             self, year: int, season: str, state: dict[str, Any], *,
             tick_start: Optional[int] = None,
@@ -1170,6 +1216,16 @@ class Daemon:
             stocks_end, pop_end = self._season_end_values(state)
             stocks_start, pop_start = self._season_start_values(
                 year, season)
+            if not partial:
+                # A restart across a boundary closes a season long
+                # after it ended (LP-8): the current collect's
+                # stocks are from the NEXT season, not the ended
+                # one's end. When a partial record for the season
+                # already exists, use whichever capture is closest
+                # to the season's end tick.
+                stocks_end, pop_end = self._season_end_closest(
+                    year, season, tick_end, state, stocks_end,
+                    pop_end)
             events: list[dict[str, Any]] = []
             # Deaths are matched by year_tick only: the Store
             # records no year with a death, so a record built after
@@ -1220,18 +1276,20 @@ class Daemon:
             return None
 
     def _seed_season_tracker(self) -> None:
-        """Seed the season tracker from the latest PARTIAL history
+        """Seed the season tracker from the EARLIEST partial history
         record (LP-8, 2026-11-29): a restart across a season
         boundary loses the ended season otherwise — the tracker's
         first observe is already in the new season and returns
         None ("no previous season to close"), so the complete
-        record is never written and the partial stands forever
-        (live: Spring 126 stayed partial after the 2026-11-29
-        restart straddled the spring/summer boundary). Only a
-        partial record seeds: a complete record's season already
-        ended and was written, and re-closing it would rewrite it
-        with new-season end stocks. Failures are logged, never
-        fatal to start.
+        record is never written and the partial stands forever.
+        Earliest, not latest: the old run's stop writes a partial
+        for the season it stopped in, so the latest partial is
+        usually the CURRENT season (live 2026-11-29: seeding the
+        latest seeded Summer 126, and Spring 126 stayed partial).
+        Only a partial record seeds: a complete record's season
+        already ended and was written, and re-closing it would
+        rewrite it with new-season end stocks. Failures are logged,
+        never fatal to start.
         """
         try:
             from .history import list_season_records
@@ -1241,14 +1299,13 @@ class Daemon:
                 "history_error",
                 f"season tracker seeding failed: {exc}")
             return
-        if not records:
+        partials = [r for r in records if r.get("partial")]
+        if not partials:
             return
-        latest = records[-1]
-        if not latest.get("partial"):
-            return
+        earliest = partials[0]
         try:
-            self._season_tracker.seed(latest["year"],
-                                      latest["season"])
+            self._season_tracker.seed(earliest["year"],
+                                      earliest["season"])
         except Exception as exc:  # noqa: BLE001 - best-effort
             self.journal.log_event(
                 "history_error",
@@ -1257,7 +1314,7 @@ class Daemon:
         self.journal.log_event(
             "history_season",
             f"season tracker seeded from partial record: "
-            f"{latest['season']} {latest['year']}")
+            f"{earliest['season']} {earliest['year']}")
 
     def _write_season_if_ended(self, state: dict[str, Any]) -> None:
         """Season-boundary write (wiring point 1): after the full
@@ -1275,6 +1332,36 @@ class Daemon:
         if ended is None:
             return
         self._build_season_record(ended[0], ended[1], state)
+        # LP-8: a restart can span two boundaries (the old run's
+        # stop wrote a partial for each season it ended in), and
+        # the tracker closes only one season per observe. Close
+        # any other partial whose season ended before the observed
+        # one, oldest first, so no unclosed season is left behind.
+        self._close_ended_partials(state)
+
+    def _close_ended_partials(self, state: dict[str, Any]) -> None:
+        """Complete every partial record for a season that ended
+        before the tracker's current season. Oldest first, so
+        _season_start ends at the latest closed season. The
+        current season's partial is never touched. Failures are
+        journaled by _build_season_record, never raised.
+        """
+        from .history import SEASONS, list_season_records
+        current = self._season_tracker.current_key()
+        if current is None:
+            return
+        try:
+            records = list_season_records(self.state_dir)
+        except Exception:  # noqa: BLE001 - best-effort sweep
+            return
+        cur_key = (current[0], SEASONS.index(current[1]))
+        for rec in records:
+            if not rec.get("partial"):
+                continue
+            rec_key = (rec["year"], SEASONS.index(rec["season"]))
+            if rec_key < cur_key:
+                self._build_season_record(rec["year"],
+                                          rec["season"], state)
 
     def _record_snapshot(self, state: dict[str, Any]) -> None:
         """Build the per-tick assembled snapshot (milestone 5) and

@@ -886,6 +886,9 @@ class HistoryWiringTests(unittest.TestCase):
         # LP-8: a restart across a boundary seeds the tracker from
         # the latest partial record, so the first observe in the
         # new season closes it and the complete record lands.
+        # The closing collect is one tick into Summer, so the
+        # current stocks win the end-values race (closest to the
+        # boundary) over the partial's mid-Spring capture.
         from dfagent_harness.history import (build_season_record,
                                              write_season_record)
         with tempfile.TemporaryDirectory() as tmp:
@@ -900,11 +903,81 @@ class HistoryWiringTests(unittest.TestCase):
                              (125, "Spring"))
             # The first Summer observe closes Spring completely.
             daemon._write_season_if_ended(
-                self._state(125, 100800, 64, 93, 86, 10))
+                self._state(125, 100800, 10, 20, 30, 10))
             record = read_season_record(Path(tmp), 125, "Spring")
             self.assertFalse(record["partial"])
             self.assertEqual(record["tick_start"], 0)
             self.assertEqual(record["tick_end"], 100799)
+            self.assertEqual(record["stocks"]["end"],
+                             {"drink": 10, "food": 20, "wood": 30})
+            self._close(daemon)
+
+    def test_seed_from_earliest_partial_uses_its_end_values(self):
+        # LP-8 correction (live 2026-11-29): the old run's stop
+        # writes a partial for the season it stopped in, so the
+        # latest partial is usually the CURRENT season — seeding
+        # it closes nothing. Seeding the EARLIEST partial closes
+        # the ended season, and its end values (captured 16 ticks
+        # before the boundary) win over a collect 50k ticks into
+        # the next season.
+        from dfagent_harness.history import (build_season_record,
+                                             write_season_record)
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            spring = build_season_record(
+                126, "Spring", partial=True, tick_end=99984,
+                stocks_start={"drink": 0, "food": 2, "wood": 86},
+                stocks_end={"drink": 3, "food": 9, "wood": 86})
+            summer = build_season_record(
+                126, "Summer", partial=True, tick_start=100800,
+                tick_end=155707,
+                stocks_start={"drink": 3, "food": 9, "wood": 86},
+                stocks_end={"drink": 0, "food": 4, "wood": 86})
+            write_season_record(Path(tmp), spring)
+            write_season_record(Path(tmp), summer)
+            daemon._seed_season_tracker()
+            self.assertEqual(daemon._season_tracker.current_key(),
+                             (126, "Spring"))
+            daemon._write_season_if_ended(
+                self._state(126, 157000, 0, 4, 86, 20))
+            record = read_season_record(Path(tmp), 126, "Spring")
+            self.assertFalse(record["partial"])
+            self.assertEqual(record["tick_end"], 100799)
+            self.assertEqual(record["stocks"]["end"],
+                             {"drink": 3, "food": 9, "wood": 86})
+            # Summer stays partial until Autumn.
+            self.assertTrue(
+                read_season_record(Path(tmp), 126,
+                                   "Summer")["partial"])
+            self._close(daemon)
+
+    def test_sweep_closes_two_ended_partials(self):
+        # A restart spanning two boundaries: the tracker closes
+        # the seeded season, the sweep closes the other ended
+        # partial (oldest first), each keeping its own partial
+        # end values.
+        from dfagent_harness.history import (build_season_record,
+                                             write_season_record)
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            for season, end in (("Spring", 99984),
+                                ("Summer", 201000)):
+                rec = build_season_record(
+                    126, season, partial=True, tick_end=end,
+                    stocks_start={"drink": 0, "food": 2,
+                                  "wood": 86},
+                    stocks_end={"drink": 3, "food": 9,
+                                "wood": 86})
+                write_season_record(Path(tmp), rec)
+            daemon._seed_season_tracker()
+            daemon._write_season_if_ended(
+                self._state(126, 250000, 0, 4, 86, 20))
+            for season in ("Spring", "Summer"):
+                record = read_season_record(Path(tmp), 126, season)
+                self.assertFalse(record["partial"])
+                self.assertEqual(record["stocks"]["end"],
+                                 {"drink": 3, "food": 9,
+                                  "wood": 86})
             self._close(daemon)
 
     def test_seed_season_tracker_skips_complete(self):
@@ -923,6 +996,29 @@ class HistoryWiringTests(unittest.TestCase):
             daemon._seed_season_tracker()
             self.assertIsNone(
                 daemon._season_tracker.current_key())
+            self._close(daemon)
+
+    def test_seed_seeds_earlier_partial_past_complete(self):
+        # An earlier partial still seeds even when a later season
+        # is already complete: the unclosed season is the one
+        # that needs closing.
+        from dfagent_harness.history import (build_season_record,
+                                             write_season_record)
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            partial = build_season_record(
+                125, "Spring", partial=True, tick_end=50000,
+                stocks_start={"drink": 60, "food": 0, "wood": 3},
+                stocks_end={"drink": 64, "food": 93, "wood": 86})
+            complete = build_season_record(
+                125, "Summer",
+                stocks_start={"drink": 64, "food": 93, "wood": 86},
+                stocks_end={"drink": 70, "food": 80, "wood": 86})
+            write_season_record(Path(tmp), partial)
+            write_season_record(Path(tmp), complete)
+            daemon._seed_season_tracker()
+            self.assertEqual(daemon._season_tracker.current_key(),
+                             (125, "Spring"))
             self._close(daemon)
 
     def test_seed_season_tracker_no_records(self):

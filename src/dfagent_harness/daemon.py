@@ -43,6 +43,7 @@ from dfhack_rpc import DFHackClient
 from . import observe
 from .actions import act, get_paused, set_paused
 from .assembler import TICKS_PER_DAY
+from .death_backfill import record_missing_deaths
 from .events import (
     EventBus,
     EventPoller,
@@ -646,6 +647,28 @@ class Daemon:
         self.journal.log_event(
             "arrivals_seeded",
             f"{len(known_arrivals)} known arrival ids from journal")
+        # LP-9 follow-up: backfill deaths whose unit_death bus event
+        # scrolled out of the 200-event recent window before a
+        # snapshot sweep ran (2026-11-29: Shorast 5064, Avuz 5067,
+        # Cog 1778). Best-effort: a corrupt journal line must not
+        # kill daemon start — the per-snapshot sweep still covers
+        # new deaths.
+        try:
+            backfilled = record_missing_deaths(
+                self.store, self.state_dir / "events.jsonl")
+        except Exception as exc:  # noqa: BLE001 - best-effort backfill
+            self.journal.log_event(
+                "daemon_error", f"death backfill failed: {exc}")
+            backfilled = []
+        else:
+            self.journal.log_event(
+                "deaths_backfilled",
+                f"{len(backfilled)} deaths backfilled from journal")
+            # Keep the per-snapshot sweep (_record_recent_deaths)
+            # from redundantly re-diagnosing these: _deaths_recorded
+            # is per unit id.
+            for death in backfilled:
+                self._deaths_recorded.add(death.unit_id)
         self.poller = EventPoller(
             self.client, self.bus, drainer=drainer,
             fast_interval=self.config.fast_interval,

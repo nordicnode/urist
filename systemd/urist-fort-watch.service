@@ -1,0 +1,36 @@
+# urist-fort-watch — LP-19: auto-reload the fort after it falls.
+#
+# When the fort falls the DF process does NOT die (title screen),
+# so run_df.py's pid watch never fires and the LP-16 daemon path
+# only stops the loop. This watcher polls journal.db for new
+# `game_over` events and restarts urist-df-main.service through
+# the supervisor, verifies the reload (citizens > 0) and resumes
+# the planner loop — with a resurrection-count guard (max 3 from
+# the same save; the 4th fall trips the guard and restarts stop
+# until a coordinator deliberately resets the count).
+#
+# It never kills DF itself and never touches the game: it reads
+# the journal, runs systemctl, and talks to the daemon HTTP API.
+# PartOf the stack target, so stopping the stack stops the
+# watcher; the stack target Wants it, so it comes up with the
+# stack. Stop this unit during eval runs: an eval anchor fall
+# must not be resurrected or counted against the pinned save
+# (see INTEGRATION-lp19-auto-reload.md).
+#
+# Runs as root (the runtime user), matching the rest of the stack.
+# HOME is set explicitly: the state dir and token follow $HOME.
+[Unit]
+Description=Urist fort-fall watcher (LP-19 auto-reload with resurrection guard)
+After=urist-daemon.service
+PartOf=urist-stack.target
+
+[Service]
+Type=simple
+Environment=HOME=/home/hatch
+WorkingDirectory=/home/hatch/workspace/df-agent-harness
+ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/fort_watch.py run --save region2-00125-04-12
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

@@ -39,7 +39,7 @@ fi
 
 # 1. Install the units.
 for unit in urist-xvfb-main urist-xvfb-scratch urist-df-main \
-            urist-df-scratch urist-daemon urist-stack; do
+            urist-df-scratch urist-daemon urist-fort-watch urist-stack; do
   cp "$HARNESS/systemd/$unit.service" /etc/systemd/system/ 2>/dev/null \
     || cp "$HARNESS/systemd/$unit.target" /etc/systemd/system/
 done
@@ -111,5 +111,6 @@ for i in $(seq 1 150); do
   fi
 done
 systemctl is-active urist-xvfb-main.service urist-xvfb-scratch.service \
-  urist-df-main.service urist-df-scratch.service urist-daemon.service
+  urist-df-main.service urist-df-scratch.service urist-daemon.service \
+  urist-fort-watch.service
 echo "install-supervisor: HANDOVER-OK — stack is supervised"

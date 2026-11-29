@@ -190,6 +190,28 @@ race and the manual unpause), with 2 `pause_guard` rows logged.
   observability only.
 - `/v1/screen` is not implemented (ASCII profile not active).
 
+## Fort-fall auto-reload (LP-19 — implemented, NOT yet proven live)
+
+When the fort falls, DF stays alive at the title screen, so the
+supervisor's pid watch never fires and the daemon only stops its
+loop (LP-16). A separate watcher service closes the loop:
+`urist-fort-watch.service` runs `scripts/fort_watch.py`, which
+polls `journal.db` for new `game_over` events and restarts
+`urist-df-main.service` through the supervisor, then verifies
+the reload (`GET /v1/status` shows citizens > 0) and resumes
+the planner loop (`POST /v1/control/daemon/resume`) — without
+the resume the resurrected fort would sit paused forever, since
+the daemon restarts with `loop_paused` persisted True. A
+resurrection-count guard stops reload loops: max 3 resurrections
+from the same save; the 4th fall writes one
+`fort_resurrection_guard` journal event and restarts stop until
+a coordinator deliberately resets the count (`fort_watch.py
+reset --save <save>`). State lives in
+`~/.config/df-agent-harness/fort-resurrection-<save>.json`.
+Stop the watcher during eval runs — an eval anchor fall must
+not be resurrected or counted. Full design, N reasoning, wiring,
+and the live-proof bar: `INTEGRATION-lp19-auto-reload.md`.
+
 ## Model presentation
 
 This section is required by the 2026-11-27 presentation constraint

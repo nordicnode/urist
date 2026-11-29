@@ -32,3 +32,10 @@ Every row links to a run manifest. No run is listed without its manifest.
 |---|---|---|---|
 | deepseek-v4.1-flash | 91.8 | 125-04-01 | m1-20261127-071025.jsonl |
 | deepseek-v4.1-flash | 91.7 | 125-04-01 | m1-20261127-073557.jsonl |
+
+## Model presentation
+
+The leaderboard never reaches the model driving a run: no endpoint
+serves it, and it is generated offline after runs finish
+(`scripts/eval_run.py leaderboard`). It is a human-facing benchmark
+record, not model input. Cost at runtime: nothing.

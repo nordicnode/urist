@@ -375,6 +375,15 @@ def build_attention(state: dict[str, Any],
             "unit_id": None, "pos": pos,
             "at_baseline": False, "tick": None,
         })
+    # Breaking dwarves (priority 1, LP-stress): a dwarf at
+    # breaking point gets no production proposed — the model
+    # must see WHY, not a silent fort. Citizens without a stress
+    # dict carry no classifiable stress (never from a real
+    # collect — units.lua always emits it) and are skipped.
+    from .stress import breaking_dwarf_items
+    items.extend(breaking_dwarf_items(
+        [c for c in (units.get("citizens") or [])
+         if isinstance(c, dict) and isinstance(c.get("stress"), dict)]))
     # Threats (priority 1): hostiles, nearest distance to a citizen.
     for h in units.get("hostiles") or []:
         if not isinstance(h, dict):

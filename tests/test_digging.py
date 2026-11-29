@@ -613,7 +613,14 @@ class TestPlannerUsesDerivedSite(unittest.TestCase):
                        "paused": True, "population": {"citizens": 10}},
             "stocks": {"drink_units": 9, "food_units": 25,
                        "wood_units": 211, "stone_units": 0},
-            "units": {"citizens": [], "hostiles": []},
+            # LP-stress: the dig gate needs a miner able to dig —
+            # with no citizens at all the dig is held, not
+            # proposed, so this site test carries one able miner.
+            "units": {"citizens": [
+                {"id": 1, "name": "Miner", "profession": "Miner",
+                 "idle": True, "labors": ["MINE"],
+                 "stress": {"level": 0, "category": 3}}],
+                      "hostiles": []},
             "buildings": {"summary": [], "list": []},
             "jobs": {"list": []},
             "reports": {"announcements": []},

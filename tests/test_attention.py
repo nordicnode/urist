@@ -309,5 +309,51 @@ class TestBuildAttention(WikiFixtureMixin, unittest.TestCase):
         self.assertEqual(items, [])
 
 
+class TestBreakingDwarfItem(unittest.TestCase):
+    """LP-stress: a dwarf at breaking point gets a P1 attention
+    item so the model sees WHY nothing is proposed for them."""
+
+    def _state(self, citizens):
+        return {
+            "status": {"year_tick": 200000, "year": 129},
+            "units": {"citizens": citizens, "hostiles": []},
+        }
+
+    def test_breaking_dwarf_item_present(self):
+        state = self._state([
+            {"id": 5073, "name": "Logem Uzolònul",
+             "pos": [95, 97, 175],
+             "stress": {"level": 99994, "category": 0}},
+            {"id": 5074, "name": "Calm", "pos": [96, 97, 175],
+             "stress": {"level": 0, "category": 3}},
+        ])
+        items = at.build_attention(state, None)
+        breaking = [i for i in items if i["kind"] == "breaking_dwarf"]
+        self.assertEqual(len(breaking), 1)
+        self.assertEqual(breaking[0]["priority"], 1)
+        self.assertEqual(breaking[0]["unit_id"], 5073)
+        self.assertIn("breaking point", breaking[0]["text"])
+
+    def test_content_dwarf_gets_no_item(self):
+        state = self._state([
+            {"id": 5074, "name": "Calm", "pos": [96, 97, 175],
+             "stress": {"level": 0, "category": 3}},
+        ])
+        items = at.build_attention(state, None)
+        self.assertFalse([i for i in items
+                          if i["kind"] == "breaking_dwarf"])
+
+    def test_citizen_without_stress_dict_is_skipped(self):
+        # A citizen with no stress dict is not a real snapshot
+        # citizen (units.lua always emits it) — attention must
+        # not raise on partial data.
+        state = self._state([
+            {"id": 5073, "name": "Logem", "pos": [95, 97, 175]},
+        ])
+        items = at.build_attention(state, None)
+        self.assertFalse([i for i in items
+                          if i["kind"] == "breaking_dwarf"])
+
+
 if __name__ == "__main__":
     unittest.main()

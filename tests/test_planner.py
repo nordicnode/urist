@@ -184,7 +184,10 @@ class DecideBrewScaleTests(unittest.TestCase):
         """specs: (id, name, profession, idle, labors)."""
         state["units"]["citizens"] = [
             {"id": i, "name": n, "profession": p, "idle": idle,
-             "labors": labors}
+             "labors": labors,
+             # LP-stress: the real snapshot always carries a
+             # stress dict (units.lua) — baseline content (3).
+             "stress": {"level": 0, "category": 3}}
             for i, n, p, idle, labors in specs]
 
     def test_second_still_builds_when_one_still_and_drink_at_warn(self):
@@ -906,6 +909,9 @@ class DecideLaborTests(unittest.TestCase):
         """specs: (id, name, profession, idle, labors or None)."""
         state["units"]["citizens"] = [
             {"id": i, "name": n, "profession": p, "idle": idle,
+             # LP-stress: the real snapshot always carries a
+             # stress dict (units.lua) — baseline content (3).
+             "stress": {"level": 0, "category": 3},
              **({} if labors is None else {"labors": labors})}
             for i, n, p, idle, labors in specs]
 
@@ -2148,6 +2154,205 @@ class PlannerPostconditionTests(unittest.TestCase):
             self.assertEqual(records[0]["status"], "executed")
             self.assertEqual(records[0]["ok"], True)
             journal.close()
+
+
+class StressWiringTests(unittest.TestCase):
+    """LP-stress wiring: the planner acts on stress (module tests
+    in tests/test_stress.py cover stress.py alone; these cover
+    the wiring points in planner.py)."""
+
+    def _set_citizens(self, state, specs):
+        """specs: (id, name, profession, idle, labors, category)."""
+        state["units"]["citizens"] = [
+            {"id": i, "name": n, "profession": p, "idle": idle,
+             "labors": labors,
+             "stress": {"level": 0, "category": cat}}
+            for i, n, p, idle, labors, cat in specs]
+
+    def _dig_site(self):
+        return {"stairs": (97, 97, 175), "surface_z": 175}
+
+    def _deep_site(self):
+        return {"stairs": (97, 97, 175),
+                "room": (93, 93, 174, 99, 99, 174),
+                "deep_xy": (96, 96), "surface_z": 175,
+                "deep": True, "deep_stage": None}
+
+    def _breaking_miner_state(self):
+        """Fixture state with only Udil holding MINE, at breaking
+        point (the live Logem shape: stress 99994, category 0)."""
+        state = load_state()
+        for c in state["units"]["citizens"]:
+            if "MINE" in (c.get("labors") or []):
+                c["stress"] = {"level": 99994, "category": 0}
+        return state
+
+    def _planner(self, tmp):
+        journal = Journal(Path(tmp) / "j.db")
+        return Planner(client=object(), journal=journal,
+                       backoff_s=60.0, max_actions_per_tick=1)
+
+    # -- 1b/1c: stress-aware ranking -------------------------------
+    def test_1b_breaking_idle_loses_to_busy_content(self):
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._set_citizens(state, [
+            (1, "Logem", "Planter", True, [], 0),   # breaking, idle
+            (2, "Calm", "Peasant", False, [], 3),   # content, busy
+        ])
+        toggles = [d for d in decide(state)
+                   if d.action == "labor_toggle"]
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["unit"], 2)
+
+    def test_1b_silent_when_only_a_breaking_dwarf_exists(self):
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._set_citizens(state, [
+            (1, "Logem", "Planter", True, [], 0),
+        ])
+        toggles = [d for d in decide(state)
+                   if d.action == "labor_toggle"]
+        self.assertEqual(toggles, [])
+
+    def test_1c_breaking_idle_loses_to_busy_content(self):
+        state = load_state()
+        self._set_citizens(state, [
+            (1, "Logem", "Planter", True, [], 0),
+            (2, "Calm", "Peasant", False, [], 3),
+        ])
+        toggles = [d for d in decide(state, dig_site=self._dig_site())
+                   if d.action == "labor_toggle"
+                   and d.kwargs.get("labor") == "MINE"]
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["unit"], 2)
+
+    # -- dig gate ----------------------------------------------------
+    def test_dig_held_when_only_miner_breaking(self):
+        state = self._breaking_miner_state()
+        decisions = decide(state, dig_site=self._dig_site())
+        self.assertFalse([d for d in decisions
+                          if d.action == "dig_to_completion"])
+        held = [d for d in decisions
+                if d.goal_key == "expansion:dig:held"]
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0].action, "log")
+        self.assertIn("at breaking point", held[0].reason)
+        self.assertIn("Udil", held[0].reason)
+
+    def test_deep_dig_held_when_only_miner_breaking(self):
+        state = self._breaking_miner_state()
+        decisions = decide(state, dig_site=self._deep_site())
+        self.assertFalse([d for d in decisions
+                          if d.action == "dig_to_completion"])
+        self.assertEqual(len([d for d in decisions
+                              if d.goal_key == "expansion:dig:held"]),
+                         1)
+
+    def test_dig_proceeds_when_miner_able(self):
+        state = load_state()
+        decisions = decide(state, dig_site=self._dig_site())
+        digs = [d for d in decisions
+                if d.action == "dig_to_completion"]
+        self.assertEqual(len(digs), 1)
+        self.assertEqual(digs[0].goal_key, "expansion:dig")
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "expansion:dig:held"])
+
+    # -- stress-cause failure block ----------------------------------
+    def test_block_records_stress_cause_for_breaking_miner(self):
+        # The live shape: one citizen, the breaking miner. (With
+        # calm citizens who could take MINE the block clears by
+        # design — the dig could go to them — so the hold case
+        # needs the single-miner state, not the 7-citizen fixture.)
+        state = load_state()
+        self._set_citizens(state, [
+            (5073, "Logem", "Planter", True, ["MINE"], 0),
+        ])
+        citizens = state["units"]["citizens"]
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._block(
+                "dig_to_completion", "expansion:dig",
+                {"box": [97, 97, 174, 97, 97, 174]},
+                "", tick=100, citizens=citizens)
+            rec = planner._failed[("dig_to_completion", "expansion:dig",
+                                   (97, 97, 174, 97, 97, 174))]
+            self.assertIn("at breaking point", rec["reason"])
+            self.assertIn("Logem", rec["reason"])
+            # Holds while the miner is breaking...
+            self.assertTrue(planner._cause_still_holds(
+                rec, state, None, action="dig_to_completion"))
+            # ...clears when he recovers to category 2.
+            citizens[0]["stress"] = {"level": 5000, "category": 2}
+            self.assertFalse(planner._cause_still_holds(
+                rec, state, None, action="dig_to_completion"))
+            planner.journal.close()
+
+    def test_calm_child_does_not_clear_dig_block(self):
+        state = load_state()
+        self._set_citizens(state, [
+            (5073, "Logem", "Planter", True, ["MINE"], 0),
+            (999, "Atîs", "Dwarven Child", True, [], 3),
+        ])
+        citizens = state["units"]["citizens"]
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._block(
+                "dig_to_completion", "expansion:dig",
+                {"box": [97, 97, 174, 97, 97, 174]},
+                "", tick=100, citizens=citizens)
+            rec = planner._failed[("dig_to_completion", "expansion:dig",
+                                   (97, 97, 174, 97, 97, 174))]
+            self.assertTrue(planner._cause_still_holds(
+                rec, state, None, action="dig_to_completion"))
+            planner.journal.close()
+
+    def test_block_records_stress_cause_for_labor_toggle(self):
+        state = load_state()
+        self._set_citizens(state, [
+            (5073, "Logem", "Planter", True, ["MINE"], 0),
+        ])
+        citizens = state["units"]["citizens"]
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._block(
+                "labor_toggle", "labor:MINE:5073",
+                {"unit": 5073, "labor": "MINE", "on": True},
+                "", tick=100, citizens=citizens)
+            rec = planner._failed[("labor_toggle", "labor:MINE:5073", ())]
+            self.assertIn("Logem", rec["reason"])
+            self.assertIn("at breaking point", rec["reason"])
+            planner.journal.close()
+
+    def test_block_keeps_known_reason_from_breaking_dwarf(self):
+        state = self._breaking_miner_state()
+        citizens = state["units"]["citizens"]
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._block(
+                "dig_to_completion", "expansion:dig",
+                {"box": [97, 97, 174, 97, 97, 174]},
+                "site not free", tick=100, citizens=citizens)
+            rec = planner._failed[("dig_to_completion", "expansion:dig",
+                                   (97, 97, 174, 97, 97, 174))]
+            self.assertEqual(rec["reason"], "site not free")
+            planner.journal.close()
+
+    def test_loop_warnings_name_stress_unblock(self):
+        state = self._breaking_miner_state()
+        citizens = state["units"]["citizens"]
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._block(
+                "dig_to_completion", "expansion:dig",
+                {"box": [97, 97, 174, 97, 97, 174]},
+                "", tick=100, citizens=citizens)
+            warnings = planner.loop_warnings()
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("category >= 2",
+                          warnings[0]["suggestion"])
+            planner.journal.close()
 
 
 if __name__ == "__main__":

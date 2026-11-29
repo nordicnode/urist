@@ -34,6 +34,7 @@ import secrets
 import signal
 import threading
 import time
+import traceback
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -1725,8 +1726,12 @@ class Daemon:
                     write_ai_entry(FreeInferenceClient(), feed,
                                    self.state_dir)
             except Exception as exc:  # noqa: BLE001 - never kill tick
+                # LP-15: log the traceback, not just the message —
+                # "tuple index out of range" names no raising site.
                 self.journal.log_event(
-                    "diary_error", f"diary write failed: {exc}")
+                    "diary_error",
+                    f"diary write failed: {exc}\n"
+                    f"{traceback.format_exc()}")
         reports = (state.get("reports") or {}).get("announcements") \
             or []
         self._record_recent_deaths(

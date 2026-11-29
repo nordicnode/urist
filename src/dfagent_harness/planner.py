@@ -644,12 +644,14 @@ def decide(state: dict[str, Any],
                            and c.get("profession") not in _NONWORKING_PROFESSIONS]
             if not _candidates:
                 continue
-            # Idle first, then peasants (no critical role), then
-            # lowest id for determinism.
-            _candidates.sort(key=lambda c: (
-                0 if c.get("idle") else 1,
-                0 if c.get("profession") == "Peasant" else 1,
-                c["id"]))
+            # LP-stress: stress band first — a breaking dwarf
+            # reads as idle, so idle-first alone picks him
+            # first; category 0 is excluded entirely, so the
+            # ranking can empty the list.
+            from .stress import rank_candidates
+            _candidates = rank_candidates(_candidates)
+            if not _candidates:
+                continue
             _chosen = _candidates[0]
             _name = _chosen.get("name") or f"#{_chosen['id']}"
             decisions.append(Decision(
@@ -693,10 +695,12 @@ def decide(state: dict[str, Any],
                            and "MINE" not in c["labors"]
                            and c.get("profession") not in _NONWORKING_PROFESSIONS]
             if _candidates:
-                _candidates.sort(key=lambda c: (
-                    0 if c.get("idle") else 1,
-                    0 if c.get("profession") == "Peasant" else 1,
-                    c["id"]))
+                # LP-stress: same stress-aware ranking as 1b —
+                # the ranking can empty the list (category 0
+                # excluded), so re-check before choosing.
+                from .stress import rank_candidates
+                _candidates = rank_candidates(_candidates)
+            if _candidates:
                 _chosen = _candidates[0]
                 _name = _chosen.get("name") or f"#{_chosen['id']}"
                 decisions.append(Decision(
@@ -1045,7 +1049,37 @@ def decide(state: dict[str, Any],
     # is open — the room is the stone source and the underground
     # farm room, and re-digging the already-dug stair is what the
     # gate refused every tick before staging.
+    # LP-stress: the dig is gated on having a miner ABLE to dig
+    # (stress category >= 2). A breaking miner cancels every dig
+    # within ~100 ticks with an empty reason, so proposing the
+    # dig wastes the tick and re-arms the loop detector; the
+    # held-dig log names the reason instead, and gather/brew
+    # continue. Both dig blocks (shallow + deep) share the gate.
+    _dig_would_fire = (has_s and s["stone"] == 0
+                       and dig_site is not None
+                       and not any(
+                           d.goal_key.startswith("drink:")
+                           and not _blocked(d.goal_key)
+                           for d in decisions))
+    _dig_allowed = True
+    _dig_hold_reason: Optional[str] = None
+    if _dig_would_fire:
+        from .stress import dig_allowed, dig_block_reason
+        _mine_holders = [c for c in s["citizen_list"]
+                         if isinstance(c, dict)
+                         and isinstance(c.get("labors"), list)
+                         and "MINE" in c["labors"]]
+        _dig_allowed = dig_allowed(_mine_holders)
+        if not _dig_allowed:
+            _dig_hold_reason = dig_block_reason(_mine_holders)
+    if _dig_would_fire and not _dig_allowed:
+        decisions.append(Decision(
+            1, "needs", "dig held: no miner able to dig",
+            _dig_hold_reason,
+            "log", {"message": _dig_hold_reason},
+            goal_key="expansion:dig:held"))
     if has_s and s["stone"] == 0 and dig_site is not None \
+            and _dig_allowed \
             and dig_site.get("deep") is not True and not any(
             d.goal_key.startswith("drink:") and not _blocked(d.goal_key)
             for d in decisions):
@@ -1119,6 +1153,7 @@ def decide(state: dict[str, Any],
     # block above and this one are mutually exclusive (a site is
     # either shallow-staged or deep).
     if has_s and s["stone"] == 0 and dig_site is not None \
+            and _dig_allowed \
             and dig_site.get("deep") is True and not any(
             d.goal_key.startswith("drink:") and not _blocked(d.goal_key)
             for d in decisions):
@@ -1627,7 +1662,8 @@ class Planner:
                 self._record(d, tick, year, ok, result, now, records)
                 self._feed_loop_detector(
                     d, ok, tick, now,
-                    fail_reason=result if not ok else None)
+                    fail_reason=result if not ok else None,
+                    citizens=s["citizen_list"])
                 if ok:
                     executed += 1
                 continue
@@ -1662,7 +1698,8 @@ class Planner:
                          records, took_ms=took_ms)
             self._feed_loop_detector(
                 d, effective_ok, tick, now,
-                fail_reason=recorded if not effective_ok else None)
+                fail_reason=recorded if not effective_ok else None,
+                citizens=s["citizen_list"])
             self._last_attempt[d.goal_key] = now
             if effective_ok:
                 self.actions_ok += 1
@@ -1713,24 +1750,30 @@ class Planner:
 
     def _feed_loop_detector(self, d: Decision, ok: bool,
                             tick: Optional[int], now: float,
-                            fail_reason: Optional[str] = None) -> None:
+                            fail_reason: Optional[str] = None,
+                            citizens: Optional[list[dict[str, Any]]] = None
+                            ) -> None:
         """Feed one executed action to the loop detector (R2-1)
         and act on any verdict it returns. ``fail_reason`` is the
         action's result reason (why it failed) — the loop verdict
         carries only the decision's rationale, not the failure
-        cause, and the block needs the cause."""
+        cause, and the block needs the cause. ``citizens`` is the
+        tick's citizen list, threaded to _block so a failure can
+        be attributed to its actor's stress (LP-stress)."""
         self._handle_loop_verdict(
             self._loop_detector.observe(
                 d.action, d.kwargs, d.reason,
                 ok=ok, tick=tick, goal_key=d.goal_key),
             tick, now, ok=ok, kwargs=d.kwargs,
-            fail_reason=fail_reason)
+            fail_reason=fail_reason, citizens=citizens)
 
     def _handle_loop_verdict(self, verdict: Optional[dict[str, Any]],
                              tick: Optional[int], now: float,
                              ok: Optional[bool] = None,
                              kwargs: Optional[dict[str, Any]] = None,
-                             fail_reason: Optional[str] = None) -> None:
+                             fail_reason: Optional[str] = None,
+                             citizens: Optional[list[dict[str, Any]]] = None
+                             ) -> None:
         """Act on a loop-detector verdict (R2-1).
 
         Severity 1 logs once per episode; severity >= 2 also puts
@@ -1769,7 +1812,8 @@ class Planner:
             self._loop_detector.note_intervention(goal_key)
             if ok is False:
                 self._block(str(verdict.get("action", "")),
-                            goal_key, kwargs or {}, fail_reason, tick)
+                            goal_key, kwargs or {}, fail_reason, tick,
+                            citizens=citizens)
 
     # -- R2-1 intervention: the failure memory --------------------------
     @staticmethod
@@ -1797,7 +1841,8 @@ class Planner:
 
     def _block(self, action: str, goal_key: str,
                kwargs: dict[str, Any], fail_reason: Optional[str],
-               tick: Optional[int]) -> None:
+               tick: Optional[int],
+               citizens: Optional[list[dict[str, Any]]] = None) -> None:
         """Record a failing action+site in the failure memory
         (R2-1 intervention). The record is keyed on
         (action, goal_key, site) and carries the failure reason —
@@ -1805,12 +1850,56 @@ class Planner:
         _cause_still_holds says the cause is gone (see
         _prune_failures, called each tick). A second block for the
         same key refreshes the reason, never duplicates the record.
+
+        LP-stress: when the failure reason is empty/unknown and
+        the actor was category 0/1, the recorded reason is the
+        stress cause ("cancelled by <name> at breaking point
+        (stress category 0)") instead of "unknown cause" — the
+        live dig case (9 empty cancellations by a breaking dwarf,
+        pick ruled out). The actor is the Decision's unit for a
+        labor_toggle, the worst-stressed MINE holder for a dig
+        (a dig_to_completion carries no unit id — the game picks
+        the worker); other actions get no stress attribution.
+        A malformed actor (no readable stress dict) falls back
+        to the old reason — a corrupt citizen must not kill the
+        tick, and the module's strictness is proven at its own
+        level in tests/test_stress.py.
         """
         if not action:
             return
         site = self._site_key(kwargs)
         key = (action, goal_key, site)
         reason = (fail_reason or "").strip() or "unknown cause"
+        actor: Optional[dict[str, Any]] = None
+        if citizens:
+            if action == "labor_toggle":
+                _unit = kwargs.get("unit")
+                if isinstance(_unit, int) and not isinstance(_unit, bool):
+                    actor = next((c for c in citizens
+                                  if isinstance(c, dict)
+                                  and c.get("id") == _unit), None)
+            elif action == "dig_to_completion":
+                _miners = [c for c in citizens
+                           if isinstance(c, dict)
+                           and isinstance(c.get("labors"), list)
+                           and "MINE" in c["labors"]]
+                if _miners:
+                    from .stress import classify
+                    try:
+                        actor = min(
+                            _miners,
+                            key=lambda m: (classify(m)[1],
+                                           m.get("id") or 0))
+                    except TypeError:
+                        actor = None
+        if actor is not None:
+            try:
+                from .stress import stress_cause
+                _stress_reason = stress_cause(actor, fail_reason)
+            except TypeError:
+                _stress_reason = None
+            if _stress_reason is not None:
+                reason = _stress_reason
         self._failed[key] = {"reason": reason, "tick": tick,
                              "site": site}
         site_txt = (f" at {list(site)}" if site else "")
@@ -1822,7 +1911,8 @@ class Planner:
 
     def _cause_still_holds(self, record: dict[str, Any],
                            state: dict[str, Any],
-                           dig_site: Optional[dict[str, Any]]
+                           dig_site: Optional[dict[str, Any]],
+                           action: Optional[str] = None
                            ) -> bool:
         """Whether a blocked action+site's failure cause still
         holds against the current state (R2-1 intervention). The
@@ -1846,6 +1936,11 @@ class Planner:
           the daemon has still derived no dig site — the stairs
           ARE the planned entrance, so a derived site means an
           entrance is known.
+        - stress-caused ("cancelled by <name> ... (stress category
+          0/1)"): the block holds while nobody who could take the
+          action recovered to category >= 2 (LP-stress) — for a
+          dig, MINE holders plus adults who could be given MINE;
+          other actions fall back to all citizens.
         - anything else: fail closed — the cause is assumed to
           still hold. The block is keyed on the site, so a
           different derived site is never blocked; only the exact
@@ -1887,6 +1982,29 @@ class Planner:
             return self._site_occupied(buildings, site)
         if ("new entrance" in reason or "no planned entrance" in reason):
             return dig_site is None
+        # LP-stress: a stress-caused block holds while nobody who
+        # could take the action recovered to category >= 2 — a
+        # state check, not a timer. For the dig the candidate set
+        # is adults who could hold MINE (holders + adults who
+        # could be given it); a calm child must not clear a dig
+        # block no child can work. Other actions fall back to all
+        # citizens (the conservative fallback: it can only clear
+        # the block, never hold it wrongly).
+        from .stress import is_stress_cause, stress_block_holds
+        if is_stress_cause(record.get("reason")):
+            if action == "dig_to_completion":
+                _cands = [c for c in s["citizen_list"]
+                          if isinstance(c, dict)
+                          and isinstance(c.get("id"), int)
+                          and not isinstance(c.get("id"), bool)
+                          and isinstance(c.get("labors"), list)
+                          and c.get("profession")
+                          not in _NONWORKING_PROFESSIONS]
+                return stress_block_holds(
+                    str(record.get("reason")), s["citizen_list"],
+                    candidates=_cands)
+            return stress_block_holds(
+                str(record.get("reason")), s["citizen_list"])
         return True
 
     def _prune_failures(self, state: dict[str, Any],
@@ -1897,7 +2015,8 @@ class Planner:
         entrance that is now known, is back on the table the same
         tick. Each unblock is journalled (never silent)."""
         for key, record in list(self._failed.items()):
-            if not self._cause_still_holds(record, state, dig_site):
+            if not self._cause_still_holds(record, state, dig_site,
+                                           action=key[0]):
                 del self._failed[key]
                 action, goal_key, site = key
                 site_txt = (f" at {list(site)}" if site else "")
@@ -1923,16 +2042,28 @@ class Planner:
         and what to do instead."""
         out = []
         for (action, goal_key, site), rec in self._failed.items():
+            _reason = rec.get("reason", "")
+            from .stress import is_stress_cause
+            if is_stress_cause(_reason):
+                # LP-stress: the block lifts on recovery or a
+                # calmer dwarf, not on a retry — say so, or the
+                # model keeps proposing the dig.
+                _suggestion = (
+                    "Blocked until a miner recovers to stress "
+                    "category >= 2 or a calmer dwarf arrives. Do "
+                    "not retry the dig; brew and gather meanwhile.")
+            else:
+                _suggestion = (
+                    "Do not retry this action at this site until "
+                    "its cause clears. Work on the next goal "
+                    "instead — brew and gather while drink and "
+                    "food are low.")
             out.append({
                 "action": action,
                 "goal_key": goal_key,
                 "site": list(site) if site else None,
-                "reason": rec.get("reason", ""),
-                "suggestion": (
-                    "Do not retry this action at this site until "
-                    "its cause clears. Work on the next goal "
-                    "instead — brew and gather while drink and "
-                    "food are low."),
+                "reason": _reason,
+                "suggestion": _suggestion,
             })
         return out
 

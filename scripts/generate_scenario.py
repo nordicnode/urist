@@ -285,6 +285,403 @@ def _probe_str(state: dict) -> str:
         f"biome={state.get('biome_idx')}")
 
 
+def _finder_prelude(client: DFHackClient, df_dir: Path, wid: str,
+                    display: str, timeout: float = 30.0,
+                    tag: str = "diagnose") -> tuple[list[dict], dict]:
+    """The embark_site prelude, shared by --diagnose and the probe.
+
+    Profile, fileresult, f/l/f, scan, then 'q' to close the overlay.
+    Returns (matches, target) with target the first match (topmost,
+    then leftmost). Raises EmbarkError when the grid shows no match
+    even though fileresult counted some.
+    """
+    embark.write_profile(df_dir, dict(embark.M2_PROFILE))
+    count = embark.run_fileresult(client, df_dir, wid=wid,
+                                  display=display)
+    print(f"{tag}: fileresult count={count}", flush=True)
+    embark._keys_one(wid, display, "f", delay=0.5)
+    time.sleep(1.0)
+    embark._keys_one(wid, display, "l", delay=0.5)
+    time.sleep(1.0)
+    embark._keys_one(wid, display, "f", delay=0.5)
+    time.sleep(2.0)
+    matches: list[dict] = []
+    for _attempt in range(3):
+        matches = embark.scan_matches(client, wid, display,
+                                      timeout=timeout)
+        if matches:
+            break
+        print(f"{tag}: match grid empty (attempt {_attempt + 1}/3)",
+              flush=True)
+        time.sleep(10.0)
+    if not matches:
+        raise embark.EmbarkError(
+            "fileresult said matches but the grid showed none")
+    target = matches[0]
+    # Overlay off before the key tests (the same 'q' embark_site sends).
+    embark._keys_one(wid, display, "q", delay=0.5)
+    time.sleep(1.0)
+    state = embark.probe_embark(client, timeout=timeout)
+    print(f"{tag}: probe after overlay close: {_probe_str(state)}",
+          flush=True)
+    return matches, target
+
+
+def _probe_embark_state(client: DFHackClient, df_dir: Path, wid: str,
+                        display: str,
+                        timeout: float = 30.0) -> dict:
+    """Dump the embark screen's full state around the 'e' press.
+
+    The --diagnose battery (b2426f0) proved the sender and the rect
+    are fine and 'e' is swallowed in every form, but it never asked
+    the screen WHAT state it is in. The first probe (2026-11-29)
+    dumped the 0.47.05 fields and killed the three state
+    hypotheses: civ_idx 1 of 2 civs (a civ IS selected), every
+    in_embark_* warning false at the site, finder_state -1 (None),
+    page 0 (Biome) — the screen looks fully valid and 'e' still
+    does nothing, in any form, with Enter after it. What the first
+    probe did NOT test is the run-11 observation that the cursor
+    would not move after a failed 'e' (move_cursor_to failed 3x
+    for matches 2/3): a modal dialog swallowing input. A dialog
+    the struct cannot see is possible — the wiki's embark page says
+    the confirmation warns about nearby necromancer towers, and no
+    in_embark_* bool covers towers. So this probe adds an arrow
+    test after every key (a stuck cursor = a modal is open) and
+    tries the confirm keys a bare 'e' never tried: Return, 'y'
+    (the DF yes-confirm), Space, the other civilization, the other
+    matches, 'e' again, the Lua confirm, and Escape last (it
+    cancels a dialog, or leaves the screen). Stops at the setup
+    screen when a path works — never saves a fort or writes a
+    record.
+    """
+    def _dump(tag: str) -> dict:
+        try:
+            st = embark.probe_embark_state(client, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - diagnostic only
+            print(f"probe: {tag}: state read failed: {exc}", flush=True)
+            return {}
+        print(f"probe: {tag}: {json.dumps(st, sort_keys=True)}",
+              flush=True)
+        return st
+
+    def _screen() -> str:
+        try:
+            return embark._screen_name(client)
+        except Exception as exc:  # noqa: BLE001 - diagnostic only
+            return f"probe failed: {exc}"
+
+    def _reached_setup() -> bool:
+        try:
+            embark._wait_screen(client, embark.SCREEN_SETUP, timeout=5.0)
+            return True
+        except embark.EmbarkError:
+            return False
+
+    def _arrow_test(tag: str) -> bool:
+        """Left arrow, then Right to restore: moved = no modal.
+
+        A modal dialog swallows cursor keys, so a cursor that does
+        not move after 'e' means 'e' DID open something. The probe
+        restores the cursor with Right when it moved, so the rect
+        and the cursor stay where the test put them.
+        """
+        try:
+            before = embark.probe_embark(client, timeout=timeout)
+            c0 = (before["cursor"]["x"], before["cursor"]["y"])
+            embark._keys_fast(wid, display, "Left")
+            time.sleep(1.0)
+            after = embark.probe_embark(client, timeout=timeout)
+            c1 = (after["cursor"]["x"], after["cursor"]["y"])
+            moved = c1 != c0
+            print(f"probe: {tag}: arrow Left {c0} -> {c1} "
+                  f"moved={moved}", flush=True)
+            if moved:
+                embark._keys_fast(wid, display, "Right")
+                time.sleep(1.0)
+            return moved
+        except Exception as exc:  # noqa: BLE001 - diagnostic only
+            print(f"probe: {tag}: arrow test failed: {exc}", flush=True)
+            return False
+
+    _dump("fresh")
+    matches, target = _finder_prelude(client, df_dir, wid, display,
+                                      timeout=timeout, tag="probe")
+    print(f"probe: matches={len(matches)}, target={target}", flush=True)
+    _dump("after-finder")
+    embark.set_rect(client, wid, display, target["x"], target["y"],
+                    timeout=timeout)
+    _dump("after-set-rect")
+    # Baseline: arrows must move the cursor before 'e' (run 11 had
+    # them working at this point; the failure came after 'e').
+    _arrow_test("baseline")
+
+    # Phase 1: 'e' alone (the failing path, for the state record).
+    ui._keys(wid, display, "e")
+    time.sleep(2.0)
+    print(f"probe: after-e screen={_screen()!r}", flush=True)
+    _dump("after-e")
+    if _reached_setup():
+        print("probe: VERDICT: 'e' alone reached setup", flush=True)
+        return {"embarked": True, "how": "e"}
+    _arrow_test("after-e")
+    # Phase 2: Return — the warning confirmation's confirm key.
+    ui._keys(wid, display, "Return")
+    time.sleep(2.0)
+    print(f"probe: after-enter screen={_screen()!r}", flush=True)
+    _dump("after-enter")
+    if _reached_setup():
+        print("probe: VERDICT: 'e' + Enter reached setup", flush=True)
+        return {"embarked": True, "how": "e+enter"}
+    _arrow_test("after-enter")
+    # Phase 3: 'y' — the DF yes-confirm, for a warning window the
+    # struct cannot see (a necromancer tower has no in_embark_*).
+    ui._keys(wid, display, "y")
+    time.sleep(2.0)
+    print(f"probe: after-y screen={_screen()!r}", flush=True)
+    _dump("after-y")
+    if _reached_setup():
+        print("probe: VERDICT: 'e' + y reached setup", flush=True)
+        return {"embarked": True, "how": "e+y"}
+    _arrow_test("after-y")
+    # Phase 4: Space — the other common confirm key.
+    ui._keys(wid, display, "space")
+    time.sleep(2.0)
+    print(f"probe: after-space screen={_screen()!r}", flush=True)
+    _dump("after-space")
+    if _reached_setup():
+        print("probe: VERDICT: 'e' + Space reached setup", flush=True)
+        return {"embarked": True, "how": "e+space"}
+    _arrow_test("after-space")
+    # Phase 5: the other civilization. The screen's civ_idx is 1
+    # of 2 in S2 gen1; if that civ is the blocker, 'e' under the
+    # other civ works. The dump's civs list names each civ's
+    # entity_raw code (DWARF for a dwarven civ).
+    st = _dump("before-civ-switch")
+    civ_idx = st.get("civ_idx")
+    civ_count = st.get("available_civs_count") or 0
+    if isinstance(civ_idx, int) and civ_count >= 2:
+        other = 1 - civ_idx if civ_idx in (0, 1) else 0
+        try:
+            res = embark.set_embark_civ(client, other, timeout=timeout)
+            print(f"probe: set civ -> {res}", flush=True)
+        except Exception as exc:  # noqa: BLE001 - diagnostic only
+            print(f"probe: set civ failed: {exc}", flush=True)
+        time.sleep(1.0)
+        _dump("after-civ-switch")
+        ui._keys(wid, display, "e")
+        time.sleep(2.0)
+        print(f"probe: after-e-civ{other} screen={_screen()!r}",
+              flush=True)
+        if _reached_setup():
+            print(f"probe: VERDICT: 'e' with civ {other} reached "
+                  f"setup", flush=True)
+            return {"embarked": True, "how": f"e+civ{other}"}
+        _arrow_test(f"after-e-civ{other}")
+        try:
+            embark.set_embark_civ(client, civ_idx, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - diagnostic only
+            print(f"probe: restore civ failed: {exc}", flush=True)
+        time.sleep(1.0)
+        _dump("after-civ-restore")
+    else:
+        print(f"probe: civ switch skipped (civ_idx={civ_idx}, "
+              f"count={civ_count})", flush=True)
+    # Phases 6-7: the other matches. Match 1 (34,23) failed in
+    # every form; a site-specific blocker (a necromancer tower the
+    # struct cannot see, a bad tile) would let match 2 or 3 work.
+    for mi in (1, 2):
+        if mi >= len(matches):
+            break
+        m = matches[mi]
+        try:
+            embark.move_cursor_to(client, wid, display, m["x"], m["y"],
+                                  timeout=timeout)
+            embark.set_rect(client, wid, display, m["x"], m["y"],
+                            timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - diagnostic only
+            print(f"probe: move to match {mi + 1} failed: {exc}",
+                  flush=True)
+            continue
+        _dump(f"after-match{mi + 1}")
+        ui._keys(wid, display, "e")
+        time.sleep(2.0)
+        print(f"probe: after-e-match{mi + 1} screen={_screen()!r}",
+              flush=True)
+        if _reached_setup():
+            print(f"probe: VERDICT: 'e' at match {mi + 1} reached "
+                  f"setup", flush=True)
+            return {"embarked": True, "how": f"e+match{mi + 1}"}
+        _arrow_test(f"after-e-match{mi + 1}")
+    # Phase 8: 'e' again + Return (the first 'e' may have toggled
+    # the confirmation off instead of opening it).
+    ui._keys(wid, display, "e")
+    time.sleep(2.0)
+    _dump("after-e2")
+    ui._keys(wid, display, "Return")
+    time.sleep(2.0)
+    print(f"probe: after-e2-enter screen={_screen()!r}", flush=True)
+    if _reached_setup():
+        print("probe: VERDICT: 'e' + Enter (2nd try) reached setup",
+              flush=True)
+        return {"embarked": True, "how": "e2+enter"}
+    _arrow_test("after-e2-enter")
+    # Phase 9: the Lua confirm + Return (same matrix, other sender).
+    try:
+        embark.confirm_embark(client, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - diagnostic only
+        print(f"probe: Lua confirm failed: {exc}", flush=True)
+    time.sleep(2.0)
+    _dump("after-lua-confirm")
+    ui._keys(wid, display, "Return")
+    time.sleep(2.0)
+    print(f"probe: after-lua-enter screen={_screen()!r}", flush=True)
+    if _reached_setup():
+        print("probe: VERDICT: Lua confirm + Enter reached setup",
+              flush=True)
+        return {"embarked": True, "how": "lua+enter"}
+    _arrow_test("after-lua-enter")
+    # Phase 10: Escape LAST — it cancels a dialog, or leaves the
+    # screen for the title. If the screen changed, the run is over.
+    ui._keys(wid, display, "Escape")
+    time.sleep(2.0)
+    print(f"probe: after-escape screen={_screen()!r}", flush=True)
+    _dump("after-escape")
+    if _reached_setup():
+        print("probe: VERDICT: Escape reached setup (unexpected)",
+              flush=True)
+        return {"embarked": True, "how": "escape"}
+    _arrow_test("after-escape")
+    print("probe: VERDICT: no confirm path reached setup", flush=True)
+    return {"embarked": False, "how": None}
+
+
+def _probe_embark_matches(client: DFHackClient, df_dir: Path, wid: str,
+                          display: str,
+                          timeout: float = 30.0) -> dict:
+    """Try 'e' at every finder match in order; report per match.
+
+    Probe #4 (2026-11-29) found the split: match 1 (34,23) refuses
+    'e' in every form (no warnings, no dialog, no state change),
+    while match 2 (33,24) opens an aquifer warning dialog on 'e'
+    and 'e' + Return reaches the setup screen — but an aquifer
+    violates M2_PROFILE (Aquifer None), so match 2 is not a valid
+    S2 site. This probe tests every match the same way and records,
+    per match, the game's own warnings (in_embark_*, read after
+    'e') and whether 'e' works. An aquifer dialog is CANCELLED
+    with Escape (never confirmed — the site is out of profile),
+    then the next match is tried. A match that embarks cleanly (no
+    warnings, direct 'e' -> setup) is the fix path. Stops at the
+    first clean embark; never saves a fort or writes a record.
+    """
+    def _dump(tag: str) -> dict:
+        try:
+            st = embark.probe_embark_state(client, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - diagnostic only
+            print(f"probe: {tag}: state read failed: {exc}", flush=True)
+            return {}
+        print(f"probe: {tag}: {json.dumps(st, sort_keys=True)}",
+              flush=True)
+        return st
+
+    def _screen() -> str:
+        try:
+            return embark._screen_name(client)
+        except Exception as exc:  # noqa: BLE001 - diagnostic only
+            return f"probe failed: {exc}"
+
+    def _reached_setup() -> bool:
+        try:
+            embark._wait_screen(client, embark.SCREEN_SETUP, timeout=5.0)
+            return True
+        except embark.EmbarkError:
+            return False
+
+    def _arrow_test(tag: str) -> bool:
+        try:
+            before = embark.probe_embark(client, timeout=timeout)
+            c0 = (before["cursor"]["x"], before["cursor"]["y"])
+            embark._keys_fast(wid, display, "Left")
+            time.sleep(1.0)
+            after = embark.probe_embark(client, timeout=timeout)
+            c1 = (after["cursor"]["x"], after["cursor"]["y"])
+            moved = c1 != c0
+            print(f"probe: {tag}: arrow Left {c0} -> {c1} "
+                  f"moved={moved}", flush=True)
+            if moved:
+                embark._keys_fast(wid, display, "Right")
+                time.sleep(1.0)
+            return moved
+        except Exception as exc:  # noqa: BLE001 - diagnostic only
+            print(f"probe: {tag}: arrow test failed: {exc}", flush=True)
+            return False
+
+    _dump("fresh")
+    matches, target = _finder_prelude(client, df_dir, wid, display,
+                                      timeout=timeout, tag="probe")
+    print(f"probe: matches={len(matches)}, target={target}", flush=True)
+    warn_keys = ("in_embark_aquifer", "in_embark_salt",
+                 "in_embark_large", "in_embark_narrow",
+                 "in_embark_only_warning", "in_embark_civ_dying")
+    for mi, m in enumerate(matches):
+        if _screen() != "viewscreen_choose_start_sitest":
+            print(f"probe: match{mi + 1}: not on embark screen "
+                  f"({_screen()!r}), stopping", flush=True)
+            break
+        try:
+            embark.move_cursor_to(client, wid, display, m["x"], m["y"],
+                                  timeout=timeout)
+            embark.set_rect(client, wid, display, m["x"], m["y"],
+                            timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - diagnostic only
+            print(f"probe: match{mi + 1} {m}: move failed: {exc}",
+                  flush=True)
+            continue
+        _dump(f"match{mi + 1}")
+        ui._keys(wid, display, "e")
+        time.sleep(2.0)
+        print(f"probe: match{mi + 1} after-e screen={_screen()!r}",
+              flush=True)
+        st = _dump(f"match{mi + 1}-after-e")
+        if _reached_setup():
+            print(f"probe: VERDICT: clean embark at match {mi + 1} "
+                  f"{m}", flush=True)
+            return {"embarked": True, "how": f"e+match{mi + 1}",
+                    "match": m}
+        moved = _arrow_test(f"match{mi + 1}-after-e")
+        if not moved:
+            # A dialog is open: record the warnings, then cancel
+            # it (never confirm — an aquifer site is out of
+            # profile) and move on.
+            warns = [k for k in warn_keys if st.get(k)]
+            print(f"probe: match{mi + 1} {m}: dialog open, "
+                  f"warnings={warns} (cancelled)", flush=True)
+            ui._keys(wid, display, "Escape")
+            time.sleep(2.0)
+            if _screen() == "viewscreen_optionst":
+                # Escape opened options instead of closing the
+                # dialog; a second Escape returns to the embark
+                # screen.
+                ui._keys(wid, display, "Escape")
+                time.sleep(2.0)
+            print(f"probe: match{mi + 1} after-cancel "
+                  f"screen={_screen()!r}", flush=True)
+            continue
+        # 'e' did nothing and no dialog: retry 'e' + Return once.
+        ui._keys(wid, display, "e")
+        time.sleep(2.0)
+        ui._keys(wid, display, "Return")
+        time.sleep(2.0)
+        if _reached_setup():
+            print(f"probe: VERDICT: embark at match {mi + 1} {m} "
+                  f"on retry", flush=True)
+            return {"embarked": True,
+                    "how": f"e2+enter+match{mi + 1}", "match": m}
+        print(f"probe: match{mi + 1} {m}: 'e' refused (no dialog, "
+              f"no setup)", flush=True)
+    print("probe: VERDICT: no match embarked", flush=True)
+    return {"embarked": False, "how": None}
+
+
 def _diagnose_embark(client: DFHackClient, df_dir: Path, wid: str,
                      display: str, timeout: float = 30.0) -> dict:
     """Run the embark key/rect diagnostic battery, print verdicts.
@@ -345,38 +742,13 @@ def _diagnose_embark(client: DFHackClient, df_dir: Path, wid: str,
 
     # Prelude (the same calls embark_site makes): profile,
     # fileresult, f/l/f, scan, q.
-    embark.write_profile(df_dir, dict(embark.M2_PROFILE))
-    count = embark.run_fileresult(client, df_dir, wid=wid,
-                                  display=display)
-    print(f"diagnose: fileresult count={count}", flush=True)
-    embark._keys_one(wid, display, "f", delay=0.5)
-    time.sleep(1.0)
-    embark._keys_one(wid, display, "l", delay=0.5)
-    time.sleep(1.0)
-    embark._keys_one(wid, display, "f", delay=0.5)
-    time.sleep(2.0)
-    matches: list[dict] = []
-    for _attempt in range(3):
-        matches = embark.scan_matches(client, wid, display,
-                                      timeout=timeout)
-        if matches:
-            break
-        print(f"diagnose: match grid empty (attempt {_attempt + 1}/3)",
-              flush=True)
-        time.sleep(10.0)
-    if not matches:
-        _note("scan", False,
-              "fileresult said matches but the grid showed none")
+    try:
+        matches, target = _finder_prelude(client, df_dir, wid,
+                                          display, timeout=timeout)
+    except embark.EmbarkError as exc:
+        _note("scan", False, str(exc))
         return verdicts
     _note("scan", True, f"{len(matches)} match(es), first {matches[0]}")
-    target = matches[0]
-
-    # Overlay off before the key tests (the same 'q' embark_site sends).
-    embark._keys_one(wid, display, "q", delay=0.5)
-    time.sleep(1.0)
-    state = embark.probe_embark(client, timeout=timeout)
-    print(f"diagnose: probe after overlay close: {_probe_str(state)}",
-          flush=True)
 
     def _cursor(st: dict) -> tuple[int, int]:
         c = st.get("cursor", {})
@@ -527,6 +899,20 @@ def main(argv: list[str] | None = None) -> int:
                     "embarking; prints one PASS/FAIL line per test "
                     "and exits 0 without saving a fort or writing "
                     "a record")
+    ap.add_argument("--probe-embark-state", action="store_true",
+                    help="stop on the embark screen and dump the "
+                    "screen's full state (finder/confirm/warnings/"
+                    "civ) around the 'e' press, testing the confirm "
+                    "paths a bare 'e' never tried ('e' + Return, "
+                    "Lua confirm + Return); exits 0 without saving "
+                    "a fort or writing a record")
+    ap.add_argument("--probe-embark-matches", action="store_true",
+                    help="stop on the embark screen and try 'e' at "
+                    "every finder match in order, recording the "
+                    "game's own warnings per match and cancelling "
+                    "any warning dialog; stops at the first clean "
+                    "embark; exits 0 without saving a fort or "
+                    "writing a record")
     args = ap.parse_args(argv)
 
     registry = ev.load_scenarios()
@@ -627,6 +1013,16 @@ def main(argv: list[str] | None = None) -> int:
                 for name, verdict in verdicts.items():
                     print(f"diagnose:   {name}: {verdict}", flush=True)
                 return 0
+            if args.probe_embark_state:
+                result = _probe_embark_state(client, df_dir, wid,
+                                             args.display)
+                print(f"probe: result: {result}", flush=True)
+                return 0
+            if args.probe_embark_matches:
+                result = _probe_embark_matches(client, df_dir, wid,
+                                               args.display)
+                print(f"probe: result: {result}", flush=True)
+                return 0
             fort = embark.embark_site(
                 client, df_dir, wid, args.display,
                 profile=dict(embark.M2_PROFILE))
@@ -674,6 +1070,12 @@ def main(argv: list[str] | None = None) -> int:
         "season": fort.get("season"),
         "year_tick": fort.get("year_tick"),
         "paused": fort.get("paused"),
+        # Warnings the embark dialog carried that were confirmed
+        # (not forbidden by the profile) — S2 gen1's site (34,23)
+        # is salt water, which the game flags and the profile does
+        # not forbid. Recorded, not hidden, so a later reader can
+        # tell the site was warned. Not an AGREE_FIELDS member.
+        "warnings_confirmed": fort.get("warnings_confirmed", []),
         "save": str(dest.relative_to(HARNESS)),
         "harness_commit": ev.current_harness_commit(),
         "generated_at": datetime.now(timezone.utc).isoformat(),

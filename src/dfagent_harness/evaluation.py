@@ -560,7 +560,7 @@ def compute_score_v2(run_log: str | Path,
     dip_value, dip_reason = diplomacy_score()
     new_milestones, milestone_reasons = milestones_v2_from_log(
         run, events_path=events_path)
-    v1_milestones = milestones_from_log(run)
+    v1_milestones = milestones_from_log(run, events_path=events_path)
     all_milestones = set(v1_milestones) | new_milestones
     dimensions_v2: dict[str, Optional[float]] = dict(v1.dimensions)
     dimensions_v2.update({

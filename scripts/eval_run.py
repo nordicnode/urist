@@ -40,6 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import evaluation as ev  # noqa: E402
+from dfagent_harness import year_tier as yt  # noqa: E402
 from dfagent_harness.freepi import DEFAULT_MODEL as FREEPI_MODEL  # noqa: E402
 from dfagent_harness.freeinference import (  # noqa: E402
     DEFAULT_MODEL as FREEINFERENCE_MODEL)
@@ -98,6 +99,33 @@ def _estimate_hours(tier: str) -> float:
     return runs * spec["days"] * SECONDS_PER_DAY / 3600.0
 
 
+def _build_manifest(log_path, scenario_id, tier, repeat, commit):
+    """Build the run manifest, dispatching on tier: the year tier
+    builds the year manifest (base manifest + ``year`` block) via
+    year_tier; every other tier uses evaluation.build_manifest.
+    Raises ValueError from score_year_run when the log is not a
+    year run (days_planned != 336)."""
+    if tier == "year":
+        return yt.build_year_manifest(
+            log_path, scenario_id=scenario_id, repeat=repeat,
+            harness_commit=commit)
+    return ev.build_manifest(
+        log_path, scenario_id=scenario_id, tier=tier,
+        repeat=repeat, harness_commit=commit)
+
+
+def _write_manifest(log_path, scenario_id, tier, repeat, commit):
+    """Write the manifest next to the log; returns its path. Year
+    manifests are <log>.year-manifest.json."""
+    if tier == "year":
+        return yt.write_year_manifest(
+            log_path, scenario_id=scenario_id, repeat=repeat,
+            harness_commit=commit)
+    return ev.write_manifest(
+        log_path, scenario_id=scenario_id, tier=tier,
+        repeat=repeat, harness_commit=commit)
+
+
 def cmd_plan(args) -> int:
     registry = ev.load_scenarios()
     by_id = {s["id"]: s for s in registry["scenarios"]}
@@ -151,11 +179,21 @@ def cmd_replay(args) -> int:
     manifests = []
     for i, log in enumerate(args.logs):
         repeat = i + 1
-        manifest = ev.build_manifest(
-            log, scenario_id=args.scenario, tier=args.tier,
-            repeat=repeat, harness_commit=_harness_commit())
+        try:
+            manifest = _build_manifest(
+                log, args.scenario, args.tier, repeat,
+                _harness_commit())
+        except ValueError as e:
+            # A year replay of a non-year log (or vice versa):
+            # the manifest builder refuses rather than scoring
+            # a log as the wrong tier.
+            print(f"{log}: not a {args.tier} run ({e})",
+                  file=sys.stderr)
+            return 2
         manifest["manifest_path"] = str(
-            Path(str(log) + ".manifest.json"))
+            Path(str(log) + (".year-manifest.json"
+                             if args.tier == "year"
+                             else ".manifest.json")))
         manifest["harness_version"] = _harness_commit()
         manifests.append(manifest)
         v2 = manifest["score_v2"]
@@ -172,10 +210,8 @@ def cmd_replay(args) -> int:
                  if manifest['efficiency']['cost_usd'] is not None
                  else ""))
         if args.write_manifests:
-            ev.write_manifest(log, **{
-                "scenario_id": args.scenario, "tier": args.tier,
-                "repeat": repeat,
-                "harness_commit": _harness_commit()})
+            _write_manifest(log, args.scenario, args.tier, repeat,
+                            _harness_commit())
     _print_suite_stats(entries)
     if args.record:
         lb = Leaderboard(args.db or default_scores_db_path())
@@ -395,12 +431,23 @@ def cmd_run(args) -> int:
                         "attempt": attempt, "reason": "driver exit "
                         f"{rc}"})
                     continue
-                manifest = ev.build_manifest(
-                    log_path, scenario_id=scenario_id, tier=args.tier,
-                    repeat=repeat, harness_commit=commit)
-                manifest_path = ev.write_manifest(
-                    log_path, scenario_id=scenario_id, tier=args.tier,
-                    repeat=repeat, harness_commit=commit)
+                try:
+                    manifest = _build_manifest(
+                        log_path, scenario_id, args.tier, repeat,
+                        commit)
+                except ValueError as e:
+                    # The driver ran the wrong length for the tier
+                    # (days_planned != tier days): discard like any
+                    # other invalid run and rerun, up to 3 attempts.
+                    print(f"{scenario_id} r{repeat}: discarded "
+                          f"(not a {args.tier} run: {e})",
+                          file=sys.stderr)
+                    suite_log["discarded_reruns"].append({
+                        "scenario": scenario_id, "repeat": repeat,
+                        "attempt": attempt, "reason": str(e)})
+                    continue
+                manifest_path = _write_manifest(
+                    log_path, scenario_id, args.tier, repeat, commit)
                 manifest["manifest_path"] = str(manifest_path)
                 if manifest["validity"] == "discarded":
                     print(f"{scenario_id} r{repeat}: discarded "
@@ -412,14 +459,20 @@ def cmd_run(args) -> int:
                         "reason": manifest["validity_reason"]})
                     continue
                 lb.record_eval(manifest)
-                suite_log["runs"].append({
+                run_entry = {
                     "scenario": scenario_id, "repeat": repeat,
                     "attempt": attempt, "run_log": str(log_path),
                     "manifest": str(manifest_path),
                     "validity": manifest["validity"],
                     "composite_v1": manifest["score_v1"]["composite"],
                     "composite_v2": manifest["score_v2"]
-                    ["composite_v2"]})
+                    ["composite_v2"]}
+                if "year" in manifest:
+                    # The year block rides into the suite log so a
+                    # year suite is auditable without re-reading
+                    # each manifest.
+                    run_entry["year"] = manifest["year"]
+                suite_log["runs"].append(run_entry)
                 print(f"{scenario_id} r{repeat}: v1 "
                       f"{manifest['score_v1']['composite']:.1f} "
                       f"validity={manifest['validity']}")

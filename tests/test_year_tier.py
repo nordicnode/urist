@@ -618,12 +618,18 @@ class TestScoreYearRun(unittest.TestCase):
                               "first mood resolved",
                               "first siege/ambush",
                               "first winter survived"])
-            # Year milestones are NOT folded into v1: the v1
-            # milestone bonus counts only what v1 detected.
+            # Year milestones ARE folded into v1 (wired 2026-11-29):
+            # the v1 milestone set now includes them, at +2 each.
             self.assertEqual(
                 scored["year_milestone_bonus_would_be"], 8.0)
-            self.assertNotIn("first migrant wave",
-                             scored["score_v1"]["milestones"])
+            self.assertIn("first migrant wave",
+                          scored["score_v1"]["milestones"])
+            self.assertIn("first siege/ambush",
+                          scored["score_v1"]["milestones"])
+            self.assertIn("first winter survived",
+                          scored["score_v1"]["milestones"])
+            self.assertIn("first mood resolved",
+                          scored["score_v1"]["milestones"])
             self.assertEqual(
                 scored["year_evidence"]["invasion_events"], 1)
             self.assertIn("manifest", scored)

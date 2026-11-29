@@ -89,6 +89,24 @@ mirrors the season tier's shape exactly, at a different length.
 
 ## Shared-file changes the coordinator must make
 
+WIRED 2026-11-29 (coordinator commit; gate + re-score live proof
+in the coordinator log). What landed: (1) `scripts/eval_run.py`
+`run` + `replay` build the year manifest for tier year via
+`_build_manifest`/`_write_manifest` (year manifests are
+`<log>.year-manifest.json`; the `year` block is carried into the
+suite log; a non-year log replayed as year fails cleanly with
+"not a year run"); (2) the four detectable year milestones are
+folded into `scoring.milestones_from_log` at +2 each, cap +10
+(via `year_milestones_from_log`, deferred import — year_tier
+imports scoring at module level; `compute_score` and the v2 path
+pass `events_path` through so the siege detector sees the
+journal); the 14 verified 1-day runs re-scored after the fold,
+composites unchanged; (3) `docs/EVALUATION.md` Phase 3 status
+updated. The driver run_end reason mapping was NOT touched, per
+the 20:55 UTC decision. The year module's "would-be bonus" note
+now says the bonus is folded into v1; the field name is kept
+for manifest-shape stability.
+
 1. **`scripts/eval_run.py` — wire the year manifest into `run`
    and `replay`.** For tier year, build the manifest with
    `year_tier.build_year_manifest` (tier="year") instead of

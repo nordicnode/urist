@@ -26,10 +26,10 @@ What it deliberately does NOT do:
   the v1 milestone set exactly as scoring.milestones_from_log
   defines it. The year milestones detected here (first migrant
   wave, first siege/ambush, first winter survived, first mood
-  resolved) are reported separately, with the bonus they WOULD
-  add, and are NOT folded into the v1 composite. Folding them in
-  is a scoring.py change for the coordinator (named in
-  INTEGRATION-R2-6-year.md).
+  resolved) ARE folded into the v1 composite (wired 2026-11-29:
+  milestones_from_log calls year_milestones_from_log, +2 each,
+  total milestone bonus capped at +10) and are reported
+  separately here with their standalone bonus, for audit.
 - It does NOT push anything into the snapshot. Evaluation pushes
   nothing into a running model (EVALUATION.md Model presentation:
   showing a live score would steer the model toward the metric
@@ -389,9 +389,8 @@ def year_validity(run: dict[str, Any]) -> tuple[str, str]:
 # where the evidence now exists. Conservative, like the v1
 # detectors: positive evidence only, never a queue, never a claim
 # before the system exists. These are reported as year_milestones
-# and are NOT folded into the v1 composite (scoring.py owns the v1
-# milestone set; the coordinator change is named in
-# INTEGRATION-R2-6-year.md).
+# and ARE folded into the v1 composite (scoring.milestones_from_log
+# calls year_milestones_from_log, wired 2026-11-29).
 
 _MOOD_RE = re.compile(r"^\s+(.+?) \([^)]*\) .*\| mood ([^|\s]+)",
                       re.MULTILINE)
@@ -879,13 +878,14 @@ def score_year_run(run_log: str | Path,
     be a lie, not a comparison. The v1 composite is computed by
     scoring.compute_score exactly as the day tier computes it;
     the v2 score and run summary come from the same layer. The
-    year layer adds: year milestones (reported separately, with
-    the bonus they would add — NOT folded into v1), year
-    validity (the driver-gap-aware rule), the wall-clock
-    estimate vs actual, and the season-baseline comparison when
-    a baseline is supplied. The base manifest is included under
-    "manifest" so build_year_manifest can enrich it without
-    recomputing anything.
+    year layer adds: year milestones (folded into the v1
+    composite via scoring.milestones_from_log, +2 each, cap +10;
+    reported separately here with their standalone bonus for
+    audit), year validity (the driver-gap-aware rule), the
+    wall-clock estimate vs actual, and the season-baseline
+    comparison when a baseline is supplied. The base manifest is
+    included under "manifest" so build_year_manifest can enrich
+    it without recomputing anything.
     """
     run = parse_run_log(run_log)
     days_planned = run.get("days_planned")
@@ -967,10 +967,11 @@ def score_year_run(run_log: str | Path,
         "year_milestone_reasons": reasons,
         "year_milestone_bonus_would_be": round(would_be_bonus, 1),
         "year_milestone_note": (
-            "year milestones are reported separately and are NOT "
-            "folded into the v1 composite: the v1 milestone set is "
-            "frozen in scoring.milestones_from_log, and folding "
-            "them in is a scoring.py change for the coordinator"),
+            "year milestones are folded into the v1 composite "
+            "(scoring.milestones_from_log, +2 each, total "
+            "milestone bonus capped at +10); this field is "
+            "milestone_bonus() of the year milestones alone, not "
+            "the marginal contribution when the cap binds"),
         "year_evidence": evidence,
         "wall_clock": wall,
         "season_baseline_comparison": comparison,

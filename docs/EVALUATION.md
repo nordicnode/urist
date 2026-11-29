@@ -33,7 +33,13 @@ before it is relied on.
   logs: median 91.8, IQR 91.7-91.8, survival 100%), `run`
   (live, gated by --allow-live; refuses non-S0/unverified
   scenarios), `leaderboard`, `baselines` (live, via the
-  supervisor reload protocol below). No live suite has run yet;
+  supervisor reload protocol below). Year tier wired 2026-11-29:
+  `run` + `replay` build the year manifest for tier year (with
+  the `year` block carried into the suite log), and the four
+  detectable year milestones are folded into
+  `scoring.milestones_from_log` at +2 each, cap +10 — the 14
+  verified 1-day runs re-scored after the fold, composites
+  unchanged (0 of 14 moved). No live suite has run yet;
   that waits for main-chat scheduling.
 - **Phase 4 (v2 metrics): PARTIAL.** Expansion lands now
   (breadth of use from logged actions; both real runs score 12.5,

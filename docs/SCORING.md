@@ -22,7 +22,7 @@ cannot win.
 | growth      | 5      | Population change, workshops built, beds/rooms completed |
 | competence  | 10     | Idle ticks, failed actions, repeated failures, model reliability, suggestion handling |
 | threats     | 5      | Dwarves lost to hostiles |
-| milestones  | +2 each (cap +10) | First brew, first bed, first farm, first trade, first mood resolved |
+| milestones  | +2 each (cap +10) | First brew, first bed, first migrant wave, first siege/ambush, first winter survived, first mood resolved, first farm, first trade |
 
 The composite is the weighted sum (0–100) plus the milestone bonus,
 capped at 100.
@@ -66,7 +66,8 @@ capped at 100.
   threat and surviving it with no losses scores 100 — the dimension
   measures what threats cost, not whether any appeared.
 - **Milestones.** +2 each (cap +10): first brew, first bed, first
-  farm, first trade, first mood resolved. See "Milestone detection"
+  migrant wave, first siege/ambush, first winter survived, first
+  mood resolved, first farm, first trade. See "Milestone detection"
   below for what counts as evidence.
 
 ### Where each number comes from
@@ -140,11 +141,26 @@ A milestone counts only on positive evidence, never on a queue:
 - **First bed:** a make_bed was queued successfully AND a later
   snapshot shows a BED item available to place (`have ≥ 1` on the
   material-awareness line).
-- **First farm / first trade / first mood resolved:** not yet
-  detectable from the log (no plant action, no trade event, no mood
-  event in the harness) — always False, documented here. They
-  become detectable when those systems land; the code must not claim
-  them before then.
+- **First migrant wave:** 2+ `citizen_new` events inside one
+  in-game season in the daemon events journal, or, with no
+  journal, a citizen count that grew by 2+ across the run (a
+  single new citizen is a birth or a lone arrival, never a wave).
+- **First siege/ambush:** an `invasion` event in the journal, or
+  3+ distinct hostile units inside one in-game season. A lone
+  hostile is an animal or a thief, never a siege. Not detectable
+  without the events journal — the run log never lists hostiles.
+- **First winter survived:** a `season_change` to winter followed
+  by spring (or a new-year event) in the journal, or, with no
+  journal, the run crossing into a new in-game year with the fort
+  still alive (citizens_end > 0, or a completion run_end reason).
+- **First mood resolved:** a dwarf seen with an active mood in an
+  earlier snapshot, then seen with `mood none` in a later snapshot
+  while still listed (alive). A dwarf that vanishes from the
+  snapshots is not counted — it may have died.
+- **First farm / first trade:** not yet detectable from the log
+  (no plant action, no trade event in the harness) — always False,
+  documented here. They become detectable when those systems land;
+  the code must not claim them before then.
 
 ## Suggestion matching
 
@@ -300,11 +316,10 @@ abstract world artifacts). The scores themselves are read after
 the run ends, from scores.db via scripts/score_run.py: one row
 per scored run. There is no live scoring route, and there must
 not be one during a run. The milestone detection (§Milestone
-detection) is conservative by design: first farm, first trade,
-and first mood resolved are always False until those systems
-land and the events exist. The code must not claim them before
-then, and the presentation never shows a milestone the harness
-cannot detect.
+detection) is conservative by design: first farm and first trade
+are always False until those systems land and the events exist.
+The code must not claim them before then, and the presentation
+never shows a milestone the harness cannot detect.
 
 ### Briefing: none from this layer
 

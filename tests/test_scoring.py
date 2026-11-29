@@ -345,6 +345,79 @@ class TestParseRunLog(unittest.TestCase):
             self.assertEqual(milestones_from_log(run), {"first brew"})
 
 
+class TestYearMilestoneFold(unittest.TestCase):
+    """R2-6 year-tier fold (wired 2026-11-29): the four detectable
+    year milestones count in milestones_from_log at +2 each
+    (total milestone bonus capped at +10 by milestone_bonus)."""
+
+    def test_migrant_wave_from_citizen_counts(self):
+        run = {"actions": [], "snapshots": [],
+               "citizens_start": 7, "citizens_end": 10}
+        self.assertEqual(milestones_from_log(run),
+                         {"first migrant wave"})
+
+    def test_single_arrival_is_not_a_wave(self):
+        run = {"actions": [], "snapshots": [],
+               "citizens_start": 7, "citizens_end": 8}
+        self.assertEqual(milestones_from_log(run), set())
+
+    def test_winter_survived_from_log(self):
+        run = {"actions": [], "snapshots": [],
+               "date": "125-04-01", "start_tick": 0,
+               "run_end": {"tick": 403200, "reason": "day complete"},
+               "citizens_end": 7}
+        self.assertEqual(milestones_from_log(run),
+                         {"first winter survived"})
+
+    def test_short_run_survives_no_winter(self):
+        run = {"actions": [], "snapshots": [],
+               "date": "125-04-01", "start_tick": 0,
+               "run_end": {"tick": 1200, "reason": "day complete"},
+               "citizens_end": 7}
+        self.assertEqual(milestones_from_log(run), set())
+
+    def test_mood_resolved_from_snapshots(self):
+        line = ("  Urist McDwarf (Miner, 42y, F) Idle @ (94, 107, 175)"
+                " | stress 0/6 (lvl 0) | hunger 100 thirst 100 sleep 0"
+                " | mood {mood} | wounds 0 | needs: none")
+        run = {"actions": [], "snapshots": [
+            {"tick_no": 1,
+             "text": "Stocks: drink 38, food 32.\n"
+                     + line.format(mood="Fey")},
+            {"tick_no": 2,
+             "text": "Stocks: drink 38, food 32.\n"
+                     + line.format(mood="none")},
+        ]}
+        self.assertEqual(milestones_from_log(run),
+                         {"first mood resolved"})
+
+    def test_mood_vanished_is_not_resolved(self):
+        line = ("  Urist McDwarf (Miner, 42y, F) Idle @ (94, 107, 175)"
+                " | stress 0/6 (lvl 0) | hunger 100 thirst 100 sleep 0"
+                " | mood {mood} | wounds 0 | needs: none")
+        run = {"actions": [], "snapshots": [
+            {"tick_no": 1,
+             "text": "Stocks: drink 38, food 32.\n"
+                     + line.format(mood="Fey")},
+        ]}
+        self.assertEqual(milestones_from_log(run), set())
+
+    def test_siege_needs_events_journal(self):
+        # No journal: a siege is not detectable from the log alone.
+        run = {"actions": [], "snapshots": []}
+        self.assertEqual(milestones_from_log(run), set())
+        # With an invasion event inside the run window: detected.
+        with tempfile.TemporaryDirectory() as d:
+            events = Path(d) / "events.jsonl"
+            events.write_text(json.dumps(
+                {"type": "invasion", "tick": 200000}) + "\n")
+            run = {"actions": [], "snapshots": [], "start_tick": 0,
+                   "run_end": {"tick": 403200}}
+            self.assertEqual(
+                milestones_from_log(run, events_path=events),
+                {"first siege/ambush"})
+
+
 class TestComputeScore(unittest.TestCase):
     def test_synthetic_run(self):
         with tempfile.TemporaryDirectory() as d:

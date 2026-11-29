@@ -518,7 +518,9 @@ def repeated_failures(actions: list[dict[str, Any]]) -> int:
     return sum(c - 1 for c in counts.values() if c >= 2)
 
 
-def milestones_from_log(run: dict[str, Any]) -> set[str]:
+def milestones_from_log(run: dict[str, Any],
+                         events_path: str | Path | None = None
+                         ) -> set[str]:
     """Milestones achievable from the run log alone. Conservative:
     a milestone counts only on positive evidence, never on a queue.
     - first brew: a brew was queued AND drink rose across the run's
@@ -526,11 +528,21 @@ def milestones_from_log(run: dict[str, Any]) -> set[str]:
       pulls it down, so a net rise means brewing outpaced drinking).
     - first bed: a make_bed was queued AND a later snapshot shows a
       BED item available to place (have >= 1).
-    - first farm / first trade / first mood resolved: not yet
-      detectable from the log (no plant action, no trade event, no
-      mood event in the harness) — always False, documented in
-      docs/SCORING.md. They become detectable when those systems
-      land; the code must not claim them before then."""
+    - first migrant wave / first siege/ambush / first winter
+      survived / first mood resolved: the year-tier milestones
+      (year_tier.year_milestones_from_log), folded in 2026-11-29
+      per the R2-6 wiring decision (+2 each, total milestone bonus
+      capped at +10 by milestone_bonus). Migrant wave and winter
+      are detectable from the log alone (citizen counts, dates);
+      siege needs the daemon events journal (no journal, no siege
+      — the log never lists hostiles); mood reads the snapshot
+      mood lines (a dwarf seen in a mood, later seen with it
+      cleared while still listed).
+    - first farm / first trade: not yet detectable from the log
+      (no plant action, no trade event in the harness) — always
+      False, documented in docs/SCORING.md. They become detectable
+      when those systems land; the code must not claim them
+      before then."""
     achieved: set[str] = set()
     actions = run.get("actions") or []
     snapshots = run.get("snapshots") or []
@@ -554,6 +566,17 @@ def milestones_from_log(run: dict[str, Any]) -> set[str]:
             if have is not None and have >= 1:
                 achieved.add("first bed")
                 break
+    # Year-tier milestones (R2-6 fold). The import is deferred:
+    # year_tier imports scoring at module level, so a top-level
+    # import here would cycle; at call time both modules are
+    # loaded. The detectors are the year module's own — no
+    # duplication, and a 1-day run detects none of them (no
+    # migrant wave, no siege, no winter, no mood in the verified
+    # 1-day runs; re-scored 2026-11-29, composites unchanged).
+    from .year_tier import year_milestones_from_log
+    year_achieved, _reasons = year_milestones_from_log(
+        run, events_path=events_path)
+    achieved |= year_achieved
     return achieved
 
 
@@ -730,7 +753,7 @@ def compute_score(run_log: str | Path,
     w_end = wealth_end if wealth_end is not None else run.get("wealth_end")
     wealth_known = w_start is not None and w_end is not None
 
-    milestones = milestones_from_log(run)
+    milestones = milestones_from_log(run, events_path=events_path)
     dimensions = {
         "survival": survival_score(days_lasted, days_planned),
         "lives": lives_score(deaths),

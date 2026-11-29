@@ -63,7 +63,12 @@ Wired in:
   `dwarfmode/Default`, the tick runs `dialogs.advance` instead of
   the old keystroke `dismiss_dialog`. Cleared screens are journalled
   as `dialog_dismissed` (with the audit); a refused screen is
-  journalled as `dialog_blocked` and the tick is skipped. This
+  journalled as `dialog_blocked` and the tick is skipped. When
+  `advance()` returns `game_over=true` (an export_region screen was
+  cleared — LP-16), the daemon is to log a `game_over` event and
+  stop the loop cleanly instead of ticking on; that wiring is still
+  pending and is the coordinator's (see
+  `INTEGRATION-lp16-export-region.md`). This
   replaces the `DIALOG_KEYS` keystroke path entirely.
 - **HTTP** (`POST /v1/control/advance`): runs the advance check on
   the daemon's client and returns the result dict; cleared/refused
@@ -86,6 +91,7 @@ unknown modal is never dismissed.
 | `textviewer` | yes | Announcement/help text; closing it commits nothing. Proven live. |
 | `topicmeeting` | **no** (plain dismiss) — resolvable via `resolve_topicmeeting()` | Liaison meeting; plain `screen.dismiss` re-creates it every tick. Resolved programmatically by jumping the dipscript to its farewell step (see below). Proven live 2026-11-27; no keypress used. |
 | `announcelist` | yes | Announcements list; closing it commits nothing. |
+| `export_region` | yes | Game-over region-export prompt; the fort is already dead, dismissing skips the optional Legends export files and commits nothing about the fort. `advance()` also returns `game_over=true` when it clears one, so the daemon can stop the loop cleanly (LP-16, not yet proven live — see below). |
 | anything else | **no** | Unknown or game-committing; named and returned as a failure. |
 
 Verified live 2026-11-26:
@@ -192,6 +198,93 @@ this live case:
   frozen clock. **Every watch must verify the tick advances; a
   0-job reading with a frozen tick proves nothing.** See
   docs/FARMING.md and the coordinator log (2026-11-27).
+
+## The game-over export screen (LP-16 — implemented, NOT yet proven live)
+
+Found live 2026-11-29 ~17:35 UTC, at the fort's fall. Daemon
+events 2810/2811: it dismissed a textviewer into focus
+`export_region`, then logged `dialog_blocked` — "blocking modal
+'export_region' is unknown (focus 'export_region' is not in the
+dialog allowlist)". The game-over flow opens export_region and the
+dialog handler had no route for it, so the tick loop stalled on the
+modal (last completed tick 158848; the game kept simulating to the
+death at 164456 while the daemon could not act). The game
+eventually reached the title screen on its own.
+
+**What it is.** `viewscreen_export_regionst`, focus
+`export_region` — confirmed present in the installed DFHack
+0.47.05-r8 build (`libdfhack.so` vtable plus its `T_state` enum
+and `T_units_progress` substruct). It is the screen the game-over
+flow opens after the fall announcement (the textviewer the daemon
+had just dismissed): a state machine (prompt → exporting, with
+per-unit progress → done) that offers to write the region's
+Legends export files — world history, sites & pops, and map
+bitmaps (the `region1-00306-01-01-world_*.txt/.bmp` files in the
+DF root are that export's output). It appears only once the fort
+has fallen: the fall is decided before the screen opens.
+
+**What dismiss does.** `dfhack.screen.dismiss` only marks the
+screen for removal when the game enters its event loop; it never
+runs the screen's input/feed handler, so it never chooses
+"export" — dismissing is declining the export. The screen is not
+a scripted conversation (unlike topicmeeting/dipscript), so
+nothing re-creates it once dismissed; underneath it is the title
+screen (focus `title`, already a NON_MODAL prefix), which is
+exactly where the incident observed the game ending up on its own.
+
+**Why dismissing is safe under the dialog rule.** The rule is
+that a modal whose only option is game-committing must be NAMED
+and returned as a failure, never chosen for the player.
+Dismissing export_region chooses nothing about the fort — the
+fort is already dead. The only thing at stake is the optional
+export files, and those have no harness consumer: the diary and
+journal record the fort's story from live state, and no harness
+code reads `world_history.txt`, `world_sites_and_pops.txt`, or
+the map bitmaps. The export is also regenerable: the save
+folder's `world.sav` keeps all world data, and Legends-mode
+`exportlegends` regenerates the same class of files from it.
+Skipping the export is therefore a documented trade-off, not a
+game-committing choice.
+
+**Caveat (residual risk, stated, not hidden).** The export only
+starts on an explicit menu choice, and no harness path ever makes
+that choice — so in the autonomous flow the daemon can only meet
+this screen in its prompt state, where dismiss is a plain
+decline. If a human chose Export first and the daemon then met
+the screen mid-export, a dismiss could leave partial export
+files on disk (the save itself is untouched — the export writes
+separate files). That case is outside the autonomous flow; the
+live-proof bar below checks the title screen is reached, which
+is the prompt-state outcome.
+
+**Design choice: (a) dismiss + `game_over` flag, not (b) stop
+on sight.** Pure (b) — treat the game-over flow as terminal and
+stop the loop when export_region is seen, without dismissing —
+was rejected: it leaves the modal up and relies on the incident's
+observation that "the game eventually reached the title screen
+on its own", which is evidence, not a mechanism the harness
+controls; and it would need daemon-side changes this track must
+not make, so it would deliver no behavior change at all. Plain
+(a) alone was also rejected: dismissing without a signal fixes
+the stall but leaves the daemon spinning no-fort ticks on the
+title screen forever (`title` is in `NO_FORT_FOCI`, so every
+tick prints "no fort loaded" and skips). The implemented hybrid
+dismisses by the proven textviewer mechanism (same code path, no
+new Lua, no keypress) and returns `game_over=true` from
+`advance()` whenever an export_region screen was cleared, so the
+daemon can log a `game_over` event and stop the loop cleanly.
+The daemon wiring is the coordinator's — see
+`INTEGRATION-lp16-export-region.md` in the worktree root.
+
+**Live-proof bar (UNVERIFIED — the coordinator's call, against
+a real game-over screen; do NOT manufacture one — there is no
+spare fort to kill).** With the daemon running against a fort
+that genuinely falls: the daemon dismisses export_region, the
+focus reaches the title screen, the journal carries a
+`game_over` event (after the coordinator's daemon wiring), and
+the daemon stops ticking instead of logging `dialog_blocked` or
+spinning no-fort ticks. Until that runs, LP-16 stays OPEN and
+this section stays marked UNVERIFIED.
 
 ## What did NOT work (recorded so it is not retried)
 

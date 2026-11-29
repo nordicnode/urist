@@ -70,6 +70,31 @@ from .trading import describe_liaison_meeting
 #     resolve_topicmeeting() instead of refusing; the allowlist
 #     entry stays "undismissable" only in the plain-dismiss sense.
 #   announcelist: the announcements list. Dismissing closes it.
+#   export_region: the game-over region-export prompt
+#     (viewscreen_export_regionst, focus "export_region"). It opens
+#     only after the fort has fallen, offering to write the region's
+#     Legends export files (world history / sites & pops / maps —
+#     the region1-*-world_*.txt/.bmp files in the DF root). The fort
+#     is already dead when it appears, so dismissing it commits
+#     nothing about the fort: dfhack.screen.dismiss only marks the
+#     screen for removal and never runs its input handler, so no
+#     export is chosen — dismissing is declining the export. The
+#     export has no harness consumer (the diary/journal record the
+#     fort's story from live state; nothing reads the export files)
+#     and it is regenerable (the save's world.sav keeps all world
+#     data; Legends-mode exportlegends regenerates the same files),
+#     so skipping it loses nothing the harness uses. The screen is
+#     not a scripted conversation (unlike topicmeeting), so nothing
+#     re-creates it once dismissed; underneath it is the title
+#     screen (focus "title", already NON_MODAL). Caveat, see
+#     DIALOGS.md: the export only starts on an explicit menu choice
+#     and no harness path ever makes that choice, so the daemon can
+#     only meet this screen in its prompt state; dismissing it
+#     mid-export (a human having chosen Export first) could leave
+#     partial export files. advance() therefore also returns
+#     game_over=True whenever it clears an export_region screen, so
+#     the daemon can stop the loop cleanly instead of spinning
+#     no-fort ticks on the title screen (LP-16).
 # Undismissable = refusing to dismiss; the caller names the screen
 # and returns it as a failure. These are screens where closing
 # without choosing would either commit the game or lose state, or
@@ -80,6 +105,7 @@ ALLOWLIST: dict[str, tuple[bool, str]] = {
     "textviewer": (True, "announcement/help text; closing it commits nothing"),
     "topicmeeting": (False, "liaison meeting; plain screen.dismiss re-creates it every tick — use resolve_topicmeeting() (dipscript jump to the farewell step, proven live 2026-11-27); see DIALOGS.md"),
     "announcelist": (True, "announcements list; closing it commits nothing"),
+    "export_region": (True, "game-over region-export prompt; the fort is already dead, dismissing skips the optional Legends export files and commits nothing about the fort; advance() also flags game_over so the daemon can stop the loop cleanly; see DIALOGS.md (LP-16)"),
 }
 
 # Focus strings that are NOT modals at all (the game is playable).
@@ -100,8 +126,10 @@ def classify_focus(focus: str | None) -> tuple[str, bool, str]:
     without choosing would commit the game or lose state) and
     screens where dismissal does not work at all (the screen
     re-creates); both are refused and named, never dismissed.
+    A non-string focus (untrusted Lua JSON can return anything) is
+    "unknown", never matched — the prefix match below is str-only.
     """
-    if not focus:
+    if not isinstance(focus, str) or not focus:
         return ("unknown", False, "no focus string")
     for prefix in NON_MODAL_PREFIXES:
         if focus.startswith(prefix):
@@ -274,19 +302,29 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
 
     Returns a dict: ok (bool), cleared (list of audit dicts, one per
     screen dismissed), blocked_by (the focus string that could not be
-    cleared, or None), reason. ``ok`` is False when a blocking screen
-    is game-committing or unknown (refused) or when a dismiss did not
-    remove the screen within ``max_rounds`` rounds. A refused trade
+    cleared, or None), reason, and game_over (bool — True only when
+    an export_region screen was cleared: the fort has fallen and the
+    game-over flow was dismissed, so the caller should stop the loop
+    cleanly instead of ticking on; LP-16 hook, dialogs.py side only —
+    the daemon wiring is described in INTEGRATION-lp16-export-region.md). ``ok`` is False
+    when a blocking screen is game-committing or unknown (refused) or
+    when a dismiss did not remove the screen within ``max_rounds`` rounds. A refused trade
     screen also carries ``trade_state`` (the named state) and
     ``trade_route`` (the route_for decision: action + reason). A
     surfaced liaison meeting also carries ``liaison``.
     """
     cleared: list[dict[str, Any]] = []
+    # LP-16 hook: set only when an export_region dismiss actually
+    # clears the screen (dismissed and removed). The daemon reads
+    # this flag to stop the loop cleanly on game over; this module
+    # never stops anything itself.
+    game_over = False
     for _ in range(max_rounds):
         check = is_blocking(client, wait_s=wait_s)
         if not check.get("blocked"):
             return {"ok": True, "cleared": cleared, "blocked_by": None,
-                    "reason": "clock advancing; no blocking modal"}
+                    "reason": "clock advancing; no blocking modal",
+                    "game_over": game_over}
         focus = check.get("focus")
         kind = check.get("kind")
         # A topicmeeting is not dismissable by screen.dismiss, but
@@ -310,6 +348,7 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
                             f"liaison meeting surfaced to the agent: "
                             f"{meeting.get('summary')}; the meeting "
                             f"stays up until a human acts on it"),
+                        "game_over": game_over,
                         "liaison": meeting}
             audit = resolve_topicmeeting(client)
             audit["focus"] = focus
@@ -319,7 +358,8 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
                         "blocked_by": focus,
                         "reason": (f"topicmeeting could not be resolved "
                                    f"programmatically: "
-                                   f"{audit.get('reason') or audit.get('error')}")}
+                                   f"{audit.get('reason') or audit.get('error')}"),
+                        "game_over": game_over}
             continue
         if kind != "dismissable":
             # R2-5: a refused trade screen is named, not just
@@ -333,7 +373,8 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
                 "ok": False, "cleared": cleared, "blocked_by": focus,
                 "reason": (f"blocking modal {focus!r} is {kind} "
                            f"({check.get('reason')}); refusing to "
-                           f"dismiss — returning as a failure")}
+                           f"dismiss — returning as a failure"),
+                "game_over": game_over}
             if focus and is_trade_screen(focus):
                 route = route_for(focus, caravan=caravan)
                 result["trade_state"] = describe_trade_screen(
@@ -350,10 +391,18 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
                     "reason": (f"dismiss of {focus!r} did not remove "
                                f"the screen (dismissed="
                                f"{audit.get('dismissed')}, removed="
-                               f"{audit.get('removed')})")}
+                               f"{audit.get('removed')})"),
+                    "game_over": game_over}
+        # LP-16: a cleared export_region means the fort has fallen
+        # and the game-over flow was dismissed. Flag it (only on a
+        # successful clear — a failed dismiss is not a game over,
+        # it is a stuck modal) so the caller can stop cleanly.
+        if focus and focus.startswith("export_region"):
+            game_over = True
     check = is_blocking(client, wait_s=wait_s)
     return {"ok": not check.get("blocked"), "cleared": cleared,
             "blocked_by": check.get("focus") if check.get("blocked") else None,
+            "game_over": game_over,
             "reason": ("clock still blocked after "
                        f"{max_rounds} dismiss rounds" if check.get("blocked")
                        else "clock advancing after dismiss rounds")}

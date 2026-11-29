@@ -325,3 +325,140 @@ def test_advance_trade_screen_refusal_without_caravan(monkeypatch):
     assert out.get("blocked_by") == "tradegoods"
     assert "trade" in out.get("trade_state", "").lower()
     assert out.get("trade_route", {}).get("action") == "refuse"
+
+# LP-16: the game-over region-export prompt (viewscreen_export_regionst,
+# focus "export_region"). Found live 2026-11-29: the daemon dismissed a
+# textviewer into export_region and stalled on dialog_blocked — the
+# allowlist had no route for it. It is dismissable: the fort is already
+# dead when it appears, dismissing skips the optional Legends export
+# files and commits nothing about the fort (see DIALOGS.md).
+
+
+def test_classify_export_region_dismissable():
+    kind, dismissable, reason = classify_focus("export_region")
+    assert kind == "dismissable"
+    assert dismissable is True
+    assert "game-over" in reason
+    # Prefix match: sub-screens inherit the parent's classification.
+    kind, dismissable, _ = classify_focus("export_region/foo")
+    assert kind == "dismissable"
+    assert dismissable is True
+    assert "export_region" in ALLOWLIST
+    assert ALLOWLIST["export_region"][0] is True
+
+
+def test_classify_focus_malformed_inputs():
+    # Malformed-input table (repo rule, AGENTS.md): classify_focus
+    # parses an untrusted focus string (Lua JSON from the probe), so
+    # every non-string / wrong-case / wrong-whitespace input must be
+    # "unknown", never matched and never raising.
+    cases = [
+        None,           # no focus at all
+        "",             # empty string
+        123,            # non-string: a number
+        ["export_region"],  # non-string: a list
+        {"focus": "export_region"},  # non-string: a dict
+        "EXPORT_REGION",  # focus strings are lowercase; case matters
+        " export_region",  # leading whitespace is not the screen
+    ]
+    # Note: anything that STARTS with a known prefix still matches
+    # (sub-screen inheritance) — so "export_region/foo" and even
+    # "export_region\n" classify dismissable, by design. Only
+    # inputs that do not start with a known prefix are unknown.
+    assert classify_focus("export_region\n")[0] == "dismissable"
+    for bad in cases:
+        kind, dismissable, _ = classify_focus(bad)
+        assert kind == "unknown", bad
+        assert dismissable is False
+    # And the valid forms still classify after the hardening.
+    assert classify_focus("export_region")[0] == "dismissable"
+    assert classify_focus("textviewer")[0] == "dismissable"
+    assert classify_focus("dwarfmode/Default")[0] == "non_modal"
+
+
+def test_advance_dismisses_export_region_and_flags_game_over(monkeypatch):
+    # advance() dismisses a blocking export_region by the proven
+    # textviewer route (plain screen.dismiss) and flags game_over,
+    # so the daemon can stop the loop cleanly instead of spinning
+    # no-fort ticks on the title screen. The next round sees the
+    # title screen (non-modal, clock "advancing" per is_blocking)
+    # and returns ok.
+    import dfagent_harness.dialogs as dialogs
+
+    calls = {"dismiss": 0, "checks": 0}
+
+    def fake_is_blocking(client, wait_s=2.0):
+        calls["checks"] += 1
+        if calls["checks"] == 1:
+            return {"blocked": True, "focus": "export_region",
+                    "kind": "dismissable",
+                    "reason": "game-over region-export prompt"}
+        return {"blocked": False, "focus": "title"}
+
+    def fake_dismiss(client):
+        calls["dismiss"] += 1
+        return {"focus_before": "export_region", "focus_after": "title",
+                "dismissed": True, "removed": True, "screen": "vs"}
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    monkeypatch.setattr(dialogs, "dismiss_current", fake_dismiss)
+    out = advance(None)
+    assert out.get("ok") is True
+    assert calls["dismiss"] == 1
+    assert out.get("game_over") is True
+    assert out["cleared"][0].get("focus") == "export_region"
+    assert out["cleared"][0].get("focus_after") == "title"
+    assert out.get("blocked_by") is None
+
+
+def test_advance_export_region_dismiss_failure_is_not_game_over(monkeypatch):
+    # A dismiss that does not remove the screen is a stuck modal,
+    # not a game over: ok False, blocked_by names it, and the flag
+    # stays False — the daemon must not stop cleanly on a screen
+    # that is still up.
+    import dfagent_harness.dialogs as dialogs
+
+    def fake_is_blocking(client, wait_s=2.0):
+        return {"blocked": True, "focus": "export_region",
+                "kind": "dismissable",
+                "reason": "game-over region-export prompt"}
+
+    def fake_dismiss(client):
+        return {"focus_before": "export_region",
+                "focus_after": "export_region",
+                "dismissed": False, "removed": False, "screen": "vs"}
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    monkeypatch.setattr(dialogs, "dismiss_current", fake_dismiss)
+    out = advance(None)
+    assert out.get("ok") is False
+    assert out.get("blocked_by") == "export_region"
+    assert out.get("game_over") is False
+
+
+def test_advance_textviewer_dismiss_is_not_game_over(monkeypatch):
+    # The flag is export_region-only: an ordinary dismissable
+    # screen (textviewer) clears with game_over False, so a live
+    # fort never trips the daemon's clean-stop path.
+    import dfagent_harness.dialogs as dialogs
+
+    calls = {"checks": 0}
+
+    def fake_is_blocking(client, wait_s=2.0):
+        calls["checks"] += 1
+        if calls["checks"] == 1:
+            return {"blocked": True, "focus": "textviewer",
+                    "kind": "dismissable", "reason": "announcement"}
+        return {"blocked": False, "focus": "dwarfmode/Default"}
+
+    def fake_dismiss(client):
+        return {"focus_before": "textviewer",
+                "focus_after": "dwarfmode/Default",
+                "dismissed": True, "removed": True, "screen": "vs"}
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    monkeypatch.setattr(dialogs, "dismiss_current", fake_dismiss)
+    out = advance(None)
+    assert out.get("ok") is True
+    assert out.get("game_over") is False
+    assert out["cleared"][0].get("focus") == "textviewer"

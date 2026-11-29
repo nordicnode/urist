@@ -1298,3 +1298,294 @@ here is proven until the coordinator runs it live.
   report to the parent (numbers recorded there, not here).
 * NOT verified: anything live. The coordinator owns §2 above.
 
+
+---
+
+# INTEGRATION.md — per-item value read (track/trading-value-read)
+
+## Summary
+
+The trading sell list is unblocked at the code level: the per-item
+value read now exists as a Lua probe (`probe_item_values.lua`) plus
+a pure Python module (`valuation.py`) that parses it, cross-checks
+it against the DF value formula, and groups it into exactly the
+goods `trading.build_sell_list` consumes. Nothing here is wired
+into the daemon, planner, or sell list — that is the coordinator's
+step, spelled out below. Nothing in `trading.py` was changed.
+
+## 1. Research findings
+
+### How DF values an item (0.47.05)
+
+From the wiki's "Item value" page (DF2014, local DF wiki export):
+
+```
+final = floor(base x material_mult x quality_mult) + quality_bonus
+        + sum(decoration values)
+```
+
+- **Base value** is the form's value (mug/goblet 10, statue 25,
+  block/bar 5, log/stone 3, seed/drink 1, plant/meat/fish 2,
+  cloth 7, cut gem 20). SIZE-dependent forms: melee weapon
+  `SIZE/50 + 1` (doubled with EDGE attacks), ammo `SIZE/200 + 1`
+  per unit, armor 5 paired / 10.
+- **Material multiplier** is the raw's `MATERIAL_VALUE` (wood 1,
+  copper 2, iron/silver 10, steel/gold 30, adamantine 300, ...).
+- **Quality** (the table on the DF2014 page): none x1 +0,
+  well-crafted x11/10 +3, finely-crafted x6/5 +6, superior x4/3
+  +10, exceptional x3/2 +15, masterful x2 +30, **artifact x20
+  +300**. All integer math, rounded down at each step.
+- **Decorations**: base 10 each (20 for gems) x decoration
+  material x decoration quality (+bonus). Ammo/bolt decoration
+  totals are divided by 30 before multiplying by stack size.
+- **Prepared meals** use a special formula (base 1 x main
+  ingredient material x meal quality + bonus, plus the average
+  of each ingredient kind's base x material x mincing quality,
+  all x stack size). The wiki's worked example — 11 mussel
+  roasts = 88☼ — is a test in `tests/test_valuation.py`.
+
+**Discrepancy flagged, not resolved offline:** the older 23a/40d
+wiki pages give a different quality table (x2/x3/x4/x5/x12,
+artifact x120). The DF2014 page gives the table above and its
+edit history says it was confirmed against disassembly. The
+live-vs-estimate check (`value_match` on every normalised
+record) is the arbiter: if quality items mismatch live, the
+table — not the live read — is wrong. Do not "fix" it by
+editing the live value.
+
+### What DFHack exposes
+
+- **`dfhack.items.getValue(item)`** — "Calculates the Basic Value
+  of an item, as seen in the View Item screen" (DFHack Lua API,
+  0.47.05-r6). **The direct per-item value read exists.** It was
+  never missing; it was never *emitted per item*.
+- **`dfhack.items.getItemBaseValue(type, subtype, material,
+  mat_index)`** — base value for a type+material.
+- **`dfhack.items.checkMandates(item)`** (true = free from
+  mandates), **`canTrade(item)`**,
+  **`canTradeWithContents(item)`** — the mandate/tradability
+  flags, straight from DFHack.
+- **No `dfhack.items.getWeight`** in 0.47.05 (checked against
+  the 0.47.05-r6 Lua API and `strings` on `libdfhack.so`).
+  `df::item` does have `calculateWeight`/`getBaseWeight`
+  vmethods and a `weight` field (symbols present in
+  `libdfhack.so`), so the probe tries `it:calculateWeight()`
+  then `it.weight`, pcall-guarded, and records `weight_source`.
+
+### What the observe layer already collected (the actual block)
+
+- `stocks.lua` emits only aggregated `by_type` counts and a
+  `by_material` breakdown — **no per-item records, no value, no
+  weight, no quality**. `wealth.lua` calls `getValue` but only
+  as a fortress total.
+- `daemon._compute_trading` therefore leaves `sell` None with
+  an explicit `sell_status` ("wealth.lua emits totals only").
+- `trading.build_sell_list` itself is complete and fail-closed:
+  it refuses (never guesses) any good with no value, no weight,
+  or no count. No bug found in it — see §5 for the two
+  follow-ups that are *not* bugs in it.
+
+So the block was never "no value read exists". It was "no probe
+emits the read per item, and nothing feeds `build_sell_list`".
+
+### What is computed vs read
+
+- **Read live (authoritative):** `value` (`getValue`),
+  `base_value` (`getItemBaseValue`), `quality`, `weight`,
+  `material_value` (matinfo decode), flags, container state.
+- **Computed in Python (cross-check only):** the formula
+  estimate from `base_value`/`material_value`/`quality`/
+  `decorations`/`stack_size`. It never overwrites the live
+  value. A mismatch is a signal, not a correction.
+- **Not collected / not computable offline:** meal ingredient
+  lists (the item struct does not expose them in an obvious
+  way — meals will estimate low; live value stands); gem-vs-
+  plain decoration base (20 vs 10 — the improvement struct
+  fields for it are unverified, so the estimator prices every
+  decoration at base 10 and flags the mismatch); whether
+  `getValue` returns the whole stack or one unit; whether
+  `getItemBaseValue` returns pure base or base x material;
+  which weight read (`calculateWeight` vs `weight` field)
+  gives the stack weight. All five are live-proof questions
+  (§4), not guesses baked into the code.
+
+## 2. What changed per file
+
+- **New `src/dfagent_harness/valuation.py`** (pure, no RPC):
+  `compute_unit_value` / `compute_stack_value` (wiki formula),
+  `compute_meal_value` (wiki meal formula), `estimate_value`
+  (formula over a probe record, None when any input is
+  missing), `normalise_item_record` (strict validation +
+  `estimated_value` + `value_match`), `parse_item_values_probe`
+  (probe JSON -> records; mirrors `trade_screen.
+  parse_caravan_dump`), `material_kind` (matinfo token ->
+  coarse kind the elf filter / flux refusal read),
+  `category_for_type` (DF type -> sell-list category),
+  `to_sell_list_goods` (per-stack records -> `build_sell_list`
+  goods: value/weight are **group totals**, count is total
+  units; `value`/`weight` None pass through so the sell list
+  refuses them with its reason instead of dropping them).
+  `BASE_VALUES`, `QUALITY_MULTIPLIERS`/`QUALITY_BONUSES`,
+  `FLUX_STONE_IDS`, `CONTAINER_TYPES`, `TYPE_CATEGORIES`.
+- **New `src/dfagent_harness/lua/probe_item_values.lua`**:
+  walks `IN_PLAY`, reuses the `stocks.lua`/`wealth.lua`
+  trader-held exclusion (copied, attributed) plus the
+  `wealth.lua` abstract-artifact exclusion, emits one record
+  per stack (`id, type, subtype, name, material, mat_type,
+  mat_index, material_value, quality, stack_size, value,
+  base_value, weight, weight_source, artifact, foreign,
+  on_ground, in_container, empty, can_trade, mandated,
+  container_material, decorations`). On-ground items are
+  included (a mug on the workshop floor is sellable) with
+  `on_ground` flagged. On-demand only, like `wealth.lua` —
+  never per-tick. Follows the `probe_plants.lua` JSON
+  convention (`pcall` wrapper, `result`, `dfh_print`).
+  No Lua interpreter exists on this VM, so the probe has had
+  no offline syntax check — the live run is its first parse
+  (a syntax error fails the chunk load, not silently).
+- **New `tests/test_valuation.py`** (112 tests): hand-computed
+  formula values (plain, all five quality levels, artifact,
+  decorated, gem-decorated, ammo ÷30, stacks, zero-base,
+  wiki meal example 88☼), formula validation, estimate
+  presence/absence, malformed-input tables for
+  `normalise_item_record` (non-dict, missing keys incl. the
+  missing-`value`-key case, wrong types, negative/ out-of-
+  range values), malformed probe payloads, `material_kind` /
+  `category_for_type`, grouping (sums, quality split,
+  unvalued/unweighed pass-through, flags, banned tokens),
+  and an end-to-end test feeding probe goods into the real
+  `build_sell_list`.
+- **Nothing else touched.** No changes to `trading.py`,
+  `observe.py`, `daemon.py`, `trade_screen.py`, `materials.py`,
+  or any doc.
+
+## 3. Wiring the coordinator must do
+
+1. **Deploy the probe.** Run `probe_item_values.lua` on demand
+   (same path as `wealth.lua` / `run_caravan_dump` — a
+   `run_lua_json` call through `observe._load_lua`, or a new
+   `observe.run_item_values_dump` mirroring `run_caravan_dump`;
+   do not add it to `FAST_SECTIONS` — it is a per-run /
+   per-caravan read, like wealth).
+2. **Parse + group.**
+   `records = valuation.parse_item_values_probe(probe_json)`;
+   `goods = valuation.to_sell_list_goods(records,
+   banned_tokens=trade_screen.ELF_BANNED_TOKENS)`.
+   The `banned_tokens` argument is what makes
+   `contains_banned` real; without it every good reports
+   `contains_banned: False` and the elf filter still catches
+   banned *materials* (it reads `material` directly) but not
+   banned *contents*.
+3. **Feed the sell list.**
+   `trading.build_sell_list(state, goods, race=race)` — then
+   put the result in the trading cache where `sell: None`
+   sits today (`daemon._compute_trading`), replacing the
+   `sell_status` string. The assembler Trade section already
+   reads `trading["sell"]` when present.
+4. **Do not change the value/weight contract.** `value` and
+   `weight` in each good are group totals; `count` is total
+   units; density = total value / total weight. If the live
+   proof shows `getValue` is per-unit, the fix belongs in
+   `to_sell_list_goods` (multiply by `stack_size`), not in
+   `build_sell_list`.
+
+## 4. Live-proof bar
+
+Run the probe on the live fort and check, in order:
+
+1. **Probe parses.** `ok: true`, `total` ≈ the `items`
+   `total_stacks` from `stocks.lua`, `valued` ≈ `total`
+   (any `unvalued` > 0 needs a reason, not a shrug).
+2. **A known item's value matches the game.** Pick a plain
+   item whose value the game shows (trade screen / stocks
+   screen / view-item screen, e.g. a copper goblet: base 10
+   x copper 2 = 20☼) and confirm the probe's `value` equals
+   it. Then a quality item (a well-crafted copper goblet
+   should read 25☼ on the DF2014 table, 40☼ on the old
+   table — whichever the game shows settles §1's discrepancy
+   and the `value_match` flag will say which).
+3. **Stack semantics.** A stack of N identical units (e.g.
+   5 plump helmets): if `value` is N x the unit value, it is
+   a stack total (as assumed); if it equals one unit, the
+   grouping must multiply by `stack_size`.
+4. **Base-value semantics.** A copper goblet's `base_value`:
+   10 means pure form base (as assumed), 20 means material
+   is already included (then the estimator must divide it out
+   or stop using it).
+5. **Weight read.** Compare `weight`/`weight_source` for a
+   single mug vs a stack of 10 bolts: the sane read scales
+   with the stack and is positive. If `calculateWeight`
+   returns a container's contents weight or a per-unit
+   weight, the grouping contract in §3.4 must be adjusted
+   to match — and `build_sell_list`'s density is only
+   meaningful if value and weight cover the same units.
+6. **Sell list end to end.** With the cache wired, the Trade
+   section shows a non-empty sell list whose top good's
+   density equals its value/weight, and every refused good
+   carries a real reason. A known flux stone (if the fort
+   has calcite/dolomite/limestone/marble) must land in
+   `never_sell` with "flux stone is kept for steel".
+
+## 5. Follow-ups (not done here, deliberately)
+
+- **`can_trade: False` has no refusal slot.** `to_sell_list_goods`
+  passes `can_trade` through on each good, but `build_sell_list`
+  / `trade_screen.sellable` do not read it — a good DFHack says
+  cannot be traded would still be listed as sellable. Fix:
+  refuse `can_trade is False` in `sellable()` (one line), or
+  filter such goods before `build_sell_list` in the wiring.
+  Until then the coordinator must filter them.
+- **`last_tool` / `last_seeds` are always False.** The value
+  probe cannot know them; they need a separate derivation
+  (workshop/tool census, grown-crop seed census). The reserves
+  in `build_sell_list` cover food/drink/wood/cloth/leather, not
+  these.
+- **Gem decoration base (20 vs 10).** The estimator prices all
+  decorations at base 10; a gem-studded item will show
+  `value_match: False`. Live work must find how to tell a gem
+  improvement from the struct (improvement type? material
+  flags?) and teach the probe to emit `gem: true`.
+- **Meal ingredient decomposition.** If `item_foodst` carries
+  ingredients, the probe should emit them so meals estimate
+  correctly; until then meals estimate low by design.
+- **Inorganics kind.** `material_kind` maps every `INORGANIC:`
+  token to `"stone"` except flux ids (metal/gem ids are not
+  distinguished). This is behaviorally benign — stone, metal
+  and gem are all elf-safe and non-flux — but a future pass
+  could map metal/gem ids for a prettier `material` field.
+- **Container-mixed groups.** Stacks of one good held in
+  different containers group together and the good takes one
+  `container_material` (the first sorted token). The elf filter
+  then refuses the whole group on a banned container even when
+  only some units sit in it — fail-closed, but coarse. Splitting
+  groups by container would fix it.
+- **Wealth double-count check.** Once the sell list consumes
+  per-item values, `wealth.lua`'s total should equal the sum
+  of probe values over the same exclusion set; a mismatch
+  would mean the two walks disagree (e.g. on-ground handling).
+
+## 6. Pre-push self-review (gate, this track)
+
+Re-read the full diff as a critic before committing: every
+function taking untrusted input (probe JSON, records, goods)
+validates types via `_require_*` and raises loudly; error
+paths end in refusal/ValueError, never a guessed value; no
+duplicated blocks (the trader-held walk is copied from
+`stocks.lua` with attribution, as `wealth.lua` already does —
+the three copies are the repo's existing pattern, not new
+duplication); no stale comments or docs (the "COIN 0" and
+"WEAPON 10" table rows were removed rather than left wrong);
+no new public endpoint, so no endpoint test is owed. One
+finding during review — a container group whose first stack
+was empty and a later stack unreadable stayed `empty: True`
+— was fixed fail-closed (unknown emptiness counts as not
+empty) and re-tested. No issues remaining.
+
+## 7. Gates
+
+- Offline suite (exact AGENTS.md invocation): **2278 passed,
+  2 skipped, 13 deselected, 232 subtests passed** (includes
+  the 113 new valuation tests).
+- Ruff: `ruff check` clean on the new files (see final report).
+- Live proof: **not done, not claimed** — this track is
+  offline-only by design; §4 is the coordinator's bar.

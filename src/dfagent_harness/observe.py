@@ -123,6 +123,27 @@ def run_caravan_dump(client: DFHackClient,
         return {"ok": False, "error": str(exc)}
 
 
+def run_item_values_dump(client: DFHackClient,
+                         timeout: float = 30.0) -> dict[str, Any]:
+    """Run the per-item value probe (trading value-read) and parse it.
+
+    Returns ``{"ok": True, "records": [...]}`` (an empty list is a
+    valid result — a fort with nothing in play is empty, not
+    broken) or ``{"ok": False, "error": ...}`` (never raises)
+    when the probe fails or its output is malformed. Mirrors
+    :func:`run_caravan_dump`; like wealth.lua, this is an
+    on-demand read (per-run / per-caravan), never a FAST_SECTION.
+    """
+    from .valuation import parse_item_values_probe
+    try:
+        code = _load_lua("probe_item_values.lua")
+        raw = client.run_lua_json(code, timeout=timeout)
+        return {"ok": True,
+                "records": parse_item_values_probe(raw)}
+    except Exception as exc:  # noqa: BLE001 - surfaced as section error
+        return {"ok": False, "error": str(exc)}
+
+
 def _load_lua_text(text: str) -> str:
     """Shared JSON prelude + an embedded Lua chunk (the caravan
     dump is owned by trade_screen.py, not a file in lua/)."""

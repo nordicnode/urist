@@ -309,6 +309,15 @@ _MAX_RECIPE_DEPTH = 3
 #: planner ticks at the live ~60-70 s tick period.
 DEPOT_PLAN_REPROBE_S = 600.0
 
+#: Item-values re-probe interval (seconds of wall clock): the
+#: per-item value probe walks every in-play item, so the grouped
+#: goods are cached and re-probed at most this often — same
+#: reasoning as DEPOT_PLAN_REPROBE_S. The sell LIST itself is
+#: rebuilt every tick from the cached goods (stocks change within
+#: a season, so a season-only rebuild would go stale); only the
+#: probe is cached.
+ITEM_VALUES_REPROBE_S = 600.0
+
 
 def _step_label(step: Any) -> str:
     """One step as a short label ("task:brew", "build_furniture",
@@ -606,6 +615,15 @@ class Daemon:
         # run every tick. None until the first derivation.
         self._depot_plan: Optional[dict[str, Any]] = None
         self._depot_plan_at: float = 0.0
+        # The per-item value goods _compute_trading derived
+        # (valuation.to_sell_list_goods output) + when they were
+        # probed (monotonic). Cached goods are reused until
+        # ITEM_VALUES_REPROBE_S have passed, so the probe (a full
+        # in-play item walk) does not run every tick; the sell
+        # list itself is rebuilt every tick from these goods.
+        # None until the first probe.
+        self._item_values_goods: Optional[list[dict[str, Any]]] = None
+        self._item_values_at: float = 0.0
         # The nobles probe (probe_nobles.lua), cached per planner
         # tick: _manager_present and _compute_trading both read it
         # (manager, broker, expedition leader), and one probe per
@@ -3050,11 +3068,14 @@ class Daemon:
         and cheap (a scan of the stocks dict), so the per-tick
         cost is negligible.
 
-        The sell list is NOT computed: it needs a per-item value
-        read (name/category/material/value/weight/count per item),
-        and wealth.lua emits totals only. The cache carries
-        ``sell`` None + an explicit ``sell_status`` naming the
-        block, never a faked list.
+        The sell list IS computed now (trading value-read,
+        wired 2026-11-29): _derive_sell_list runs the
+        per-item value probe (probe_item_values.lua) at most
+        once per ITEM_VALUES_REPROBE_S, groups the records
+        into the goods :func:`trading.build_sell_list`
+        consumes, and rebuilds the list every tick from the
+        cached goods. A failed probe leaves ``sell`` None +
+        a status naming the block, never a faked list.
 
         The depot build decision IS here now (wired 2026-11-29,
         depot track f32cb13): _derive_depot_plan runs the wagon-path
@@ -3098,6 +3119,7 @@ class Daemon:
                     for b in (buildings or []))
         depot_plan, depot_plan_status = self._derive_depot_plan(
             state, depot)
+        sell, sell_status = self._derive_sell_list(state, race)
         caravan = self._at_depot_caravan()
         broker = self._broker_name()
         leader = self._leader_available()
@@ -3110,10 +3132,8 @@ class Daemon:
                 agreement = None
         return {
             "buy": buy,
-            "sell": None,
-            "sell_status": ("unavailable: the sell list needs a "
-                            "per-item value read (wealth.lua emits "
-                            "totals only); no list is faked"),
+            "sell": sell,
+            "sell_status": sell_status,
             "depot": depot,
             "depot_plan": depot_plan,
             "depot_plan_status": depot_plan_status,
@@ -3200,6 +3220,65 @@ class Daemon:
         self._depot_plan = plan
         self._depot_plan_at = now
         return plan, str(plan.get("summary") or "depot plan derived")
+
+    def _derive_sell_list(
+            self, state: dict[str, Any], race: Optional[str]
+            ) -> tuple[Optional[dict[str, Any]], str]:
+        """The sell list for the trading cache (trading value-read).
+
+        Runs ``observe.run_item_values_dump`` (probe_item_values.lua)
+        at most once per ITEM_VALUES_REPROBE_S and groups the
+        records into the goods :func:`trading.build_sell_list`
+        consumes; the list itself is rebuilt every tick from the
+        cached goods, so it tracks stocks. Fail closed at every
+        step — a probe failure, an unparseable probe, or a build
+        failure all return None with a status naming the block,
+        never a faked list. A failure here never kills the tick:
+        it is journaled as a trading_error and the cache carries
+        the status.
+
+        Goods with ``can_trade`` False are filtered before
+        :func:`trading.build_sell_list` — DFHack itself says the
+        item cannot be traded, and ``trade_screen.sellable`` has
+        no refusal slot for it yet (see INTEGRATION.md §5).
+        """
+        from . import trading
+        from .trade_screen import ELF_BANNED_TOKENS
+        from .valuation import to_sell_list_goods
+        now = time.monotonic()
+        goods = self._item_values_goods
+        if goods is None or now - self._item_values_at >= \
+                ITEM_VALUES_REPROBE_S:
+            if self.client is None:
+                return None, "no DFHack client (sell list waits for DF)"
+            from .observe import run_item_values_dump
+            try:
+                dump = run_item_values_dump(self.client)
+                if not dump.get("ok"):
+                    raise ValueError(
+                        f"item-values probe failed: "
+                        f"{dump.get('error', 'unknown error')}")
+                goods = to_sell_list_goods(
+                    dump["records"],
+                    banned_tokens=ELF_BANNED_TOKENS)
+            except Exception as exc:  # noqa: BLE001 - a failed
+                # probe is a status, never a dead tick
+                self.journal.log_event(
+                    "trading_error", f"sell list probe failed: {exc}")
+                return None, f"sell list probe failed: {exc}"
+            self._item_values_goods = goods
+            self._item_values_at = now
+        sellable_goods = [g for g in (goods or [])
+                          if g.get("can_trade") is not False]
+        try:
+            sell = trading.build_sell_list(state, sellable_goods,
+                                           race=race)
+        except Exception as exc:  # noqa: BLE001 - a failed build
+            # is a status, never a dead tick
+            self.journal.log_event(
+                "trading_error", f"sell list build failed: {exc}")
+            return None, f"sell list build failed: {exc}"
+        return sell, "sell list derived from the item-values probe"
 
     def _on_continuity_report(self, report: dict[str, Any]) -> None:
         """Act on a watcher-continuity report (R2-4).

@@ -1080,6 +1080,118 @@ class DeriveSitesNoCitizenTests(unittest.TestCase):
             self._close(daemon)
 
 
+class DeriveSellListTests(unittest.TestCase):
+    """Trading value-read wiring (2026-11-29): _derive_sell_list
+    runs the per-item value probe, groups it, filters
+    can_trade-False goods, and builds the sell list — failing
+    closed at every step (probe failure is a status, never a
+    dead tick)."""
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+        daemon.server = mock.Mock()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _goblet(self, **over):
+        rec = {
+            "id": 1, "type": "GOBLET", "subtype": 0,
+            "name": "copper goblet",
+            "material": "INORGANIC:COPPER", "mat_type": 0,
+            "mat_index": 1, "material_value": 2, "quality": 0,
+            "stack_size": 1, "value": 20, "base_value": 10,
+            "weight": 2, "weight_source": "calculateWeight",
+            "artifact": False, "foreign": False,
+            "on_ground": False, "in_container": False,
+            "empty": None, "can_trade": True, "mandated": False,
+            "container_material": None, "decorations": [],
+            "meal_ingredients": None,
+        }
+        rec.update(over)
+        return rec
+
+    def _state(self):
+        return {"stocks": {}, "status": {}}
+
+    def test_probe_ok_builds_sell_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = mock.Mock()
+            dump = {"ok": True, "records": [
+                self._goblet(),
+                self._goblet(id=2, name="iron goblet",
+                             material="INORGANIC:IRON",
+                             material_value=10, value=30,
+                             can_trade=False)]}
+            with mock.patch(
+                    "dfagent_harness.observe.run_item_values_dump",
+                    return_value=dump) as probe:
+                sell, status = daemon._derive_sell_list(
+                    self._state(), None)
+            self.assertEqual(probe.call_count, 1)
+            self.assertIsNotNone(sell)
+            self.assertEqual(
+                status, "sell list derived from the item-values probe")
+            names = [g["name"] for g in sell["sell"]]
+            self.assertIn("copper goblet", names)
+            # The can_trade-False good is filtered BEFORE
+            # build_sell_list, so it appears in neither list.
+            all_names = names + [g["name"]
+                                 for g in sell["never_sell"]]
+            self.assertNotIn("iron goblet", all_names)
+            goblet = [g for g in sell["sell"]
+                      if g["name"] == "copper goblet"][0]
+            self.assertEqual(goblet["value"], 20)
+            self.assertEqual(goblet["weight"], 2)
+            self.assertEqual(goblet["density"], 10.0)
+            self._close(daemon)
+
+    def test_probe_failure_is_status_not_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = mock.Mock()
+            with mock.patch(
+                    "dfagent_harness.observe.run_item_values_dump",
+                    return_value={"ok": False,
+                                  "error": "boom"}):
+                sell, status = daemon._derive_sell_list(
+                    self._state(), None)
+            self.assertIsNone(sell)
+            self.assertIn("sell list probe failed", status)
+            self._close(daemon)
+
+    def test_goods_cached_within_interval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = mock.Mock()
+            dump = {"ok": True,
+                    "records": [self._goblet()]}
+            with mock.patch(
+                    "dfagent_harness.observe.run_item_values_dump",
+                    return_value=dump) as probe:
+                daemon._derive_sell_list(self._state(), None)
+                daemon._derive_sell_list(self._state(), None)
+                self.assertEqual(probe.call_count, 1)
+                # Force staleness: the probe runs again.
+                daemon._item_values_at = time.monotonic() - 601.0
+                daemon._derive_sell_list(self._state(), None)
+                self.assertEqual(probe.call_count, 2)
+            self._close(daemon)
+
+    def test_no_client_is_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            # client stays None: no probe, no crash.
+            sell, status = daemon._derive_sell_list(
+                self._state(), None)
+            self.assertIsNone(sell)
+            self.assertIn("no DFHack client", status)
+            self._close(daemon)
+
+
 class PlannerLoopTracebackTests(unittest.TestCase):
     """LP-20 (2026-11-29): a failing _planner_tick must log its
     traceback in the journal, not just the exception string — the

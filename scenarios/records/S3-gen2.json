@@ -1,0 +1,23 @@
+{
+  "scenario": "S3",
+  "generation": 2,
+  "region": 8,
+  "world_seed": 310031,
+  "preset": "SMALL REGION",
+  "matches": 9,
+  "scanned": 9,
+  "target_x": 55,
+  "target_y": 15,
+  "citizens": 7,
+  "drink_units": 60,
+  "food_units": 0,
+  "wood": 3,
+  "year": 677,
+  "season": 0,
+  "year_tick": 17049,
+  "paused": false,
+  "warnings_confirmed": [],
+  "save": "scenario-saves/S3/gen2-region8-00677-01-15",
+  "harness_commit": "efc96d0dd5febe337398825aa511ee99f2ee77ee",
+  "generated_at": "2026-11-29T19:40:42.060128+00:00"
+}

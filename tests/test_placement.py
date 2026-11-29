@@ -194,6 +194,16 @@ def test_placement_kinds_cover_all():
         assert placement.PLACEMENT_KINDS[kind]["default_size"]
 
 
+def test_default_size_for_refuse_is_3x3():
+    # A refuse stockpile needs open sky; a 5x5 open clearing is
+    # scarce near a forested fort, so refuse defaults to 3x3 while
+    # every other stockpile stays 5x5.
+    assert placement.default_size_for("stockpile", "refuse") == (3, 3)
+    assert placement.default_size_for("stockpile", "food") == (5, 5)
+    assert placement.default_size_for("stockpile", None) == (5, 5)
+    assert placement.default_size_for("workshop", None) == (3, 3)
+
+
 def test_alternative_site_names_verified_alternative():
     from dfagent_harness import actions
     # A placement cache with a verified workshop site; the failed
@@ -408,3 +418,195 @@ def test_placement_anchor_raises_with_nothing():
     with pytest.raises(ValueError):
         placement.placement_anchor(
             {"buildings": {"list": []}, "units": {"citizens": []}})
+
+
+# ----------------------------------------------------------------------
+# Scoring (docs/SITE_SELECTION.md §3): score_site is the ranking.
+# find_sites must score every verified site and return them in
+# SCORE order, not distance order; refused sites go to blocked.
+# ----------------------------------------------------------------------
+
+_OPEN_SKY = {"total_tiles": 9, "outside_tiles": 9, "light_tiles": 9}
+_INDOOR = {"total_tiles": 9, "outside_tiles": 0, "light_tiles": 0}
+
+
+def _ctx(**overrides):
+    ctx = placement.ScoreContext(centre=(97, 97), surface_z=175,
+                                 main_z=175)
+    for key, value in overrides.items():
+        setattr(ctx, key, value)
+    return ctx
+
+
+def test_score_site_refuse_needs_open_sky():
+    # A refuse stockpile that is not in the open sky rots indoors
+    # (miasma) — the hard gate refuses it.
+    indoor = placement.score_site(
+        {"pos": [100, 100, 175], "cover": _INDOOR},
+        "stockpile", ctx=_ctx(), subtype="refuse")
+    assert indoor["refused"] is True
+    assert "open sky" in indoor["reason"]
+    assert indoor["score"] == 0
+    # The same site in the open sky is not refused.
+    open_sky = placement.score_site(
+        {"pos": [100, 100, 175], "cover": _OPEN_SKY},
+        "stockpile", ctx=_ctx(), subtype="refuse")
+    assert open_sky["refused"] is False
+    assert open_sky["score"] > 0
+
+
+def test_score_site_refuse_without_cover_is_refused():
+    # No cover data means the gate cannot prove open sky — refuse
+    # rather than risk putting refuse indoors. This is why the
+    # probe must always report cover (probe_site.lua).
+    no_cover = placement.score_site(
+        {"pos": [100, 100, 175]},
+        "stockpile", ctx=_ctx(), subtype="refuse")
+    assert no_cover["refused"] is True
+
+
+def test_score_site_archer_gate_refuses_near_hostile():
+    # A workshop within 20 tiles (3D Manhattan) of a hostile is
+    # in marksdwarf range — refused. Traps are exempt (unmanned).
+    ctx = _ctx(threats=[(105, 100, 175)])
+    near = placement.score_site({"pos": [100, 100, 175]},
+                                "workshop", ctx=ctx)
+    assert near["refused"] is True
+    assert "20 tiles" in near["reason"]
+    trap = placement.score_site({"pos": [100, 100, 175]},
+                                "trap", ctx=ctx)
+    assert trap["refused"] is False
+
+
+def test_score_site_farm_light_gates():
+    # Mixed light never fully plants; the wrong light class for
+    # the crop class grows nothing.
+    mixed = placement.score_site(
+        {"pos": [100, 100, 175],
+         "farm": {"total_tiles": 9, "soil_tiles": 9, "stone_tiles": 0,
+                  "light": "mixed", "biomes": []}},
+        "farm_plot", ctx=_ctx(), subtype="subterranean")
+    assert mixed["refused"] is True
+    lit = placement.score_site(
+        {"pos": [100, 100, 175],
+         "farm": {"total_tiles": 9, "soil_tiles": 9, "stone_tiles": 0,
+                  "light": "all", "biomes": []}},
+        "farm_plot", ctx=_ctx(), subtype="subterranean")
+    assert lit["refused"] is True
+    dark = placement.score_site(
+        {"pos": [100, 100, 175],
+         "farm": {"total_tiles": 9, "soil_tiles": 9, "stone_tiles": 0,
+                  "light": "dark", "biomes": []}},
+        "farm_plot", ctx=_ctx(), subtype="above-ground")
+    assert dark["refused"] is True
+    # The right light class for the crop class is not refused.
+    ok = placement.score_site(
+        {"pos": [100, 100, 175],
+         "farm": {"total_tiles": 9, "soil_tiles": 9, "stone_tiles": 0,
+                  "light": "dark", "biomes": []}},
+        "farm_plot", ctx=_ctx(), subtype="subterranean")
+    assert ok["refused"] is False
+
+
+def test_score_site_unknown_subtype_is_refused():
+    out = placement.score_site({"pos": [100, 100, 175]},
+                               "stockpile", ctx=_ctx(),
+                               subtype="nope")
+    assert out["refused"] is True
+    assert "unknown subtype" in out["reason"]
+
+
+def test_score_site_nearer_exposed_ranks_below_farther_sheltered():
+    # The core proof: a nearer site that is exposed (near a noise
+    # source, for a bedroom) must rank below a farther sheltered
+    # one, and the why must name the reason.
+    ctx = _ctx(noise_sources=[((102, 100, 175), 8)])
+    near_noisy = placement.score_site(
+        {"pos": [101, 100, 175], "cover": _INDOOR, "width": 3,
+         "height": 3, "enclosure": {"north": True, "east": True,
+                                    "south": True, "west": True}},
+        "room", ctx=ctx, subtype="bedroom")
+    far_quiet = placement.score_site(
+        {"pos": [112, 100, 175], "cover": _INDOOR, "width": 3,
+         "height": 3, "enclosure": {"north": True, "east": True,
+                                    "south": True, "west": True}},
+        "room", ctx=ctx, subtype="bedroom")
+    assert near_noisy["refused"] is False
+    assert far_quiet["refused"] is False
+    assert far_quiet["score"] > near_noisy["score"], (
+        f"far sheltered {far_quiet['score']} must beat near noisy "
+        f"{near_noisy['score']}")
+    assert "noise" in near_noisy["why"].lower() or \
+        "quiet" in near_noisy["why"].lower() or \
+        "noisy" in near_noisy["why"].lower(), \
+        f"why must name the noise: {near_noisy['why']!r}"
+
+
+def test_find_sites_returns_scored_sites_in_score_order():
+    # Two verified sites: the nearer one sits next to a noise
+    # source (a workshop), the farther one is quiet. find_sites
+    # must return the farther one FIRST (score order, not distance
+    # order), each carrying score/why/factors.
+    client = _FakeClient()
+    client.slices[(90, 90, 175, 104, 104)] = _free_rect_slice(
+        90, 90, 104, 104)
+    # The probe returns open-sky cover so the shelter factor is
+    # real; the fake client returns the same probe for every pos.
+    client.probe_results[(97, 97, 175)] = {
+        "ok": True, "free": True, "reachable": True, "problems": [],
+        "cover": _OPEN_SKY}
+    ctx = _ctx(noise_sources=[((98, 97, 175), 8)])
+    out = placement.find_sites(
+        client, "room", 3, 3, centre=(97, 97, 175),
+        surface_z=175, from_pos=(97, 97, 175), limit=3, ctx=ctx,
+        subtype="bedroom")
+    assert len(out["sites"]) >= 2
+    for site in out["sites"]:
+        assert "score" in site and isinstance(site["score"], int)
+        assert 0 <= site["score"] <= 100
+        assert "why" in site and site["why"]
+        assert "factors" in site and site["factors"]
+    scores = [s["score"] for s in out["sites"]]
+    assert scores == sorted(scores, reverse=True), (
+        f"sites must be in score order: {scores}")
+
+
+def test_find_sites_refused_go_to_blocked():
+    # A refuse search over indoor ground: every site is refused
+    # by the open-sky gate, so sites is empty and blocked carries
+    # the reason.
+    client = _FakeClient()
+    client.slices[(90, 90, 175, 104, 104)] = _free_rect_slice(
+        90, 90, 104, 104)
+    client.probe_results[(97, 97, 175)] = {
+        "ok": True, "free": True, "reachable": True, "problems": [],
+        "cover": _INDOOR}
+    out = placement.find_sites(
+        client, "stockpile", 5, 5, centre=(97, 97, 175),
+        surface_z=175, from_pos=(97, 97, 175), limit=3,
+        subtype="refuse")
+    assert out["sites"] == []
+    assert out["blocked"], "refused sites must be reported, not dropped"
+    assert "open sky" in out["blocked"][0]["reason"]
+
+
+def test_find_sites_unknown_subtype_raises():
+    client = _FakeClient()
+    with pytest.raises(ValueError, match="unknown subtype"):
+        placement.find_sites(
+            client, "stockpile", 5, 5, centre=(97, 97, 175),
+            surface_z=175, from_pos=(97, 97, 175),
+            subtype="nope")
+
+
+def test_build_score_context_never_raises_on_empty_state():
+    # The builder records None for missing pieces, never raises —
+    # a factor that needs the missing piece scores neutral.
+    ctx = placement.build_score_context({}, (97, 97), 175)
+    assert ctx.threats == []
+    assert ctx.buildings == []
+    assert ctx.main_z is None
+    out = placement.score_site({"pos": [100, 100, 175]},
+                               "workshop", ctx=ctx)
+    assert out["refused"] is False
+    assert 0 <= out["score"] <= 100

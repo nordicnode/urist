@@ -123,3 +123,43 @@ class TestGetPlacementColdCache(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestGetPlacementSubtypeCache(unittest.TestCase):
+    def test_refuse_result_never_serves_generic_query(self):
+        # The cache is keyed by (kind, subtype): a refuse-scored
+        # result must never serve a generic stockpile query, and a
+        # generic result must never serve a refuse query.
+        server = _FakeServer(_areas_dict())
+        d = _daemon(server, _FakeClientPausable())
+        refuse = d.get_placement("stockpile", 5, 5, subtype="refuse")
+        # The fake probe reports no cover, so the refuse gate
+        # refuses every site (it cannot prove open sky) — the
+        # refuse result is empty sites + blocked reasons.
+        self.assertEqual(refuse["sites"], [])
+        self.assertTrue(refuse["blocked"])
+        self.assertIn("stockpile:refuse", d._placement_cache,
+                      "a refuse search must cache under its own key")
+        generic = d.get_placement("stockpile", 5, 5)
+        # The generic query must NOT return the cached refuse
+        # result (empty sites) — it derives fresh and finds sites.
+        self.assertTrue(generic["sites"],
+                        "a generic query must not be served the "
+                        "refuse result")
+        self.assertNotEqual(generic.get("cached"), True,
+                            "the generic result must be fresh, not "
+                            "the cached refuse result")
+        self.assertIn("stockpile", d._placement_cache)
+        self.assertIn("stockpile:refuse", d._placement_cache)
+
+    def test_generic_result_never_serves_refuse_query(self):
+        server = _FakeServer(_areas_dict())
+        d = _daemon(server, _FakeClientPausable())
+        generic = d.get_placement("stockpile", 5, 5)
+        self.assertTrue(generic["sites"])
+        refuse = d.get_placement("stockpile", 5, 5, subtype="refuse")
+        # The refuse query must derive fresh (the generic cached
+        # sites are not refuse-scored) — it finds no sites because
+        # the fake probe reports no cover.
+        self.assertEqual(refuse["sites"], [])
+        self.assertNotEqual(refuse.get("cached"), True)

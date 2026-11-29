@@ -346,7 +346,10 @@ class _FakeDaemon:
     def run_task(self, name, wait=120, count=1, **kwargs):
         return self._run_task(name, wait=wait, count=count, **kwargs)
 
-    def get_placement(self, kind, width, height):
+    def get_placement(self, kind, width, height, subtype=None):
+        self.last_subtype = subtype
+        self.last_width = width
+        self.last_height = height
         return {"kind": kind, "width": width, "height": height,
                 "sites": [{"x": 1, "y": 2, "z": 3, "score": 9}]}
 
@@ -433,6 +436,38 @@ class TestSitesRoute(_HttpCase):
                 self.assertEqual(status, 400, raw)
                 self.assertEqual(json.loads(raw)["error"]["code"],
                                  "BAD_REQUEST")
+
+    def test_sites_subtype_passed_to_daemon(self):
+        status, raw = self._req(
+            "GET", "/v1/sites?kind=stockpile&subtype=refuse")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(self.daemon.last_subtype, "refuse")
+
+    def test_sites_refuse_defaults_to_3x3(self):
+        # A refuse stockpile needs open sky and a 5x5 open clearing
+        # is scarce near a forested fort, so refuse defaults to 3x3
+        # while a generic stockpile stays 5x5.
+        status, raw = self._req(
+            "GET", "/v1/sites?kind=stockpile&subtype=refuse")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual((self.daemon.last_width,
+                          self.daemon.last_height), (3, 3))
+        status, raw = self._req("GET", "/v1/sites?kind=stockpile")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual((self.daemon.last_width,
+                          self.daemon.last_height), (5, 5))
+
+    def test_sites_bad_subtype_is_400(self):
+        status, raw = self._req(
+            "GET", "/v1/sites?kind=stockpile&subtype=nope")
+        self.assertEqual(status, 400, raw)
+        self.assertEqual(json.loads(raw)["error"]["code"],
+                         "BAD_REQUEST")
+
+    def test_sites_no_subtype_is_none(self):
+        status, raw = self._req("GET", "/v1/sites?kind=workshop")
+        self.assertEqual(status, 200, raw)
+        self.assertIsNone(self.daemon.last_subtype)
 
 
 class TestSitesNoDaemon(_HttpCase):

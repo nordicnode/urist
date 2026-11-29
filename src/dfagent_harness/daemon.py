@@ -1020,19 +1020,31 @@ class Daemon:
         except ValueError:
             return None
         cx, cy = centre
+        # Score the sites, not just verify them: build the
+        # ScoreContext from the state this tick already holds
+        # (threats, buildings, noise, traffic, entrance) so the
+        # cached sites carry real scores and factor-based whys.
+        # A missing piece scores neutral — the builder never
+        # raises for absent state.
+        try:
+            score_ctx = placement_mod.build_score_context(
+                state, centre, surface_z, store=self.store,
+                dig_site=self._derive_dig_site(state))
+        except Exception:  # noqa: BLE001 - neutral context then
+            score_ctx = None
         # Workshop sites (3x3) and stockpile sites (5x5), verified
         # free + reachable from the fort centre. A site with no path
         # is not a free site.
         try:
             ws = placement_mod.find_sites(
                 self.client, "workshop", 3, 3, centre, surface_z,
-                from_pos, limit=8)
+                from_pos, limit=8, ctx=score_ctx)
         except Exception:  # noqa: BLE001 - no sites is "no build"
             ws = {"sites": []}
         try:
             sp = placement_mod.find_sites(
                 self.client, "stockpile", 5, 5, centre, surface_z,
-                from_pos, limit=3)
+                from_pos, limit=3, ctx=score_ctx)
         except Exception:  # noqa: BLE001 - no sites is "no build"
             sp = {"sites": []}
         workshop_sites = [tuple(s["pos"]) for s in ws.get("sites") or []]
@@ -1058,24 +1070,35 @@ class Daemon:
         return out
 
     def get_placement(self, kind: str, width: int, height: int,
-                      limit: int = 5, max_age: float = 120.0
+                      limit: int = 5, max_age: float = 120.0,
+                      subtype: Optional[str] = None,
                       ) -> dict[str, Any]:
-        """Verified sites for a kind + size, on demand.
+        """Scored sites for a kind + size, on demand.
 
         Returns the cached placement for the kind when it is fresh
         (derived within max_age seconds) and has sites of the right
         size; otherwise derives fresh via placement.find_sites (a
         paused read — no game time advances). The result is the
         placement.find_sites dict ({kind, width, height, sites,
-        blocked, centre, from}). When the areas are not cached yet
-        (no fort centre / surface z), returns {"sites": []} with a
-        "reason" — never a guessed site, and the caller says so.
+        blocked, centre, from}) with sites in SCORE order, each
+        carrying its score, its factor-based why, and its factors.
+        When the areas are not cached yet (no fort centre /
+        surface z), returns {"sites": []} with a "reason" — never
+        a guessed site, and the caller says so.
+
+        ``subtype`` is the placement subtype (e.g. "refuse" for a
+        stockpile, "bedroom" for a room). The cache is keyed by
+        (kind, subtype): a refuse-scored result never serves a
+        generic stockpile query, and a generic result never serves
+        a refuse query. An unknown subtype raises ValueError (the
+        /v1/sites route turns it into a 400).
         """
         from . import placement as placement_mod
+        cache_key = kind if subtype is None else f"{kind}:{subtype}"
         cache = self._placement_cache
         if cache and (time.monotonic() - self._placement_cache_at
                       <= max_age):
-            sites = [s for s in (cache.get(kind) or [])
+            sites = [s for s in (cache.get(cache_key) or [])
                      if s.get("width") == width
                      and s.get("height") == height
                      and s.get("reachable") is True]
@@ -1129,10 +1152,25 @@ class Daemon:
         except ValueError as exc:
             return {"kind": kind, "width": width, "height": height,
                     "sites": [], "blocked": [], "reason": str(exc)}
+        # Score the sites: build the ScoreContext from the state
+        # this collect already holds (threats, buildings, noise,
+        # traffic, entrance) so the factors that need game state
+        # are real, not neutral.
+        try:
+            score_ctx = placement_mod.build_score_context(
+                state, centre, surface_z, store=self.store,
+                dig_site=self._derive_dig_site(state))
+        except Exception:  # noqa: BLE001 - neutral context then
+            score_ctx = None
         try:
             found = placement_mod.find_sites(
                 self.client, kind, width, height, centre, surface_z,
-                from_pos, limit=limit)
+                from_pos, limit=limit, ctx=score_ctx, subtype=subtype)
+        except ValueError:
+            # An unknown subtype is a caller error, not an empty
+            # result — let it propagate (the route turns it into
+            # a 400) rather than hiding it as "no sites".
+            raise
         except Exception as exc:  # noqa: BLE001 - no sites is empty
             return {"kind": kind, "width": width, "height": height,
                     "sites": [], "blocked": [],
@@ -1140,10 +1178,12 @@ class Daemon:
         # Warm the placement cache with the fresh result, so the
         # snapshot's placement section and the build actions'
         # verified-alternative naming can use it without waiting
-        # for a planner tick to derive sites.
+        # for a planner tick to derive sites. Keyed by (kind,
+        # subtype) so a subtype-scored result never serves a
+        # generic query (or the other way round).
         if self._placement_cache is None:
             self._placement_cache = {}
-        self._placement_cache[kind] = found.get("sites") or []
+        self._placement_cache[cache_key] = found.get("sites") or []
         self._placement_cache["centre"] = found.get("centre")
         self._placement_cache["from"] = found.get("from")
         self._placement_cache_at = time.monotonic()

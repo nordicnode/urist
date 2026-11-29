@@ -239,26 +239,42 @@ def survey(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str,
         "cost": out.get("cost")})
 
 def sites(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
-    # GET /v1/sites?kind=workshop&w=3&h=3 — verified-free
-    # sites for a placement kind + size (the full detail
-    # behind the snapshot's compact placement section).
-    # Each site is verified free (terrain, occupancy,
-    # plants, units, overlap) AND reachable (canWalkBetween
-    # from the fort centre). Blocked candidates carry their
-    # reasons. A site is never returned as verified when its
-    # reachability could not be checked.
-    from ..placement import PLACEMENT_KINDS
+    # GET /v1/sites?kind=workshop&w=3&h=3[&subtype=refuse] — scored
+    # sites for a placement kind + size (the full detail behind the
+    # snapshot's compact placement section). Each site is verified
+    # free (terrain, occupancy, plants, units, overlap) AND
+    # reachable (canWalkBetween from the fort centre), then scored
+    # (docs/SITE_SELECTION.md §3) and returned in SCORE order with
+    # its score, its factor-based why, and its factors. Sites the
+    # scorer refuses (a hard gate, e.g. a refuse stockpile that is
+    # not in the open sky) are reported in "blocked" with the
+    # reason. Blocked candidates carry their reasons. A site is
+    # never returned as verified when its reachability could not
+    # be checked.
+    from ..placement import PLACEMENT_KINDS, PLACEMENT_SUBTYPES, \
+        SUBTYPE_ALIASES, default_size_for
     kind = (query.get("kind") or ["workshop"])[0].lower()
     if kind not in PLACEMENT_KINDS:
         _error(handler, 400, "BAD_REQUEST",
                f"kind must be one of "
                f"{', '.join(sorted(PLACEMENT_KINDS))}")
         return
+    subtype = (query.get("subtype") or [None])[0]
+    live_subtype = None
+    if subtype is not None:
+        subtype = subtype.lower()
+        aliases = SUBTYPE_ALIASES.get(kind, {})
+        live_subtype = aliases.get(subtype, subtype)
+        legal = PLACEMENT_SUBTYPES.get(kind, ())
+        if subtype not in legal and live_subtype not in legal:
+            _error(handler, 400, "BAD_REQUEST",
+                   f"unknown subtype {subtype!r} for kind {kind!r} "
+                   f"(choose from {', '.join(sorted(legal))})")
+            return
+    _default_w, _default_h = default_size_for(kind, live_subtype)
     try:
-        w = int((query.get("w") or [""])[0] or
-                PLACEMENT_KINDS[kind]["default_size"][0])
-        h = int((query.get("h") or [""])[0] or
-                PLACEMENT_KINDS[kind]["default_size"][1])
+        w = int((query.get("w") or [""])[0] or _default_w)
+        h = int((query.get("h") or [""])[0] or _default_h)
     except ValueError:
         _error(handler, 400, "BAD_REQUEST",
                "w and h must be integers")
@@ -275,7 +291,11 @@ def sites(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, 
     t0 = time.monotonic()
     try:
         with ctx.rpc_lock:
-            out = ctx.daemon.get_placement(kind, w, h)
+            out = ctx.daemon.get_placement(kind, w, h,
+                                           subtype=subtype)
+    except ValueError as exc:
+        _error(handler, 400, "BAD_REQUEST", str(exc))
+        return
     except Exception as exc:  # noqa: BLE001
         _error(handler, 503, "GAME_NOT_RUNNING",
                "placement search failed", {"error": str(exc)})

@@ -32,11 +32,18 @@
 -- informational here — this probe never refuses on them; the
 -- crop-setting action (set_farm_crop) is the one that refuses a
 -- wrong-location planting, because only it knows the crop.
+-- COVER (2026-11-28): every probe also reports a cover summary
+-- (outside_tiles, light_tiles, total_tiles) — the placement
+-- scorer needs it for the shelter factor and for the refuse
+-- open-sky gate (a refuse stockpile must be in the open sky or
+-- it rots indoors). It is the same designation read the farm
+-- check already does, so it costs nothing extra.
 -- PARAMS: x,y,z,width,height[,from_x,from_y,from_z][,farm]. Prints one JSON object.
 local ok, err = pcall(function()
   local problems = dfh_arr()
   local reachable = nil
   local farm = nil
+  local cover = {outside_tiles = 0, light_tiles = 0, total_tiles = 0}
   local seen_biome = nil
   local m = df.global.world.map
   if PARAMS.x < 0 or PARAMS.y < 0
@@ -65,6 +72,10 @@ local ok, err = pcall(function()
           problems[#problems+1] = 'tile ' .. x .. ',' .. y
             .. ' has stale building occupancy'
         end
+        local des = b.designation[x % 16][y % 16]
+        cover.total_tiles = cover.total_tiles + 1
+        if des.outside then cover.outside_tiles = cover.outside_tiles + 1 end
+        if des.light then cover.light_tiles = cover.light_tiles + 1 end
         if farm then
           farm.total_tiles = farm.total_tiles + 1
           local mat = tostring(df.tiletype_material[
@@ -76,7 +87,6 @@ local ok, err = pcall(function()
           else
             farm.other_tiles = farm.other_tiles + 1
           end
-          local des = b.designation[x % 16][y % 16]
           if des.light then farm.light_tiles = farm.light_tiles + 1 end
           local biome = tostring(df.biome_type[des.biome])
           if not seen_biome[biome] then
@@ -130,7 +140,7 @@ local ok, err = pcall(function()
     end
   end
   result = {ok = true, probe = 'site', free = #problems == 0,
-    reachable = reachable, problems = problems}
+    reachable = reachable, problems = problems, cover = cover}
   if farm ~= nil then
     if farm.light_tiles == farm.total_tiles then
       farm.light = 'all'

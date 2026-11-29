@@ -1034,13 +1034,34 @@ class DecideLaborTests(unittest.TestCase):
         self.assertTrue(toggles[0].kwargs["on"])
         self.assertEqual(toggles[0].goal_key, "labor:MINE:2")
 
-    def test_mine_silent_when_a_miner_exists(self):
+    def test_mine_toggles_second_miner_when_only_one(self):
+        # Want is 2 (redundancy: live, Kogan held MINE alone for
+        # an hour without mining). One holder still fires — on the
+        # idle adult lacking it.
         state = load_state()
         _set_stock(state, drink_units=60, food_units=45)
         self._set_citizens(state, [
             (1, "Kogan", "Expedition Leader", False,
              ["MINE", "CARPENTER"]),
             (2, "Logem", "Planter", True, ["HERBALIST", "PLANT"]),
+        ])
+        dig_site = {"stairs": (95, 95, 175),
+                    "room": (94, 96, 174, 98, 98, 174),
+                    "surface_z": 175, "deep": True,
+                    "deep_xy": (95, 96)}
+        toggles = self._toggles(decide(state, dig_site=dig_site))
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["labor"], "MINE")
+        self.assertEqual(toggles[0].kwargs["unit"], 2)
+        self.assertEqual(toggles[0].goal_key, "labor:MINE:2")
+
+    def test_mine_silent_when_two_miners_exist(self):
+        state = load_state()
+        _set_stock(state, drink_units=60, food_units=45)
+        self._set_citizens(state, [
+            (1, "Kogan", "Expedition Leader", False,
+             ["MINE", "CARPENTER"]),
+            (2, "Logem", "Planter", True, ["MINE", "HERBALIST"]),
         ])
         dig_site = {"stairs": (95, 95, 175),
                     "room": (94, 96, 174, 98, 98, 174),

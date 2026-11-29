@@ -658,18 +658,22 @@ def decide(state: dict[str, Any],
     # the fort's miners are all dead and no living citizen holds
     # MINE, so the job sat for the whole 180s dig wait. A dig with
     # no miner is a designation that never completes. When a dig is
-    # planned (dig_site present) and no citizen holds MINE, enable
-    # it on an idle adult (same candidate order as 1b: idle first,
-    # then peasants, then lowest id; never children, never strip a
-    # labor). One toggle per tick; the goal_key carries the unit id
-    # so a failed toggle backs off only that dwarf. The labor token
-    # is MINE (unit_labors[1]), not MINER.
+    # planned (dig_site present) and fewer than two citizens hold
+    # MINE, enable it on an idle adult (same candidate order as 1b:
+    # idle first, then peasants, then lowest id; never children,
+    # never strip a labor). Want is TWO, not one: live 2026-11-29,
+    # Kogan held MINE alone for an hour without mining (wandering
+    # the hills, stressed) while Logem — the dwarf actually taking
+    # jobs — lacked it; in a two-adult fort a single miner is a
+    # single point of failure. One toggle per tick; the goal_key
+    # carries the unit id so a failed toggle backs off only that
+    # dwarf. The labor token is MINE (unit_labors[1]), not MINER.
     if has_u and dig_site is not None:
         _mine_holders = [c for c in s["citizen_list"]
                          if isinstance(c, dict)
                          and isinstance(c.get("labors"), list)
                          and "MINE" in c["labors"]]
-        if not _mine_holders:
+        if len(_mine_holders) < 2:
             _candidates = [c for c in s["citizen_list"]
                            if isinstance(c, dict)
                            and isinstance(c.get("id"), int)
@@ -687,8 +691,9 @@ def decide(state: dict[str, Any],
                 decisions.append(Decision(
                     2, "needs",
                     f"enable MINE on {_name}",
-                    f"a dig is planned (stone {s['stone']}u) and no "
-                    f"citizen holds MINE — {_name} lacks it",
+                    f"a dig is planned (stone {s['stone']}u) and "
+                    f"only {len(_mine_holders)} citizen(s) hold "
+                    f"MINE (want 2) — {_name} lacks it",
                     "labor_toggle",
                     {"unit": _chosen["id"], "labor": "MINE",
                      "on": True},

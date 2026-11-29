@@ -720,8 +720,12 @@ class Daemon:
         if focus != "dwarfmode/Default":
             from . import dialogs
             try:
-                res = dialogs.advance(self.client, max_rounds=3,
-                                      wait_s=2.0)
+                # R2-5: pass the at-depot caravan (from the
+                # poller's last collect) so a refused trade screen
+                # is named with its state, not just its focus.
+                res = dialogs.advance(
+                    self.client, max_rounds=3, wait_s=2.0,
+                    caravan=self._at_depot_caravan())
             except Exception as exc:  # noqa: BLE001 - retry next tick
                 print(f"dfh planner: dialog advance failed: {exc}",
                       flush=True)
@@ -739,10 +743,14 @@ class Daemon:
                 blocked = res.get("blocked_by")
                 if blocked != getattr(self, "_last_dialog_focus", None):
                     self._last_dialog_focus = blocked
-                    self.journal.log_event(
-                        "dialog_blocked",
-                        f"game on blocking focus {blocked!r}; "
-                        f"{res.get('reason')}; tick skipped")
+                    detail = (f"game on blocking focus {blocked!r}; "
+                              f"{res.get('reason')}; tick skipped")
+                    # R2-5: a refused trade screen is named with
+                    # its state in the journal, not just its focus.
+                    trade_state = res.get("trade_state")
+                    if trade_state:
+                        detail += f"; trade: {trade_state}"
+                    self.journal.log_event("dialog_blocked", detail)
                     print(f"dfh planner: blocking focus {blocked!r}; "
                           f"{res.get('reason')}", flush=True)
             return
@@ -1576,6 +1584,24 @@ class Daemon:
                                  "tiles_plantable"),
                              "tiles": result.detail.get("tiles")},
                 "took_ms": took_ms}
+
+    def _at_depot_caravan(self) -> Optional[dict[str, Any]]:
+        """The at-depot caravan from the poller's last collect
+        (R2-5), or None when no caravan is at the depot (or no
+        collect has run yet). Used only to name a refused trade
+        screen — the screen stays refused either way.
+        """
+        poller = self.poller
+        if poller is None:
+            return None
+        last = poller.last_state
+        if not last:
+            return None
+        caravans = (last.get("caravans") or {}).get("list") or []
+        for car in caravans:
+            if isinstance(car, dict) and car.get("state") == "at_depot":
+                return car
+        return None
 
     def _on_continuity_report(self, report: dict[str, Any]) -> None:
         """Act on a watcher-continuity report (R2-4).

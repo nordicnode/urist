@@ -190,3 +190,56 @@ def test_advance_topicmeeting_refusal_is_a_failure(monkeypatch):
     assert out.get("ok") is False
     assert out.get("blocked_by") == "topicmeeting"
     assert "farewell" in out.get("reason", "")
+
+
+def test_advance_trade_screen_refusal_names_state(monkeypatch):
+    # R2-5: a refused trade screen is named with its state, not
+    # just its focus string. trade_state + trade_route are
+    # attached, and the screen is NOT dismissed.
+    import dfagent_harness.dialogs as dialogs
+
+    caravan = {"id": 1, "race": "Human",
+               "civ_name": "The Kingdom of Men", "state": "at_depot",
+               "state_raw": "TradeStateAtDepot",
+               "time_remaining_ticks": 24000, "days_remaining": 20,
+               "casualty": False, "hardship": False,
+               "seized": False, "offended": False,
+               "summary": "Human caravan from The Kingdom of Men "
+                          "at the depot, 20 day(s) remaining"}
+
+    def fake_is_blocking(client, wait_s=2.0):
+        return {"blocked": True, "focus": "tradegoods",
+                "kind": "unknown",
+                "reason": "focus 'tradegoods' is not in the "
+                          "dialog allowlist"}
+
+    def fake_dismiss(client):
+        raise AssertionError("trade screen must not be dismissed")
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    monkeypatch.setattr(dialogs, "dismiss_current", fake_dismiss)
+    out = advance(None, caravan=caravan)
+    assert out.get("ok") is False
+    assert out.get("blocked_by") == "tradegoods"
+    assert "Human caravan" in out.get("trade_state", "")
+    assert "at the depot" in out.get("trade_state", "")
+    assert out.get("trade_route", {}).get("action") == "refuse"
+
+
+def test_advance_trade_screen_refusal_without_caravan(monkeypatch):
+    # No caravan known: the refusal still names the screen (from
+    # the focus alone) and refuses it.
+    import dfagent_harness.dialogs as dialogs
+
+    def fake_is_blocking(client, wait_s=2.0):
+        return {"blocked": True, "focus": "tradegoods",
+                "kind": "unknown",
+                "reason": "focus 'tradegoods' is not in the "
+                          "dialog allowlist"}
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    out = advance(None)
+    assert out.get("ok") is False
+    assert out.get("blocked_by") == "tradegoods"
+    assert "trade" in out.get("trade_state", "").lower()
+    assert out.get("trade_route", {}).get("action") == "refuse"

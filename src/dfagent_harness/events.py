@@ -138,6 +138,7 @@ EVENT_TYPES = (
     "job_completed", "stock_low", "mandate",
     "task_completed", "task_failed", "goal_satisfied", "save",
     "new_arrival",
+    "caravan", "caravan_departed",
 )
 
 _LUA_DIR = Path(__file__).resolve().parent / "lua"
@@ -376,6 +377,7 @@ class DiffDetector:
         events.extend(self._diff_reports(prev, state, tick, year))
         events.extend(self._diff_stocks(state, tick, year))
         events.extend(self._diff_mandates(state, tick, year))
+        events.extend(self._diff_caravans(prev, state, tick, year))
         return events
 
     @property
@@ -496,6 +498,49 @@ class DiffDetector:
             if uid not in po:
                 events.append(
                     self._make_arrival(rec, tick, year, False))
+        return events
+
+    def _diff_caravans(self, prev, state, tick, year):
+        """R2-5: caravan arrival/departure from the ``caravans``
+        section (observe.collect, trade_screen.describe_caravan).
+
+        A caravan whose state becomes ``at_depot`` (and was not
+        ``at_depot`` on the previous collect) fires a ``caravan``
+        event — the existing caravan briefing in briefings.py
+        attaches to it. A caravan whose state becomes ``leaving``
+        fires a ``caravan_departed`` note. Edge-triggered: a
+        caravan that stays at the depot does not re-fire. A
+        section that is absent (not collected) fires nothing.
+        """
+        def _by_id(s):
+            out = {}
+            for car in ((s.get("caravans") or {}).get("list") or []):
+                if isinstance(car, dict) and isinstance(car.get("id"),
+                                                        int):
+                    out[car["id"]] = car
+            return out
+
+        prev_cars = _by_id(prev)
+        cur_cars = _by_id(state)
+        events: list[dict[str, Any]] = []
+        for cid, car in cur_cars.items():
+            prev_state = (prev_cars.get(cid) or {}).get("state")
+            if car.get("state") == "at_depot" and \
+                    prev_state != "at_depot":
+                events.append(make_event(
+                    "caravan", "notice",
+                    {"caravan": car,
+                     "summary": car.get("summary")},
+                    tick=tick, year=year,
+                    dedup_key=f"caravan-{cid}-at_depot"))
+            elif car.get("state") == "leaving" and \
+                    prev_state != "leaving":
+                events.append(make_event(
+                    "caravan_departed", "notice",
+                    {"caravan": car,
+                     "summary": car.get("summary")},
+                    tick=tick, year=year,
+                    dedup_key=f"caravan-{cid}-leaving"))
         return events
 
     # -- status ---------------------------------------------------------

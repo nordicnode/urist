@@ -616,5 +616,45 @@ class WatcherContinuityTests(unittest.TestCase):
             daemon.journal.close()
 
 
+class TradeScreenTests(unittest.TestCase):
+    """R2-5 wiring: Daemon._at_depot_caravan reads the at-depot
+    caravan from the poller's last collect."""
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def test_at_depot_caravan_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.poller = mock.Mock()
+            daemon.poller.last_state = {
+                "caravans": {"list": [
+                    {"id": 1, "race": "Human",
+                     "state": "approaching"},
+                    {"id": 2, "race": "Elven",
+                     "state": "at_depot"}]}}
+            car = daemon._at_depot_caravan()
+            self.assertIsNotNone(car)
+            self.assertEqual(car["id"], 2)
+            self.assertEqual(car["race"], "Elven")
+            daemon.journal.close()
+
+    def test_at_depot_caravan_none_when_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.poller = mock.Mock()
+            daemon.poller.last_state = {
+                "caravans": {"list": [
+                    {"id": 1, "race": "Human",
+                     "state": "approaching"}]}}
+            self.assertIsNone(daemon._at_depot_caravan())
+            daemon.poller.last_state = None
+            self.assertIsNone(daemon._at_depot_caravan())
+            daemon.poller = None
+            self.assertIsNone(daemon._at_depot_caravan())
+            daemon.journal.close()
+
+
 if __name__ == "__main__":
     unittest.main()

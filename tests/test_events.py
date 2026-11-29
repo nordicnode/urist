@@ -246,6 +246,73 @@ class TestDiffDetectorArrivals(unittest.TestCase):
         self.assertNotEqual(found[0].get("dedup_key"), key1)
 
 
+class TestDiffDetectorCaravans(unittest.TestCase):
+    """R2-5 wiring: a caravan reaching the depot fires a ``caravan``
+    event (the caravan briefing attaches to it); leaving fires a
+    ``caravan_departed`` note. Edge-triggered — a caravan that
+    stays at the depot does not re-fire."""
+
+    def setUp(self):
+        self.det = ev.DiffDetector()
+        self.base = load_base()
+
+    def _caravan(self, cid=1, state="at_depot"):
+        return {"id": cid, "race": "Human",
+                "civ_name": "The Kingdom of Men", "state": state,
+                "state_raw": "TradeStateAtDepot",
+                "time_remaining_ticks": 24000, "days_remaining": 20,
+                "casualty": False, "hardship": False,
+                "seized": False, "offended": False,
+                "summary": "Human caravan from The Kingdom of Men "
+                           "at the depot, 20 day(s) remaining"}
+
+    def _with_caravans(self, state, cars):
+        state["caravans"] = {"list": cars}
+        return state
+
+    def test_arrival_at_depot_fires_caravan(self):
+        self.det.detect(self.base)
+        s2 = self._with_caravans(copy.deepcopy(self.base),
+                                 [self._caravan()])
+        found = self.det.detect(s2)
+        self.assertEqual(types(found), ["caravan"])
+        e = found[0]
+        self.assertEqual(e["severity"], "notice")
+        self.assertEqual(e["data"]["caravan"]["race"], "Human")
+        self.assertEqual(e["data"]["caravan"]["id"], 1)
+        self.assertIn("at the depot", e["data"]["summary"])
+
+    def test_staying_at_depot_does_not_refire(self):
+        self.det.detect(self.base)
+        s2 = self._with_caravans(copy.deepcopy(self.base),
+                                 [self._caravan()])
+        self.assertEqual(types(self.det.detect(s2)), ["caravan"])
+        # Same caravan, same state, next snapshot: nothing.
+        self.assertEqual(self.det.detect(copy.deepcopy(s2)), [])
+
+    def test_leaving_fires_departed(self):
+        self.det.detect(self.base)
+        s2 = self._with_caravans(copy.deepcopy(self.base),
+                                 [self._caravan()])
+        self.assertEqual(types(self.det.detect(s2)), ["caravan"])
+        s3 = self._with_caravans(copy.deepcopy(self.base),
+                                 [self._caravan(state="leaving")])
+        found = self.det.detect(s3)
+        self.assertEqual(types(found), ["caravan_departed"])
+        self.assertEqual(found[0]["data"]["caravan"]["id"], 1)
+
+    def test_no_caravans_section_fires_nothing(self):
+        self.det.detect(self.base)
+        self.assertEqual(self.det.detect(copy.deepcopy(self.base)), [])
+
+    def test_approaching_does_not_fire(self):
+        # A caravan still approaching is not an arrival yet.
+        self.det.detect(self.base)
+        s2 = self._with_caravans(copy.deepcopy(self.base),
+                                 [self._caravan(state="approaching")])
+        self.assertEqual(self.det.detect(s2), [])
+
+
 class TestDiffDetectorDistress(unittest.TestCase):
     def setUp(self):
         self.det = ev.DiffDetector()

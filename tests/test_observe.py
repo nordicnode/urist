@@ -49,6 +49,11 @@ class FakeClient:
 
     def run_lua_json(self, code, timeout=None):
         self.lua_calls.append(code)
+        # The caravan dump (R2-5) is an embedded probe, not a
+        # section file: it has no section marker. The fixture
+        # fort has no caravan, so the dump is an empty list.
+        if "df.global.ui.caravans" in code:
+            return []
         # The code is prelude + helper; identify the helper by its
         # section marker line (each helper prints {"ok": true, "section": ...}).
         for section in SECTIONS:
@@ -251,6 +256,59 @@ class TestCollectWithFakeClient(unittest.TestCase):
         self.assertNotIn("status", state)
         self.assertEqual(len(state["errors"]), 1)
         self.assertEqual(client.resets, 1)
+
+
+class TestCaravansSection(unittest.TestCase):
+    """R2-5 wiring: observe.collect carries a ``caravans`` section
+    from the embedded caravan dump probe."""
+
+    def test_caravans_section_empty_when_no_caravan(self):
+        # The fixture fort has no caravan: the section is an empty
+        # list, not an error.
+        state = collect(FakeClient(load_fixture()),
+                        sections=("caravans",))
+        self.assertEqual(state["caravans"], {"list": []})
+        self.assertEqual(state["errors"], [])
+
+    def test_caravans_section_names_a_caravan(self):
+        class CaravanClient(FakeClient):
+            def run_lua_json(self, code, timeout=None):
+                if "df.global.ui.caravans" in code:
+                    return [self._record()]
+                return super().run_lua_json(code, timeout)
+
+            def _record(self):
+                return {"id": 1, "entity": 42, "race": "Human",
+                        "civ_name": "The Kingdom of Men",
+                        "trade_state": "AtDepot",
+                        "time_remaining": 24000,
+                        "flags": {"casualty": False, "hardship": False,
+                                  "seized": False, "offended": False}}
+
+        state = collect(CaravanClient(load_fixture()),
+                        sections=("caravans",))
+        cars = state["caravans"]["list"]
+        self.assertEqual(len(cars), 1)
+        self.assertEqual(cars[0]["state"], "at_depot")
+        self.assertEqual(cars[0]["race"], "Human")
+        self.assertEqual(cars[0]["days_remaining"], 20)
+        self.assertEqual(state["errors"], [])
+
+    def test_caravans_dump_failure_is_a_collect_error(self):
+        # A dump failure is a collect error, not a silent empty list.
+        class FailingCaravanClient(FakeClient):
+            def run_lua_json(self, code, timeout=None):
+                if "df.global.ui.caravans" in code:
+                    raise RuntimeError("caravan probe failed")
+                return super().run_lua_json(code, timeout)
+
+        state = collect(FailingCaravanClient(load_fixture()),
+                        sections=("caravans", "status"))
+        self.assertNotIn("caravans", state)
+        self.assertIn("status", state)
+        self.assertEqual(state["errors"],
+                         [{"section": "caravans",
+                           "error": "caravan probe failed"}])
 
 
 if __name__ == "__main__":

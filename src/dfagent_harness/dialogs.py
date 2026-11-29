@@ -39,6 +39,9 @@ from typing import Any
 
 from dfhack_rpc import DFHackClient
 
+from .trade_screen import (describe_trade_screen, is_trade_screen,
+                           route_for)
+
 # -- allowlist -----------------------------------------------------------
 # Focus string (prefix match) -> (dismissable, reason). A focus is
 # matched by prefix so sub-screens (e.g. topicmeeting_takerequests)
@@ -240,7 +243,8 @@ def resolve_topicmeeting(client: DFHackClient) -> dict[str, Any]:
 
 
 def advance(client: DFHackClient, *, max_rounds: int = 5,
-            wait_s: float = 2.0) -> dict[str, Any]:
+            wait_s: float = 2.0,
+            caravan: dict[str, Any] | None = None) -> dict[str, Any]:
     """The harness ``advance`` check (dfkit's ``advance`` equivalent).
 
     While time is not moving, check the current viewscreen; if a
@@ -248,11 +252,18 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
     allowlist) and re-check. Names the last blocking screen in a
     zero-tick failure instead of timing out quietly.
 
+    ``caravan`` is the at-depot caravan (a
+    ``trade_screen.describe_caravan`` result) from the most recent
+    collect, or None when unknown. It is used only to name a trade
+    screen in the refusal — the screen stays refused either way.
+
     Returns a dict: ok (bool), cleared (list of audit dicts, one per
     screen dismissed), blocked_by (the focus string that could not be
     cleared, or None), reason. ``ok`` is False when a blocking screen
     is game-committing or unknown (refused) or when a dismiss did not
-    remove the screen within ``max_rounds`` rounds.
+    remove the screen within ``max_rounds`` rounds. A refused trade
+    screen also carries ``trade_state`` (the named state) and
+    ``trade_route`` (the route_for decision: action + reason).
     """
     cleared: list[dict[str, Any]] = []
     for _ in range(max_rounds):
@@ -279,10 +290,26 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
                                    f"{audit.get('reason') or audit.get('error')}")}
             continue
         if kind != "dismissable":
-            return {"ok": False, "cleared": cleared, "blocked_by": focus,
-                    "reason": (f"blocking modal {focus!r} is {kind} "
-                               f"({check.get('reason')}); refusing to "
-                               f"dismiss — returning as a failure")}
+            # R2-5: a refused trade screen is named, not just
+            # refused by focus string. describe_trade_screen
+            # names the screen + caravan; route_for is the
+            # decision behind the refusal (no offer approved and
+            # no proven route yet, so it returns "refuse"). The
+            # screen stays refused — tradegoods is NOT added to
+            # the dialog allowlist as dismissable.
+            result: dict[str, Any] = {
+                "ok": False, "cleared": cleared, "blocked_by": focus,
+                "reason": (f"blocking modal {focus!r} is {kind} "
+                           f"({check.get('reason')}); refusing to "
+                           f"dismiss — returning as a failure")}
+            if focus and is_trade_screen(focus):
+                route = route_for(focus, caravan=caravan)
+                result["trade_state"] = describe_trade_screen(
+                    focus, caravan)
+                result["trade_route"] = {
+                    "action": route["action"],
+                    "reason": route["reason"]}
+            return result
         audit = dismiss_current(client)
         audit["focus"] = focus
         cleared.append(audit)

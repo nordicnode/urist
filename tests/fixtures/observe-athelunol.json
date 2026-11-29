@@ -2052,6 +2052,9 @@
       }
     ]
   },
+  "caravans": {
+    "list": []
+  },
   "jobs": {
     "manager_orders": [],
     "counts_by_type": [],

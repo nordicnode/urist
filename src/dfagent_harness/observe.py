@@ -53,6 +53,7 @@ SECTIONS = (
     "map",
     "designations",
     "wealth",
+    "caravans",
 )
 
 #: Sections collected by default (``all`` minus the slow block scan and
@@ -100,6 +101,33 @@ def _load_lua(name: str) -> str:
     prelude = (_LUA_DIR / "json.lua").read_text()
     helper = (_LUA_DIR / name).read_text()
     return prelude + "\n" + helper
+
+
+def run_caravan_dump(client: DFHackClient,
+                     timeout: float = 30.0) -> dict[str, Any]:
+    """Run the caravan dump probe (R2-5) and parse it.
+
+    Returns ``{"ok": True, "caravans": {"list": [...]}}`` (an
+    empty list is a valid result — no caravans on the map) or
+    ``{"ok": False, "error": ...}`` (never raises) when the
+    probe fails or its output is malformed. A dump failure is a
+    collect error, not a silent empty list.
+    """
+    from .trade_screen import CARAVAN_DUMP_LUA, parse_caravan_dump
+    try:
+        code = _load_lua_text(CARAVAN_DUMP_LUA)
+        raw = client.run_lua_json(code, timeout=timeout)
+        return {"ok": True,
+                "caravans": {"list": parse_caravan_dump(raw)}}
+    except Exception as exc:  # noqa: BLE001 - surfaced as section error
+        return {"ok": False, "error": str(exc)}
+
+
+def _load_lua_text(text: str) -> str:
+    """Shared JSON prelude + an embedded Lua chunk (the caravan
+    dump is owned by trade_screen.py, not a file in lua/)."""
+    prelude = (_LUA_DIR / "json.lua").read_text()
+    return prelude + "\n" + text
 
 
 def run_section(client: DFHackClient, section: str,
@@ -203,6 +231,19 @@ def collect(client: DFHackClient, sections: tuple[str, ...] = FAST_SECTIONS,
     state: dict[str, Any] = {"meta": meta, "errors": []}
     ran: dict[str, dict[str, Any]] = {}
     for section in wanted:
+        if section == "caravans":
+            # R2-5: the caravan dump is an embedded Lua probe
+            # (trade_screen.CARAVAN_DUMP_LUA), not a file-backed
+            # section — run it and parse it here. A dump failure
+            # is a collect error, not a silent empty list.
+            out = run_caravan_dump(client, timeout=timeout)
+            if not out.get("ok", False):
+                state["errors"].append(
+                    {"section": section,
+                     "error": out.get("error", "unknown helper failure")})
+                continue
+            state["caravans"] = out["caravans"]
+            continue
         lua_file = _SECTION_LUA[section]
         if lite_units and section == "units":
             lua_file = "units_lite.lua"

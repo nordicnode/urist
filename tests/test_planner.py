@@ -428,6 +428,124 @@ class DecideFarmTests(unittest.TestCase):
         self.assertEqual(surface, set(_FARM_SURFACE_CROPS))
 
 
+class DecideLaborTests(unittest.TestCase):
+    """LP-3: the planner assigns survival labors when drink/food
+    is critical and too few citizens hold them.
+
+    Live: Mestthos alone held HERBALIST + PLANT + COOK + BREWER
+    while 14 citizens starved; the journal holds zero
+    labor_toggle decisions because no rule ever called it."""
+
+    def _set_citizens(self, state, specs):
+        """specs: (id, name, profession, idle, labors or None)."""
+        state["units"]["citizens"] = [
+            {"id": i, "name": n, "profession": p, "idle": idle,
+             **({} if labors is None else {"labors": labors})}
+            for i, n, p, idle, labors in specs]
+
+    def _toggles(self, decisions):
+        return [d for d in decisions if d.action == "labor_toggle"]
+
+    def test_enables_herbalist_when_only_one_holder(self):
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._set_citizens(state, [
+            (1, "Mestthos", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (2, "Bomrek", "Peasant", True, []),
+            (3, "Solon", "Peasant", False, []),
+        ])
+        toggles = self._toggles(decide(state))
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["labor"], "HERBALIST")
+        self.assertEqual(toggles[0].kwargs["unit"], 2)  # idle first
+        self.assertTrue(toggles[0].kwargs["on"])
+        self.assertEqual(toggles[0].goal_key, "labor:HERBALIST:2")
+
+    def test_enables_plant_when_herbalist_met(self):
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._set_citizens(state, [
+            (1, "Mestthos", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (2, "Bomrek", "Peasant", True, ["HERBALIST"]),
+            (3, "Catten", "Peasant", True, []),
+        ])
+        toggles = self._toggles(decide(state))
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["labor"], "PLANT")
+        # Bomrek (id 2) sorts first: idle peasant lacking PLANT.
+        self.assertEqual(toggles[0].kwargs["unit"], 2)
+
+    def test_silent_when_counts_met(self):
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._set_citizens(state, [
+            (1, "Mestthos", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (2, "Bomrek", "Peasant", True, ["HERBALIST"]),
+            (3, "Catten", "Peasant", True, ["PLANT"]),
+            (4, "Dastot", "Brewer", True, ["BREWER"]),
+        ])
+        self.assertEqual(self._toggles(decide(state)), [])
+
+    def test_skips_children(self):
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._set_citizens(state, [
+            (1, "Mestthos", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (5, "Shorast", "Dwarven Child", True, []),
+        ])
+        self.assertEqual(self._toggles(decide(state)), [])
+
+    def test_one_toggle_per_tick(self):
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._set_citizens(state, [
+            (1, "Mestthos", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (2, "Bomrek", "Peasant", True, []),
+        ])
+        # Short on HERBALIST (1/2) and PLANT (1/2): one toggle only.
+        toggles = self._toggles(decide(state))
+        self.assertEqual(len(toggles), 1)
+
+    def test_citizen_without_labors_list_fails_closed(self):
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._set_citizens(state, [
+            (1, "Mestthos", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (2, "Bomrek", "Peasant", True, None),  # no labors key
+        ])
+        # No crash, no toggle: unknown labors are never "lacks it".
+        self.assertEqual(self._toggles(decide(state)), [])
+
+    def test_no_fire_when_drink_and_food_healthy(self):
+        state = load_state()
+        _set_stock(state, drink_units=60, food_units=45)
+        self._set_citizens(state, [
+            (1, "Mestthos", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (2, "Bomrek", "Peasant", True, []),
+        ])
+        self.assertEqual(self._toggles(decide(state)), [])
+
+    def test_brewer_skipped_without_still(self):
+        # BREWER wants a Still; with no Still the rule never asks
+        # for a brewer even when nobody holds the labor.
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._set_citizens(state, [
+            (1, "Mestthos", "Herbalist", False,
+             ["HERBALIST", "PLANT"]),
+            (2, "Bomrek", "Peasant", True, ["HERBALIST", "PLANT"]),
+        ])
+        toggles = self._toggles(decide(state))
+        self.assertEqual(toggles, [])
+
+
 class DecideMissingSectionTests(unittest.TestCase):
     """A missing section means "unknown", never "zero/absent".
 
@@ -594,6 +712,11 @@ class PlannerTickTests(unittest.TestCase):
     def test_tick_executes_top_decisions_and_backs_off(self):
         state = load_state()
         _set_stock(state, drink_units=2)
+        # Labor counts met, so the LP-3 labor rule stays silent
+        # here (its behavior is pinned in DecideLaborTests):
+        # a second citizen already holds HERBALIST + PLANT.
+        state["units"]["citizens"][1]["labors"].extend(
+            ["HERBALIST", "PLANT"])
         with tempfile.TemporaryDirectory() as tmp:
             journal = Journal(Path(tmp) / "j.db")
             planner = Planner(client=object(), journal=journal,

@@ -460,6 +460,64 @@ def decide(state: dict[str, Any],
                 goal_key="threat:stand_down"))
         # "none" -> no decision.
 
+    # -- 1b. Labor (survival hands) --------------------------------------
+    # LP-3, 2026-11-29: when drink or food is critical, the fort
+    # needs hands on gathering, farming, brewing and cooking — and
+    # the embark labor map can leave exactly one dwarf able to do
+    # all of it (live: Mestthos alone held HERBALIST + PLANT + COOK
+    # + BREWER while 14 citizens starved and the only gatherer
+    # walked 90 tiles per shrub). labor_toggle exists, is in
+    # ACTIONS, and verifies with a read-back, but no rule ever
+    # called it — the journal holds zero labor_toggle decisions.
+    # Enable the missing labors on idle adult citizens: never
+    # children, never strip a labor, one toggle per tick. The
+    # goal_key carries the unit id so a failed toggle backs off
+    # only that dwarf, never the labor for everyone. A citizen
+    # without a labors list is skipped (fail closed: unknown
+    # labors are never read as "lacks it").
+    if has_u and (s["drink"] <= DRINK_CRITICAL
+                  or s["food"] <= FOOD_CRITICAL):
+        _labor_wants = (("HERBALIST", 2, None),
+                        ("PLANT", 2, None),
+                        ("BREWER", 1, "Still"),
+                        ("COOK", 1, "Kitchen"))
+        for _labor, _want, _shop in _labor_wants:
+            if _shop is not None and _workshop(s, _shop) is None:
+                continue
+            _holders = [c for c in s["citizen_list"]
+                        if isinstance(c, dict)
+                        and isinstance(c.get("labors"), list)
+                        and _labor in c["labors"]]
+            if len(_holders) >= _want:
+                continue
+            _candidates = [c for c in s["citizen_list"]
+                           if isinstance(c, dict)
+                           and isinstance(c.get("id"), int)
+                           and not isinstance(c.get("id"), bool)
+                           and isinstance(c.get("labors"), list)
+                           and _labor not in c["labors"]
+                           and c.get("profession") != "Dwarven Child"]
+            if not _candidates:
+                continue
+            # Idle first, then peasants (no critical role), then
+            # lowest id for determinism.
+            _candidates.sort(key=lambda c: (
+                0 if c.get("idle") else 1,
+                0 if c.get("profession") == "Peasant" else 1,
+                c["id"]))
+            _chosen = _candidates[0]
+            _name = _chosen.get("name") or f"#{_chosen['id']}"
+            decisions.append(Decision(
+                2, "needs",
+                f"enable {_labor} on {_name}",
+                f"drink {s['drink']}u / food {s['food']}u (critical) "
+                f"and only {len(_holders)} citizen(s) hold {_labor} "
+                f"(want {_want}) — {_name} lacks it",
+                "labor_toggle",
+                {"unit": _chosen["id"], "labor": _labor, "on": True},
+                goal_key=f"labor:{_labor}:{_chosen['id']}"))
+            break  # one toggle per tick
+
     # -- 2. Survival: drink --------------------------------------------
     citizens = max(s["citizens"], 1)
     drink_warn = max(DRINK_WARN, citizens)

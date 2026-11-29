@@ -71,9 +71,17 @@ fi
 # 1b. Autosave (2026-11-26): a VM replacement wiped ~2 months of play
 #     because the fort had never saved. The setting lives in d_init.txt
 #     (NOT init.txt). Idempotent: only rewrites the two tokens.
+#     LP-22 (2026-11-29): AUTOSAVE must be NONE, not SEASONAL — DF's
+#     own save path crashes this DF (4 deaths 2026-11-29, incl. one
+#     6 min after a successful seasonal autosave), and the harness
+#     saves on demand instead (daemon stop-time quicksave -> dated
+#     backup). recover.sh MUST NOT flip this back to SEASONAL: the
+#     #24 replacement did exactly that, re-arming the crash it was
+#     recovering from.
 DINIT="$DF/data/init/d_init.txt"
 if [ -f "$DINIT" ]; then
-  sed -i 's/\[AUTOSAVE:NONE\]/[AUTOSAVE:SEASONAL]/' "$DINIT"
+  sed -i 's/\[AUTOSAVE:SEASONAL\]/[AUTOSAVE:NONE]/' "$DINIT"
+  sed -i 's/\[AUTOSAVE:YEARLY\]/[AUTOSAVE:NONE]/' "$DINIT"
   sed -i 's/\[AUTOBACKUP:NO\]/[AUTOBACKUP:YES]/' "$DINIT"
 fi
 

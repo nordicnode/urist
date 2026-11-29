@@ -63,6 +63,8 @@ from typing import Any, Callable, Optional
 
 from dfhack_rpc import DFHackClient
 
+from .watcher import WatcherContinuity
+
 __all__ = [
     # Thresholds (measured — see module docstring / docs/EVENTS.md).
     "HUNGER_EAT_TRIGGER",
@@ -1165,10 +1167,19 @@ class EventPoller:
                  fast_interval: float = 6.0,
                  paused_interval: float = 10.0,
                  slow_interval: float = 60.0,
-                 lock: Optional[threading.RLock] = None) -> None:
+                 lock: Optional[threading.RLock] = None,
+                 continuity: Optional[WatcherContinuity] = None,
+                 on_continuity: Optional[
+                     Callable[[dict[str, Any]], None]] = None) -> None:
         self.client = client
         self.bus = bus
         self.drainer = drainer
+        # R2-4: watcher continuity tracker and the callback the
+        # daemon passes to act on its reports (reinstall +
+        # journal). Both optional: without them the poller drains
+        # exactly as before.
+        self.continuity = continuity
+        self.on_continuity = on_continuity
         self.fast_interval = fast_interval
         self.paused_interval = paused_interval
         self.slow_interval = slow_interval
@@ -1225,7 +1236,42 @@ class EventPoller:
 
         if self.drainer is not None:
             try:
-                for event in self.drainer.drain(resolve_unit=resolver):
+                # R2-4: the continuity check runs on every drain.
+                # Read the offset before and after, then hand the
+                # drained events + the game tick to the tracker. A
+                # tracker/callback failure must not kill the poll
+                # or drop the drained events — both are caught
+                # below and the events still publish.
+                offset_before = self.drainer.offset
+                drained = self.drainer.drain(resolve_unit=resolver)
+                offset_after = self.drainer.offset
+                if self.continuity is not None:
+                    game_tick = None
+                    last = self.last_state
+                    if last is not None:
+                        status = last.get("status")
+                        if isinstance(status, dict):
+                            tick = status.get("year_tick")
+                            if isinstance(tick, int):
+                                game_tick = tick
+                    try:
+                        report = self.continuity.note_drain(
+                            offset_before=offset_before,
+                            offset_after=offset_after,
+                            events=drained,
+                            game_tick=game_tick)
+                    except Exception:  # noqa: BLE001 - continuity
+                        # is advisory; a bad drain must not end the
+                        # poll or drop the events.
+                        report = None
+                    if report is not None and \
+                            self.on_continuity is not None:
+                        try:
+                            self.on_continuity(report)
+                        except Exception:  # noqa: BLE001 - the
+                            # daemon's reaction must not end the poll.
+                            pass
+                for event in drained:
                     stamped = self.bus.publish(event)
                     if stamped is not None:
                         published.append(stamped)

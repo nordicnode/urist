@@ -535,5 +535,86 @@ class SuspendedJobTests(unittest.TestCase):
             daemon.journal.close()
 
 
+class WatcherContinuityTests(unittest.TestCase):
+    """R2-4 wiring: Daemon._on_continuity_report reinstalls the
+    watcher and journals the outcome."""
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def _events(self, daemon, kind):
+        return [e for e in daemon.journal.recent_events()
+                if e["kind"] == kind]
+
+    def _report(self, **over):
+        report = {"status": "ok", "kind": None, "detail": "ok",
+                  "needs_reinstall": False, "events_new": 1,
+                  "duplicates_dropped": 0}
+        report.update(over)
+        return report
+
+    def test_reinstall_on_needs_reinstall(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = mock.Mock()
+            daemon.watch_log = Path(tmp) / "dfh-events.jsonl"
+            with mock.patch(
+                    "dfagent_harness.daemon.install_watcher") as inst:
+                daemon._on_continuity_report(self._report(
+                    status="gap", kind="watcher_stalled",
+                    detail="no records for 30 polls",
+                    needs_reinstall=True, events_new=0))
+            inst.assert_called_once_with(daemon.client,
+                                         daemon.watch_log)
+            reinstalled = self._events(daemon, "watcher_reinstalled")
+            self.assertEqual(len(reinstalled), 1)
+            self.assertIn("watcher_stalled", reinstalled[0]["detail"])
+            daemon.journal.close()
+
+    def test_gap_on_log_truncated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = mock.Mock()
+            daemon._on_continuity_report(self._report(
+                status="gap", kind="log_truncated",
+                detail="log rotated", events_new=0,
+                duplicates_dropped=2))
+            gap = self._events(daemon, "watcher_gap")
+            self.assertEqual(len(gap), 1)
+            self.assertEqual(
+                self._events(daemon, "watcher_reinstalled"), [])
+            daemon.journal.close()
+
+    def test_ok_report_does_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = mock.Mock()
+            daemon._on_continuity_report(self._report())
+            watcher_kinds = [e["kind"] for e in
+                             daemon.journal.recent_events()
+                             if e["kind"].startswith("watcher")]
+            self.assertEqual(watcher_kinds, [])
+            daemon.journal.close()
+
+    def test_failed_reinstall_is_journaled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = mock.Mock()
+            daemon.watch_log = Path(tmp) / "dfh-events.jsonl"
+            with mock.patch(
+                    "dfagent_harness.daemon.install_watcher",
+                    side_effect=RuntimeError("no game")):
+                daemon._on_continuity_report(self._report(
+                    status="gap", kind="watcher_stalled",
+                    detail="stalled", needs_reinstall=True,
+                    events_new=0))
+            failed = self._events(daemon, "watcher_reinstall_failed")
+            self.assertEqual(len(failed), 1)
+            self.assertEqual(
+                self._events(daemon, "watcher_reinstalled"), [])
+            daemon.journal.close()
+
+
 if __name__ == "__main__":
     unittest.main()

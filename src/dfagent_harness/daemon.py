@@ -56,6 +56,7 @@ from .store import Store, diagnose_death
 from .suspended_job import SuspendedJobDiagnoser
 from .ui import appoint_noble as ui_appoint_noble
 from .ui import create_stockpile as ui_create_stockpile
+from .watcher import WatcherContinuity
 
 __all__ = [
     "Daemon",
@@ -541,12 +542,28 @@ class Daemon:
         drainer = WatcherDrainer(
             self.watch_log,
             offset_path=self.state_dir / "drain-offset.json")
+        # R2-4: one watcher-continuity tracker per daemon run,
+        # persisted to a JSON state file so a restart resumes
+        # without replays or skips. Log what it restored on start.
+        continuity = WatcherContinuity(
+            state_path=self.state_dir / "watcher-continuity.json")
+        resume = continuity.resume_report()
+        self.journal.log_event(
+            "watcher_continuity",
+            f"restored={resume['restored']} "
+            f"offset={resume['offset']} "
+            f"last_tick={resume['last_tick']} "
+            f"seen={resume['seen_count']}"
+            + (f" state_error={resume['state_error']}"
+               if resume["state_error"] else ""))
         self.poller = EventPoller(
             self.client, self.bus, drainer=drainer,
             fast_interval=self.config.fast_interval,
             paused_interval=self.config.paused_interval,
             slow_interval=self.config.slow_interval,
-            lock=self.lock)
+            lock=self.lock,
+            continuity=continuity,
+            on_continuity=self._on_continuity_report)
         self.planner = Planner(
             self.client, self.journal,
             backoff_s=self.config.backoff_s,
@@ -1559,6 +1576,33 @@ class Daemon:
                                  "tiles_plantable"),
                              "tiles": result.detail.get("tiles")},
                 "took_ms": took_ms}
+
+    def _on_continuity_report(self, report: dict[str, Any]) -> None:
+        """Act on a watcher-continuity report (R2-4).
+
+        Called by the poller (on its thread, under the RPC lock)
+        after every drain. A report that needs a reinstall
+        re-installs the watcher and journals it; a truncated log
+        or dropped duplicates are journaled as a gap so the
+        operator knows the replay was caught. An ok report does
+        nothing. A failed reinstall is journaled, not raised —
+        the poll-diff detector keeps running as the fallback.
+        """
+        if report.get("needs_reinstall"):
+            try:
+                install_watcher(self.client, self.watch_log)
+            except Exception as exc:  # noqa: BLE001 - reinstall
+                # is best-effort; the diff detector is the fallback.
+                self.journal.log_event(
+                    "watcher_reinstall_failed", str(exc))
+                return
+            self.journal.log_event(
+                "watcher_reinstalled",
+                f"{report.get('kind')}: {report.get('detail')}")
+        if report.get("kind") == "log_truncated" or \
+                report.get("duplicates_dropped", 0) > 0:
+            self.journal.log_event(
+                "watcher_gap", report.get("detail", ""))
 
     def _diagnose_suspended_jobs(self, state: dict[str, Any]) -> None:
         """Diagnose suspended/stuck jobs from a full state (R2-3).

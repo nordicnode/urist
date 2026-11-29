@@ -695,5 +695,76 @@ class TestPollerStop(unittest.TestCase):
         poller.stop(timeout=2.0)
 
 
+class TestPollerContinuity(unittest.TestCase):
+    """R2-4 wiring: the poller runs the continuity check on every
+    drain and hands the report to the daemon's callback; the drained
+    events still publish."""
+
+    class _FakeDrainer:
+        def __init__(self, events):
+            self.offset = 0
+            self._events = list(events)
+
+        def drain(self, resolve_unit=None):
+            evs = self._events
+            self._events = []
+            self.offset = 100
+            return evs
+
+    def _event(self, key, tick=100):
+        return {"type": "UNIT_DEATH", "tick": tick,
+                "data": {"unit_id": 1}, "dedup_key": key}
+
+    def _poller(self, drainer, continuity, reports):
+        from unittest import mock
+        from dfagent_harness.events import EventBus, EventPoller
+        bus = EventBus()
+        return EventPoller(client=mock.Mock(), bus=bus,
+                           drainer=drainer, continuity=continuity,
+                           on_continuity=reports.append)
+
+    def test_drain_calls_continuity_and_publishes(self):
+        from unittest import mock
+        from dfagent_harness.watcher import WatcherContinuity
+        drainer = self._FakeDrainer([self._event("death-1"),
+                                     self._event("death-2")])
+        continuity = WatcherContinuity()
+        reports = []
+        poller = self._poller(drainer, continuity, reports)
+        with mock.patch("dfagent_harness.ui.get_focus",
+                        return_value={"ok": False}):
+            published = poller._poll_once_locked(observe=mock.Mock())
+        self.assertEqual(len(reports), 1)
+        self.assertEqual(reports[0]["status"], "ok")
+        self.assertEqual(reports[0]["events_new"], 2)
+        self.assertEqual(len(published), 2)
+        self.assertEqual(drainer.offset, 100)
+
+    def test_drain_without_continuity_publishes(self):
+        # No continuity tracker: the poller drains exactly as before.
+        from unittest import mock
+        drainer = self._FakeDrainer([self._event("death-1")])
+        poller = self._poller(drainer, None, [])
+        with mock.patch("dfagent_harness.ui.get_focus",
+                        return_value={"ok": False}):
+            published = poller._poll_once_locked(observe=mock.Mock())
+        self.assertEqual(len(published), 1)
+
+    def test_continuity_failure_does_not_drop_events(self):
+        # A tracker that raises: the drain still publishes and the
+        # callback is not called with a report.
+        from unittest import mock
+        drainer = self._FakeDrainer([self._event("death-1")])
+        continuity = mock.Mock()
+        continuity.note_drain.side_effect = RuntimeError("bad state")
+        reports = []
+        poller = self._poller(drainer, continuity, reports)
+        with mock.patch("dfagent_harness.ui.get_focus",
+                        return_value={"ok": False}):
+            published = poller._poll_once_locked(observe=mock.Mock())
+        self.assertEqual(len(published), 1)
+        self.assertEqual(reports, [])
+
+
 if __name__ == "__main__":
     unittest.main()

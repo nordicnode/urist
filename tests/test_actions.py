@@ -333,7 +333,8 @@ class FakeGame:
             bid = self.next_building_id
             self.next_building_id += 1
             self.buildings.append(
-                {"id": bid, "type": "Workshop", "type_id": 13,
+                {"id": bid, "type": params.get("type", "Workshop"),
+                 "type_id": 13,
                  "x1": params["x"], "y1": params["y"],
                  "x2": params["x"] + params["width"] - 1,
                  "y2": params["y"] + params["height"] - 1,
@@ -801,6 +802,54 @@ class TestBuild(unittest.TestCase):
         self.assertEqual(r.error_kind, "transport")
         self.assertIn("read-back failed", r.reason)
         self.assertNotIn("mat NONE", r.reason)
+
+
+class TestBuildDepot(unittest.TestCase):
+    def setUp(self):
+        self.game = FakeGame()
+        self.client = _run_with_fake(self, self.game)
+        # Stone for a depot: 3 accessible boulders.
+        self.game.material["BOULDER"] = {"total": 5, "accessible": 3,
+                                         "mat_type": 0, "mat_index": 0}
+
+    def test_depot_build_completes(self):
+        r = actions.act(self.client, "build_depot",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["building"]["type"], "TradeDepot")
+        self.assertEqual(r.after["building"]["construction_stage"], 2)
+        self.assertTrue(self.game.paused)
+
+    def test_depot_build_wood(self):
+        r = actions.act(self.client, "build_depot",
+                        pos=(85, 85, 42), material="wood_units",
+                        build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["building"]["type"], "TradeDepot")
+
+    def test_depot_insufficient_material(self):
+        self.game.material["BOULDER"] = {"total": 5, "accessible": 2,
+                                         "mat_type": 0, "mat_index": 0}
+        r = actions.act(self.client, "build_depot",
+                        pos=(85, 85, 42))
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("3 stone_units", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+
+    def test_depot_unknown_material(self):
+        r = actions.act(self.client, "build_depot",
+                        pos=(85, 85, 42), material="glass_units")
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+
+    def test_depot_timeout_reports_and_repauses(self):
+        self.game.complete_builds = False
+        r = actions.act(self.client, "build_depot",
+                        pos=(85, 85, 42), build_timeout=2.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "timeout")
+        self.assertTrue(self.game.paused)
 
 
 class TestBuildFurniture(unittest.TestCase):

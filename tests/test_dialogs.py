@@ -192,6 +192,88 @@ def test_advance_topicmeeting_refusal_is_a_failure(monkeypatch):
     assert "farewell" in out.get("reason", "")
 
 
+def test_advance_topicmeeting_surfaced_when_depot(monkeypatch):
+    # With a depot and a leader, a liaison meeting is SURFACED to
+    # the agent (the fort can use the trade agreement) instead of
+    # auto-ended: advance() returns a failure naming the meeting
+    # with the liaison summary, and resolve_topicmeeting never runs.
+    import dfagent_harness.dialogs as dialogs
+
+    calls = {"resolve": 0}
+
+    def fake_is_blocking(client, wait_s=2.0):
+        return {"blocked": True, "focus": "topicmeeting",
+                "kind": "undismissable", "reason": "meeting"}
+
+    def fake_resolve(client):
+        calls["resolve"] += 1
+        raise AssertionError("a surfaced meeting must not be resolved")
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    monkeypatch.setattr(dialogs, "resolve_topicmeeting", fake_resolve)
+    out = advance(None, has_depot=True, leader_available=True)
+    assert out.get("ok") is False
+    assert out.get("blocked_by") == "topicmeeting"
+    assert calls["resolve"] == 0
+    liaison = out.get("liaison")
+    assert liaison is not None
+    assert liaison.get("is_meeting") is True
+    assert liaison.get("recommendation") == "surface_to_agent"
+    assert "trade agreement" in liaison.get("summary", "")
+
+
+def test_advance_topicmeeting_resolved_without_depot(monkeypatch):
+    # Without a depot there is nothing to gain from the meeting:
+    # it is ended with the proven dipscript jump, as before.
+    import dfagent_harness.dialogs as dialogs
+
+    calls = {"resolve": 0}
+
+    def fake_is_blocking(client, wait_s=2.0):
+        if calls["resolve"] == 0:
+            return {"blocked": True, "focus": "topicmeeting",
+                    "kind": "undismissable", "reason": "meeting"}
+        return {"blocked": False, "focus": "dwarfmode/Default"}
+
+    def fake_resolve(client):
+        calls["resolve"] += 1
+        return {"ok": True, "before": {"cur_step": 3, "n_steps": 5},
+                "write_readback": 4}
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    monkeypatch.setattr(dialogs, "resolve_topicmeeting", fake_resolve)
+    out = advance(None, has_depot=False, leader_available=True)
+    assert out.get("ok") is True
+    assert calls["resolve"] == 1
+    assert out.get("liaison") is None
+
+
+def test_advance_topicmeeting_resolved_without_leader(monkeypatch):
+    # A depot with no leader available also ends the meeting: the
+    # liaison may leave unhappy and no agreement is made.
+    import dfagent_harness.dialogs as dialogs
+
+    calls = {"resolve": 0}
+
+    def fake_is_blocking(client, wait_s=2.0):
+        if calls["resolve"] == 0:
+            return {"blocked": True, "focus": "topicmeeting",
+                    "kind": "undismissable", "reason": "meeting"}
+        return {"blocked": False, "focus": "dwarfmode/Default"}
+
+    def fake_resolve(client):
+        calls["resolve"] += 1
+        return {"ok": True, "before": {"cur_step": 3, "n_steps": 5},
+                "write_readback": 4}
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    monkeypatch.setattr(dialogs, "resolve_topicmeeting", fake_resolve)
+    out = advance(None, has_depot=True, leader_available=False)
+    assert out.get("ok") is True
+    assert calls["resolve"] == 1
+    assert out.get("liaison") is None
+
+
 def test_advance_trade_screen_refusal_names_state(monkeypatch):
     # R2-5: a refused trade screen is named with its state, not
     # just its focus string. trade_state + trade_route are

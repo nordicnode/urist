@@ -1290,6 +1290,176 @@ def build_workshop(client: DFHackClient, kind: str,
                                      final.get("construction_stage")})
 
 
+#: Depot material stock -> the item type probe_material.lua reads.
+#: Mirrors trading.DEPOT_MATERIALS (stone, wood, metal, in that
+#: order); the trading plan picks the stock, this action probes it.
+_DEPOT_MATERIAL_ITEM_TYPES: dict[str, str] = {
+    "stone_units": "BOULDER",
+    "wood_units": "WOOD",
+    "metal_bar_units": "BAR",
+}
+
+
+def build_depot(client: DFHackClient, pos: tuple[int, int, int],
+                material: str = "stone_units",
+                build_timeout: float = DEFAULT_BUILD_TIMEOUT,
+                timeout: float = 30.0,
+                placement: Optional[dict[str, Any]] = None,
+                from_pos: Optional[tuple[int, int, int]] = None
+                ) -> ActionResult:
+    """Place a trade depot (5x5) and wait for its construction.
+
+    The depot build (TRADING.md §2.2, §8.1): exactly one depot is
+    ever built, on a site trading.plan_depot approved, with 3 units
+    of one material (``material`` is the stock name from the plan:
+    ``stone_units`` / ``wood_units`` / ``metal_bar_units``).
+    Mirrors build_workshop: probe the 5x5 site, probe the material,
+    place via act_build.lua (type TradeDepot, no subtype), verify
+    the placement and the material, then wait for the
+    ConstructBuilding job to finish. Caveat (TRADING.md, flagged in
+    the plan, not hidden): the stone check is a proxy — the stocks
+    section does not split economic from non-economic stone, so
+    this build uses the first accessible boulder the probe finds
+    and the live build must confirm it is non-economic.
+    """
+    started = time.monotonic()
+    material = str(material).strip()
+    item_type = _DEPOT_MATERIAL_ITEM_TYPES.get(material)
+    if item_type is None:
+        raise _Fail(
+            "precondition",
+            f"unknown depot material {material!r} (choose from "
+            f"{', '.join(sorted(_DEPOT_MATERIAL_ITEM_TYPES))})")
+    if len(pos) != 3 or not all(isinstance(v, int) for v in pos):
+        raise _Fail("precondition", f"bad pos: {pos!r} (want 3 ints)")
+    width, height = 5, 5
+    site = _run_helper(client, "probe_site.lua",
+                       {"x": pos[0], "y": pos[1], "z": pos[2],
+                        "width": width, "height": height,
+                        "from_x": from_pos[0] if from_pos else None,
+                        "from_y": from_pos[1] if from_pos else None,
+                        "from_z": from_pos[2] if from_pos else None},
+                       timeout=timeout)
+    if not site.get("ok", False):
+        raise _Fail("transport",
+                    f"site read-back failed: {site.get('error')}")
+    if not site.get("free", False):
+        problems = site.get("problems") or []
+        raise _Fail("precondition",
+                    "site not free: " + "; ".join(problems) + ". "
+                    + _site_fix_hint(problems) + " "
+                    + _alternative_site(client, "depot", width,
+                                        height, tuple(pos), placement,
+                                        from_pos, timeout=timeout))
+    probe = _run_helper(client, "probe_material.lua",
+                        {"item_type": item_type}, timeout=timeout)
+    if not probe.get("ok", False):
+        raise _Fail("transport",
+                    f"material read-back failed: {probe.get('error')}")
+    if probe.get("accessible", 0) < 3:
+        raise _Fail(
+            "precondition",
+            f"no accessible material for a depot (needs 3 {material}, "
+            f"only {probe.get('accessible', 0)} accessible)")
+    mat = probe
+    before = _read_section(client, "buildings", timeout=timeout)
+    out = _helper_or_fail(client, "act_build.lua",
+                          {"type": "TradeDepot", "subtype": None,
+                           "x": pos[0], "y": pos[1], "z": pos[2],
+                           "width": width, "height": height,
+                           "mat_type": mat.get("mat_type"),
+                           "mat_index": mat.get("mat_index")},
+                          timeout=timeout)
+    building_id = out["id"]
+    after_place = _read_section(client, "buildings", timeout=timeout)
+    placed = next((b for b in after_place.get("list") or []
+                   if b.get("id") == building_id), None)
+    if placed is None:
+        raise _Fail("verification",
+                    f"depot #{building_id} placed but not found in "
+                    f"buildings on re-read")
+    placed_mat = _run_helper(client, "probe_bldg_mat.lua",
+                             {"building_id": building_id}, timeout=timeout)
+    if not placed_mat.get("ok", False):
+        raise _Fail("transport",
+                    f"material read-back failed: "
+                    f"{placed_mat.get('error')}")
+    if placed_mat.get("mat_type", -1) in (None, -1):
+        return ActionResult(
+            ok=False, action="build_depot",
+            before={"building_count": before.get("count")},
+            after={"building_count": after_place.get("count"),
+                   "building": placed},
+            reason=(f"depot #{building_id} placed with no material "
+                    f"(mat NONE) — the game assigned no construction "
+                    f"item; deconstruct it and retry"),
+            error_kind="verification",
+            took_ms=round((time.monotonic() - started) * 1000),
+            detail={"pos": list(pos), "material": material,
+                    "building_id": building_id})
+
+    def _construction_done() -> Any:
+        cur = _read_section(client, "buildings", timeout=timeout)
+        b = next((x for x in cur.get("list") or []
+                  if x.get("id") == building_id), None)
+        if b is None:
+            return {"cancelled": True}
+        jobs = _read_section(client, "jobs", timeout=timeout)
+        mine = [j for j in jobs.get("list") or []
+                if j.get("type") == "ConstructBuilding"
+                and j.get("pos") == b.get("center")]
+        if not mine:
+            return {"building": b}
+        return None
+
+    done = _wait_for_paused(client, _construction_done, build_timeout)
+    took_ms = round((time.monotonic() - started) * 1000)
+    base = {"pos": list(pos), "material": material,
+            "building_id": building_id,
+            "stage_at_placement": out.get("construction_stage")}
+    if done is None:
+        return ActionResult(
+            ok=False, action="build_depot",
+            before={"building_count": before.get("count")},
+            after={"building_count": after_place.get("count"),
+                   "building": placed},
+            reason=(f"depot #{building_id} placed but construction did "
+                    f"not finish within {build_timeout}s"),
+            error_kind="timeout", took_ms=took_ms, detail=base)
+    if done.get("cancelled"):
+        reason = (f"depot #{building_id} placed but the game "
+                  f"cancelled its construction")
+        try:
+            reps = _read_section(client, "reports", timeout=timeout)
+            texts = [a.get("text", "")
+                     for a in reps.get("announcements") or []]
+            cancel = next((t for t in reversed(texts)
+                           if "cancels" in t or "unable to complete" in t),
+                          None)
+            if cancel:
+                reason += f": {cancel!r}"
+        except _Fail:
+            pass
+        return ActionResult(
+            ok=False, action="build_depot",
+            before={"building_count": before.get("count")},
+            after={"building_count": after_place.get("count")},
+            reason=reason, error_kind="verification", took_ms=took_ms,
+            detail=base)
+    final = done["building"]
+    return ActionResult(
+        ok=True, action="build_depot",
+        before={"building_count": before.get("count")},
+        after={"building_count": after_place.get("count"),
+               "building": final},
+        reason=(f"depot #{building_id} built at "
+                f"{final.get('center')} "
+                f"(construction_stage {final.get('construction_stage')})"),
+        took_ms=took_ms, detail={**base,
+                                 "stage_final":
+                                     final.get("construction_stage")})
+
+
 def labor_toggle(client: DFHackClient, unit: str | int, labor: str,
                  on: bool, timeout: float = 30.0) -> ActionResult:
     """Enable/disable a labor on one citizen, by name or unit id."""
@@ -2120,6 +2290,7 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "manager_order_create": manager_order_create,
     "manager_order_remove": manager_order_remove,
     "build_workshop": build_workshop,
+    "build_depot": build_depot,
     "labor_toggle": labor_toggle,
     "queue_job": queue_job,
     "build_farm_plot": build_farm_plot,

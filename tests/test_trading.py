@@ -114,6 +114,28 @@ def _animal_state(**over):
 
 # -- depot planning -------------------------------------------------------
 
+def test_plan_depot_accepts_observe_buildings_dict():
+    # The real observe state carries buildings as a dict
+    # ({"summary": [...], "list": [...]}, buildings.lua), not a
+    # bare list. plan_depot must read the depot from the list key.
+    state = _state(buildings={"summary": [{"type": "TradeDepot",
+                                           "count": 1}],
+                            "list": [{"id": 12,
+                                      "type": "TradeDepot"}]})
+    plan = plan_depot(state, [_site()])
+    assert plan["buildable"] is False
+    assert any("already exists" in r for r in plan["refusals"])
+
+
+def test_snapshot_lines_accepts_observe_buildings_dict():
+    state = _state(buildings={"summary": [{"type": "TradeDepot",
+                                           "count": 1}],
+                            "list": [{"id": 12,
+                                      "type": "TradeDepot"}]})
+    lines = trade_snapshot_lines(state, buy=[], sell=[])
+    assert lines[0].startswith("Trade: depot #12.")
+
+
 def test_plan_depot_buildable_with_stone():
     plan = plan_depot(_state(), [_site()])
     assert plan["buildable"] is True

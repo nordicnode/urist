@@ -112,6 +112,69 @@ class TestServer(unittest.TestCase):
                 server.server_close()
                 thread.join(timeout=5)
 
+    def test_trading_route_returns_cache(self):
+        # GET /v1/trading serves the daemon's trading cache — no
+        # game read. A stub daemon supplies the cache; without one
+        # (or without a cache) it is a 503, never a faked list.
+        import types
+        cache = {
+            "buy": {"buy": [{"item": "flux stone", "want": 20,
+                             "have": 0}],
+                    "deferred": [], "summary": "buy list"},
+            "sell": None,
+            "sell_status": "unavailable: per-item value read",
+            "depot": False,
+            "caravan": None,
+            "broker": None,
+            "leader_available": True,
+            "season": "Autumn",
+            "next_caravan_race": "dwarf",
+            "agreement_plan": {"requests": [], "warnings": [],
+                               "summary": ""},
+        }
+        stub = types.SimpleNamespace(_trading_cache=cache)
+        server = create_server(self.bus, host="127.0.0.1", port=0,
+                               daemon=stub)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever,
+                                  daemon=True)
+        thread.start()
+        try:
+            def _get(path):
+                conn = http.client.HTTPConnection(
+                    "127.0.0.1", port, timeout=5)
+                conn.request("GET", path)
+                resp = conn.getresponse()
+                body = resp.read()
+                conn.close()
+                return resp.status, json.loads(body)
+            status, data = _get("/v1/trading")
+            self.assertEqual(status, 200)
+            self.assertEqual(data["buy"]["buy"][0]["item"],
+                             "flux stone")
+            self.assertIsNone(data["sell"])
+            self.assertIn("per-item value read",
+                          data["sell_status"])
+            self.assertFalse(data["depot"])
+            self.assertEqual(data["next_caravan_race"], "dwarf")
+            # No cache yet: a stub daemon without one is a 503.
+            stub._trading_cache = None
+            status, data = _get("/v1/trading")
+            self.assertEqual(status, 503)
+            self.assertEqual(data["error"]["code"],
+                             "NO_TRADING_CACHE")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    def test_trading_route_without_daemon_is_503(self):
+        # The setUp server has no daemon: /v1/trading is a 503.
+        status, _headers, body = self._get("/v1/trading")
+        self.assertEqual(status, 503)
+        self.assertEqual(json.loads(body)["error"]["code"],
+                         "NO_DAEMON")
+
     def test_diary_route_returns_entries(self):
         # GET /v1/diary reads diary.md from the state dir — no
         # game read. This caught a real bug: the POST _diary(body)

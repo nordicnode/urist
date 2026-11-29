@@ -110,6 +110,14 @@ PLACEMENT_KINDS: dict[str, dict[str, Any]] = {
         "default_size": (3, 3),
         "notes": "Room floor area (bedroom, dining, office).",
     },
+    "depot": {
+        "default_size": (5, 5),
+        "notes": "5x5 trade depot (TRADING.md §2.2). No subtypes: "
+                 "the depot gates (wagon access, parking, inside, "
+                 "edge distance) live in trading.depot_site_ok, not "
+                 "in the placement scorer — find_sites only verifies "
+                 "the rect is free and reachable.",
+    },
 }
 
 

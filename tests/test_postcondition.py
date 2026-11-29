@@ -251,6 +251,47 @@ class TestBuildWorkshop(unittest.TestCase):
         self.assertEqual(out.outcome, UNVERIFIABLE)
 
 
+class TestBuildDepot(unittest.TestCase):
+    def test_depot_that_appears_passes(self):
+        before = _state(buildings=[])
+        after = _state(buildings=[_building(id=8, type="TradeDepot",
+                                            center=(97, 108, 175))])
+        out = verify("build_depot", {"pos": [95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+        self.assertIn("trade depot", out.reason)
+
+    def test_depot_that_does_not_appear_fails(self):
+        before = _state(buildings=[])
+        after = _state(buildings=[])
+        out = verify("build_depot", {"pos": [95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("95", out.reason)
+
+    def test_depot_elsewhere_fails(self):
+        before = _state(buildings=[])
+        after = _state(buildings=[_building(id=8, type="TradeDepot",
+                                            center=(50, 52, 175))])
+        out = verify("build_depot", {"pos": [95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_pre_existing_depot_does_not_count(self):
+        depot = _building(id=8, type="TradeDepot",
+                          center=(97, 108, 175))
+        before = _state(buildings=[depot])
+        after = _state(buildings=[depot])
+        out = verify("build_depot", {"pos": [95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_missing_buildings_section_is_unverifiable(self):
+        out = verify("build_depot", {"pos": [95, 106, 175]},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
 class TestBuildFarmPlot(unittest.TestCase):
     def test_plot_that_appears_passes(self):
         plot = _building(9, "FarmPlot", center=(100, 100, 175),
@@ -719,6 +760,8 @@ class TestCoverage(unittest.TestCase):
         "manager_order_create": {"job_type": "brew", "amount": 1},
         "manager_order_remove": {"order_id": 1},
         "build_workshop": {"kind": "still", "pos": [95, 106, 175]},
+        "build_depot": {"pos": [95, 106, 175],
+                        "material": "stone_units"},
         "labor_toggle": {"unit": "Mestthos", "labor": "BREWING",
                          "on": True},
         "queue_job": {"building_id": 8, "job": "brew", "count": 1},

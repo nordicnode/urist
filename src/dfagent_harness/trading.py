@@ -210,6 +210,31 @@ def _require_bool(value: Any, field: str) -> bool:
     return value
 
 
+def _building_list(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """The buildings list from the observe state, in either shape.
+
+    The real observe state carries ``buildings`` as a dict
+    (``{"summary": [...], "list": [...]}`` — buildings.lua); the
+    module's tests use a bare list. Both are accepted; a missing
+    buildings section, or a dict without a list key, is an empty
+    list (the section carries no buildings — the same leniency
+    the planner's state_summary uses). A non-list, non-dict
+    buildings value is malformed, never silently empty.
+    """
+    buildings = state.get("buildings")
+    if buildings is None:
+        return []
+    if isinstance(buildings, list):
+        return buildings
+    if isinstance(buildings, dict):
+        lst = buildings.get("list")
+        if lst is None:
+            return []
+        return _require_list(lst, "state buildings list")
+    raise TypeError("state buildings must be a list or a dict with "
+                    f"a list key, got {type(buildings).__name__}")
+
+
 def _stock_count(stocks: dict[str, Any], key: str) -> int | None:
     """One stock count, or None when the stocks section does not
     carry the key. Unknown is never zero: a missing key means the
@@ -423,8 +448,7 @@ def plan_depot(state: Any, candidates: Any) -> dict[str, Any]:
     cands = _require_list(candidates, "depot candidates")
     refusals: list[str] = []
 
-    buildings = st.get("buildings") or []
-    buildings = _require_list(buildings, "state buildings")
+    buildings = _building_list(st)
     existing = [b for b in buildings
                 if isinstance(b, dict)
                 and b.get("type") == "TradeDepot"]
@@ -1843,10 +1867,7 @@ def trade_snapshot_lines(state: Any, *, buy: Any = None,
     trade stockpile.
     """
     st = _require_dict(state, "state")
-    buildings = st.get("buildings")
-    if buildings is None:
-        buildings = []
-    buildings = _require_list(buildings, "state buildings")
+    buildings = _building_list(st)
     depots = [b for b in buildings
               if isinstance(b, dict) and b.get("type") == "TradeDepot"]
     if depots:

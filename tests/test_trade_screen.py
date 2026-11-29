@@ -152,6 +152,11 @@ def test_parse_caravan_dump_list_and_json():
     assert len(parse_caravan_dump(json.dumps(recs))) == 2
     assert parse_caravan_dump([]) == []
     assert parse_caravan_dump("[]") == []
+    # An empty dict is an empty list: the Lua dump emits an empty
+    # table (no JSON array form) when no caravans are on the map
+    # (verified live 2026-11-29 — it used to fail every collect).
+    assert parse_caravan_dump({}) == []
+    assert parse_caravan_dump("{}") == []
 
 
 def test_parse_caravan_dump_malformed():

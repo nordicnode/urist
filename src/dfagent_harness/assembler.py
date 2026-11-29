@@ -577,6 +577,42 @@ def _placement(placement: Optional[dict[str, Any]]
     return text, short
 
 
+def _trade(state: dict[str, Any],
+           trading: Optional[dict[str, Any]]) -> tuple[str, str]:
+    """Compact Trade section (TRADING.md §13.1): depot / caravan /
+    broker; top 3 buy items; sell readiness.
+
+    ``trading`` is the daemon's trading cache (buy list, sell list,
+    caravan, broker — see daemon._compute_trading), or None before
+    the first compute. The buy list is the build_buy_list dict's
+    ``buy`` list; the sell list is the build_sell_list dict's
+    ``sell`` list, or None when uncomputed (the per-item value read
+    does not exist yet — the line then says uncomputed, never a
+    faked readiness). A None cache renders as the uncomputed line,
+    never as no depot. The three lines come from
+    trading.trade_snapshot_lines, joined. A failure in the
+    snapshot lines is a short error line, never a crash — the
+    section is advisory, the tick must not die on it.
+    """
+    if trading is None:
+        return ("Trade: uncomputed (no trading cache yet).",
+                "uncomputed")
+    from .trading import trade_snapshot_lines
+    buy = trading.get("buy")
+    buy_list = buy.get("buy") if isinstance(buy, dict) else buy
+    sell = trading.get("sell")
+    sell_list = sell.get("sell") if isinstance(sell, dict) else sell
+    try:
+        lines = trade_snapshot_lines(
+            state, buy=buy_list, sell=sell_list,
+            caravan=trading.get("caravan"),
+            broker=trading.get("broker"))
+    except (ValueError, TypeError) as exc:
+        return (f"Trade: unavailable ({exc}).", "unavailable")
+    short = lines[0] if lines else "no trade info"
+    return "\n".join(lines), short
+
+
 def _report_line(entry: Any) -> str:
     """One announcement/combat report as one line of text.
 
@@ -955,6 +991,7 @@ def assemble(state: dict[str, Any],
              survey: Optional[dict[str, Any]] = None,
              sites: Optional[dict[str, Any]] = None,
              placement: Optional[dict[str, Any]] = None,
+             trading: Optional[dict[str, Any]] = None,
              accountant: Optional[TokenAccountant] = None
              ) -> dict[str, Any]:
     """Build the per-tick snapshot (text first, diff + index).
@@ -965,6 +1002,12 @@ def assemble(state: dict[str, Any],
     stores each section's full text as the next baseline. Returns
     {"text", "sections", "tokens", "wire_tokens", "tick", "cuts",
     "suggestion", "cost"}.
+
+    ``trading`` is the daemon's trading cache (buy list, sell
+    list, caravan, broker — see daemon._compute_trading), or None
+    before the first compute. The Trade section is capped at three
+    buy items by trading.trade_snapshot_lines and must not grow
+    with population, buy-list size, or trade-stockpile size.
     """
     acct = accountant or TokenAccountant()
     status = state.get("status") or {}
@@ -998,6 +1041,14 @@ def assemble(state: dict[str, Any],
     # unchanged placement renders as a one-liner.
     placement_text, placement_short = _placement(placement)
 
+    # Trade (depot / caravan / broker; top 3 buy items; sell
+    # readiness). The daemon feeds its trading cache (buy list,
+    # caravan, broker); the section is capped at three buy items by
+    # trading.trade_snapshot_lines and never grows with population,
+    # buy-list size, or trade-stockpile size. A None cache (before
+    # the first compute) renders as uncomputed, never as no depot.
+    trade_text, trade_short = _trade(state, trading)
+
     # The suggestion comes from the top attention item. The sites
     # (probe-verified free workshop sites, derived by the daemon)
     # give it a concrete build coordinate when it recommends a
@@ -1030,6 +1081,8 @@ def assemble(state: dict[str, Any],
                  cut=lambda: _areas_compact(areas, survey)),
         _section("placement", placement_text, placement_short, 55,
                  cut=lambda: ""),
+        _section("trade", trade_text, trade_short, 55,
+                 cut=lambda: trade_text.split("\n")[0]),
         _section("events", events_text, events_short, 75,
                  cut=lambda: ""),
         _section("history", history_text, history_short, 30,

@@ -158,6 +158,35 @@ NOTES: dict[str, dict[str, Any]] = {
         ],
         "example": {"kind": "Still", "pos": [95, 95, 175]},
     },
+    "build_depot": {
+        "params": {
+            "pos": "A 3-element (x, y, z) position on the ground — "
+                   "use a site trading.plan_depot approved (the "
+                   "snapshot's Trade section or GET /v1/trading); "
+                   "never guess coordinates.",
+            "material": "The depot material stock from the plan: "
+                        "\"stone_units\", \"wood_units\", or "
+                        "\"metal_bar_units\" (3 units). Defaults to "
+                        "\"stone_units\".",
+        },
+        "constraints": [
+            "Exactly one depot is ever built — the plan refuses "
+            "when a TradeDepot already exists, and the site must "
+            "pass the depot gates (5x5 clear, inside the fort, "
+            "wagon path from the map edge, 3x4 parking, 10 tiles "
+            "from the edge, near the trade stockpile).",
+            "The depot needs 3 units of the material, and a dwarf "
+            "with the matching labor (masonry / carpentry / "
+            "metalsmithing). The build fails fast on a missing "
+            "material rather than queuing a job that can never be "
+            "worked.",
+            "Stone is a proxy: the stocks section does not split "
+            "economic from non-economic stone, so confirm a "
+            "non-economic boulder is picked for a stone depot.",
+        ],
+        "example": {"pos": [95, 95, 175],
+                    "material": "stone_units"},
+    },
     "labor_toggle": {
         "params": {
             "unit": "A dwarf's id (or name).",

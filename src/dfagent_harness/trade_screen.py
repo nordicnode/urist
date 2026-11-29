@@ -307,6 +307,15 @@ def parse_caravan_dump(data: Any) -> list[dict[str, Any]]:
     that does not parse, a non-list top level, a record that
     fails :func:`describe_caravan` — raises ValueError (with
     the record's failure chained).
+
+    An empty dict is accepted as an empty list: the Lua dump
+    emits an empty table when no caravans are on the map, and
+    an empty Lua table has no JSON array form — it arrives as
+    ``{}``. Verified live 2026-11-29: the dump returns ``{}``
+    with no caravan present, which used to fail every collect
+    with \"caravan dump must be a list of records, got dict\".
+    A non-empty dict is still malformed (a real dump is a list
+    of records).
     """
     if isinstance(data, str):
         try:
@@ -314,6 +323,11 @@ def parse_caravan_dump(data: Any) -> list[dict[str, Any]]:
         except json.JSONDecodeError as exc:
             raise ValueError(f"caravan dump is not valid JSON: {exc}") \
                 from exc
+    if isinstance(data, dict):
+        if not data:
+            return []
+        raise ValueError("caravan dump must be a list of records, "
+                         f"got dict with keys {sorted(data)}")
     if not isinstance(data, list):
         raise ValueError("caravan dump must be a list of records, "
                          f"got {type(data).__name__}")

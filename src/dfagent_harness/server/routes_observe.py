@@ -164,3 +164,40 @@ def cursor(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str,
                "cursor read failed", {"error": str(exc)})
         return
     _json(handler, 200, {"cursor": _cursor_array(out.get("cursor"))})
+
+
+def trading(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
+    # Trading state (TRADING.md §13.2): the full buy list, the
+    # sell list, depot state, caravan state, broker state, and
+    # the liaison agreement plan. Read from the daemon's trading
+    # cache (computed once per planner tick from the full paused
+    # collect) — no game read, so this route never pauses or
+    # touches the clock. 503 when the daemon has not computed a
+    # cache yet (before the first planner tick).
+    #
+    # The sell list is None with an explicit sell_status: it
+    # needs a per-item value read (wealth.lua emits totals only),
+    # which does not exist yet. No list is faked.
+    if ctx.daemon is None:
+        _error(handler, 503, "NO_DAEMON",
+               "trading needs the daemon's trading cache; this "
+               "server was started without one")
+        return
+    cache = getattr(ctx.daemon, "_trading_cache", None)
+    if cache is None:
+        _error(handler, 503, "NO_TRADING_CACHE",
+               "the daemon has not computed a trading cache yet "
+               "(before the first planner tick)")
+        return
+    _json(handler, 200, {
+        "buy": cache.get("buy"),
+        "sell": cache.get("sell"),
+        "sell_status": cache.get("sell_status"),
+        "depot": cache.get("depot"),
+        "caravan": cache.get("caravan"),
+        "broker": cache.get("broker"),
+        "leader_available": cache.get("leader_available"),
+        "season": cache.get("season"),
+        "next_caravan_race": cache.get("next_caravan_race"),
+        "agreement_plan": cache.get("agreement_plan"),
+    })

@@ -516,6 +516,29 @@ class Daemon:
         # per-daemon state — not in start(), which the offline tests
         # never call.
         self._suspended_jobs = SuspendedJobDiagnoser()
+        # Trading cache (TRADING.md phases 1-3): the buy list, depot
+        # state, caravan state, broker, and liaison agreement plan,
+        # computed once per planner tick from the full paused collect
+        # (_compute_trading) and read by the snapshot Trade section
+        # and GET /v1/trading. None until the first compute. The
+        # sell list is NOT in the cache: it needs a per-item value
+        # read (wealth.lua emits totals only), which does not exist
+        # yet — the cache carries an explicit sell_status instead of
+        # a faked list. The depot build decision is also not here:
+        # it needs depot site derivation (wagon-path probe), which
+        # does not exist yet — see _compute_trading.
+        self._trading_cache: Optional[dict[str, Any]] = None
+        # The nobles probe (probe_nobles.lua), cached per planner
+        # tick: _manager_present and _compute_trading both read it
+        # (manager, broker, expedition leader), and one probe per
+        # tick is enough. (tick, probe) or (0, None) until the first
+        # probe.
+        self._nobles_cache: tuple[int, Optional[dict[str, Any]]] = (
+            0, None)
+        # The last surfaced liaison meeting (focus string): a
+        # surfaced meeting is journaled once, not every tick it
+        # stays up (it blocks the clock until a human acts).
+        self._last_liaison_focus: Optional[str] = None
         # Fortress history (docs/HISTORY.md): one season tracker per
         # daemon, the previous season's end stocks/population (the
         # next record's start values), and the last full collect
@@ -751,9 +774,17 @@ class Daemon:
                 # R2-5: pass the at-depot caravan (from the
                 # poller's last collect) so a refused trade screen
                 # is named with its state, not just its focus.
+                # Trading: pass the depot + leader state from the
+                # trading cache (one tick stale at most) so a
+                # liaison meeting is surfaced to the agent when the
+                # fort has a depot, instead of auto-ended.
+                trading_cache = self._trading_cache or {}
                 res = dialogs.advance(
                     self.client, max_rounds=3, wait_s=2.0,
-                    caravan=self._at_depot_caravan())
+                    caravan=self._at_depot_caravan(),
+                    has_depot=bool(trading_cache.get("depot")),
+                    leader_available=bool(
+                        trading_cache.get("leader_available")))
             except Exception as exc:  # noqa: BLE001 - retry next tick
                 print(f"dfh planner: dialog advance failed: {exc}",
                       flush=True)
@@ -769,6 +800,26 @@ class Daemon:
                       flush=True)
             if not res.get("ok"):
                 blocked = res.get("blocked_by")
+                # A surfaced liaison meeting is journaled once per
+                # meeting (it blocks the clock until a human acts),
+                # with the agreement plan from the trading cache so
+                # the agent sees what to request.
+                liaison = res.get("liaison")
+                if liaison and blocked != self._last_liaison_focus:
+                    self._last_liaison_focus = blocked
+                    plan = (self._trading_cache or {}).get(
+                        "agreement_plan") or {}
+                    requests = plan.get("requests") or []
+                    req_text = "; ".join(
+                        str(r.get("item") or r)
+                        for r in requests[:3]) or "none planned"
+                    self.journal.log_event(
+                        "liaison_meeting",
+                        f"{liaison.get('summary')}; agreement "
+                        f"requests: {req_text}")
+                    print(f"dfh planner: liaison meeting surfaced: "
+                          f"{liaison.get('summary')}",
+                          flush=True)
                 if blocked != getattr(self, "_last_dialog_focus", None):
                     self._last_dialog_focus = blocked
                     detail = (f"game on blocking focus {blocked!r}; "
@@ -782,6 +833,9 @@ class Daemon:
                     print(f"dfh planner: blocking focus {blocked!r}; "
                           f"{res.get('reason')}", flush=True)
             return
+        # No blocking screen: a surfaced liaison meeting is gone
+        # (resolved by a human), so the next one journals again.
+        self._last_liaison_focus = None
         # The planner decides from a FULL state. The poller's
         # last_state is a lite snapshot (fast sections only: no
         # buildings, no stocks, no items most polls) — deciding from
@@ -816,6 +870,16 @@ class Daemon:
                   f"errors={state.get('errors')}",
                   flush=True)
             return
+        # Trading (TRADING.md phases 1-3): the buy list, depot
+        # state, caravan, broker, and liaison agreement plan, from
+        # this tick's full paused collect. Computed before the
+        # snapshot so the Trade section carries this tick's list.
+        # A failure keeps the previous cache, never kills the tick.
+        try:
+            self._trading_cache = self._compute_trading(state)
+        except Exception as exc:  # noqa: BLE001 - stale cache then
+            print(f"dfh planner: trading compute failed: {exc}",
+                  flush=True)
         # Milestone 5: the per-tick assembled snapshot (design §6)
         # — built from this tick's full paused collect, diffed
         # against the Store, trends + unit history sampled once per
@@ -1162,7 +1226,8 @@ class Daemon:
         try:
             snap = assemble(state, store=self.store,
                             detector=detector, areas=areas,
-                            survey=survey_data)
+                            survey=survey_data,
+                            trading=self._trading_cache)
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
                                    f"assemble failed: {exc}")
@@ -1547,21 +1612,63 @@ class Daemon:
         return (max(0, sx - 5), max(0, sy - 5), surface_z,
                 min(191, sx + 5), min(191, sy + 5), surface_z)
 
-    def _manager_present(self) -> Optional[bool]:
-        """True when a manager is appointed, False when not, None
-        when the probe failed (planner skips noble decisions)."""
+    def _nobles(self) -> Optional[dict[str, Any]]:
+        """The nobles probe (probe_nobles.lua), cached per planner
+        tick. One probe per tick serves _manager_present (manager),
+        _compute_trading (broker, expedition leader), and the
+        liaison surfacing. None when the probe failed (the caller
+        treats that as unknown, never as \"no noble\")."""
         if self.client is None:
             return None
+        tick = self.planner.ticks if self.planner is not None else 0
+        cached_tick, cached = self._nobles_cache
+        if cached is not None and cached_tick == tick:
+            return cached
         try:
             from .actions import nobles as probe_nobles
             with self.lock:
                 probe = probe_nobles(self.client)
             if not probe.get("ok", False):
                 return None
-            return bool((probe.get("nobles") or {})
-                        .get("MANAGE_PRODUCTION"))
+            self._nobles_cache = (tick, probe)
+            return probe
         except Exception:  # noqa: BLE001 - probe failure is "unknown"
             return None
+
+    def _manager_present(self) -> Optional[bool]:
+        """True when a manager is appointed, False when not, None
+        when the probe failed (planner skips noble decisions)."""
+        probe = self._nobles()
+        if probe is None:
+            return None
+        return bool((probe.get("nobles") or {})
+                    .get("MANAGE_PRODUCTION"))
+
+    def _broker_name(self) -> Optional[str]:
+        """The broker's name (the TRADE noble), or None when no
+        broker is appointed or the probe failed. The broker's
+        Appraisal skill is what makes trade values accurate."""
+        probe = self._nobles()
+        if probe is None:
+            return None
+        trade = (probe.get("nobles") or {}).get("TRADE") or []
+        for entry in trade:
+            if isinstance(entry, dict) and entry.get("name"):
+                return str(entry["name"])
+        return None
+
+    def _leader_available(self) -> bool:
+        """True when the expedition leader / mayor the liaison meets
+        is alive and present (the MEET_WORKERS noble with a live
+        citizen unit). False when the probe failed — a failed probe
+        is unknown, and the liaison meeting is ended rather than
+        surfaced on an unknown (nothing to gain is the safe call)."""
+        probe = self._nobles()
+        if probe is None:
+            return False
+        meet = (probe.get("nobles") or {}).get("MEET_WORKERS") or []
+        return any(isinstance(e, dict) and e.get("unit_id") is not None
+                   for e in meet)
 
     def _check_goals(self, state: dict[str, Any]) -> None:
         now = time.time()
@@ -1880,6 +1987,88 @@ class Daemon:
             if isinstance(car, dict) and car.get("state") == "at_depot":
                 return car
         return None
+
+    def _compute_trading(self, state: dict[str, Any]
+                         ) -> dict[str, Any]:
+        """The trading cache (TRADING.md phases 1-3) from this
+        tick's full paused collect. Pure logic over the state +
+        the spatial cache + the nobles probe; a failure leaves the
+        previous cache in place and is journaled, never fatal to
+        the tick.
+
+        The buy list is rebuilt every tick: stocks change within a
+        season (drink/food consumed, goods produced), so a
+        season-only rebuild would go stale. The function is pure
+        and cheap (a scan of the stocks dict), so the per-tick
+        cost is negligible.
+
+        The sell list is NOT computed: it needs a per-item value
+        read (name/category/material/value/weight/count per item),
+        and wealth.lua emits totals only. The cache carries
+        ``sell`` None + an explicit ``sell_status`` naming the
+        block, never a faked list.
+
+        The depot build decision is NOT here either: it needs
+        depot site derivation (a wagon-path probe — no DFHack
+        wagon-path API is wired — plus parking/edge/near-stockpile
+        gates), which does not exist yet. ``plan_depot`` refuses
+        any candidate with an unknown gate, so a planner rule
+        fed with workshop_sites would never fire (and feeding it
+        unverified wagon access would be building on a guess).
+        The depot decision is a follow-up track, not this wiring.
+        """
+        from . import trading
+        status = state.get("status") or {}
+        season = status.get("season")
+        race = None
+        if isinstance(season, str) and season:
+            try:
+                race = trading.next_caravan(season).get("race")
+            except (ValueError, TypeError):
+                race = None
+            if race == "none":
+                race = None
+        cache = getattr(self.server, "spatial_cache", None) \
+            if self.server is not None else None
+        survey = cache.get("survey") if cache else None
+        buy: Optional[dict[str, Any]] = None
+        try:
+            buy = trading.build_buy_list(state, survey=survey,
+                                         next_caravan_race=race)
+        except (ValueError, TypeError) as exc:
+            self.journal.log_event(
+                "trading_error",
+                f"buy list failed: {exc}; keeping the previous list")
+        buildings = state.get("buildings")
+        if isinstance(buildings, dict):
+            buildings = buildings.get("list") or []
+        depot = any(isinstance(b, dict)
+                    and b.get("type") == "TradeDepot"
+                    for b in (buildings or []))
+        caravan = self._at_depot_caravan()
+        broker = self._broker_name()
+        leader = self._leader_available()
+        agreement = None
+        if buy is not None:
+            try:
+                agreement = trading.plan_agreement(
+                    buy, race=race or "dwarf")
+            except (ValueError, TypeError):
+                agreement = None
+        return {
+            "buy": buy,
+            "sell": None,
+            "sell_status": ("unavailable: the sell list needs a "
+                            "per-item value read (wealth.lua emits "
+                            "totals only); no list is faked"),
+            "depot": depot,
+            "caravan": caravan,
+            "broker": broker,
+            "leader_available": leader,
+            "season": season,
+            "next_caravan_race": race,
+            "agreement_plan": agreement,
+        }
 
     def _on_continuity_report(self, report: dict[str, Any]) -> None:
         """Act on a watcher-continuity report (R2-4).

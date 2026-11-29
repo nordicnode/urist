@@ -658,6 +658,128 @@ class TradeScreenTests(unittest.TestCase):
             daemon.journal.close()
 
 
+class TradingWiringTests(unittest.TestCase):
+    """Trading wiring: the daemon's trading cache (buy list, depot,
+    caravan, broker, agreement plan) from a full collect, and the
+    per-tick nobles probe cache."""
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def _state(self, season="Autumn", citizens=9, drink=64, food=93,
+               wood=86, buildings=None):
+        return {"status": {"season": season, "year": 125,
+                           "year_tick": 214190,
+                           "population": {"citizens": citizens}},
+                "stocks": {"drink_units": drink, "food_units": food,
+                           "wood_units": wood, "stone_units": 40,
+                           "metal_bar_units": 0, "cloth_units": 5,
+                           "thread_units": 0},
+                "buildings": buildings or []}
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def test_compute_trading_buy_list_no_depot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.poller = mock.Mock()
+            daemon.poller.last_state = {}
+            cache = daemon._compute_trading(self._state())
+            self.assertIsNotNone(cache.get("buy"))
+            self.assertEqual(cache.get("next_caravan_race"), "dwarf")
+            self.assertFalse(cache.get("depot"))
+            self.assertIsNone(cache.get("caravan"))
+            self.assertIsNone(cache.get("broker"))
+            self.assertFalse(cache.get("leader_available"))
+            # The sell list is honestly unavailable, not faked.
+            self.assertIsNone(cache.get("sell"))
+            self.assertIn("per-item value read",
+                          cache.get("sell_status", ""))
+            self.assertIsNotNone(cache.get("agreement_plan"))
+            self._close(daemon)
+
+    def test_compute_trading_depot_and_caravan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.poller = mock.Mock()
+            daemon.poller.last_state = {
+                "caravans": {"list": [
+                    {"id": 2, "race": "Dwarven", "civ_name": "Test",
+                     "state": "at_depot", "time_remaining_ticks": 30000,
+                     "days_remaining": 25,
+                     "summary": "dwarven caravan at the depot"}]}}
+            buildings = [{"id": 12, "type": "TradeDepot",
+                          "center": [97, 108, 175]}]
+            cache = daemon._compute_trading(
+                self._state(buildings=buildings))
+            self.assertTrue(cache.get("depot"))
+            self.assertIsNotNone(cache.get("caravan"))
+            self.assertEqual(cache["caravan"]["id"], 2)
+            self._close(daemon)
+
+    def test_compute_trading_observe_buildings_dict(self):
+        # The real observe state carries buildings as a dict
+        # ({"summary": [...], "list": [...]}); the depot must be
+        # read from the list key, not missed by iterating keys.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.poller = mock.Mock()
+            daemon.poller.last_state = {}
+            buildings = {"summary": [{"type": "TradeDepot",
+                                      "count": 1}],
+                         "list": [{"id": 12, "type": "TradeDepot",
+                                   "center": [97, 108, 175]}]}
+            cache = daemon._compute_trading(
+                self._state(buildings=buildings))
+            self.assertTrue(cache.get("depot"))
+            self._close(daemon)
+
+    def test_nobles_cached_per_tick(self):
+        # One probe per planner tick serves the manager, broker,
+        # and leader reads; a second read in the same tick does
+        # not re-probe.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = mock.Mock()
+            probe = {"ok": True, "nobles": {
+                "MANAGE_PRODUCTION": [{"id": 1, "name": "Mgr",
+                                       "unit_id": 5}],
+                "TRADE": [{"id": 2, "name": "Urist Broker",
+                           "unit_id": 6}],
+                "MEET_WORKERS": [{"id": 3, "name": "Leader",
+                                  "unit_id": 7}]}}
+            calls = {"n": 0}
+
+            def fake_nobles(client, timeout=30.0):
+                calls["n"] += 1
+                return probe
+
+            with mock.patch("dfagent_harness.actions.nobles",
+                            side_effect=fake_nobles):
+                self.assertTrue(daemon._manager_present())
+                self.assertEqual(daemon._broker_name(), "Urist Broker")
+                self.assertTrue(daemon._leader_available())
+                self.assertEqual(calls["n"], 1)
+            self._close(daemon)
+
+    def test_broker_none_when_unappointed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = mock.Mock()
+            probe = {"ok": True, "nobles": {
+                "MANAGE_PRODUCTION": [{"id": 1, "unit_id": 5}],
+                "TRADE": [],
+                "MEET_WORKERS": []}}
+            with mock.patch("dfagent_harness.actions.nobles",
+                            return_value=probe):
+                self.assertIsNone(daemon._broker_name())
+                self.assertFalse(daemon._leader_available())
+            self._close(daemon)
+
+
 class HistoryWiringTests(unittest.TestCase):
     """Fortress history wiring: the season-boundary write, the
     run-end partial write, and the evidence each record is built

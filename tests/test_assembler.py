@@ -108,6 +108,53 @@ class TestAssemble(unittest.TestCase):
         self.assertIn("Erushtathtat", snap["text"])
         self.assertIn("125-06-02", snap["text"])
 
+    def test_trade_section_renders_buy_list(self):
+        trading = {
+            "buy": {"buy": [
+                {"item": "flux stone", "want": 20, "have": 0},
+                {"item": "clay", "want": 15, "have": 0}],
+                "deferred": [], "summary": "buy list"},
+            "sell": None,
+            "caravan": None,
+            "broker": None,
+        }
+        snap = assemble(_state(), store=self.store,
+                        detector=_Detector(), trading=trading)
+        self.assertIn("trade", snap["sections"])
+        trade = snap["sections"]["trade"]
+        self.assertIn("Trade: no depot.", trade)
+        self.assertIn("flux stone 20 (0 in stock)", trade)
+        self.assertIn("Sell: uncomputed.", trade)
+
+    def test_trade_section_uncomputed_without_cache(self):
+        snap = assemble(_state(), store=self.store,
+                        detector=_Detector())
+        self.assertIn("trade", snap["sections"])
+        self.assertIn("uncomputed",
+                      snap["sections"]["trade"])
+
+    def test_trade_section_names_depot_and_caravan(self):
+        state = _state()
+        state["buildings"] = {
+            "summary": [{"type": "TradeDepot", "count": 1}],
+            "list": [{"id": 12, "type": "TradeDepot"}]}
+        trading = {
+            "buy": {"buy": [], "deferred": [], "summary": ""},
+            "sell": [],
+            "caravan": {"id": 2, "race": "Dwarven",
+                        "civ_name": "Test", "state": "at_depot",
+                        "summary": "dwarven caravan at the depot, "
+                                   "25 days left"},
+            "broker": "Urist Broker",
+        }
+        snap = assemble(state, store=self.store,
+                        detector=_Detector(), trading=trading)
+        trade = snap["sections"]["trade"]
+        self.assertIn("depot #12", trade)
+        self.assertIn("dwarven caravan at the depot", trade)
+        self.assertIn("broker: Urist Broker", trade)
+        self.assertIn("Sell: 0 trade goods ready.", trade)
+
     def test_attention_states_level_gap_when_surface_z_given(self):
         # Fix 6 wired (2026-11-27): the level-gap text exists in
         # describe_arrival but the server's _snapshot never passed

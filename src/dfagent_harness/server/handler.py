@@ -14,7 +14,7 @@ from .routes_events import advance, advance_clock, daemon_control, daemon_pause,
 from .routes_goals import goal_create, goal_delete, goal_done, goal_get, goals_list
 from .routes_health import health, pause, state, status
 from .routes_journal import diary_html, diary_read, diary_write, history_read, journal, memory_summary, memory_why
-from .routes_observe import attention, cursor, snapshot
+from .routes_observe import attention, cursor, snapshot, trading
 from .routes_spatial import area, areas, column, overview, path, sites, slice_, survey
 from .routes_tasks import task_plan, task_run, tasks_list
 from .routes_units import section, unit, units
@@ -45,6 +45,7 @@ ROUTES: list[tuple[str, Callable[[str], bool],
     ("GET", _exact("/v1/sites"), sites),
     ("GET", _exact("/v1/attention"), attention),
     ("GET", _exact("/v1/snapshot"), snapshot),
+    ("GET", _exact("/v1/trading"), trading),
     ("GET", _exact("/v1/pause"), pause),
     ("GET", _exact("/v1/cursor"), cursor),
     ("GET", _exact("/v1/events"), events),

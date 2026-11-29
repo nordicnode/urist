@@ -41,6 +41,7 @@ from dfhack_rpc import DFHackClient
 
 from .trade_screen import (describe_trade_screen, is_trade_screen,
                            route_for)
+from .trading import describe_liaison_meeting
 
 # -- allowlist -----------------------------------------------------------
 # Focus string (prefix match) -> (dismissable, reason). A focus is
@@ -244,7 +245,9 @@ def resolve_topicmeeting(client: DFHackClient) -> dict[str, Any]:
 
 def advance(client: DFHackClient, *, max_rounds: int = 5,
             wait_s: float = 2.0,
-            caravan: dict[str, Any] | None = None) -> dict[str, Any]:
+            caravan: dict[str, Any] | None = None,
+            has_depot: bool = False,
+            leader_available: bool = False) -> dict[str, Any]:
     """The harness ``advance`` check (dfkit's ``advance`` equivalent).
 
     While time is not moving, check the current viewscreen; if a
@@ -257,13 +260,26 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
     collect, or None when unknown. It is used only to name a trade
     screen in the refusal — the screen stays refused either way.
 
+    ``has_depot`` / ``leader_available`` are the fort's depot and
+    leader state from the daemon's trading cache (one tick stale at
+    most — the cache refreshes after every full collect). They
+    decide a liaison meeting: with a depot and a leader the meeting
+    is SURFACED to the agent (the fort can use the trade agreement)
+    instead of auto-ended; without either it is ended with the
+    proven dipscript jump, as before. A surfaced meeting carries
+    ``liaison`` (the meeting summary + recommendation) and the tick
+    is skipped — the meeting stays up until a human acts on it (or
+    a future agreement action lands); it is never auto-ended when
+    there is an agreement to gain.
+
     Returns a dict: ok (bool), cleared (list of audit dicts, one per
     screen dismissed), blocked_by (the focus string that could not be
     cleared, or None), reason. ``ok`` is False when a blocking screen
     is game-committing or unknown (refused) or when a dismiss did not
     remove the screen within ``max_rounds`` rounds. A refused trade
     screen also carries ``trade_state`` (the named state) and
-    ``trade_route`` (the route_for decision: action + reason).
+    ``trade_route`` (the route_for decision: action + reason). A
+    surfaced liaison meeting also carries ``liaison``.
     """
     cleared: list[dict[str, Any]] = []
     for _ in range(max_rounds):
@@ -277,8 +293,24 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
         # it IS resolvable: jump the dipscript to its farewell step
         # (resolve_topicmeeting, proven live 2026-11-27). The bye
         # textviewer that follows is an ordinary dismissable screen,
-        # cleared by the next round.
+        # cleared by the next round. BUT: when the fort has a depot
+        # and a leader, the meeting is SURFACED to the agent instead
+        # of auto-ended — the fort can use the trade agreement
+        # (TRADING.md §6). The meeting stays up until a human acts
+        # on it; it is never auto-ended when there is an agreement
+        # to gain.
         if kind == "undismissable" and focus and focus.startswith("topicmeeting"):
+            meeting = describe_liaison_meeting(
+                focus, has_depot=has_depot,
+                leader_available=leader_available)
+            if meeting.get("recommendation") == "surface_to_agent":
+                return {"ok": False, "cleared": cleared,
+                        "blocked_by": focus,
+                        "reason": (
+                            f"liaison meeting surfaced to the agent: "
+                            f"{meeting.get('summary')}; the meeting "
+                            f"stays up until a human acts on it"),
+                        "liaison": meeting}
             audit = resolve_topicmeeting(client)
             audit["focus"] = focus
             cleared.append(audit)

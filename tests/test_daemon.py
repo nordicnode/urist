@@ -3,10 +3,14 @@ HTTP auth + endpoints). No live game needed; the HTTP server is
 exercised in-process with a fake client where required.
 """
 
+import contextlib
+import io
 import json
+import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 import urllib.error
@@ -18,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from dfagent_harness.daemon import (  # noqa: E402
     Daemon,
     DaemonConfig,
+    _rss_mb,
     load_config,
     load_or_create_token,
     save_config,
@@ -1632,6 +1637,132 @@ class RecordSnapshotSurfaceZTests(unittest.TestCase):
                                return_value=None):
                 daemon._record_snapshot(self._state())
             self.assertIsNone(asm.call_args.kwargs["surface_z"])
+            self._close(daemon)
+
+
+class TickTimingTests(unittest.TestCase):
+    """R2-8 tick timing: the "tick done" line carries the
+    end-to-end tick time and the daemon RSS, and an unreadable
+    RSS stat degrades to a placeholder, never a crash."""
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+        daemon.client = object()
+        daemon.poller = mock.Mock()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _drive_tick(self, daemon, calls, sleep_s=0.0):
+        """Run one full _planner_tick with every external touch
+        stubbed (no game, no RPC): focus probe, paused collect,
+        trading/snapshot/site/diagnosis/sweep/goals/quicksave
+        helpers, and the final unpause check. ``calls`` records
+        each planner.tick invocation."""
+        import dfagent_harness.daemon as daemon_mod
+
+        class _FakePlanner:
+            ticks = 3
+
+            def tick(self, *args, **kwargs):
+                calls.append(1)
+                return [{"ok": True}, {"ok": False}]
+
+        daemon.planner = _FakePlanner()
+        daemon._compute_trading = lambda state: {}
+        daemon._record_snapshot = lambda state: None
+        daemon._manager_present = lambda: True
+        daemon._derive_sites = lambda state: []
+        daemon._derive_dig_site = lambda state: None
+        daemon._derive_gather_box = lambda state: None
+        daemon._diagnose_suspended_jobs = lambda state: None
+        daemon._sweep_traps = lambda state: None
+        daemon._check_goals = lambda state: None
+        daemon._quicksave_if_due = lambda: None
+        state = {"status": {"year_tick": 214190}}
+
+        def fake_paused_read(client, fn, restore=False):
+            if sleep_s:
+                time.sleep(sleep_s)
+            return state
+
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True,
+                              "focus": "dwarfmode/Default"}), \
+                mock.patch("dfagent_harness.ui.fort_loaded",
+                           return_value=True), \
+                mock.patch(
+                    "dfagent_harness.read_safety.paused_read",
+                    side_effect=fake_paused_read), \
+                mock.patch.object(daemon_mod, "get_paused",
+                                  return_value=False):
+            daemon._planner_tick()
+
+    def test_rss_mb_reads_live_value(self):
+        rss = _rss_mb()
+        self.assertIsInstance(rss, int)
+        self.assertGreater(rss, 0)
+
+    def test_rss_mb_missing_file_returns_none(self):
+        self.assertIsNone(_rss_mb("/proc/self/status-nope"))
+
+    def test_rss_mb_malformed_status_returns_none(self):
+        # Malformed-input rule: a stat with no VmRSS line, a
+        # bare VmRSS line, or a non-numeric value degrades to
+        # None — asserted here, not silently passed. An open
+        # failure degrades the same way.
+        cases = ["Name:\ttest\n",
+                 "VmRSS:\n",
+                 "VmRSS:\tnope kB\n"]
+        for text in cases:
+            with mock.patch("builtins.open",
+                            mock.mock_open(read_data=text)):
+                self.assertIsNone(_rss_mb(), text)
+        with mock.patch("builtins.open",
+                        side_effect=OSError("no proc")):
+            self.assertIsNone(_rss_mb())
+
+    def test_tick_done_line_carries_ms_and_rss(self):
+        # A 0.1 s collect must show up in the logged duration:
+        # the timer spans the collect, not just the print.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            calls = []
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self._drive_tick(daemon, calls, sleep_s=0.1)
+            line = out.getvalue()
+            self.assertEqual(len(calls), 1)
+            match = re.search(
+                r"dfh planner: tick 3 done: 2 decision\(s\), 1 ok, "
+                r"game tick 214190, (\d+)ms, rss (\d+)MB",
+                line)
+            self.assertIsNotNone(match, line)
+            self.assertGreaterEqual(int(match.group(1)), 90)
+            self.assertGreater(int(match.group(2)), 0)
+            self._close(daemon)
+
+    def test_tick_done_line_degrades_when_rss_unreadable(self):
+        # An unreadable RSS stat must not raise and must not
+        # change the tick outcome: planner.tick still runs once
+        # and the done line still prints, with "?MB" in place
+        # of the figure.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            calls = []
+            out = io.StringIO()
+            with mock.patch("dfagent_harness.daemon._rss_mb",
+                            return_value=None):
+                with contextlib.redirect_stdout(out):
+                    self._drive_tick(daemon, calls)
+            self.assertEqual(len(calls), 1)
+            self.assertRegex(
+                out.getvalue(),
+                r"dfh planner: tick 3 done: 2 decision\(s\), 1 ok, "
+                r"game tick 214190, \d+ms, rss \?MB")
             self._close(daemon)
 
 

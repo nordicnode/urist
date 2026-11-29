@@ -83,6 +83,24 @@ def default_state_dir() -> Path:
     return Path.home() / ".config" / "df-agent-harness"
 
 
+def _rss_mb(status_path: str = "/proc/self/status") -> Optional[int]:
+    """This process's resident set size in MiB, from ``VmRSS``.
+
+    R2-8 tick timing: the daemon's RSS rides on the "tick done"
+    line so a leak shows up tick to tick. A missing or malformed
+    stat degrades to None, never raises — the tick must not fail
+    for a missing stat.
+    """
+    try:
+        with open(status_path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
 @dataclass
 class DaemonConfig:
     """Daemon configuration (JSON file + CLI overrides)."""
@@ -891,6 +909,11 @@ class Daemon:
         # own bursts). The game is unpaused only at the end of the
         # tick, below. A refused read (pause unverifiable) skips the
         # tick; the outcome is unknown, never read while running.
+        # R2-8 tick timing: the end-to-end tick clock starts here,
+        # at the full collect, and ends at the "tick done" print
+        # below (after goals + quicksave). The guards above are
+        # not timed — a skipped tick prints no duration.
+        tick_start = time.monotonic()
         try:
             with self.lock:
                 from .read_safety import ReadRefused, paused_read
@@ -983,13 +1006,23 @@ class Daemon:
             gather_box=self._derive_gather_box(state),
             placement=self._placement_cache,
             from_pos=tuple(_from) if _from else None)
+        self._check_goals(state)
+        self._quicksave_if_due()
+        # R2-8 tick timing: the "tick done" line carries the
+        # end-to-end tick time (collect through quicksave check)
+        # and the daemon's current RSS. The print sits after
+        # goals + quicksave so both are inside the timed span;
+        # the unpause below is not timed. An unreadable RSS
+        # degrades to "?MB", never a crash.
+        tick_ms = int((time.monotonic() - tick_start) * 1000)
+        rss = _rss_mb()
+        rss_text = f"{rss}MB" if rss is not None else "?MB"
         print(f"dfh planner: tick {self.planner.ticks} done: "
               f"{len(records)} decision(s), "
               f"{sum(1 for r in records if r.get('ok'))} ok, "
-              f"game tick {state_summary(state)['tick']}",
+              f"game tick {state_summary(state)['tick']}, "
+              f"{tick_ms}ms, rss {rss_text}",
               flush=True)
-        self._check_goals(state)
-        self._quicksave_if_due()
         # Leave the game running between ticks. Actions re-pause the
         # game after their waits; without this the fort sits paused
         # for the whole planner interval (observed live: two ticks

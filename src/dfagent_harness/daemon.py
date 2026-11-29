@@ -1759,6 +1759,33 @@ class Daemon:
             "from": list(from_pos),
         }
         self._placement_cache_at = time.monotonic()
+        # Underground farm site (LP-3): the plump-helmet staple
+        # plot lives one level below the surface, in the dug room.
+        # Searched only while no underground plot exists (the
+        # search costs a slice render + probes per tick). Tight
+        # radius: the room is beside the fort centre, and a wide
+        # search could return a cavern the fort cannot reach (the
+        # reachability check is the backstop, but a tight radius
+        # keeps the search on the room). The probe carries the farm
+        # summary (soil/light/biome) for the crop decision.
+        underground_farm_site = None
+        plots = ((state.get("buildings") or {}).get("list")) or []
+        has_underground_plot = any(
+            isinstance(b, dict) and b.get("type") == "FarmPlot"
+            and isinstance(b.get("z"), int)
+            and not isinstance(b.get("z"), bool)
+            and b["z"] < surface_z for b in plots)
+        if not has_underground_plot:
+            try:
+                farm_under = placement_mod.find_sites(
+                    self.client, "farm_plot", 3, 3, centre, surface_z,
+                    from_pos, limit=3, search_radius=10,
+                    z_levels=(surface_z - 1,), ctx=score_ctx)
+                found = farm_under.get("sites") or []
+                if found:
+                    underground_farm_site = tuple(found[0]["pos"])
+            except Exception:  # noqa: BLE001 - no site is "no build"
+                underground_farm_site = None
         try:
             out = sites_mod.derive_sites(areas, centre, surface_z,
                                           floor_rects=workshop_sites)
@@ -1769,6 +1796,7 @@ class Daemon:
         if stockpile_sites:
             sx, sy, sz = stockpile_sites[0]
             out["food_stockpile_box"] = (sx, sy, sz, sx + 4, sy + 4, sz)
+        out["underground_farm_site"] = underground_farm_site
         return out
 
     def get_placement(self, kind: str, width: int, height: int,

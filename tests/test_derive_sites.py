@@ -13,6 +13,7 @@ whose spatial cache starts cold.
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -99,6 +100,50 @@ class TestDeriveSitesColdCache(unittest.TestCase):
     def test_derive_sites_no_server_returns_none_not_a_guess(self):
         d = _daemon(None, _FakeClientPausable())
         self.assertIsNone(d._derive_sites(_state()))
+
+
+class TestUndergroundFarmSite(unittest.TestCase):
+    """LP-3: _derive_sites offers a verified underground farm_plot
+    rect (the plump-helmet staple site) while no underground plot
+    exists, and skips the search once one does."""
+
+    def _find(self, calls):
+        def _fake(client, kind, w, h, centre, surface_z, from_pos,
+                  limit=5, **kw):
+            calls.append(kind)
+            if kind == "farm_plot":
+                return {"sites": [{"pos": [96, 97, 174],
+                                   "kind": kind}],
+                        "blocked": []}
+            return {"sites": [{"pos": [97, 96, 175], "kind": kind}],
+                    "blocked": []}
+        return _fake
+
+    def test_underground_site_found(self):
+        server = _FakeServer(_areas_dict())
+        d = _daemon(server, _FakeClientPausable())
+        calls = []
+        with mock.patch("dfagent_harness.placement.find_sites",
+                        side_effect=self._find(calls)):
+            out = d._derive_sites(_state())
+        self.assertIsNotNone(out)
+        self.assertEqual(out["underground_farm_site"], (96, 97, 174))
+        self.assertIn("farm_plot", calls)
+
+    def test_no_search_once_underground_plot_exists(self):
+        server = _FakeServer(_areas_dict())
+        d = _daemon(server, _FakeClientPausable())
+        state = _state()
+        state["buildings"]["list"].append(
+            {"id": 21, "type": "FarmPlot", "z": 174,
+             "pos": [96, 97, 174]})
+        calls = []
+        with mock.patch("dfagent_harness.placement.find_sites",
+                        side_effect=self._find(calls)):
+            out = d._derive_sites(state)
+        self.assertIsNotNone(out)
+        self.assertIsNone(out["underground_farm_site"])
+        self.assertNotIn("farm_plot", calls)
 
 
 class TestGetPlacementColdCache(unittest.TestCase):

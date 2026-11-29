@@ -361,7 +361,9 @@ def decide(state: dict[str, Any],
     planner does NOT build — the stale Athelunol z=42 constants
     (WORKSHOP_SITES etc.) were removed as the fallback 2026-11-26:
     area-derived sites are the source, and building blind at z=42
-    on the wrong fort is worse than not building. Callers that need
+    on the wrong fort is worse than not building. The daemon adds
+    ``underground_farm_site`` (a verified farm_plot rect in the dug
+    room, or None) for the plump-helmet staple plot. Callers that need
     build decisions (the offline tests) pass explicit sites.
     ``gather_box`` is the shrub-probed gather box (the daemon
     derives it, like the dig site); when None the planner does not
@@ -807,19 +809,52 @@ def decide(state: dict[str, Any],
              "width": food_box[3] - food_box[0] + 1,
              "height": food_box[4] - food_box[1] + 1},
             goal_key="expansion:food-stockpile"))
-    # Farm plot once a still exists and seeds are on hand (surface
-    # plot first; underground when the dug room exists).
+    # Farm plots scale with the fort (LP-3): one 3x3 plot yields
+    # ~8 plants per ~25-day cycle (~0.3/day) against ~3/day
+    # consumption at 13 citizens, so farming alone never feeds the
+    # fort — it is the steady trickle under gathering. Target one
+    # plot per 5 citizens (min 2: the staple + one surface plot).
+    # The staple first (FARMING_PLAN rule 1): one underground plot
+    # (plump helmet, all seasons) before more surface plots. The
+    # underground site comes from the daemon (a verified farm_plot
+    # rect in the dug room); a plot counts as underground when its
+    # z is below the surface farm site's z. One build per tick.
     farm_plots = s["building_summary"].get("FarmPlot", 0)
-    if has_b and has_s and farm_plots == 0 and s["seeds"] >= 5 \
-            and still is not None and farm_site is not None:
-        decisions.append(Decision(
-            5, "expansion", "build a farm plot",
-            f"{s['seeds']} seeds in stock and no farm plot — surface "
-            f"plot first (underground when dug)",
-            "build_farm_plot",
-            {"x": farm_site[0], "y": farm_site[1], "z": farm_site[2],
-             "width": 3, "height": 3},
-            goal_key="expansion:farm"))
+    farm_target = max(2, -(-s["citizens"] // 5))
+    if has_b and has_s and s["seeds"] >= 5 and still is not None:
+        underground_farm_site = sites.get("underground_farm_site") \
+            if sites is not None else None
+        surface_z = farm_site[2] if farm_site is not None else None
+        underground_plots = 0
+        if surface_z is not None:
+            for plot in s["buildings"]:
+                if plot.get("type") != "FarmPlot":
+                    continue
+                z = plot.get("z")
+                if isinstance(z, int) and not isinstance(z, bool) \
+                        and z < surface_z:
+                    underground_plots += 1
+        if underground_plots == 0 and underground_farm_site is not None:
+            decisions.append(Decision(
+                5, "expansion", "build an underground farm plot",
+                f"{s['seeds']} seeds in stock and no underground plot "
+                f"— the plump-helmet staple goes in the dug room",
+                "build_farm_plot",
+                {"x": underground_farm_site[0],
+                 "y": underground_farm_site[1],
+                 "z": underground_farm_site[2],
+                 "width": 3, "height": 3},
+                goal_key="expansion:farm-underground"))
+        elif farm_plots < farm_target and farm_site is not None:
+            decisions.append(Decision(
+                5, "expansion", "build a farm plot",
+                f"{s['seeds']} seeds in stock and {farm_plots} farm "
+                f"plot(s) for {s['citizens']} citizens (target "
+                f"{farm_target})",
+                "build_farm_plot",
+                {"x": farm_site[0], "y": farm_site[1], "z": farm_site[2],
+                 "width": 3, "height": 3},
+                goal_key="expansion:farm"))
 
     # Set the crop on a built farm plot that has none for this
     # season (LP-2, 2026-11-29). The build rule above makes the
@@ -839,7 +874,14 @@ def decide(state: dict[str, Any],
     # marginal gain.
     if has_b and has_s and farm_plots > 0:
         season = s.get("season")
+        # The surface level: the dig site's when there is one,
+        # else the surface farm site's z (the dig site is None
+        # once the room is dug and the site is exhausted — LP-3:
+        # without this fallback the crop rule stops firing exactly
+        # when the underground staple plot needs its first crop).
         surface_z = (dig_site or {}).get("surface_z")
+        if surface_z is None and farm_site is not None:
+            surface_z = farm_site[2]
         if season is not None and surface_z is not None:
             seeds = _seeds_by_plant(s)
             for plot in s["buildings"]:

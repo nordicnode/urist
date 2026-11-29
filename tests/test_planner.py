@@ -458,6 +458,21 @@ class DecideFarmTests(unittest.TestCase):
         self.assertEqual(crops[0].kwargs["plant"],
                          "MUSHROOM_HELMET_PLUMP")
 
+    def test_crop_rule_works_without_dig_site(self):
+        # LP-3: once the room is dug the dig site is exhausted
+        # (None), but the underground staple plot still needs its
+        # first crop — the surface level falls back to the surface
+        # farm site's z.
+        state = load_state()
+        self._add_farm_plot(state, bid=21, z=174, crop_index=-1)
+        self._add_seeds(state, "MUSHROOM_HELMET_PLUMP", 21)
+        decisions = decide(state, dig_site=None, sites=_sites())
+        crops = [d for d in decisions
+                 if d.goal_key == "needs:farm-crop"]
+        self.assertEqual(len(crops), 1)
+        self.assertEqual(crops[0].kwargs["plant"],
+                         "MUSHROOM_HELMET_PLUMP")
+
     def test_no_seeds_sets_nothing(self):
         state = load_state()
         self._add_farm_plot(state, bid=21, z=175, crop_index=-1)
@@ -507,6 +522,81 @@ class DecideFarmTests(unittest.TestCase):
         surface = {raw for raw, (_, under) in _FARM_CROPS.items()
                    if not under}
         self.assertEqual(surface, set(_FARM_SURFACE_CROPS))
+
+
+class DecideFarmScaleTests(unittest.TestCase):
+    """LP-3: farm plots scale with the fort; the underground
+    staple plot comes first (FARMING_PLAN rule 1)."""
+
+    def _state_with_plots(self, plots, citizens=13):
+        # plots: [(z, ...)] — one FarmPlot entry per z given.
+        state = load_state()
+        _set_stock(state, drink_units=60, food_units=30)
+        _add_building(state, "Workshop", "Still", bid=10)
+        for i, z in enumerate(plots):
+            _add_building(state, "FarmPlot", bid=21 + i)
+            plot = state["buildings"]["list"][-1]
+            plot["z"] = z
+            plot["center"] = [89, 86, z]
+            plot["crop_index"] = 86
+            plot["crop"] = "BILBERRY"
+        # Citizens set the plot target (1 per 5, min 2): the
+        # fixture has 7; pad with idle peasants to reach the count.
+        have = len(state["units"]["citizens"])
+        for i in range(have, citizens):
+            state["units"]["citizens"].append(
+                {"id": 20000 + i, "pos": [97, 97, 175],
+                 "profession": "Peasant", "labors": [],
+                 "idle": True})
+        return state
+
+    def _sites_with_underground(self):
+        sites = _sites()
+        sites["underground_farm_site"] = (96, 97, 174)
+        return sites
+
+    def test_underground_staple_built_first(self):
+        # 13 citizens, 1 surface plot, no underground plot: the
+        # staple goes in the dug room before a second surface plot.
+        state = self._state_with_plots([175])
+        decisions = decide(state, sites=self._sites_with_underground())
+        builds = [d for d in decisions
+                  if d.action == "build_farm_plot"]
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(builds[0].goal_key, "expansion:farm-underground")
+        self.assertEqual(builds[0].kwargs["x"], 96)
+        self.assertEqual(builds[0].kwargs["y"], 97)
+        self.assertEqual(builds[0].kwargs["z"], 174)
+
+    def test_surface_plot_built_to_target(self):
+        # 1 underground + 1 surface, 13 citizens (target 3): the
+        # next build is a surface plot.
+        state = self._state_with_plots([174, 175])
+        decisions = decide(state, sites=self._sites_with_underground())
+        builds = [d for d in decisions
+                  if d.action == "build_farm_plot"]
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(builds[0].goal_key, "expansion:farm")
+        self.assertEqual(builds[0].kwargs["z"], 175)
+
+    def test_no_build_at_target(self):
+        # 1 underground + 2 surface, 13 citizens (target 3): done.
+        state = self._state_with_plots([174, 175, 175])
+        decisions = decide(state, sites=self._sites_with_underground())
+        builds = [d for d in decisions
+                  if d.action == "build_farm_plot"]
+        self.assertEqual(builds, [])
+
+    def test_no_underground_site_builds_surface(self):
+        # No dug room (no underground site): the old behaviour —
+        # a surface plot when below target.
+        state = self._state_with_plots([])
+        decisions = decide(state, sites=_sites())
+        builds = [d for d in decisions
+                  if d.action == "build_farm_plot"]
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(builds[0].goal_key, "expansion:farm")
+        self.assertEqual(builds[0].kwargs["z"], 175)
 
 
 class DecideLaborTests(unittest.TestCase):

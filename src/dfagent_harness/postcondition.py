@@ -1,0 +1,1179 @@
+"""General postcondition verifier (R2-2).
+
+After an action runs, verify its claimed effect actually holds in the
+game state — a second, independent check on top of the action's own
+read-backs. The actions already verify themselves at run time (they
+re-read the section they touched and refuse to report ok when the
+effect is absent), but a caller that only sees ``ok=True`` cannot tell
+a real effect from a read-back that lied. This module is the outside
+check: given the action name, its kwargs, and the observe states from
+before and after the action, it says whether the effect is visible in
+the world.
+
+Pure functions over the state dicts: no DFHack calls, no RPC, no
+clock. That makes the checks testable offline and cheap enough to run
+on every tick.
+
+API::
+
+    verdict = verify("build_workshop",
+                     {"kind": "still", "pos": [95, 106, 175]},
+                     state_before, state_after)
+    verdict.outcome   # "pass" | "fail" | "unverifiable"
+    verdict.reason    # short human-readable reason naming the
+                      # expected effect and what was observed
+
+Three outcomes, deliberately distinct:
+
+* ``pass`` — the effect is positively observed in ``state_after``.
+* ``fail`` — the effect is positively absent: the state shows the
+  world did not change the way the action claimed.
+* ``unverifiable`` — the state cannot show the effect either way
+  (the section is missing, or the state does not carry that fact at
+  all). This is NOT a pass: the caller must not treat it as one.
+
+Checks are appearance / delta checks between the two states: a
+building that appears, a job count that rises, a stock that moves.
+The caller must supply a *promptly* collected ``state_after`` — a
+state collected a tick later can false-fail a transient effect (a
+queued job that already completed, drink that thirsty dwarves
+already drank). The reason names the numbers, so a false failure is
+recognisable as one.
+
+Honest limits (the state cannot show everything):
+
+* ``set_farm_crop`` — the observe state carries no farm-plot crop
+  field, so the crop cannot be re-verified from state. Returns
+  ``unverifiable``; the action's own ``plant_id`` read-back is the
+  evidence for this action.
+* ``dig_to_completion`` — tile terrain is not carried in the observe
+  state (the ``map`` section is cheap counts only). Returns
+  ``unverifiable`` and points at ``digging.verify_dig`` (the
+  column-probe check) as the authoritative verification.
+* ``create_stockpile`` — the stockpile *category* is not carried in
+  the observe state, so only existence + rect are verified; the
+  reason says so.
+* ``designate_dig`` — the designations section carries global
+  counts only (no coordinates), so the check is a global
+  ``dig_total`` delta, named as such in the reason.
+
+Tables (workshop kinds, job specs) are copied from
+``actions.WORKSHOP_CATALOG`` / ``actions.JOB_SPECS``, which are the
+source of truth — if those grow, this module's tables must grow with
+them. They are inlined (not imported) so this module has no harness
+dependencies and stays importable standalone.
+
+Malformed input fails loudly: a non-string or empty action name, a
+non-dict kwargs or state, or a kwarg of the wrong type / missing
+required kwarg raises :class:`ValueError`. A verifier that silently
+passes bad input would be worse than no verifier.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+PASS = "pass"
+FAIL = "fail"
+UNVERIFIABLE = "unverifiable"
+
+#: Workshop kind (lowercase, as the model passes it) -> (building
+#: type, workshop subtype, width, height). Copied from
+#: ``actions.WORKSHOP_CATALOG``.
+_WORKSHOP_KINDS: dict[str, tuple[str, str, int, int]] = {
+    "carpenter": ("Workshop", "Carpenters", 3, 3),
+    "mason": ("Workshop", "Masons", 3, 3),
+    "still": ("Workshop", "Still", 3, 3),
+    "kitchen": ("Workshop", "Kitchen", 3, 3),
+}
+
+#: Furniture kind -> building type (the kind IS the building type in
+#: DF). Copied from ``actions.FURNITURE_ITEMS`` keys.
+_FURNITURE_KINDS: frozenset[str] = frozenset({
+    "Bed", "Table", "Chair", "Door", "Coffin", "Chest", "Cabinet",
+    "ArmorStand", "WeaponRack", "Statue", "Floodgate", "Hatch",
+    "Grate",
+})
+
+#: Queueable job name -> (numeric job_type, reaction_name or None).
+#: Copied from ``actions.JOB_SPECS``. job_type 211 is CustomReaction;
+#: the reaction_name selects the reaction. Plain jobs (cook) have no
+#: reaction and are identified by job_type alone.
+_JOB_SPECS: dict[str, tuple[int, str | None]] = {
+    "brew": (211, "BREW_DRINK_FROM_PLANT"),
+    "brew_fruit": (211, "BREW_DRINK_FROM_PLANT_GROWTH"),
+    "cook": (115, None),
+    "make_bed": (211, "MAKE WOODEN BED"),
+    "make_table": (211, "MAKE WOODEN TABLE"),
+    "make_chair": (211, "MAKE WOODEN CHAIR"),
+    "make_door": (211, "MAKE WOODEN DOOR"),
+    "make_barrel": (211, "MAKE WOODEN BARREL"),
+    "make_bucket": (211, "MAKE WOODEN BUCKET"),
+    "make_bin": (211, "MAKE WOODEN BIN"),
+    "make_chest": (211, "MAKE WOODEN CHEST"),
+    "make_cabinet": (211, "MAKE WOODEN CABINET"),
+}
+
+#: Job-type name for a plain (non-reaction) job, by numeric job_type.
+#: Used to name the expected manager order.
+_PLAIN_JOB_TYPE_NAMES: dict[int, str] = {115: "PrepareMeal"}
+
+#: Reaction name -> the CustomReaction job-type name it appears under.
+_REACTION_JOB_TYPE_NAME = "CustomReaction"
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """The result of one postcondition check."""
+
+    outcome: str  # "pass" | "fail" | "unverifiable"
+    reason: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {"outcome": self.outcome, "reason": self.reason}
+
+
+def _pass(reason: str) -> Verdict:
+    return Verdict(PASS, reason)
+
+
+def _fail(reason: str) -> Verdict:
+    return Verdict(FAIL, reason)
+
+
+def _cannot(reason: str) -> Verdict:
+    return Verdict(UNVERIFIABLE, reason)
+
+
+# -- input validation (malformed input fails loudly) -------------------
+
+
+def _require_int(kwargs: dict[str, Any], name: str) -> int:
+    value = kwargs.get(name)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(
+            f"{name!r} must be an int, got {value!r}")
+    return value
+
+
+def _require_str(kwargs: dict[str, Any], name: str) -> str:
+    value = kwargs.get(name)
+    if not isinstance(value, str) or not value:
+        raise ValueError(
+            f"{name!r} must be a non-empty string, got {value!r}")
+    return value
+
+
+def _require_bool(kwargs: dict[str, Any], name: str) -> bool:
+    value = kwargs.get(name)
+    if not isinstance(value, bool):
+        raise ValueError(
+            f"{name!r} must be a bool, got {value!r}")
+    return value
+
+
+def _require_pos(kwargs: dict[str, Any], name: str) -> tuple[int, int, int]:
+    value = kwargs.get(name)
+    if (not isinstance(value, (list, tuple)) or len(value) != 3
+            or any(isinstance(v, bool) or not isinstance(v, int)
+                   for v in value)):
+        raise ValueError(
+            f"{name!r} must be 3 ints, got {value!r}")
+    return (value[0], value[1], value[2])
+
+
+def _require_box(kwargs: dict[str, Any], name: str) -> tuple[int, ...]:
+    value = kwargs.get(name)
+    if (not isinstance(value, (list, tuple)) or len(value) != 6
+            or any(isinstance(v, bool) or not isinstance(v, int)
+                   for v in value)):
+        raise ValueError(
+            f"{name!r} must be 6 ints, got {value!r}")
+    return tuple(value)
+
+
+def _optional_int(kwargs: dict[str, Any], name: str,
+                  default: int) -> int:
+    if name not in kwargs or kwargs[name] is None:
+        return default
+    return _require_int(kwargs, name)
+
+
+# -- state readers ------------------------------------------------------
+
+
+def _section(state: dict[str, Any],
+             name: str) -> dict[str, Any] | None:
+    section = state.get(name)
+    return section if isinstance(section, dict) else None
+
+
+def _buildings(state: dict[str, Any]) -> list[dict[str, Any]] | None:
+    section = _section(state, "buildings")
+    if section is None:
+        return None
+    entries = section.get("list")
+    if not isinstance(entries, list):
+        return None
+    # A malformed state could carry non-dict entries; drop them
+    # rather than letting a predicate crash on them.
+    return [e for e in entries if isinstance(e, dict)]
+
+
+def _jobs(state: dict[str, Any]) -> dict[str, Any] | None:
+    return _section(state, "jobs")
+
+
+def _job_list(state: dict[str, Any]) -> list[dict[str, Any]] | None:
+    section = _jobs(state)
+    if section is None:
+        return None
+    entries = section.get("list")
+    if not isinstance(entries, list):
+        return None
+    return [e for e in entries if isinstance(e, dict)]
+
+
+def _stocks(state: dict[str, Any]) -> dict[str, Any] | None:
+    return _section(state, "stocks")
+
+
+def _units(state: dict[str, Any]) -> dict[str, Any] | None:
+    return _section(state, "units")
+
+
+def _stock_number(state: dict[str, Any], key: str) -> int | None:
+    stocks = _stocks(state)
+    if stocks is None:
+        return None
+    value = stocks.get(key)
+    return value if isinstance(value, int) and not isinstance(
+        value, bool) else None
+
+
+def _center(building: dict[str, Any]) -> tuple[int, int, int] | None:
+    center = building.get("center")
+    if (not isinstance(center, (list, tuple)) or len(center) != 3
+            or any(isinstance(v, bool) or not isinstance(v, int)
+                    for v in center)):
+        return None
+    return (center[0], center[1], center[2])
+
+
+def _describe_building(building: dict[str, Any]) -> str:
+    kind = building.get("subtype") or building.get("type") or "?"
+    center = _center(building)
+    where = f" @ {center}" if center is not None else ""
+    return f"{kind} #{building.get('id')}{where}"
+
+
+def _rect_overlap(building: dict[str, Any], x: int, y: int, z: int,
+                  width: int, height: int) -> bool:
+    """True when the building's rect overlaps the (x, y, z, w, h) rect."""
+    try:
+        x1, y1, x2, y2, bz = (building["x1"], building["y1"],
+                              building["x2"], building["y2"],
+                              building["z"])
+    except (KeyError, TypeError):
+        return False
+    if any(isinstance(v, bool) or not isinstance(v, int)
+           for v in (x1, y1, x2, y2, bz)):
+        return False
+    return (bz == z and x1 <= x + width - 1 and x2 >= x
+            and y1 <= y + height - 1 and y2 >= y)
+
+
+def _appeared(before: list[dict[str, Any]] | None,
+              after: list[dict[str, Any]],
+              predicate: Any) -> tuple[list[dict[str, Any]], bool]:
+    """Entries in ``after`` matching ``predicate`` that are new.
+
+    Returns (matched_after, is_new): ``is_new`` is True when at
+    least one match has an id that was not present in ``before``.
+    When ``before`` is None (no section to compare against) the
+    check is existence-only and ``is_new`` is True when anything
+    matched — the reason must say so.
+    """
+    matched = [e for e in after if predicate(e)]
+    if before is None:
+        return matched, bool(matched)
+    before_ids = {e.get("id") for e in before
+                  if isinstance(e, dict)}
+    new = [e for e in matched if e.get("id") not in before_ids]
+    return matched, bool(new)
+
+
+def _new_note(before_list: list[dict[str, Any]] | None) -> str:
+    """Honesty note when the before-state lacked the section.
+
+    Without a before-list the check is existence-only, not proof
+    the building is new — the pass reason must say so.
+    """
+    if before_list is None:
+        return (" (state_before had no buildings section, so this "
+                "is existence-only, not proof the building is new)")
+    return ""
+
+
+def _job_matches(job: dict[str, Any], job_type: int,
+                 reaction: str | None) -> bool:
+    if job.get("job_type") != job_type:
+        return False
+    if reaction is not None:
+        return job.get("reaction") == reaction
+    return True
+
+
+def _count_jobs(state: dict[str, Any], job_type: int,
+                reaction: str | None) -> int | None:
+    entries = _job_list(state)
+    if entries is None:
+        return None
+    return sum(1 for j in entries
+               if isinstance(j, dict)
+               and _job_matches(j, job_type, reaction))
+
+
+def _item_units(state: dict[str, Any], item_type: str) -> int | None:
+    """Units of one item type from the items section, or None."""
+    section = _section(state, "items")
+    if section is None:
+        return None
+    entries = section.get("by_type")
+    if not isinstance(entries, list):
+        return None
+    for entry in entries:
+        if (isinstance(entry, dict)
+                and str(entry.get("type") or "").upper()
+                == item_type.upper()):
+            units = entry.get("units")
+            if isinstance(units, int) and not isinstance(units, bool):
+                return units
+    return 0
+
+
+# -- build-like actions ---------------------------------------------------
+
+
+def _check_build_workshop(kwargs: dict[str, Any],
+                          before: dict[str, Any],
+                          after: dict[str, Any]) -> Verdict:
+    kind = _require_str(kwargs, "kind").strip().lower()
+    pos = _require_pos(kwargs, "pos")
+    spec = _WORKSHOP_KINDS.get(kind)
+    if spec is None:
+        return _cannot(
+            f"unknown workshop kind {kind!r} (known: "
+            f"{', '.join(sorted(_WORKSHOP_KINDS))}); the verifier "
+            f"cannot name what to look for")
+    btype, subtype, width, height = spec
+    after_list = _buildings(after)
+    if after_list is None:
+        return _cannot("state_after has no buildings section")
+    before_list = _buildings(before)
+
+    def predicate(b: dict[str, Any]) -> bool:
+        if b.get("type") != btype or b.get("subtype") != subtype:
+            return False
+        center = _center(b)
+        if center is None:
+            return False
+        return (center[2] == pos[2]
+                and pos[0] <= center[0] < pos[0] + width
+                and pos[1] <= center[1] < pos[1] + height)
+
+    matched, is_new = _appeared(before_list, after_list, predicate)
+    if matched and is_new:
+        found = _describe_building(matched[0])
+        return _pass(f"{subtype} workshop built at {pos}: {found}"
+                     f"{_new_note(before_list)}")
+    same_subtype = [b for b in after_list
+                    if b.get("type") == btype
+                    and b.get("subtype") == subtype]
+    if same_subtype:
+        places = ", ".join(_describe_building(b)
+                           for b in same_subtype[:3])
+        return _fail(
+            f"expected a new {subtype} workshop at {pos} "
+            f"({width}x{height}); the {subtype} workshops in "
+            f"state_after are {places} — none is new at that site")
+    return _fail(
+        f"expected a new {subtype} workshop at {pos} "
+        f"({width}x{height}); no {subtype} workshop in state_after "
+        f"at all")
+
+
+def _check_build_farm_plot(kwargs: dict[str, Any],
+                           before: dict[str, Any],
+                           after: dict[str, Any]) -> Verdict:
+    x = _require_int(kwargs, "x")
+    y = _require_int(kwargs, "y")
+    z = _require_int(kwargs, "z")
+    width = _optional_int(kwargs, "width", 3)
+    height = _optional_int(kwargs, "height", 3)
+    after_list = _buildings(after)
+    if after_list is None:
+        return _cannot("state_after has no buildings section")
+    before_list = _buildings(before)
+
+    def predicate(b: dict[str, Any]) -> bool:
+        return (b.get("type") == "FarmPlot"
+                and _rect_overlap(b, x, y, z, width, height))
+
+    matched, is_new = _appeared(before_list, after_list, predicate)
+    if matched and is_new:
+        found = _describe_building(matched[0])
+        return _pass(f"farm plot built at ({x},{y},{z}) "
+                     f"({width}x{height}): {found}"
+                     f"{_new_note(before_list)}")
+    plots = [b for b in after_list if b.get("type") == "FarmPlot"]
+    if plots:
+        places = ", ".join(_describe_building(b) for b in plots[:3])
+        return _fail(
+            f"expected a new farm plot at ({x},{y},{z}) "
+            f"({width}x{height}); the farm plots in state_after "
+            f"are {places} — none is new at that site")
+    return _fail(
+        f"expected a new farm plot at ({x},{y},{z}) "
+        f"({width}x{height}); no farm plot in state_after at all")
+
+
+def _check_set_farm_crop(kwargs: dict[str, Any],
+                         before: dict[str, Any],
+                         after: dict[str, Any]) -> Verdict:
+    _require_int(kwargs, "building_id")
+    _require_str(kwargs, "plant")
+    # The observe state carries no farm-plot crop field: there is
+    # nothing in either state that could show the crop changed.
+    return _cannot(
+        "the observe state carries no farm-plot crop field, so the "
+        "crop cannot be re-verified from state; the action's own "
+        "plant_id read-back is the evidence for set_farm_crop")
+
+
+def _check_build_furniture(kwargs: dict[str, Any],
+                           before: dict[str, Any],
+                           after: dict[str, Any]) -> Verdict:
+    kind = _require_str(kwargs, "kind")
+    pos = _require_pos(kwargs, "pos")
+    if kind not in _FURNITURE_KINDS:
+        return _cannot(
+            f"unknown furniture kind {kind!r} (known: "
+            f"{', '.join(sorted(_FURNITURE_KINDS))}); the verifier "
+            f"cannot name what to look for")
+    after_list = _buildings(after)
+    if after_list is None:
+        return _cannot("state_after has no buildings section")
+    before_list = _buildings(before)
+
+    def predicate(b: dict[str, Any]) -> bool:
+        return (b.get("type") == kind
+                and _center(b) == pos)
+
+    matched, is_new = _appeared(before_list, after_list, predicate)
+    if matched and is_new:
+        found = _describe_building(matched[0])
+        return _pass(f"{kind} built at {pos}: {found}"
+                     f"{_new_note(before_list)}")
+    same = [b for b in after_list if b.get("type") == kind]
+    if same:
+        places = ", ".join(_describe_building(b) for b in same[:3])
+        return _fail(
+            f"expected a new {kind} at {pos}; the {kind}s in "
+            f"state_after are {places} — none is new at that site")
+    return _fail(f"expected a new {kind} at {pos}; no {kind} in "
+                 f"state_after at all")
+
+
+def _check_create_stockpile(kwargs: dict[str, Any],
+                            before: dict[str, Any],
+                            after: dict[str, Any]) -> Verdict:
+    _require_str(kwargs, "category")
+    pos = _require_pos(kwargs, "pos")
+    width = _optional_int(kwargs, "width", 1)
+    height = _optional_int(kwargs, "height", 1)
+    after_list = _buildings(after)
+    if after_list is None:
+        return _cannot("state_after has no buildings section")
+    before_list = _buildings(before)
+
+    def predicate(b: dict[str, Any]) -> bool:
+        return (b.get("type") == "Stockpile"
+                and _rect_overlap(b, pos[0], pos[1], pos[2],
+                                  width, height))
+
+    matched, is_new = _appeared(before_list, after_list, predicate)
+    if matched and is_new:
+        found = _describe_building(matched[0])
+        # The stockpile category is not carried in the observe
+        # state: existence + rect are verified, the category is not.
+        return _pass(
+            f"stockpile exists at {pos} ({width}x{height}): {found}; "
+            f"the category is not carried in the observe state, so "
+            f"the category itself was not re-verified"
+            f"{_new_note(before_list)}")
+    piles = [b for b in after_list if b.get("type") == "Stockpile"]
+    if piles:
+        places = ", ".join(_describe_building(b) for b in piles[:3])
+        return _fail(
+            f"expected a new stockpile at {pos} ({width}x{height}); "
+            f"the stockpiles in state_after are {places} — none is "
+            f"new at that site")
+    return _fail(
+        f"expected a new stockpile at {pos} ({width}x{height}); no "
+        f"stockpile in state_after at all")
+
+
+def _check_create_zone(kwargs: dict[str, Any],
+                       before: dict[str, Any],
+                       after: dict[str, Any]) -> Verdict:
+    _require_str(kwargs, "zone_type")
+    pos = _require_pos(kwargs, "pos")
+    width = _optional_int(kwargs, "width", 5)
+    height = _optional_int(kwargs, "height", 5)
+    after_list = _buildings(after)
+    if after_list is None:
+        return _cannot("state_after has no buildings section")
+    before_list = _buildings(before)
+
+    def predicate(b: dict[str, Any]) -> bool:
+        return (b.get("type") == "ActivityZone"
+                and _rect_overlap(b, pos[0], pos[1], pos[2],
+                                  width, height))
+
+    matched, is_new = _appeared(before_list, after_list, predicate)
+    if matched and is_new:
+        found = _describe_building(matched[0])
+        return _pass(f"activity zone exists at {pos} "
+                     f"({width}x{height}): {found}"
+                     f"{_new_note(before_list)}")
+    zones = [b for b in after_list
+             if b.get("type") == "ActivityZone"]
+    if zones:
+        places = ", ".join(_describe_building(b) for b in zones[:3])
+        return _fail(
+            f"expected a new activity zone at {pos} "
+            f"({width}x{height}); the zones in state_after are "
+            f"{places} — none is new at that site")
+    return _fail(
+        f"expected a new activity zone at {pos} ({width}x{height}); "
+        f"no activity zone in state_after at all")
+
+
+def _check_deconstruct_building(kwargs: dict[str, Any],
+                                before: dict[str, Any],
+                                after: dict[str, Any]) -> Verdict:
+    building_id = _require_int(kwargs, "building_id")
+    before_list = _buildings(before)
+    if before_list is None:
+        return _cannot("state_before has no buildings section")
+    after_list = _buildings(after)
+    if after_list is None:
+        return _cannot("state_after has no buildings section")
+    target = next((b for b in before_list
+                   if b.get("id") == building_id), None)
+    if target is None:
+        return _fail(
+            f"building #{building_id} was already absent before the "
+            f"action ran (nothing was deconstructed); it is absent "
+            f"after too")
+    gone = all(b.get("id") != building_id for b in after_list)
+    if gone:
+        return _pass(
+            f"building #{building_id} "
+            f"({target.get('subtype') or target.get('type')}) "
+            f"deconstructed: present before, absent after")
+    return _fail(
+        f"building #{building_id} "
+        f"({target.get('subtype') or target.get('type')}) is still "
+        f"present after deconstruction")
+
+
+# -- designations / digging -------------------------------------------------
+
+
+def _check_designate_dig(kwargs: dict[str, Any],
+                         before: dict[str, Any],
+                         after: dict[str, Any]) -> Verdict:
+    _require_box(kwargs, "box")
+    mode = kwargs.get("mode", "dig")
+    if not isinstance(mode, str) or not mode:
+        raise ValueError(f"{'mode'!r} must be a non-empty string, "
+                         f"got {mode!r}")
+    before_sec = _section(before, "designations")
+    after_sec = _section(after, "designations")
+    if before_sec is None or after_sec is None:
+        return _cannot(
+            "the designations section is on-demand only; collect it "
+            "in both states to verify dig designations")
+    total_before = before_sec.get("dig_total")
+    total_after = after_sec.get("dig_total")
+    if (not isinstance(total_before, int)
+            or not isinstance(total_after, int)):
+        return _cannot(
+            "the designations section carries no dig_total in one "
+            "of the states")
+    # The section carries global counts only (no coordinates), so
+    # this is a global delta, not a per-box check — the reason says so.
+    if mode == "clear":
+        if total_after < total_before:
+            return _pass(
+                f"dig designations cleared: dig_total "
+                f"{total_before} -> {total_after} (global count — "
+                f"the designations section carries no coordinates)")
+        return _fail(
+            f"expected dig designations to clear, but dig_total "
+            f"went {total_before} -> {total_after}")
+    if total_after > total_before:
+        return _pass(
+            f"dig designated ({mode}): dig_total {total_before} -> "
+            f"{total_after} (global count — the designations "
+            f"section carries no coordinates)")
+    return _fail(
+        f"expected dig designations to increase ({mode}), but "
+        f"dig_total went {total_before} -> {total_after}")
+
+
+def _check_dig_to_completion(kwargs: dict[str, Any],
+                             before: dict[str, Any],
+                             after: dict[str, Any]) -> Verdict:
+    _require_box(kwargs, "box")
+    # Tile terrain is not carried in the observe state (the map
+    # section is cheap counts only), so no state comparison can show
+    # the tiles changed. The authoritative check is the column probe
+    # in digging.verify_dig — this verifier must not pretend the
+    # state can answer it.
+    return _cannot(
+        "tile terrain is not carried in the observe state, so the "
+        "dug tiles cannot be re-verified from state; use "
+        "digging.verify_dig (column probe) as the authoritative "
+        "check for dig_to_completion")
+
+
+def _check_plant_designation(kwargs: dict[str, Any],
+                             before: dict[str, Any],
+                             after: dict[str, Any],
+                             job_type_name: str) -> Verdict:
+    _require_box(kwargs, "box")
+    mark = kwargs.get("mark", True)
+    if not isinstance(mark, bool):
+        raise ValueError(f"{'mark'!r} must be a bool, got {mark!r}")
+    # Plant designations spawn jobs (FellTree / GatherPlants); the
+    # jobs list is the evidence. Count by job-type name, which is
+    # what the jobs section carries as "type".
+    before_list = _job_list(before)
+    after_list = _job_list(after)
+    if before_list is None or after_list is None:
+        return _cannot("one of the states has no jobs section")
+
+    def count(entries: list[dict[str, Any]]) -> int:
+        return sum(1 for j in entries
+                   if isinstance(j, dict)
+                   and j.get("type") == job_type_name)
+
+    n_before = count(before_list)
+    n_after = count(after_list)
+    if mark:
+        if n_after > n_before:
+            return _pass(
+                f"{job_type_name} jobs appeared: {n_before} -> "
+                f"{n_after}")
+        return _fail(
+            f"expected {job_type_name} jobs to appear, but the "
+            f"count went {n_before} -> {n_after}")
+    if n_after < n_before:
+        return _pass(
+            f"{job_type_name} jobs cleared: {n_before} -> {n_after}")
+    return _fail(
+        f"expected {job_type_name} jobs to clear, but the count "
+        f"went {n_before} -> {n_after}")
+
+
+def _check_designate_chop(kwargs: dict[str, Any],
+                          before: dict[str, Any],
+                          after: dict[str, Any]) -> Verdict:
+    return _check_plant_designation(kwargs, before, after, "FellTree")
+
+
+def _check_designate_gather(kwargs: dict[str, Any],
+                            before: dict[str, Any],
+                            after: dict[str, Any]) -> Verdict:
+    return _check_plant_designation(kwargs, before, after,
+                                    "GatherPlants")
+
+
+# -- orders, labors, jobs ----------------------------------------------------
+
+
+def _expected_order_type(job_type: str) -> str:
+    """Job-type name as it appears on a manager order.
+
+    A JOB_SPECS name ("brew") or a reaction name
+    ("BREW_DRINK_FROM_PLANT") both mean the CustomReaction order;
+    anything else is used as-is.
+    """
+    key = job_type.strip().lower()
+    if key in _JOB_SPECS:
+        job_type_num, _reaction = _JOB_SPECS[key]
+        return _PLAIN_JOB_TYPE_NAMES.get(
+            job_type_num, _REACTION_JOB_TYPE_NAME)
+    reactions = {reaction for _num, reaction in _JOB_SPECS.values()
+                 if reaction is not None}
+    if job_type.strip().upper() in reactions:
+        return _REACTION_JOB_TYPE_NAME
+    return job_type
+
+
+def _manager_orders(state: dict[str, Any]) -> list[dict[str, Any]] | None:
+    section = _jobs(state)
+    if section is None:
+        return None
+    entries = section.get("manager_orders")
+    return entries if isinstance(entries, list) else None
+
+
+def _check_manager_order_create(kwargs: dict[str, Any],
+                                before: dict[str, Any],
+                                after: dict[str, Any]) -> Verdict:
+    job_type = _require_str(kwargs, "job_type")
+    amount = _optional_int(kwargs, "amount", 1)
+    if amount < 1:
+        raise ValueError(f"{'amount'!r} must be >= 1, got {amount}")
+    expected = _expected_order_type(job_type)
+    before_orders = _manager_orders(before)
+    after_orders = _manager_orders(after)
+    if before_orders is None or after_orders is None:
+        return _cannot("one of the states has no manager orders")
+
+    def matching(orders: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [o for o in orders
+                if isinstance(o, dict)
+                and str(o.get("job_type_name") or "").lower()
+                == expected.lower()]
+
+    def left(orders: list[dict[str, Any]]) -> int:
+        total = 0
+        for o in orders:
+            amount_left = o.get("amount_left")
+            if isinstance(amount_left, int) \
+                    and not isinstance(amount_left, bool):
+                total += amount_left
+        return total
+
+    before_match = matching(before_orders)
+    after_match = matching(after_orders)
+    grew = (len(after_match) > len(before_match)
+            or left(after_match) > left(before_match))
+    big_enough = any(
+        isinstance(o.get("amount_total"), int)
+        and o["amount_total"] >= amount for o in after_match)
+    if grew and (big_enough or not before_match):
+        return _pass(
+            f"manager order for {expected} x{amount}: "
+            f"{len(before_match)} order(s), {left(before_match)} "
+            f"left before -> {len(after_match)} order(s), "
+            f"{left(after_match)} left after")
+    found = ([f"{o.get('job_type_name')} "
+              f"{o.get('amount_left')}/{o.get('amount_total')}"
+              for o in after_match[:3]]
+             or ["none"])
+    return _fail(
+        f"expected a manager order for {job_type} ({expected}) "
+        f"x{amount}; the matching orders in state_after are "
+        f"{', '.join(found)} (before: {len(before_match)} order(s), "
+        f"{left(before_match)} left)")
+
+
+def _check_manager_order_remove(kwargs: dict[str, Any],
+                                before: dict[str, Any],
+                                after: dict[str, Any]) -> Verdict:
+    order_id = _require_int(kwargs, "order_id")
+    before_orders = _manager_orders(before)
+    after_orders = _manager_orders(after)
+    if before_orders is None or after_orders is None:
+        return _cannot("one of the states has no manager orders")
+    has_ids = any(isinstance(o, dict) and "id" in o
+                  for o in before_orders + after_orders)
+    if has_ids:
+        existed = any(isinstance(o, dict)
+                      and o.get("id") == order_id
+                      for o in before_orders)
+        if not existed:
+            return _fail(
+                f"no manager order #{order_id} existed before the "
+                f"action ran (nothing was removed)")
+        still_there = any(isinstance(o, dict)
+                          and o.get("id") == order_id
+                          for o in after_orders)
+        if still_there:
+            return _fail(f"manager order #{order_id} is still "
+                         f"present after removal")
+        return _pass(f"manager order #{order_id} removed: present "
+                     f"before, absent after")
+    # The order dump carries no id field: fall back to the count
+    # (manager_order_count lives on the jobs section, not the state).
+    before_jobs = _jobs(before)
+    after_jobs = _jobs(after)
+    before_count = (before_jobs.get("manager_order_count")
+                    if before_jobs else None)
+    after_count = (after_jobs.get("manager_order_count")
+                   if after_jobs else None)
+    if (not isinstance(before_count, int)
+            or not isinstance(after_count, int)):
+        return _cannot(
+            "manager orders carry no id field and no order count, "
+            "so removal cannot be verified from state")
+    if after_count < before_count:
+        return _pass(
+            f"manager orders fell {before_count} -> {after_count} "
+            f"(orders carry no id field, so this is a count check, "
+            f"not proof order #{order_id} specifically is gone)")
+    return _fail(
+        f"expected manager orders to fall after removing "
+        f"#{order_id}, but the count went {before_count} -> "
+        f"{after_count}")
+
+
+def _check_labor_toggle(kwargs: dict[str, Any],
+                        before: dict[str, Any],
+                        after: dict[str, Any]) -> Verdict:
+    unit = kwargs.get("unit")
+    if (isinstance(unit, bool)
+            or (not isinstance(unit, int)
+                and (not isinstance(unit, str) or not unit))):
+        raise ValueError(
+            f"{'unit'!r} must be a citizen id (int) or name "
+            f"(non-empty string), got {unit!r}")
+    labor = _require_str(kwargs, "labor")
+    on = _require_bool(kwargs, "on")
+    after_units = _units(after)
+    if after_units is None:
+        return _cannot("state_after has no units section")
+    citizens = after_units.get("citizens")
+    if not isinstance(citizens, list):
+        return _cannot("state_after has no citizens list")
+    target = None
+    if isinstance(unit, int):
+        target = next((c for c in citizens
+                       if isinstance(c, dict)
+                       and c.get("id") == unit), None)
+    else:
+        target = next((c for c in citizens
+                       if isinstance(c, dict)
+                       and c.get("name") == unit), None)
+        if target is None:
+            lowered = unit.lower()
+            target = next((c for c in citizens
+                           if isinstance(c, dict)
+                           and str(c.get("name") or "").lower()
+                           == lowered), None)
+    if target is None:
+        return _fail(f"no citizen matching {unit!r} in state_after")
+    labors = target.get("labors")
+    if not isinstance(labors, list):
+        return _cannot(
+            f"citizen {target.get('name')} has no labors list in "
+            f"state_after")
+    has = labor in labors
+    name = target.get("name") or f"#{target.get('id')}"
+    if has == on:
+        return _pass(
+            f"labor {labor} on {name} is "
+            f"{'on' if on else 'off'} as requested")
+    return _fail(
+        f"labor {labor} on {name}: wanted "
+        f"{'on' if on else 'off'}, observed "
+        f"{'on' if has else 'off'}")
+
+
+def _check_queue_job(kwargs: dict[str, Any],
+                     before: dict[str, Any],
+                     after: dict[str, Any]) -> Verdict:
+    _require_int(kwargs, "building_id")
+    job = _require_str(kwargs, "job")
+    count = _optional_int(kwargs, "count", 1)
+    if count < 1:
+        raise ValueError(f"{'count'!r} must be >= 1, got {count}")
+    spec = _JOB_SPECS.get(job)
+    if spec is None:
+        return _cannot(
+            f"unknown job {job!r} (known: "
+            f"{', '.join(sorted(_JOB_SPECS))}); the verifier cannot "
+            f"name what to look for")
+    job_type, reaction = spec
+    n_before = _count_jobs(before, job_type, reaction)
+    n_after = _count_jobs(after, job_type, reaction)
+    if n_before is None or n_after is None:
+        return _cannot("one of the states has no jobs section")
+    delta = n_after - n_before
+    # A job that already completed between the states leaves the
+    # list, so this check needs a promptly collected state_after —
+    # a late state can false-fail a finished job. The reason names
+    # the numbers so that case is recognisable.
+    if delta >= count:
+        return _pass(
+            f"queued {job} x{count} on building "
+            f"#{kwargs['building_id']}: matching jobs "
+            f"{n_before} -> {n_after} (delta {delta})")
+    return _fail(
+        f"expected {count} new {job} job(s) on building "
+        f"#{kwargs['building_id']} (job_type {job_type}"
+        f"{', reaction ' + reaction if reaction else ''}), but "
+        f"matching jobs went {n_before} -> {n_after} "
+        f"(delta {delta})")
+
+
+# -- composed tasks -----------------------------------------------------------
+
+
+def _task_job_present(state: dict[str, Any], job_type: int,
+                      reaction: str | None) -> bool:
+    count = _count_jobs(state, job_type, reaction)
+    return count is not None and count >= 1
+
+
+def _check_task_brew(kwargs: dict[str, Any],
+                     before: dict[str, Any],
+                     after: dict[str, Any]) -> Verdict:
+    _optional_int(kwargs, "count", 1)
+    drink_before = _stock_number(before, "drink_units")
+    drink_after = _stock_number(after, "drink_units")
+    if drink_before is None or drink_after is None:
+        return _cannot("one of the states has no drink stock")
+    if drink_after > drink_before:
+        return _pass(
+            f"brew completed: drink {drink_before} -> {drink_after}")
+    job_here = (_task_job_present(after, 211,
+                                  "BREW_DRINK_FROM_PLANT")
+                or _task_job_present(
+                    after, 211, "BREW_DRINK_FROM_PLANT_GROWTH"))
+    if job_here:
+        return _pass(
+            f"brew job queued (drink {drink_before} -> "
+            f"{drink_after}, no increase yet — the job is still "
+            f"running)")
+    # Dwarves drink between states, so a late state_after can
+    # false-fail a completed brew; the reason names the numbers.
+    return _fail(
+        f"expected drink to increase after brewing, but drink went "
+        f"{drink_before} -> {drink_after} and no brew job is "
+        f"queued")
+
+
+def _check_task_cook(kwargs: dict[str, Any],
+                     before: dict[str, Any],
+                     after: dict[str, Any]) -> Verdict:
+    _optional_int(kwargs, "count", 1)
+    food_before = _stock_number(before, "food_units")
+    food_after = _stock_number(after, "food_units")
+    if food_before is None or food_after is None:
+        return _cannot("one of the states has no food stock")
+    if food_after > food_before:
+        return _pass(
+            f"cook completed: food {food_before} -> {food_after}")
+    if _task_job_present(after, 115, None):
+        return _pass(
+            f"cook job queued (food {food_before} -> {food_after}, "
+            f"no increase yet — the job is still running)")
+    return _fail(
+        f"expected food to increase after cooking, but food went "
+        f"{food_before} -> {food_after} and no cook job is queued")
+
+
+def _check_task_make_bed(kwargs: dict[str, Any],
+                         before: dict[str, Any],
+                         after: dict[str, Any]) -> Verdict:
+    _optional_int(kwargs, "count", 1)
+    if _task_job_present(after, 211, "MAKE WOODEN BED"):
+        return _pass("make-bed job queued")
+    beds_before = _item_units(before, "BED")
+    beds_after = _item_units(after, "BED")
+    if beds_before is None or beds_after is None:
+        return _cannot("one of the states has no items section")
+    if beds_after > beds_before:
+        return _pass(f"bed made: BED items {beds_before} -> "
+                     f"{beds_after}")
+    return _fail(
+        f"expected a bed to be made, but BED items went "
+        f"{beds_before} -> {beds_after} and no make-bed job is "
+        f"queued")
+
+
+def _check_task_make_barrel(kwargs: dict[str, Any],
+                            before: dict[str, Any],
+                            after: dict[str, Any]) -> Verdict:
+    _optional_int(kwargs, "count", 1)
+    if _task_job_present(after, 211, "MAKE WOODEN BARREL"):
+        return _pass("make-barrel job queued")
+    barrels_before = _stock_number(before, "barrels")
+    barrels_after = _stock_number(after, "barrels")
+    if barrels_before is None or barrels_after is None:
+        return _cannot("one of the states has no barrel stock")
+    if barrels_after > barrels_before:
+        return _pass(f"barrel made: barrels {barrels_before} -> "
+                     f"{barrels_after}")
+    return _fail(
+        f"expected a barrel to be made, but barrels went "
+        f"{barrels_before} -> {barrels_after} and no make-barrel "
+        f"job is queued")
+
+
+def _check_task_gather(kwargs: dict[str, Any],
+                       before: dict[str, Any],
+                       after: dict[str, Any]) -> Verdict:
+    # GatherPlants jobs are the primary signal: a 0-yield gather
+    # (fruit shrubs out of season bear nothing) produces no food
+    # increase, so food alone cannot prove or disprove the gather.
+    after_list = _job_list(after)
+    if after_list is None:
+        return _cannot("state_after has no jobs section")
+    n_after = sum(1 for j in after_list
+                  if isinstance(j, dict)
+                  and j.get("type") == "GatherPlants")
+    if n_after >= 1:
+        return _pass(f"gather designated: {n_after} GatherPlants "
+                     f"job(s) in the job list")
+    food_before = _stock_number(before, "food_units")
+    food_after = _stock_number(after, "food_units")
+    if food_before is None or food_after is None:
+        return _cannot("one of the states has no food stock")
+    if food_after > food_before:
+        return _pass(
+            f"gather completed: food {food_before} -> {food_after} "
+            f"(no GatherPlants job remains)")
+    return _fail(
+        f"expected a gather to happen, but no GatherPlants job is "
+        f"queued and food went {food_before} -> {food_after}")
+
+
+def _check_task_farm(kwargs: dict[str, Any],
+                     before: dict[str, Any],
+                     after: dict[str, Any]) -> Verdict:
+    after_list = _job_list(after)
+    if after_list is None:
+        return _cannot("state_after has no jobs section")
+    n_after = sum(1 for j in after_list
+                  if isinstance(j, dict)
+                  and j.get("type") == "PlantSeeds")
+    if n_after >= 1:
+        return _pass(f"farm planting underway: {n_after} PlantSeeds "
+                     f"job(s) in the job list")
+    seeds_before = _stock_number(before, "seeds_units")
+    seeds_after = _stock_number(after, "seeds_units")
+    if seeds_before is None or seeds_after is None:
+        return _cannot("one of the states has no seed stock")
+    if seeds_after < seeds_before:
+        return _pass(
+            f"farm planted: seeds {seeds_before} -> {seeds_after} "
+            f"(no PlantSeeds job remains)")
+    return _fail(
+        f"expected farm planting, but no PlantSeeds job is queued "
+        f"and seeds went {seeds_before} -> {seeds_after}")
+
+
+def _check_task_stock_drink(kwargs: dict[str, Any],
+                            before: dict[str, Any],
+                            after: dict[str, Any]) -> Verdict:
+    # The recipe's end effect is drink (make a barrel, then brew).
+    # Same check as task:brew.
+    return _check_task_brew(kwargs, before, after)
+
+
+# -- pseudo-actions -----------------------------------------------------------
+
+
+def _check_pause(kwargs: dict[str, Any],
+                 before: dict[str, Any],
+                 after: dict[str, Any]) -> Verdict:
+    wanted = _require_bool(kwargs, "paused")
+    status = _section(after, "status")
+    if status is None:
+        return _cannot("state_after has no status section")
+    paused = status.get("paused")
+    if not isinstance(paused, bool):
+        return _cannot("state_after status carries no paused flag")
+    if paused == wanted:
+        return _pass(f"game {'paused' if wanted else 'running'} as "
+                     f"requested")
+    return _fail(
+        f"expected the game {'paused' if wanted else 'running'}, "
+        f"but state_after says "
+        f"{'paused' if paused else 'running'}")
+
+
+def _check_log(kwargs: dict[str, Any],
+               before: dict[str, Any],
+               after: dict[str, Any]) -> Verdict:
+    return _cannot("a log entry has no game-state effect to verify")
+
+
+def _check_ui(action: str) -> Verdict:
+    return _cannot(
+        f"{action} drives menus by keystroke; its effect is not "
+        f"named in the observe state")
+
+
+# -- registry + entry point ---------------------------------------------------
+
+
+_CHECKS: dict[str, Any] = {
+    "designate_dig": _check_designate_dig,
+    "dig_to_completion": _check_dig_to_completion,
+    "designate_chop": _check_designate_chop,
+    "designate_gather": _check_designate_gather,
+    "manager_order_create": _check_manager_order_create,
+    "manager_order_remove": _check_manager_order_remove,
+    "build_workshop": _check_build_workshop,
+    "labor_toggle": _check_labor_toggle,
+    "queue_job": _check_queue_job,
+    "build_farm_plot": _check_build_farm_plot,
+    "set_farm_crop": _check_set_farm_crop,
+    "build_furniture": _check_build_furniture,
+    "deconstruct_building": _check_deconstruct_building,
+    "create_stockpile": _check_create_stockpile,
+    "create_zone": _check_create_zone,
+    "task:brew": _check_task_brew,
+    "task:cook": _check_task_cook,
+    "task:make_bed": _check_task_make_bed,
+    "task:make_barrel": _check_task_make_barrel,
+    "task:gather": _check_task_gather,
+    "task:farm": _check_task_farm,
+    "task:stock_drink": _check_task_stock_drink,
+    "pause": _check_pause,
+    "log": _check_log,
+}
+
+
+def verify(action: str, kwargs: dict[str, Any],
+           state_before: dict[str, Any],
+           state_after: dict[str, Any]) -> Verdict:
+    """Verify one action's claimed effect against the game state.
+
+    ``action`` is the ``act()`` name (``"build_workshop"``) or a
+    composed-task name (``"task:brew"``). ``kwargs`` are the action's
+    kwargs. ``state_before`` / ``state_after`` are observe states
+    (``observe.collect`` output) from before and after the action.
+
+    Returns a :class:`Verdict`: ``pass`` (effect observed), ``fail``
+    (effect absent), or ``unverifiable`` (the state cannot show it —
+    never a silent pass). Malformed input raises :class:`ValueError`.
+    """
+    if not isinstance(action, str) or not action:
+        raise ValueError(
+            f"action must be a non-empty string, got {action!r}")
+    if not isinstance(kwargs, dict):
+        raise ValueError(f"kwargs must be a dict, got {kwargs!r}")
+    if not isinstance(state_before, dict):
+        raise ValueError(
+            f"state_before must be a dict, got {state_before!r}")
+    if not isinstance(state_after, dict):
+        raise ValueError(
+            f"state_after must be a dict, got {state_after!r}")
+    if action.startswith("ui:"):
+        return _check_ui(action)
+    check = _CHECKS.get(action)
+    if check is None:
+        return _cannot(
+            f"no postcondition defined for action {action!r}")
+    return check(kwargs, state_before, state_after)

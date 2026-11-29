@@ -27,13 +27,22 @@ that could unblock it.
 ## Decision rules per domain
 
 ### Needs: drink
-- Drink ≤5 (critical) with a still: brew (needs brewable plants +
-  barrels + no CustomReaction already queued), else gather plants
-  (no brewable plants), else make barrels (0 barrels + carpenter),
-  else build a carpenter (0 barrels, no carpenter).
+- Drink ≤5 (critical) with still(s): brew on each idle still
+  (min(5, brewable plants) each), else gather plants (no brewable
+  plants), else make barrels (0 barrels + carpenter), else build
+  a carpenter (0 barrels, no carpenter).
 - Drink ≤5 with no still: build a still first.
-- Drink ≤20 (warn, or 1× citizens if larger) with a still + brewable
-  plants + barrels + no brew queued: brew 3.
+- Second still (LP-11): exactly 1 still + drink ≤ warn + a free
+  workshop site → build a second still at the first free site
+  (priority 2, goal `drink:still2`). One still brews ~2.5
+  drink/day against ~3/day at 13 citizens, so one still cannot
+  hold the line even when the chain works.
+- Drink ≤20 (warn, or 1× citizens if larger) with still(s) +
+  brewable plants + barrels: brew 3 on each idle still.
+- Brewing is per-Still: a brew queued at one still no longer
+  blocks brewing at another. Queued jobs are matched to a still
+  by their `pos` inside its rect; a malformed or missing job
+  `pos` is ignored, never counted.
 - Brewable plants = `PLANT:…:DRINK` entries in stocks `by_material`
   (trader-held goods are filtered out of stocks — caravan merchants
   hold most of the fort's apparent drink/food; see OBSERVE.md).

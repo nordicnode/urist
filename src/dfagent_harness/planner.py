@@ -212,6 +212,46 @@ def _workshop(summary: dict[str, Any], subtype: str) -> Optional[dict]:
     return None
 
 
+def _workshops(summary: dict[str, Any], subtype: str) -> list[dict]:
+    """ALL workshops of a subtype (LP-11: brewing scales per
+    Still, so the drink rule needs the whole list, not the
+    first)."""
+    return [b for b in summary["buildings"]
+            if b.get("type") == "Workshop"
+            and b.get("subtype") == subtype]
+
+
+def _queued_at(summary: dict[str, Any], building: dict[str, Any],
+               job_type: str) -> int:
+    """Jobs of ``job_type`` whose pos falls inside the building's
+    rect (x1..x2, y1..y2, z) — LP-11: a brew queued at one Still
+    must not block brewing at another. A job pos counts only when
+    it is a 3-list of ints (bools are not ints here); a malformed
+    or missing pos is skipped, never counted, never raises (fail
+    closed). A building with a malformed rect matches nothing."""
+    x1 = building.get("x1")
+    y1 = building.get("y1")
+    x2 = building.get("x2")
+    y2 = building.get("y2")
+    z = building.get("z")
+    if any(not isinstance(v, int) or isinstance(v, bool)
+           for v in (x1, y1, x2, y2, z)):
+        return 0
+    count = 0
+    for job in summary["jobs"]:
+        if job.get("type") != job_type:
+            continue
+        pos = job.get("pos")
+        if not isinstance(pos, list) or len(pos) != 3:
+            continue
+        if any(not isinstance(v, int) or isinstance(v, bool)
+               for v in pos):
+            continue
+        if x1 <= pos[0] <= x2 and y1 <= pos[1] <= y2 and pos[2] == z:
+            count += 1
+    return count
+
+
 def _count_jobs(summary: dict[str, Any], job_type: str) -> int:
     return sum(1 for j in summary["jobs"] if j.get("type") == job_type)
 
@@ -484,9 +524,13 @@ def decide(state: dict[str, Any],
     # labors are never read as "lacks it").
     if has_u and (s["drink"] <= DRINK_CRITICAL
                   or s["food"] <= FOOD_CRITICAL):
+        # LP-11: one brewer per Still (capped at 2) — a second
+        # Still brews nothing without a second brewer to work it.
+        # With 1 Still the want is 1, as before.
+        _still_count = len(_workshops(s, "Still"))
         _labor_wants = (("HERBALIST", 2, None),
                         ("PLANT", 2, None),
-                        ("BREWER", 1, "Still"),
+                        ("BREWER", min(2, _still_count), "Still"),
                         ("COOK", 1, "Kitchen"))
         for _labor, _want, _shop in _labor_wants:
             if _shop is not None and _workshop(s, _shop) is None:
@@ -529,30 +573,37 @@ def decide(state: dict[str, Any],
     citizens = max(s["citizens"], 1)
     drink_warn = max(DRINK_WARN, citizens)
     drink = s["drink"]
-    still = _workshop(s, "Still")
+    stills = _workshops(s, "Still")
+    still = stills[0] if stills else None
     if has_s and has_b and drink <= DRINK_CRITICAL:
         if still is not None:
             brewable = _brewable_plants(s)
-            queued = _count_jobs(s, "CustomReaction")
-            if has_j and brewable > 0 and s["barrels"] > 0 \
-                    and queued == 0:
-                decisions.append(Decision(
-                    1, "needs", "brew drink now",
-                    f"drink {drink}u (critical <= {DRINK_CRITICAL}) with "
-                    f"{brewable} brewable plant units and "
-                    f"{s['barrels']} empty barrels; still #{still['id']} idle",
-                    "queue_job",
-                    {"building_id": still["id"], "job": "brew",
-                     "count": min(5, brewable)},
-                    goal_key="drink:brew"))
-            elif brewable == 0 and gather is not None:
+            brewed = False
+            if has_j and brewable > 0 and s["barrels"] > 0:
+                # LP-11: brew per Still — a brew queued at one
+                # Still no longer blocks the other(s). One
+                # decision per idle Still.
+                for b in stills:
+                    if _queued_at(s, b, "CustomReaction") == 0:
+                        decisions.append(Decision(
+                            1, "needs", "brew drink now",
+                            f"drink {drink}u (critical <= "
+                            f"{DRINK_CRITICAL}) with {brewable} brewable "
+                            f"plant units and {s['barrels']} empty "
+                            f"barrels; still #{b['id']} idle",
+                            "queue_job",
+                            {"building_id": b["id"], "job": "brew",
+                             "count": min(5, brewable)},
+                            goal_key="drink:brew"))
+                        brewed = True
+            if not brewed and brewable == 0 and gather is not None:
                 decisions.append(Decision(
                     1, "needs", "gather plants for brewing",
                     f"drink {drink}u (critical) and no brewable plants "
                     f"in stock — gather surface shrubs",
                     "designate_gather", {"box": list(gather)},
                     goal_key="drink:gather"))
-            elif s["barrels"] == 0 and brewable > 0:
+            elif not brewed and s["barrels"] == 0 and brewable > 0:
                 # Barrels only matter when there is something to
                 # brew; with no brewable plants and no gather box
                 # the tick goes to the next-best goal instead.
@@ -591,14 +642,35 @@ def decide(state: dict[str, Any],
                     goal_key="drink:still"))
     elif has_s and has_b and drink <= drink_warn:
         if has_j and still is not None and _brewable_plants(s) > 0 \
-                and s["barrels"] > 0 \
-                and _count_jobs(s, "CustomReaction") == 0:
-            decisions.append(Decision(
-                3, "needs", "brew drink (stock low)",
-                f"drink {drink}u (warn <= {drink_warn}) — top up",
-                "queue_job",
-                {"building_id": still["id"], "job": "brew", "count": 3},
-                goal_key="drink:brew"))
+                and s["barrels"] > 0:
+            # LP-11: per-Still — top up every idle Still.
+            for b in stills:
+                if _queued_at(s, b, "CustomReaction") == 0:
+                    decisions.append(Decision(
+                        3, "needs", "brew drink (stock low)",
+                        f"drink {drink}u (warn <= {drink_warn}) — top up "
+                        f"at still #{b['id']}",
+                        "queue_job",
+                        {"building_id": b["id"], "job": "brew",
+                         "count": 3},
+                        goal_key="drink:brew"))
+    # LP-11: brew scale — one Still brews ~2.5 drink/day against
+    # ~3/day at 13 citizens, so a single Still cannot hold the
+    # line even when the chain works. With exactly one Still and
+    # drink at or below the warn line, build a second at the
+    # first free workshop site. At most one Still-build decision
+    # per tick: this branch (exactly one Still) and the no-Still
+    # branch above (zero Stills) are mutually exclusive.
+    if has_s and has_b and len(stills) == 1 and drink <= drink_warn \
+            and workshop_sites:
+        decisions.append(Decision(
+            2, "needs", "build a second still (brew scale)",
+            f"drink {drink}u (warn <= {drink_warn}) with only one "
+            f"still (#{stills[0]['id']}) — build a second still at "
+            f"{list(workshop_sites[0])} to double brew throughput",
+            "build_workshop",
+            {"kind": "still", "pos": list(workshop_sites[0])},
+            goal_key="drink:still2"))
 
     # -- 2b. Survival: food --------------------------------------------
     food_warn = max(FOOD_WARN, citizens)

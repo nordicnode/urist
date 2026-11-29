@@ -125,6 +125,184 @@ class DecideDrinkTests(unittest.TestCase):
                           and "drink" in d.decision.lower()])
 
 
+_MISSING = object()  # sentinel: build a job dict with no "pos" key
+
+
+class DecideBrewScaleTests(unittest.TestCase):
+    """LP-11: brew scale — a second Still plus per-Still brew
+    queueing. One Still brews ~2.5 drink/day against ~3/day at
+    13 citizens, so the rate, not the chain, is the bottleneck."""
+
+    def _add_still(self, state, bid, x1, y1, x2, y2, z):
+        entry = {"id": bid, "type": "Workshop", "type_id": 0,
+                 "subtype": "Still",
+                 "x1": x1, "y1": y1, "x2": x2, "y2": y2, "z": z,
+                 "center": [(x1 + x2) // 2, (y1 + y2) // 2, z],
+                 "construction_stage": 3, "jobs": 0,
+                 "contained_items": 0}
+        state["buildings"]["list"].append(entry)
+        summary = state["buildings"]["summary"]
+        for e in summary:
+            if e["type"] == "Workshop":
+                e["count"] += 1
+                break
+        else:
+            summary.append({"type": "Workshop", "count": 1})
+        state["buildings"]["count"] = len(state["buildings"]["list"])
+
+    def _add_job(self, state, job_type, pos=_MISSING, jid=500):
+        job = {"id": jid, "type": job_type}
+        if pos is not _MISSING:
+            job["pos"] = pos
+        state["jobs"]["list"].append(job)
+
+    def _set_citizens(self, state, specs):
+        """specs: (id, name, profession, idle, labors)."""
+        state["units"]["citizens"] = [
+            {"id": i, "name": n, "profession": p, "idle": idle,
+             "labors": labors}
+            for i, n, p, idle, labors in specs]
+
+    def test_second_still_builds_when_one_still_and_drink_at_warn(self):
+        state = load_state()
+        _set_stock(state, drink_units=20)  # warn line for 7 citizens
+        self._add_still(state, 10, 88, 85, 90, 87, 175)
+        decisions = decide(state, sites=_sites())
+        builds = [d for d in decisions if d.goal_key == "drink:still2"]
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(builds[0].action, "build_workshop")
+        self.assertEqual(builds[0].kwargs["kind"], "still")
+        self.assertEqual(builds[0].kwargs["pos"],
+                         list(_sites()["workshop_sites"][0]))
+        self.assertEqual(builds[0].priority, 2)
+        self.assertIn("20u", builds[0].reason)
+        self.assertIn("#10", builds[0].reason)
+        # The first-Still branch does not fire alongside it.
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "drink:still"])
+
+    def test_no_second_still_when_two_stills_exist(self):
+        state = load_state()
+        _set_stock(state, drink_units=20)
+        self._add_still(state, 10, 88, 85, 90, 87, 175)
+        self._add_still(state, 11, 95, 100, 97, 102, 175)
+        decisions = decide(state, sites=_sites())
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "drink:still2"])
+
+    def test_no_second_still_when_no_workshop_site(self):
+        state = load_state()
+        _set_stock(state, drink_units=20)
+        self._add_still(state, 10, 88, 85, 90, 87, 175)
+        sites = _sites()
+        sites["workshop_sites"] = []
+        decisions = decide(state, sites=sites)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "drink:still2"])
+
+    def test_brew_queued_only_on_idle_still(self):
+        state = load_state()
+        _set_stock(state, drink_units=2)
+        self._add_still(state, 10, 88, 85, 90, 87, 175)
+        self._add_still(state, 11, 95, 100, 97, 102, 175)
+        # A brew already queued at Still #10 (pos inside its rect).
+        self._add_job(state, "CustomReaction", [89, 86, 175])
+        decisions = decide(state)
+        brews = [d for d in decisions if d.goal_key == "drink:brew"]
+        self.assertEqual(len(brews), 1)
+        self.assertEqual(brews[0].kwargs["building_id"], 11)
+        self.assertEqual(brews[0].kwargs["count"], 5)
+
+    def test_brew_queued_on_both_idle_stills(self):
+        state = load_state()
+        _set_stock(state, drink_units=2)
+        self._add_still(state, 10, 88, 85, 90, 87, 175)
+        self._add_still(state, 11, 95, 100, 97, 102, 175)
+        decisions = decide(state)
+        brews = [d for d in decisions if d.goal_key == "drink:brew"]
+        self.assertEqual(len(brews), 2)
+        self.assertEqual({b.kwargs["building_id"] for b in brews},
+                         {10, 11})
+        self.assertTrue(all(b.kwargs["count"] == 5 for b in brews))
+
+    def test_wellformed_job_pos_inside_rect_blocks_brew(self):
+        # Positive control for the malformed-pos table below: a
+        # well-formed pos inside the Still's rect DOES count.
+        state = load_state()
+        _set_stock(state, drink_units=2)
+        self._add_still(state, 10, 88, 85, 90, 87, 175)
+        self._add_job(state, "CustomReaction", [89, 86, 175])
+        decisions = decide(state)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "drink:brew"])
+
+    def test_malformed_job_pos_ignored(self):
+        # Malformed-input table (LP-11): a CustomReaction job
+        # whose pos is missing, not a list, or has bool/non-int
+        # coords must never count as queued at the Still — and
+        # never raise. The last two rows are well-formed but
+        # outside the rect (wrong tile / wrong z): also ignored.
+        cases = [
+            ("missing pos", _MISSING),
+            ("pos None", None),
+            ("pos string", "89,86,175"),
+            ("pos short", [89, 86]),
+            ("pos long", [89, 86, 175, 0]),
+            ("pos bool coord", [89, True, 175]),
+            ("pos str coord", [89, "86", 175]),
+            ("pos float coord", [89, 86.0, 175]),
+            ("pos outside rect", [200, 200, 175]),
+            ("pos wrong z", [89, 86, 174]),
+        ]
+        for label, pos in cases:
+            with self.subTest(label=label):
+                state = load_state()
+                _set_stock(state, drink_units=2)
+                self._add_still(state, 10, 88, 85, 90, 87, 175)
+                self._add_job(state, "CustomReaction", pos)
+                decisions = decide(state)
+                brews = [d for d in decisions
+                         if d.goal_key == "drink:brew"]
+                self.assertEqual(len(brews), 1, label)
+                self.assertEqual(brews[0].kwargs["building_id"], 10)
+
+    def test_brewer_want_two_with_two_stills(self):
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._add_still(state, 10, 88, 85, 90, 87, 175)
+        self._add_still(state, 11, 95, 100, 97, 102, 175)
+        self._set_citizens(state, [
+            (1, "Mestthos", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (2, "Bomrek", "Peasant", True, ["HERBALIST", "PLANT"]),
+            (3, "Catten", "Peasant", True, []),
+        ])
+        # HERBALIST (2/2) and PLANT (2/2) are met, so the rule
+        # reaches BREWER: 1 holder < want 2 with two Stills.
+        # Bomrek (id 2) sorts first: idle peasant lacking BREWER.
+        toggles = [d for d in decide(state)
+                   if d.action == "labor_toggle"]
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["labor"], "BREWER")
+        self.assertEqual(toggles[0].kwargs["unit"], 2)
+
+    def test_brewer_want_one_with_one_still(self):
+        # Control: the same fort with one Still wants one brewer,
+        # and the one holder already meets it — no toggle.
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._add_still(state, 10, 88, 85, 90, 87, 175)
+        self._set_citizens(state, [
+            (1, "Mestthos", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (2, "Bomrek", "Peasant", True, ["HERBALIST", "PLANT"]),
+            (3, "Catten", "Peasant", True, []),
+        ])
+        toggles = [d for d in decide(state)
+                   if d.action == "labor_toggle"]
+        self.assertEqual(toggles, [])
+
+
 class DecideFoodTests(unittest.TestCase):
     def test_food_critical_kitchen_cooks(self):
         state = load_state()

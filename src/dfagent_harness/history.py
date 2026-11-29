@@ -1,0 +1,703 @@
+"""Fortress history: one record per in-game season, markdown + JSON.
+
+The history is the fort's ledger, not its story (that is the diary).
+One small file per season lives in ``history/`` under the daemon
+state dir, in both JSON (the source of truth) and markdown (rendered
+from the same record, so the two can never disagree).
+
+This module is pure logic over plain data: it takes no daemon, no
+store, no game read. The daemon builds a season's inputs from what
+it already has (the observe snapshot stocks, the store's deaths, the
+journal, the day events) and hands them to the writer. The live
+proof happens after the coordinator merges this work.
+
+Honesty rules, enforced here, not by convention:
+
+- A count with no evidence is None, never zero.
+- An eventless season is recorded honestly: the markdown says
+  nothing notable happened, and no event is ever invented.
+- A death with no recorded cause is written with no cause, not
+  with a plausible one.
+- A complete record is never overwritten by a partial one, and a
+  complete record is never overwritten by another complete one.
+  A second complete write for the same season is an error.
+
+Malformed input fails loudly (TypeError for a wrong type,
+ValueError for an out-of-range value or an unknown name). A
+corrupt history file is an error on read, never a silent skip.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Optional
+
+# DF calendar: 1200 ticks/day, 28 days/month, 12 months/year.
+TICKS_PER_DAY = 1200
+TICKS_PER_MONTH = 33600
+TICKS_PER_SEASON = 3 * TICKS_PER_MONTH
+TICKS_PER_YEAR = 12 * TICKS_PER_MONTH
+
+SEASONS = ("Spring", "Summer", "Autumn", "Winter")
+
+#: Month (1-12) to season. Spring is Granite, Slate, Felsite;
+#: Summer is Hematite, Malachite, Galena; Autumn is Limestone,
+#: Sandstone, Timber; Winter is Moonstone, Opal, Obsidian.
+_MONTH_TO_SEASON = tuple(
+    SEASONS[(m - 1) // 3] for m in range(1, 13))
+
+#: Event kinds a season record may carry. Routine work (a dwarf
+#: drinking, eating, sleeping) is not an event; job completions
+#: live in the aggregate ``jobs`` counts, not one line per job.
+EVENT_KINDS = frozenset({
+    "birth", "death", "arrival", "departure", "mood", "siege",
+    "trade", "caravan", "liaison", "completion", "cancellation",
+    "distress",
+})
+
+#: Stock fields a season record tracks. The same fields the diary
+#: ledger uses, from the observe snapshot.
+STOCK_FIELDS = ("drink", "food", "wood")
+
+RECORD_VERSION = 1
+
+
+# ----------------------------------------------------------------------
+# Season arithmetic
+# ----------------------------------------------------------------------
+
+def season_of_year_tick(year_tick: int) -> str:
+    """Season name for a year_tick (0..403199)."""
+    _require_int("year_tick", year_tick, 0, TICKS_PER_YEAR - 1)
+    month = year_tick // TICKS_PER_MONTH + 1
+    return _MONTH_TO_SEASON[month - 1]
+
+
+def season_key(year: int, year_tick: int) -> tuple[int, str]:
+    """(year, season) for a calendar year and a year_tick.
+
+    ``year`` comes from the observe status (cur_year): year_tick
+    alone does not carry it, the same reason diary.date_of_tick
+    takes a year.
+    """
+    _require_int("year", year, 1, None)
+    return year, season_of_year_tick(year_tick)
+
+
+def season_tick_range(year_tick: int) -> tuple[int, int]:
+    """(first, last) year_tick of the season containing year_tick."""
+    _require_int("year_tick", year_tick, 0, TICKS_PER_YEAR - 1)
+    first = (year_tick // TICKS_PER_SEASON) * TICKS_PER_SEASON
+    return first, first + TICKS_PER_SEASON - 1
+
+
+def season_index(season: str) -> int:
+    """0..3 for Spring..Winter. Raises ValueError on an unknown name."""
+    if not isinstance(season, str) or season not in SEASONS:
+        raise ValueError(f"unknown season: {season!r}")
+    return SEASONS.index(season)
+
+
+class SeasonTracker:
+    """Tracks the current season across planner ticks.
+
+    The daemon holds one and calls :meth:`observe` every tick with
+    the year and year_tick from the observe status. When the season
+    changes, it returns the key of the season that just ended, so
+    the daemon can write that season's record. The first observe
+    returns None: there is no previous season to close. A year
+    rollover (Winter 125 to Spring 126) closes Winter 125.
+    """
+
+    def __init__(self) -> None:
+        self._last: Optional[tuple[int, str]] = None
+
+    def observe(self, year: int, year_tick: int
+                ) -> Optional[tuple[int, str]]:
+        """Return the ended season key on a change, else None."""
+        key = season_key(year, year_tick)
+        ended = self._last if self._last is not None \
+            and self._last != key else None
+        self._last = key
+        return ended
+
+    def current_key(self) -> Optional[tuple[int, str]]:
+        """The season of the last observe, or None before any."""
+        return self._last
+
+    def reset(self) -> None:
+        """Forget the tracked season (reload, new fort)."""
+        self._last = None
+
+
+# ----------------------------------------------------------------------
+# Validation (malformed input fails loudly)
+# ----------------------------------------------------------------------
+
+def _require_int(name: str, value: Any,
+                 minimum: Optional[int] = None,
+                 maximum: Optional[int] = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an int, got {type(value).__name__}")
+    if minimum is not None and value < minimum:
+        raise ValueError(f"{name} must be >= {minimum}, got {value}")
+    if maximum is not None and value > maximum:
+        raise ValueError(f"{name} must be <= {maximum}, got {value}")
+    return value
+
+
+def _require_str(name: str, value: Any,
+                 allow_empty: bool = False) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a str, got {type(value).__name__}")
+    if not allow_empty and not value.strip():
+        raise ValueError(f"{name} must not be empty")
+    return value
+
+
+def _require_count(name: str, value: Any) -> Optional[int]:
+    """An int >= 0, or None when there is no evidence. Never zero
+    for unknown: the caller passes None, not 0."""
+    if value is None:
+        return None
+    return _require_int(name, value, 0, None)
+
+
+def _validate_event(event: Any, tick_start: int,
+                    tick_end: int) -> dict[str, Any]:
+    if not isinstance(event, dict):
+        raise TypeError(
+            f"event must be a dict, got {type(event).__name__}")
+    allowed = {"kind", "tick", "dwarf", "unit_id", "detail"}
+    unknown = set(event) - allowed
+    if unknown:
+        raise ValueError(f"event has unknown keys: {sorted(unknown)}")
+    kind = event.get("kind")
+    if kind not in EVENT_KINDS:
+        raise ValueError(f"unknown event kind: {kind!r}")
+    tick = _require_int("event tick", event.get("tick"),
+                        tick_start, tick_end)
+    out: dict[str, Any] = {"kind": kind, "tick": tick}
+    if "dwarf" in event:
+        out["dwarf"] = _require_str("event dwarf", event["dwarf"])
+    if "unit_id" in event:
+        out["unit_id"] = _require_int("event unit_id",
+                                      event["unit_id"], 0, None)
+    if "detail" in event:
+        out["detail"] = _require_str("event detail", event["detail"])
+    return out
+
+
+def _validate_buildings(buildings: Any) -> list[dict[str, Any]]:
+    if not isinstance(buildings, list):
+        raise TypeError(
+            f"buildings must be a list, got {type(buildings).__name__}")
+    out = []
+    for i, b in enumerate(buildings):
+        if not isinstance(b, dict):
+            raise TypeError(
+                f"buildings[{i}] must be a dict, "
+                f"got {type(b).__name__}")
+        unknown = set(b) - {"kind", "count"}
+        if unknown:
+            raise ValueError(
+                f"buildings[{i}] has unknown keys: {sorted(unknown)}")
+        out.append({
+            "kind": _require_str(f"buildings[{i}] kind", b.get("kind")),
+            "count": _require_int(f"buildings[{i}] count",
+                                  b.get("count"), 1, None),
+        })
+    return out
+
+
+def _validate_jobs(jobs: Any) -> dict[str, Any]:
+    if jobs is None:
+        return {"completed": 0, "failed": 0, "by_type": {}}
+    if not isinstance(jobs, dict):
+        raise TypeError(
+            f"jobs must be a dict, got {type(jobs).__name__}")
+    unknown = set(jobs) - {"completed", "failed", "by_type"}
+    if unknown:
+        raise ValueError(f"jobs has unknown keys: {sorted(unknown)}")
+    completed = _require_int("jobs completed",
+                             jobs.get("completed", 0), 0, None)
+    failed = _require_int("jobs failed", jobs.get("failed", 0), 0, None)
+    by_type = jobs.get("by_type", {})
+    if not isinstance(by_type, dict):
+        raise TypeError(
+            f"jobs by_type must be a dict, "
+            f"got {type(by_type).__name__}")
+    clean: dict[str, int] = {}
+    for kind, count in by_type.items():
+        _require_str("jobs by_type key", kind)
+        clean[kind] = _require_int(f"jobs by_type[{kind!r}]",
+                                   count, 0, None)
+    return {"completed": completed, "failed": failed, "by_type": clean}
+
+
+def _validate_stocks(stocks: Any, name: str) -> dict[str, Optional[int]]:
+    if stocks is None:
+        return {field: None for field in STOCK_FIELDS}
+    if not isinstance(stocks, dict):
+        raise TypeError(
+            f"{name} must be a dict, got {type(stocks).__name__}")
+    unknown = set(stocks) - set(STOCK_FIELDS)
+    if unknown:
+        raise ValueError(f"{name} has unknown keys: {sorted(unknown)}")
+    return {field: _require_count(f"{name}[{field}]",
+                                  stocks.get(field))
+            for field in STOCK_FIELDS}
+
+
+def validate_season_record(record: Any) -> dict[str, Any]:
+    """Validate a built record dict, return a clean copy.
+
+    Re-checks everything build_season_record already checked, so a
+    record read back from disk or handed in by the server layer gets
+    the same bar as one just built.
+    """
+    if not isinstance(record, dict):
+        raise TypeError(
+            f"record must be a dict, got {type(record).__name__}")
+    allowed = {"version", "year", "season", "tick_start", "tick_end",
+               "partial", "population", "stocks", "events",
+               "buildings", "jobs", "eventless", "summary"}
+    unknown = set(record) - allowed
+    if unknown:
+        raise ValueError(f"record has unknown keys: {sorted(unknown)}")
+    if record.get("version") != RECORD_VERSION:
+        raise ValueError(
+            f"unsupported record version: {record.get('version')!r}")
+    year = _require_int("year", record.get("year"), 1, None)
+    season = record.get("season")
+    if season not in SEASONS:
+        raise ValueError(f"unknown season: {season!r}")
+    tick_start = _require_int("tick_start", record.get("tick_start"),
+                              0, TICKS_PER_YEAR - 1)
+    tick_end = _require_int("tick_end", record.get("tick_end"),
+                            0, TICKS_PER_YEAR - 1)
+    if tick_start > tick_end:
+        raise ValueError(
+            f"tick_start {tick_start} is after tick_end {tick_end}")
+    if season_of_year_tick(tick_start) != season:
+        raise ValueError(
+            f"tick_start {tick_start} is not in {season}")
+    if season_of_year_tick(tick_end) != season:
+        raise ValueError(f"tick_end {tick_end} is not in {season}")
+    partial = record.get("partial")
+    if not isinstance(partial, bool):
+        raise TypeError(
+            f"partial must be a bool, got {type(partial).__name__}")
+    population = record.get("population")
+    if not isinstance(population, dict):
+        raise TypeError(
+            f"population must be a dict, "
+            f"got {type(population).__name__}")
+    if set(population) - {"start", "end"}:
+        raise ValueError(
+            f"population has unknown keys: {sorted(set(population))}")
+    pop = {"start": _require_count("population start",
+                                   population.get("start")),
+           "end": _require_count("population end",
+                                 population.get("end"))}
+    stocks = record.get("stocks")
+    if not isinstance(stocks, dict):
+        raise TypeError(
+            f"stocks must be a dict, got {type(stocks).__name__}")
+    if set(stocks) - {"start", "end"}:
+        raise ValueError(
+            f"stocks has unknown keys: {sorted(set(stocks))}")
+    stocks_clean = {
+        "start": _validate_stocks(stocks.get("start"), "stocks start"),
+        "end": _validate_stocks(stocks.get("end"), "stocks end"),
+    }
+    events_in = record.get("events")
+    if not isinstance(events_in, list):
+        raise TypeError(
+            f"events must be a list, got {type(events_in).__name__}")
+    events = [_validate_event(e, tick_start, tick_end)
+              for e in events_in]
+    events.sort(key=lambda e: e["tick"])
+    buildings = _validate_buildings(record.get("buildings"))
+    jobs = _validate_jobs(record.get("jobs"))
+    eventless = record.get("eventless")
+    if not isinstance(eventless, bool):
+        raise TypeError(
+            f"eventless must be a bool, got {type(eventless).__name__}")
+    if eventless != (len(events) == 0):
+        raise ValueError(
+            "eventless does not match the events list: "
+            f"eventless={eventless}, {len(events)} events")
+    summary = _require_str("summary", record.get("summary"))
+    return {
+        "version": RECORD_VERSION,
+        "year": year,
+        "season": season,
+        "tick_start": tick_start,
+        "tick_end": tick_end,
+        "partial": partial,
+        "population": pop,
+        "stocks": stocks_clean,
+        "events": events,
+        "buildings": buildings,
+        "jobs": jobs,
+        "eventless": eventless,
+        "summary": summary,
+    }
+
+
+# ----------------------------------------------------------------------
+# Building a record
+# ----------------------------------------------------------------------
+
+def _fmt_count(value: Optional[int]) -> str:
+    return "unknown" if value is None else str(value)
+
+
+def _build_summary(year: int, season: str,
+                   population: dict[str, Optional[int]],
+                   stocks: dict[str, dict[str, Optional[int]]],
+                   events: list[dict[str, Any]],
+                   partial: bool) -> str:
+    pop_start, pop_end = population["start"], population["end"]
+    if pop_start is None and pop_end is None:
+        pop_bit = "population unknown"
+    elif pop_start is None:
+        pop_bit = f"{pop_end} citizens"
+    elif pop_end is None:
+        pop_bit = f"{pop_start} citizens"
+    elif pop_start == pop_end:
+        pop_bit = f"{pop_start} citizens"
+    else:
+        pop_bit = f"{pop_start} to {pop_end} citizens"
+    drink_start = stocks["start"]["drink"]
+    drink_end = stocks["end"]["drink"]
+    if drink_start is None and drink_end is None:
+        drink_bit = "drink unknown"
+    elif drink_start is None:
+        drink_bit = f"drink {drink_end}"
+    elif drink_end is None:
+        drink_bit = f"drink {drink_start}"
+    elif drink_start == drink_end:
+        drink_bit = f"drink {drink_start}"
+    else:
+        drink_bit = f"drink {drink_start} to {drink_end}"
+    if not events:
+        event_bit = "nothing notable happened this season"
+    else:
+        counts: dict[str, int] = {}
+        for event in events:
+            counts[event["kind"]] = counts.get(event["kind"], 0) + 1
+        event_bit = ", ".join(
+            f"{count} {kind}" + ("s" if count != 1 else "")
+            for kind, count in sorted(counts.items()))
+    line = f"{season} {year}: {pop_bit}, {drink_bit}; {event_bit}."
+    if partial:
+        line += " (partial season)"
+    return line
+
+
+def build_season_record(
+        year: int, season: str, *,
+        tick_start: Optional[int] = None,
+        tick_end: Optional[int] = None,
+        population_start: Optional[int] = None,
+        population_end: Optional[int] = None,
+        stocks_start: Optional[dict[str, Any]] = None,
+        stocks_end: Optional[dict[str, Any]] = None,
+        events: Optional[list[dict[str, Any]]] = None,
+        buildings: Optional[list[dict[str, Any]]] = None,
+        jobs: Optional[dict[str, Any]] = None,
+        partial: bool = False) -> dict[str, Any]:
+    """Build one season record from the caller's evidence.
+
+    ``tick_start``/``tick_end`` default to the full season bounds
+    for the named season in that year. A partial record (run end)
+    passes the current tick as ``tick_end``. Stocks and population
+    are None when there is no evidence: never pass 0 for unknown.
+    """
+    _require_int("year", year, 1, None)
+    if season not in SEASONS:
+        raise ValueError(f"unknown season: {season!r}")
+    if not isinstance(partial, bool):
+        raise TypeError(
+            f"partial must be a bool, got {type(partial).__name__}")
+    first, last = season_tick_range(
+        SEASONS.index(season) * TICKS_PER_SEASON)
+    if tick_start is None:
+        tick_start = first
+    if tick_end is None:
+        tick_end = last
+    _require_int("tick_start", tick_start, 0, TICKS_PER_YEAR - 1)
+    _require_int("tick_end", tick_end, 0, TICKS_PER_YEAR - 1)
+    if tick_start > tick_end:
+        raise ValueError(
+            f"tick_start {tick_start} is after tick_end {tick_end}")
+    if season_of_year_tick(tick_start) != season:
+        raise ValueError(
+            f"tick_start {tick_start} is not in {season}")
+    if season_of_year_tick(tick_end) != season:
+        raise ValueError(f"tick_end {tick_end} is not in {season}")
+    population = {
+        "start": _require_count("population_start", population_start),
+        "end": _require_count("population_end", population_end),
+    }
+    stocks = {
+        "start": _validate_stocks(stocks_start, "stocks_start"),
+        "end": _validate_stocks(stocks_end, "stocks_end"),
+    }
+    if events is None:
+        events = []
+    if not isinstance(events, list):
+        raise TypeError(
+            f"events must be a list, got {type(events).__name__}")
+    clean_events = [_validate_event(e, tick_start, tick_end)
+                    for e in events]
+    clean_events.sort(key=lambda e: e["tick"])
+    clean_buildings = _validate_buildings(
+        buildings if buildings is not None else [])
+    clean_jobs = _validate_jobs(jobs)
+    summary = _build_summary(year, season, population, stocks,
+                             clean_events, partial)
+    record = {
+        "version": RECORD_VERSION,
+        "year": year,
+        "season": season,
+        "tick_start": tick_start,
+        "tick_end": tick_end,
+        "partial": partial,
+        "population": population,
+        "stocks": stocks,
+        "events": clean_events,
+        "buildings": clean_buildings,
+        "jobs": clean_jobs,
+        "eventless": len(clean_events) == 0,
+        "summary": summary,
+    }
+    return validate_season_record(record)
+
+
+# ----------------------------------------------------------------------
+# Files: layout, rendering, writing, reading
+# ----------------------------------------------------------------------
+
+def history_dir(state_dir: str | Path) -> Path:
+    """``history/`` under the daemon state dir."""
+    return Path(state_dir) / "history"
+
+
+def season_filename(year: int, season: str) -> str:
+    """``125-spring`` for year 125, season Spring."""
+    _require_int("year", year, 1, None)
+    if season not in SEASONS:
+        raise ValueError(f"unknown season: {season!r}")
+    return f"{year}-{season.lower()}"
+
+
+def season_paths(state_dir: str | Path, year: int,
+                 season: str) -> tuple[Path, Path]:
+    """(markdown path, JSON path) for one season's record."""
+    stem = history_dir(state_dir) / season_filename(year, season)
+    return stem.with_suffix(".md"), stem.with_suffix(".json")
+
+
+def render_season_markdown(record: dict[str, Any]) -> str:
+    """Render the markdown file from a validated record."""
+    rec = validate_season_record(record)
+    lines = [f"## {rec['season']} {rec['year']}"]
+    if rec["partial"]:
+        lines.append("")
+        lines.append("Partial season: the run ended before it finished.")
+    lines.append("")
+    pop = rec["population"]
+    lines.append(f"Population: {_fmt_count(pop['start'])} to "
+                 f"{_fmt_count(pop['end'])} citizens.")
+    start = rec["stocks"]["start"]
+    end = rec["stocks"]["end"]
+    lines.append(
+        "Stocks: drink "
+        f"{_fmt_count(start['drink'])} to {_fmt_count(end['drink'])}, "
+        f"food {_fmt_count(start['food'])} to {_fmt_count(end['food'])}, "
+        f"wood {_fmt_count(start['wood'])} to {_fmt_count(end['wood'])}.")
+    jobs = rec["jobs"]
+    lines.append(f"Jobs: {jobs['completed']} completed, "
+                 f"{jobs['failed']} failed.")
+    if rec["buildings"]:
+        built = ", ".join(
+            f"{b['kind']} x{b['count']}" for b in rec["buildings"])
+        lines.append(f"Buildings created: {built}.")
+    else:
+        lines.append("Buildings created: none.")
+    lines.append("")
+    if rec["eventless"]:
+        lines.append("Nothing notable happened this season.")
+    else:
+        lines.append("Notable events:")
+        for event in rec["events"]:
+            who = ""
+            if "dwarf" in event:
+                who = f" {event['dwarf']}"
+            elif "unit_id" in event:
+                who = f" unit {event['unit_id']}"
+            detail = event.get("detail", "")
+            lines.append(f"- {event['kind']}{who}"
+                         f" (tick {event['tick']}): {detail}"
+                         if detail else
+                         f"- {event['kind']}{who}"
+                         f" (tick {event['tick']})")
+    lines.append("")
+    lines.append(rec["summary"])
+    return "\n".join(lines) + "\n"
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
+def write_season_record(state_dir: str | Path,
+                        record: dict[str, Any]
+                        ) -> tuple[Path, Path]:
+    """Write one season record (JSON, then markdown), atomically.
+
+    Overwrite guard: a complete record is never replaced by a
+    partial one, and a complete record is never replaced by another
+    complete one. A partial record may be replaced by a complete
+    one, or by a newer partial one (a later run end).
+    """
+    rec = validate_season_record(record)
+    md_path, json_path = season_paths(
+        state_dir, rec["year"], rec["season"])
+    if json_path.exists():
+        try:
+            existing = json.loads(json_path.read_text())
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                f"existing history file is unreadable: "
+                f"{json_path}: {exc}") from exc
+        if not isinstance(existing, dict):
+            raise ValueError(
+                f"existing history file is not a record: {json_path}")
+        if not existing.get("partial"):
+            # A complete record (or one with no partial flag, which
+            # is treated as complete) is never overwritten.
+            raise ValueError(
+                f"refusing to overwrite the complete record for "
+                f"{rec['season']} {rec['year']}")
+    _atomic_write(json_path,
+                  json.dumps(rec, indent=2) + "\n")
+    _atomic_write(md_path, render_season_markdown(rec))
+    return md_path, json_path
+
+
+def read_season_record(state_dir: str | Path, year: int,
+                       season: str) -> Optional[dict[str, Any]]:
+    """Read one season record, or None when it does not exist.
+
+    A corrupt file raises ValueError: a broken record is a defect,
+    not an absence.
+    """
+    _require_int("year", year, 1, None)
+    if season not in SEASONS:
+        raise ValueError(f"unknown season: {season!r}")
+    _, json_path = season_paths(state_dir, year, season)
+    if not json_path.exists():
+        return None
+    try:
+        record = json.loads(json_path.read_text())
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            f"history file is unreadable: {json_path}: {exc}") from exc
+    return validate_season_record(record)
+
+
+def list_season_records(state_dir: str | Path
+                        ) -> list[dict[str, Any]]:
+    """Every season record, chronologically. Empty list when the
+    history dir does not exist yet."""
+    dir_path = history_dir(state_dir)
+    if not dir_path.exists():
+        return []
+    records = []
+    for json_path in sorted(dir_path.glob("*.json")):
+        try:
+            record = json.loads(json_path.read_text())
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                f"history file is unreadable: {json_path}: {exc}"
+                ) from exc
+        records.append(validate_season_record(record))
+    records.sort(key=lambda r: (r["year"], season_index(r["season"])))
+    return records
+
+
+# ----------------------------------------------------------------------
+# Querying (the GET /v1/history filters)
+# ----------------------------------------------------------------------
+
+def query_history(state_dir: str | Path, *,
+                  year: Optional[int] = None,
+                  season: Optional[str] = None,
+                  kind: Optional[str] = None,
+                  dwarf: Optional[Any] = None,
+                  limit: Optional[int] = None
+                  ) -> list[dict[str, Any]]:
+    """Query season records, chronologically.
+
+    ``year`` and ``season`` narrow the records. ``kind`` keeps
+    only records with an event of that kind, and narrows each
+    record's events list to that kind (the counts stay
+    whole-season). ``dwarf`` is a name (str) or a unit id (int)
+    and keeps only records with an event naming that dwarf.
+    ``limit`` returns the last N matching records. A missing
+    history dir returns an empty list. Malformed filter values
+    raise ValueError.
+    """
+    if year is not None:
+        _require_int("year", year, 1, None)
+    if season is not None and season not in SEASONS:
+        raise ValueError(f"unknown season: {season!r}")
+    if kind is not None and kind not in EVENT_KINDS:
+        raise ValueError(f"unknown event kind: {kind!r}")
+    if dwarf is not None:
+        if isinstance(dwarf, bool) or not isinstance(dwarf, (str, int)):
+            raise TypeError(
+                "dwarf must be a name (str) or a unit id (int), "
+                f"got {type(dwarf).__name__}")
+        if isinstance(dwarf, str) and not dwarf.strip():
+            raise ValueError("dwarf must not be empty")
+        if isinstance(dwarf, int) and dwarf < 0:
+            raise ValueError(f"dwarf unit id must be >= 0, got {dwarf}")
+    if limit is not None:
+        _require_int("limit", limit, 1, None)
+    records = list_season_records(state_dir)
+    out: list[dict[str, Any]] = []
+    for record in records:
+        if year is not None and record["year"] != year:
+            continue
+        if season is not None and record["season"] != season:
+            continue
+        events = record["events"]
+        if kind is not None:
+            events = [e for e in events if e["kind"] == kind]
+            if not events:
+                continue
+        if dwarf is not None:
+            def _names(e: dict[str, Any]) -> bool:
+                if isinstance(dwarf, str):
+                    return e.get("dwarf") == dwarf
+                return e.get("unit_id") == dwarf
+            events = [e for e in events if _names(e)]
+            if not events:
+                continue
+        if kind is not None or dwarf is not None:
+            record = dict(record)
+            record["events"] = events
+            record["eventless"] = len(events) == 0
+        out.append(record)
+    if limit is not None:
+        out = out[-limit:]
+    return out

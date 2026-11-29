@@ -1,0 +1,241 @@
+# HISTORY.md: the fortress history, what it is, and the bar it has to meet
+
+The history is the fort's own long record: one small file per in-game
+season, markdown plus JSON, in the daemon state dir. The diary is one
+entry per day, written as the overseer. The history is one record per
+season, written as a ledger: population, stocks, what happened, what
+was built, what jobs completed and failed. It exists so the model can
+look back further than the diary's recent entries, and so the user can
+read a season at a glance without opening a run log.
+
+## File layout
+
+Records live in `history/` under the daemon state dir
+(`~/.config/df-agent-harness/history/` by default, the same dir that
+holds `diary.md`):
+
+```
+history/125-spring.md
+history/125-spring.json
+history/125-summer.md
+history/125-summer.json
+```
+
+The JSON file is the source of truth. The markdown file is rendered
+from it, so the two can never disagree: the writer builds the record
+once, writes the JSON, then renders the markdown from the same dict.
+A season file is named `{year}-{season}.md` / `.json`, season in
+lower case: `125-spring`, `125-summer`, `125-autumn`, `125-winter`.
+
+## Record shape
+
+One record per season, JSON:
+
+```json
+{
+  "version": 1,
+  "year": 125,
+  "season": "Spring",
+  "tick_start": 0,
+  "tick_end": 100799,
+  "partial": false,
+  "population": {"start": 7, "end": 9},
+  "stocks": {
+    "start": {"drink": 60, "food": 0, "wood": 3},
+    "end": {"drink": 64, "food": 93, "wood": 86}
+  },
+  "events": [
+    {"kind": "arrival", "tick": 12345, "dwarf": "Moldath",
+     "detail": "Moldath arrived as a migrant"},
+    {"kind": "death", "tick": 54321, "dwarf": "Urist",
+     "detail": "Urist died: bled out"}
+  ],
+  "buildings": [{"kind": "Still", "count": 1}],
+  "jobs": {"completed": 41, "failed": 2, "by_type": {"brew": 12}},
+  "eventless": false,
+  "summary": "Spring 125: 7 to 9 citizens, drink 60 to 64; 1 arrival, 1 death."
+}
+```
+
+Fields:
+
+- `year`, `season`: the DF calendar year and season. A season is
+  three months: Spring is Granite, Slate, Felsite; Summer is
+  Hematite, Malachite, Galena; Autumn is Limestone, Sandstone,
+  Timber; Winter is Moonstone, Opal, Obsidian. One season is 100,800
+  game ticks.
+- `tick_start`, `tick_end`: the year_tick bounds of the record. A
+  complete season runs from its first tick to its last. A partial
+  record ends at the tick the run stopped.
+- `partial`: true when the record covers only part of the season,
+  written at run end. A partial record is replaced by the complete
+  record when the season finishes. A complete record is never
+  overwritten by a partial one, and a complete record is never
+  overwritten by another complete one: a second complete write for
+  the same season is an error, not a silent replacement.
+- `population`: citizen count at the season start and end. Either
+  may be null when there is no evidence; a null is never written as
+  zero.
+- `stocks`: drink, food, wood at season start and end. A stock with
+  no evidence is null, never zero. The counts are the same fields
+  the diary ledger uses (`drink_units`, `food_units`, `wood_units`
+  from the observe snapshot).
+- `events`: the season's notable events, in tick order. Each event
+  has a kind, a tick inside the season, and a plain detail string.
+  An event names the dwarf where the record does. The kinds are:
+  `birth`, `death`, `arrival`, `departure`, `mood`, `siege`,
+  `trade`, `caravan`, `liaison`, `completion`, `cancellation`,
+  `distress`. A kind outside that set is rejected at build time.
+- `buildings`: buildings created during the season, by kind and
+  count. Only buildings the game actually created.
+- `jobs`: jobs completed and failed during the season, with an
+  optional per-type breakdown. `by_type` is a subset, not a
+  reconciliation: it is not required to sum to `completed`.
+- `eventless`: true when the season has no events. An eventless
+  season is recorded honestly, in both files: the markdown says
+  "Nothing notable happened this season." No event is ever invented
+  to fill a quiet season.
+- `summary`: one line, derived from the record's own numbers. It
+  states the population change, the stock change, and the event
+  counts. It is not prose and it is not the model's words.
+
+## How a record is written
+
+The writer is `history.py` in `src/dfagent_harness/`. It is pure
+logic over plain data: it takes no daemon, no store, no game read.
+The daemon builds the season's inputs from what it already has
+(the observe snapshot stocks, the store's deaths, the journal, the
+day events) and hands them to the writer.
+
+The write happens at two points, both in the daemon:
+
+- **Season boundary.** The daemon tracks the current season key
+  (year, season). When a planner tick lands in a new season, the
+  season that just ended gets its record. UNVERIFIED: the boundary
+  trigger is not wired yet; the wiring point is named in
+  `INTEGRATION.md`.
+- **Run end.** When the daemon stops, the current season gets a
+  partial record (`partial: true`), so a run that ends mid-season
+  still leaves a record. The partial record is replaced when the
+  season completes. UNVERIFIED: the run-end write is not wired yet.
+
+The write is atomic (temp file plus rename) and never kills the
+tick: a failed history write is logged in the journal and the tick
+goes on. A failed write never blocks the diary, the planner, or the
+game.
+
+## What counts as an event
+
+An event is a thing the record actually shows: a death the store
+recorded, an arrival the event bus saw, a caravan the reports
+announced, a mood the game raised, a siege the detector flagged, a
+trade that completed. The writer takes the event list it is given
+and validates every entry; it never adds events of its own, and it
+never guesses a cause. A death with no recorded cause is written
+with no cause, not with a plausible one.
+
+Routine work is not an event. A dwarf drinking, eating, or sleeping
+is not notable. A job completing is an event only in the aggregate:
+the `jobs` counts carry it, not one line per job. A season with no
+events is not a failure of the record; it is the record.
+
+## GET /v1/history
+
+The history is queryable, never dumped. The endpoint is
+`GET /v1/history` with filters:
+
+- `year`: one year, for example `?year=125`.
+- `season`: one season, for example `?season=Spring`. A season name
+  outside Spring, Summer, Autumn, Winter is a 400.
+- `kind`: one event kind, for example `?kind=death`. The response
+  keeps only records that contain an event of that kind, and narrows
+  each record's `events` list to that kind. The counts (population,
+  stocks, jobs) stay whole-season: the filter narrows the events,
+  not the numbers.
+- `dwarf`: one dwarf, by name or unit id, for example
+  `?dwarf=Moldath` or `?dwarf=42`. The response keeps only records
+  with an event naming that dwarf.
+- `limit`: how many records to return, most recent last. The default
+  returns every matching record.
+
+The response is `{"records": [...], "count": n}`. A missing history
+dir returns an empty list, never an error: a new fort has no history
+yet. A corrupt history file is an error, not a silent skip: hiding a
+broken record would hide lost data.
+
+UNVERIFIED: the endpoint is not wired yet; the wiring point is
+named in `INTEGRATION.md`.
+
+## Model presentation
+
+This section is required by the 2026-11-27 presentation constraint
+(GOAL.md, coordinator log 2026-11-27 ~17:47 PT): every new system
+must state how its information reaches the model, what it costs,
+and what it deliberately does not push. The snapshot stays an
+index: counts, exceptions, and diffs only, about 4,700 tokens
+typical, never a replacement for full state. Budgets hold (target
+30K, warning 60K, compaction 100K, hard cap 140K on a 200K
+window), enforced by the assembler's token accountant with its
+cut order. No system bolts its own dump onto the snapshot.
+
+The history does not go on the snapshot at all. A season record is
+a few hundred tokens, and a fort that has lived for years would
+have dozens of them: putting the history on the snapshot would
+blow the budget for information the model almost never needs.
+Instead the history is queryable: the model asks for it with
+`GET /v1/history` when it has a reason to look back (a dwarf's
+past, what happened last season, when the last siege was), and the
+guidance layer for the season boundary tells it the endpoint
+exists. The snapshot carries only one history line: the count of
+recorded seasons and the most recent season's summary line, so the
+model knows the history is there without paying to read it.
+
+What the model does not get from the history: the diary's prose
+(the diary is the story; the history is the ledger), the raw event
+log, or the run logs. The history is the middle layer between the
+snapshot's index and the diary's narrative, and it stays there.
+
+## What it does not do
+
+- It is not the diary. The diary is one entry per day, written as
+  the overseer, about the dwarves. The history is one record per
+  season, written as a ledger, about the fort. Neither replaces the
+  other.
+- It is not a live event feed. The event bus is the live feed; the
+  history is written at season boundaries and run end, and it is
+  read afterwards.
+- It does not diagnose. A death is recorded with its cause where
+  the store has one; the history does not re-investigate it. The
+  death diagnosis lives in `diagnose.py` and the store.
+- It does not keep building history beyond the per-season counts.
+  The gap item R3-P1-1 (the store records no building history, so
+  the workshop map cannot resolve the Carpenters) is a separate
+  store change: the history's `buildings` counts are per-season
+  aggregates, not a building registry.
+
+## The gate
+
+A history record lands only when its numbers trace to a recorded
+source: the observe snapshot for stocks and population, the store
+for deaths, the journal and the event log for the rest. A record
+whose numbers cannot be traced is not written; the writer raises
+instead of guessing.
+
+## Live-verification bar
+
+UNVERIFIED: the whole system is design plus offline tests. The
+marks below clear only on a live run against the real game.
+
+- UNVERIFIED: a season boundary write lands a complete record for
+  the season that just ended, with stocks and population matching
+  the live snapshot at the boundary, on a real fort.
+- UNVERIFIED: a run-end write lands a partial record, and the
+  partial record is replaced by the complete record when the
+  season finishes.
+- UNVERIFIED: `GET /v1/history` returns the recorded seasons with
+  the filters working, read from a real daemon state dir.
+- UNVERIFIED: an eventless season records honestly in both files,
+  with no invented event.
+- UNVERIFIED: a death in the season appears in the record with the
+  cause the store holds, and an arrival appears with the name the
+  event bus saw.

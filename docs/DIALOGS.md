@@ -286,6 +286,74 @@ the daemon stops ticking instead of logging `dialog_blocked` or
 spinning no-fort ticks. Until that runs, LP-16 stays OPEN and
 this section stays marked UNVERIFIED.
 
+## The in-dwarfmode announcement popup (LP-17 — implemented, NOT yet proven live)
+
+Found live 2026-11-29: a world-event announcement popup froze
+the fort for ~1.5 h. The popup text was "The hamlet of
+Metfevries, a half day's travel to the northeast, has been
+conquered and now looks to your thriving economy for its future
+prosperity. Press Enter to close window." While it is up the game
+is force-paused and SetPauseState(False) cannot stick (70
+`daemon_error` "pause flag did not stick" events). The daemon
+could not see it: the focus reads `dwarfmode/Default` with the
+popup up — it is drawn inside dwarfmode, not a viewscreen — so
+the focus check passes and `advance` has nothing to dismiss. The
+coordinator cleared it live with one Enter via RFR
+PassKeyboardEvent (sym 13); after dismissal the unpause stuck
+and the game resumed at ~3000 ticks/min.
+
+**This popup is not a viewscreen, so none of the machinery above
+applies to it.** `dfhack.screen.dismiss` has no screen to
+dismiss, and no DFHack API exposes the in-dwarfmode announcement
+window. It is handled by its own module,
+`announcement_popup.py` (full design + daemon wiring in
+`INTEGRATION-lp17-announcement-popup.md`):
+
+- **Detection:** a stuck-unpause counter — 3 consecutive ticks
+  where the daemon wanted unpaused but the pause flag read True.
+  A deliberate pause never produces one (only a REQUESTED
+  unpause that was REFUSED counts); 3 is past the known reload
+  flake, which fails at most twice in a row.
+- **Capture:** the newest announcement from
+  `df.global.world.status.announcements` (the existing
+  `reports.lua`) — exact DFHack text, no OCR (no tesseract on
+  the VM, and an OCR guess would hand the LLM garbled text as
+  fact).
+- **Standing rule (Mikey, 2026-11-29, non-negotiable):
+  capture-then-dismiss.** The text is journalled as
+  `world_announcement` (verbatim, + tick + in-game date +
+  source) and published to the event bus as a `report` event —
+  the same path other announcements take to the LLM and the
+  diary — BEFORE any Enter is sent. `resolve_popup` enforces
+  the order structurally: if recording raises, no Enter is
+  sent. **No event data is ever silently discarded.** A
+  dismissal that drops the text is a bug, not a fix.
+- **Dismissal:** Enter via RFR PassKeyboardEvent (sym 13) — the
+  popup's own close key, PROVEN live 2026-11-29. A narrow,
+  Mikey-directed exception to the no-keystrokes rule: Enter only,
+  only for this popup, only after the text is recorded, capped
+  at 3 attempts. After dismissal the module verifies the focus
+  is still `dwarfmode/Default` and the pause flag now sticks
+  False (raw RFR calls, no Space fallback). A failed dismissal
+  is a loud, named `dialog_blocked` failure, never a silent
+  retry loop.
+- **Diary feed:** `day_events._KEEP_SUBSTRINGS` gained
+  `"conquered"` — without it the feed drops the Metfevries text
+  as unrecognised noise and the diary never sees the conquest.
+
+**Open question (UNVERIFIED):** it is unproven that the popup's
+text is the newest entry in `world.status.announcements` while
+the popup is up. The live-proof bar in the INTEGRATION doc
+checks exactly this; if a live popup's text is not there, the
+capture route is wrong and must be revisited — do not dismiss on
+a stale capture.
+
+Unlike an ordinary dialog dismissal (machinery the model is
+told nothing about — see Model presentation below), a captured
+announcement DOES reach the model: it is a world event, and it
+arrives as a `report` event plus the snapshot's existing
+Announcements line, like any other announcement.
+
 ## What did NOT work (recorded so it is not retried)
 
 - **Keystrokes** (`xdotool`, `gui.simulateInput`, RFR
@@ -372,13 +440,21 @@ about the fort the model can act on.
 - **The dialog contents.** The model never sees a dialog's
   text, options, or buttons. It sees the failure line naming
   what blocks. Showing the options would invite the model to
-  choose on a screen the harness refuses to choose on.
+  choose on a screen the harness refuses to choose on. The one
+  exception is the LP-17 announcement popup: its text IS a world
+  event, so the captured text reaches the model as a `report`
+  event plus the snapshot's Announcements line — the popup is
+  recorded, then dismissed, never silently dropped (see §The
+  in-dwarfmode announcement popup (LP-17)).
 - **Keystrokes.** The harness never pushes a keystroke to the
   model, and the model never sends one. The programmatic route
-  (DFHack Lua screen dismissal) is the only dismissal. Key
-  press is the absolute last resort, only after all
-  programmatic routes genuinely fail, and it is never
-  presented as a normal option.
+  (DFHack Lua screen dismissal) is the only dismissal — with one
+  narrow, Mikey-directed exception: the LP-17 announcement popup
+  has no viewscreen and no Lua dismissal route, so its own close
+  key, Enter, is the dismissal there (see §The in-dwarfmode
+  announcement popup (LP-17)). Key press is otherwise the
+  absolute last resort, only after all programmatic routes
+  genuinely fail, and it is never presented as a normal option.
 - **The allowlist.** The safety rules and allowlist (§Safety
   rules / allowlist) are harness policy. The model sees the
   outcome (dismissed, or blocked with a reason), never the

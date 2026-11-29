@@ -1,0 +1,360 @@
+"""Offline tests for the announcement-popup module (LP-17).
+
+The live incident (2026-11-29, coordinator log): a world-event
+announcement popup ("The hamlet of Metfevries ... Press Enter to
+close window.") force-paused the fort for ~1.5 h while the daemon
+logged 70 "pause flag did not stick" errors; one Enter via RFR
+PassKeyboardEvent cleared it and the unpause stuck. Live proof
+for THIS module is the coordinator's (see
+INTEGRATION-lp17-announcement-popup.md) — these tests prove the
+pure logic: the stuck-unpause counter, the capture parser, and
+above all the capture-then-dismiss ORDERING.
+"""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from dfagent_harness.announcement_popup import (  # noqa: E402
+    ENTER_SYM,
+    MAX_DISMISS_ATTEMPTS,
+    STUCK_UNPAUSE_THRESHOLD,
+    AnnouncementPopupDetector,
+    StuckUnpauseCounter,
+    extract_newest_announcement,
+    resolve_popup,
+    verify_cleared,
+)
+from dfhack_rpc.proto import CoreProtocol_pb2 as core  # noqa: E402
+from dfhack_rpc.proto import RemoteFortressReader_pb2 as rfr  # noqa: E402
+
+METFEVRIES = (
+    "The hamlet of Metfevries, a half day's travel to the northeast, "
+    "has been conquered and now looks to your thriving economy for "
+    "its future prosperity. Press Enter to close window."
+)
+
+
+def _reports(*texts, year=125, time_=1000):
+    """A reports-section dict with one announcement per text."""
+    return {
+        "announcements": [
+            {"text": t, "year": year, "time": time_ + i}
+            for i, t in enumerate(texts)
+        ],
+        "announcement_count": len(texts),
+    }
+
+
+# -- fake game ------------------------------------------------------------
+
+class FakeClient:
+    """A DFHack client with a force-pausing announcement popup.
+
+    ``popup_up=True`` simulates the live incident: SetPauseState
+    (False) does not stick while the popup is up. An Enter
+    (sym 13) closes the popup when ``enter_closes`` is True; when
+    False the popup ignores it (the failed-dismissal case).
+    Every key event and every record-callback call is logged in
+    ``order`` so tests can prove capture happened before dismissal.
+    """
+
+    def __init__(self, reports, *, popup_up=True, enter_closes=True):
+        self.reports = reports
+        self.popup_up = popup_up
+        self.enter_closes = enter_closes
+        self.paused = True
+        self.keys: list[tuple[int, int, int]] = []
+        self.order: list[str] = []
+
+    def get_version(self):
+        return {"dwarf_fortress_version": "0.47.05",
+                "dfhack_version": "0.47.05-r8"}
+
+    def reset(self):
+        return None
+
+    def run_lua_json(self, code, timeout=None):
+        if "world.status.announcements" in code:
+            return {"ok": True, "section": "reports",
+                    "reports": self.reports}
+        if "getCurFocus" in code:
+            return {"ok": True, "focus": "dwarfmode/Default"}
+        raise AssertionError(f"unexpected Lua: {code[:80]!r}")
+
+    def call(self, method, request, response_cls=None, **_kw):
+        if method == "GetPauseState":
+            return rfr.SingleBool(Value=self.paused), ""
+        if method == "SetPauseState":
+            # The popup force-pauses: unpause does not stick.
+            if self.popup_up and request.Value is False:
+                self.paused = True
+            else:
+                self.paused = bool(request.Value)
+            return core.EmptyMessage(), ""
+        if method == "PassKeyboardEvent":
+            self.keys.append((request.sym, request.type, request.state))
+            if request.sym == ENTER_SYM and request.type == 2:
+                self.order.append("enter")
+                if self.popup_up and self.enter_closes:
+                    self.popup_up = False
+            return core.EmptyMessage(), ""
+        raise AssertionError(f"unexpected RPC: {method}")
+
+
+def _recorder(client):
+    """A record callback that logs its call order; returns (fn, calls)."""
+    calls: list[dict] = []
+
+    def record(rec):
+        calls.append(rec)
+        client.order.append("record")
+
+    return record, calls
+
+
+# -- stuck-unpause counter -------------------------------------------------
+
+def test_counter_trips_at_threshold_not_before():
+    counter = StuckUnpauseCounter()
+    assert STUCK_UNPAUSE_THRESHOLD == 3
+    assert counter.note_failure() is False
+    assert counter.note_failure() is False
+    assert counter.count == 2
+    assert counter.tripped is False
+    # Third consecutive failure: a popup is suspected.
+    assert counter.note_failure() is True
+    assert counter.tripped is True
+    # Further failures stay tripped (the live incident ran to 70).
+    assert counter.note_failure() is True
+    assert counter.count == 4
+
+
+def test_counter_resets_on_success():
+    counter = StuckUnpauseCounter()
+    counter.note_failure()
+    counter.note_failure()
+    counter.note_success()
+    assert counter.count == 0
+    assert counter.tripped is False
+    # Two failures after a success are not a trip (reload flake:
+    # at most two consecutive failures, absorbed by set_paused).
+    assert counter.note_failure() is False
+    assert counter.note_failure() is False
+
+
+def test_counter_rejects_bad_threshold():
+    for bad in (0, -1, "3", 2.5, True, None):
+        with pytest.raises(ValueError):
+            StuckUnpauseCounter(threshold=bad)
+
+
+# -- capture parser: malformed-input table ---------------------------------
+
+MALFORMED_REPORTS = [
+    (None, "not an object"),
+    ("reports", "not an object"),
+    (42, "not an object"),
+    ([], "not an object"),
+    ({}, "no announcements list"),
+    ({"announcements": "nope"}, "no announcements list"),
+    ({"announcements": None}, "no announcements list"),
+    ({"announcements": []}, "no announcement with text"),
+    ({"announcements": [{"text": ""}]}, "no announcement with text"),
+    ({"announcements": [{"text": "   "}]}, "no announcement with text"),
+    ({"announcements": [{"text": None}]}, "no announcement with text"),
+    ({"announcements": [{"text": 42}]}, "no announcement with text"),
+    ({"announcements": [None, "junk", 7]}, "no announcement with text"),
+    ({"announcements": [{"year": 125}]}, "no announcement with text"),
+    # Non-dict entries are skipped, not fatal — but if none are
+    # usable there is still nothing to capture.
+    ({"announcements": [None, {"text": ""}]}, "no announcement with text"),
+]
+
+
+@pytest.mark.parametrize("reports,reason", MALFORMED_REPORTS)
+def test_extract_malformed_reports(reports, reason):
+    out = extract_newest_announcement(reports)
+    assert out["ok"] is False
+    assert reason in out["reason"]
+    assert out.get("record") is None
+
+
+def test_extract_newest_is_last_entry_verbatim():
+    out = extract_newest_announcement(
+        _reports("Older announcement.", METFEVRIES))
+    assert out["ok"] is True
+    rec = out["record"]
+    assert rec["text"] == METFEVRIES
+    assert rec["year"] == 125
+    assert rec["time"] == 1001
+    assert rec["announcement_count"] == 2
+    assert rec["source"] == "dfhack-announcements"
+    assert rec["key"] == f"125|1001|{METFEVRIES}"
+
+
+def test_extract_skips_unusable_entries_and_keeps_newest():
+    reports = {"announcements": [
+        {"text": "good one", "year": 125, "time": 5},
+        None,
+        {"text": ""},
+        {"text": 9},
+        {"text": METFEVRIES, "year": 125, "time": 6},
+    ], "announcement_count": 5}
+    out = extract_newest_announcement(reports)
+    assert out["ok"] is True
+    assert out["record"]["text"] == METFEVRIES
+
+
+def test_extract_coerces_bad_year_time_count_to_none():
+    reports = {"announcements": [
+        {"text": METFEVRIES, "year": "125", "time": True},
+    ], "announcement_count": "many"}
+    out = extract_newest_announcement(reports)
+    assert out["ok"] is True
+    assert out["record"]["year"] is None
+    assert out["record"]["time"] is None
+    assert out["record"]["announcement_count"] is None
+
+
+# -- verify -----------------------------------------------------------------
+
+def test_verify_cleared_false_while_popup_up():
+    client = FakeClient(_reports(METFEVRIES))
+    out = verify_cleared(client)
+    assert out["cleared"] is False
+    assert out["focus"] == "dwarfmode/Default"
+    assert out["unpause_sticks"] is False
+    assert "did not stick" in out["reason"]
+    # The failed check sent no key: verification never dismisses.
+    assert client.keys == []
+
+
+def test_verify_cleared_true_after_popup_gone():
+    client = FakeClient(_reports(METFEVRIES), popup_up=False)
+    out = verify_cleared(client)
+    assert out["cleared"] is True
+    assert out["unpause_sticks"] is True
+    assert client.keys == []
+    # The game is re-paused afterwards (daemon pause discipline).
+    assert client.paused is True
+
+
+# -- resolve: ordering is the test ------------------------------------------
+
+def test_resolve_records_before_dismissal():
+    client = FakeClient(_reports(METFEVRIES))
+    record, calls = _recorder(client)
+    out = resolve_popup(client, record)
+    assert out["ok"] is True
+    assert out["attempts"] == 1
+    assert out["already_recorded"] is False
+    assert len(calls) == 1
+    assert calls[0]["text"] == METFEVRIES
+    # THE ordering proof: the record call precedes the first Enter
+    # in the shared call log. Reverse this order and the test fails.
+    assert client.order == ["record", "enter"]
+    assert out["record"]["text"] == METFEVRIES
+    assert client.popup_up is False
+    assert client.paused is True  # re-paused after verification
+
+
+def test_resolve_record_failure_sends_no_enter():
+    client = FakeClient(_reports(METFEVRIES))
+
+    def failing_record(_rec):
+        raise RuntimeError("journal is down")
+
+    out = resolve_popup(client, failing_record)
+    assert out["ok"] is False
+    assert out["attempts"] == 0
+    assert "could not record" in out["reason"]
+    # No event data is ever silently discarded: the popup was NOT
+    # dismissed, so its text is still there to capture next tick.
+    assert client.keys == []
+    assert client.popup_up is True
+
+
+def test_resolve_no_capture_sends_no_enter():
+    client = FakeClient({"announcements": [], "announcement_count": 0})
+    record, calls = _recorder(client)
+    out = resolve_popup(client, record)
+    assert out["ok"] is False
+    assert out["attempts"] == 0
+    assert "no announcement" in out["reason"]
+    assert calls == []
+    assert client.keys == []
+
+
+def test_resolve_read_failure_sends_no_enter():
+    client = FakeClient(_reports(METFEVRIES))
+
+    def failing_collect(_client):
+        raise RuntimeError("RPC dropped")
+
+    record, calls = _recorder(client)
+    out = resolve_popup(client, record, collect_fn=failing_collect)
+    assert out["ok"] is False
+    assert out["attempts"] == 0
+    assert "could not read announcements" in out["reason"]
+    assert calls == []
+    assert client.keys == []
+
+
+def test_resolve_failed_dismissal_is_loud_and_capped():
+    client = FakeClient(_reports(METFEVRIES), enter_closes=False)
+    record, calls = _recorder(client)
+    out = resolve_popup(client, record)
+    assert out["ok"] is False
+    assert out["attempts"] == MAX_DISMISS_ATTEMPTS == 3
+    assert "did not clear" in out["reason"]
+    assert "escalating" in out["reason"]
+    # The text WAS recorded before the failed attempts — it is not
+    # lost with the stuck popup.
+    assert len(calls) == 1
+    assert calls[0]["text"] == METFEVRIES
+    assert client.popup_up is True
+    # Exactly 3 Enters (down events), never an unbounded retry loop.
+    downs = [k for k in client.keys if k[1] == 2]
+    assert len(downs) == 3
+    assert all(sym == ENTER_SYM for sym, _, _ in downs)
+
+
+def test_resolve_retry_skips_re_record_but_retries_enter():
+    client = FakeClient(_reports(METFEVRIES), enter_closes=False)
+    record, calls = _recorder(client)
+    detector = AnnouncementPopupDetector()
+    first = resolve_popup(client, record, detector=detector)
+    assert first["ok"] is False
+    assert len(calls) == 1
+    # The popup is still up on the next tick: the retry dismisses
+    # again but does NOT record the same announcement twice (the
+    # diary feed must not get a duplicate).
+    second = resolve_popup(client, record, detector=detector)
+    assert second["ok"] is False
+    assert second["already_recorded"] is True
+    assert len(calls) == 1
+    downs = [k for k in client.keys if k[1] == 2]
+    assert len(downs) == 2 * MAX_DISMISS_ATTEMPTS
+
+
+def test_resolve_uses_collect_fn_seam():
+    client = FakeClient(_reports("ignored"))
+    record, calls = _recorder(client)
+    out = resolve_popup(
+        client, record,
+        collect_fn=lambda _c: _reports(METFEVRIES))
+    assert out["ok"] is True
+    assert calls[0]["text"] == METFEVRIES
+
+
+def test_detector_counter_and_capture_share_state():
+    detector = AnnouncementPopupDetector()
+    assert detector.note_unpause_failure() is False
+    assert detector.note_unpause_failure() is False
+    assert detector.note_unpause_failure() is True
+    detector.note_unpause_success()
+    assert detector.counter.count == 0

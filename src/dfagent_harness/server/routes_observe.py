@@ -158,12 +158,22 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
         ghosts = None
         if ctx.daemon is not None:
             ghosts = getattr(ctx.daemon, "_ghosts_cache", None)
+        # Depot plan: the same fresh-assembly gap, found live
+        # 2026-11-29 with the depot wiring — the daemon's
+        # _record_snapshot passes its trading cache, this route
+        # did not, so GET /v1/snapshot always rendered
+        # "Trade: uncomputed" and the model never saw the buy
+        # list, the depot plan, or its refusals.
+        trading_cache = None
+        if ctx.daemon is not None:
+            trading_cache = getattr(ctx.daemon, "_trading_cache",
+                                    None)
         snap = assembler.assemble(
             state, store=store, detector=detector,
             areas=(ctx.spatial_cache.get("areas") or {}).get("areas"),
             survey=ctx.spatial_cache.get("survey"),
             sites=sites, placement=placement, loops=loops,
-            ghosts=ghosts,
+            ghosts=ghosts, trading=trading_cache,
             # The attention's vertical-distance text ("174
             # levels below the fort") needs the fort's
             # surface z — without it _where returns "" and
@@ -207,7 +217,9 @@ def trading(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str
     #
     # The sell list is None with an explicit sell_status: it
     # needs a per-item value read (wealth.lua emits totals only),
-    # which does not exist yet. No list is faked.
+    # which does not exist yet. No list is faked. The depot plan
+    # rides the same response: the plan_depot result (or None)
+    # + its status (summary, or the reason no plan exists).
     if ctx.daemon is None:
         _error(handler, 503, "NO_DAEMON",
                "trading needs the daemon's trading cache; this "
@@ -224,6 +236,8 @@ def trading(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str
         "sell": cache.get("sell"),
         "sell_status": cache.get("sell_status"),
         "depot": cache.get("depot"),
+        "depot_plan": cache.get("depot_plan"),
+        "depot_plan_status": cache.get("depot_plan_status"),
         "caravan": cache.get("caravan"),
         "broker": cache.get("broker"),
         "leader_available": cache.get("leader_available"),

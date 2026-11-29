@@ -124,6 +124,12 @@ class TestServer(unittest.TestCase):
             "sell": None,
             "sell_status": "unavailable: per-item value read",
             "depot": False,
+            "depot_plan": {"buildable": True,
+                           "site": {"pos": [40, 40, 175],
+                                    "wagon_path_length": 37},
+                           "material": {"stock": "stone_units"},
+                           "summary": "buildable at (40, 40, 175)"},
+            "depot_plan_status": "buildable at (40, 40, 175)",
             "caravan": None,
             "broker": None,
             "leader_available": True,
@@ -156,6 +162,11 @@ class TestServer(unittest.TestCase):
             self.assertIn("per-item value read",
                           data["sell_status"])
             self.assertFalse(data["depot"])
+            self.assertTrue(data["depot_plan"]["buildable"])
+            self.assertEqual(data["depot_plan"]["site"]["pos"],
+                             [40, 40, 175])
+            self.assertEqual(data["depot_plan_status"],
+                             "buildable at (40, 40, 175)")
             self.assertEqual(data["next_caravan_race"], "dwarf")
             # No cache yet: a stub daemon without one is a 503.
             stub._trading_cache = None
@@ -1151,3 +1162,83 @@ class TestSnapshotLoopWarnings(_HttpCase):
             status, raw = self._req("GET", "/v1/snapshot")
         self.assertEqual(status, 200, raw)
         self.assertIsNone(captured.get("loops"))
+
+    def test_snapshot_passes_trading_cache(self):
+        # Depot wiring: GET /v1/snapshot (the route the model
+        # reads) must pass the daemon's trading cache to the
+        # assembler, so the Trade section — buy list, depot plan
+        # and its refusals — reaches the snapshot. The daemon's
+        # _record_snapshot already does; this route assembles
+        # fresh and dropped it (found live 2026-11-29: the cache
+        # carried a depot plan, the route rendered "Trade:
+        # uncomputed").
+        plan = {"buildable": True,
+                "site": {"pos": [40, 40, 175],
+                         "wagon_path_length": 37},
+                "material": {"stock": "stone_units"},
+                "summary": "buildable at (40, 40, 175)"}
+        cache = {"buy": {"buy": [], "deferred": [], "summary": ""},
+                 "sell": None, "sell_status": "unavailable",
+                 "depot": False, "depot_plan": plan,
+                 "depot_plan_status": "buildable at (40, 40, 175)",
+                 "caravan": None, "broker": None,
+                 "leader_available": False, "season": "Autumn",
+                 "next_caravan_race": "dwarf", "agreement_plan": {}}
+
+        class _Daemon:
+            def __init__(self):
+                self.planner = None
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+                self._trading_cache = cache
+
+        captured = {}
+
+        def fake_assemble(state, **kw):
+            captured.update(kw)
+            return {"text": "snap", "tokens": 1, "sections": {},
+                    "wire_tokens": 1, "tick": 1000, "cuts": [],
+                    "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(captured.get("trading"), cache)
+
+    def test_snapshot_without_trading_cache_has_none(self):
+        # No trading cache yet (before the first planner tick):
+        # the route still serves the snapshot, with trading None.
+        class _Daemon:
+            def __init__(self):
+                self.planner = None
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+
+        captured = {}
+
+        def fake_assemble(state, **kw):
+            captured.update(kw)
+            return {"text": "snap", "tokens": 1, "sections": {},
+                    "wire_tokens": 1, "tick": 1000, "cuts": [],
+                    "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        self.assertIsNone(captured.get("trading"))

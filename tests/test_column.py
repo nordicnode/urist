@@ -37,7 +37,7 @@ def _col():
 
 class TestMergeStrata(unittest.TestCase):
     def test_open_runs_merge_and_rename(self):
-        runs = col._merge_strata(_strata(), surface_z=175)
+        runs = col.merge_strata(_strata(), surface_z=175)
         classes = [r["class"] for r in runs]
         self.assertEqual(classes, [
             "open sky", "soil", "stone", "aquifer", "stone",
@@ -51,7 +51,7 @@ class TestMergeStrata(unittest.TestCase):
             {"class": "air", "z1": 8, "z0": 7, "max_depth": 0},
             {"class": "stone", "z1": 6, "z0": 0, "max_depth": 0},
         ]
-        runs = col._merge_strata(strata, surface_z=10)
+        runs = col.merge_strata(strata, surface_z=10)
         # Two adjacent air runs merge into one open-space run of
         # 4 levels — too short to be cavern space.
         self.assertEqual(runs[0]["class"], "open space")
@@ -64,7 +64,7 @@ class TestMergeStrata(unittest.TestCase):
             {"class": "air", "z1": 3, "z0": 3, "max_depth": 0},
             {"class": "stone", "z1": 2, "z0": 0, "max_depth": 0},
         ]
-        runs = col._merge_strata(strata, surface_z=10)
+        runs = col.merge_strata(strata, surface_z=10)
         self.assertEqual(runs[0]["class"], "open space")
         self.assertEqual((runs[0]["z1"], runs[0]["z0"]), (5, 3))
 

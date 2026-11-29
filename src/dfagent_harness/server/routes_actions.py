@@ -57,6 +57,21 @@ def _placement_from(ctx: ServerContext, handler: BaseHTTPRequestHandler) -> Opti
     frm = cache.get("from")
     return tuple(frm) if frm else None
 
+def _entrance(ctx: ServerContext, handler: BaseHTTPRequestHandler) -> Optional[tuple[int, int]]:
+    # The planned entrance (the daemon's derived dig site stairs),
+    # for the §7.2 new-surface gate. None when the daemon has not
+    # derived a dig site yet — the gate then fails closed and
+    # every surface dig is refused until one exists.
+    if ctx.daemon is None:
+        return None
+    site = getattr(ctx.daemon, "_dig_site", None)
+    if not site:
+        return None
+    stairs = site.get("stairs")
+    if not stairs:
+        return None
+    return (stairs[0], stairs[1])
+
 def _dispatch_action(ctx: ServerContext, handler: BaseHTTPRequestHandler, name: str, body: dict[str, Any]) -> None:
     if name == "pause":
         paused = bool(body.get("paused"))
@@ -213,6 +228,13 @@ def _dispatch_action(ctx: ServerContext, handler: BaseHTTPRequestHandler, name: 
         kwargs.setdefault("placement",
                           _placement_cache(ctx, handler))
         kwargs.setdefault("from_pos", _placement_from(ctx, handler))
+        # The planned entrance (the daemon's derived dig site): the
+        # §7.2 new-surface gate needs it, and it must come from the
+        # daemon, never the model — a model-supplied entrance would
+        # bypass the gate. Plain assignment, NOT setdefault, so a
+        # model value here is overridden. act() forwards it only
+        # to functions that accept it (dig_to_completion).
+        kwargs["entrance"] = _entrance(ctx, handler)
         return _action_envelope(act(ctx.client, name, **kwargs))
     raise ValueError(f"unknown action {name!r}")
 

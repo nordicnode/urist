@@ -24,10 +24,15 @@ Checks (all paused reads — no game time, no drink):
 - ``check_dig_site``: for one tile + mode, reads the column and
   (when given) the areas. Hazard: what is below (down-stair /
   channel), above (up-stair), or in the tile itself (dig) — magma,
-  aquifer, water. Reachability: a dwarf must be able to stand
-  where the digging happens — on the surface (open sky above) or
-  in an area connected to the Surface. Returns a verdict, never a
-  bare boolean: the reason names the hazard / the missing access.
+  aquifer, water, and a cavern breach (§7.3: a cavern-space tile
+  in the dig path, unless deliberate guarded access). New-surface
+  gate (§7.2): a dig that would open a new hole to open sky away
+  from the planned entrance is refused, unless it IS the entrance
+  or a deliberate new entrance. Reachability: a dwarf must be able
+  to stand where the digging happens — on the surface (open sky
+  above) or in an area connected to the Surface. Returns a verdict,
+  never a bare boolean: the reason names the hazard / the missing
+  access.
 - ``verify_dig``: after the dig, the designation must be gone and
   every tile must read the mode's expected post-dig class (dig to
   floor, stairs/ramp to passage, channel to air — see
@@ -41,6 +46,19 @@ Checks (all paused reads — no game time, no drink):
   designate (after the checks) -> wait for a Dig job to spawn ->
   wait for completion. Verified live when drink allows; see
   tests/test_digging_live.py.
+
+The "open sky" / "cavern space" classes are MERGED classes
+(column.merge_strata): the raw column.lua classes never contain
+them (raw: soil/stone/air/floor/passage/water/magma/aquifer/
+plant/mineral/hidden). The cavern gate reads the merged class.
+The sky gate reads BOTH: the raw stratum at z+1 must be open
+(air/passage/plant) AND its merged class must be "open sky".
+Neither alone is enough — raw "air" alone fires inside a cavern,
+and merged "open sky" alone fires one level below the surface
+(the surface floor itself merges into the open-sky run). The air
+above the surface is often cut a few levels up by a boulder or a
+tree, so the test does NOT require the air to reach the column
+top (that stricter test never fired live, 2026-11-28).
 """
 
 from __future__ import annotations
@@ -76,8 +94,10 @@ EXPECTED_DIG_CLASS: dict[str, frozenset[str]] = {
     "ramp": frozenset({"passage"}),
 }
 
-#: Strata classes that are a hazard to dig into / under.
-HAZARD_CLASSES = ("magma", "aquifer", "water")
+#: Strata classes that are a hazard to dig into / under. "cavern
+#: space" is a MERGED class (column.merge_strata), not a raw one —
+#: the raw column never contains it (see the module docstring).
+HAZARD_CLASSES = ("magma", "aquifer", "water", "cavern space")
 
 
 def _stratum_at(col: dict[str, Any], z: int) -> Optional[dict[str, Any]]:
@@ -94,8 +114,19 @@ def _class_at(col: dict[str, Any], z: int) -> Optional[str]:
     return s.get("class") if s else None
 
 
-def _hazard_at(col: dict[str, Any], z: int) -> Optional[str]:
-    """The hazard at one level, in plain words, or None."""
+def _hazard_at(col: dict[str, Any], z: int,
+               mclass: Optional[str] = None,
+               allow_cavern: bool = False) -> Optional[str]:
+    """The hazard at one level, in plain words, or None.
+
+    Raw hazards (magma / aquifer / water) come from the raw class
+    at z. The cavern breach (§7.3) comes from the MERGED class at
+    z (``mclass``): a "cavern space" tile in the dig path is
+    refused, unless ``allow_cavern`` — the deliberate, guarded
+    cavern access the planner flags per dig, never a standing
+    permission. The raw column never contains "cavern space", so
+    without the merged class the gate could never fire.
+    """
     cls = _class_at(col, z)
     if cls in ("magma",):
         return f"magma at z{z} — digging here hits lava"
@@ -103,7 +134,61 @@ def _hazard_at(col: dict[str, Any], z: int) -> Optional[str]:
         return f"aquifer rock at z{z} — digging here floods the fort"
     if cls in ("water",):
         return f"water at z{z} — digging here floods the fort"
+    if mclass == "cavern space" and not allow_cavern:
+        return (f"cavern space at z{z} — digging here breaks into "
+                "a cavern; forgotten beasts and worse come through "
+                "an open cavern")
     return None
+
+
+def _merged_class_at(col: dict[str, Any], z: int,
+                     surface_z: Optional[int]) -> Optional[str]:
+    """The MERGED class at one level (column.merge_strata), or
+    None. ``surface_z`` is the embark level; when it is None the
+    local ground (column.ground_level) stands in for it, so the
+    cavern / sky labels still work on a direct call with no
+    surface_z. Without a surface the merge labels every open run
+    "open space" and the cavern gate cannot fire — safe, since
+    there is no ground to dig into either."""
+    strata = col.get("strata") or []
+    sz = surface_z
+    if sz is None:
+        sz = column_mod.ground_level(strata)
+    runs = column_mod.merge_strata(strata, sz)
+    for r in runs:
+        if r.get("z0", 0) <= z <= r.get("z1", 0):
+            return r.get("class")
+    return None
+
+
+def _sky_above(col: dict[str, Any], z: int,
+               surface_z: Optional[int] = None) -> bool:
+    """True when a dig at z would open a new hole to open sky.
+
+    Two conditions, both needed. (1) The RAW stratum directly
+    above (z+1) is open (air/passage/plant) — a solid floor there
+    is the surface cap over an underground dig, not sky, so a dig
+    one level below the surface does not trip this. (2) The
+    MERGED class at z+1 is "open sky" — the open space above
+    reaches the sky, not a cavern or a dug room (a cavern is air
+    too, and a dug room's air is open space). Neither alone is
+    enough: raw "air" alone fires inside a cavern, and merged
+    "open sky" alone fires one level below the surface (the
+    surface floor itself merges into the open-sky run). The air
+    above the surface is often interrupted a few levels up by a
+    boulder or a tree (a stone/passage stratum), so the test does
+    NOT require the air to reach the column top — that stricter
+    test never fired live (2026-11-28: the air at (110,111,176)
+    is cut by stone at z177). A stairwell (passage) above counts
+    as open here only when the merged class above it is open sky;
+    joining an existing stairwell underground is open space, not
+    open sky, so it does not trip this."""
+    above = _stratum_at(col, z + 1)
+    if above is None:
+        return False
+    if above.get("class") not in ("air", "passage", "plant"):
+        return False
+    return _merged_class_at(col, z + 1, surface_z) == "open sky"
 
 
 def _open_above(col: dict[str, Any], z: int) -> bool:
@@ -124,7 +209,10 @@ def _open_above(col: dict[str, Any], z: int) -> bool:
 def check_dig_site(client: DFHackClient, x: int, y: int, z: int,
                    mode: str,
                    areas: Optional[dict[str, Any]] = None,
-                   surface_z: Optional[int] = None) -> dict[str, Any]:
+                   surface_z: Optional[int] = None,
+                   entrance: Optional[Any] = None,
+                   allow_new_entrance: bool = False,
+                   allow_cavern: bool = False) -> dict[str, Any]:
     """Check one dig site before anything is designated.
 
     ``mode`` is a DIG_MODES key ('dig', 'channel', 'ramp',
@@ -134,12 +222,30 @@ def check_dig_site(client: DFHackClient, x: int, y: int, z: int,
     reachable AND has no hazard in the dig path. "reachable" is
     None when it cannot be determined (no areas and not on the
     surface) — the caller decides whether to proceed.
+
+    ``entrance`` is the planned entrance position, (x, y) — the
+    daemon's derived dig site, injected by the daemon, never by
+    the model (a model-supplied entrance would bypass the gate).
+    A dig that would open a new hole to open sky (§7.2) is refused
+    unless it IS the entrance or ``allow_new_entrance`` — the
+    deliberate new entrance / skylight the planner flags per dig.
+    With no entrance known the gate fails closed: every surface
+    dig is refused until the daemon derives one. ``allow_cavern``
+    is the deliberate, guarded cavern access (§7.3), per dig.
     """
     try:
         col = column_mod.read_column(client, x, y)
     except Exception as exc:  # noqa: BLE001 - column failure is "unknown"
         return {"ok": False, "reachable": None, "hazards": [],
                 "reason": f"column read failed: {exc}", "detail": {}}
+    # The planned entrance, normalised to (x, y); anything
+    # malformed is no entrance at all (fail closed).
+    ent: Optional[tuple[int, int]] = None
+    if entrance is not None:
+        try:
+            ent = (int(entrance[0]), int(entrance[1]))
+        except (TypeError, IndexError, ValueError):
+            ent = None
     hazards: list[str] = []
     detail: dict[str, Any] = {"tile_class": _class_at(col, z)}
     # -- hazards: what the dig hits ----------------------------------
@@ -149,19 +255,42 @@ def check_dig_site(client: DFHackClient, x: int, y: int, z: int,
         # below. Look HAZARD_LOOKAHEAD levels down.
         depth = 2 if mode == "channel" else HAZARD_LOOKAHEAD
         for dz in range(1, depth + 1):
-            h = _hazard_at(col, z - dz)
+            h = _hazard_at(
+                col, z - dz,
+                mclass=_merged_class_at(col, z - dz, surface_z),
+                allow_cavern=allow_cavern)
             if h:
                 hazards.append(
                     f"digging down from (x{x}, y{y}, z{z}): {h}")
     elif mode == "up-stair":
         # Digging up: the level above.
-        h = _hazard_at(col, z + 1)
+        h = _hazard_at(
+            col, z + 1,
+            mclass=_merged_class_at(col, z + 1, surface_z),
+            allow_cavern=allow_cavern)
         if h:
             hazards.append(f"digging up from (x{x}, y{y}, z{z}): {h}")
     else:  # dig / ramp: the tile itself
-        h = _hazard_at(col, z)
+        h = _hazard_at(
+            col, z, mclass=_merged_class_at(col, z, surface_z),
+            allow_cavern=allow_cavern)
         if h:
             hazards.append(f"digging (x{x}, y{y}, z{z}): {h}")
+    # -- new-surface gate (§7.2): a dig that opens a hole to open --
+    # -- sky away from the planned entrance is refused. Every --
+    # -- opening is a front the fort is not defending. --
+    if not allow_new_entrance and _sky_above(col, z, surface_z) and (
+            ent is None or ent != (x, y)):
+        if ent is None:
+            hazards.append(
+                "this would open a new entrance to the surface — "
+                "no planned entrance is known; dig at the derived "
+                "dig site instead")
+        else:
+            hazards.append(
+                "this would open a new entrance to the surface — "
+                f"the fort has an entrance already at (x{ent[0]}, "
+                f"y{ent[1]})")
     # -- reachability: can a dwarf stand where the digging happens --
     reachable: Optional[bool] = None
     if mode in ("down-stair", "channel", "up-down-stair"):
@@ -270,12 +399,18 @@ def _in_reachable_area(areas: dict[str, Any], x: int, y: int,
 def check_dig_box(client: DFHackClient,
                   box: tuple[int, ...], mode: str,
                   areas: Optional[dict[str, Any]] = None,
-                  surface_z: Optional[int] = None
+                  surface_z: Optional[int] = None,
+                  entrance: Optional[Any] = None,
+                  allow_new_entrance: bool = False,
+                  allow_cavern: bool = False
                   ) -> dict[str, Any]:
     """Check every tile in a dig box (for the horizontal modes the
     reachability needs a neighbouring open tile at the same z, so
     the box check reads the neighbours too). Returns the same shape
-    as check_dig_site, with the first failing tile named."""
+    as check_dig_site, with the first failing tile named.
+    ``entrance`` / ``allow_new_entrance`` / ``allow_cavern`` are
+    passed through to check_dig_site per tile (see its docstring).
+    """
     x0, y0, z0, x1, y1, z1 = box
     if z0 != z1:
         # A dig box is one layer (H8, 2026-11-27): the Lua helpers
@@ -291,7 +426,11 @@ def check_dig_box(client: DFHackClient,
         for y in range(y0, y1 + 1):
             for z in range(z0, z1 + 1):
                 one = check_dig_site(client, x, y, z, mode,
-                                     areas=areas, surface_z=surface_z)
+                                     areas=areas, surface_z=surface_z,
+                                     entrance=entrance,
+                                     allow_new_entrance=(
+                                         allow_new_entrance),
+                                     allow_cavern=allow_cavern)
                 all_hazards.extend(one["hazards"])
                 if one["reachable"] is None:
                     seen_unknown = True

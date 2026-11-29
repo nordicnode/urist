@@ -55,10 +55,24 @@ NOTES: dict[str, dict[str, Any]] = {
             "box": "A rectangle (x1, y1, z1, x2, y2, z2), one level.",
             "mode": "dig, down-stair, up-stair, channel, "
                     "up-down-stair, or ramp.",
+            "allow_cavern": "Deliberate flag: allow a dig whose "
+                            "path hits cavern space (§7.3, guarded "
+                            "access only — forgotten beasts come "
+                            "through an open cavern). Default false.",
+            "allow_new_entrance": "Deliberate flag: allow a dig "
+                                  "that opens a new hole to open sky "
+                                  "away from the planned entrance "
+                                  "(§7.2). Default false.",
         },
         "constraints": [
             "Checks the site first (reachability + hazard: magma, "
             "aquifer, water above/below) and refuses unsafe sites.",
+            "A dig that would open a new hole to open sky away "
+            "from the planned entrance is refused (§7.2) — dig at "
+            "the derived dig site instead. A dig whose path hits "
+            "cavern space is refused (§7.3). The entrance comes "
+            "from the daemon's derived dig site, never from the "
+            "model: do not pass an entrance.",
             "Digging works (verified live 2026-11-26, f0e8617): "
             "the designation sets the map-block flag and the wait "
             "covers the job type the mode creates.",

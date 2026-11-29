@@ -499,6 +499,14 @@ class Daemon:
         # /v1/sites route derive on demand when it is missing.
         self._placement_cache: Optional[dict[str, Any]] = None
         self._placement_cache_at = 0.0
+        # The derived dig site (digging.derive_dig_site), cached by
+        # _derive_dig_site on each planner tick: the planned
+        # entrance, for the §7.2 new-surface gate. The HTTP route
+        # injects it into dig actions from here, so the model can
+        # never supply (and spoof) its own entrance. None until
+        # the first derivation — with no entrance known the gate
+        # fails closed.
+        self._dig_site: Optional[dict[str, Any]] = None
 
     # -- lifecycle -------------------------------------------------------
     def start(self) -> None:
@@ -949,9 +957,11 @@ class Daemon:
             if self.server is not None else None
         areas = cache.get("areas") if cache else None
         if not areas:
+            self._dig_site = None
             return None
         surface_z = areas.get("surface_z")
         if not isinstance(surface_z, int):
+            self._dig_site = None
             return None
         # The fort centre is the Surface area's bbox centre (the
         # embark centre, where the wagon lands) — NOT the median
@@ -962,11 +972,17 @@ class Daemon:
         # y=0. The bbox centre is stable and correct.
         centre = _fort_centre(areas)
         if centre is None:
+            self._dig_site = None
             return None
         try:
-            return digging.derive_dig_site(areas, centre, surface_z)
+            site = digging.derive_dig_site(areas, centre, surface_z)
         except Exception:  # noqa: BLE001 - no site is "no dig"
+            self._dig_site = None
             return None
+        # Cache it: the HTTP route injects the planned entrance
+        # into dig actions from here (§7.2 gate).
+        self._dig_site = site
+        return site
 
     def _derive_sites(self, state: dict[str, Any]
                       ) -> Optional[dict[str, Any]]:

@@ -59,15 +59,20 @@ class TestCheckDigSite(unittest.TestCase):
         self.client = mock.Mock()
 
     def _check(self, col, x=97, y=97, z=175, mode="down-stair",
-               areas=None, surface_z=None):
+               areas=None, surface_z=None, entrance=None,
+               allow_new_entrance=False, allow_cavern=False):
         with mock.patch.object(digging.column_mod, "read_column",
                                return_value=col):
-            return digging.check_dig_site(self.client, x, y, z, mode,
-                                          areas=areas,
-                                          surface_z=surface_z)
+            return digging.check_dig_site(
+                self.client, x, y, z, mode, areas=areas,
+                surface_z=surface_z, entrance=entrance,
+                allow_new_entrance=allow_new_entrance,
+                allow_cavern=allow_cavern)
 
     def test_down_stair_on_surface_is_ok(self):
-        out = self._check(_surface_col())
+        # The dig IS the planned entrance, so the §7.2 new-surface
+        # gate does not apply.
+        out = self._check(_surface_col(), entrance=(97, 97))
         self.assertTrue(out["ok"], out["reason"])
         self.assertTrue(out["reachable"])
         self.assertEqual(out["hazards"], [])
@@ -82,14 +87,14 @@ class TestCheckDigSite(unittest.TestCase):
             {"z0": 173, "z1": 173, "class": "magma"},
             {"z0": 0, "z1": 172, "class": "stone"},
         ]
-        out = self._check(col)
+        out = self._check(col, entrance=(97, 97))
         self.assertFalse(out["ok"])
         self.assertIn("magma", out["reason"])
         self.assertTrue(any("magma" in h for h in out["hazards"]))
 
     def test_down_stair_over_aquifer_is_refused(self):
         col = _surface_col(below="aquifer")
-        out = self._check(col)
+        out = self._check(col, entrance=(97, 97))
         self.assertFalse(out["ok"])
         self.assertIn("aquifer", out["reason"])
 
@@ -184,11 +189,181 @@ class TestCheckDigSite(unittest.TestCase):
             {"z0": 179, "z1": 179, "class": "soil"},
             {"z0": 0, "z1": 178, "class": "stone"},
         ])
-        out = self._check(col, z=180, surface_z=175)
+        out = self._check(col, z=180, surface_z=175,
+                          entrance=(97, 97))
         self.assertTrue(out["ok"], out["reason"])
         self.assertTrue(out["reachable"])
         out = self._check(_surface_col(), z=175, surface_z=175)
         self.assertTrue(out["reachable"])
+
+
+class TestNewSurfaceGate(unittest.TestCase):
+    """§7.2: a dig that would open a new hole to open sky away
+    from the planned entrance is refused."""
+
+    def setUp(self):
+        self.client = mock.Mock()
+
+    def _check(self, col, x=97, y=97, z=175, mode="down-stair",
+               entrance=None, allow_new_entrance=False):
+        with mock.patch.object(digging.column_mod, "read_column",
+                               return_value=col):
+            return digging.check_dig_site(
+                self.client, x, y, z, mode, entrance=entrance,
+                allow_new_entrance=allow_new_entrance)
+
+    def test_surface_down_stair_away_from_entrance_is_refused(self):
+        # The §8.2 live case: (110, 111, 175) passed before the
+        # gate existed; with an entrance known elsewhere it must
+        # now refuse.
+        out = self._check(_surface_col(), entrance=(50, 50))
+        self.assertFalse(out["ok"])
+        self.assertIn("new entrance", out["reason"])
+        self.assertIn("50", out["reason"])
+
+    def test_surface_down_stair_without_entrance_is_refused(self):
+        # No entrance known: fail closed, every surface dig is
+        # refused until the daemon derives one.
+        out = self._check(_surface_col())
+        self.assertFalse(out["ok"])
+        self.assertIn("no planned entrance is known", out["reason"])
+
+    def test_surface_down_stair_at_entrance_is_ok(self):
+        out = self._check(_surface_col(), entrance=(97, 97))
+        self.assertTrue(out["ok"], out["reason"])
+
+    def test_entrance_as_three_tuple_is_ok(self):
+        # The derived dig site stairs are (x, y, z); only x, y
+        # matter for the gate.
+        out = self._check(_surface_col(), entrance=(97, 97, 175))
+        self.assertTrue(out["ok"], out["reason"])
+
+    def test_malformed_entrance_is_no_entrance(self):
+        # A malformed entrance is treated as none (fail closed),
+        # never as a bypass.
+        out = self._check(_surface_col(), entrance="bogus")
+        self.assertFalse(out["ok"])
+        out = self._check(_surface_col(), entrance=(97,))
+        self.assertFalse(out["ok"])
+
+    def test_surface_down_stair_deliberate_is_ok(self):
+        # A deliberate new entrance / skylight, flagged per dig,
+        # lifts the gate.
+        out = self._check(_surface_col(), entrance=(50, 50),
+                          allow_new_entrance=True)
+        self.assertTrue(out["ok"], out["reason"])
+
+    def test_surface_channel_away_from_entrance_is_refused(self):
+        out = self._check(_surface_col(), mode="channel",
+                          entrance=(50, 50))
+        self.assertFalse(out["ok"])
+        self.assertIn("new entrance", out["reason"])
+
+    def test_surface_up_stair_away_from_entrance_is_refused(self):
+        out = self._check(_surface_col(), mode="up-stair",
+                          entrance=(50, 50))
+        self.assertFalse(out["ok"])
+        self.assertIn("new entrance", out["reason"])
+
+    def test_surface_dig_into_wall_away_is_refused(self):
+        # A horizontal dig into a surface wall opens a new
+        # entrance in the hillside, same gate.
+        col = _col(97, 97, [
+            {"z0": 176, "z1": 196, "class": "air"},
+            {"z0": 175, "z1": 175, "class": "stone"},
+            {"z0": 0, "z1": 174, "class": "stone"},
+        ])
+        out = self._check(col, mode="dig", entrance=(50, 50))
+        self.assertFalse(out["ok"])
+        self.assertIn("new entrance", out["reason"])
+
+    def test_below_surface_dig_is_not_a_new_entrance(self):
+        # A dug-room floor one level below the surface, with real
+        # open sky above the surface floor: the raw stratum above
+        # the dig (z175) is the surface FLOOR, a solid cap, not
+        # sky — so the §7.2 gate must not fire. (A merged-only
+        # check would false-positive here: the surface floor
+        # merges into the open-sky run.)
+        col = _col(97, 97, [
+            {"z0": 176, "z1": 196, "class": "air"},
+            {"z0": 175, "z1": 175, "class": "floor"},
+            {"z0": 174, "z1": 174, "class": "floor"},
+            {"z0": 0, "z1": 173, "class": "stone"},
+        ])
+        with mock.patch.object(digging.column_mod, "read_column",
+                               return_value=col):
+            out = digging.check_dig_site(
+                self.client, 97, 97, 174, "down-stair",
+                areas=_areas(), surface_z=175, entrance=(50, 50))
+        self.assertTrue(out["ok"], out["reason"])
+        self.assertNotIn("new entrance", out["reason"])
+
+
+class TestCavernGate(unittest.TestCase):
+    """§7.3: a dig whose path hits a cavern-space tile is refused,
+    unless deliberate guarded access."""
+
+    def setUp(self):
+        self.client = mock.Mock()
+
+    def _cavern_col(self):
+        # A 10-level open run (air z164-173) below the surface
+        # floor: merged, it is "cavern space" (CAVERN_SPAN_LEVELS
+        # is 10, surface_z is 175).
+        return _col(97, 97, [
+            {"z0": 176, "z1": 196, "class": "air"},
+            {"z0": 175, "z1": 175, "class": "floor"},
+            {"z0": 174, "z1": 174, "class": "soil"},
+            {"z0": 164, "z1": 173, "class": "air"},
+            {"z0": 0, "z1": 163, "class": "stone"},
+        ])
+
+    def _check(self, col, x=97, y=97, z=175, mode="down-stair",
+               entrance=(97, 97), allow_cavern=False):
+        with mock.patch.object(digging.column_mod, "read_column",
+                               return_value=col):
+            return digging.check_dig_site(
+                self.client, x, y, z, mode, surface_z=175,
+                entrance=entrance, allow_cavern=allow_cavern)
+
+    def test_down_stair_over_cavern_is_refused(self):
+        # The cavern top (z173) is 2 levels below the floor: in
+        # the HAZARD_LOOKAHEAD path of a down-stair.
+        out = self._check(self._cavern_col())
+        self.assertFalse(out["ok"])
+        self.assertIn("cavern", out["reason"])
+        self.assertTrue(any("cavern" in h for h in out["hazards"]))
+
+    def test_down_stair_over_cavern_with_allow_is_ok(self):
+        out = self._check(self._cavern_col(), allow_cavern=True)
+        self.assertTrue(out["ok"], out["reason"])
+
+    def test_up_stair_into_cavern_is_refused(self):
+        # Digging up from the stone at z163 into the cavern run
+        # above (z164+).
+        out = self._check(self._cavern_col(), z=163,
+                          mode="up-stair")
+        self.assertFalse(out["ok"])
+        self.assertIn("cavern", out["reason"])
+
+    def test_dig_into_cavern_space_is_refused(self):
+        # A horizontal dig at a tile that IS cavern space.
+        out = self._check(self._cavern_col(), z=168, mode="dig")
+        self.assertFalse(out["ok"])
+        self.assertIn("cavern", out["reason"])
+
+    def test_short_open_run_is_not_a_cavern(self):
+        # A 9-level open run is a dug room, not a cavern
+        # (CAVERN_SPAN_LEVELS is 10) — the gate must not fire.
+        col = _col(97, 97, [
+            {"z0": 176, "z1": 196, "class": "air"},
+            {"z0": 175, "z1": 175, "class": "floor"},
+            {"z0": 174, "z1": 174, "class": "soil"},
+            {"z0": 165, "z1": 173, "class": "air"},
+            {"z0": 0, "z1": 164, "class": "stone"},
+        ])
+        out = self._check(col)
+        self.assertTrue(out["ok"], out["reason"])
 
 
 class TestCheckDigBox(unittest.TestCase):
@@ -459,10 +634,11 @@ class TestCheckDigBoxReachableUnknown(unittest.TestCase):
         self.client = mock.Mock()
 
     def _box(self, col, box=(97, 97, 175, 97, 97, 175),
-             mode="down-stair"):
+             mode="down-stair", entrance=None):
         with mock.patch.object(digging.column_mod, "read_column",
                                return_value=col):
-            return digging.check_dig_box(self.client, box, mode)
+            return digging.check_dig_box(self.client, box, mode,
+                                         entrance=entrance)
 
     def test_unknown_stays_unknown(self):
         # Buried floor, no open sky, no areas: the per-tile check
@@ -479,7 +655,7 @@ class TestCheckDigBoxReachableUnknown(unittest.TestCase):
         self.assertIn("unknown", out["reason"])
 
     def test_verified_stays_verified(self):
-        out = self._box(_surface_col())
+        out = self._box(_surface_col(), entrance=(97, 97))
         self.assertTrue(out["ok"], out["reason"])
         self.assertTrue(out["reachable"])
 

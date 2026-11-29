@@ -23,6 +23,7 @@ from .spatial import estimate_tokens
 
 __all__ = [
     "read_column", "describe_column", "dig_down", "ground_level",
+    "merge_strata",
 ]
 
 # An open-space run this tall, below the surface, is cavern space
@@ -43,7 +44,7 @@ def read_column(client: DFHackClient, x: int, y: int) -> dict[str, Any]:
     return out["column"]
 
 
-def _merge_strata(strata: list[dict[str, Any]],
+def merge_strata(strata: list[dict[str, Any]],
                   surface_z: Optional[int]) -> list[dict[str, Any]]:
     """Merge raw Lua strata into readable runs.
 
@@ -96,7 +97,7 @@ def ground_level(strata: list[dict[str, Any]],
     aquifer) — the floor a dwarf stands on sits on top of the solid
     ground below it. (At the fort centre the top solid is soil
     z174, so the ground is z175, where the dwarves stand.)"""
-    merged = _merge_strata(strata, surface_z)
+    merged = merge_strata(strata, surface_z)
     for run in merged:
         if run["class"] in ("soil", "stone", "mineral", "aquifer"):
             return run["z1"] + 1
@@ -116,7 +117,7 @@ def describe_column(col: dict[str, Any],
     """
     x, y = col["x"], col["y"]
     strata = col.get("strata") or []
-    runs = _merge_strata(strata, surface_z)
+    runs = merge_strata(strata, surface_z)
     if not runs:
         return {"profile": f"At ({x}, {y}): nothing read.",
                 "runs": [], "hazards": []}
@@ -199,7 +200,7 @@ def dig_down(col: dict[str, Any], levels: int, from_z: int,
               "hidden (unrevealed)": "hidden (unrevealed) rock",
               "plant": "plants", "open sky": "open sky"}
     x, y = col["x"], col["y"]
-    runs = _merge_strata(col.get("strata") or [], surface_z)
+    runs = merge_strata(col.get("strata") or [], surface_z)
     target = from_z - levels
     top = from_z - 1
     crossed = [r for r in runs if r["z1"] >= target

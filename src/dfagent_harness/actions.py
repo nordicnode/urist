@@ -609,7 +609,10 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                       job_timeout: float = DEFAULT_JOB_TIMEOUT,
                       complete_timeout: float = 180.0,
                       timeout: float = 30.0,
-                      surface_z: Optional[int] = None) -> ActionResult:
+                      surface_z: Optional[int] = None,
+                      entrance: Optional[Any] = None,
+                      allow_new_entrance: bool = False,
+                      allow_cavern: bool = False) -> ActionResult:
     """The end-to-end dig loop (the digging gap): check the site,
     designate, wait for a Dig job to spawn, wait for the dig to
     complete (designation gone AND terrain changed).
@@ -617,8 +620,15 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
     The site check (digging.check_dig_box) runs first and refuses
     unreachable / hazardous sites before anything is designated — a
     down-stair on buried soil sets the bits but the game never turns
-    it into a job, and a down-stair over magma floods the fort. The
-    job wait uses the burst pattern (_wait_for_paused: short
+    it into a job, and a down-stair over magma floods the fort. It
+    also refuses a dig that would open a new hole to open sky away
+    from the planned ``entrance`` (§7.2) and a dig whose path hits
+    cavern space (§7.3), unless the deliberate per-dig flags
+    ``allow_new_entrance`` / ``allow_cavern`` are set. ``entrance``
+    is the daemon's derived dig site, injected by the daemon —
+    never by the model (a model-supplied entrance would bypass
+    the §7.2 gate). With no entrance known the gate fails closed.
+    The job wait uses the burst pattern (_wait_for_paused: short
     unpaused bursts, reads only while paused) and only a NEW job id
     counts as spawn evidence (a stale Dig job from an earlier dig
     must not). Completion is verified by digging.verify_dig, not by
@@ -640,7 +650,10 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                     f"use designate_dig to clear designations")
     # 1. Site check (paused read): reachable + no hazard.
     check = digging.check_dig_box(client, box, mode,
-                                  surface_z=surface_z)
+                                  surface_z=surface_z,
+                                  entrance=entrance,
+                                  allow_new_entrance=allow_new_entrance,
+                                  allow_cavern=allow_cavern)
     if not check["ok"]:
         raise _Fail("precondition",
                     f"dig site refused: {check['reason']}")
@@ -2147,6 +2160,13 @@ def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
     # of leaving the model to guess.
     placement = kwargs.pop("placement", None)
     from_pos = kwargs.pop("from_pos", None)
+    # The planned entrance (the daemon's derived dig site): the
+    # §7.2 new-surface gate needs it, and it must come from the
+    # daemon, never the model — a model-supplied entrance would
+    # bypass the gate. Forwarded only to the actions that accept
+    # it (dig_to_completion). The HTTP route sets it from the
+    # daemon's cached dig site, overriding any model value.
+    entrance = kwargs.pop("entrance", None)
     import inspect
     _extra: dict[str, Any] = {}
     _sig = inspect.signature(fn)
@@ -2154,6 +2174,8 @@ def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
         _extra["placement"] = placement
     if "from_pos" in _sig.parameters:
         _extra["from_pos"] = from_pos
+    if "entrance" in _sig.parameters:
+        _extra["entrance"] = entrance
     started = time.monotonic()
     # Read safety (world-model design §8): the whole action runs
     # under the pause-before-read gate. The action's read-backs

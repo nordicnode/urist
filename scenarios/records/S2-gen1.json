@@ -1,0 +1,25 @@
+{
+  "scenario": "S2",
+  "generation": 1,
+  "region": 7,
+  "world_seed": 110276,
+  "preset": "SMALL REGION",
+  "matches": 6,
+  "scanned": 6,
+  "target_x": 34,
+  "target_y": 23,
+  "citizens": 7,
+  "drink_units": 60,
+  "food_units": 0,
+  "wood": 3,
+  "year": 332,
+  "season": 0,
+  "year_tick": 16801,
+  "paused": true,
+  "warnings_confirmed": [
+    "in_embark_salt"
+  ],
+  "save": "scenario-saves/S2/gen1-region7-00332-01-15",
+  "harness_commit": "8f006523aeffb662832487159cb7e22f11c07cf3",
+  "generated_at": "2026-11-29T08:09:12.931856+00:00"
+}

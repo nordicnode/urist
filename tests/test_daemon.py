@@ -882,6 +882,57 @@ class HistoryWiringTests(unittest.TestCase):
             self.assertIsNone(daemon._last_full_state)
             self._close(daemon)
 
+    def test_seed_season_tracker_from_partial(self):
+        # LP-8: a restart across a boundary seeds the tracker from
+        # the latest partial record, so the first observe in the
+        # new season closes it and the complete record lands.
+        from dfagent_harness.history import (build_season_record,
+                                             write_season_record)
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            partial = build_season_record(
+                125, "Spring", partial=True, tick_end=50000,
+                stocks_start={"drink": 60, "food": 0, "wood": 3},
+                stocks_end={"drink": 64, "food": 93, "wood": 86})
+            write_season_record(Path(tmp), partial)
+            daemon._seed_season_tracker()
+            self.assertEqual(daemon._season_tracker.current_key(),
+                             (125, "Spring"))
+            # The first Summer observe closes Spring completely.
+            daemon._write_season_if_ended(
+                self._state(125, 100800, 64, 93, 86, 10))
+            record = read_season_record(Path(tmp), 125, "Spring")
+            self.assertFalse(record["partial"])
+            self.assertEqual(record["tick_start"], 0)
+            self.assertEqual(record["tick_end"], 100799)
+            self._close(daemon)
+
+    def test_seed_season_tracker_skips_complete(self):
+        # A complete latest record never seeds: its season already
+        # ended and was written, and re-closing it would rewrite
+        # it with new-season end stocks.
+        from dfagent_harness.history import (build_season_record,
+                                             write_season_record)
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            complete = build_season_record(
+                125, "Spring",
+                stocks_start={"drink": 60, "food": 0, "wood": 3},
+                stocks_end={"drink": 64, "food": 93, "wood": 86})
+            write_season_record(Path(tmp), complete)
+            daemon._seed_season_tracker()
+            self.assertIsNone(
+                daemon._season_tracker.current_key())
+            self._close(daemon)
+
+    def test_seed_season_tracker_no_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._seed_season_tracker()
+            self.assertIsNone(
+                daemon._season_tracker.current_key())
+            self._close(daemon)
+
     def test_boundary_write_lands_complete_record(self):
         # Spring (ticks 0..100799) ends when the first Summer
         # collect arrives: a complete record with this tick's

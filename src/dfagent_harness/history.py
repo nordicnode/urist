@@ -122,6 +122,24 @@ class SeasonTracker:
         self._last = key
         return ended
 
+    def seed(self, year: int, season: str) -> None:
+        """Seed the tracked season from durable state (a restart).
+
+        The tracker is in-memory, so a daemon restart across a
+        season boundary would otherwise lose the ended season:
+        the first observe after the restart is already in the new
+        season and returns None ("no previous season to close").
+        Seeding from the latest PARTIAL history record restores
+        the previous season, so the first observe in the new
+        season closes it and the complete record is written.
+        Only a partial record may seed: a complete record's
+        season already ended and was written, and re-closing it
+        would rewrite it with new-season end stocks.
+        """
+        _require_int("year", year, 1, None)
+        season_index(season)  # raises on an unknown season name
+        self._last = (year, season)
+
     def current_key(self) -> Optional[tuple[int, str]]:
         """The season of the last observe, or None before any."""
         return self._last

@@ -128,6 +128,29 @@ class TestSeasonTracker(unittest.TestCase):
         self.assertIsNone(tracker.current_key())
         self.assertIsNone(tracker.observe(125, 100800))
 
+    def test_seed_closes_on_next_season(self):
+        # LP-8: a restart across a boundary seeds the previous
+        # season from the partial record, so the first observe in
+        # the new season closes it.
+        tracker = SeasonTracker()
+        tracker.seed(126, "Spring")
+        self.assertEqual(tracker.current_key(), (126, "Spring"))
+        self.assertEqual(tracker.observe(126, 100800),
+                         (126, "Spring"))
+        self.assertEqual(tracker.current_key(), (126, "Summer"))
+
+    def test_seed_same_season_returns_none(self):
+        tracker = SeasonTracker()
+        tracker.seed(126, "Spring")
+        self.assertIsNone(tracker.observe(126, 50000))
+
+    def test_seed_rejects_bad_input(self):
+        tracker = SeasonTracker()
+        with self.assertRaises(ValueError):
+            tracker.seed(126, "Monsoon")
+        with self.assertRaises(ValueError):
+            tracker.seed(0, "Spring")
+
 
 class TestBuildSeasonRecord(unittest.TestCase):
     def test_full_record(self):

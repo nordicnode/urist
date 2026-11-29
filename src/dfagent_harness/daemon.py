@@ -609,6 +609,11 @@ class Daemon:
             f"seen={resume['seen_count']}"
             + (f" state_error={resume['state_error']}"
                if resume["state_error"] else ""))
+        # Fortress history (LP-8): seed the season tracker from
+        # the latest partial record, so a restart across a season
+        # boundary still closes the ended season on the first
+        # observe in the new season.
+        self._seed_season_tracker()
         self.poller = EventPoller(
             self.client, self.bus, drainer=drainer,
             fast_interval=self.config.fast_interval,
@@ -1213,6 +1218,46 @@ class Daemon:
             self.journal.log_event(
                 "history_error", f"season record failed: {exc}")
             return None
+
+    def _seed_season_tracker(self) -> None:
+        """Seed the season tracker from the latest PARTIAL history
+        record (LP-8, 2026-11-29): a restart across a season
+        boundary loses the ended season otherwise — the tracker's
+        first observe is already in the new season and returns
+        None ("no previous season to close"), so the complete
+        record is never written and the partial stands forever
+        (live: Spring 126 stayed partial after the 2026-11-29
+        restart straddled the spring/summer boundary). Only a
+        partial record seeds: a complete record's season already
+        ended and was written, and re-closing it would rewrite it
+        with new-season end stocks. Failures are logged, never
+        fatal to start.
+        """
+        try:
+            from .history import list_season_records
+            records = list_season_records(self.state_dir)
+        except Exception as exc:  # noqa: BLE001 - best-effort
+            self.journal.log_event(
+                "history_error",
+                f"season tracker seeding failed: {exc}")
+            return
+        if not records:
+            return
+        latest = records[-1]
+        if not latest.get("partial"):
+            return
+        try:
+            self._season_tracker.seed(latest["year"],
+                                      latest["season"])
+        except Exception as exc:  # noqa: BLE001 - best-effort
+            self.journal.log_event(
+                "history_error",
+                f"season tracker seeding failed: {exc}")
+            return
+        self.journal.log_event(
+            "history_season",
+            f"season tracker seeded from partial record: "
+            f"{latest['season']} {latest['year']}")
 
     def _write_season_if_ended(self, state: dict[str, Any]) -> None:
         """Season-boundary write (wiring point 1): after the full

@@ -1055,6 +1055,29 @@ class DecideLaborTests(unittest.TestCase):
         self.assertEqual(toggles[0].kwargs["unit"], 2)
         self.assertEqual(toggles[0].goal_key, "labor:MINE:2")
 
+    def test_mine_never_picks_a_baby(self):
+        # LP-13, 2026-11-29 (live, tick 277777): the miner rule
+        # toggled MINE on Kikrost, a baby — the exclusion only named
+        # "Dwarven Child" and babies are "Dwarven Baby". Babies are
+        # always idle, so the idle-first sort picks them over working
+        # adults. The idle baby must lose to the busy adult.
+        state = load_state()
+        _set_stock(state, drink_units=60, food_units=45)
+        self._set_citizens(state, [
+            (1, "Kogan", "Expedition Leader", False,
+             ["MINE", "CARPENTER"]),
+            (2, "Logem", "Planter", False, ["HERBALIST", "PLANT"]),
+            (3, "Kikrost", "Dwarven Baby", True, []),
+        ])
+        dig_site = {"stairs": (95, 95, 175),
+                    "room": (94, 96, 174, 98, 98, 174),
+                    "surface_z": 175, "deep": True,
+                    "deep_xy": (95, 96)}
+        toggles = self._toggles(decide(state, dig_site=dig_site))
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["unit"], 2)
+        self.assertEqual(toggles[0].goal_key, "labor:MINE:2")
+
     def test_mine_silent_when_two_miners_exist(self):
         state = load_state()
         _set_stock(state, drink_units=60, food_units=45)

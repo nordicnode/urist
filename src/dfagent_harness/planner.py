@@ -68,6 +68,17 @@ DRINK_CRITICAL = 5
 FOOD_WARN = 15
 FOOD_CRITICAL = 5
 
+#: Professions that cannot hold labors or offices: children and
+#: babies. LP-13, 2026-11-29 (live, decision at tick 277777): the
+#: miner rule toggled MINE on Kikrost, a baby — the exclusion only
+#: named "Dwarven Child" and babies are "Dwarven Baby" (snapshot
+#: 128-09-22). Babies are always idle, so the idle-first candidate
+#: sort picks them over working adults. The toggle returned ok=1
+#: but did nothing useful and left Logem — the dwarf actually
+#: taking jobs — without MINE. Every labor/office candidate filter
+#: must use this tuple, not a bare "Dwarven Child" check.
+_NONWORKING_PROFESSIONS = ("Dwarven Child", "Dwarven Baby")
+
 #: Threat tiers (tiles, Chebyshev distance hostile -> nearest citizen).
 #: <= critical: hold the game paused until the threat moves away.
 #: <= near: watch — log, and never send work designations near it.
@@ -630,7 +641,7 @@ def decide(state: dict[str, Any],
                            and not isinstance(c.get("id"), bool)
                            and isinstance(c.get("labors"), list)
                            and _labor not in c["labors"]
-                           and c.get("profession") != "Dwarven Child"]
+                           and c.get("profession") not in _NONWORKING_PROFESSIONS]
             if not _candidates:
                 continue
             # Idle first, then peasants (no critical role), then
@@ -680,7 +691,7 @@ def decide(state: dict[str, Any],
                            and not isinstance(c.get("id"), bool)
                            and isinstance(c.get("labors"), list)
                            and "MINE" not in c["labors"]
-                           and c.get("profession") != "Dwarven Child"]
+                           and c.get("profession") not in _NONWORKING_PROFESSIONS]
             if _candidates:
                 _candidates.sort(key=lambda c: (
                     0 if c.get("idle") else 1,
@@ -903,7 +914,7 @@ def decide(state: dict[str, Any],
         # Appoint the expedition leader (first adult citizen) — the
         # daemon resolves the unit id; the decision names the rule.
         leader = next((c for c in s["citizen_list"]
-                       if c.get("profession") != "Dwarven Child"), None)
+                       if c.get("profession") not in _NONWORKING_PROFESSIONS), None)
         if leader is not None:
             decisions.append(Decision(
                 2, "nobles", "appoint a manager",

@@ -1072,3 +1072,82 @@ class TestSpatialStampede(_HttpCase):
             t2.join(timeout=10)
         self.assertEqual([s for s, _ in results], [200, 200])
         self.assertEqual(surveys["n"], 1)
+
+
+class TestSnapshotLoopWarnings(_HttpCase):
+    """R2-1 intervention: GET /v1/snapshot (the route the model
+    reads) must pass the planner's active loop blocks to the
+    assembler, so the LOOP warning reaches the snapshot. The
+    daemon's _record_snapshot already does; this route assembles
+    fresh and dropped them (found live 2026-11-29: the bed was
+    blocked, loop_blocked journalled, but the snapshot carried
+    no LOOP item)."""
+
+    def test_snapshot_passes_planner_loop_warnings(self):
+        loops = [{"action": "build_furniture",
+                  "goal_key": "production:bed",
+                  "site": [94, 101, 175],
+                  "reason": "site not free",
+                  "suggestion": "Do not retry this action."}]
+
+        class _Planner:
+            def loop_warnings(self):
+                return list(loops)
+
+        class _Daemon:
+            def __init__(self):
+                self.planner = _Planner()
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+
+        captured = {}
+
+        def fake_assemble(state, **kw):
+            captured.update(kw)
+            return {"text": "snap", "tokens": 1, "sections": {},
+                    "wire_tokens": 1, "tick": 1000, "cuts": [],
+                    "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(captured.get("loops"), loops)
+
+    def test_snapshot_without_planner_has_no_loops(self):
+        # A missing planner (before start) means no loop has been
+        # detected: the route must still serve the snapshot, with
+        # loops None, not fail.
+        class _Daemon:
+            def __init__(self):
+                self.planner = None
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+
+        captured = {}
+
+        def fake_assemble(state, **kw):
+            captured.update(kw)
+            return {"text": "snap", "tokens": 1, "sections": {},
+                    "wire_tokens": 1, "tick": 1000, "cuts": [],
+                    "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        self.assertIsNone(captured.get("loops"))

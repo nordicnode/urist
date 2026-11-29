@@ -129,11 +129,28 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
         # assembler takes the areas LIST. Passing the dict
         # made _areas slice a dict and fail with
         # KeyError slice(None, 15, None) (2026-11-26).
+        # R2-1 intervention: the planner's active loop blocks
+        # ride the snapshot (Attention, priority 1) so the model
+        # sees what is blocked and why instead of repeating it.
+        # The daemon's _record_snapshot passes the same list;
+        # this route assembles fresh (it does not read the
+        # Store's snapshot), so it must pass it too, or the
+        # model — which reads via this route — never sees the
+        # block. A missing planner (before start) means no loop
+        # has been detected and the section is simply absent.
+        loops = None
+        if ctx.daemon is not None:
+            planner = getattr(ctx.daemon, "planner", None)
+            if planner is not None:
+                try:
+                    loops = planner.loop_warnings()
+                except Exception:  # noqa: BLE001 - no loops
+                    loops = None  # is "no block", not fatal
         snap = assembler.assemble(
             state, store=store, detector=detector,
             areas=(ctx.spatial_cache.get("areas") or {}).get("areas"),
             survey=ctx.spatial_cache.get("survey"),
-            sites=sites, placement=placement,
+            sites=sites, placement=placement, loops=loops,
             # The attention's vertical-distance text ("174
             # levels below the fort") needs the fort's
             # surface z — without it _where returns "" and

@@ -10,6 +10,13 @@ Usage:
   .venv/bin/python scripts/eval_run.py plan --tier day
   .venv/bin/python scripts/eval_run.py replay --tier day --model deepseek-v4.1-flash --logs logs/m1-....jsonl logs/m1-....jsonl [--record] [--db PATH]
   .venv/bin/python scripts/eval_run.py run --tier day --model deepseek-v4.1-flash --allow-live
+
+Replay/run/baselines score with the Store and the daemon events
+journal (world.db + events.jsonl from the daemon state dir, or
+--store/--events): without them lives/needs fall back to the run
+log and the manifest evidence says so (GLM P4). A replay of an
+old log against the live store is only valid while that store
+still holds the run's timeline — the daemon wipes it on reload.
   .venv/bin/python scripts/eval_run.py leaderboard [--db PATH] [--out docs/LEADERBOARD.md]
   .venv/bin/python scripts/eval_run.py baselines --kind noop
 
@@ -46,6 +53,7 @@ from dfagent_harness.freeinference import (  # noqa: E402
     DEFAULT_MODEL as FREEINFERENCE_MODEL)
 from dfagent_harness.scoring import (  # noqa: E402
     Leaderboard, default_scores_db_path)
+from dfagent_harness.store import Store, default_world_db_path  # noqa: E402
 
 HARNESS = Path(__file__).resolve().parent.parent
 VENV_PYTHON = HARNESS / ".venv" / "bin" / "python"
@@ -87,6 +95,37 @@ def _harness_commit() -> str | None:
     return ev.current_harness_commit()
 
 
+def _resolve_store(path: str | None) -> Store | None:
+    """Open the Store for scoring (explicit --store, else the
+    daemon state dir's world.db). None when there is no store
+    file: the manifest builders then fall back to the run log
+    (scoring.compute_score) and the manifest evidence says so.
+    A store file that exists but holds no rows in a run's window
+    is still passed through — compute_score records the lack of
+    coverage rather than this layer guessing. Callers close the
+    returned Store."""
+    store_path = Path(path) if path else default_world_db_path()
+    if not store_path.exists():
+        print(f"store: no world.db at {store_path}; deaths come "
+              "from the run log alone", file=sys.stderr)
+        return None
+    return Store(store_path)
+
+
+def _resolve_events(path: str | None) -> str | None:
+    """Events journal path (explicit --events, else the daemon
+    state dir's events.jsonl). None when the file is absent:
+    threats then come from the log's snapshots only."""
+    events_path = (Path(path) if path
+                   else Path.home() / ".config" / "df-agent-harness"
+                   / "events.jsonl")
+    if not events_path.exists():
+        print(f"events: no events.jsonl at {events_path}; threats "
+              "come from the log's snapshots only", file=sys.stderr)
+        return None
+    return str(events_path)
+
+
 def _matrix(tier: str) -> list[tuple[str, int]]:
     spec = TIERS[tier]
     return [(s, r) for s in spec["scenarios"]
@@ -99,31 +138,39 @@ def _estimate_hours(tier: str) -> float:
     return runs * spec["days"] * SECONDS_PER_DAY / 3600.0
 
 
-def _build_manifest(log_path, scenario_id, tier, repeat, commit):
+def _build_manifest(log_path, scenario_id, tier, repeat, commit,
+                    store=None, events_path=None):
     """Build the run manifest, dispatching on tier: the year tier
     builds the year manifest (base manifest + ``year`` block) via
     year_tier; every other tier uses evaluation.build_manifest.
-    Raises ValueError from score_year_run when the log is not a
-    year run (days_planned != 336)."""
+    The Store and events journal are passed through (GLM P4:
+    without them every manifest reported lives=100/deaths=0 by
+    construction). Raises ValueError from score_year_run when the
+    log is not a year run (days_planned != 336)."""
     if tier == "year":
         return yt.build_year_manifest(
             log_path, scenario_id=scenario_id, repeat=repeat,
-            harness_commit=commit)
+            harness_commit=commit, store=store,
+            events_path=events_path)
     return ev.build_manifest(
         log_path, scenario_id=scenario_id, tier=tier,
-        repeat=repeat, harness_commit=commit)
+        repeat=repeat, harness_commit=commit, store=store,
+        events_path=events_path)
 
 
-def _write_manifest(log_path, scenario_id, tier, repeat, commit):
+def _write_manifest(log_path, scenario_id, tier, repeat, commit,
+                    store=None, events_path=None):
     """Write the manifest next to the log; returns its path. Year
     manifests are <log>.year-manifest.json."""
     if tier == "year":
         return yt.write_year_manifest(
             log_path, scenario_id=scenario_id, repeat=repeat,
-            harness_commit=commit)
+            harness_commit=commit, store=store,
+            events_path=events_path)
     return ev.write_manifest(
         log_path, scenario_id=scenario_id, tier=tier,
-        repeat=repeat, harness_commit=commit)
+        repeat=repeat, harness_commit=commit, store=store,
+        events_path=events_path)
 
 
 def cmd_plan(args) -> int:
@@ -175,43 +222,57 @@ def cmd_replay(args) -> int:
     if not args.logs:
         print("replay needs --logs (recorded run logs)", file=sys.stderr)
         return 2
+    # GLM P4: replay scores with the Store and events journal,
+    # like a live run — a replay without them reproduces the old
+    # structural lives=100/needs=100. A replay of an old log
+    # against the LIVE store is only valid while that store still
+    # holds the run's timeline (the daemon wipes it on reload);
+    # the manifest evidence records the basis either way.
+    store = _resolve_store(args.store)
+    events_path = _resolve_events(args.events)
     entries = []
     manifests = []
-    for i, log in enumerate(args.logs):
-        repeat = i + 1
-        try:
-            manifest = _build_manifest(
-                log, args.scenario, args.tier, repeat,
-                _harness_commit())
-        except ValueError as e:
-            # A year replay of a non-year log (or vice versa):
-            # the manifest builder refuses rather than scoring
-            # a log as the wrong tier.
-            print(f"{log}: not a {args.tier} run ({e})",
-                  file=sys.stderr)
-            return 2
-        manifest["manifest_path"] = str(
-            Path(str(log) + (".year-manifest.json"
-                             if args.tier == "year"
-                             else ".manifest.json")))
-        manifest["harness_version"] = _harness_commit()
-        manifests.append(manifest)
-        v2 = manifest["score_v2"]
-        entries.append({
-            "composite": v2["composite_v1"],
-            "survived": manifest["validity"] == "valid",
-            "scenario_id": args.scenario,
-            "run_log": log,
-        })
-        print(f"{log}: v1 {v2['composite_v1']:.1f} "
-              f"v2 {v2['composite_v2']} "
-              f"({v2['v2_status']}) validity={manifest['validity']}"
-              + (f" cost=${manifest['efficiency']['cost_usd']:.4f}"
-                 if manifest['efficiency']['cost_usd'] is not None
-                 else ""))
-        if args.write_manifests:
-            _write_manifest(log, args.scenario, args.tier, repeat,
-                            _harness_commit())
+    try:
+        for i, log in enumerate(args.logs):
+            repeat = i + 1
+            try:
+                manifest = _build_manifest(
+                    log, args.scenario, args.tier, repeat,
+                    _harness_commit(), store=store,
+                    events_path=events_path)
+            except ValueError as e:
+                # A year replay of a non-year log (or vice versa):
+                # the manifest builder refuses rather than scoring
+                # a log as the wrong tier.
+                print(f"{log}: not a {args.tier} run ({e})",
+                      file=sys.stderr)
+                return 2
+            manifest["manifest_path"] = str(
+                Path(str(log) + (".year-manifest.json"
+                                 if args.tier == "year"
+                                 else ".manifest.json")))
+            manifest["harness_version"] = _harness_commit()
+            manifests.append(manifest)
+            v2 = manifest["score_v2"]
+            entries.append({
+                "composite": v2["composite_v1"],
+                "survived": manifest["validity"] == "valid",
+                "scenario_id": args.scenario,
+                "run_log": log,
+            })
+            print(f"{log}: v1 {v2['composite_v1']:.1f} "
+                  f"v2 {v2['composite_v2']} "
+                  f"({v2['v2_status']}) validity={manifest['validity']}"
+                  + (f" cost=${manifest['efficiency']['cost_usd']:.4f}"
+                     if manifest['efficiency']['cost_usd'] is not None
+                     else ""))
+            if args.write_manifests:
+                _write_manifest(log, args.scenario, args.tier, repeat,
+                                _harness_commit(), store=store,
+                                events_path=events_path)
+    finally:
+        if store is not None:
+            store.close()
     _print_suite_stats(entries)
     if args.record:
         lb = Leaderboard(args.db or default_scores_db_path())
@@ -389,6 +450,10 @@ def cmd_run(args) -> int:
         "discarded_reruns": [],
     }
     lb = Leaderboard(args.db or default_scores_db_path())
+    # GLM P4: the live run's manifest is scored with the Store
+    # and events journal it just produced.
+    store = _resolve_store(args.store)
+    events_path = _resolve_events(args.events)
     try:
         for scenario_id, repeat in _matrix(args.tier):
             scenario = by_id[scenario_id]
@@ -434,7 +499,8 @@ def cmd_run(args) -> int:
                 try:
                     manifest = _build_manifest(
                         log_path, scenario_id, args.tier, repeat,
-                        commit)
+                        commit, store=store,
+                        events_path=events_path)
                 except ValueError as e:
                     # The driver ran the wrong length for the tier
                     # (days_planned != tier days): discard like any
@@ -447,7 +513,8 @@ def cmd_run(args) -> int:
                         "attempt": attempt, "reason": str(e)})
                     continue
                 manifest_path = _write_manifest(
-                    log_path, scenario_id, args.tier, repeat, commit)
+                    log_path, scenario_id, args.tier, repeat, commit,
+                    store=store, events_path=events_path)
                 manifest["manifest_path"] = str(manifest_path)
                 if manifest["validity"] == "discarded":
                     print(f"{scenario_id} r{repeat}: discarded "
@@ -484,6 +551,8 @@ def cmd_run(args) -> int:
                     "scenario": scenario_id, "repeat": repeat,
                     "status": "abandoned-after-3-discards"})
     finally:
+        if store is not None:
+            store.close()
         lb.close()
         suite_path = (HARNESS / "logs" /
                       f"eval-suite-{suite_ts}.json")
@@ -538,22 +607,30 @@ def cmd_baselines(args) -> int:
               file=sys.stderr)
         return 1
     commit = _harness_commit()
+    store = _resolve_store(args.store)
+    events_path = _resolve_events(args.events)
     manifest = ev.build_manifest(
         log_path, model=model, scenario_id="S0", tier="day",
-        repeat=1, harness_commit=commit)
+        repeat=1, harness_commit=commit, store=store,
+        events_path=events_path)
     manifest_path = ev.write_manifest(
         log_path, model=model, scenario_id="S0", tier="day",
-        repeat=1, harness_commit=commit)
+        repeat=1, harness_commit=commit, store=store,
+        events_path=events_path)
     manifest["manifest_path"] = str(manifest_path)
     if manifest["validity"] == "discarded":
         print(f"baseline discarded ({manifest['validity_reason']})",
               file=sys.stderr)
+        if store is not None:
+            store.close()
         return 1
     lb = Leaderboard(args.db or default_scores_db_path())
     try:
         lb.record_eval(manifest)
     finally:
         lb.close()
+        if store is not None:
+            store.close()
     print(f"{args.kind} baseline: v1 "
           f"{manifest['score_v1']['composite']:.1f} "
           f"validity={manifest['validity']} "
@@ -575,6 +652,12 @@ def main(argv: list[str] | None = None) -> int:
     p_replay.add_argument("--logs", nargs="+", default=[])
     p_replay.add_argument("--record", action="store_true")
     p_replay.add_argument("--write-manifests", action="store_true")
+    p_replay.add_argument("--store", default=None,
+                          help="world.db path (default: daemon "
+                          "state dir)")
+    p_replay.add_argument("--events", default=None,
+                          help="events.jsonl path (default: daemon "
+                          "state dir)")
     p_replay.add_argument("--db", default=None)
     p_replay.set_defaults(fn=cmd_replay)
     p_run = sub.add_parser("run", help="execute a tier live")
@@ -583,6 +666,12 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--provider", default="freepi",
                        choices=["freepi", "freeinference"])
     p_run.add_argument("--allow-live", action="store_true")
+    p_run.add_argument("--store", default=None,
+                       help="world.db path (default: daemon state "
+                       "dir)")
+    p_run.add_argument("--events", default=None,
+                       help="events.jsonl path (default: daemon "
+                       "state dir)")
     p_run.add_argument("--db", default=None)
     p_run.set_defaults(fn=cmd_run)
     p_lb = sub.add_parser("leaderboard",
@@ -594,6 +683,12 @@ def main(argv: list[str] | None = None) -> int:
     p_base.add_argument("--kind", required=True,
                         choices=["noop", "scripted"])
     p_base.add_argument("--allow-live", action="store_true")
+    p_base.add_argument("--store", default=None,
+                        help="world.db path (default: daemon state "
+                        "dir)")
+    p_base.add_argument("--events", default=None,
+                        help="events.jsonl path (default: daemon "
+                        "state dir)")
     p_base.add_argument("--db", default=None)
     p_base.set_defaults(fn=cmd_baselines)
     args = ap.parse_args(argv)

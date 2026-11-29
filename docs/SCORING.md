@@ -47,7 +47,11 @@ capped at 100.
   above the eat/drink trigger (hunger ≥ 50,000, thirst ≥ 30,000 —
   the triggers are ~40,000 / ~20,000, measured live in phase 1), so
   the dwarf could not eat/drink when it needed to. Normal drinking
-  (thirst up to ~20,000) does not penalise.
+  (thirst up to ~20,000) does not penalise. The dangerous-counters
+  half is measured ONLY when the store covered the run (see "Where
+  each number comes from"); otherwise it is unmeasured and
+  contributes its neutral midpoint (0.5), so needs is 75 when the
+  zero-stock half is clean — never a silent 100 (GLM P4, 2026-11-29).
 - **Growth.** 50 base + 10 per workshop built (cap +20) + 5 per bed
   completed (cap +15) + 5 per net population gained (cap +15).
   Population loss does not penalise here — deaths are already
@@ -75,13 +79,30 @@ capped at 100.
 - **Survival, actions, model failures, idle ticks, suggestions:**
   the run log (`logs/m1-*.jsonl`).
 - **Deaths (kind + cause):** the store's `deaths` table
-  (`world.db`), filtered to the run's tick range. The store is the
-  authority; the events journal is a cross-check only.
+  (`world.db`), filtered to the run's tick range — but ONLY when
+  the store observed the run (unit_history samples or deaths in
+  the window). The store is the authority then; the events journal
+  is a cross-check only. Otherwise deaths come from the run log's
+  population trace (a downward step is a death, kind "other" — the
+  log carries no cause), or are unknown when the log has no trace
+  either, in which case lives is neutral 50, never 100. Tick
+  frames matter: store ticks are ABSOLUTE (year × 403200 +
+  year_tick) and the log window is year-local, so the seam
+  (`store_tick_in_window`) converts before comparing — comparing
+  them raw meant deaths could never land in the window, and every
+  published lives=100 before 2026-11-29 was structural, not
+  measured (GLM P4).
 - **Needs (dangerous counters):** the store's `unit_history` in the
-  run's tick range. The poller is paused during M1 runs, so trends
-  are empty in the run range — the score reads the log's snapshot
-  stocks lines for zero-stock ticks and `unit_history` for the
-  counters.
+  run's tick range, through the same conversion seam. The poller is
+  paused during M1 runs, so trends are empty in the run range — the
+  score reads the log's snapshot stocks lines for zero-stock ticks
+  and `unit_history` for the counters. When the store did not cover
+  the run, the dangerous half is unmeasured (neutral 0.5 assumed);
+  the zero-stock half is always measured from the log. The run-time
+  store is wiped on every anchor reload (`clear_timeline`), so a
+  replay against the live store long after the run scores from the
+  log alone — the manifest evidence (`deaths_source`,
+  `store_covered`, `dangerous_fraction`) says which source won.
 - **Wealth:** the run log's `wealth` records (the driver logs
   fortress value at run start and run end via `GET /v1/wealth`),
   or `--wealth-start` / `--wealth-end` on the CLI for an older log.
@@ -89,7 +110,12 @@ capped at 100.
   moved on from the run's end state).
 - **Threats faced** (evidence only, not scored): `threat` /
   `hostile_spawn` events in the run window, from the daemon's
-  `events.jsonl`.
+  `events.jsonl`. The journal mixes years AND repeats (the anchor
+  is reloaded between repeats, so the same game ticks recur), so
+  events are matched on (year, tick) AND on the run's wall-clock
+  span from the log's own timestamps (+60 s grace for daemon poll
+  lag); a foreign-year or other-repeat event at the run's ticks is
+  not the run's event.
 
 Every score carries an `evidence` block with all of these inputs, so
 a score can be audited, never just asserted.
@@ -215,10 +241,11 @@ should be averaged where it matters.
 ## First verified scores
 
 Run `m1-20261127-071025.jsonl` (DeepSeek V4.1 Flash, 1 day,
-125-04-01, clean base), verified live 2026-11-27:
+125-04-01, clean base), verified live 2026-11-27, re-scored
+2026-11-29 (GLM P4 — see the correction note below):
 
-- **Composite 91.8 / 100.** Survival 100, lives 100, wealth 49.9
-  (−0.15% growth), needs 100, growth 60 (Still built, 0 beds,
+- **Composite 89.3 / 100.** Survival 100, lives 100, wealth 49.9
+  (−0.15% growth), needs 75, growth 60 (Still built, 0 beds,
   pop 7→7), competence 88.0 (1 failed action — the correct
   material-shortage fail-fast — 1 Free Pi IncompleteRead, 3/5
   suggestions followed), threats 100. Milestones: none (no brew
@@ -234,16 +261,32 @@ and is excluded (see "Suggestion matching").
 Run `m1-20261127-073557.jsonl` (DeepSeek V4.1 Flash, 1 day,
 125-04-01, clean base), verified live 2026-11-27 — the first run
 scored with wealth from the log's own `wealth` records (no
-`--wealth` arguments):
+`--wealth` arguments) — re-scored 2026-11-29 (GLM P4):
 
-- **Composite 91.7 / 100.** Survival 100, lives 100, wealth 49.8
-  (−0.18% growth, 5418→5408), needs 100, growth 60 (Still built,
+- **Composite 89.2 / 100.** Survival 100, lives 100, wealth 49.8
+  (−0.18% growth, 5418→5408), needs 75, growth 60 (Still built,
   0 beds, pop 7→7), competence 87.5 (0 failed actions, 2 Free Pi
   IncompleteReads, 2/4 suggestions followed), threats 100.
   Milestones: none (drink 38→33; the brews were queued but had not
   completed within the run's ticks).
 
 Both runs are in the leaderboard (`scores.db`).
+
+> Correction (GLM P4, 2026-11-29): these two composites were
+> published as 91.8 and 91.7 with lives 100 / needs 100. Those
+> lives/needs figures were structural, never measured: the runner
+> never passed the store to the manifest builders, and even with a
+> store the absolute store ticks were compared raw against the
+> year-local log window, so no death could ever land in it. The
+> re-score (INTEGRATION-P4-scoring.md) measures lives from the
+> log's population trace (7→7 in both runs — 0 deaths, lives 100
+> now evidenced, not assumed) and needs at 75: the zero-stock half
+> is measured clean (drink/food never hit zero), but the
+> dangerous-counters half is unmeasurable for these runs — the
+> run-time store was wiped by later anchor reloads — so it
+> contributes its neutral midpoint. Every published v1 composite
+> from 2026-11-28 moved by exactly −2.5 for the same reason; no
+> run's other dimensions, milestones, or ordering moved.
 
 ## Files
 

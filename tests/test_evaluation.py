@@ -189,7 +189,9 @@ class TestManifest(unittest.TestCase):
             m["efficiency"]["wall_clock_s_per_day"], 97.0)
         self.assertEqual(m["efficiency"]["cost_usd"], 0.0)
         # The score is embedded so it can be recomputed.
-        self.assertAlmostEqual(m["score_v1"]["composite"], 96.2,
+        # 93.7, not 96.2: GLM P4 — the synthetic log has no store
+        # coverage, so needs is 75 (dangerous half unmeasured).
+        self.assertAlmostEqual(m["score_v1"]["composite"], 93.7,
                                places=1)
 
     def test_manifest_with_model_call_records(self):
@@ -218,7 +220,7 @@ class TestManifest(unittest.TestCase):
                                     tier="day", repeat=1)
             loaded = ev.load_manifest(out)
         self.assertEqual(loaded["scenario_id"], "S0")
-        self.assertEqual(loaded["score_v1"]["composite"], 96.2)
+        self.assertEqual(loaded["score_v1"]["composite"], 93.7)
 
 
 class TestScoreV2(unittest.TestCase):
@@ -257,7 +259,7 @@ class TestScoreV2(unittest.TestCase):
         self.assertIsNone(v2["dimensions_v2"]["economy"])
         self.assertIsNone(v2["dimensions_v2"]["defense"])
         self.assertIsNone(v2["dimensions_v2"]["diplomacy"])
-        self.assertEqual(v2["composite_v1"], 96.2)
+        self.assertEqual(v2["composite_v1"], 93.7)
 
     def test_composite_v2_full(self):
         dims = dict(WEIGHTS_V2)
@@ -533,7 +535,7 @@ class TestEvalRunCLI(unittest.TestCase):
                     str(log2), "--record", "--db", str(db)])
             self.assertEqual(rc, 0)
             out = buf.getvalue()
-            self.assertIn("median composite: 96.2", out)
+            self.assertIn("median composite: 93.7", out)
             self.assertIn("survival rate: 100%", out)
             lb = Leaderboard(db)
             self.assertEqual(len(lb.list_eval()), 2)
@@ -1159,7 +1161,7 @@ class TestRunSummary(unittest.TestCase):
             events = self._events(tmp)
             s = run_summary(log, events_path=events)
         self.assertEqual(s["model"], "deepseek-v4.1-flash")
-        self.assertEqual(s["score"]["composite"], 96.2)
+        self.assertEqual(s["score"]["composite"], 93.7)
         self.assertEqual(s["dwarves"]["start"], 7)
         self.assertEqual(s["dwarves"]["end"], 7)
         self.assertEqual(s["dwarves"]["arrived"], 1)
@@ -1209,7 +1211,12 @@ class TestRunSummary(unittest.TestCase):
         self.assertEqual(s["dwarves"]["arrived"], None)
         self.assertIsNone(s["units_killed"]["total_unit_deaths"])
         self.assertEqual(s["jobs"]["completed_total"], 0)
-        self.assertIn("deaths", s["not_recorded"])
+        # GLM P4: deaths now come from the log's population trace
+        # (7 -> 7), so they are recorded, not "not recorded";
+        # only arrivals/departures still need the journal.
+        self.assertNotIn("deaths", s["not_recorded"])
+        self.assertEqual(s["score"]["evidence"]["deaths_source"],
+                         "log")
         self.assertIn("arrivals_departures", s["not_recorded"])
 
     def test_format_run_summary(self):
@@ -1221,7 +1228,7 @@ class TestRunSummary(unittest.TestCase):
             s = run_summary(log, events_path=self._events(tmp))
             text = format_run_summary(s)
         self.assertIn("Run summary — deepseek-v4.1-flash", text)
-        self.assertIn("Score: 96.2/100", text)
+        self.assertIn("Score: 93.7/100", text)
         self.assertIn("Dwarves: 7 -> 7 (1 arrived, 0 died, 0 left)",
                       text)
         self.assertIn("Buildings created: Still x1", text)
@@ -1234,7 +1241,7 @@ class TestRunSummary(unittest.TestCase):
             log = _synthetic_log(tmp)
             m = build_manifest(log, events_path=self._events(tmp))
         self.assertIn("run_summary", m)
-        self.assertEqual(m["run_summary"]["score"]["composite"], 96.2)
+        self.assertEqual(m["run_summary"]["score"]["composite"], 93.7)
         self.assertEqual(
             m["run_summary"]["buildings"]["workshops_by_kind"],
             {"Still": 1})

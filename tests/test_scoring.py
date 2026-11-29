@@ -429,7 +429,12 @@ class TestComputeScore(unittest.TestCase):
             self.assertEqual(score.dimensions["lives"], 100.0)
             self.assertAlmostEqual(score.dimensions["wealth"], 49.85,
                                    places=1)
-            self.assertEqual(score.dimensions["needs"], 100.0)
+            # Needs is 75, not 100: the empty FakeStore has no
+            # unit_history coverage, so the dangerous-counters half
+            # is unmeasured (neutral 0.5 assumed) while the
+            # zero-stock half is measured clean from the log
+            # (GLM P4: the old 100 was structural, not measured).
+            self.assertEqual(score.dimensions["needs"], 75.0)
             self.assertEqual(score.dimensions["growth"], 60.0)
             # 1 failed action, 1 model failure, 3/4 suggestions
             # followed (the tick-6 snapshot is the run's final one:
@@ -438,13 +443,22 @@ class TestComputeScore(unittest.TestCase):
             self.assertEqual(score.dimensions["competence"], 88.75)
             self.assertEqual(score.dimensions["threats"], 100.0)
             self.assertEqual(score.milestones, set())
-            self.assertAlmostEqual(score.composite, 91.86, places=2)
+            self.assertAlmostEqual(score.composite, 89.36, places=2)
             self.assertEqual(score.evidence["wealth_start"], 5418)
             self.assertEqual(score.evidence["wealth_end"], 5410)
             self.assertEqual(score.evidence["drink_start"], 38)
             self.assertEqual(score.evidence["drink_end"], 34)
             self.assertEqual(score.evidence["suggestions_matched"], 3)
             self.assertEqual(score.evidence["suggestions_total"], 4)
+            # The empty store did not observe the run: deaths come
+            # from the log's population trace (7 -> 7, no deaths).
+            self.assertEqual(score.evidence["deaths_source"], "log")
+            self.assertEqual(score.evidence["store_supplied"], True)
+            self.assertEqual(score.evidence["store_covered"], False)
+            self.assertIsNone(
+                score.evidence["dangerous_fraction"])
+            self.assertEqual(
+                score.evidence["dangerous_fraction_assumed"], 0.5)
 
     def test_score_with_death(self):
         with tempfile.TemporaryDirectory() as d:
@@ -459,11 +473,240 @@ class TestComputeScore(unittest.TestCase):
                              "preventable")
 
     def test_score_without_store(self):
+        # GLM P4: with no store, lives must come from the log's
+        # population trace (7 -> 7 here, so 100 — measured, not
+        # structural), and needs must NOT claim 100: the
+        # zero-stock half is measured clean from the log, but the
+        # dangerous-counters half is unmeasured (neutral 0.5),
+        # so needs is 75 and the evidence says why.
         with tempfile.TemporaryDirectory() as d:
             p = _synthetic_log(Path(d))
             score = scoring.compute_score(p, store=None)
             self.assertEqual(score.dimensions["lives"], 100.0)
+            self.assertEqual(score.dimensions["needs"], 75.0)
+            self.assertEqual(score.evidence["deaths_source"], "log")
+            self.assertEqual(score.evidence["store_supplied"], False)
+            self.assertIsNone(
+                score.evidence["dangerous_fraction"])
+            self.assertEqual(
+                score.evidence["dangerous_fraction_assumed"], 0.5)
+            self.assertIn("population trace",
+                          score.evidence["deaths_basis"])
+
+
+def _log_with_pops(tmp: Path, pops: list[int],
+                    date: str = "125-04-01",
+                    start_tick: int = 101323,
+                    end_tick: int = 102523,
+                    run_end_tick: int | None = None) -> Path:
+    """A minimal one-day log whose snapshots carry the given
+    citizen counts in order (plus diary start/end counts)."""
+    recs: list[dict] = [
+        {"kind": "run_start", "days": 1.0, "window": 150,
+         "model": "deepseek-v4.1-flash", "mock": False},
+        {"kind": "diary_citizens", "when": "start",
+         "count": pops[0]},
+        {"kind": "start_tick", "start_tick": start_tick,
+         "end_tick": end_tick, "date": date},
+    ]
+    for i, pop in enumerate(pops, start=1):
+        recs.append({
+            "kind": "snapshot", "tick_no": i,
+            "text": (f"Population: {pop} citizens.\n"
+                     "Stocks: drink 38, food 32, wood 124."),
+            "suggestion": ""})
+    recs.append({"kind": "diary_citizens", "when": "end",
+                 "count": pops[-1]})
+    recs.append({"kind": "run_end", "reason": "day complete",
+                 "tick": (run_end_tick if run_end_tick is not None
+                          else end_tick + 124),
+                 "end_tick": end_tick,
+                 "actions_taken": 0, "idle_ticks": 0})
+    p = tmp / "m1-pops.jsonl"
+    p.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+    return p
+
+
+def _boundary_log(tmp: Path) -> Path:
+    """A one-day run crossing the year boundary: starts at
+    year_tick 402900 (125-12-28), ends at unwrapped 404100;
+    the run_end tick wraps to 300 (year 126)."""
+    return _log_with_pops(tmp, [7, 7, 7], date="125-12-28",
+                          start_tick=402900, end_tick=404100,
+                          run_end_tick=300)
+
+
+class TestTickConversion(unittest.TestCase):
+    def test_run_local_tick(self):
+        # Absolute -> year-local; bare year_ticks pass through.
+        self.assertEqual(scoring.run_local_tick(125 * 403200
+                                                + 102000), 102000)
+        self.assertEqual(scoring.run_local_tick(102000), 102000)
+        self.assertEqual(scoring.run_local_tick(403200), 0)
+        with self.assertRaises(TypeError):
+            scoring.run_local_tick("102000")
+        with self.assertRaises(TypeError):
+            scoring.run_local_tick(True)
+
+    def test_run_year_from_date(self):
+        self.assertEqual(scoring.run_year_from_date("125-04-01"),
+                         125)
+        self.assertIsNone(scoring.run_year_from_date("yesterday"))
+        self.assertIsNone(scoring.run_year_from_date(""))
+        self.assertIsNone(scoring.run_year_from_date(None))
+        self.assertIsNone(scoring.run_year_from_date(125))
+        self.assertIsNone(scoring.run_year_from_date("0-04-01"))
+
+    def test_store_tick_in_window_absolute_path(self):
+        # The GLM P4 regression, at unit level: an ABSOLUTE store
+        # tick lands in the year-local window when the run year
+        # is known.
+        self.assertTrue(scoring.store_tick_in_window(
+            125 * 403200 + 102000, 101323, 102523, 125))
+        self.assertFalse(scoring.store_tick_in_window(
+            125 * 403200 + 101000, 101323, 102523, 125))
+        self.assertFalse(scoring.store_tick_in_window(
+            125 * 403200 + 103000, 101323, 102523, 125))
+        # Same year_tick, PREVIOUS year: must NOT match (the
+        # naive modulo comparison would count it).
+        self.assertFalse(scoring.store_tick_in_window(
+            124 * 403200 + 102000, 101323, 102523, 125))
+        # Legacy bare year_tick: read as the run year's tick.
+        self.assertTrue(scoring.store_tick_in_window(
+            102000, 101323, 102523, 125))
+        self.assertFalse(scoring.store_tick_in_window(
+            101000, 101323, 102523, 125))
+        # Non-int ticks never match, never raise.
+        self.assertFalse(scoring.store_tick_in_window(
+            "102000", 101323, 102523, 125))
+        self.assertFalse(scoring.store_tick_in_window(
+            None, 101323, 102523, 125))
+
+    def test_store_tick_in_window_modulo_fallback(self):
+        # No parseable date: the year-local fallback still
+        # counts an absolute tick in-window.
+        self.assertTrue(scoring.store_tick_in_window(
+            125 * 403200 + 102000, 101323, 102523, None))
+        self.assertFalse(scoring.store_tick_in_window(
+            125 * 403200 + 101000, 101323, 102523, None))
+
+    def test_year_boundary_run(self):
+        # A run crossing New Year: the store death just past the
+        # boundary (year 126, year_tick 300) counts; the death
+        # just before the window does not; and days_lasted uses
+        # the unwrapped end tick (0.5 days, not 0).
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            log = _boundary_log(tmp)
+            death_tick = 126 * 403200 + 300
+            store = FakeStore(deaths=[{
+                "unit_id": 5407, "tick": death_tick,
+                "cause": "died of thirst", "history_ref": ""}])
+            score = scoring.compute_score(log, store=store)
+            self.assertEqual(len(score.evidence["deaths"]), 1)
+            self.assertEqual(score.dimensions["lives"], 60.0)
+            self.assertEqual(score.evidence["days_lasted"], 0.5)
+            self.assertEqual(score.dimensions["survival"], 50.0)
+            # Same log, death just before the window: not counted.
+            before = FakeStore(deaths=[{
+                "unit_id": 5407, "tick": 125 * 403200 + 402800,
+                "cause": "died of thirst", "history_ref": ""}])
+            score2 = scoring.compute_score(log, store=before)
+            self.assertEqual(score2.evidence["deaths"], [])
+            self.assertEqual(score2.dimensions["lives"], 100.0)
+
+    def test_absolute_death_counts_in_normal_run(self):
+        # The headline regression: a death recorded at an
+        # ABSOLUTE store tick in an ordinary 1-day run must land
+        # in the window (the old code compared it raw against
+        # the year-local window and never saw it).
+        with tempfile.TemporaryDirectory() as d:
+            p = _synthetic_log(Path(d))
+            store = FakeStore(deaths=[{
+                "unit_id": 5407, "tick": 125 * 403200 + 102000,
+                "cause": "died of thirst", "history_ref": ""}])
+            score = scoring.compute_score(p, store=store)
+            self.assertEqual(len(score.evidence["deaths"]), 1)
+            self.assertEqual(score.dimensions["lives"], 60.0)
+            self.assertEqual(score.evidence["deaths_source"],
+                             "store")
+
+
+class TestLogDeathFallback(unittest.TestCase):
+    def test_population_drop_is_a_death(self):
+        # 7 -> 6 across the snapshots: one inferred death, kind
+        # other (-10), source log.
+        with tempfile.TemporaryDirectory() as d:
+            p = _log_with_pops(Path(d), [7, 7, 6, 6])
+            score = scoring.compute_score(p, store=None)
+            self.assertEqual(len(score.evidence["deaths"]), 1)
+            self.assertEqual(score.evidence["deaths"][0]["kind"],
+                             "other")
+            self.assertEqual(score.dimensions["lives"], 90.0)
+            self.assertEqual(score.evidence["deaths_source"], "log")
+
+    def test_two_deaths_in_trace(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = _log_with_pops(Path(d), [7, 5])
+            score = scoring.compute_score(p, store=None)
+            self.assertEqual(len(score.evidence["deaths"]), 2)
+            self.assertEqual(score.dimensions["lives"], 80.0)
+
+    def test_no_trace_means_unknown_not_zero(self):
+        # A log with no population information at all: lives is
+        # neutral 50, not a silent 100.
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            recs = [
+                {"kind": "run_start", "days": 1.0, "window": 150,
+                 "model": "deepseek-v4.1-flash"},
+                {"kind": "start_tick", "start_tick": 101323,
+                 "end_tick": 102523, "date": "125-04-01"},
+                {"kind": "snapshot", "tick_no": 1,
+                 "text": "Stocks: drink 38, food 32.",
+                 "suggestion": ""},
+                {"kind": "run_end", "reason": "day complete",
+                 "tick": 102523, "end_tick": 102523,
+                 "actions_taken": 0, "idle_ticks": 0},
+            ]
+            p = tmp / "m1-notrace.jsonl"
+            p.write_text("\n".join(json.dumps(r) for r in recs)
+                         + "\n")
+            score = scoring.compute_score(p, store=None)
+            self.assertEqual(score.evidence["deaths_source"],
+                             "unknown")
+            self.assertEqual(score.dimensions["lives"], 50.0)
+
+    def test_needs_measured_with_store_coverage(self):
+        # With unit_history in-window below the dangerous
+        # thresholds, needs IS 100 — measured, not assumed.
+        with tempfile.TemporaryDirectory() as d:
+            p = _synthetic_log(Path(d))
+            store = FakeStore(history={
+                5407: [{"tick": 101500, "hunger": 1000,
+                        "thirst": 5000},
+                       {"tick": 102000, "hunger": 2000,
+                        "thirst": 9000}]})
+            score = scoring.compute_score(p, store=store)
             self.assertEqual(score.dimensions["needs"], 100.0)
+            self.assertEqual(
+                score.evidence["dangerous_fraction"], 0.0)
+            self.assertIsNone(
+                score.evidence["dangerous_fraction_assumed"])
+            self.assertEqual(score.evidence["store_covered"], True)
+
+    def test_needs_dangerous_fraction_measured(self):
+        # All sampled citizen-time dangerously thirsty: the
+        # dangerous half costs its full 50.
+        with tempfile.TemporaryDirectory() as d:
+            p = _synthetic_log(Path(d))
+            store = FakeStore(history={
+                5407: [{"tick": 101500, "hunger": 1000,
+                        "thirst": 35000}]})
+            score = scoring.compute_score(p, store=store)
+            self.assertEqual(score.dimensions["needs"], 50.0)
+            self.assertEqual(
+                score.evidence["dangerous_fraction"], 1.0)
 
 
 class TestThreatsFacedDistinct(unittest.TestCase):
@@ -510,6 +753,87 @@ class TestThreatsFacedDistinct(unittest.TestCase):
                                           events_path=events)
             self.assertEqual(score.evidence["threats_faced"], 2)
 
+    def test_foreign_year_events_do_not_count(self):
+        # The journal mixes years: a year-126 threat at the
+        # run's year_ticks is not the run's threat. Same-year
+        # events count; other-year and malformed ones do not.
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            log = _synthetic_log(tmp)
+            events = tmp / "events.jsonl"
+            events.write_text("\n".join([
+                json.dumps({"type": "threat", "tick": 101500,
+                            "year": 126,
+                            "data": {"unit_id": 42}}),
+                json.dumps({"type": "threat", "tick": 101600,
+                            "year": 125,
+                            "data": {"unit_id": 43}}),
+                json.dumps({"type": "threat", "tick": 101700,
+                            "year": "125",
+                            "data": {"unit_id": 44}}),
+                json.dumps({"type": "threat", "tick": 101900,
+                            "year": 0,
+                            "data": {"unit_id": 46}}),
+            ]) + "\n")
+            score = scoring.compute_score(log, store=None,
+                                          events_path=events)
+            # 43 (year 125) + 44 (year "125" is malformed, so the
+            # year filter cannot exclude it — tick filter keeps
+            # it) + 46 (year 0 is unknown — tick filter keeps it);
+            # 42 (year 126) is out.
+            self.assertEqual(score.evidence["threats_faced"], 3)
+
+    def test_other_repeat_events_do_not_count(self):
+        # The anchor is reloaded between repeats, so the SAME
+        # game ticks recur: a threat from another repeat at the
+        # run's ticks is excluded by the log's wall-clock span
+        # (first to last record ts, +60 s grace for daemon poll
+        # lag). An event with no usable `at` still counts on
+        # its tick window alone.
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            log = _synthetic_log(tmp)
+            recs = [json.loads(line)
+                    for line in log.read_text().splitlines()]
+            start = datetime(2026, 11, 28, 11, 16, 45,
+                             tzinfo=timezone.utc)
+            end = datetime(2026, 11, 28, 11, 36, 19,
+                           tzinfo=timezone.utc)
+            step = (end - start) / max(1, len(recs) - 1)
+            for i, r in enumerate(recs):
+                r["ts"] = (start + i * step).isoformat()
+            log.write_text("\n".join(json.dumps(r) for r in recs)
+                           + "\n")
+            base = int(start.timestamp())
+            last = int(end.timestamp())
+            events = tmp / "events.jsonl"
+            events.write_text("\n".join([
+                # In the run's span: counts.
+                json.dumps({"type": "threat", "tick": 101500,
+                            "year": 125, "at": base + 300,
+                            "data": {"unit_id": 42}}),
+                # 25 s after the last log line: poll lag, counts.
+                json.dumps({"type": "threat", "tick": 101600,
+                            "year": 125, "at": last + 25,
+                            "data": {"unit_id": 43}}),
+                # 101 s after: the next repeat's event, excluded.
+                json.dumps({"type": "threat", "tick": 101700,
+                            "year": 125, "at": last + 101,
+                            "data": {"unit_id": 44}}),
+                # Before the run started: the previous repeat's.
+                json.dumps({"type": "threat", "tick": 101800,
+                            "year": 125, "at": base - 60,
+                            "data": {"unit_id": 45}}),
+                # No `at` at all: tick window alone keeps it.
+                json.dumps({"type": "threat", "tick": 101900,
+                            "year": 125,
+                            "data": {"unit_id": 46}}),
+            ]) + "\n")
+            score = scoring.compute_score(log, store=None,
+                                          events_path=events)
+            self.assertEqual(score.evidence["threats_faced"], 3)
+
 
 class TestLeaderboard(unittest.TestCase):
     def test_record_and_list(self):
@@ -522,7 +846,10 @@ class TestLeaderboard(unittest.TestCase):
             rows = lb.list_scores()
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["model"], "deepseek-v4.1-flash")
-            self.assertAlmostEqual(rows[0]["composite"], 91.86,
+            # 89.36, not 91.86: the empty FakeStore has no
+            # unit_history coverage, so needs is 75 (see
+            # test_synthetic_run).
+            self.assertAlmostEqual(rows[0]["composite"], 89.36,
                                    places=2)
             # Re-recording the same log replaces the row, not a dup.
             lb.record(score)

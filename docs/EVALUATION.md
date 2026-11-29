@@ -30,7 +30,7 @@ before it is relied on.
   Cross-machine determinism stays UNVERIFIED.
 - **Phase 3 (suite runner): PARTIAL.** `scripts/eval_run.py`
   exists: `plan`, `replay` (offline, verified on the two real
-  logs: median 91.8, IQR 91.7-91.8, survival 100%), `run`
+  logs: median 89.3, IQR 89.2-89.3, survival 100%), `run`
   (live, gated by --allow-live; refuses non-S0/unverified
   scenarios), `leaderboard`, `baselines` (live, via the
   supervisor reload protocol below). Year tier wired 2026-11-29:
@@ -40,7 +40,14 @@ before it is relied on.
   `scoring.milestones_from_log` at +2 each, cap +10 — the 14
   verified 1-day runs re-scored after the fold, composites
   unchanged (0 of 14 moved). No live suite has run yet;
-  that waits for main-chat scheduling.
+  that waits for main-chat scheduling. Scoring wiring fixed
+  2026-11-29 (GLM P4): `run`, `replay` and `baselines` pass the
+  Store and events journal into the manifest builders
+  (`--store` / `--events`, defaulting to the daemon state dir);
+  before that every published score's lives/needs = 100 was
+  structural, never measured. All 19 manifests + 12 eval rows
+  re-scored (INTEGRATION-P4-scoring.md): every composite −2.5
+  (needs 100 → 75, dangerous half unmeasurable post-hoc).
 - **Phase 4 (v2 metrics): PARTIAL.** Expansion lands now
   (breadth of use from logged actions; both real runs score 12.5,
   crafts only). Economy, defense, diplomacy report None ("not

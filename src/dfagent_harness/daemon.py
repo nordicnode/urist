@@ -1780,20 +1780,32 @@ class Daemon:
         """The planner's gather box, derived from a shrub probe on
         the surface (never the hardcoded GATHER_BOX). The box is the
         11x11 rect around the richest cluster of UNMARKED brewable
-        shrubs at the surface z, scored by unmarked brewable count
-        (tie-breaks: more unmarked shrubs of any kind, then nearest
-        the fort centre) — so the planner gathers where the drink
-        plants actually are instead of re-designating the first
-        shrub in probe order (LP-4, 2026-11-29: the old code anchored
-        on shrubs[0] at min-citizen-z, re-derived identically every
-        tick, and spawned ~11 duplicate designations of the same
-        6 brewable shrubs). Returns None when there are no unmarked
-        brewable shrubs, no shrubs, or the probe fails — the planner
-        then does not gather rather than designating a stale box.
-        The surface z comes from the areas (same source as the dig
-        site); min-citizen-z is only the fallback when the areas are
-        not cached yet (a miner at z170 moved the old box into the
-        hills). A paused read, no game time advances."""
+        shrubs, scored by unmarked brewable count (tie-breaks: more
+        unmarked shrubs of any kind, then nearest the fort centre)
+        — so the planner gathers where the drink plants actually
+        are instead of re-designating the first shrub in probe order
+        (LP-4, 2026-11-29: the old code anchored on shrubs[0] at
+        min-citizen-z, re-derived identically every tick, and
+        spawned ~11 duplicate designations of the same 6 brewable
+        shrubs). Returns None when there are no unmarked brewable
+        shrubs, no shrubs, or the probe fails — the planner then
+        does not gather rather than designating a stale box.
+
+        Ground level: BOTH candidate levels are probed and the
+        richest box wins. The areas' surface_z alone is not
+        trusted: it is pinned by Store.earliest_unit_z, and after a
+        clear_timeline reload the unit_history window starts
+        mid-game, so it pins whatever level a citizen happened to
+        stand on (live 2026-11-29: 170 while the fort lives at 175
+        — all 10 buildings at z175, 389 shrubs at z175 vs 10 at
+        z170). The first candidate is placement_anchor's level
+        (the modal building z — buildings sit on the ground — the
+        same definition placement uses); the second
+        is the areas' surface_z, so a dug-in fort's surface shrubs
+        still win by richness. With no anchor and no areas, the
+        fallback is min-citizen-z. A paused read, no game time
+        advances."""
+        from . import placement as placement_mod
         from .actions import _run_helper
         citizens = (state.get("units") or {}).get("citizens") or []
         if not citizens:
@@ -1801,62 +1813,76 @@ class Daemon:
         cache = getattr(self.server, "spatial_cache", None) \
             if self.server is not None else None
         areas = cache.get("areas") if cache else None
-        surface_z = None
+        centre: Optional[tuple[int, int]] = None
+        levels: list[int] = []
+        try:
+            (cx, cy), anchor_z, _from = placement_mod.placement_anchor(
+                state, areas)
+            centre = (cx, cy)
+            if isinstance(anchor_z, int) and not isinstance(anchor_z, bool):
+                levels.append(anchor_z)
+        except ValueError:
+            pass
         if isinstance(areas, dict):
             z = areas.get("surface_z")
-            if isinstance(z, int) and not isinstance(z, bool):
-                surface_z = z
-        if surface_z is None:
-            surface_z = min(c["pos"][2] for c in citizens if c.get("pos"))
-        try:
-            probe = _run_helper(
-                self.client, "probe_plants.lua",
-                {"x0": 0, "y0": 0, "z0": surface_z,
-                 "x1": 191, "y1": 191, "z1": surface_z,
-                 "kind": "shrub"})
-        except Exception:  # noqa: BLE001 - no box is "no gather"
-            return None
-        shrubs = probe.get("plants") or []
-        # Validate each entry (malformed-input rule): pos 3 ints,
-        # marked a bool, brewable a bool-or-absent. A malformed
-        # entry is skipped, never counted; an absent brewable flag
-        # (old probe) counts as NOT brewable — fail closed.
-        brew: list[tuple[int, int]] = []
-        unmarked: list[tuple[int, int]] = []
-        for p in shrubs:
-            if not isinstance(p, dict):
-                continue
-            pos = p.get("pos")
-            if (not isinstance(pos, (list, tuple)) or len(pos) != 3
-                    or not all(isinstance(v, int)
-                               and not isinstance(v, bool)
-                               for v in pos)):
-                continue
-            if pos[2] != surface_z:
-                continue
-            marked = p.get("marked")
-            if not isinstance(marked, bool):
-                continue
-            if not marked:
-                unmarked.append((pos[0], pos[1]))
-                if p.get("brewable") is True:
-                    brew.append((pos[0], pos[1]))
-        if not brew:
-            return None
-        centre = _fort_centre(areas) if isinstance(areas, dict) else None
+            if (isinstance(z, int) and not isinstance(z, bool)
+                    and z not in levels):
+                levels.append(z)
+        if not levels:
+            zs = [c["pos"][2] for c in citizens if c.get("pos")]
+            if not zs:
+                return None
+            levels.append(min(zs))
+        if centre is None and isinstance(areas, dict):
+            centre = _fort_centre(areas)
         best: Optional[tuple[tuple[int, int, int], tuple[int, ...]]] = None
-        for ax, ay in brew:
-            x0, y0 = max(0, ax - 5), max(0, ay - 5)
-            x1, y1 = min(191, ax + 5), min(191, ay + 5)
-            score = sum(1 for x, y in brew
-                        if x0 <= x <= x1 and y0 <= y <= y1)
-            total = sum(1 for x, y in unmarked
-                        if x0 <= x <= x1 and y0 <= y <= y1)
-            d2 = ((ax - centre[0]) ** 2 + (ay - centre[1]) ** 2
-                  if centre is not None else 0)
-            key = (score, total, -d2)
-            if best is None or key > best[0]:
-                best = (key, (x0, y0, surface_z, x1, y1, surface_z))
+        for surface_z in levels:
+            try:
+                probe = _run_helper(
+                    self.client, "probe_plants.lua",
+                    {"x0": 0, "y0": 0, "z0": surface_z,
+                     "x1": 191, "y1": 191, "z1": surface_z,
+                     "kind": "shrub"})
+            except Exception:  # noqa: BLE001 - no box is "no gather"
+                continue
+            shrubs = probe.get("plants") or []
+            # Validate each entry (malformed-input rule): pos 3
+            # ints, marked a bool, brewable a bool-or-absent. A
+            # malformed entry is skipped, never counted; an absent
+            # brewable flag (old probe) counts as NOT brewable —
+            # fail closed.
+            brew: list[tuple[int, int]] = []
+            unmarked: list[tuple[int, int]] = []
+            for p in shrubs:
+                if not isinstance(p, dict):
+                    continue
+                pos = p.get("pos")
+                if (not isinstance(pos, (list, tuple)) or len(pos) != 3
+                        or not all(isinstance(v, int)
+                                   and not isinstance(v, bool)
+                                   for v in pos)):
+                    continue
+                if pos[2] != surface_z:
+                    continue
+                marked = p.get("marked")
+                if not isinstance(marked, bool):
+                    continue
+                if not marked:
+                    unmarked.append((pos[0], pos[1]))
+                    if p.get("brewable") is True:
+                        brew.append((pos[0], pos[1]))
+            for ax, ay in brew:
+                x0, y0 = max(0, ax - 5), max(0, ay - 5)
+                x1, y1 = min(191, ax + 5), min(191, ay + 5)
+                score = sum(1 for x, y in brew
+                            if x0 <= x <= x1 and y0 <= y <= y1)
+                total = sum(1 for x, y in unmarked
+                            if x0 <= x <= x1 and y0 <= y <= y1)
+                d2 = ((ax - centre[0]) ** 2 + (ay - centre[1]) ** 2
+                      if centre is not None else 0)
+                key = (score, total, -d2)
+                if best is None or key > best[0]:
+                    best = (key, (x0, y0, surface_z, x1, y1, surface_z))
         return best[1] if best is not None else None
 
     def _nobles(self) -> Optional[dict[str, Any]]:

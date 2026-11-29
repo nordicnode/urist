@@ -1234,10 +1234,14 @@ class HistoryWiringTests(unittest.TestCase):
 
 class GatherBoxTests(unittest.TestCase):
     """_derive_gather_box (LP-4): the richest UNMARKED brewable
-    cluster at the surface z, never the first shrub in probe order,
-    never min-citizen-z, and None when nothing brewable is left
-    unmarked (so the planner skips gather instead of re-designating
-    the same marked box)."""
+    cluster, never the first shrub in probe order, never
+    min-citizen-z, and None when nothing brewable is left unmarked
+    (so the planner skips gather instead of re-designating the
+    same marked box). The ground level comes from
+    placement_anchor (modal building z) first and the areas'
+    surface_z second; both levels are probed and the richest box
+    wins — the areas' surface_z alone is not trusted (live
+    2026-11-29 it pinned z170 while the fort lives at z175)."""
 
     def _daemon(self, tmp):
         cfg = DaemonConfig()
@@ -1260,7 +1264,8 @@ class GatherBoxTests(unittest.TestCase):
 
     def _state(self):
         # A miner at z170 must NOT drag the box down (LP-4): the
-        # surface z comes from the areas, not min-citizen-z.
+        # level comes from placement_anchor (first citizen here —
+        # no buildings in this fixture), not min-citizen-z.
         return {"units": {"citizens": [
             {"pos": [97, 97, 175]}, {"pos": [60, 60, 170]}]}}
 
@@ -1335,18 +1340,62 @@ class GatherBoxTests(unittest.TestCase):
             self.assertEqual(box, (95, 95, 175, 105, 105, 175))
             self._close(daemon)
 
-    def test_no_areas_falls_back_to_min_citizen_z(self):
+    def test_no_areas_anchors_on_first_citizen(self):
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
-            # No server: no areas, so the old min-citizen-z fallback
-            # is the only source — pinned, not preferred.
-            shrubs = [self._shrub(100, 100, z=170)]
+            # No server, no buildings: placement_anchor falls to
+            # the first citizen's z (175), not min-citizen-z (170).
+            shrubs = [self._shrub(100, 100, z=175)]
             with mock.patch("dfagent_harness.actions._run_helper",
                             return_value={"ok": True,
                                           "plants": shrubs}) as run:
                 box = daemon._derive_gather_box(self._state())
-            self.assertEqual(run.call_args[0][2]["z0"], 170)
-            self.assertEqual(box, (95, 95, 170, 105, 105, 170))
+            self.assertEqual(run.call_args[0][2]["z0"], 175)
+            self.assertEqual(box, (95, 95, 175, 105, 105, 175))
+            self._close(daemon)
+
+    def test_both_levels_probed_richest_wins(self):
+        # Live 2026-11-29: buildings at z175, areas surface_z 170
+        # (pinned wrong by the sliding unit_history window). Both
+        # levels are probed and the z175 box — 6 brewables vs 2 —
+        # wins.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(170)
+            state = {"units": {"citizens": [
+                        {"pos": [97, 97, 175]}, {"pos": [60, 60, 170]}]},
+                     "buildings": {"list": [
+                        {"center": [97, 97, 175]},
+                        {"center": [98, 98, 175]},
+                        {"center": [96, 96, 175]}]}}
+
+            def _probe(client, name, params):
+                z = params["z0"]
+                if z == 175:
+                    shrubs = [self._shrub(100, 100), self._shrub(101, 100),
+                              self._shrub(100, 101), self._shrub(101, 101),
+                              self._shrub(102, 100), self._shrub(100, 102)]
+                else:
+                    shrubs = [self._shrub(50, 50, z=170),
+                              self._shrub(51, 50, z=170)]
+                return {"ok": True, "plants": shrubs}
+
+            with mock.patch("dfagent_harness.actions._run_helper",
+                            side_effect=_probe) as run:
+                box = daemon._derive_gather_box(state)
+            probed = sorted(c[0][2]["z0"] for c in run.call_args_list)
+            self.assertEqual(probed, [170, 175])
+            self.assertEqual(box, (95, 95, 175, 105, 105, 175))
+            self._close(daemon)
+
+    def test_no_positions_returns_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = {"units": {"citizens": [{}, {"pos": None}]}}
+            with mock.patch("dfagent_harness.actions._run_helper") as run:
+                self.assertIsNone(daemon._derive_gather_box(state))
+            run.assert_not_called()
             self._close(daemon)
 
 

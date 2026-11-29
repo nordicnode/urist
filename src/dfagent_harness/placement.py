@@ -1105,7 +1105,7 @@ def find_sites(client: DFHackClient,
                height: int,
                centre: tuple[int, int],
                surface_z: int,
-               from_pos: tuple[int, int, int],
+               from_pos: Optional[tuple[int, int, int]],
                limit: int = 5,
                search_radius: int = 20,
                probe_budget: int = 12,
@@ -1151,6 +1151,11 @@ def find_sites(client: DFHackClient,
     is reported in "blocked" with the reason "reachability
     unchecked". The caller must say so explicitly, never silently
     hand the model an unverified site.
+
+    ``from_pos`` may be None (placement_anchor returns None
+    when there are no citizen positions — LP-20: the 0-citizen
+    fort). That is not an error: the search returns no verified
+    sites with reason "reachability_unchecked".
     """
     if kind not in PLACEMENT_KINDS:
         raise ValueError(f"unknown placement kind {kind!r} "

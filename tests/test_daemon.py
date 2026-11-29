@@ -1026,6 +1026,90 @@ class DepotPlanDerivationTests(unittest.TestCase):
             self._close(daemon)
 
 
+class DeriveSitesNoCitizenTests(unittest.TestCase):
+    """LP-20 (2026-11-29): _derive_sites with 0 citizens must
+    complete, not die on list(None). Live, the sole citizen went
+    insane, so dfhack.units.isCitizen no longer counts him and
+    the collect lists 0 citizens; placement_anchor then returns
+    from_pos=None BY DESIGN. The old cache build did
+    list(from_pos) unguarded, killing every planner tick (game
+    frozen at tick 162827) before planner.tick was called."""
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+        daemon.server = mock.Mock()
+        daemon.server.spatial_cache = {
+            "areas": {"surface_z": 175, "areas": []}}
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _state(self):
+        # Buildings present (so the anchor is the building
+        # centroid) but NO citizen positions: the 0-citizen fort.
+        return {"buildings": {"list": [
+            {"center": [97, 97, 175], "type": "Workshop"}]},
+                "units": {"citizens": []}}
+
+    def test_no_citizens_completes_with_from_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            seen: list = []
+
+            def fake_find(client, kind, w, h, centre, z, from_pos,
+                          limit=5, ctx=None, **kwargs):
+                seen.append(from_pos)
+                return {"sites": []}
+
+            with mock.patch(
+                    "dfagent_harness.placement.find_sites",
+                    side_effect=fake_find), \
+                    mock.patch(
+                        "dfagent_harness.sites.derive_sites",
+                        return_value={}):
+                out = daemon._derive_sites(self._state())
+            self.assertIsInstance(out, dict)
+            # The find_sites calls got the None from-point (and
+            # handled it as reachability_unchecked), and the
+            # placement cache carries None instead of crashing.
+            self.assertTrue(seen)
+            self.assertTrue(all(p is None for p in seen))
+            self.assertIsNone(daemon._placement_cache["from"])
+            self._close(daemon)
+
+
+class PlannerLoopTracebackTests(unittest.TestCase):
+    """LP-20 (2026-11-29): a failing _planner_tick must log its
+    traceback in the journal, not just the exception string — the
+    bare "{exc}" hid the failing site and cost a 40-minute
+    hand-diagnosis."""
+
+    def test_tick_failure_logs_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = DaemonConfig(planner_interval=0.02)
+            daemon = Daemon(config=cfg, state_dir=Path(tmp))
+            daemon._pause_guard = lambda: None
+            daemon._planner_tick = mock.Mock(
+                side_effect=RuntimeError("boom-tick-failed"))
+            thread = threading.Thread(target=daemon._planner_loop)
+            thread.start()
+            time.sleep(0.3)
+            daemon._stop.set()
+            thread.join(timeout=5)
+            self.assertFalse(thread.is_alive())
+            details = [e["detail"] for e in
+                       daemon.journal.recent_events(limit=10)
+                       if e["kind"] == "daemon_error"]
+            self.assertTrue(details, "no daemon_error logged")
+            self.assertIn("boom-tick-failed", details[0])
+            self.assertIn("Traceback", details[0])
+            self.assertIn("_planner_tick", details[0])
+            daemon.journal.close()
+            daemon.store.close()
+
+
 class HistoryWiringTests(unittest.TestCase):
     """Fortress history wiring: the season-boundary write, the
     run-end partial write, and the evidence each record is built

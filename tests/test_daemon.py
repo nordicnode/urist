@@ -1005,6 +1005,27 @@ class HistoryWiringTests(unittest.TestCase):
             self.assertEqual(record["population"]["start"], 9)
             self._close(daemon)
 
+    def test_partial_write_on_stop_after_sigterm_flag(self):
+        # Regression (live 2026-11-29): the SIGTERM handler sets
+        # _stop BEFORE stop() runs, so guarding stop() on _stop
+        # made every SIGTERM shutdown return early — no partial
+        # record, no shutdown quicksave, no daemon_stopped (count
+        # 0 across 162 starts). stop() must run its cleanup even
+        # when _stop is already set.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            summer = self._state(125, 150000, 64, 93, 86, 10)
+            daemon._write_season_if_ended(summer)
+            daemon._last_full_state = summer
+            daemon._stop.set()  # as the SIGTERM handler does
+            daemon.stop()
+            record = read_season_record(Path(tmp), 125, "Summer")
+            self.assertIsNotNone(record)
+            self.assertTrue(record["partial"])
+            # And stop() is still idempotent: a second call is a
+            # no-op, not a second write.
+            daemon.stop()
+
     def test_partial_write_on_stop(self):
         # The run-end partial record for the current season, from
         # the last full collect; a later boundary write replaces it.

@@ -480,6 +480,15 @@ class Daemon:
         self._deaths_recorded: set[int] = set()
         self.server = None
         self._stop = threading.Event()
+        # stop() idempotency, separate from _stop: the SIGTERM
+        # handler sets _stop BEFORE stop() runs (dfh.py _handle),
+        # so guarding stop() on _stop made every SIGTERM shutdown
+        # return early and skip the cleanup (history partial
+        # record, shutdown quicksave, daemon_stopped) — observed
+        # live 2026-11-29: daemon_stopped count 0 across 162
+        # starts, no history dir after a restart. _stopped is set
+        # only by stop() itself.
+        self._stopped = False
         self._planner_thread: Optional[threading.Thread] = None
         # The loop state persists across restarts (DaemonConfig.
         # loop_paused): a restart must not silently reset the loop
@@ -640,8 +649,9 @@ class Daemon:
     def stop(self) -> None:
         """Graceful shutdown: stop the planner + poller, drain once,
         flush the journal, close the server and the RPC connection."""
-        if self._stop.is_set():
+        if self._stopped:
             return
+        self._stopped = True
         self._stop.set()
         # Fortress history (wiring point 2): the run-end partial
         # record for the current season, from the last full collect.

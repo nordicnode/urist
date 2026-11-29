@@ -15,6 +15,7 @@ from dfagent_harness.assembler import (TokenAccountant, _attention_items,  # noq
                                        _buildings,
                                        _stocks, assemble,
                                        sample_daily, suggest)
+from dfagent_harness.clock import absolute_tick  # noqa: E402
 from dfagent_harness.store import Store, TICKS_PER_DAY  # noqa: E402
 
 
@@ -327,9 +328,11 @@ class TestAssemble(unittest.TestCase):
         self.assertNotIn("0 buildings", snap["text"])
 
     def test_stocks_burn_rate_from_trends(self):
-        # Drink falls 2/day for 7 days in the Store.
+        # Drink falls 2/day for 7 days in the Store. LP-14: the
+        # Store holds absolute ticks, so the seeds are absolute.
         for i, v in enumerate([23, 21, 19, 17, 15, 13, 11, 9]):
-            self.store.sample_trend(i * TICKS_PER_DAY, "drink", v)
+            self.store.sample_trend(
+                absolute_tick(125, i * TICKS_PER_DAY), "drink", v)
         state = _state()
         state["status"] = dict(state["status"])
         state["status"]["year_tick"] = 7 * TICKS_PER_DAY
@@ -701,7 +704,8 @@ class TestSampleDaily(unittest.TestCase):
         self.assertTrue(sample_daily(state2, self.store))
         pts = self.store.trend_samples("drink")
         self.assertEqual(len(pts), 1)
-        self.assertEqual(pts[0][0], 85 * TICKS_PER_DAY)
+        self.assertEqual(pts[0][0],
+                         absolute_tick(125, 85 * TICKS_PER_DAY))
 
     def test_sample_daily_gate_uses_any_metric(self):
         # Table 4 row 1: when the stocks section fails, no drink
@@ -711,7 +715,8 @@ class TestSampleDaily(unittest.TestCase):
         state = _state()
         state["status"] = dict(state["status"])
         tick = state["status"]["year_tick"]
-        self.store.sample_trend(tick, "food", 25)
+        self.store.sample_trend(
+            absolute_tick(state["status"]["year"], tick), "food", 25)
         # The stocks section failed: no drink value this tick.
         state["stocks"] = dict(state["stocks"])
         del state["stocks"]["drink_units"]
@@ -725,8 +730,9 @@ class TestSampleDaily(unittest.TestCase):
         state["status"] = dict(state["status"])
         state["status"]["year_tick"] = 200 * TICKS_PER_DAY
         self.assertTrue(sample_daily(state, self.store))
-        self.store.record_death(200 * TICKS_PER_DAY, 100,
-                                "died of thirst")
+        self.store.record_death(
+            absolute_tick(125, 200 * TICKS_PER_DAY), 100,
+            "died of thirst")
         self.assertEqual(len(self.store.unit_history(100)), 1)
         self.assertEqual(len(self.store.deaths()), 1)
         state2 = _state()
@@ -736,7 +742,7 @@ class TestSampleDaily(unittest.TestCase):
         self.assertEqual(len(self.store.unit_history(100)), 1)
         self.assertEqual(
             self.store.unit_history(100)[0]["tick"],
-            85 * TICKS_PER_DAY)
+            absolute_tick(125, 85 * TICKS_PER_DAY))
         self.assertEqual(self.store.deaths(), [])
 
 

@@ -43,8 +43,10 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from .attention import build_attention
+from .clock import (absolute_tick_from_state,
+                    absolute_tick_from_status, sample_decision)
 from .spatial import estimate_tokens
-from .store import Store, TICKS_PER_DAY
+from .store import Store
 
 __all__ = [
     "TokenAccountant", "assemble", "suggest", "sample_daily",
@@ -1076,6 +1078,15 @@ def assemble(state: dict[str, Any],
     status = state.get("status") or {}
     tick = status.get("year_tick")
     tick = tick if isinstance(tick, int) else 0
+    # LP-14: the burn-rate windows run on the ABSOLUTE tick, not
+    # the year tick — a year_tick window excludes last year's rows
+    # for the first week of each year and the stocks section prints
+    # no burn rate every January. One computation, used by both
+    # trends_dict and _stocks (never two different conversions).
+    # None when the clock is unparseable: trends_dict degrades to
+    # {} and _stocks skips its burn-rate lines (its isinstance
+    # guard), never a crash.
+    abs_tick = absolute_tick_from_status(status)
 
     # The attention items are computed once and shared by the
     # attention section and the suggestion. Always built — the
@@ -1086,13 +1097,13 @@ def assemble(state: dict[str, Any],
     # items agree with the trend decisions.
     att_items = build_attention(
         state, detector, surface_z=surface_z, loops=loops,
-        trends=trends_dict(store, tick, state.get("stocks")),
+        trends=trends_dict(store, abs_tick, state.get("stocks")),
         ghosts=ghosts)
     att_text, att_short = _attention_items(att_items)
     header_text, header_short = _header(state)
     goals_text, goals_short = _goals(goals)
     status_text, status_short = _status(state)
-    stocks_text, stocks_short = _stocks(state, store, tick)
+    stocks_text, stocks_short = _stocks(state, store, abs_tick)
     materials_text, materials_short = _materials(state)
     units_text, units_short = _units(state)
     entities_text, entities_short = _entities(state)
@@ -1257,16 +1268,20 @@ def _areas_compact(areas: Optional[list[dict[str, Any]]],
 def sample_daily(state: dict[str, Any], store: Store) -> bool:
     """Sample trends + unit history once per in-game day.
 
-    Called every tick; samples only when the day number
-    (year_tick // 1200) has advanced past the last sampled day.
-    Returns True when a sample was taken. Metrics: drink, food,
-    wood, stone, population. Unit history: one row per citizen.
+    Called every tick; samples only when the absolute day number
+    has advanced past the last sampled day (LP-14: the clock is
+    the ABSOLUTE tick, ``year * 403200 + year_tick`` — the old
+    year_tick comparison fired the reload check at EVERY year
+    boundary, when the year tick wraps 403199 -> 0, and
+    ``Store.clear_timeline`` wiped trends, unit history and
+    deaths). Returns True when a sample was taken. Metrics:
+    drink, food, wood, stone, population. Unit history: one row
+    per citizen. An unparseable clock samples nothing and clears
+    nothing (fail closed — never wipe on bad input).
     """
-    status = state.get("status") or {}
-    tick = status.get("year_tick")
-    if not isinstance(tick, int):
+    now = absolute_tick_from_state(state)
+    if now is None:
         return False
-    day = tick // TICKS_PER_DAY
     # Reload check: if the current tick is BEHIND the last sampled
     # tick, the game was reloaded to an earlier save and the old
     # timeline is dead. Its samples would corrupt every burn rate
@@ -1279,11 +1294,16 @@ def sample_daily(state: dict[str, Any], store: Store) -> bool:
     # (2026-11-27, external review Table 4 row 8: clearing only
     # the trends left the dead timeline's unit history and deaths
     # behind, so post-reload death diagnosis read future samples
-    # from a timeline the fort no longer has).
+    # from a timeline the fort no longer has). The year boundary
+    # is NOT a reload: the absolute tick keeps moving forward
+    # across it (LP-14).
     last = store.latest_sample_tick()
-    if last is not None and tick < last:
+    decision = sample_decision(last, now)
+    if decision == "reload":
         store.clear_timeline()
         last = None
+    elif decision == "skip":
+        return False
     # The last sampled day is the max trend tick across ALL
     # metrics, not drink alone (2026-11-27, external review Table
     # 4 row 1): if the stocks section fails, no drink sample
@@ -1291,8 +1311,7 @@ def sample_daily(state: dict[str, Any], store: Store) -> bool:
     # rewrites every tick, trends grow unbounded, and the per-day
     # diary write fires every tick. Any metric landing proves a
     # sample was taken that day.
-    if last is not None and last // TICKS_PER_DAY >= day:
-        return False
+    status = state.get("status") or {}
     stocks = state.get("stocks") or {}
     units = state.get("units") or {}
     citizens = units.get("citizens") or []
@@ -1306,11 +1325,11 @@ def sample_daily(state: dict[str, Any], store: Store) -> bool:
     }
     for metric, val in metrics.items():
         if isinstance(val, (int, float)):
-            store.sample_trend(tick, metric, float(val))
+            store.sample_trend(now, metric, float(val))
     # One sample per citizen (dwarves.record_citizens is the single
     # mapping from a live citizen record to a Store sample — the
     # diary write uses the same function to capture the run-end
     # state, since no samples are taken while the loop is paused).
     from .dwarves import record_citizens
-    record_citizens(store, tick, citizens)
+    record_citizens(store, now, citizens)
     return True

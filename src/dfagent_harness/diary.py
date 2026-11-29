@@ -30,6 +30,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .clock import year_tick_of
 from .day_events import read_day_events, read_workshop_map
 from .dwarves import (FEATURE_THRESHOLD, JOB_VERBS,
                       diff_unit_samples, dwarf_record, job_words,
@@ -550,19 +551,24 @@ def build_daily_summary(store: Any, journal: Any,
     # sample inside the day. End = the last sample at or before the
     # next day's start (the next day's sample when the fort has run
     # another day), else the last sample inside the day.
+    # LP-14 form M: Store ticks are absolute; the day bounds are
+    # year-local, so each sample tick is reduced modulo the year
+    # for the bound comparisons (ordering between samples stays
+    # on the raw absolute ticks).
     for metric in ("drink", "food", "wood", "stone", "population"):
         pts = store.trend_samples(metric)
         start = None
         end = None
         for tick, val in pts:
-            if tick <= first and (start is None or tick > start[0]):
+            yt = year_tick_of(tick)
+            if yt <= first and (start is None or tick > start[0]):
                 start = (tick, val)
-            if tick <= last + TICKS_PER_DAY and (
+            if yt <= last + TICKS_PER_DAY and (
                     end is None or tick > end[0]):
                 end = (tick, val)
         if start is None:
             for tick, val in pts:
-                if first <= tick <= last:
+                if first <= year_tick_of(tick) <= last:
                     start = (tick, val)
                     break
         if start is not None:
@@ -570,9 +576,11 @@ def build_daily_summary(store: Any, journal: Any,
         if end is not None:
             summary["stocks_end"][metric] = end[1]
     # Deaths in the day, with the Store's diagnosis attached.
+    # LP-14 form M: the Store tick is absolute; reduce it modulo
+    # the year against the year-local day bounds.
     for death in store.deaths():
         tick = death.get("tick")
-        if isinstance(tick, int) and first <= tick <= last:
+        if isinstance(tick, int) and first <= year_tick_of(tick) <= last:
             summary["deaths"].append({
                 "tick": tick, "unit_id": death.get("unit_id"),
                 "cause": death.get("cause"),
@@ -1036,16 +1044,19 @@ def _feed_samples(store: Any, uid: int, first: int, last: int
         t = s.get("tick")
         if not isinstance(t, int):
             continue
-        if t <= last and (curr is None or t > curr["tick"]):
+        # LP-14 form M: Store ticks are absolute; the day bounds
+        # are year-local, so the bound comparisons reduce the tick
+        # modulo the year. Ordering between samples stays raw.
+        if year_tick_of(t) <= last and (curr is None or t > curr["tick"]):
             curr = s
-        if t < first and (prev is None or t > prev["tick"]):
+        if year_tick_of(t) < first and (prev is None or t > prev["tick"]):
             prev = s
     if curr is None:
         return None, None
     if prev is None:
         for s in samples:
             t = s.get("tick")
-            if isinstance(t, int) and first <= t <= last \
+            if isinstance(t, int) and first <= year_tick_of(t) <= last \
                     and s is not curr:
                 if prev is None or t < prev["tick"]:
                     prev = s
@@ -1088,7 +1099,7 @@ def open_threads(store: Any, day_start_tick: int,
     for uid in store.unit_ids():
         samples = [s for s in store.unit_history(uid)
                    if isinstance(s.get("tick"), int)
-                   and s["tick"] <= last]
+                   and year_tick_of(s["tick"]) <= last]
         if not samples:
             continue
         curr = samples[-1]
@@ -1208,7 +1219,7 @@ def open_threads(store: Any, day_start_tick: int,
                 "unit_id": uid,
                 "detail": f"{len(wounds)} wound"
                           f"{'s' if len(wounds) > 1 else ''}",
-                "since": date_str(since, year) if since else None,
+                "since": date_str(year_tick_of(since), year) if since else None,
                 "first_sighting": first_sighting})
         cat = curr.get("stress_category")
         if isinstance(cat, int) and cat != -1 and cat <= 1:
@@ -1221,7 +1232,7 @@ def open_threads(store: Any, day_start_tick: int,
                 "unit_id": uid,
                 "detail": ("at breaking point" if cat == 0
                            else "highly stressed"),
-                "since": date_str(since, year) if since else None,
+                "since": date_str(year_tick_of(since), year) if since else None,
                 "first_sighting": first_sighting})
         mood = curr.get("mood")
         if isinstance(mood, int) and mood != -1:
@@ -1232,7 +1243,7 @@ def open_threads(store: Any, day_start_tick: int,
                 "kind": "strange_mood", "subject": name,
                 "unit_id": uid,
                 "detail": curr.get("mood_name") or "a strange mood",
-                "since": date_str(since, year) if since else None,
+                "since": date_str(year_tick_of(since), year) if since else None,
                 "first_sighting": first_sighting})
         for n in curr.get("needs") or []:
             if not isinstance(n, dict):
@@ -1346,7 +1357,7 @@ def _day_has_full_samples(store: Any, day_start: int) -> bool:
         for s in store.unit_history(uid):
             tick = s.get("tick")
             if (isinstance(tick, int)
-                    and day_start <= tick <= day_end
+                    and day_start <= year_tick_of(tick) <= day_end
                     and _is_full_sample(s)):
                 return True
     return False
@@ -1392,7 +1403,11 @@ def _lite_dwarf_feed(store: Any, day_start: int, population: int,
         prev = None
         for s in samples:
             tick = s.get("tick")
-            if not isinstance(tick, int) or tick > day_end:
+            # LP-14 form M: Store ticks are absolute; the day
+            # bounds are year-local, so the bound comparison
+            # reduces the tick modulo the year. Ordering between
+            # samples stays on the raw absolute ticks.
+            if not isinstance(tick, int) or year_tick_of(tick) > day_end:
                 continue
             if latest is None or tick > latest["tick"]:
                 prev = latest
@@ -1405,7 +1420,7 @@ def _lite_dwarf_feed(store: Any, day_start: int, population: int,
         tick = latest.get("tick")
         if isinstance(tick, int):
             latest_ticks.append(tick)
-            if day_start <= tick <= day_end:
+            if day_start <= year_tick_of(tick) <= day_end:
                 in_day_sampled += 1
                 if latest.get("wounds"):
                     in_day_wounded += 1
@@ -1421,7 +1436,7 @@ def _lite_dwarf_feed(store: Any, day_start: int, population: int,
         full = [s for s in samples
                 if _is_full_sample(s)
                 and isinstance(s.get("tick"), int)
-                and s["tick"] <= day_end]
+                and year_tick_of(s["tick"]) <= day_end]
         name = full[-1].get("name") if full else ""
         if not name:
             unnamed += 1
@@ -1711,7 +1726,7 @@ def build_diary_feed(store: Any, journal: Any,
     sampled_uids = 0
     for uid in store.unit_ids():
         if any(isinstance(s.get("tick"), int)
-               and s["tick"] <= last
+               and year_tick_of(s["tick"]) <= last
                for s in store.unit_history(uid)):
             sampled_uids += 1
     pop = max(pop, sampled_uids)
@@ -1735,7 +1750,7 @@ def build_diary_feed(store: Any, journal: Any,
             feed["no_per_dwarf_samples"] = True
         else:
             record_tick = lite["record_tick"]
-            rec_date = (date_str(record_tick, year)
+            rec_date = (date_str(year_tick_of(record_tick), year)
                         if isinstance(record_tick, int) else None)
             no_record = pop - lite["sampled"]
             unnamed = lite["unnamed"] + max(0, no_record)
@@ -1750,14 +1765,14 @@ def build_diary_feed(store: Any, journal: Any,
                 feed["group_counts"] = []
                 feed["no_per_dwarf_samples"] = True
                 feed["last_dwarf_record_date"] = date_str(
-                    record_tick - lite["span_ticks"], year)
+                    year_tick_of(record_tick - lite["span_ticks"]), year)
                 feed["partial_dwarf_record"] = {
                     "sampled": lite["in_day_sampled"],
                     "wounded": lite["in_day_wounded"]}
                 if unnamed:
                     feed["unnamed_citizens"] = unnamed
             elif isinstance(record_tick, int) \
-                    and last - record_tick > _LITE_STALE_TICKS:
+                    and last - year_tick_of(record_tick) > _LITE_STALE_TICKS:
                 feed["dwarves"] = []
                 feed["group_counts"] = []
                 feed["no_per_dwarf_samples"] = True
@@ -1786,12 +1801,12 @@ def build_diary_feed(store: Any, journal: Any,
             t = s.get("tick")
             if not isinstance(t, int):
                 continue
-            if first <= t <= last:
+            if first <= year_tick_of(t) <= last:
                 if _is_full_sample(s):
                     full_in_day += 1
                 else:
                     lite_in_day += 1
-            if t <= last and (latest_tick is None or t > latest_tick):
+            if year_tick_of(t) <= last and (latest_tick is None or t > latest_tick):
                 latest_tick = t
     feed["coverage"] = {
         **(events.get("coverage") or {}),
@@ -1800,7 +1815,7 @@ def build_diary_feed(store: Any, journal: Any,
             "full_in_day": full_in_day,
             "lite_in_day": lite_in_day,
             "latest_tick": latest_tick,
-            "latest_date": (date_str(latest_tick, year)
+            "latest_date": (date_str(year_tick_of(latest_tick), year)
                             if isinstance(latest_tick, int) else None),
         },
     }
@@ -1859,7 +1874,7 @@ def build_diary_feed(store: Any, journal: Any,
             # day, so the feed does not list them (04-01 listed
             # all three with a future first-recorded date).
             if (not isinstance(first_tick, int)
-                    or first_tick > last):
+                    or year_tick_of(first_tick) > last):
                 continue
             # Not yet named: the name is a detection, not an
             # arrival — a migrant whose name was first recorded
@@ -1878,7 +1893,7 @@ def build_diary_feed(store: Any, journal: Any,
                 "name": known[uid]["name"],
                 "profession": known[uid].get("profession") or "",
                 "first_recorded": (
-                    date_str(first_tick, year)
+                    date_str(year_tick_of(first_tick), year)
                     if isinstance(first_tick, int) else "")})
         if named_missing:
             feed["migrants_named"] = named_missing
@@ -1908,7 +1923,7 @@ def build_diary_feed(store: Any, journal: Any,
     # 06-20 minus 06-13 is 7 days even though the record tick sits
     # part-way through 06-13.
     if isinstance(record_tick, int):
-        rec_day = record_tick // TICKS_PER_DAY
+        rec_day = year_tick_of(record_tick) // TICKS_PER_DAY
         first_day = first // TICKS_PER_DAY
         age = first_day - rec_day
         if age > 0:

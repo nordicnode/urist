@@ -50,8 +50,10 @@ __all__ = ["JournalDeath", "collect_journal_deaths", "missing_deaths",
 class JournalDeath:
     """One death announced on the bus: ``unit_id`` died at ``tick``.
 
-    Frozen and hashable, so a list of them dedupes with a set and
-    compares directly against the Store's ``(unit_id, tick)`` keys.
+    ``tick`` is the ABSOLUTE tick (LP-14): the journal event's
+    year_tick converted with its calendar year. Frozen and
+    hashable, so a list of them dedupes with a set and compares
+    directly against the Store's ``(unit_id, tick)`` keys.
     """
     unit_id: int
     tick: int
@@ -94,8 +96,13 @@ def collect_journal_deaths(path: Path | str) -> list[JournalDeath]:
     included (``type(uid) is int``, not ``isinstance``). Events
     with no ``data`` dict, no ``unit_id`` key, or a missing /
     non-int ``tick`` are skipped: they cannot be attributed or
-    keyed.
+    keyed. LP-14: the returned tick is ABSOLUTE — the event's
+    year_tick converted with its calendar ``year``. An event with
+    no usable year keeps its bare year_tick (a pre-fix-style row,
+    still readable by the year-local readers; the upsert in
+    ``record_death`` makes re-recording it harmless).
     """
+    from .clock import absolute_tick
     out: list[JournalDeath] = []
     seen: set[JournalDeath] = set()
     for event in _iter_journal_events(path):
@@ -114,6 +121,9 @@ def collect_journal_deaths(path: Path | str) -> list[JournalDeath]:
         tick = event.get("tick")
         if type(tick) is not int:
             continue
+        year = event.get("year")
+        if type(year) is int:
+            tick = absolute_tick(year, tick)
         death = JournalDeath(unit_id=uid, tick=tick)
         if death not in seen:
             seen.add(death)

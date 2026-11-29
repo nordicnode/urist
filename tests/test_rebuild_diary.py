@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent
                        / "scripts"))
 
 from dfagent_harness import diary  # noqa: E402
+from dfagent_harness.clock import absolute_tick  # noqa: E402
 import rebuild_diary as rb  # noqa: E402
 from test_diary_feed import FakeStore  # noqa: E402
 
@@ -332,10 +333,11 @@ class TestLedgerSourceFallback(unittest.TestCase):
             logs.mkdir()
             # The Store's only trend sample: 04-01's numbers.
             store = Store(state / "world.db")
-            store.sample_trend(100800, "drink", 39)
-            store.sample_trend(100800, "food", 32)
-            store.sample_trend(100800, "wood", 124)
-            store.sample_trend(100800, "population", 7)
+            # LP-14: the Store holds absolute ticks.
+            store.sample_trend(absolute_tick(125, 100800), "drink", 39)
+            store.sample_trend(absolute_tick(125, 100800), "food", 32)
+            store.sample_trend(absolute_tick(125, 100800), "wood", 124)
+            store.sample_trend(absolute_tick(125, 100800), "population", 7)
             store.close()
             Journal(state / "journal.db").close()
             # Current diary: an AI entry with no ledger line.

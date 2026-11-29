@@ -42,7 +42,6 @@ from dfhack_rpc import DFHackClient
 
 from . import observe
 from .actions import act, get_paused, set_paused
-from .assembler import TICKS_PER_DAY
 from .death_backfill import record_missing_deaths
 from .events import (
     EventBus,
@@ -55,7 +54,7 @@ from .events import (
 from .history import SeasonTracker
 from .planner import Journal, Planner, state_summary
 from .server import create_server
-from .store import Store, diagnose_death
+from .store import TICKS_PER_DAY, Store, diagnose_death
 from .suspended_job import SuspendedJobDiagnoser
 from .ui import appoint_noble as ui_appoint_noble
 from .ui import create_stockpile as ui_create_stockpile
@@ -1075,9 +1074,11 @@ class Daemon:
         # slab step this tick, never a dead tick.
         try:
             from .assembler import trends_dict
-            _trends = trends_dict(self.store,
-                                  state_summary(state)["tick"],
-                                  state.get("stocks"))
+            from .clock import absolute_tick_from_status
+            _trends = trends_dict(
+                self.store,
+                absolute_tick_from_status(state.get("status") or {}),
+                state.get("stocks"))
         except Exception:  # noqa: BLE001 - no trends is "no rule"
             _trends = {}
         _ghost_name = None
@@ -1398,13 +1399,19 @@ class Daemon:
             # are written at the boundary and never rewritten, and
             # the fort is in its first year — but the Store should
             # record the year with each death (follow-up, not wiring).
+            # LP-14 form M: Store ticks are absolute, so the match
+            # reduces each one modulo the year (year_tick_of).
+            from .clock import year_tick_of
             for death in self.store.deaths():
                 dtick = death.get("tick")
                 if not isinstance(dtick, int) or not (
-                        tick_start <= dtick <= tick_end):
+                        tick_start <= year_tick_of(dtick) <= tick_end):
                     continue
                 uid = death.get("unit_id")
-                ev: dict[str, Any] = {"kind": "death", "tick": dtick}
+                # The record is year-local: the event tick is the
+                # year-local tick, not the Store's absolute one.
+                ev: dict[str, Any] = {"kind": "death",
+                                      "tick": year_tick_of(dtick)}
                 if isinstance(uid, int):
                     ev["unit_id"] = uid
                     name = self._season_dwarf_name(uid)
@@ -1529,7 +1536,8 @@ class Daemon:
 
     def _record_recent_deaths(
             self, tick: Optional[int],
-            reports: list[dict[str, Any]]) -> None:
+            reports: list[dict[str, Any]],
+            year: Optional[int] = None) -> None:
         """Record Store deaths from the recent UNIT_DEATH bus events.
 
         LP-9 (2026-11-29): this loop read ev["kind"] while bus
@@ -1540,7 +1548,16 @@ class Daemon:
         assembler's _events and day_events read the same bus
         events by "type", and the diary knew about deaths the
         Store never saw. Idempotent per unit id.
+
+        LP-14: the Store's death ticks are ABSOLUTE ticks. A bus
+        event carries both halves (year_tick ``tick`` + calendar
+        ``year``), so the recorded tick is the absolute tick of
+        the event; the fallback (an event with no tick) uses the
+        passed-in year_tick + the state's year. An event with no
+        year anywhere keeps its bare year_tick (a pre-fix-style
+        row, still readable by the year-local readers).
         """
+        from .clock import absolute_tick
         for ev in self._recent_events:
             if ev.get("type") != "unit_death":
                 continue
@@ -1549,8 +1566,18 @@ class Daemon:
                     or uid in self._deaths_recorded:
                 continue
             self._deaths_recorded.add(uid)
-            dtick = ev.get("tick") if isinstance(ev.get("tick"), int) \
-                else (tick or 0)
+            ev_tick = ev.get("tick")
+            ev_year = ev.get("year")
+            if isinstance(ev_tick, int) and isinstance(ev_year, int):
+                dtick = absolute_tick(ev_year, ev_tick)
+            elif isinstance(ev_tick, int) and isinstance(year, int):
+                dtick = absolute_tick(year, ev_tick)
+            elif isinstance(tick, int) and isinstance(year, int):
+                dtick = absolute_tick(year, tick)
+            elif isinstance(ev_tick, int):
+                dtick = ev_tick
+            else:
+                dtick = tick or 0
             history = self.store.unit_history(uid)
             cause, ref = diagnose_death(uid, history, reports)
             self.store.record_death(dtick, uid, cause, ref)
@@ -1702,7 +1729,9 @@ class Daemon:
                     "diary_error", f"diary write failed: {exc}")
         reports = (state.get("reports") or {}).get("announcements") \
             or []
-        self._record_recent_deaths(tick, reports)
+        self._record_recent_deaths(
+            tick, reports,
+            year=(state.get("status") or {}).get("year"))
         # Fortress history (wiring point 1): the season-boundary
         # write goes here, after the deaths are recorded (so a death
         # in the ending season is in the record) and after the full

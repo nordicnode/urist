@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import death_backfill as dbf  # noqa: E402
+from dfagent_harness.clock import absolute_tick  # noqa: E402
 from dfagent_harness.store import Store  # noqa: E402
 
 
@@ -56,11 +57,11 @@ class TestCollectJournalDeaths(unittest.TestCase):
             path = self._write_journal(d, LP13_LINES)
             self.assertEqual(
                 dbf.collect_journal_deaths(path),
-                [dbf.JournalDeath(5064, 369706),
-                 dbf.JournalDeath(5067, 371223),
-                 dbf.JournalDeath(1778, 373156),
-                 dbf.JournalDeath(5065, 374306),
-                 dbf.JournalDeath(5679, 374983)])
+                [dbf.JournalDeath(5064, absolute_tick(127, 369706)),
+                 dbf.JournalDeath(5067, absolute_tick(127, 371223)),
+                 dbf.JournalDeath(1778, absolute_tick(127, 373156)),
+                 dbf.JournalDeath(5065, absolute_tick(127, 374306)),
+                 dbf.JournalDeath(5679, absolute_tick(127, 374983))])
 
     def test_duplicates_in_journal_deduped(self):
         with tempfile.TemporaryDirectory() as d:
@@ -75,8 +76,8 @@ class TestCollectJournalDeaths(unittest.TestCase):
             ])
             self.assertEqual(
                 dbf.collect_journal_deaths(path),
-                [dbf.JournalDeath(5064, 369706),
-                 dbf.JournalDeath(5064, 380000)])
+                [dbf.JournalDeath(5064, absolute_tick(127, 369706)),
+                 dbf.JournalDeath(5064, absolute_tick(127, 380000))])
 
     def test_journal_order_preserved(self):
         with tempfile.TemporaryDirectory() as d:
@@ -115,7 +116,7 @@ class TestCollectJournalDeaths(unittest.TestCase):
             ])
             self.assertEqual(
                 dbf.collect_journal_deaths(path),
-                [dbf.JournalDeath(42, 100)])
+                [dbf.JournalDeath(42, absolute_tick(127, 100))])
 
     def test_non_int_unit_id_rejected(self):
         # Bools are not ints (True is an instance of int, so this
@@ -141,19 +142,19 @@ class TestMissingDeaths(unittest.TestCase):
     def test_genuinely_new_deaths_returned(self):
         with tempfile.TemporaryDirectory() as d:
             path = self._write_journal(d, LP13_LINES)
-            recorded = {(5065, 374306), (5679, 374983)}
+            recorded = {(5065, absolute_tick(127, 374306)), (5679, absolute_tick(127, 374983))}
             self.assertEqual(
                 dbf.missing_deaths(path, recorded),
-                [dbf.JournalDeath(5064, 369706),
-                 dbf.JournalDeath(5067, 371223),
-                 dbf.JournalDeath(1778, 373156)])
+                [dbf.JournalDeath(5064, absolute_tick(127, 369706)),
+                 dbf.JournalDeath(5067, absolute_tick(127, 371223)),
+                 dbf.JournalDeath(1778, absolute_tick(127, 373156))])
 
     def test_already_recorded_pairs_skipped(self):
         with tempfile.TemporaryDirectory() as d:
             path = self._write_journal(d, LP13_LINES)
-            recorded = {(5064, 369706), (5067, 371223),
-                        (1778, 373156), (5065, 374306),
-                        (5679, 374983)}
+            recorded = {(5064, absolute_tick(127, 369706)), (5067, absolute_tick(127, 371223)),
+                        (1778, absolute_tick(127, 373156)), (5065, absolute_tick(127, 374306)),
+                        (5679, absolute_tick(127, 374983))}
             self.assertEqual(dbf.missing_deaths(path, recorded), [])
 
     def test_same_unit_other_tick_is_new(self):
@@ -163,13 +164,14 @@ class TestMissingDeaths(unittest.TestCase):
             path = self._write_journal(d, [_death(1, 100, 42)])
             self.assertEqual(
                 dbf.missing_deaths(path, {(42, 999)}),
-                [dbf.JournalDeath(42, 100)])
+                [dbf.JournalDeath(42, absolute_tick(127, 100))])
 
     def test_frozenset_recorded_accepted(self):
         with tempfile.TemporaryDirectory() as d:
             path = self._write_journal(d, [_death(1, 100, 42)])
             self.assertEqual(
-                dbf.missing_deaths(path, frozenset({(42, 100)})),
+                dbf.missing_deaths(
+                    path, frozenset({(42, absolute_tick(127, 100))})),
                 [])
 
     def test_recorded_must_be_a_set(self):
@@ -206,36 +208,36 @@ class TestRecordMissingDeaths(unittest.TestCase):
         # so diagnose_death attributes thirst — the same attribution
         # the per-snapshot sweep uses. The others have no history,
         # so they get the honest "no history recorded" cause.
-        self.store.record_unit_history(369000, 5064, thirst=25000)
+        self.store.record_unit_history(absolute_tick(127, 369000), 5064, thirst=25000)
         recorded = dbf.record_missing_deaths(self.store, self.journal)
         self.assertEqual(
             recorded,
-            [dbf.JournalDeath(5064, 369706),
-             dbf.JournalDeath(5067, 371223),
-             dbf.JournalDeath(1778, 373156),
-             dbf.JournalDeath(5065, 374306),
-             dbf.JournalDeath(5679, 374983)])
+            [dbf.JournalDeath(5064, absolute_tick(127, 369706)),
+             dbf.JournalDeath(5067, absolute_tick(127, 371223)),
+             dbf.JournalDeath(1778, absolute_tick(127, 373156)),
+             dbf.JournalDeath(5065, absolute_tick(127, 374306)),
+             dbf.JournalDeath(5679, absolute_tick(127, 374983))])
         deaths = {(d["unit_id"], d["tick"]): d
                   for d in self.store.deaths()}
         self.assertEqual(len(deaths), 5)
-        self.assertIn("died of thirst", deaths[(5064, 369706)]["cause"])
+        self.assertIn("died of thirst", deaths[(5064, absolute_tick(127, 369706))]["cause"])
         self.assertIn("no history recorded",
-                      deaths[(5067, 371223)]["cause"])
+                      deaths[(5067, absolute_tick(127, 371223))]["cause"])
 
     def test_skips_already_recorded_and_keeps_their_cause(self):
-        self.store.record_death(374306, 5065, "custom cause")
-        self.store.record_death(374983, 5679, "custom cause")
+        self.store.record_death(absolute_tick(127, 374306), 5065, "custom cause")
+        self.store.record_death(absolute_tick(127, 374983), 5679, "custom cause")
         recorded = dbf.record_missing_deaths(self.store, self.journal)
         self.assertEqual(
             recorded,
-            [dbf.JournalDeath(5064, 369706),
-             dbf.JournalDeath(5067, 371223),
-             dbf.JournalDeath(1778, 373156)])
+            [dbf.JournalDeath(5064, absolute_tick(127, 369706)),
+             dbf.JournalDeath(5067, absolute_tick(127, 371223)),
+             dbf.JournalDeath(1778, absolute_tick(127, 373156))])
         deaths = {(d["unit_id"], d["tick"]): d
                   for d in self.store.deaths()}
         self.assertEqual(len(deaths), 5)
         # Already-recorded rows are not overwritten by the backfill.
-        self.assertEqual(deaths[(5065, 374306)]["cause"],
+        self.assertEqual(deaths[(5065, absolute_tick(127, 374306))]["cause"],
                          "custom cause")
 
     def test_idempotent_second_call_records_nothing(self):

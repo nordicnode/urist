@@ -20,8 +20,13 @@ Tables (design §9):
 - ``deaths``: death records with the harness's diagnosis (from the
   unit's history + the reports), not the game's text.
 
-Everything is timestamped in game time (year_tick). A day is 1,200
-ticks; a season 33,600; a year 403,200.
+Everything is timestamped in game time (absolute tick:
+``year * 403200 + year_tick``; see clock.py). A day is 1,200
+ticks; a season 33,600; a year 403,200. Rows written before the
+LP-14 wiring (2026-11-29) carry bare year_ticks (< 403200) with
+no recorded year — they age out of every window on their own
+and stay readable by the year-local diary/season readers, which
+reduce Store ticks modulo 403200.
 """
 
 from __future__ import annotations
@@ -350,7 +355,8 @@ class Store:
     @_locked
     def sample_trend(self, tick: int, metric: str,
                      value: float) -> None:
-        """One daily sample. Same (metric, tick) overwrites."""
+        """One daily sample. Same (metric, tick) overwrites.
+        ``tick`` is an ABSOLUTE tick (LP-14)."""
         self.conn.execute(
             "INSERT INTO trends (metric, tick, value) VALUES (?, ?, ?)"
             " ON CONFLICT(metric, tick) DO UPDATE SET "
@@ -375,9 +381,10 @@ class Store:
 
     @_locked
     def latest_sample_tick(self) -> Optional[int]:
-        """Max tick across EVERY trend metric (or None when no
-        sample exists). The daily-sample gate keys on this, not on
-        drink alone (2026-11-27, external review Table 4 row 1):
+        """Max ABSOLUTE tick across EVERY trend metric (or None
+        when no sample exists). The daily-sample gate keys on
+        this, not on drink alone (2026-11-27, external review
+        Table 4 row 1):
         when the stocks section fails, no drink sample lands and a
         drink-only gate never blocks — unit history rewrites every
         tick, trends grow unbounded, and the per-day diary write
@@ -527,6 +534,8 @@ class Store:
                             emotions: Optional[list] = None,
                             goal: Optional[dict] = None,
                             skills: Optional[list] = None) -> None:
+        """One per-citizen sample. ``tick`` is an ABSOLUTE tick
+        (LP-14)."""
         self.conn.execute(
             "INSERT INTO unit_history (unit_id, tick, pos_json, job,"
             " hunger, thirst, sleepiness, stress, wounds_json,"
@@ -617,6 +626,7 @@ class Store:
     @_locked
     def record_death(self, tick: int, unit_id: int, cause: str,
                      history_ref: str = "") -> None:
+        """One death. ``tick`` is an ABSOLUTE tick (LP-14)."""
         self.conn.execute(
             "INSERT INTO deaths (unit_id, tick, cause, history_ref) "
             "VALUES (?, ?, ?, ?) "

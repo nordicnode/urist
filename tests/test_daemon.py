@@ -27,6 +27,7 @@ from dfagent_harness.daemon import (  # noqa: E402
     load_or_create_token,
     save_config,
 )
+from dfagent_harness.clock import absolute_tick  # noqa: E402
 from dfagent_harness.events import EventBus, WatcherDrainer  # noqa: E402
 from dfagent_harness.history import read_season_record  # noqa: E402
 from dfagent_harness.planner import Decision  # noqa: E402
@@ -1102,9 +1103,11 @@ class HistoryWiringTests(unittest.TestCase):
         # do not.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
-            daemon.store.record_death(60000, 7, "drowned", "")
-            daemon.store.record_unit_history(60000, 7,
-                                           name="Urist McDwarf")
+            daemon.store.record_death(
+                absolute_tick(125, 60000), 7, "drowned", "")
+            daemon.store.record_unit_history(
+                absolute_tick(125, 60000), 7,
+                name="Urist McDwarf")
             events = [
                 {"type": "new_arrival", "tick": 70000, "year": 125,
                  "data": {"unit_id": 42, "name": "Migrant Name",

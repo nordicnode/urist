@@ -1,0 +1,494 @@
+"""Offline tests for suspended_job.py (R2-3).
+
+Pure logic over fabricated observe states: no game, no daemon, no
+RPC. The state builders below mirror the shapes jobs.lua,
+units.lua, buildings.lua and stocks.lua emit (see the module
+docstring for the field contract).
+"""
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from dfagent_harness import suspended_job
+from dfagent_harness.suspended_job import (
+    STUCK_AFTER_TICKS,
+    SuspendedJobDiagnoser,
+    diagnose_job,
+)
+
+
+def _job(**over):
+    job = {"id": 1, "type": "Dig", "reaction": None,
+           "pos": [97, 97, 175], "suspend": False, "repeat_": False}
+    job.update(over)
+    return job
+
+
+def _citizen(**over):
+    citizen = {"id": 1, "name": "Test Dwarf", "idle": True,
+               "job": None, "labors": [], "skills": []}
+    citizen.update(over)
+    return citizen
+
+
+def _building(**over):
+    building = {"id": 1, "type": "Workshop", "subtype": "Still",
+                "x1": 95, "y1": 95, "x2": 99, "y2": 108, "z": 175,
+                "center": [97, 101, 175], "jobs": 0}
+    building.update(over)
+    return building
+
+
+def _state(tick=100, jobs=None, citizens=None, buildings=None,
+           stocks=None):
+    return {
+        "status": {"year_tick": tick, "date": "125-04-01"},
+        "jobs": {"list": jobs if jobs is not None else [],
+                 "count": len(jobs or []),
+                 "counts_by_type": [], "manager_orders": []},
+        "units": {"citizens": citizens if citizens is not None else []},
+        "buildings": {"list": buildings if buildings is not None else []},
+        "stocks": stocks if stocks is not None else {},
+    }
+
+
+def _old():
+    """A pending time past the stuck threshold."""
+    return STUCK_AFTER_TICKS + 600
+
+
+class TestDiagnoseSuspended(unittest.TestCase):
+    def test_suspended_flag_fires_at_any_age(self):
+        out = diagnose_job(_job(suspend=True), _state(), 0)
+        self.assertEqual(out["cause"], "suspended")
+        self.assertIn("suspended", out["detail"])
+        self.assertIn("unsuspend", out["suggestion"])
+
+    def test_suspended_field_name_honoured(self):
+        # The assembler reads "suspended", which jobs.lua never
+        # emits — honour it when present anyway.
+        job = _job()
+        del job["suspend"]
+        job["suspended"] = True
+        out = diagnose_job(job, _state(), 0)
+        self.assertEqual(out["cause"], "suspended")
+
+    def test_suspended_construction_names_the_path(self):
+        out = diagnose_job(
+            _job(type="ConstructBuilding", suspend=True), _state(), 0)
+        self.assertEqual(out["cause"], "suspended")
+        self.assertIn("path", out["detail"])
+
+    def test_young_job_is_not_stuck(self):
+        self.assertIsNone(diagnose_job(_job(), _state(), 100))
+
+    def test_young_job_with_no_worker_is_not_stuck(self):
+        # Even with no miner in the fort, a fresh dig is just
+        # waiting its turn.
+        self.assertIsNone(diagnose_job(_job(), _state(), 100))
+
+
+class TestDiagnoseNoWorker(unittest.TestCase):
+    def test_no_miner(self):
+        out = diagnose_job(_job(), _state(), _old())
+        self.assertEqual(out["cause"], "no_worker")
+        self.assertIn("MINE", out["detail"])
+        self.assertIn("labor_toggle", out["suggestion"])
+
+    def test_idle_miner_not_taken(self):
+        state = _state(citizens=[_citizen(labors=["MINE"])])
+        out = diagnose_job(_job(), state, _old())
+        self.assertEqual(out["cause"], "not_taken")
+        self.assertIn("idle", out["detail"])
+        self.assertIn("unreachable", out["detail"])
+
+    def test_busy_miner_is_queued_not_stuck(self):
+        # The only miner is working another job: the dig waits in
+        # the queue, it is not stuck.
+        miner = _citizen(labors=["MINE"], idle=False,
+                         job={"type": "FellTree", "id": 9,
+                              "pos": [90, 90, 175]})
+        out = diagnose_job(_job(), _state(citizens=[miner]), _old())
+        self.assertIsNone(out)
+
+    def test_worker_on_this_job_is_in_progress(self):
+        miner = _citizen(labors=["MINE"], idle=False,
+                         job={"type": "Dig", "id": 1,
+                              "pos": [97, 97, 175]})
+        out = diagnose_job(_job(), _state(citizens=[miner]), _old())
+        self.assertIsNone(out)
+
+    def test_brew_no_brewer(self):
+        state = _state(
+            buildings=[_building(subtype="Still")],
+            stocks={"brewable_plants": 5, "empty_barrels": 3})
+        job = _job(type="CustomReaction",
+                   reaction="BREW_DRINK_FROM_PLANT")
+        out = diagnose_job(job, state, _old())
+        self.assertEqual(out["cause"], "no_worker")
+        self.assertIn("BREWER", out["detail"])
+
+    def test_gather_no_herbalist(self):
+        out = diagnose_job(_job(type="GatherPlants"), _state(), _old())
+        self.assertEqual(out["cause"], "no_worker")
+        self.assertIn("HERBALIST", out["detail"])
+
+    def test_construct_has_no_labor_gate(self):
+        # ConstructBuilding is not diagnosed no_worker: any dwarf
+        # builds. With nothing else wrong it is unknown.
+        out = diagnose_job(_job(type="ConstructBuilding"), _state(),
+                           _old())
+        self.assertEqual(out["cause"], "unknown")
+
+
+class TestDiagnoseWorkshop(unittest.TestCase):
+    def _brew_state(self, buildings, stocks):
+        return _state(buildings=buildings, stocks=stocks)
+
+    def _brew_job(self):
+        return _job(type="CustomReaction",
+                    reaction="BREW_DRINK_FROM_PLANT",
+                    pos=[96, 107, 175])
+
+    def test_no_still_anywhere(self):
+        state = self._brew_state(
+            [_building(subtype="Carpenters")],
+            {"brewable_plants": 5, "empty_barrels": 3})
+        out = diagnose_job(self._brew_job(), state, _old())
+        self.assertEqual(out["cause"], "workshop_missing")
+        self.assertIn("Still", out["detail"])
+
+    def test_workshop_at_pos_is_wrong_subtype(self):
+        # A Still exists somewhere, but the building at the job's
+        # position is a Carpenters: the Still it belonged to is gone.
+        state = self._brew_state(
+            [_building(subtype="Still", id=1, x1=10, y1=10, x2=12,
+                       y2=12, center=[11, 11, 175]),
+             _building(subtype="Carpenters", id=2, x1=95, y1=106,
+                       x2=97, y2=108, center=[96, 107, 175])],
+            {"brewable_plants": 5, "empty_barrels": 3})
+        out = diagnose_job(self._brew_job(), state, _old())
+        self.assertEqual(out["cause"], "workshop_missing")
+
+    def test_no_building_at_pos(self):
+        state = self._brew_state(
+            [_building(subtype="Still", id=1, x1=10, y1=10, x2=12,
+                       y2=12, center=[11, 11, 175])],
+            {"brewable_plants": 5, "empty_barrels": 3})
+        out = diagnose_job(self._brew_job(), state, _old())
+        self.assertEqual(out["cause"], "workshop_missing")
+
+    def test_workshop_present_passes_to_materials(self):
+        # Still at the job's pos: the workshop check passes, so the
+        # missing plants are the diagnosis.
+        state = self._brew_state(
+            [_building(subtype="Still")],
+            {"brewable_plants": 0, "empty_barrels": 3})
+        out = diagnose_job(self._brew_job(), state, _old())
+        self.assertEqual(out["cause"], "no_material")
+        self.assertIn("brewable plant", out["detail"])
+
+
+class TestDiagnoseMaterial(unittest.TestCase):
+    def test_brew_no_plants(self):
+        state = _state(
+            buildings=[_building(subtype="Still")],
+            stocks={"brewable_plants": 0, "empty_barrels": 3})
+        job = _job(type="CustomReaction",
+                   reaction="BREW_DRINK_FROM_PLANT")
+        out = diagnose_job(job, state, _old())
+        self.assertEqual(out["cause"], "no_material")
+        self.assertIn("brewable plant", out["detail"])
+        self.assertIn("designate_gather", out["suggestion"])
+
+    def test_brew_no_barrels(self):
+        state = _state(
+            buildings=[_building(subtype="Still")],
+            stocks={"brewable_plants": 5, "empty_barrels": 0})
+        job = _job(type="CustomReaction",
+                   reaction="BREW_DRINK_FROM_PLANT")
+        out = diagnose_job(job, state, _old())
+        self.assertEqual(out["cause"], "no_material")
+        self.assertIn("barrel", out["detail"])
+        self.assertIn("make_barrel", out["suggestion"])
+
+    def test_make_bed_no_wood(self):
+        state = _state(
+            buildings=[_building(subtype="Carpenters")],
+            stocks={"wood_units": 0})
+        job = _job(type="CustomReaction",
+                   reaction="MAKE WOODEN BED")
+        out = diagnose_job(job, state, _old())
+        self.assertEqual(out["cause"], "no_material")
+        self.assertIn("wood", out["detail"])
+
+    def test_cook_one_food_stack(self):
+        state = _state(
+            buildings=[_building(subtype="Kitchen")],
+            stocks={"food_stacks": 1})
+        out = diagnose_job(_job(type="PrepareMeal"), state, _old())
+        self.assertEqual(out["cause"], "no_material")
+        self.assertIn("food stacks", out["detail"])
+
+    def test_missing_stock_key_is_skipped_not_zero(self):
+        # No brewable_plants key at all: the check is skipped (not
+        # treated as 0), so the diagnosis falls through to labor.
+        state = _state(
+            buildings=[_building(subtype="Still")],
+            stocks={"empty_barrels": 3})
+        job = _job(type="CustomReaction",
+                   reaction="BREW_DRINK_FROM_PLANT")
+        out = diagnose_job(job, state, _old())
+        self.assertEqual(out["cause"], "no_worker")
+        self.assertTrue(any("not in stocks" in c for c in out["checks"]))
+
+
+class TestDiagnoseWorkerGone(unittest.TestCase):
+    def test_worker_gone(self):
+        state = _state(citizens=[_citizen(id=1)])
+        out = diagnose_job(_job(), state, 0, worker_id=99)
+        self.assertEqual(out["cause"], "worker_gone")
+        self.assertIn("99", out["detail"])
+
+    def test_worker_present_is_in_progress(self):
+        # A worker is assigned and present: in progress, even old,
+        # even with no plants in stock.
+        state = _state(
+            citizens=[_citizen(id=5)],
+            buildings=[_building(subtype="Still")],
+            stocks={"brewable_plants": 0, "empty_barrels": 0})
+        job = _job(type="CustomReaction",
+                   reaction="BREW_DRINK_FROM_PLANT")
+        out = diagnose_job(job, state, _old(), worker_id=5)
+        self.assertIsNone(out)
+
+
+class TestDiagnoseUnknown(unittest.TestCase):
+    def test_unmapped_job_is_unknown_with_checks(self):
+        out = diagnose_job(_job(type="StoreItemInStockpile"),
+                           _state(), _old())
+        self.assertEqual(out["cause"], "unknown")
+        self.assertTrue(out["checks"])
+        self.assertIn("Inspect the job live", out["suggestion"])
+
+    def test_unknown_names_what_was_checked(self):
+        out = diagnose_job(_job(type="StoreItemInStockpile"),
+                           _state(), _old())
+        joined = " | ".join(out["checks"])
+        self.assertIn("suspend flag", joined)
+        self.assertIn("worker", joined)
+        self.assertIn("labor", joined)
+
+
+class TestDiagnoseMalformed(unittest.TestCase):
+    def test_non_dict_job(self):
+        with self.assertRaises(TypeError):
+            diagnose_job("Dig", _state(), 0)
+
+    def test_missing_id(self):
+        with self.assertRaises(ValueError):
+            diagnose_job({"type": "Dig"}, _state(), 0)
+
+    def test_non_int_id(self):
+        with self.assertRaises(ValueError):
+            diagnose_job(_job(id="1"), _state(), 0)
+
+    def test_missing_type(self):
+        with self.assertRaises(ValueError):
+            diagnose_job({"id": 1}, _state(), 0)
+
+    def test_non_dict_state(self):
+        with self.assertRaises(TypeError):
+            diagnose_job(_job(), "state", 0)
+
+    def test_negative_pending(self):
+        with self.assertRaises(ValueError):
+            diagnose_job(_job(), _state(), -1)
+
+    def test_non_int_worker(self):
+        with self.assertRaises(ValueError):
+            diagnose_job(_job(), _state(), 0, worker_id="x")
+
+    def test_non_str_reaction(self):
+        with self.assertRaises(ValueError):
+            diagnose_job(_job(reaction=7), _state(), 0)
+
+
+class TestDiagnoser(unittest.TestCase):
+    def test_ages_into_diagnosis_once(self):
+        d = SuspendedJobDiagnoser()
+        state = _state(tick=100, jobs=[_job()])
+        self.assertEqual(d.observe(state), [])
+        state = _state(tick=100 + _old(), jobs=[_job()])
+        found = d.observe(state)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["cause"], "no_worker")
+        # Same state again: no re-report.
+        self.assertEqual(d.observe(state), [])
+        self.assertEqual(len(d.stuck_now()), 1)
+        self.assertEqual(len(d), 1)
+
+    def test_suspended_diagnosed_on_first_observe(self):
+        d = SuspendedJobDiagnoser()
+        state = _state(tick=100, jobs=[_job(suspend=True)])
+        found = d.observe(state)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["cause"], "suspended")
+
+    def test_completed_job_is_pruned(self):
+        d = SuspendedJobDiagnoser()
+        state = _state(tick=100, jobs=[_job()])
+        d.observe(state)
+        state = _state(tick=100 + _old(), jobs=[_job()])
+        d.observe(state)
+        self.assertEqual(len(d.stuck_now()), 1)
+        # The job is gone: pruned, no longer stuck.
+        d.observe(_state(tick=100 + _old() + 100, jobs=[]))
+        self.assertEqual(d.stuck_now(), [])
+        self.assertEqual(len(d), 0)
+
+    def test_cause_change_re_reports(self):
+        d = SuspendedJobDiagnoser()
+        state = _state(tick=100, jobs=[_job()])
+        d.observe(state)
+        old = _state(tick=100 + _old(), jobs=[_job()])
+        first = d.observe(old)
+        self.assertEqual(first[0]["cause"], "no_worker")
+        # A miner appears and is idle: same job, new cause.
+        miner = _citizen(labors=["MINE"])
+        changed = _state(tick=100 + _old() + 10, jobs=[_job()],
+                         citizens=[miner])
+        second = d.observe(changed)
+        self.assertEqual(len(second), 1)
+        self.assertEqual(second[0]["cause"], "not_taken")
+
+    def test_tick_backwards_rebases(self):
+        d = SuspendedJobDiagnoser()
+        d.observe(_state(tick=5000, jobs=[_job()]))
+        # A reload drops the tick: the job must not suddenly read
+        # as 4900 ticks pending.
+        found = d.observe(_state(tick=100, jobs=[_job()]))
+        self.assertEqual(found, [])
+
+    def test_missing_year_tick_raises(self):
+        d = SuspendedJobDiagnoser()
+        state = _state()
+        del state["status"]["year_tick"]
+        with self.assertRaises(ValueError):
+            d.observe(state)
+
+    def test_missing_jobs_section_raises(self):
+        d = SuspendedJobDiagnoser()
+        state = _state()
+        del state["jobs"]
+        with self.assertRaises(ValueError):
+            d.observe(state)
+
+    def test_non_dict_state_raises(self):
+        d = SuspendedJobDiagnoser()
+        with self.assertRaises(TypeError):
+            d.observe("nope")
+
+    def test_str_keyed_workers_map(self):
+        d = SuspendedJobDiagnoser()
+        # Worker 99 (string key) is gone: worker_gone.
+        state = _state(tick=100, jobs=[_job()],
+                       citizens=[_citizen(id=1)])
+        found = d.observe(state, workers={"1": 99})
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["cause"], "worker_gone")
+
+    def test_duplicate_job_id_first_wins(self):
+        d = SuspendedJobDiagnoser()
+        state = _state(tick=100,
+                       jobs=[_job(id=1, suspend=True),
+                             _job(id=1, suspend=False)])
+        found = d.observe(state)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["cause"], "suspended")
+
+    def test_reset(self):
+        d = SuspendedJobDiagnoser()
+        d.observe(_state(tick=100, jobs=[_job(suspend=True)]))
+        self.assertEqual(len(d), 1)
+        d.reset()
+        self.assertEqual(len(d), 0)
+        self.assertEqual(d.stuck_now(), [])
+
+
+class TestTablesGrounded(unittest.TestCase):
+    """The module's tables are grounded in the live runtime fixture
+    and in the harness's own JOB_SPECS / JOB_MATERIALS. If the
+    fixture or the source tables change, these fail loudly instead
+    of letting the diagnosis drift."""
+
+    @classmethod
+    def setUpClass(cls):
+        fixture = Path(__file__).resolve().parent / "fixtures" / \
+            "runtime-enums-0.47.05-r8.json"
+        cls.enums = json.loads(fixture.read_text())
+
+    def test_labors_are_real_unit_labors(self):
+        labors = set(self.enums["unit_labors"])
+        for labor in set(suspended_job._JOB_LABOR.values()):
+            self.assertIn(labor, labors, labor)
+
+    def test_job_types_are_real(self):
+        types = set(self.enums["job_types"])
+        for (job_type, _reaction) in suspended_job._JOB_LABOR:
+            self.assertIn(job_type, types, job_type)
+        for (job_type, _reaction) in suspended_job._JOB_MATERIALS:
+            self.assertIn(job_type, types, job_type)
+
+    def test_workshop_subtypes_are_real(self):
+        subtypes = set(self.enums["workshop_types"])
+        for subtype in set(suspended_job._REACTION_WORKSHOP.values()):
+            self.assertIn(subtype, subtypes, subtype)
+        for subtype in set(suspended_job._TYPE_WORKSHOP.values()):
+            self.assertIn(subtype, subtypes, subtype)
+
+    def test_labor_agrees_with_job_specs(self):
+        from dfagent_harness.actions import JOB_SPECS
+
+        skill_to_labor = {"BREWING": "BREWER", "CARPENTRY": "CARPENTER",
+                          "COOK": "COOK"}
+        for _name, spec in JOB_SPECS.items():
+            reaction = spec.get("reaction_name")
+            skill = spec.get("skill")
+            expected = skill_to_labor[skill]
+            if reaction is None:
+                # Plain job (cook): keyed by type.
+                job_type = {115: "PrepareMeal"}.get(spec["job_type"])
+                got = suspended_job._JOB_LABOR.get((job_type, None))
+            else:
+                got = suspended_job._JOB_LABOR.get(
+                    ("CustomReaction", reaction))
+            self.assertEqual(got, expected,
+                             f"{reaction or spec['job_type']}: "
+                             f"labor {got} != {expected}")
+
+    def test_materials_agree_with_job_materials(self):
+        from dfagent_harness.actions import JOB_SPECS
+        from dfagent_harness.materials import JOB_MATERIALS
+
+        for name, spec in JOB_SPECS.items():
+            reaction = spec.get("reaction_name")
+            if reaction is None:
+                job_type = {115: "PrepareMeal"}.get(spec["job_type"])
+                mine = suspended_job._JOB_MATERIALS.get((job_type, None))
+            else:
+                mine = suspended_job._JOB_MATERIALS.get(
+                    ("CustomReaction", reaction))
+            self.assertIsNotNone(mine, f"{name}: no material row")
+            mine_keys = [row[0] for row in mine]
+            want_keys = [row["stock"] for row in JOB_MATERIALS[name]]
+            self.assertEqual(mine_keys, want_keys,
+                             f"{name}: stocks {mine_keys} != {want_keys}")
+
+
+if __name__ == "__main__":
+    unittest.main()

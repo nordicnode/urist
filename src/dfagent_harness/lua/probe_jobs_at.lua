@@ -20,6 +20,10 @@ local ok, err = pcall(function()
               id = job.id,
               type = tname,
               pos = dfh_arr({job.pos.x, job.pos.y, job.pos.z}),
+              -- LP-13, 2026-11-29: the suspend flag, so callers can
+              -- tell a live job from one the game will never work.
+              -- Field source: jobs.lua:31 (job.flags.suspend).
+              suspend = dfh_try(function() return job.flags.suspend end, nil),
             }
           end
         end

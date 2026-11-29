@@ -639,7 +639,11 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
     The job wait uses the burst pattern (_wait_for_paused: short
     unpaused bursts, reads only while paused) and only a NEW job id
     counts as spawn evidence (a stale Dig job from an earlier dig
-    must not). Completion is verified by digging.verify_dig, not by
+    must not) — unless a non-suspended job of the right type already
+    covers the tiles, in which case the action does NOT re-designate
+    and waits on that job instead (LP-13 dedupe, 2026-11-29: four
+    duplicate CarveDownwardStaircase jobs at one tile, one per timed
+    out tick). Completion is verified by digging.verify_dig, not by
     the job disappearing (Dig jobs can linger in the list after the
     terrain changes).
     """
@@ -676,34 +680,50 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
     before = _run_helper(client, "probe_jobs_at.lua",
                          {"tiles": tiles, "types": job_types},
                          timeout=timeout)
-    before_ids = {j["id"] for j in before.get("jobs") or []}
-    # 3. Designate.
-    des = designate_dig(client, box, mode=mode, timeout=timeout)
-    if not des.ok:
-        return des
-    # 4. Wait for a NEW Dig job at one of the tiles.
-    def _job() -> Any:
-        cur = _run_helper(client, "probe_jobs_at.lua",
-                          {"tiles": tiles, "types": job_types},
-                          timeout=timeout)
-        fresh = [j for j in cur.get("jobs") or []
-                 if j["id"] not in before_ids]
-        return fresh[0] if fresh else None
+    before_jobs = before.get("jobs") or []
+    before_ids = {j["id"] for j in before_jobs}
+    # 2b. Dedupe (LP-13, 2026-11-29, live): four CarveDownwardStaircase
+    # jobs (5430/5459/5476/5505) piled up at [95,96,174] because every
+    # timed-out dig_to_completion re-designated the same tile. If a
+    # non-suspended job of the right type already covers the tiles,
+    # do NOT designate again — wait on that job instead. A suspended
+    # job (suspend True) does not count: the game will not work it,
+    # so the designation must be re-laid. A missing suspend key
+    # (old Lua, or the offline mock) reads as not suspended.
+    des = None
+    job = None
+    existing = [j for j in before_jobs
+                if j.get("suspend") is not True]
+    if existing:
+        job = existing[0]
+    else:
+        # 3. Designate.
+        des = designate_dig(client, box, mode=mode, timeout=timeout)
+        if not des.ok:
+            return des
+        # 4. Wait for a NEW Dig job at one of the tiles.
+        def _job() -> Any:
+            cur = _run_helper(client, "probe_jobs_at.lua",
+                              {"tiles": tiles, "types": job_types},
+                              timeout=timeout)
+            fresh = [j for j in cur.get("jobs") or []
+                     if j["id"] not in before_ids]
+            return fresh[0] if fresh else None
 
-    job = _wait_for_paused(client, _job, job_timeout)
-    took_ms = round((time.monotonic() - started) * 1000)
-    if not job:
-        return ActionResult(
-            ok=False, action="dig_to_completion",
-            before={"dig_total": des.before.get("dig_total")},
-            after={"dig_total": des.after.get("dig_total")},
-            reason=(f"designation set ({des.after.get('dig_total')} "
-                    f"tiles) but no Dig job appeared at their tiles "
-                    f"within {job_timeout}s of unpausing — the site "
-                    f"may be unreachable (see digging.check_dig_site)"),
-            error_kind="timeout", took_ms=took_ms,
-            detail={"box": list(box), "mode": mode,
-                    "site_check": check["reason"]})
+        job = _wait_for_paused(client, _job, job_timeout)
+        took_ms = round((time.monotonic() - started) * 1000)
+        if not job:
+            return ActionResult(
+                ok=False, action="dig_to_completion",
+                before={"dig_total": des.before.get("dig_total")},
+                after={"dig_total": des.after.get("dig_total")},
+                reason=(f"designation set ({des.after.get('dig_total')} "
+                        f"tiles) but no Dig job appeared at their tiles "
+                        f"within {job_timeout}s of unpausing — the site "
+                        f"may be unreachable (see digging.check_dig_site)"),
+                error_kind="timeout", took_ms=took_ms,
+                detail={"box": list(box), "mode": mode,
+                        "site_check": check["reason"]})
     # 5. Wait for completion (designation gone + terrain changed).
     def _done() -> Any:
         v = digging.verify_dig(client, box, mode)
@@ -711,12 +731,16 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
 
     done = _wait_for_paused(client, _done, complete_timeout)
     took_ms = round((time.monotonic() - started) * 1000)
+    # In the dedupe branch nothing was designated this call, so the
+    # designation counts are None rather than a fresh read.
+    _dig_before = des.before.get("dig_total") if des else None
+    _dig_after = des.after.get("dig_total") if des else None
     if not done:
         cur = digging.verify_dig(client, box, mode)
         return ActionResult(
             ok=False, action="dig_to_completion",
-            before={"dig_total": des.before.get("dig_total")},
-            after={"dig_total": des.after.get("dig_total")},
+            before={"dig_total": _dig_before},
+            after={"dig_total": _dig_after},
             reason=(f"Dig job {job.get('id')} spawned but the dig "
                     f"did not complete within {complete_timeout}s: "
                     f"{cur['reason']}"),
@@ -725,8 +749,8 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                     "job": job, "verify": cur})
     return ActionResult(
         ok=True, action="dig_to_completion",
-        before={"dig_total": des.before.get("dig_total")},
-        after={"dig_total": des.after.get("dig_total")},
+        before={"dig_total": _dig_before},
+        after={"dig_total": _dig_after},
         reason=(f"dug {mode} in {list(box)}: Dig job "
                 f"{job.get('id')} spawned, {done['reason']}"),
         took_ms=took_ms,

@@ -529,6 +529,84 @@ class TestDig(unittest.TestCase):
         self.assertEqual(r2.after["dig_total"], 0)
         self.assertEqual(self.game.dig, {})
 
+    def test_dig_to_completion_reuses_existing_job(self):
+        # LP-13 dedupe, 2026-11-29 (live): four duplicate
+        # CarveDownwardStaircase jobs at [95,96,174] because every
+        # timed-out dig re-designated the same tile. A non-suspended
+        # job of the right type already at the box is waited on, not
+        # re-designated: act_dig is never called and no new job
+        # appears. The site check and verify are mocked (both need
+        # column reads the fake cannot do); they are covered by
+        # tests/test_digging.py.
+        from dfagent_harness import digging
+        self.game.jobs.append(
+            {"id": 5430, "type": "CarveDownwardStaircase",
+             "pos": [95, 96, 41], "suspend": False})
+        box = (95, 96, 41, 95, 96, 41)
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(
+                    digging, "verify_dig",
+                    return_value={"complete": True,
+                                  "designations_left": 0,
+                                  "terrain_ok": True,
+                                  "reason": "dug"}):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="down-stair",
+                            job_timeout=1.0, complete_timeout=1.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertIn("5430", r.reason)
+        self.assertNotIn("act_dig.lua",
+                         [c[0] for c in self.game.calls])
+        self.assertEqual(len(self.game.jobs), 1)
+        self.assertIsNone(r.before["dig_total"])
+        self.assertIsNone(r.after["dig_total"])
+
+    def test_dig_to_completion_suspended_job_redesignates(self):
+        # A suspended job is not waited on: the game will never
+        # work it, so the designation must be re-laid. The fresh
+        # job wait then times out (the fake never spawns dig jobs),
+        # but the point is act_dig WAS called.
+        from dfagent_harness import digging
+        self.game.jobs.append(
+            {"id": 5430, "type": "CarveDownwardStaircase",
+             "pos": [95, 96, 41], "suspend": True})
+        box = (95, 96, 41, 95, 96, 41)
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="down-stair",
+                            job_timeout=0.5, complete_timeout=0.5)
+        self.assertFalse(r.ok)
+        self.assertIn("act_dig.lua",
+                      [c[0] for c in self.game.calls])
+
+    def test_dig_to_completion_missing_suspend_reads_as_live(self):
+        # A job record with no suspend key (old Lua, or the offline
+        # mock) reads as not suspended: the dedupe fires.
+        from dfagent_harness import digging
+        self.game.jobs.append(
+            {"id": 5430, "type": "CarveDownwardStaircase",
+             "pos": [95, 96, 41]})
+        box = (95, 96, 41, 95, 96, 41)
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(
+                    digging, "verify_dig",
+                    return_value={"complete": True,
+                                  "designations_left": 0,
+                                  "terrain_ok": True,
+                                  "reason": "dug"}):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="down-stair",
+                            job_timeout=1.0, complete_timeout=1.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertNotIn("act_dig.lua",
+                         [c[0] for c in self.game.calls])
+
     def test_dig_to_completion_clear_is_precondition(self):
         # H7 (2026-11-27, external review): mode='clear' has no
         # job type, and the bare DIG_JOB_TYPES index raised

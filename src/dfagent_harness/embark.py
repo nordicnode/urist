@@ -174,6 +174,39 @@ SCREEN_EMBARK = "viewscreen_choose_start_sitest"
 SCREEN_SETUP = "viewscreen_setupdwarfgamest"
 SCREEN_ARRIVAL = "viewscreen_textviewerst"
 SCREEN_FORT = "viewscreen_dwarfmodest"
+SCREEN_OPTIONS = "viewscreen_optionst"
+
+#: The game's own embark-site warning flags
+#: (viewscreen_choose_start_sitest.in_embark_*). They are only
+#: computed when 'e' is processed — a dump before 'e' shows them
+#: all false even on a site that has one — and when any is set,
+#: 'e' opens a warning dialog instead of the setup screen. That
+#: dialog is the whole 'e' story on S2 gen1 (2026-11-29): 'e' was
+#: never swallowed; every finder match opens one (salt at match 1,
+#: aquifer at matches 2-6), and the harness never confirmed it.
+EMBARK_WARN_KEYS: tuple[str, ...] = (
+    "in_embark_aquifer", "in_embark_salt", "in_embark_large",
+    "in_embark_narrow", "in_embark_only_warning",
+    "in_embark_civ_dying",
+)
+
+
+def forbidden_warnings_for_profile(
+        profile: dict[str, str]) -> set[str]:
+    """Game-side warning flags a finder profile forbids.
+
+    The finder and the game can disagree about a site (S2 gen1:
+    the finder matched 5 sites as Aquifer None that the game
+    flags in_embark_aquifer). The game's flags are authoritative
+    at confirm time, so a site whose dialog carries a forbidden
+    warning is cancelled, never confirmed. Only Aquifer maps today:
+    the profile has no salt/large/narrow/civ-dying option, and
+    those warnings are confirmed, not skipped.
+    """
+    forbidden: set[str] = set()
+    if profile.get("Aquifer") == "None":
+        forbidden.add("in_embark_aquifer")
+    return forbidden
 SCREEN_TITLE = "viewscreen_titlest"
 SCREEN_LOAD = "viewscreen_loadgamest"
 
@@ -497,6 +530,37 @@ def probe_embark(client: DFHackClient,
     return _run_helper(client, "probe_embark.lua", {}, timeout=timeout)
 
 
+def probe_embark_state(client: DFHackClient,
+                       timeout: float = 30.0) -> dict[str, Any]:
+    """Full embark-screen state (warnings/civ/finder/page).
+
+    For the 'e' failure (2026-11-28, S2 gen1): tells whether the
+    screen shows a warning (in_embark_aquifer/salt/large/narrow/
+    only_warning/civ_dying), no civilization is available or
+    selected (available_civs_count 0 / civ_idx < 0), the vanilla
+    finder is still active (finder_state, under finder.*), or the
+    screen is on another tab (page; 0 is Biome). Field names are
+    the DF 0.47.05 ones — the 50.x warn_flags/zoomed_in names do
+    not exist here. The cursor/rect ride along so one dump answers
+    both the state and the selection question.
+    """
+    return _run_helper(client, "probe_embark_state.lua", {},
+                       timeout=timeout)
+
+
+def set_embark_civ(client: DFHackClient, index: int,
+                   timeout: float = 30.0) -> dict[str, Any]:
+    """Select a civilization on the embark screen (civ_idx write).
+
+    The player changes civ on the Civilization tab; this is the
+    same selection made programmatically, for the probe that tests
+    whether 'e' fails only under the default civ (civ_idx 1 of 2
+    in S2 gen1, 2026-11-29). Returns the helper dict (ok, civ_idx).
+    """
+    return _run_helper(client, "set_embark_civ.lua",
+                       {"index": index}, timeout=timeout)
+
+
 def read_match_grid(client: DFHackClient,
                     timeout: float = 30.0) -> dict[str, Any]:
     """Matching world tiles visible in the overlay's region view.
@@ -664,14 +728,100 @@ def set_rect(client: DFHackClient, wid: str, display: str,
 # The embark itself
 # ----------------------------------------------------------------------
 
+def _settle_embark_warning(client: DFHackClient, wid: str,
+                           display: str, forbidden: set[str],
+                           timeout: float = 30.0) -> dict[str, Any]:
+    """Settle the warning dialog an 'e' may have opened.
+
+    Called after an 'e' (Lua feed or key) that did not reach the
+    setup screen. Reads the game's own warnings: when any
+    in_embark_* flag is set, 'e' opened the warning dialog instead
+    of embarking, and the cursor keys are swallowed until it is
+    settled (that is what "the cursor would not move" meant in run
+    11 and in probe #4). Returns {"embarked", "warnings",
+    "cancelled"}:
+    - embarked True: the dialog was confirmed ('e' + Return, the
+      sequence proven live on S2 gen1 2026-11-29, with a Return
+      fallback) and the setup screen is up; "warnings" names what
+      was confirmed.
+    - cancelled True: the dialog carried a forbidden warning, so
+      it was closed with Escape (a second Escape returns from the
+      options screen if that opened instead) and the screen is back
+      on the embark screen; the caller should try the next match.
+    - both False: no dialog was open (no warnings set), so 'e'
+      was not processed at all — the cursor was not on the site.
+      Nothing was pressed; the caller retries or fails.
+    """
+    try:
+        st = probe_embark_state(client, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - diagnostic only
+        print(f"embark: warning read failed: {exc}", flush=True)
+        return {"embarked": False, "warnings": [], "cancelled": False}
+    if not st.get("ok"):
+        return {"embarked": False, "warnings": [], "cancelled": False}
+    warns = [k for k in EMBARK_WARN_KEYS if st.get(k)]
+    if not warns:
+        return {"embarked": False, "warnings": [], "cancelled": False}
+    print(f"embark: warning dialog open, warnings={warns}", flush=True)
+    if set(warns) & set(forbidden):
+        _keys_one(wid, display, "Escape", delay=0.5)
+        time.sleep(1.0)
+        try:
+            if _screen_name(client) == SCREEN_OPTIONS:
+                _keys_one(wid, display, "Escape", delay=0.5)
+                time.sleep(1.0)
+        except Exception:  # noqa: BLE001 - best-effort return
+            pass
+        print(f"embark: warning dialog cancelled (forbidden: "
+              f"{sorted(set(warns) & set(forbidden))})", flush=True)
+        return {"embarked": False, "warnings": warns, "cancelled": True}
+    # Confirm: 'e' + Return (proven live), then Return alone.
+    for keys in (("e", "Return"), ("Return",)):
+        for key in keys:
+            _keys_one(wid, display, key, delay=0.5)
+            time.sleep(1.0)
+        try:
+            _wait_screen(client, SCREEN_SETUP, timeout=10.0)
+            print(f"embark: warning dialog confirmed, "
+                  f"warnings={warns}", flush=True)
+            return {"embarked": True, "warnings": warns,
+                    "cancelled": False}
+        except EmbarkError:
+            continue
+    # Neither confirm worked; close the dialog so the next match
+    # starts clean instead of fighting a swallowed cursor.
+    _keys_one(wid, display, "Escape", delay=0.5)
+    time.sleep(1.0)
+    try:
+        if _screen_name(client) == SCREEN_OPTIONS:
+            _keys_one(wid, display, "Escape", delay=0.5)
+            time.sleep(1.0)
+    except Exception:  # noqa: BLE001 - best-effort return
+        pass
+    print(f"embark: warning dialog would not confirm, "
+          f"warnings={warns}", flush=True)
+    return {"embarked": False, "warnings": warns, "cancelled": False}
+
+
 def embark(client: DFHackClient, wid: str, display: str,
-           timeout: float = 30.0) -> dict[str, Any]:
+           timeout: float = 30.0,
+           forbidden_warnings: Optional[set[str]] = None) -> dict[str, Any]:
     """Press ``e`` and walk through to fortress mode.
 
     e -> viewscreen_setupdwarfgamest ("Prepare for the Journey") ->
     Return on "Play Now!" -> viewscreen_textviewerst (arrival text) ->
     Return -> viewscreen_dwarfmodest (fortress mode). Each screen is
     verified before the next key. Returns the fort verification dict.
+
+    'e' does not always go straight to setup: when the site carries
+    a game-side warning (aquifer, salt water, ...), 'e' opens a
+    warning dialog and the screen stays on the embark screen. The
+    dialog is confirmed ('e' + Return) unless it carries a warning
+    in ``forbidden_warnings`` (from the profile — Aquifer None
+    forbids in_embark_aquifer), in which case it is cancelled with
+    Escape and EmbarkError is raised so the caller can try the next
+    match. Warnings confirmed on the way are recorded in the
+    returned dict as "warnings_confirmed".
     """
     _wait_screen(client, SCREEN_EMBARK, timeout=timeout)
     # The overlay swallows 'e' while it is open, so close it and
@@ -701,10 +851,14 @@ def embark(client: DFHackClient, wid: str, display: str,
     print(f"embark: overlay closed: {overlay_closed}", flush=True)
     # Diagnostic: log the cursor + rect + screen before the embark
     # confirm, so a rejected match shows exactly what the game
-    # thought the selection was (S2 gen1 run 10, 2026-11-28: the Lua
-    # feed fired with no error and 'e' was swallowed, with no state
-    # logged before the tries — the rect was (34,23) but nothing
-    # said whether the cursor agreed or the screen was ready).
+    # thought the selection was. The cursor must be ON the site:
+    # 'e' acts on the tile under the cursor, and with the cursor
+    # elsewhere it does nothing at all (probes #2/#3, 2026-11-29:
+    # cursor at (64,64), rect at (34,23), 'e' left no trace).
+    # And a site the game flags opens a warning dialog instead of
+    # embarking — that is the normal path, settled below, not a
+    # swallowed key (S2 gen1 run 10's "swallowed 'e'" was the salt
+    # dialog at (34,23), never confirmed).
     try:
         _pre = probe_embark(client, timeout=timeout)
         if _pre.get("ok"):
@@ -717,7 +871,13 @@ def embark(client: DFHackClient, wid: str, display: str,
     # (DFHack simulateInput): no X11 key, so the sdl12-compat path
     # cannot swallow it. Fall back to the xdotool 'e' (which works
     # under real SDL 1.2) if the feed does not reach the setup screen.
+    # After each attempt that misses setup, settle the warning
+    # dialog it may have opened (_settle_embark_warning): a dialog
+    # carrying a forbidden warning is cancelled and raises, so the
+    # caller tries the next match; any other dialog is confirmed.
+    forbidden = set(forbidden_warnings or set())
     embarked = False
+    confirmed_warnings: list[str] = []
     for _ in range(3):
         try:
             res = confirm_embark(client, timeout=timeout)
@@ -735,7 +895,18 @@ def embark(client: DFHackClient, wid: str, display: str,
             embarked = True
             break
         except EmbarkError:
-            continue
+            pass
+        outcome = _settle_embark_warning(
+            client, wid, display, forbidden, timeout=timeout)
+        if outcome["embarked"]:
+            embarked = True
+            confirmed_warnings = outcome["warnings"]
+            break
+        if outcome["cancelled"]:
+            raise EmbarkError(
+                "embark: site refused by the profile: warnings "
+                f"{outcome['warnings']} include a forbidden one "
+                f"({sorted(forbidden)})")
     if not embarked:
         for _ in range(3):
             _keys_fast(wid, display, "e")
@@ -744,18 +915,29 @@ def embark(client: DFHackClient, wid: str, display: str,
                 embarked = True
                 break
             except EmbarkError:
-                try:
-                    last = _screen_name(client)
-                except Exception as exc:  # noqa: BLE001 - diagnostic only
-                    last = f"probe failed: {exc}"
-                try:
-                    st = probe_embark(client, timeout=timeout)
-                    rect = st.get("rect_min") if st.get("ok") else st.get("error")
-                except Exception as exc:  # noqa: BLE001 - diagnostic only
-                    rect = f"probe failed: {exc}"
-                print(f"embark: 'e' try failed, screen now: {last!r}, "
-                      f"rect_min: {rect!r}", flush=True)
-                continue
+                pass
+            outcome = _settle_embark_warning(
+                client, wid, display, forbidden, timeout=timeout)
+            if outcome["embarked"]:
+                embarked = True
+                confirmed_warnings = outcome["warnings"]
+                break
+            if outcome["cancelled"]:
+                raise EmbarkError(
+                    "embark: site refused by the profile: warnings "
+                    f"{outcome['warnings']} include a forbidden one "
+                    f"({sorted(forbidden)})")
+            try:
+                last = _screen_name(client)
+            except Exception as exc:  # noqa: BLE001 - diagnostic only
+                last = f"probe failed: {exc}"
+            try:
+                st = probe_embark(client, timeout=timeout)
+                rect = st.get("rect_min") if st.get("ok") else st.get("error")
+            except Exception as exc:  # noqa: BLE001 - diagnostic only
+                rect = f"probe failed: {exc}"
+            print(f"embark: 'e' try failed, screen now: {last!r}, "
+                  f"rect_min: {rect!r}", flush=True)
     if not embarked:
         raise EmbarkError(
             "embark: 'e' did not reach the setup screen after 3 tries "
@@ -767,7 +949,10 @@ def embark(client: DFHackClient, wid: str, display: str,
     _keys_one(wid, display, "Return", delay=0.5)
     _wait_screen(client, SCREEN_FORT, timeout=60.0)
     time.sleep(2.0)
-    return verify_fort_loaded(client, timeout=timeout)
+    fort = verify_fort_loaded(client, timeout=timeout)
+    if confirmed_warnings:
+        fort["warnings_confirmed"] = confirmed_warnings
+    return fort
 
 
 def verify_fort_loaded(client: DFHackClient,
@@ -1222,13 +1407,14 @@ def embark_site(client: DFHackClient, df_dir: Path, wid: str,
     _keys_one(wid, display, "q", delay=0.5)
     time.sleep(1.0)
     # Try matches in order (up to 3): the embark screen can reject a
-    # match's rect without saying why (the Lua feed fires, 'e' is
-    # swallowed, the screen never changes — seen live on S2 gen1
-    # run 10, 2026-11-28, where matches[0] at (34,23) was rejected
-    # by both paths). A rejected match is not a failed run; the next
-    # match may embark fine. Each attempt re-moves the cursor and
-    # re-sets the rect, so a stale rect from a failed match cannot
-    # leak into the next try.
+    # match — 'e' opens a warning dialog for a site the game flags
+    # (salt, aquifer, ...), and a dialog carrying a warning the
+    # profile forbids (Aquifer None) is cancelled, never confirmed
+    # (see _settle_embark_warning). A rejected match is not a failed
+    # run; the next match may embark fine. Each attempt re-moves the
+    # cursor and re-sets the rect, so a stale rect from a failed
+    # match cannot leak into the next try.
+    forbidden = forbidden_warnings_for_profile(profile)
     last_err: Optional[Exception] = None
     fort: Optional[dict[str, Any]] = None
     target: Optional[dict[str, int]] = None
@@ -1248,7 +1434,8 @@ def embark_site(client: DFHackClient, df_dir: Path, wid: str,
             # test.
             set_rect(client, wid, display, target["x"], target["y"],
                      timeout=timeout)
-            fort = embark(client, wid, display, timeout=timeout)
+            fort = embark(client, wid, display, timeout=timeout,
+                          forbidden_warnings=forbidden)
             break
         except EmbarkError as exc:
             print(f"embark_site: match at ({target['x']},"

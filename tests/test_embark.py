@@ -185,6 +185,159 @@ def test_confirm_embark_runs_lua_helper(monkeypatch):
     assert res == {"ok": True, "fed": "SETUP_EMBARK"}
 
 
+def test_probe_embark_state_runs_lua_helper(monkeypatch):
+    # probe_embark_state must read the screen through its own Lua
+    # helper (probe_embark_state.lua) and pass the dict through.
+    seen = {}
+
+    def fake_run_helper(client, name, params, timeout=30.0):
+        seen["name"] = name
+        return {"ok": True, "page": 0, "in_embark_aquifer": False,
+                "in_embark_civ_dying": False, "civ_idx": 0,
+                "available_civs_count": 3, "finder_state": -1}
+
+    monkeypatch.setattr(embark, "_run_helper", fake_run_helper)
+    res = embark.probe_embark_state(None)
+    assert seen["name"] == "probe_embark_state.lua"
+    assert res["page"] == 0
+    assert res["civ_idx"] == 0
+
+
+def test_probe_embark_state_helper_file_exists():
+    # The Lua helper the wrapper names must exist in the repo and
+    # dump the fields the probe reads (a missing file would fail
+    # only live, at the moment the probe needs it). Field names are
+    # the DF 0.47.05 ones: the warnings are six in_embark_* bools,
+    # the civ is civ_idx over available_civs, the vanilla finder
+    # lives under finder.* (the 50.x warn_flags/zoomed_in names do
+    # not exist in 0.47.05 and killed the first probe's dumps).
+    # civs carries each available civ's entity_raw code.
+    from pathlib import Path
+
+    helper = (Path(embark.__file__).parent / "lua"
+              / "probe_embark_state.lua")
+    text = helper.read_text()
+    for field in ("in_embark_aquifer", "in_embark_salt",
+                  "in_embark_large", "in_embark_narrow",
+                  "in_embark_only_warning", "in_embark_civ_dying",
+                  "civ_idx", "available_civs", "finder_state", "page",
+                  "civs", "entity_raw", "embark_biome_rgn"):
+        assert field in text, field
+    for gone in ("vs.warn_flags", "vs.zoomed_in",
+                 "vs.doing_site_finder", "vs.selected_civ",
+                 "vs.start_civ"):
+        assert gone not in text, gone
+
+
+def test_set_embark_civ_runs_lua_helper(monkeypatch):
+    # set_embark_civ must select the civ through its own Lua
+    # helper (set_embark_civ.lua) and pass the index through.
+    seen = {}
+
+    def fake_run_helper(client, name, params, timeout=30.0):
+        seen["name"] = name
+        seen["params"] = params
+        return {"ok": True, "civ_idx": params["index"]}
+
+    monkeypatch.setattr(embark, "_run_helper", fake_run_helper)
+    res = embark.set_embark_civ(None, 0)
+    assert seen["name"] == "set_embark_civ.lua"
+    assert seen["params"] == {"index": 0}
+    assert res["civ_idx"] == 0
+
+
+def test_set_embark_civ_helper_file_exists():
+    # The Lua helper the wrapper names must exist in the repo
+    # (a missing file would fail only live, when the probe
+    # tries to switch civs).
+    from pathlib import Path
+
+    helper = (Path(embark.__file__).parent / "lua"
+              / "set_embark_civ.lua")
+    text = helper.read_text()
+    assert "civ_idx" in text
+    assert "PARAMS.index" in text
+
+
+def test_forbidden_warnings_for_profile():
+    # M2_PROFILE says Aquifer None, so a site the game flags
+    # in_embark_aquifer is cancelled, never confirmed. A profile
+    # that allows aquifers forbids nothing.
+    assert embark.forbidden_warnings_for_profile(
+        dict(embark.M2_PROFILE)) == {"in_embark_aquifer"}
+    assert embark.forbidden_warnings_for_profile(
+        {"Aquifer": "Present"}) == set()
+    assert embark.forbidden_warnings_for_profile({}) == set()
+
+
+def _mock_settle(monkeypatch, state):
+    # Patch the four calls _settle_embark_warning makes, recording
+    # the keys it sends and faking the setup screen after a
+    # confirm ('e' + Return). Returns the recorded keys.
+    keys = []
+
+    def fake_state(client, timeout=30.0):
+        return dict(state)
+
+    def fake_keys_one(wid, display, key, delay=0.0):
+        keys.append(key)
+
+    def fake_wait(client, want, timeout=30.0):
+        return want
+
+    def fake_screen(client, timeout=30.0):
+        return embark.SCREEN_EMBARK
+
+    monkeypatch.setattr(embark, "probe_embark_state", fake_state)
+    monkeypatch.setattr(embark, "_keys_one", fake_keys_one)
+    monkeypatch.setattr(embark, "_wait_screen", fake_wait)
+    monkeypatch.setattr(embark, "_screen_name", fake_screen)
+    return keys
+
+
+def test_settle_embark_warning_confirms_allowed(monkeypatch):
+    # A salt dialog (not forbidden by M2_PROFILE) is confirmed
+    # with 'e' + Return and reaches setup; the warning is named.
+    keys = _mock_settle(monkeypatch, {
+        "ok": True, "in_embark_salt": True,
+        "in_embark_aquifer": False})
+    res = embark._settle_embark_warning(
+        None, "wid", ":97", {"in_embark_aquifer"})
+    assert res["embarked"] is True
+    assert res["warnings"] == ["in_embark_salt"]
+    assert res["cancelled"] is False
+    assert keys == ["e", "Return"]
+
+
+def test_settle_embark_warning_cancels_forbidden(monkeypatch):
+    # An aquifer dialog under M2_PROFILE (Aquifer None) is
+    # cancelled with Escape, never confirmed; setup is never
+    # waited for.
+    keys = _mock_settle(monkeypatch, {
+        "ok": True, "in_embark_aquifer": True,
+        "in_embark_salt": False})
+    res = embark._settle_embark_warning(
+        None, "wid", ":97", {"in_embark_aquifer"})
+    assert res["embarked"] is False
+    assert res["cancelled"] is True
+    assert res["warnings"] == ["in_embark_aquifer"]
+    assert keys == ["Escape"]
+
+
+def test_settle_embark_warning_no_dialog(monkeypatch):
+    # No warnings set means no dialog is open, so 'e' was not
+    # processed at all; nothing is pressed and the caller retries
+    # or fails on its own terms.
+    keys = _mock_settle(monkeypatch, {
+        "ok": True, "in_embark_aquifer": False,
+        "in_embark_salt": False})
+    res = embark._settle_embark_warning(
+        None, "wid", ":97", {"in_embark_aquifer"})
+    assert res == {"embarked": False, "warnings": [],
+                   "cancelled": False}
+    assert keys == []
+
+
 def test_keys_fast_chunks_long_key_lists(monkeypatch):
     # A 60-tile cursor move is 60 Lefts in one call; a single
     # xdotool call with a very long key list failed with exit 1
@@ -612,10 +765,12 @@ def _embark_site_mocks(monkeypatch, matches, embark_side_effect):
     monkeypatch.setattr(embark, "move_cursor_to", fake_move_cursor)
     monkeypatch.setattr(embark, "set_rect",
                         lambda *a, **k: {"ok": True})
-    calls = {"n": 0}
+    calls = {"n": 0, "forbidden": []}
 
-    def fake_embark(client, wid, display, timeout=30.0):
+    def fake_embark(client, wid, display, timeout=30.0,
+                    forbidden_warnings=None):
         calls["n"] += 1
+        calls["forbidden"].append(set(forbidden_warnings or set()))
         effect = embark_side_effect[calls["n"] - 1]
         if isinstance(effect, Exception):
             raise effect
@@ -629,7 +784,9 @@ def _embark_site_mocks(monkeypatch, matches, embark_side_effect):
 def test_embark_site_retries_next_match(monkeypatch, tmp_path):
     # S2 gen1 run 10 (2026-11-28, local): matches[0] at (34,23) was
     # rejected by both the Lua feed and 'e' with no reason given.
-    # embark_site must try the next match instead of dying.
+    # embark_site must try the next match instead of dying. The
+    # profile's forbidden warnings (Aquifer None) ride along into
+    # embark() so a warned site is cancelled, not confirmed.
     matches = [{"x": 34, "y": 23}, {"x": 35, "y": 24},
                {"x": 36, "y": 25}]
     moved, calls = _embark_site_mocks(
@@ -642,6 +799,8 @@ def test_embark_site_retries_next_match(monkeypatch, tmp_path):
     assert fort["scanned"] == 3
     assert moved == [(34, 23), (35, 24)]
     assert calls["n"] == 2
+    assert calls["forbidden"] == [{"in_embark_aquifer"},
+                                  {"in_embark_aquifer"}]
 
 
 def test_embark_site_all_matches_rejected_raises(monkeypatch, tmp_path):

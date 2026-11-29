@@ -2,8 +2,7 @@
 
 This file is for an AI agent working ON Urist, not for a user running it.
 (For the user-facing guide, read README.md. For the full setup, read
-docs/SETUP.md. For the copy-paste setup prompt, see the README's
-"Set it up with your AI" section.)
+docs/SETUP.md.)
 
 ## What this is
 

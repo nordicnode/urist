@@ -6,13 +6,12 @@
 
 # Urist
 
-A harness that lets any AI play Dwarf Fortress fortress mode on its own.
+A harness that lets any AI play Dwarf Fortress fortress mode through an API.
 It reads the fort's state, turns it into structured JSON and readable text,
-lets the AI act through an API, and reports events as they happen. The AI
+lets the AI act through the API, and reports events as they happen. The AI
 has no vision and no keystrokes: everything goes through the harness.
 
-Pinned to **Dwarf Fortress 0.47.05** with **DFHack 0.47.05-r8**. That version
-is a deliberate choice, not a limitation.
+Pinned to **Dwarf Fortress 0.47.05** with **DFHack 0.47.05-r8**.
 
 ## Status
 
@@ -57,24 +56,20 @@ What is built, all verified against a live game:
 - **MCP server** — the same API as six tools (observe, act, query,
   catalog, wiki_search, journal) over stdio (`docs/MCP.md`,
   `scripts/dfh-mcp`).
-- **Fortress history** — one record per season, markdown and JSON, in
-  the daemon state dir (`GET /v1/history`, `docs/HISTORY.md`).
-- **Self-checks** — a loop detector, a postcondition verifier, a
-  suspended-job diagnoser, and watcher continuity across reloads. Each
-  watches the planner's own work and reports instead of acting silently.
 
 What is not built yet: a fort that plays itself end to end with no
 intervention, over in-game years. That is the goal.
 
-In progress: trading, military, hospital, traps, and wells modules are
-written and merging; each still owes its live proof. Lever linking has
-no DFHack route in 0.47.05, so linking a lever to a device is blocked
+Not yet proven live: trading, military, traps, fortress history, and the
+self-checks (loop detector, postcondition verifier, suspended-job
+diagnoser, watcher continuity) are written, but each still owes its live
+proof. Hospital and wells are written and waiting to merge. Lever linking
+has no DFHack route in 0.47.05, so linking a lever to a device is blocked
 until a real route is found.
 
 ## How it works
 
-Four layers. Each layer is verified against a live game before the next
-is built:
+Four layers:
 
 | Layer | What it does |
 | --- | --- |
@@ -102,25 +97,6 @@ to a recorded event, decision, or observation; an eventless day honestly
 says nothing happened. Entries live in `diary.md` in the daemon's state
 directory (`~/.config/df-agent-harness/diary.md`); `diary.html` next to
 it is a self-contained reader.
-
-## Design principles
-
-- **AI-agnostic.** Any model, any provider. The protocol is the
-  interface.
-- **Everything through the API.** No screenshots, no simulated
-  keystrokes for game actions.
-- **Live-verified, or it does not count.** Every step is tested
-  against a running fort before the next one is built. Offline tests
-  alone never prove a feature.
-- **The AI starts knowing nothing about Dwarf Fortress.** The harness
-  teaches it: composed tasks that encode the game's causal chains,
-  failure diagnoses that say what went wrong and how to fix it,
-  briefings when a new situation appears, and a wiki it can ask.
-- **The AI must remember what happened and why.** Events carry their
-  causes, decisions carry their outcomes, and failures are recorded so
-  the same mistake is not repeated.
-- **Built for small context windows.** The harness pushes only diffs
-  and a small snapshot each tick; the AI pulls full detail on demand.
 
 ## Quickstart
 
@@ -187,8 +163,8 @@ src/dfagent_harness/   the harness: observe, actions, events, planner,
                        daemon, server, assembler, store, diary, dwarves,
                        dialogs, materials, placement, sites, wiki,
                        loop_detector, postcondition, suspended_job,
-                       watcher, trade_screen, history, perf, scoring,
-                       evaluation, freeinference
+                       watcher, trade_screen, trading, military, traps,
+                       history, perf, scoring, evaluation, freeinference
 src/dfagent_harness/mcp/  MCP server: observe, act, query, catalog,
                        wiki_search, journal
 src/dfagent_harness/lua/  Lua helpers run inside the game via DFHack

@@ -320,15 +320,29 @@ def _keys_fast(wid: str, display: str, *keys: str,
     The cursor arrows are exact at delay 0.08 (verified live); the
     rect keys are flaky at any delay, so rect moves always re-read
     and send only the remaining delta (see move_rect_to).
+
+    Keys are sent in batches of at most 20: a single xdotool call
+    with a very long key list (a 60-tile cursor move is 60 Lefts)
+    failed on a desktop Xvfb with exit 1, while shorter calls
+    worked. The failure's stderr is included in the error so the
+    cause (e.g. BadWindow for a stale window id) is visible.
     """
     if not keys:
         return
     env = dict(os.environ)
     env["DISPLAY"] = display
-    cmd = ["xdotool", "key", "--delay", str(int(delay * 1000)),
-           "--window", wid, *keys]
-    subprocess.run(cmd, capture_output=True, timeout=60, env=env,
-                   check=True)
+    for i in range(0, len(keys), 20):
+        batch = keys[i:i + 20]
+        cmd = ["xdotool", "key", "--delay", str(int(delay * 1000)),
+               "--window", wid, *batch]
+        res = subprocess.run(cmd, capture_output=True, timeout=60,
+                             env=env)
+        if res.returncode != 0:
+            err = res.stderr.decode("utf-8", "replace").strip()
+            raise subprocess.CalledProcessError(
+                res.returncode, cmd, output=res.stdout,
+                stderr=(f"xdotool failed for window {wid} on "
+                        f"{display}: {err}"))
 
 
 def _keys_one(wid: str, display: str, key: str,

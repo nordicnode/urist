@@ -94,6 +94,22 @@ class TestDfWindowId(unittest.TestCase):
                           "--class", "Dwarf_Fortress"])
         self.assertEqual(seen["env"]["DISPLAY"], ":97")
 
+    def test_returns_last_match(self):
+        # A stale window from a previous run can linger (process
+        # killed, X window not yet reaped); the newest window is
+        # the live DF, so the last match wins (2026-11-28: the
+        # first match was a stale id and every key send failed
+        # with BadWindow on a desktop Xvfb).
+        import subprocess
+        import unittest.mock as mock
+
+        def fake_run(argv, **kwargs):
+            return subprocess.CompletedProcess(
+                argv, 0, stdout="4194300\n4194358\n")
+
+        with mock.patch("dfagent_harness.ui.subprocess.run", fake_run):
+            self.assertEqual(df_window_id(":97"), "4194358")
+
     def test_empty_result_is_none(self):
         import subprocess
         import unittest.mock as mock

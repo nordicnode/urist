@@ -10,6 +10,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import embark  # noqa: E402
@@ -181,6 +183,47 @@ def test_confirm_embark_runs_lua_helper(monkeypatch):
     res = embark.confirm_embark(None)
     assert seen["name"] == "embark_confirm.lua"
     assert res == {"ok": True, "fed": "SETUP_EMBARK"}
+
+
+def test_keys_fast_chunks_long_key_lists(monkeypatch):
+    # A 60-tile cursor move is 60 Lefts in one call; a single
+    # xdotool call with a very long key list failed with exit 1
+    # on a desktop Xvfb (2026-11-28), while shorter calls worked.
+    # Keys go out in batches of at most 20.
+    import subprocess
+
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"",
+                                           stderr=b"")
+
+    monkeypatch.setattr(embark.subprocess, "run", fake_run)
+    embark._keys_fast("4194358", ":97", *(["Left"] * 25))
+    assert len(calls) == 2
+    assert calls[0].count("Left") == 20
+    assert calls[1].count("Left") == 5
+
+
+def test_keys_fast_reports_xdotool_stderr(monkeypatch):
+    # A failed xdotool call must name the window, the display and
+    # the real error (e.g. BadWindow for a stale window id),
+    # instead of a bare exit status.
+    import subprocess
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd, 1, stdout=b"",
+            stderr=b"X Error of failed request:  BadWindow\n")
+
+    monkeypatch.setattr(embark.subprocess, "run", fake_run)
+    with pytest.raises(subprocess.CalledProcessError) as excinfo:
+        embark._keys_fast("4194358", ":97", "Left")
+    err = excinfo.value.stderr
+    assert "4194358" in err
+    assert ":97" in err
+    assert "BadWindow" in err
 
 
 def test_generate_world_reuse_skips_regen(monkeypatch, tmp_path):

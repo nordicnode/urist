@@ -189,7 +189,12 @@ def df_window_id(display: str = ":99") -> Optional[str]:
     except (OSError, subprocess.SubprocessError):
         return None
     lines = [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
-    return lines[0] if lines else None
+    # Return the LAST match: a stale window from a previous run can
+    # linger (its process killed but the X window not yet reaped),
+    # and the newest window is the live DF. Returning the first
+    # match picked the stale one and every key send failed with
+    # BadWindow (observed 2026-11-28 on a desktop Xvfb).
+    return lines[-1] if lines else None
 
 
 def _keys(wid: str, display: str, *keys: str,

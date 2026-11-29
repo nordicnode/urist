@@ -1,0 +1,1543 @@
+"""Flood detection and response (R2-14, harness-level).
+
+Prevention exists; detection and response do not. ``digging.py``
+warns "aquifer rock at z{z} — digging here floods the fort" and
+"water at z{z} — digging here floods the fort"; ``column.py`` warns
+the same. Every "flood" hit in the code before this module is
+flood-FILL (the region algorithm), not a fort flooding. No flood
+event kind, no flood attention item. This module is the detection
+and response half. Pure logic over observe-state dicts and water
+tile lists; no DFHack/RPC calls, no clock, no harness imports.
+The daemon calls it and acts on the verdicts; the wiring lives in
+INTEGRATION.md (the coordinator does it at merge time).
+
+The spec is docs/ADVANCED_MECHANICS.md §6. Everything below is
+grounded in that doc. Anything the doc leaves open, or that only
+a live game can settle, is marked UNVERIFIED in the output that
+carries it — never asserted as fact.
+
+What the module consumes — the shapes are the observe state's own:
+
+* water tiles: ``{"x", "y", "z", "depth", "liquid"}`` where
+  ``depth`` is ``TileDesignation.flow_size`` (0–7) and ``liquid``
+  is ``"water"`` (``liquid_type`` false) or ``"magma"``
+  (``liquid_type`` true). The source is the embedded
+  ``FORT_WATER_SCAN_LUA`` probe (same reads as ``survey.lua``:
+  ``flow_size`` + ``liquid_type`` per tile, bounded to a fort
+  bbox), parsed by ``parse_fort_water_scan``. The survey's
+  per-block water aggregates are too coarse for this: detection
+  needs per-tile positions. Nothing reads water in fort areas
+  per tick today, and there is no "water where it shouldn't be"
+  detector — that is what ``detect_flood`` is.
+* fort areas: a list of rects ``{"x1", "y1", "x2", "y2", "z"}``
+  (the buildings.lua rect shape) covering the fort's lived and
+  worked areas — rooms, corridors, workshops, stockpiles. The
+  daemon derives them from the buildings list + zones. Without
+  them the module cannot tell a flood from normal water, so
+  ``detect_flood`` refuses (``ok: False``) instead of guessing.
+* normal water: a list of rects like the fort areas, each with
+  an optional ``"kind"`` (``"well"``, ``"brook"``, ``"reservoir"``,
+  ``"cistern"``) — water that legitimately sits inside the fort
+  areas. Water inside a normal-water rect is never a flood.
+* the observe state (optional): ``state["units"]`` citizens with
+  ``pos`` [x, y, z] (units.lua) and ``state["buildings"]["list"]``
+  with ``type`` + rects (buildings.lua). Used only for the
+  at-risk assessment. When no state is supplied, at-risk counts
+  are ``None`` — never 0. A count of 0 is a claim; ``None`` is
+  "not measured".
+* survey water bodies (prevention only): the survey's water
+  aggregates ``{"z", "tiles", "max_depth"}`` per block, or a list
+  of water tiles outside the fort. Aquifer z-levels from the
+  survey (``aquifer_by_z``), never inferred from tile data.
+
+Rules the module enforces (the doc's, not mine):
+
+* A flood is water in fort areas where it shouldn't be: a water
+  tile inside a fort-area rect and outside every normal-water
+  rect. Water outside the fort areas is not a flood, however
+  deep. Magma in fort areas is always a flood (severity
+  critical) — detection is liquid-agnostic; the response is not.
+* Depth is ``flow_size`` 0–7. Depth >= ``DROWNING_DEPTH`` (4) is
+  treated as drowning risk for a dwarf standing in the tile.
+  (Wiki rule; UNVERIFIED live — no drowning has been, or should
+  be, observed to prove it. The threshold is a named constant
+  so a live observation can correct it in one place.)
+* Severity: ``critical`` — a dwarf in a tile at drowning depth,
+  or magma in fort areas; ``danger`` — water at drowning depth
+  in fort areas, or a dwarf in flooded tiles at any depth, or a
+  cluster that is rising; ``watch`` — shallow water in fort
+  areas, no dwarf at risk, not rising; ``none`` — no water in
+  fort areas at all.
+* The response follows the doc's composed flood-response task,
+  in the doc's order, as §0 recipe steps (``{"task", "action",
+  "verify"}``): identify the source, wall it off or close the
+  floodgate, drain it, rescue drowning dwarves. Each step says
+  whether it is executable today or decision-owed, with the
+  reason. A step that would seal the fort in, or send a dwarf
+  into a flooded area, is returned as a decision owed to the
+  model, never auto-executed.
+* The drain route is the doc's tension, stated plainly:
+  ``digging.py`` ``HAZARD_CLASSES`` refuses digs into/through
+  water ("digging here floods the fort"). A deliberate drain
+  channel toward water is exactly what that check refuses, so
+  the drain uses its own check (``drain_check``: channel away
+  from the fort, toward a safe outlet), not ``check_dig_box``
+  as-is. A drain path that fails ``drain_check`` is refused
+  with the fix named, never dug anyway.
+* Floodgates, hatches and grates are built by the harness
+  (``act_furniture.lua``, 1×1 Construct job, needs the item to
+  exist). Operating one needs a linked lever, and there is NO
+  DFHack "link lever" API (ADVANCED_MECHANICS §6: ``advfort.lua``
+  ``fake_linking`` is self-described fake; ``lever.rb``
+  ``PullLever`` pulls but does not link). So "close the
+  floodgate" is always a decision-owed step until the lever
+  route is resolved live — the module never claims a floodgate
+  can be closed today. (A lever deep-dive is a separate track;
+  this module does not try to solve it.)
+* There is NO wall-build action in the harness (``actions.py``
+  has build_workshop / build_farm_plot / build_furniture, no
+  wall). "Wall off the source" is proposed as a construction
+  the coordinator must add, never claimed executable.
+* There is NO burrow-create in DFHack (ADVANCED_MECHANICS §7:
+  direct struct construction is the route, unbuilt). So
+  evacuation is proposed as a move/evacuate step the model
+  decides, never executed by this module.
+* The floodgate/hatch/grate state (``gate_flags``) is not read
+  by the harness today (buildings.lua emits no gate state), so
+  a floodgate's open/closed state is ``"unknown"`` until the
+  read-back lands. The module never claims a floodgate is open
+  or closed.
+* Recovery is honest the same way the history module is:
+  counts with no evidence are ``None``, never 0; a recovery
+  assessment without a fresh water scan says water-remaining
+  is unknown, never "drained".
+* General hazard pattern (the doc's words, not a one-off flood
+  hack): detection clusters any liquid and the response shape
+  is the same for any liquid; the water drain step is the only
+  liquid-specific part. For magma the drain step is refused
+  ("magma is not drained by channel — seal it off only") and
+  the response is isolate + evacuate.
+
+Refusal semantics: a detection or plan that cannot be made
+honestly is returned as a refusal (``ok: False`` with a reason
+and a fix), never auto-executed and never silently skipped.
+Malformed input raises ValueError — loudly, at the point of
+the bad call, never a silent skip.
+
+UNVERIFIED (live proof must settle these before any of them is
+trusted as fact):
+
+* ``DROWNING_DEPTH`` = 4 (wiki rule; no live drowning observed).
+* The ``FORT_WATER_SCAN_LUA`` probe has never run against a
+  live game: its bbox cost, its output shape, and whether a
+  fort-bbox scan stays fast enough to run on the designations
+  cadence are all unproven. (survey.lua's lesson applies: a
+  per-tile designation read is ~30 us and a full-map per-tile
+  read wedged DF for 180 s+ — the probe is bbox-bounded by
+  design and must never be run full-map.)
+* Floodgate open/closed state (``gate_flags``) is not read by
+  the harness; the read-back fields do not exist yet.
+* The drain channel has never been dug live: whether a
+  ``Channel`` designation toward a safe outlet drains a flooded
+  area, and how fast, is unproven.
+* No flood has ever been observed live on the fort, so the
+  severity tiers, the rise-rate thresholds and the source
+  heuristics are reasoned, not measured.
+* ``drain-aquifer.lua`` is NOT used (it strips aquifer flags
+  map-wide, irreversible) and ``liquids.paint`` is unprobed
+  with undocumented argument semantics — neither is a drain
+  route, and this module never calls them.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+__all__ = [
+    "DROWNING_DEPTH",
+    "FLOW_MAX",
+    "LIQUIDS",
+    "SEVERITIES",
+    "FORT_WATER_SCAN_LUA",
+    "parse_fort_water_scan",
+    "cluster_water_tiles",
+    "detect_flood",
+    "diff_scans",
+    "identify_source",
+    "drain_check",
+    "plan_drain_channel",
+    "plan_response",
+    "plan_prevention",
+    "assess_recovery",
+    "flood_snapshot_lines",
+    "flood_event",
+]
+
+#: Depth (flow_size) at which water is treated as a drowning risk
+#: for a dwarf standing in the tile. Wiki rule; UNVERIFIED live.
+DROWNING_DEPTH = 4
+
+#: flow_size range: TileDesignation bits 0-2.
+FLOW_MAX = 7
+
+#: Liquids the detector knows. ``liquid_type`` false = water,
+#: true = magma (survey.lua).
+LIQUIDS = ("water", "magma")
+
+#: Severity tiers, least to worst.
+SEVERITIES = ("none", "watch", "danger", "critical")
+
+#: A cluster that grows by this many tiles between two scans is
+#: "rising fast" (critical when drowning-depth water is present).
+FAST_RISE_TILES = 10
+
+#: A drain channel is refused when its outlet is closer than this
+#: many tiles to a fort area (water must go AWAY from the fort).
+DRAIN_OUTLET_CLEARANCE = 3
+
+#: A dwarf within this many tiles (Chebyshev, same z) of a flooded
+#: tile counts as adjacent to the flood (at risk if the water
+#: spreads one tile).
+ADJACENT_TILES = 1
+
+
+# ---------------------------------------------------------------------------
+# Embedded Lua probe: fort-area water scan
+# ---------------------------------------------------------------------------
+
+#: Bounded water scan over a fort bbox. Same reads as survey.lua
+#: (``flow_size`` + ``liquid_type`` per non-solid tile) but bounded
+#: to the bbox the caller passes, so it stays cheap. NEVER run
+#: full-map: a per-tile designation read is ~30 us and a full-map
+#: per-tile read wedged DF for 180 s+ (survey.lua). PARAMS:
+#: ``x1, y1, z1, x2, y2, z2`` (tile coords, inclusive).
+#: Prints one JSON object: ``{"ok": true, "water": {"tiles": [...],
+#: "scan_seconds": ...}}`` where each tile is
+#: ``{"x", "y", "z", "depth", "liquid"}``. Run only on the
+#: designations cadence (on-demand / when a dig warning fires /
+#: periodic slow poll), never per tick.
+FORT_WATER_SCAN_LUA = r"""
+-- FORT_WATER_SCAN_LUA — water tiles inside a fort bbox (R2-14).
+-- PARAMS: x1, y1, z1, x2, y2, z2 (tile coords, inclusive).
+-- Same reads as survey.lua: designation.flow_size (0-7 depth) and
+-- liquid_type (false = water, true = magma), non-solid tiles only.
+-- Bounded to the bbox by design: a full-map per-tile read wedged DF
+-- for 180 s+ (survey.lua). Never run without a bbox.
+local ok, err = pcall(function()
+  local x1 = PARAMS.x1
+  local y1 = PARAMS.y1
+  local z1 = PARAMS.z1
+  local x2 = PARAMS.x2
+  local y2 = PARAMS.y2
+  local z2 = PARAMS.z2
+  local t0 = os.clock()
+  local tiles = dfh_arr()
+  local m = df.global.world.map
+  -- Same tile_info cache as survey.lua: the attrs + enum +
+  -- tostring chain is ~50 us; uncached it would dominate the scan.
+  local info_cache = {}
+  local function tile_info(tt)
+    local info = info_cache[tt]
+    if info then return info end
+    local attrs = df.tiletype.attrs[tt]
+    local mat = tostring(df.tiletype_material[attrs.material])
+    local shape = tostring(df.tiletype_shape[attrs.shape])
+    info = {mat = mat,
+            solid = (shape == 'WALL' or shape == 'FORTIFICATION')}
+    info_cache[tt] = info
+    return info
+  end
+  -- Iterate blocks like survey.lua (ipairs + map_pos): no helper
+  -- indexes map_blocks directly, and map_pos is in tile coords.
+  for _, blk in ipairs(m.map_blocks) do
+    local bx = blk.map_pos.x // 16
+    local by = blk.map_pos.y // 16
+    local bz = blk.map_pos.z
+    if bz >= z1 and bz <= z2
+      and bx * 16 <= x2 and (bx + 1) * 16 - 1 >= x1
+      and by * 16 <= y2 and (by + 1) * 16 - 1 >= y1 then
+      for x = 0, 15 do
+        for y = 0, 15 do
+          local tx = bx * 16 + x
+          local ty = by * 16 + y
+          if tx >= x1 and tx <= x2 and ty >= y1 and ty <= y2 then
+            local tt = blk.tiletype[x][y]
+            local info = tile_info(tt)
+            if not info.solid then
+              local d = blk.designation[x][y]
+              if d.flow_size > 0 then
+                tiles[#tiles + 1] = {
+                  x = tx, y = ty, z = bz,
+                  depth = d.flow_size,
+                  liquid = d.liquid_type and 'magma' or 'water',
+                }
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  result = {
+    ok = true,
+    water = {
+      tiles = tiles,
+      scan_seconds = os.clock() - t0,
+    },
+  }
+end)
+if not ok then
+  result = {ok = false, error = tostring(err)}
+end
+dfh_print(result)
+"""
+
+
+# ---------------------------------------------------------------------------
+# Input validation (malformed input raises loudly, never silently skips)
+# ---------------------------------------------------------------------------
+
+def _require_mapping(value: Any, what: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{what} must be a mapping, got "
+                         f"{type(value).__name__}")
+    return value
+
+
+def _require_list(value: Any, what: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise ValueError(f"{what} must be a list, got "
+                         f"{type(value).__name__}")
+    return value
+
+
+def _require_str(value: Any, what: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{what} must be a non-empty string, got "
+                         f"{value!r}")
+    return value
+
+
+def _require_int(value: Any, what: str, low: int,
+                 high: Optional[int] = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{what} must be an int, got {value!r}")
+    if value < low or (high is not None and value > high):
+        raise ValueError(f"{what} must be in [{low}, "
+                         f"{high if high is not None else 'inf'}], "
+                         f"got {value}")
+    return value
+
+
+def _pos3(value: Any, what: str = "pos") -> tuple[int, int, int]:
+    if isinstance(value, dict):
+        try:
+            x = value["x"]
+            y = value["y"]
+            z = value["z"]
+        except KeyError as exc:
+            raise ValueError(f"{what} must have x/y/z, missing "
+                             f"{exc.args[0]}") from exc
+        value = (x, y, z)
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise ValueError(f"{what} must be a 3-element [x, y, z], got "
+                         f"{value!r}")
+    return tuple(_require_int(v, f"{what}[{i}]", -10 ** 6, 10 ** 6)
+                 for i, v in enumerate(value))
+
+
+def _rect(value: Any, what: str = "rect") -> dict[str, int]:
+    """Validate a buildings.lua-style rect {x1,y1,x2,y2,z}."""
+    m = _require_mapping(value, what)
+    for key in ("x1", "y1", "x2", "y2", "z"):
+        if key not in m:
+            raise ValueError(f"{what} must have {key}, got {m!r}")
+        _require_int(m[key], f"{what}.{key}", -10 ** 6, 10 ** 6)
+    if m["x1"] > m["x2"] or m["y1"] > m["y2"]:
+        raise ValueError(f"{what} must have x1<=x2 and y1<=y2, got "
+                         f"{m!r}")
+    return {"x1": m["x1"], "y1": m["y1"], "x2": m["x2"],
+            "y2": m["y2"], "z": m["z"]}
+
+
+def _tile_in_rect(x: int, y: int, z: int, rect: dict[str, int]) -> bool:
+    return (rect["x1"] <= x <= rect["x2"]
+            and rect["y1"] <= y <= rect["y2"] and z == rect["z"])
+
+
+def _tile_in_rects(x: int, y: int, z: int,
+                   rects: list[dict[str, int]]) -> Optional[dict[str, int]]:
+    for rect in rects:
+        if _tile_in_rect(x, y, z, rect):
+            return rect
+    return None
+
+
+def _water_tile(value: Any, what: str = "water tile") -> dict[str, Any]:
+    """Validate one water tile {x, y, z, depth, liquid}."""
+    m = _require_mapping(value, what)
+    x, y, z = _pos3((m.get("x"), m.get("y"), m.get("z")), what)
+    if "depth" not in m:
+        raise ValueError(f"{what} must have depth, got {m!r}")
+    depth = _require_int(m["depth"], f"{what}.depth", 0, FLOW_MAX)
+    liquid = m.get("liquid", "water")
+    if liquid not in LIQUIDS:
+        raise ValueError(f"{what}.liquid must be one of {LIQUIDS}, "
+                         f"got {liquid!r}")
+    return {"x": x, "y": y, "z": z, "depth": depth, "liquid": liquid}
+
+
+def _chebyshev3(a: tuple[int, int, int],
+                b: tuple[int, int, int]) -> int:
+    return max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[2] - b[2]))
+
+
+def _manhattan2(a: tuple[int, int], b: tuple[int, int]) -> int:
+    return abs(a[0] - b[0]) + abs(a[1] - b[1])
+
+
+# ---------------------------------------------------------------------------
+# Scan parsing
+# ---------------------------------------------------------------------------
+
+def parse_fort_water_scan(raw: Any) -> list[dict[str, Any]]:
+    """Parse the ``FORT_WATER_SCAN_LUA`` output into water tiles.
+
+    Returns a list of ``{"x", "y", "z", "depth", "liquid"}`` dicts
+    (an empty list is a valid result — no water in the bbox).
+    Malformed input raises ValueError. A scan that reports
+    ``ok: False`` raises ValueError with the Lua error — a failed
+    scan is a collect error, never a silent empty list.
+    """
+    m = _require_mapping(raw, "fort water scan")
+    if not m.get("ok", False):
+        raise ValueError("fort water scan failed: "
+                         f"{m.get('error', 'unknown error')!r}")
+    water = _require_mapping(m.get("water"), "fort water scan water")
+    tiles = _require_list(water.get("tiles"), "fort water scan tiles")
+    return [_water_tile(t, "fort water scan tile") for t in tiles]
+
+
+# ---------------------------------------------------------------------------
+# Clustering (connected water = one flood)
+# ---------------------------------------------------------------------------
+
+def _neighbours6(pos: tuple[int, int, int]):
+    x, y, z = pos
+    yield (x + 1, y, z)
+    yield (x - 1, y, z)
+    yield (x, y + 1, z)
+    yield (x, y - 1, z)
+    yield (x, y, z + 1)
+    yield (x, y, z - 1)
+
+
+def cluster_water_tiles(tiles: Any) -> list[dict[str, Any]]:
+    """Group water tiles into 6-neighbour connected clusters.
+
+    Each cluster is one body of water: ``{"id", "liquid",
+    "tiles", "tile_count", "max_depth", "min_z", "max_z",
+    "bbox", "centroid"}``. Tiles of different liquids never
+    cluster together (water and magma are separate bodies even
+    when adjacent). Depth-0 tiles (``flow_size`` 0) are not water
+    and are dropped — they carry no liquid.
+    """
+    raw = _require_list(tiles, "water tiles")
+    by_pos: dict[tuple[int, int, int], dict[str, Any]] = {}
+    for t in raw:
+        tile = _water_tile(t, "water tile")
+        if tile["depth"] == 0:
+            continue
+        pos = (tile["x"], tile["y"], tile["z"])
+        if pos in by_pos and by_pos[pos]["liquid"] != tile["liquid"]:
+            raise ValueError(f"conflicting liquids at {pos}: "
+                             f"{by_pos[pos]['liquid']} vs "
+                             f"{tile['liquid']}")
+        by_pos[pos] = tile
+    clusters: list[dict[str, Any]] = []
+    seen: set[tuple[int, int, int]] = set()
+    for start in sorted(by_pos):
+        if start in seen:
+            continue
+        liquid = by_pos[start]["liquid"]
+        stack = [start]
+        seen.add(start)
+        members: list[dict[str, Any]] = []
+        while stack:
+            pos = stack.pop()
+            members.append(by_pos[pos])
+            for nb in _neighbours6(pos):
+                if (nb in by_pos and nb not in seen
+                        and by_pos[nb]["liquid"] == liquid):
+                    seen.add(nb)
+                    stack.append(nb)
+        xs = [t["x"] for t in members]
+        ys = [t["y"] for t in members]
+        zs = [t["z"] for t in members]
+        clusters.append({
+            "id": len(clusters),
+            "liquid": liquid,
+            "tiles": sorted(members,
+                            key=lambda t: (t["z"], t["y"], t["x"])),
+            "tile_count": len(members),
+            "max_depth": max(t["depth"] for t in members),
+            "min_z": min(zs),
+            "max_z": max(zs),
+            "bbox": {"x1": min(xs), "y1": min(ys), "x2": max(xs),
+                     "y2": max(ys), "z1": min(zs), "z2": max(zs)},
+            "centroid": (sum(xs) // len(xs), sum(ys) // len(ys),
+                         sum(zs) // len(zs)),
+        })
+    return clusters
+
+
+# ---------------------------------------------------------------------------
+# Detection
+# ---------------------------------------------------------------------------
+
+def _at_risk(state: Optional[dict[str, Any]],
+             clusters: list[dict[str, Any]]
+             ) -> dict[str, Any]:
+    """Who and what is in, or next to, the flooded tiles.
+
+    Returns ``{"dwarves": [...], "workshops": [...],
+    "stockpiles": [...]}`` where each dwarf entry is
+    ``{"id", "name", "pos", "depth", "status"}`` (``status`` is
+    ``"in_flood"`` or ``"adjacent"``) and each building entry is
+    ``{"id", "type", "pos", "flooded_tiles"}``. Counts are
+    ``None`` when no state was supplied — never 0.
+    """
+    if state is None:
+        return {"dwarves": None, "workshops": None,
+                "stockpiles": None}
+    _require_mapping(state, "state")
+    flooded: dict[tuple[int, int, int], int] = {}
+    for cluster in clusters:
+        for tile in cluster["tiles"]:
+            flooded[(tile["x"], tile["y"], tile["z"])] = tile["depth"]
+    dwarves: list[dict[str, Any]] = []
+    units = state.get("units") or {}
+    citizens = units.get("citizens") or []
+    if not isinstance(citizens, list):
+        raise ValueError("state.units.citizens must be a list")
+    for citizen in citizens:
+        _require_mapping(citizen, "citizen")
+        pos = _pos3(citizen.get("pos"), "citizen.pos")
+        if pos in flooded:
+            dwarves.append({
+                "id": citizen.get("id"),
+                "name": citizen.get("name"),
+                "pos": list(pos),
+                "depth": flooded[pos],
+                "status": "in_flood",
+            })
+            continue
+        # Adjacent: one tile away (Chebyshev), same z. A dwarf
+        # one tile from the water is at risk when it spreads.
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                if dx == 0 and dy == 0:
+                    continue
+                if (pos[0] + dx, pos[1] + dy, pos[2]) in flooded:
+                    dwarves.append({
+                        "id": citizen.get("id"),
+                        "name": citizen.get("name"),
+                        "pos": list(pos),
+                        "depth": flooded[(pos[0] + dx, pos[1] + dy,
+                                          pos[2])],
+                        "status": "adjacent",
+                    })
+                    break
+            else:
+                continue
+            break
+    workshops: list[dict[str, Any]] = []
+    stockpiles: list[dict[str, Any]] = []
+    buildings = state.get("buildings") or {}
+    blist = buildings.get("list") or []
+    if not isinstance(blist, list):
+        raise ValueError("state.buildings.list must be a list")
+    for building in blist:
+        _require_mapping(building, "building")
+        if not all(k in building
+                   for k in ("x1", "y1", "x2", "y2", "z")):
+            # A building without a rect cannot be placed against
+            # the flood; skip it, do not guess its position.
+            continue
+        rect = _rect({k: building[k] for k in
+                      ("x1", "y1", "x2", "y2", "z")},
+                     "building rect")
+        hit = sum(1 for (x, y, z) in flooded
+                  if _tile_in_rect(x, y, z, rect))
+        if hit == 0:
+            continue
+        entry = {"id": building.get("id"),
+                 "type": building.get("type"),
+                 "pos": list(building.get("center") or
+                             (rect["x1"], rect["y1"], rect["z"])),
+                 "flooded_tiles": hit}
+        if building.get("type") == "Stockpile":
+            stockpiles.append(entry)
+        else:
+            workshops.append(entry)
+    return {"dwarves": dwarves, "workshops": workshops,
+            "stockpiles": stockpiles}
+
+
+def _severity(clusters: list[dict[str, Any]],
+              at_risk: dict[str, Any],
+              rising: bool) -> str:
+    """Severity tier from the clusters and the at-risk assessment."""
+    if not clusters:
+        return "none"
+    dwarves = at_risk.get("dwarves") or []
+    for cluster in clusters:
+        if cluster["liquid"] == "magma":
+            return "critical"
+    for dwarf in dwarves:
+        if dwarf.get("status") == "in_flood" \
+                and dwarf.get("depth", 0) >= DROWNING_DEPTH:
+            return "critical"
+    for cluster in clusters:
+        if cluster["max_depth"] >= DROWNING_DEPTH:
+            if rising and cluster["tile_count"] >= FAST_RISE_TILES:
+                return "critical"
+            return "danger"
+    if dwarves:
+        return "danger"
+    if rising:
+        return "danger"
+    return "watch"
+
+
+def detect_flood(water_tiles: Any, *,
+                 fort_areas: Any,
+                 normal_water: Any = None,
+                 state: Any = None,
+                 tick: Any = None,
+                 rising: bool = False) -> dict[str, Any]:
+    """Detect a flood: water in fort areas where it shouldn't be.
+
+    ``water_tiles`` is the scan output (see ``parse_fort_water_scan``);
+    ``fort_areas`` is the list of lived/worked rects (required —
+    without them a flood cannot be told from normal water, so the
+    call refuses instead of guessing); ``normal_water`` is the list
+    of legitimate-water rects (well / brook / reservoir / cistern),
+    each optionally labelled with ``"kind"``. ``state`` is the
+    observe state (optional; without it at-risk counts are None).
+    ``tick`` is recorded on the result when given. ``rising`` is
+    the daemon's rise signal from ``diff_scans`` (whether the
+    cluster grew since the last scan) — it lifts a shallow flood
+    from ``watch`` to ``danger``.
+
+    Returns ``{"ok": True, "flood": bool, "severity": ...,
+    "clusters": [...], "at_risk": {...}, "summary": str,
+    "tick": ...}``. ``clusters`` holds only the clusters inside
+    fort areas (a water body outside the fort is not a flood and
+    is not reported as one — its tile count is in
+    ``outside_fort_tiles``). Returns ``{"ok": False, "error": ...,
+    "fix": ...}`` when the call cannot be made honestly (no fort
+    areas, or malformed input that fails validation first).
+    """
+    tiles = _require_list(water_tiles, "water tiles")
+    areas = [_rect(a, "fort area") for a in
+             _require_list(fort_areas, "fort areas")]
+    if not areas:
+        return {"ok": False, "flood": False, "severity": "none",
+                "clusters": [], "at_risk": {"dwarves": None,
+                                            "workshops": None,
+                                            "stockpiles": None},
+                "summary": "no fort areas supplied — cannot tell "
+                           "a flood from normal water",
+                "error": "fort_areas is empty",
+                "fix": "derive fort-area rects from the buildings "
+                       "list + zones and pass them in"}
+    normal = [_rect(n, "normal-water rect") for n in
+              _require_list(normal_water if normal_water is not None
+                            else [], "normal water")]
+    if tick is not None:
+        tick = _require_int(tick, "tick", 0)
+    if not isinstance(rising, bool):
+        raise ValueError(f"rising must be a bool, got {rising!r}")
+    all_clusters = cluster_water_tiles(tiles)
+    inside: list[dict[str, Any]] = []
+    outside_tiles = 0
+    normal_tiles = 0
+    for cluster in all_clusters:
+        kept = []
+        for t in cluster["tiles"]:
+            if _tile_in_rects(t["x"], t["y"], t["z"], areas) is None:
+                outside_tiles += 1
+            elif _tile_in_rects(t["x"], t["y"], t["z"], normal) \
+                    is not None:
+                normal_tiles += 1
+            else:
+                kept.append(t)
+        if not kept:
+            continue
+        inside.append({
+            "id": cluster["id"],
+            "liquid": cluster["liquid"],
+            "tiles": kept,
+            "tile_count": len(kept),
+            "max_depth": max(t["depth"] for t in kept),
+            "min_z": min(t["z"] for t in kept),
+            "max_z": max(t["z"] for t in kept),
+            "bbox": {"x1": min(t["x"] for t in kept),
+                     "y1": min(t["y"] for t in kept),
+                     "x2": max(t["x"] for t in kept),
+                     "y2": max(t["y"] for t in kept),
+                     "z1": min(t["z"] for t in kept),
+                     "z2": max(t["z"] for t in kept)},
+            "centroid": (sum(t["x"] for t in kept) // len(kept),
+                         sum(t["y"] for t in kept) // len(kept),
+                         sum(t["z"] for t in kept) // len(kept)),
+        })
+    # Re-number cluster ids in detection order (0..n-1).
+    for i, cluster in enumerate(inside):
+        cluster["id"] = i
+    at_risk = _at_risk(state, inside)
+    severity = _severity(inside, at_risk, rising=rising)
+    if not inside:
+        summary = "No flood: no water in fort areas"
+        if outside_tiles:
+            summary += (f" ({outside_tiles} water tiles outside "
+                        "the fort areas")
+            if normal_tiles:
+                summary += (f", {normal_tiles} in normal water "
+                            "(well / brook / reservoir)")
+            summary += ")"
+    else:
+        parts = []
+        for cluster in inside:
+            parts.append(
+                f"{cluster['liquid']} cluster {cluster['id']}: "
+                f"{cluster['tile_count']} tiles, max depth "
+                f"{cluster['max_depth']}, at "
+                f"({cluster['centroid'][0]}, {cluster['centroid'][1]}, "
+                f"z{cluster['centroid'][2]})")
+        summary = "; ".join(parts)
+        dwarves = at_risk.get("dwarves")
+        if dwarves:
+            in_flood = [d for d in dwarves
+                        if d["status"] == "in_flood"]
+            summary += (f"; {len(in_flood)} dwarves in the water, "
+                        f"{len(dwarves) - len(in_flood)} adjacent")
+        workshops = at_risk.get("workshops") or []
+        stockpiles = at_risk.get("stockpiles") or []
+        if workshops:
+            summary += f"; {len(workshops)} workshops flooded"
+        if stockpiles:
+            summary += f"; {len(stockpiles)} stockpiles flooded"
+    result: dict[str, Any] = {
+        "ok": True,
+        "flood": bool(inside),
+        "severity": severity,
+        "clusters": inside,
+        "at_risk": at_risk,
+        "outside_fort_tiles": outside_tiles,
+        "normal_water_tiles": normal_tiles,
+        "fort_areas": areas,
+        "summary": summary,
+    }
+    if tick is not None:
+        result["tick"] = tick
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Rise rate (two scans)
+# ---------------------------------------------------------------------------
+
+def diff_scans(before: Any, after: Any, *,
+               ticks: Any = None) -> dict[str, Any]:
+    """Compare two water-tile scans and report the rise rate.
+
+    ``before`` / ``after`` are water-tile lists (same shape as
+    ``detect_flood`` takes). Returns ``{"new_tiles",
+    "gone_tiles", "max_depth_delta", "rising", "tiles_per_tick"}``
+    (``tiles_per_tick`` is None when no tick span is given or the
+    span is 0 — a rate without a span is not a rate). "Rising" is
+    new tiles appearing or max depth increasing. Depth is compared
+    per tile position; a tile present in both scans with a higher
+    depth counts once in ``max_depth_delta``.
+    """
+    before_tiles = _require_list(before, "before scan")
+    after_tiles = _require_list(after, "after scan")
+    span = None
+    if ticks is not None:
+        span = _require_int(ticks, "ticks", 0)
+    before_map: dict[tuple[int, int, int], dict[str, Any]] = {}
+    for t in before_tiles:
+        tile = _water_tile(t, "before water tile")
+        before_map[(tile["x"], tile["y"], tile["z"])] = tile
+    after_map: dict[tuple[int, int, int], dict[str, Any]] = {}
+    for t in after_tiles:
+        tile = _water_tile(t, "after water tile")
+        after_map[(tile["x"], tile["y"], tile["z"])] = tile
+    new_tiles = [t for pos, t in after_map.items()
+                 if pos not in before_map]
+    gone_tiles = [t for pos, t in before_map.items()
+                  if pos not in after_map]
+    depth_delta = 0
+    for pos, tile in after_map.items():
+        if pos in before_map:
+            depth_delta = max(depth_delta,
+                              tile["depth"]
+                              - before_map[pos]["depth"])
+    rising = bool(new_tiles) or depth_delta > 0
+    rate = None
+    if span:
+        rate = len(new_tiles) / span
+    return {"new_tiles": len(new_tiles),
+            "gone_tiles": len(gone_tiles),
+            "max_depth_delta": depth_delta,
+            "rising": rising,
+            "tiles_per_tick": rate}
+
+
+# ---------------------------------------------------------------------------
+# Source identification
+# ---------------------------------------------------------------------------
+
+def identify_source(cluster: Any, *,
+                    survey_water: Any = None,
+                    aquifer_tiles: Any = None,
+                    map_size: Any = None) -> dict[str, Any]:
+    """Name where a flood cluster's water is coming from.
+
+    The source is reported as entry candidates, never a single
+    guessed source: ``{"source": "known"|"unknown", "candidates":
+    [...]}`` where each candidate is ``{"kind", "pos", "reason"}``.
+    Kinds, in the order they are checked: ``"map_edge"`` (a cluster
+    tile on the map edge — water flowing in from outside),
+    ``"survey_water"`` (a cluster tile adjacent to a known outside
+    water body from the survey), ``"aquifer"`` (a cluster tile
+    adjacent to an aquifer tile — a breached aquifer layer),
+    ``"lowest_entry"`` (fallback: the cluster's lowest-z tile —
+    water enters at the lowest point it can reach). When no
+    candidate can be named, ``source`` is ``"unknown"`` and the
+    candidates list holds the lowest tile with the reason
+    "no entry point identified — inspect the cluster edge".
+    """
+    cluster = _require_mapping(cluster, "cluster")
+    tiles = [_water_tile(t, "cluster tile")
+             for t in _require_list(cluster.get("tiles"),
+                                    "cluster.tiles")]
+    if not tiles:
+        return {"source": "unknown", "candidates": [],
+                "reason": "cluster has no tiles"}
+    candidates: list[dict[str, Any]] = []
+    if map_size is not None:
+        size = _pos3(map_size, "map_size")
+        for tile in tiles:
+            if tile["x"] in (0, size[0] - 1) \
+                    or tile["y"] in (0, size[1] - 1):
+                candidates.append({
+                    "kind": "map_edge",
+                    "pos": [tile["x"], tile["y"], tile["z"]],
+                    "reason": "cluster tile on the map edge — water "
+                              "flowing in from outside the map",
+                })
+                break
+    if survey_water is not None:
+        outside = [_water_tile(t, "survey water tile")
+                   for t in _require_list(survey_water,
+                                          "survey_water")]
+        outside_pos = {(t["x"], t["y"], t["z"]) for t in outside}
+        for tile in tiles:
+            pos = (tile["x"], tile["y"], tile["z"])
+            hit = next((nb for nb in _neighbours6(pos)
+                        if nb in outside_pos), None)
+            if hit is not None:
+                candidates.append({
+                    "kind": "survey_water",
+                    "pos": [tile["x"], tile["y"], tile["z"]],
+                    "reason": "cluster tile adjacent to known "
+                              f"outside water at {list(hit)}",
+                })
+                break
+    if aquifer_tiles is not None:
+        aq = {_pos3(t, "aquifer tile") for t in
+              _require_list(aquifer_tiles, "aquifer_tiles")}
+        for tile in tiles:
+            pos = (tile["x"], tile["y"], tile["z"])
+            hit = next((nb for nb in _neighbours6(pos)
+                        if nb in aq), None)
+            if hit is not None:
+                candidates.append({
+                    "kind": "aquifer",
+                    "pos": [tile["x"], tile["y"], tile["z"]],
+                    "reason": "cluster tile adjacent to aquifer "
+                              f"rock at {list(hit)} — breached "
+                              "aquifer layer",
+                })
+                break
+    if not candidates:
+        lowest = min(tiles, key=lambda t: (t["z"], t["depth"]))
+        candidates.append({
+            "kind": "lowest_entry",
+            "pos": [lowest["x"], lowest["y"], lowest["z"]],
+            "reason": "no entry point identified — inspect the "
+                      "cluster edge; lowest tile is the likeliest "
+                      "entry",
+        })
+    known = any(c["kind"] in ("map_edge", "survey_water", "aquifer")
+                for c in candidates)
+    return {"source": "known" if known else "unknown",
+            "candidates": candidates}
+
+
+# ---------------------------------------------------------------------------
+# Drain (the doc's tension: its own check, not check_dig_box)
+# ---------------------------------------------------------------------------
+
+def drain_check(path: Any, *, fort_areas: Any, outlets: Any,
+                aquifer_tiles: Any = None) -> dict[str, Any]:
+    """The flood-drain safety check — NOT ``check_dig_box``.
+
+    ``digging.py`` ``HAZARD_CLASSES`` refuses digs into/through
+    water ("digging here floods the fort"). A deliberate drain
+    channel toward water is exactly what that check refuses, so
+    the drain has its own check: the channel must run AWAY from
+    the fort, toward a safe outlet, and must not pass through
+    aquifer rock. ``path`` is a list of [x, y, z] channel tiles
+    (in dig order); ``outlets`` is the list of safe outlet tiles
+    (map edge, cistern, dry lower ground); ``aquifer_tiles`` is
+    the list of aquifer-rock tile positions when known.
+
+    Returns ``{"ok": True}`` or ``{"ok": False, "reason": ...,
+    "fix": ...}``. A failed drain is refused with the fix named,
+    never dug anyway.
+    """
+    steps = [_pos3(p, "drain path tile") for p in
+             _require_list(path, "drain path")]
+    areas = [_rect(a, "fort area") for a in
+             _require_list(fort_areas, "fort areas")]
+    outlet_list = [_pos3(o, "outlet") for o in
+                   _require_list(outlets, "outlets")]
+    if not steps:
+        return {"ok": False,
+                "reason": "drain path is empty",
+                "fix": "propose a channel path from the flooded "
+                       "area toward a safe outlet first"}
+    if not outlet_list:
+        return {"ok": False,
+                "reason": "no safe outlet supplied",
+                "fix": "name a safe outlet (map edge, cistern, dry "
+                       "lower ground) before digging a drain"}
+    if steps[-1] not in outlet_list:
+        return {"ok": False,
+                "reason": "drain path does not end at a safe outlet",
+                "fix": "extend the channel to a named safe outlet "
+                       "or pick a different outlet"}
+    # The channel starts in the flooded area, so the start tile is
+    # inside a fort area by definition. The rule is: once the path
+    # leaves the rect the flood started in, it must never enter
+    # any fort area again — water must run away from the fort,
+    # not through another lived room.
+    start_rect = _tile_in_rects(steps[0][0], steps[0][1], steps[0][2],
+                                areas)
+    for i, step in enumerate(steps[1:], start=1):
+        hit = _tile_in_rects(step[0], step[1], step[2], areas)
+        if hit is not None and hit is not start_rect:
+            return {"ok": False,
+                    "reason": f"drain path tile {i} {list(step)} "
+                              "passes through a fort area after "
+                              "leaving the flooded room",
+                    "fix": "route the channel around the fort areas "
+                           "— water must run away from the fort, "
+                           "not through it"}
+    # The outlet itself must stand clear of the fort, so the
+    # drained water pools outside, not against a fort wall.
+    outlet = steps[-1]
+    for rect in areas:
+        dx = max(rect["x1"] - outlet[0], 0,
+                 outlet[0] - rect["x2"])
+        dy = max(rect["y1"] - outlet[1], 0,
+                 outlet[1] - rect["y2"])
+        if max(dx, dy) < DRAIN_OUTLET_CLEARANCE:
+            return {"ok": False,
+                    "reason": f"outlet {list(outlet)} is less than "
+                              f"{DRAIN_OUTLET_CLEARANCE} tiles from "
+                              "a fort area — drained water would "
+                              "pool against the fort",
+                    "fix": "pick an outlet further from the fort "
+                           "(map edge, cistern, dry lower ground)"}
+    if aquifer_tiles is not None:
+        aq = {_pos3(t, "aquifer tile") for t in
+              _require_list(aquifer_tiles, "aquifer_tiles")}
+        for i, step in enumerate(steps):
+            if step in aq:
+                return {"ok": False,
+                        "reason": f"drain path tile {i} {list(step)} "
+                                  "passes through aquifer rock",
+                        "fix": "route the channel around the "
+                               "aquifer layer — breaching it floods "
+                               "the fort worse"}
+    for i in range(1, len(steps)):
+        if steps[i][2] > steps[i - 1][2]:
+            return {"ok": False,
+                    "reason": f"drain path rises at tile {i} "
+                              f"{list(steps[i])} — water does not "
+                              "flow uphill",
+                    "fix": "re-route the channel so each step is "
+                           "level or downhill toward the outlet"}
+    return {"ok": True}
+
+
+def plan_drain_channel(cluster: Any, *, outlets: Any,
+                       fort_areas: Any,
+                       aquifer_tiles: Any = None) -> dict[str, Any]:
+    """Propose a drain channel from a flood cluster to an outlet.
+
+    The channel starts at the cluster's lowest tile and runs as
+    an L-shaped Manhattan path (x first, then y) toward the
+    nearest outlet at the same or a lower z. The proposal is
+    checked with ``drain_check`` before it is returned: a path
+    that fails the check is returned as a refusal (``ok: False``)
+    with the reason and fix, never as a diggable plan. The
+    channel is a ``Channel`` designation per tile (``act_dig.lua``
+    modes; ``dig_to_completion`` wraps it). Returns ``{"ok":
+    True, "path": [...], "outlet": [...], "tiles": n}`` or a
+    refusal.
+    """
+    cluster = _require_mapping(cluster, "cluster")
+    tiles = [_water_tile(t, "cluster tile")
+             for t in _require_list(cluster.get("tiles"),
+                                    "cluster.tiles")]
+    if not tiles:
+        return {"ok": False,
+                "reason": "cluster has no tiles",
+                "fix": "detect the flood cluster first"}
+    outlet_list = [_pos3(o, "outlet") for o in
+                   _require_list(outlets, "outlets")]
+    if not outlet_list:
+        return {"ok": False,
+                "reason": "no safe outlet supplied",
+                "fix": "name a safe outlet (map edge, cistern, dry "
+                       "lower ground) before planning a drain"}
+    start_tile = min(tiles, key=lambda t: (t["z"], t["y"], t["x"]))
+    start = (start_tile["x"], start_tile["y"], start_tile["z"])
+    outlet = min(outlet_list,
+                 key=lambda o: (_manhattan2((start[0], start[1]),
+                                            (o[0], o[1]))
+                                + (0 if o[2] <= start[2] else 1000)))
+    if outlet[2] > start[2]:
+        return {"ok": False,
+                "reason": f"nearest outlet {list(outlet)} is above "
+                          f"the flood at {list(start)} — water does "
+                          "not flow uphill",
+                "fix": "name a lower outlet (map edge, cistern, "
+                       "dry lower ground)"}
+    path: list[tuple[int, int, int]] = [start]
+    cur = start
+    while cur[0] != outlet[0]:
+        step = 1 if outlet[0] > cur[0] else -1
+        cur = (cur[0] + step, cur[1], cur[2])
+        path.append(cur)
+    while cur[1] != outlet[1]:
+        step = 1 if outlet[1] > cur[1] else -1
+        cur = (cur[0], cur[1] + step, cur[2])
+        path.append(cur)
+    # Descend to the outlet z at the outlet tile (a channel drops
+    # one z per tile dug; the descent tiles are part of the path).
+    while cur[2] > outlet[2]:
+        cur = (cur[0], cur[1], cur[2] - 1)
+        path.append(cur)
+    check = drain_check([list(p) for p in path],
+                        fort_areas=fort_areas, outlets=outlets,
+                        aquifer_tiles=aquifer_tiles)
+    if not check["ok"]:
+        return {"ok": False, "reason": check["reason"],
+                "fix": check["fix"],
+                "path": [list(p) for p in path]}
+    return {"ok": True, "path": [list(p) for p in path],
+            "outlet": list(outlet), "tiles": len(path)}
+
+
+# ---------------------------------------------------------------------------
+# Response (composed flood-response task, doc order)
+# ---------------------------------------------------------------------------
+
+def plan_response(detection: Any, *,
+                  state: Any = None,
+                  outlets: Any = None,
+                  fort_areas: Any = None,
+                  aquifer_tiles: Any = None,
+                  survey_water: Any = None,
+                  map_size: Any = None) -> dict[str, Any]:
+    """Plan the flood response for one detection.
+
+    Follows the doc's composed flood-response task, in the doc's
+    order, as §0 recipe steps (``{"task", "action", "verify"}``):
+    identify the source, wall it off or close the floodgate,
+    drain it, rescue drowning dwarves. Each step carries
+    ``"executable"`` (True only when a harness route exists
+    today) and, when not executable, ``"decision_owed"`` with the
+    reason — the step is proposed to the model, never
+    auto-executed. A step that would seal the fort in, or send a
+    dwarf into a flooded area, is decision-owed, never executed.
+
+    For magma clusters the drain step is refused ("magma is not
+    drained by channel — seal it off only") and the response is
+    isolate + evacuate. When there is no flood, the plan is a
+    single no-op step saying so.
+    """
+    det = _require_mapping(detection, "detection")
+    if not det.get("ok", False):
+        return {"ok": False,
+                "reason": "detection did not succeed: "
+                          f"{det.get('error', 'unknown error')}",
+                "fix": det.get("fix", "re-run detect_flood")}
+    clusters = det.get("clusters") or []
+    if not clusters:
+        return {"ok": True, "flood": False,
+                "steps": [{"task": "no flood",
+                           "action": {"kind": "none"},
+                           "verify": "no water in fort areas",
+                           "executable": True}],
+                "decisions_owed": [],
+                "summary": "No flood — nothing to do."}
+    steps: list[dict[str, Any]] = []
+    decisions: list[dict[str, Any]] = []
+    for cluster in clusters:
+        source = identify_source(
+            cluster, survey_water=survey_water,
+            aquifer_tiles=aquifer_tiles, map_size=map_size)
+        steps.append({
+            "task": "identify the flood source",
+            "action": {"kind": "inspect",
+                       "cluster_id": cluster["id"],
+                       "candidates": source["candidates"]},
+            "verify": "source named, or recorded as unknown with "
+                      "the cluster edge inspected",
+            "executable": True,
+        })
+        # Isolate: close the floodgate, or wall off the source.
+        # Neither is executable today: floodgates need a linked
+        # lever (no DFHack link API — ADVANCED_MECHANICS §6) and
+        # there is no wall-build action in the harness.
+        gates = []
+        if state is not None:
+            buildings = (state.get("buildings") or {}).get("list") or []
+            for building in buildings:
+                if isinstance(building, dict) \
+                        and building.get("type") in (
+                            "Floodgate", "Hatch", "Grate"):
+                    gates.append(building.get("id"))
+        steps.append({
+            "task": "close the floodgate or wall off the source",
+            "action": {"kind": "isolate",
+                       "cluster_id": cluster["id"],
+                       "floodgate_ids": gates,
+                       "source": source},
+            "verify": "no new water tiles appear on the next scan",
+            "executable": False,
+            "decision_owed": {
+                "reason": "operating a floodgate needs a linked "
+                          "lever and there is no DFHack link-lever "
+                          "API; and there is no wall-build action "
+                          "in the harness",
+                "options": ["close the floodgate by lever once a "
+                            "link route exists",
+                            "wall off the source once a wall-build "
+                            "action exists",
+                            "seal the fort entrance and wait the "
+                            "flood out"],
+            },
+        })
+        decisions.append({
+            "step": "isolate",
+            "cluster_id": cluster["id"],
+            "reason": steps[-1]["decision_owed"]["reason"],
+        })
+        # Drain: water only. Magma is refused, not channelled.
+        if cluster["liquid"] == "magma":
+            steps.append({
+                "task": "drain the flood",
+                "action": {"kind": "refuse",
+                           "cluster_id": cluster["id"],
+                           "reason": "magma is not drained by "
+                                     "channel — seal it off only"},
+                "verify": "cluster contained, no spread on the "
+                          "next scan",
+                "executable": False,
+                "decision_owed": {
+                    "reason": "channeling magma risks the digger "
+                              "and the channel; magma is sealed, "
+                              "not drained",
+                    "options": ["seal the area and let the magma "
+                                "cool in place"],
+                },
+            })
+            decisions.append({
+                "step": "drain",
+                "cluster_id": cluster["id"],
+                "reason": "magma is not drained by channel",
+            })
+        elif outlets is not None:
+            areas = fort_areas
+            if areas is None:
+                areas = det.get("fort_areas")
+            if not areas:
+                steps.append({
+                    "task": "drain the flood",
+                    "action": {"kind": "channel",
+                               "cluster_id": cluster["id"]},
+                    "verify": "water tiles decrease on the next "
+                              "scan",
+                    "executable": False,
+                    "decision_owed": {
+                        "reason": "no fort areas supplied — the "
+                                  "drain check cannot tell whether "
+                                  "the channel runs through the fort",
+                        "fix": "pass the fort-area rects (they are "
+                               "on the detection result) and plan "
+                               "the channel from the cluster's "
+                               "lowest tile",
+                    },
+                })
+                decisions.append({
+                    "step": "drain",
+                    "cluster_id": cluster["id"],
+                    "reason": "no fort areas supplied for the drain "
+                              "check",
+                })
+            else:
+                drain = plan_drain_channel(
+                    cluster, outlets=outlets,
+                    fort_areas=areas,
+                    aquifer_tiles=aquifer_tiles)
+                if drain.get("ok"):
+                    steps.append({
+                        "task": "drain the flood",
+                        "action": {"kind": "channel",
+                                   "cluster_id": cluster["id"],
+                                   "path": drain["path"],
+                                   "outlet": drain["outlet"]},
+                        "verify": "water tiles decrease on the next "
+                                  "scan; no new water in fort areas",
+                        "executable": True,
+                    })
+                else:
+                    steps.append({
+                        "task": "drain the flood",
+                        "action": {"kind": "refuse",
+                                   "cluster_id": cluster["id"],
+                                   "reason": drain.get("reason")},
+                        "verify": "a safe drain route exists before "
+                                  "any channel is dug",
+                        "executable": False,
+                        "decision_owed": {
+                            "reason": drain.get("reason", ""),
+                            "fix": drain.get("fix", ""),
+                        },
+                    })
+                    decisions.append({
+                        "step": "drain",
+                        "cluster_id": cluster["id"],
+                        "reason": drain.get("reason", ""),
+                    })
+        else:
+            steps.append({
+                "task": "drain the flood",
+                "action": {"kind": "channel",
+                           "cluster_id": cluster["id"]},
+                "verify": "water tiles decrease on the next scan",
+                "executable": False,
+                "decision_owed": {
+                    "reason": "no safe outlet supplied — a drain "
+                              "needs a named outlet (map edge, "
+                              "cistern, dry lower ground)",
+                    "fix": "name a safe outlet and plan the "
+                           "channel from the cluster's lowest tile",
+                },
+            })
+            decisions.append({
+                "step": "drain",
+                "cluster_id": cluster["id"],
+                "reason": "no safe outlet supplied",
+            })
+        # Rescue: dwarves in the water. Evacuation has no harness
+        # route (no burrow-create in DFHack), so it is proposed,
+        # never executed.
+        at_risk = det.get("at_risk") or {}
+        dwarves = at_risk.get("dwarves") or []
+        in_flood = [d for d in dwarves
+                    if isinstance(d, dict)
+                    and d.get("status") == "in_flood"]
+        if in_flood:
+            steps.append({
+                "task": "rescue drowning dwarves",
+                "action": {"kind": "evacuate",
+                           "cluster_id": cluster["id"],
+                           "unit_ids": [d.get("id") for d in in_flood]},
+                "verify": "no dwarf remains in a flooded tile on "
+                          "the next observation",
+                "executable": False,
+                "decision_owed": {
+                    "reason": "evacuation has no harness route "
+                              "(no burrow-create in DFHack) — the "
+                              "model decides how to move them",
+                    "options": ["move the dwarves out by hand "
+                                "through the model's orders",
+                                "seal the area and accept the loss "
+                                "if rescue would drown the rescuer"],
+                },
+            })
+            decisions.append({
+                "step": "rescue",
+                "cluster_id": cluster["id"],
+                "reason": f"{len(in_flood)} dwarves in the water",
+            })
+    return {"ok": True, "flood": True,
+            "severity": det.get("severity"),
+            "steps": steps, "decisions_owed": decisions,
+            "summary": det.get("summary", "")}
+
+
+# ---------------------------------------------------------------------------
+# Prevention
+# ---------------------------------------------------------------------------
+
+def plan_prevention(survey_water: Any, aquifer_levels: Any, *,
+                    fort_areas: Any,
+                    entrances: Any,
+                    floodgate_items: Any = None) -> dict[str, Any]:
+    """Plan flood prevention: where floodgates and walls should go.
+
+    ``survey_water`` is the survey's outside water (tiles or
+    per-block aggregates with a ``z`` and a ``tiles`` count — only
+    the positions are used, so pass tile lists when available);
+    ``aquifer_levels`` is the list of z-levels carrying an aquifer
+    (from the survey, never inferred); ``fort_areas`` is the
+    lived/worked rects; ``entrances`` is the list of corridor
+    tiles [x, y, z] where the fort meets the outside (the
+    chokepoints). A floodgate is proposed at each entrance tile
+    adjacent to outside water or an aquifer level — the boundary
+    between the fort and the water. Returns ``{"ok": True,
+    "placements": [...], "have_need": {...}}``. Floodgate items
+    are ITEMS, not stocks, so ``have`` is ``None`` (unknown) when
+    no count is supplied — never claimed. A placement that would
+    block the only entrance is refused with the fix named.
+    """
+    areas = [_rect(a, "fort area") for a in
+             _require_list(fort_areas, "fort areas")]
+    if not areas:
+        return {"ok": False, "placements": [],
+                "reason": "no fort areas supplied",
+                "fix": "derive fort-area rects from the buildings "
+                       "list + zones and pass them in"}
+    entries = [_pos3(e, "entrance") for e in
+               _require_list(entrances, "entrances")]
+    if not entries:
+        return {"ok": False, "placements": [],
+                "reason": "no entrances supplied",
+                "fix": "name the corridor tiles where the fort "
+                       "meets the outside"}
+    water_pos: set[tuple[int, int, int]] = set()
+    if survey_water is not None:
+        for item in _require_list(survey_water, "survey_water"):
+            item = _require_mapping(item, "survey water entry")
+            if all(k in item for k in ("x", "y", "z")):
+                water_pos.add(_pos3(item, "survey water tile"))
+    aq_levels: set[int] = set()
+    if aquifer_levels is not None:
+        for level in _require_list(aquifer_levels, "aquifer_levels"):
+            aq_levels.add(_require_int(level, "aquifer level",
+                                       -10 ** 6, 10 ** 6))
+    placements: list[dict[str, Any]] = []
+    for entry in entries:
+        reasons: list[str] = []
+        for nb in _neighbours6(entry):
+            if nb in water_pos:
+                reasons.append("adjacent to known outside water at "
+                               f"{list(nb)}")
+        if entry[2] in aq_levels:
+            reasons.append(f"on aquifer level z{entry[2]}")
+        # An entrance tile inside a fort area, adjacent to water
+        # or on an aquifer level, is a chokepoint: gate it.
+        if reasons and _tile_in_rects(entry[0], entry[1], entry[2],
+                                      areas) is not None:
+            placements.append({
+                "pos": list(entry),
+                "kind": "Floodgate",
+                "reasons": reasons,
+            })
+    if len(entries) == 1 and len(placements) == 1:
+        return {"ok": False, "placements": placements,
+                "reason": "the only entrance would get a floodgate "
+                          "— a closed gate seals the fort in",
+                "fix": "build a second entrance first, or accept "
+                       "the gate and keep it open until a flood "
+                       "is detected",
+                "have_need": {"floodgate_items": {
+                    "have": floodgate_items,
+                    "need": len(placements),
+                    "unknown": floodgate_items is None}}}
+    need = len(placements)
+    return {"ok": True, "placements": placements,
+            "have_need": {"floodgate_items": {
+                "have": floodgate_items,
+                "need": need,
+                "unknown": floodgate_items is None}},
+            "summary": (f"{need} floodgate placement(s) at fort "
+                        "entrances adjacent to water or aquifer "
+                        "levels" if need else
+                        "No floodgate placements: no entrance is "
+                        "adjacent to water or on an aquifer level")}
+
+
+# ---------------------------------------------------------------------------
+# Recovery
+# ---------------------------------------------------------------------------
+
+def assess_recovery(before_state: Any, after_state: Any,
+                    cluster: Any, *,
+                    after_water_tiles: Any = None) -> dict[str, Any]:
+    """Assess the fort after a flood: drainage, damage, losses.
+
+    ``before_state`` / ``after_state`` are observe states (either
+    may be None — without a state, that half of the assessment is
+    ``None``, never 0). ``cluster`` is the detection's cluster.
+    ``after_water_tiles`` is a fresh water scan of the fort areas
+    (None when no re-scan was done — water-remaining is then
+    unknown, never "drained"). Returns ``{"water_remaining",
+    "dwarves_unaccounted", "buildings_affected", "summary"}``.
+    """
+    cluster = _require_mapping(cluster, "cluster")
+    cluster_tiles = [_water_tile(t, "cluster tile")
+                     for t in _require_list(cluster.get("tiles"),
+                                            "cluster.tiles")]
+    cluster_pos = {(t["x"], t["y"], t["z"]) for t in cluster_tiles}
+    if after_water_tiles is None:
+        water_remaining = None
+    else:
+        after = [_water_tile(t, "after water tile")
+                 for t in _require_list(after_water_tiles,
+                                        "after_water_tiles")]
+        water_remaining = sum(
+            1 for t in after
+            if (t["x"], t["y"], t["z"]) in cluster_pos)
+    dwarves_unaccounted = None
+    if before_state is not None and after_state is not None:
+        _require_mapping(before_state, "before_state")
+        _require_mapping(after_state, "after_state")
+        before_ids = {c.get("id") for c in
+                      ((before_state.get("units") or {}).get("citizens")
+                       or []) if isinstance(c, dict)}
+        after_ids = {c.get("id") for c in
+                     ((after_state.get("units") or {}).get("citizens")
+                      or []) if isinstance(c, dict)}
+        dwarves_unaccounted = sorted(
+            i for i in (before_ids - after_ids) if i is not None)
+    buildings_affected: Optional[list[dict[str, Any]]] = None
+    if after_state is not None:
+        _require_mapping(after_state, "after_state")
+        buildings_affected = []
+        for building in ((after_state.get("buildings") or {}).get("list")
+                         or []):
+            if not isinstance(building, dict):
+                continue
+            if not all(k in building
+                       for k in ("x1", "y1", "x2", "y2", "z")):
+                continue
+            rect = _rect({k: building[k] for k in
+                          ("x1", "y1", "x2", "y2", "z")},
+                         "building rect")
+            hit = sum(1 for (x, y, z) in cluster_pos
+                      if _tile_in_rect(x, y, z, rect))
+            if hit:
+                buildings_affected.append({
+                    "id": building.get("id"),
+                    "type": building.get("type"),
+                    "flooded_tiles": hit})
+    parts = []
+    if water_remaining is None:
+        parts.append("water remaining: unknown (no re-scan)")
+    elif water_remaining == 0:
+        parts.append("water drained: no water left in the flooded "
+                     "area")
+    else:
+        parts.append(f"water remaining: {water_remaining} tiles "
+                     "still wet in the flooded area")
+    if dwarves_unaccounted is None:
+        parts.append("dwarves unaccounted: unknown (no before/after "
+                     "states)")
+    elif dwarves_unaccounted:
+        parts.append(f"dwarves unaccounted: "
+                     f"{len(dwarves_unaccounted)}")
+    else:
+        parts.append("dwarves unaccounted: none")
+    if buildings_affected is None:
+        parts.append("buildings affected: unknown (no after state)")
+    elif buildings_affected:
+        parts.append(f"buildings affected: "
+                     f"{len(buildings_affected)}")
+    else:
+        parts.append("buildings affected: none")
+    return {"water_remaining": water_remaining,
+            "dwarves_unaccounted": dwarves_unaccounted,
+            "buildings_affected": buildings_affected,
+            "summary": "; ".join(parts)}
+
+
+# ---------------------------------------------------------------------------
+# Snapshot lines and events (what the model sees)
+# ---------------------------------------------------------------------------
+
+def flood_snapshot_lines(detection: Any) -> list[str]:
+    """Capped snapshot lines for the flood section.
+
+    Quiet fort: one line, "No flood: no water in fort areas".
+    Flood: severity + location + at-risk counts, at most 3 lines
+    (the assembler drops secondary sections past the budget, so
+    the flood section stays small by design).
+    """
+    det = _require_mapping(detection, "detection")
+    if not det.get("ok", False):
+        return ["Flood: detection failed — "
+                f"{det.get('error', 'unknown error')}"]
+    clusters = det.get("clusters") or []
+    if not clusters:
+        return ["No flood: no water in fort areas."]
+    lines = [f"Flood ({det.get('severity', 'unknown')}): "
+             f"{det.get('summary', '')}"]
+    at_risk = det.get("at_risk") or {}
+    dwarves = at_risk.get("dwarves")
+    if dwarves:
+        names = [d.get("name") or f"#{d.get('id')}"
+                 for d in dwarves[:3] if isinstance(d, dict)]
+        lines.append(f"Dwarves at risk: {len(dwarves)}"
+                     + (f" ({', '.join(names)}"
+                        f"{', …' if len(dwarves) > 3 else ''})"
+                        if names else ""))
+    buildings = (at_risk.get("workshops") or []) \
+        + (at_risk.get("stockpiles") or [])
+    if buildings:
+        kinds = sorted({b.get("type") or "?" for b in buildings
+                        if isinstance(b, dict)})
+        lines.append(f"Buildings flooded: {len(buildings)} "
+                     f"({', '.join(kinds)})")
+    return lines[:3]
+
+
+def flood_event(detection: Any) -> Optional[dict[str, Any]]:
+    """The flood event for the event bus (None when no flood).
+
+    Shape: ``{"kind": "flood", "severity": ..., "clusters":
+    [...], "summary": ...}`` — one event per detection, fired
+    when water appears where it wasn't (the daemon diffs scans
+    and fires on a new cluster, not on every tick a flood
+    persists). No flood event kind exists in the harness today;
+    the coordinator wires this kind in at merge time.
+    """
+    det = _require_mapping(detection, "detection")
+    if not det.get("ok", False) or not det.get("flood"):
+        return None
+    return {"kind": "flood",
+            "severity": det.get("severity"),
+            "clusters": det.get("clusters"),
+            "summary": det.get("summary"),
+            "tick": det.get("tick")}

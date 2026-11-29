@@ -345,6 +345,24 @@ class JournalTests(unittest.TestCase):
             self.assertEqual(journal.decision_counts(), {"needs": 1})
             journal.close()
 
+    def test_decisions_in_range(self):
+        # Fortress history: the season record counts jobs/buildings
+        # from the decisions in the season's tick range, oldest
+        # first; decisions outside the range are excluded.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            d = Decision(1, "needs", "brew drink now", "drink 2u",
+                         "queue_job", {"building_id": 10}, "drink:brew")
+            journal.log_decision(d, tick=100, year=306, ok=True)
+            journal.log_decision(d, tick=200, year=306, ok=False)
+            journal.log_decision(d, tick=300, year=306, ok=True)
+            rows = journal.decisions_in_range(150, 250)
+            self.assertEqual([r["tick"] for r in rows], [200])
+            rows = journal.decisions_in_range(100, 300)
+            self.assertEqual([r["tick"] for r in rows], [100, 200, 300])
+            self.assertEqual(journal.decisions_in_range(400, 500), [])
+            journal.close()
+
     def test_goals_crud(self):
         with tempfile.TemporaryDirectory() as tmp:
             journal = Journal(Path(tmp) / "j.db")

@@ -13,7 +13,7 @@ from .routes_catalog import catalog, catalog_one
 from .routes_events import advance, advance_clock, daemon_control, daemon_pause, daemon_resume, events, quicksave
 from .routes_goals import goal_create, goal_delete, goal_done, goal_get, goals_list
 from .routes_health import health, pause, state, status
-from .routes_journal import diary_html, diary_read, diary_write, journal, memory_summary, memory_why
+from .routes_journal import diary_html, diary_read, diary_write, history_read, journal, memory_summary, memory_why
 from .routes_observe import attention, cursor, snapshot
 from .routes_spatial import area, areas, column, overview, path, sites, slice_, survey
 from .routes_tasks import task_plan, task_run, tasks_list
@@ -52,6 +52,7 @@ ROUTES: list[tuple[str, Callable[[str], bool],
     ("GET", _exact("/v1/journal"), journal),
     ("GET", _exact("/v1/diary"), diary_read),
     ("GET", _exact("/v1/diary.html"), diary_html),
+    ("GET", _exact("/v1/history"), history_read),
     ("GET", _prefix("/v1/memory/why/"), memory_why),
     ("GET", _exact("/v1/memory/summary"), memory_summary),
     ("GET", _exact("/v1/wiki"), wiki),

@@ -23,6 +23,8 @@ from dfagent_harness.daemon import (  # noqa: E402
     save_config,
 )
 from dfagent_harness.events import EventBus, WatcherDrainer  # noqa: E402
+from dfagent_harness.history import read_season_record  # noqa: E402
+from dfagent_harness.planner import Decision  # noqa: E402
 from dfagent_harness.server import create_server  # noqa: E402
 
 
@@ -654,6 +656,185 @@ class TradeScreenTests(unittest.TestCase):
             daemon.poller = None
             self.assertIsNone(daemon._at_depot_caravan())
             daemon.journal.close()
+
+
+class HistoryWiringTests(unittest.TestCase):
+    """Fortress history wiring: the season-boundary write, the
+    run-end partial write, and the evidence each record is built
+    from (store deaths, bus events, journal decisions)."""
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def _state(self, year, year_tick, drink, food, wood, pop):
+        return {"status": {"year": year, "year_tick": year_tick,
+                           "population": pop},
+                "stocks": {"drink_units": drink, "food_units": food,
+                           "wood_units": wood}}
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def test_tracker_in_init(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self.assertIsNotNone(daemon._season_tracker)
+            self.assertEqual(daemon._season_start, {})
+            self.assertIsNone(daemon._last_full_state)
+            self._close(daemon)
+
+    def test_boundary_write_lands_complete_record(self):
+        # Spring (ticks 0..100799) ends when the first Summer
+        # collect arrives: a complete record with this tick's
+        # stocks/population, eventless when nothing happened.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            spring = self._state(125, 50000, 60, 90, 80, 9)
+            summer = self._state(125, 100800, 64, 93, 86, 10)
+            daemon._write_season_if_ended(spring)
+            self.assertIsNone(
+                read_season_record(Path(tmp), 125, "Spring"))
+            daemon._write_season_if_ended(summer)
+            record = read_season_record(Path(tmp), 125, "Spring")
+            self.assertIsNotNone(record)
+            self.assertFalse(record["partial"])
+            self.assertEqual(record["tick_start"], 0)
+            self.assertEqual(record["tick_end"], 100799)
+            self.assertEqual(record["stocks"]["end"],
+                             {"drink": 64, "food": 93, "wood": 86})
+            self.assertEqual(record["population"]["end"], 10)
+            self.assertTrue(record["eventless"])
+            self.assertEqual(record["events"], [])
+            self.assertEqual(record["jobs"],
+                             {"completed": 0, "failed": 0,
+                              "by_type": {}})
+            md, js = Path(tmp) / "history" / "125-spring.md", \
+                Path(tmp) / "history" / "125-spring.json"
+            self.assertTrue(md.exists())
+            self.assertTrue(js.exists())
+            self._close(daemon)
+
+    def test_boundary_record_includes_death_and_bus_events(self):
+        # A death in the store (with the cause + a named dwarf) and
+        # bus events in the season's tick range land in the record;
+        # a Summer event and a bus unit_death (the store owns deaths)
+        # do not.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.store.record_death(60000, 7, "drowned", "")
+            daemon.store.record_unit_history(60000, 7,
+                                           name="Urist McDwarf")
+            events = [
+                {"kind": "new_arrival", "tick": 70000, "year": 125,
+                 "data": {"unit_id": 42, "name": "Migrant Name",
+                          "race": "Human"}},
+                {"kind": "caravan", "tick": 80000, "year": 125,
+                 "data": {"summary": "Human caravan at the depot"}},
+                {"kind": "new_arrival", "tick": 150000, "year": 125,
+                 "data": {"unit_id": 43, "name": "Summer Migrant"}},
+                {"kind": "unit_death", "tick": 60000, "year": 125,
+                 "data": {"unit_id": 7, "name": "Urist McDwarf"}},
+            ]
+            with open(Path(tmp) / "events.jsonl", "w") as fh:
+                for ev in events:
+                    fh.write(json.dumps(ev) + "\n")
+            daemon._write_season_if_ended(self._state(125, 50000,
+                                                      60, 90, 80, 9))
+            daemon._write_season_if_ended(self._state(125, 100800,
+                                                      64, 93, 86, 10))
+            record = read_season_record(Path(tmp), 125, "Spring")
+            kinds = [e["kind"] for e in record["events"]]
+            self.assertEqual(kinds, ["death", "arrival", "caravan"])
+            death = record["events"][0]
+            self.assertEqual(death["dwarf"], "Urist McDwarf")
+            self.assertEqual(death["detail"], "drowned")
+            self.assertEqual(death["unit_id"], 7)
+            arrival = record["events"][1]
+            self.assertEqual(arrival["dwarf"], "Migrant Name")
+            self.assertEqual(arrival["unit_id"], 42)
+            self.assertEqual(record["events"][2]["detail"],
+                             "Human caravan at the depot")
+            self._close(daemon)
+
+    def test_jobs_and_buildings_from_journal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            d = Decision(1, "needs", "build a still", "drink low",
+                         "build_workshop", {"kind": "Still"},
+                         "drink:build")
+            daemon.journal.log_decision(d, tick=1000, year=125,
+                                        ok=True)
+            d2 = Decision(1, "needs", "brew drink", "drink low",
+                          "queue_job", {}, "drink:brew")
+            daemon.journal.log_decision(d2, tick=2000, year=125,
+                                        ok=True)
+            daemon.journal.log_decision(d2, tick=3000, year=125,
+                                        ok=False)
+            # A Summer decision must not count for Spring.
+            daemon.journal.log_decision(d, tick=150000, year=125,
+                                        ok=True)
+            daemon._write_season_if_ended(self._state(125, 50000,
+                                                      60, 90, 80, 9))
+            daemon._write_season_if_ended(self._state(125, 100800,
+                                                      64, 93, 86, 10))
+            record = read_season_record(Path(tmp), 125, "Spring")
+            self.assertEqual(record["jobs"]["completed"], 2)
+            self.assertEqual(record["jobs"]["failed"], 1)
+            self.assertEqual(record["jobs"]["by_type"],
+                             {"build_workshop": 1, "queue_job": 2})
+            self.assertEqual(record["buildings"],
+                             [{"kind": "build_workshop", "count": 1}])
+            self._close(daemon)
+
+    def test_season_start_falls_back_to_previous_record(self):
+        # No daemon memory: the Summer record's start values come
+        # from the Spring record file's end values.
+        with tempfile.TemporaryDirectory() as tmp:
+            from dfagent_harness.history import (
+                build_season_record, write_season_record)
+            spring = build_season_record(
+                125, "Spring", population_end=9,
+                stocks_end={"drink": 60, "food": 90, "wood": 80})
+            write_season_record(Path(tmp), spring)
+            daemon = self._daemon(tmp)
+            record = daemon._build_season_record(
+                125, "Summer", self._state(125, 150000, 64, 93, 86,
+                                           10))
+            self.assertIsNotNone(record)
+            self.assertEqual(record["stocks"]["start"],
+                             {"drink": 60, "food": 90, "wood": 80})
+            self.assertEqual(record["population"]["start"], 9)
+            self._close(daemon)
+
+    def test_partial_write_on_stop(self):
+        # The run-end partial record for the current season, from
+        # the last full collect; a later boundary write replaces it.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            summer = self._state(125, 150000, 64, 93, 86, 10)
+            daemon._write_season_if_ended(summer)
+            daemon._last_full_state = summer
+            daemon.stop()
+            record = read_season_record(Path(tmp), 125, "Summer")
+            self.assertIsNotNone(record)
+            self.assertTrue(record["partial"])
+            self.assertEqual(record["tick_end"], 150000)
+            self.assertEqual(record["stocks"]["end"],
+                             {"drink": 64, "food": 93, "wood": 86})
+            # The tracker was primed to Summer, so a later Summer
+            # boundary write (via _record_snapshot's hook path)
+            # replaces the partial with the complete record.
+            daemon2 = self._daemon(tmp)
+            daemon2._write_season_if_ended(self._state(125, 150000,
+                                                       64, 93, 86, 10))
+            daemon2._write_season_if_ended(self._state(125, 201600,
+                                                       70, 95, 88, 11))
+            record = read_season_record(Path(tmp), 125, "Summer")
+            self.assertFalse(record["partial"])
+            self.assertEqual(record["tick_end"], 201599)
+            self._close(daemon2)
 
 
 if __name__ == "__main__":

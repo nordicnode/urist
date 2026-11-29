@@ -50,6 +50,7 @@ from .events import (
     install_watcher,
     make_event,
 )
+from .history import SeasonTracker
 from .planner import Journal, Planner, state_summary
 from .server import create_server
 from .store import Store, diagnose_death
@@ -515,6 +516,14 @@ class Daemon:
         # per-daemon state — not in start(), which the offline tests
         # never call.
         self._suspended_jobs = SuspendedJobDiagnoser()
+        # Fortress history (docs/HISTORY.md): one season tracker per
+        # daemon, the previous season's end stocks/population (the
+        # next record's start values), and the last full collect
+        # (the run-end partial record's evidence). All three live in
+        # __init__ next to the other per-daemon state.
+        self._season_tracker = SeasonTracker()
+        self._season_start: dict[str, Any] = {}
+        self._last_full_state: Optional[dict[str, Any]] = None
 
     # -- lifecycle -------------------------------------------------------
     def start(self) -> None:
@@ -606,6 +615,25 @@ class Daemon:
         if self._stop.is_set():
             return
         self._stop.set()
+        # Fortress history (wiring point 2): the run-end partial
+        # record for the current season, from the last full collect.
+        # Best-effort — a failed write never aborts shutdown.
+        if self._last_full_state is not None:
+            try:
+                from .history import season_tick_range
+                key = self._season_tracker.current_key()
+                state = self._last_full_state
+                status = state.get("status") or {}
+                tick = status.get("year_tick")
+                if key is not None and isinstance(tick, int):
+                    first, _last = season_tick_range(tick)
+                    self._build_season_record(
+                        key[0], key[1], state, tick_start=first,
+                        tick_end=tick, partial=True)
+            except Exception as exc:  # noqa: BLE001 - shutdown continues
+                self.journal.log_event(
+                    "history_error",
+                    f"run-end partial record failed: {exc}")
         if self.planner is not None:
             # A failed save must not abort shutdown: the poller,
             # server, and RPC connection still need closing (H4
@@ -868,6 +896,249 @@ class Daemon:
             if get_paused(self.client):
                 set_paused(self.client, False)
 
+    # -- fortress history (docs/HISTORY.md) --------------------------
+    def _season_end_values(self, state: dict[str, Any]
+                           ) -> tuple[dict[str, Any], Optional[int]]:
+        """Stocks + population at a season's end, from a full state
+        collect (the same mapping the diary block uses for
+        fresh_end). Missing values stay absent — never 0."""
+        stocks = state.get("stocks") or {}
+        end: dict[str, Any] = {}
+        for key, field in (("drink", "drink_units"),
+                           ("food", "food_units"),
+                           ("wood", "wood_units")):
+            val = stocks.get(field)
+            if isinstance(val, int):
+                end[key] = val
+        pop = (state.get("status") or {}).get("population")
+        return end, (pop if isinstance(pop, int) else None)
+
+    def _season_dwarf_name(self, uid: int) -> Optional[str]:
+        """A dwarf's name from the Store (the diary feed's pattern:
+        the last unit-history sample's name), or None."""
+        try:
+            for sample in reversed(self.store.unit_history(uid)):
+                name = sample.get("name")
+                if isinstance(name, str) and name:
+                    return name
+        except Exception:  # noqa: BLE001 - no name, not fatal
+            pass
+        return None
+
+    def _season_bus_events(self, tick_start: int,
+                           tick_end: int) -> list[dict[str, Any]]:
+        """History events for a tick range, from the daemon's bus
+        event journal (state_dir/events.jsonl). Only bus kinds with
+        a history equivalent are mapped; deaths come from the Store
+        (which holds the cause), never from the bus. A missing or
+        unreadable journal means no events — never an invented one.
+        """
+        path = self.state_dir / "events.jsonl"
+        if not path.exists():
+            return []
+        mapping = {
+            "new_arrival": "arrival",
+            "caravan": "caravan",
+            "caravan_departed": "departure",
+            "dwarf_distress": "distress",
+            "job_cancelled": "cancellation",
+            "job_completed": "completion",
+        }
+        out: list[dict[str, Any]] = []
+        try:
+            lines = path.read_text().splitlines()
+        except OSError:
+            return []
+        for line in lines:
+            try:
+                event = json.loads(line)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if not isinstance(event, dict):
+                continue
+            kind = mapping.get(event.get("kind"))
+            if kind is None:
+                continue
+            tick = event.get("tick")
+            if not isinstance(tick, int) or not (tick_start <= tick
+                                                 <= tick_end):
+                continue
+            data = event.get("data") or {}
+            if not isinstance(data, dict):
+                data = {}
+            ev: dict[str, Any] = {"kind": kind, "tick": tick}
+            uid = data.get("unit_id")
+            if isinstance(uid, int):
+                ev["unit_id"] = uid
+                name = self._season_dwarf_name(uid)
+                if name:
+                    ev["dwarf"] = name
+            if "dwarf" not in ev:
+                dname = data.get("name")
+                if isinstance(dname, str) and dname:
+                    ev["dwarf"] = dname
+            for field in ("detail", "summary", "text", "job_type"):
+                val = data.get(field)
+                if isinstance(val, str) and val:
+                    ev["detail"] = val
+                    break
+            out.append(ev)
+        return out
+
+    def _season_jobs_buildings(
+            self, tick_start: int, tick_end: int
+            ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Jobs + buildings for a tick range, from the journal's
+        planner decisions. Jobs count decisions (completed = ok,
+        failed = not ok, by action); buildings count successful
+        build actions by action. These are planner decisions, not
+        DF job completions — the record's honesty rule (no evidence
+        = empty) holds either way.
+        """
+        decisions = self.journal.decisions_in_range(tick_start,
+                                                    tick_end)
+        completed = 0
+        failed = 0
+        by_type: dict[str, int] = {}
+        buildings: dict[str, int] = {}
+        build_actions = {"build_workshop", "build_farm_plot",
+                         "build_furniture", "build_construction"}
+        for d in decisions:
+            action = d.get("action")
+            if not isinstance(action, str) or not action:
+                continue
+            if d.get("ok") == 1:
+                completed += 1
+                if action in build_actions:
+                    buildings[action] = buildings.get(action, 0) + 1
+            elif d.get("ok") == 0:
+                failed += 1
+            by_type[action] = by_type.get(action, 0) + 1
+        jobs = {"completed": completed, "failed": failed,
+                "by_type": by_type}
+        return jobs, [{"kind": k, "count": v}
+                      for k, v in sorted(buildings.items())]
+
+    def _season_start_values(self, year: int, season: str
+                             ) -> tuple[dict[str, Any], Optional[int]]:
+        """The start values for a season's record: the previous
+        season's end, from the daemon's memory, else from the
+        previous season's record file. None when neither exists —
+        never 0, never invented.
+        """
+        if self._season_start:
+            stocks = self._season_start.get("stocks") or {}
+            pop = self._season_start.get("population")
+            return stocks, (pop if isinstance(pop, int) else None)
+        from .history import SEASONS, read_season_record
+        idx = SEASONS.index(season)
+        if idx == 0:
+            prev_year, prev_season = year - 1, SEASONS[-1]
+        else:
+            prev_year, prev_season = year, SEASONS[idx - 1]
+        try:
+            prev = read_season_record(self.state_dir, prev_year,
+                                      prev_season)
+        except Exception:  # noqa: BLE001 - no previous record
+            return {}, None
+        if prev is None:
+            return {}, None
+        stocks = (prev.get("stocks") or {}).get("end") or {}
+        pop = (prev.get("population") or {}).get("end")
+        return stocks, (pop if isinstance(pop, int) else None)
+
+    def _build_season_record(
+            self, year: int, season: str, state: dict[str, Any], *,
+            tick_start: Optional[int] = None,
+            tick_end: Optional[int] = None,
+            partial: bool = False) -> Optional[dict[str, Any]]:
+        """Build + write one season record from the evidence the
+        daemon already has (the season's tick range defaults to the
+        full season; a partial run-end record passes the current
+        tick as tick_end). Returns the record, or None on failure
+        (journaled as history_error, never raised — a failed write
+        must not kill the tick or the shutdown).
+        """
+        from .history import (SEASONS, TICKS_PER_SEASON,
+                              build_season_record, season_tick_range,
+                              write_season_record)
+        try:
+            if tick_start is None or tick_end is None:
+                first, last = season_tick_range(
+                    SEASONS.index(season) * TICKS_PER_SEASON)
+                if tick_start is None:
+                    tick_start = first
+                if tick_end is None:
+                    tick_end = last
+            stocks_end, pop_end = self._season_end_values(state)
+            stocks_start, pop_start = self._season_start_values(
+                year, season)
+            events: list[dict[str, Any]] = []
+            # Deaths are matched by year_tick only: the Store
+            # records no year with a death, so a record built after
+            # a year rollover could include a same-tick death from
+            # a prior year. Mitigated in practice — complete records
+            # are written at the boundary and never rewritten, and
+            # the fort is in its first year — but the Store should
+            # record the year with each death (follow-up, not wiring).
+            for death in self.store.deaths():
+                dtick = death.get("tick")
+                if not isinstance(dtick, int) or not (
+                        tick_start <= dtick <= tick_end):
+                    continue
+                uid = death.get("unit_id")
+                ev: dict[str, Any] = {"kind": "death", "tick": dtick}
+                if isinstance(uid, int):
+                    ev["unit_id"] = uid
+                    name = self._season_dwarf_name(uid)
+                    if name:
+                        ev["dwarf"] = name
+                cause = death.get("cause")
+                if isinstance(cause, str) and cause:
+                    ev["detail"] = cause
+                events.append(ev)
+            events.extend(self._season_bus_events(tick_start,
+                                                  tick_end))
+            jobs, buildings = self._season_jobs_buildings(
+                tick_start, tick_end)
+            record = build_season_record(
+                year, season, tick_start=tick_start,
+                tick_end=tick_end, population_start=pop_start,
+                population_end=pop_end, stocks_start=stocks_start,
+                stocks_end=stocks_end, events=events,
+                buildings=buildings, jobs=jobs, partial=partial)
+            write_season_record(self.state_dir, record)
+            self._season_start = {"stocks": stocks_end,
+                                  "population": pop_end}
+            self.journal.log_event(
+                "history_written",
+                f"{season} {year} "
+                f"({'partial' if partial else 'complete'}): "
+                f"{len(events)} events, "
+                f"{record['summary']}")
+            return record
+        except Exception as exc:  # noqa: BLE001 - never kill the tick
+            self.journal.log_event(
+                "history_error", f"season record failed: {exc}")
+            return None
+
+    def _write_season_if_ended(self, state: dict[str, Any]) -> None:
+        """Season-boundary write (wiring point 1): after the full
+        state collect, ask the tracker whether a season ended; if
+        one did, write its complete record. The stocks/population
+        are this tick's (the first collect of the new season) — the
+        best available evidence at the boundary.
+        """
+        status = state.get("status") or {}
+        year = status.get("year")
+        tick = status.get("year_tick")
+        if not isinstance(year, int) or not isinstance(tick, int):
+            return
+        ended = self._season_tracker.observe(year, tick)
+        if ended is None:
+            return
+        self._build_season_record(ended[0], ended[1], state)
+
     def _record_snapshot(self, state: dict[str, Any]) -> None:
         """Build the per-tick assembled snapshot (milestone 5) and
         record it in the State Store: diff baselines, daily trend +
@@ -975,6 +1246,13 @@ class Daemon:
             history = self.store.unit_history(uid)
             cause, ref = diagnose_death(uid, history, reports)
             self.store.record_death(dtick, uid, cause, ref)
+        # Fortress history (wiring point 1): the season-boundary
+        # write goes here, after the deaths are recorded (so a death
+        # in the ending season is in the record) and after the full
+        # collect (so the stocks/population are this tick's). The
+        # last full state is kept for the run-end partial write.
+        self._last_full_state = state
+        self._write_season_if_ended(state)
         self.journal.log_event(
             "snapshot",
             f"tick {tick}: {snap['tokens']} tokens, "

@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any, Optional
 
 from .context import ServerContext
-from .helpers import _error, _json
+from .helpers import _error, _json, _req_int
 
 
 def journal(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
@@ -37,6 +37,39 @@ def diary_read(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[
         if md_path.exists() else []
     _json(handler, 200, {"entries": entries,
                       "count": len(entries)})
+
+
+def history_read(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
+    # Fortress history: season records from the daemon state dir.
+    # No game read. Malformed filter values are a 400 with the
+    # validation message, not a 500. A missing history dir returns
+    # an empty list (query_history's contract).
+    from ..daemon import default_state_dir
+    from ..history import query_history
+    state_dir = ctx.daemon.state_dir if ctx.daemon is not None \
+        else default_state_dir()
+    try:
+        year_raw = query.get("year", [None])[0]
+        year = _req_int(year_raw, "year") \
+            if year_raw is not None else None
+        limit_raw = query.get("limit", [None])[0]
+        limit = _req_int(limit_raw, "limit") \
+            if limit_raw is not None else None
+        season = query.get("season", [None])[0]
+        kind = query.get("kind", [None])[0]
+        dwarf_raw = query.get("dwarf", [None])[0]
+        dwarf: Any = None
+        if dwarf_raw is not None:
+            try:
+                dwarf = int(dwarf_raw)
+            except ValueError:
+                dwarf = dwarf_raw
+        records = query_history(state_dir, year=year, season=season,
+                                kind=kind, dwarf=dwarf, limit=limit)
+    except (ValueError, TypeError) as exc:
+        _error(handler, 400, "BAD_REQUEST", str(exc))
+        return
+    _json(handler, 200, {"records": records, "count": len(records)})
 
 def diary_html(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
     # Serve the generated diary.html as a page.

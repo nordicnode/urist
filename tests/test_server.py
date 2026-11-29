@@ -67,6 +67,51 @@ class TestServer(unittest.TestCase):
         self.assertEqual(status, 404)
         self.assertEqual(json.loads(body)["error"]["code"], "NOT_FOUND")
 
+    def test_history_route_returns_records(self):
+        # GET /v1/history reads season records from the daemon
+        # state dir — no game read. A stub daemon supplies the
+        # state dir; filters narrow it; a malformed year is a 400.
+        import types
+        from dfagent_harness.history import (
+            build_season_record, write_season_record)
+        with tempfile.TemporaryDirectory() as tmp:
+            record = build_season_record(
+                125, "Spring", population_end=9,
+                stocks_end={"drink": 60, "food": 90, "wood": 80})
+            write_season_record(Path(tmp), record)
+            stub = types.SimpleNamespace(state_dir=Path(tmp))
+            server = create_server(self.bus, host="127.0.0.1", port=0,
+                                   daemon=stub)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever,
+                                      daemon=True)
+            thread.start()
+            try:
+                def _get(path):
+                    conn = http.client.HTTPConnection(
+                        "127.0.0.1", port, timeout=5)
+                    conn.request("GET", path)
+                    resp = conn.getresponse()
+                    body = resp.read()
+                    conn.close()
+                    return resp.status, json.loads(body)
+                status, data = _get("/v1/history")
+                self.assertEqual(status, 200)
+                self.assertEqual(data["count"], 1)
+                self.assertEqual(data["records"][0]["year"], 125)
+                self.assertEqual(data["records"][0]["season"],
+                                 "Spring")
+                status, data = _get("/v1/history?season=Summer")
+                self.assertEqual(status, 200)
+                self.assertEqual(data["count"], 0)
+                status, data = _get("/v1/history?year=abc")
+                self.assertEqual(status, 400)
+                self.assertEqual(data["error"]["code"], "BAD_REQUEST")
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
+
     def test_diary_route_returns_entries(self):
         # GET /v1/diary reads diary.md from the state dir — no
         # game read. This caught a real bug: the POST _diary(body)

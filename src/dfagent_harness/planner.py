@@ -675,6 +675,21 @@ class Journal:
                 "reason", "action", "goal_key", "ok", "result", "took_ms")
         return [dict(zip(keys, r)) for r in rows]
 
+    def decisions_in_range(self, tick_start: int,
+                           tick_end: int) -> list[dict[str, Any]]:
+        """Decisions whose tick falls in [tick_start, tick_end],
+        oldest first. The fortress-history season record counts
+        jobs/buildings from these (docs/HISTORY.md wiring point 1).
+        """
+        rows = self._db.execute(
+            "SELECT at, tick, year, priority, domain, decision, reason, "
+            "action, goal_key, ok, result, took_ms FROM decisions "
+            "WHERE tick >= ? AND tick <= ? ORDER BY id ASC",
+            (tick_start, tick_end)).fetchall()
+        keys = ("at", "tick", "year", "priority", "domain", "decision",
+                "reason", "action", "goal_key", "ok", "result", "took_ms")
+        return [dict(zip(keys, r)) for r in rows]
+
     def recent_events(self, limit: int = 100) -> list[dict[str, Any]]:
         rows = self._db.execute(
             "SELECT at, tick, kind, detail FROM daemon_events "

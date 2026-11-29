@@ -404,8 +404,10 @@ def derive_areas(state: dict[str, Any],
 
     ``state`` is an observe snapshot (needs the buildings, units and
     map sections; status for the tick). ``scan`` is scan_blocks().
-    ``embark_z`` pins the surface level (see _surface_z); without
-    it the citizen-minimum heuristic is used. Returns {"areas":
+    ``embark_z`` is the store's earliest-unit-z pin (see
+    _surface_z); it is only the fallback — the modal building z
+    from the live state wins, so a clear_timeline wipe cannot
+    re-pin the surface below the fort. Returns {"areas":
     [...], "graph": {...}, "derived_at_tick", ...}. Areas are
     sorted by relevance (has buildings, then size) so the per-tick
     snapshot can take the first 15.
@@ -832,32 +834,60 @@ def render_overview(scan: dict[str, Any],
     }
 
 
+def _modal_building_z(state: dict[str, Any]) -> Optional[int]:
+    """Most common z among the buildings' centres, or None.
+
+    The same definition placement_anchor uses (buildings sit on
+    the ground, so their modal z is the ground level) — kept as a
+    local helper because placement imports spatial (render_slice),
+    so spatial cannot import placement. Malformed centres (not a
+    3-int list) are skipped, as in placement_anchor; a bool z is
+    not a level (daemon._ground_levels validates the same way).
+    """
+    buildings = ((state.get("buildings") or {}).get("list")) or []
+    counts: dict[int, int] = {}
+    for b in buildings:
+        c = b.get("center") or []
+        if len(c) == 3 and all(isinstance(v, int)
+                              and not isinstance(v, bool)
+                              for v in c):
+            counts[c[2]] = counts.get(c[2], 0) + 1
+    if not counts:
+        return None
+    return max(counts.items(), key=lambda kv: kv[1])[0]
+
+
 def _surface_z(state: dict[str, Any],
                scan: dict[str, Any],
                embark_z: Optional[int] = None) -> int:
     """The embark ground level.
 
-    When ``embark_z`` is given (the lowest citizen z at the fort's
-    earliest sampled tick, from the store — see
-    ``Store.earliest_unit_z``), it IS the answer: the embark level
-    is a fixed property of the world, and the citizens' minimum z
-    drifts down as soon as any miner works below the surface (the
-    old code returned that minimum, so the fort's own phase-1 plan
-    digging down degraded region labeling and the 'on the surface'
-    attention test over time; 2026-11-27, external review Table 5
-    row 8). The modal citizen z is no substitute — verified live on
-    Erushtathtat, the modal z is 180 (the hilltop three citizens
-    stand on) while the embark level is 175.
+    Priority (LP-10, 2026-11-29): the modal building z first —
+    buildings sit on the ground, and the building list comes from
+    the live observe state, so this survives a clear_timeline
+    wipe of the store's unit_history. Then ``embark_z`` (the
+    lowest citizen z at the fort's earliest sampled tick, from
+    the store — see ``Store.earliest_unit_z``): it IS the answer
+    when sampling started at embark, but after a wipe the window
+    starts mid-game and it pins whatever level a citizen happened
+    to stand on (live on Erushtathtat: 170, a miner below ground,
+    while the fort lives at 175). The modal citizen z is no
+    substitute — verified live, the modal z is 180 (the hilltop
+    three citizens stand on) while the embark level is 175.
 
-    Without it, fall back to the old heuristic: the lowest z any
-    citizen stands on (citizens stand on the ground; the lowest one
-    is at the embark level, the wagon's z). The hills rise above
-    it, so the highest open z is the hilltop, not the surface —
-    the old heuristic (highest z with >25% open) returned the
-    hilltop and mislabelled the hills as underground. Falls back
-    to that heuristic when there are no citizen positions.
+    Without either, fall back to the old heuristic: the lowest z
+    any citizen stands on (citizens stand on the ground; the
+    lowest one is at the embark level, the wagon's z). The hills
+    rise above it, so the highest open z is the hilltop, not the
+    surface — the old heuristic (highest z with >25% open)
+    returned the hilltop and mislabelled the hills as
+    underground. Falls back to that heuristic when there are no
+    citizen positions.
     """
-    if isinstance(embark_z, int):
+    building_z = _modal_building_z(state)
+    if building_z is not None:
+        return building_z
+    if isinstance(embark_z, int) and not isinstance(embark_z, bool):
         return embark_z
     units = ((state.get("units") or {}).get("citizens")) or []
     zs = [u["pos"][2] for u in units

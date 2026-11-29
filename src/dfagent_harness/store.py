@@ -418,14 +418,20 @@ class Store:
         when nothing was ever sampled). The embark level: on the
         fort's first day every citizen stands at the wagon, so the
         earliest samples pin the ground level the fort started on.
-        Used to pin surface_z (2026-11-27, external review Table 5
-        row 8): the minimum citizen z drifts down as soon as any
-        miner works below the surface, but the embark level never
-        moves. Caveat: valid when sampling started at embark (the
-        normal case — the daemon samples from the fort's first day);
-        a fort whose daemon started mid-game pins whatever its
-        first samples saw, which is still no worse than the live
-        minimum it replaces."""
+        The fallback pin for surface_z (2026-11-27, external review
+        Table 5 row 8): the minimum citizen z drifts down as soon
+        as any miner works below the surface, but the embark level
+        never moves. Since LP-10 (2026-11-29) _surface_z trusts
+        the modal building z first — this pin is only consulted
+        when the fort has no buildings yet. Caveat: valid when
+        sampling started at embark (the normal case — the daemon
+        samples from the fort's first day); a fort whose daemon
+        started mid-game pins whatever its first samples saw,
+        which is still no worse than the live minimum it
+        replaces. After a clear_timeline wipe the window starts
+        mid-game, so a stale value here must never outrank the
+        live building level (live 2026-11-29: 170 while the fort
+        lives at 175)."""
         rows = self.conn.execute(
             "SELECT pos_json FROM unit_history "
             "WHERE tick = (SELECT MIN(tick) FROM unit_history)"

@@ -196,6 +196,111 @@ class TestDeriveAreas(unittest.TestCase):
         self.assertEqual(out["surface_z"], 1)
 
 
+class TestSurfaceZPin(unittest.TestCase):
+    """LP-10: the surface pin must survive a clear_timeline wipe.
+
+    Live 2026-11-29 on Erushtathtat: the fort lives at z175 (all
+    10 buildings, 389 shrubs), but areas.surface_z pinned 170 —
+    Store.earliest_unit_z after the wipe returned whatever level
+    a citizen (a miner) happened to stand on. The modal building
+    z comes from the live observe state, so it is the pin now;
+    the store value is only a fallback.
+    """
+
+    def _fort_buildings(self, n=10, z=175):
+        return [{"id": i, "type": "Workshop", "type_id": 0,
+                 "x1": 0, "y1": 0, "x2": 2, "y2": 2, "z": z,
+                 "center": [40 + i, 40, z]} for i in range(n)]
+
+    def test_modal_building_z_beats_stale_embark_z(self):
+        # The wipe case: earliest_unit_z is a mid-game miner level.
+        scan = _scan(3, 3, 181, [(0, 0, 175)])
+        citizens = [{"pos": [40, 40, 175]}, {"pos": [41, 41, 170]},
+                    {"pos": [42, 42, 180]}]
+        state = _state(self._fort_buildings(), citizens)
+        self.assertEqual(spatial._surface_z(state, scan, embark_z=170),
+                         175)
+
+    def test_fresh_embark_no_buildings_uses_embark_z(self):
+        # Fresh embark: no buildings yet, the store pin is right.
+        scan = _scan(3, 3, 181, [(0, 0, 175)])
+        citizens = [{"pos": [40, 40, 175]}, {"pos": [41, 41, 175]}]
+        state = _state(citizens=citizens)
+        self.assertEqual(spatial._surface_z(state, scan, embark_z=175),
+                         175)
+
+    def test_fresh_embark_buildings_agree_with_embark_z(self):
+        scan = _scan(3, 3, 181, [(0, 0, 175)])
+        citizens = [{"pos": [40, 40, 175]}]
+        state = _state(self._fort_buildings(), citizens)
+        self.assertEqual(spatial._surface_z(state, scan, embark_z=175),
+                         175)
+
+    def test_no_buildings_no_embark_falls_back_to_citizen_min(self):
+        # The old heuristic still stands when neither pin exists.
+        scan = _scan(3, 3, 181, [(0, 0, 175)])
+        citizens = [{"pos": [40, 40, 175]}, {"pos": [41, 41, 170]}]
+        state = _state(citizens=citizens)
+        self.assertEqual(spatial._surface_z(state, scan), 170)
+
+    def test_wiped_store_still_pins_from_buildings(self):
+        # clear_timeline emptied unit_history: embark_z is None.
+        scan = _scan(3, 3, 181, [(0, 0, 175)])
+        citizens = [{"pos": [40, 40, 170]}, {"pos": [41, 41, 180]}]
+        state = _state(self._fort_buildings(), citizens)
+        self.assertEqual(spatial._surface_z(state, scan, embark_z=None),
+                         175)
+        self.assertEqual(spatial._surface_z(state, scan), 175)
+
+    def test_derive_areas_pins_surface_from_buildings(self):
+        # End to end: stale embark_z=170, buildings at 175. The
+        # region one level below the fort must label cavern, not
+        # surface — with the stale pin it labelled surface.
+        fort_blocks = [(2, 2, 175), (2, 3, 175),
+                       (3, 2, 175), (3, 3, 175)]
+        dug_blocks = [(x, y, 174) for x in range(5)
+                      for y in range(2)]
+        scan = _scan(5, 5, 181, fort_blocks + dug_blocks)
+        citizens = [{"pos": [40, 40, 175]}, {"pos": [41, 41, 170]}]
+        out = spatial.derive_areas(
+            _state(self._fort_buildings(), citizens), scan,
+            embark_z=170)
+        self.assertEqual(out["surface_z"], 175)
+        by_z0 = {a["bbox"]["z0"]: a for a in out["areas"]}
+        self.assertEqual(by_z0[174]["kind"], "cavern")
+        self.assertEqual(by_z0[175]["kind"], "surface")
+
+    def test_malformed_scan_raises_not_silent_default(self):
+        # No buildings, no citizens, no embark_z: the scan
+        # heuristic is the only path left, and a scan without its
+        # keys must raise, never silently default a level.
+        with self.assertRaises(KeyError):
+            spatial._surface_z(_state(), {})
+
+    def test_malformed_building_centres_never_become_a_level(self):
+        # Centres that are not 3-int lists are skipped, not
+        # trusted: with nothing else to pin from, the malformed
+        # scan still raises instead of returning a bogus level.
+        buildings = [
+            {"id": 1, "type": "Workshop", "center": [40, 40]},
+            {"id": 2, "type": "Workshop",
+             "center": ["a", "b", "c"]},
+            {"id": 3, "type": "Workshop",
+             "center": [40, 40, True]},
+        ]
+        with self.assertRaises(KeyError):
+            spatial._surface_z(_state(buildings), {})
+
+    def test_bool_embark_z_is_not_a_level(self):
+        # True is an int in Python; it must not pin the surface
+        # to z1. It falls through to the citizen minimum.
+        scan = _scan(3, 3, 181, [(0, 0, 175)])
+        citizens = [{"pos": [40, 40, 170]}]
+        state = _state(citizens=citizens)
+        self.assertEqual(spatial._surface_z(state, scan, embark_z=True),
+                         170)
+
+
 class TestFindPath(unittest.TestCase):
     def test_path_through_the_graph(self):
         graph = {"a": ["b"], "b": ["a", "c"], "c": ["b"]}

@@ -206,6 +206,16 @@ class TestStoreTrends(unittest.TestCase):
         # still pins the embark level, not the mine.
         self.assertEqual(self.store.earliest_unit_z(), 175)
 
+    def test_earliest_unit_z_none_after_clear_timeline(self):
+        # LP-10: the wipe that re-pins the surface — after
+        # clear_timeline the store has no earliest sample at all,
+        # so the pin must come from the live buildings instead.
+        self.store.record_unit_history(
+            1200, 42, pos=[97, 97, 170], job="Mine")
+        self.assertEqual(self.store.earliest_unit_z(), 170)
+        self.store.clear_timeline()
+        self.assertIsNone(self.store.earliest_unit_z())
+
 
 class TestStoreUnitHistoryDeaths(unittest.TestCase):
     def setUp(self):

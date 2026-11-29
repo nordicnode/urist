@@ -1011,6 +1011,55 @@ class DecideLaborTests(unittest.TestCase):
         toggles = self._toggles(decide(state))
         self.assertEqual(toggles, [])
 
+    # LP-13 (1c, miner): a dig with no miner is a designation
+    # that never completes (live, decision 1048: Dig job 5430 sat
+    # the whole 180s wait because no living citizen held MINE).
+    def test_enables_mine_when_dig_planned_and_no_miner(self):
+        state = load_state()
+        _set_stock(state, drink_units=60, food_units=45)
+        self._set_citizens(state, [
+            (1, "Kogan", "Expedition Leader", False,
+             ["CARPENTER", "BREWER", "HERBALIST"]),
+            (2, "Logem", "Planter", True, ["HERBALIST", "PLANT"]),
+            (3, "Olon", "Dwarven Child", True, ["PLANT"]),
+        ])
+        dig_site = {"stairs": (95, 95, 175),
+                    "room": (94, 96, 174, 98, 98, 174),
+                    "surface_z": 175, "deep": True,
+                    "deep_xy": (95, 96)}
+        toggles = self._toggles(decide(state, dig_site=dig_site))
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["labor"], "MINE")
+        self.assertEqual(toggles[0].kwargs["unit"], 2)  # idle first
+        self.assertTrue(toggles[0].kwargs["on"])
+        self.assertEqual(toggles[0].goal_key, "labor:MINE:2")
+
+    def test_mine_silent_when_a_miner_exists(self):
+        state = load_state()
+        _set_stock(state, drink_units=60, food_units=45)
+        self._set_citizens(state, [
+            (1, "Kogan", "Expedition Leader", False,
+             ["MINE", "CARPENTER"]),
+            (2, "Logem", "Planter", True, ["HERBALIST", "PLANT"]),
+        ])
+        dig_site = {"stairs": (95, 95, 175),
+                    "room": (94, 96, 174, 98, 98, 174),
+                    "surface_z": 175, "deep": True,
+                    "deep_xy": (95, 96)}
+        self.assertEqual(
+            self._toggles(decide(state, dig_site=dig_site)), [])
+
+    def test_mine_silent_without_a_dig(self):
+        state = load_state()
+        _set_stock(state, drink_units=60, food_units=45)
+        self._set_citizens(state, [
+            (1, "Kogan", "Expedition Leader", False,
+             ["CARPENTER", "BREWER"]),
+            (2, "Logem", "Planter", True, ["HERBALIST", "PLANT"]),
+        ])
+        # No dig_site: no miner needed, no toggle.
+        self.assertEqual(self._toggles(decide(state)), [])
+
 
 class DecideMissingSectionTests(unittest.TestCase):
     """A missing section means "unknown", never "zero/absent".

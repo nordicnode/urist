@@ -652,6 +652,48 @@ def decide(state: dict[str, Any],
                 goal_key=f"labor:{_labor}:{_chosen['id']}"))
             break  # one toggle per tick
 
+    # -- 1c. Labor (miner) --------------------------------------------
+    # LP-13, 2026-11-29 (live, decision 1048): the deep down-stair
+    # designation spawned Dig job 5430 but no dwarf could work it —
+    # the fort's miners are all dead and no living citizen holds
+    # MINE, so the job sat for the whole 180s dig wait. A dig with
+    # no miner is a designation that never completes. When a dig is
+    # planned (dig_site present) and no citizen holds MINE, enable
+    # it on an idle adult (same candidate order as 1b: idle first,
+    # then peasants, then lowest id; never children, never strip a
+    # labor). One toggle per tick; the goal_key carries the unit id
+    # so a failed toggle backs off only that dwarf. The labor token
+    # is MINE (unit_labors[1]), not MINER.
+    if has_u and dig_site is not None:
+        _mine_holders = [c for c in s["citizen_list"]
+                         if isinstance(c, dict)
+                         and isinstance(c.get("labors"), list)
+                         and "MINE" in c["labors"]]
+        if not _mine_holders:
+            _candidates = [c for c in s["citizen_list"]
+                           if isinstance(c, dict)
+                           and isinstance(c.get("id"), int)
+                           and not isinstance(c.get("id"), bool)
+                           and isinstance(c.get("labors"), list)
+                           and "MINE" not in c["labors"]
+                           and c.get("profession") != "Dwarven Child"]
+            if _candidates:
+                _candidates.sort(key=lambda c: (
+                    0 if c.get("idle") else 1,
+                    0 if c.get("profession") == "Peasant" else 1,
+                    c["id"]))
+                _chosen = _candidates[0]
+                _name = _chosen.get("name") or f"#{_chosen['id']}"
+                decisions.append(Decision(
+                    2, "needs",
+                    f"enable MINE on {_name}",
+                    f"a dig is planned (stone {s['stone']}u) and no "
+                    f"citizen holds MINE — {_name} lacks it",
+                    "labor_toggle",
+                    {"unit": _chosen["id"], "labor": "MINE",
+                     "on": True},
+                    goal_key=f"labor:MINE:{_chosen['id']}"))
+
     # -- 2. Survival: drink --------------------------------------------
     citizens = max(s["citizens"], 1)
     drink_warn = max(DRINK_WARN, citizens)

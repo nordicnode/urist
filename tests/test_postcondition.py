@@ -1,0 +1,767 @@
+"""Offline tests for the postcondition verifier (R2-2).
+
+No game needed: every check is a pure function over observe-state
+dicts, so the states here are hand-built in the shape observe.py
+produces (see lua/buildings.lua, lua/jobs.lua, lua/units.lua,
+lua/stocks.lua, lua/designations.lua for the field names).
+"""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from dfagent_harness.postcondition import (  # noqa: E402
+    FAIL,
+    PASS,
+    UNVERIFIABLE,
+    Verdict,
+    verify,
+)
+
+
+# -- state builders (observe.py shapes) ------------------------------------
+
+
+def _building(id, type, center=None, subtype=None,
+              x1=None, y1=None, x2=None, y2=None, z=None):
+    entry = {"id": id, "type": type}
+    if center is not None:
+        entry["center"] = list(center)
+    if subtype is not None:
+        entry["subtype"] = subtype
+    for key, value in (("x1", x1), ("y1", y1), ("x2", x2),
+                       ("y2", y2), ("z", z)):
+        if value is not None:
+            entry[key] = value
+    return entry
+
+
+def _job(id, type="CustomReaction", job_type=211, reaction=None,
+         pos=None):
+    entry = {"id": id, "type": type, "job_type": job_type,
+             "pos": list(pos or [0, 0, 0])}
+    if reaction is not None:
+        entry["reaction"] = reaction
+    return entry
+
+
+def _citizen(id, name, labors):
+    return {"id": id, "name": name, "labors": list(labors)}
+
+
+def _order(job_type_name, amount_left, amount_total, id=None):
+    entry = {"job_type_name": job_type_name,
+             "amount_left": amount_left,
+             "amount_total": amount_total}
+    if id is not None:
+        entry["id"] = id
+    return entry
+
+
+def _state(buildings=None, jobs=None, stocks=None, units=None,
+           items=None, status=None, designations=None,
+           manager_orders=None, manager_order_count=None):
+    state: dict = {}
+    if buildings is not None:
+        state["buildings"] = {"list": buildings,
+                              "count": len(buildings)}
+    if jobs is not None or manager_orders is not None:
+        section = {"list": jobs or [],
+                   "count": len(jobs or [])}
+        if manager_orders is not None:
+            section["manager_orders"] = manager_orders
+            section["manager_order_count"] = (
+                len(manager_orders)
+                if manager_order_count is None
+                else manager_order_count)
+        state["jobs"] = section
+    if stocks is not None:
+        state["stocks"] = dict(stocks)
+    if units is not None:
+        state["units"] = {"citizens": units,
+                          "citizen_count": len(units)}
+    if items is not None:
+        state["items"] = {"by_type": items}
+    if status is not None:
+        state["status"] = dict(status)
+    if designations is not None:
+        state["designations"] = dict(designations)
+    return state
+
+
+def _still(id=8, center=(95, 106, 175)):
+    return _building(id, "Workshop", center=center, subtype="Still",
+                     x1=94, y1=105, x2=96, y2=107, z=175)
+
+
+class TestVerifyMalformed(unittest.TestCase):
+    """Malformed input fails loudly, never silently passes."""
+
+    def test_missing_action_name_raises(self):
+        with self.assertRaises(ValueError):
+            verify("", {}, {}, {})
+
+    def test_non_string_action_raises(self):
+        with self.assertRaises(ValueError):
+            verify(None, {}, {}, {})  # type: ignore[arg-type]
+
+    def test_kwargs_not_a_dict_raises(self):
+        with self.assertRaises(ValueError):
+            verify("build_workshop", [], {}, {})  # type: ignore[arg-type]
+
+    def test_missing_state_after_raises(self):
+        with self.assertRaises(ValueError):
+            verify("build_workshop", {"kind": "still",
+                                      "pos": [95, 106, 175]},
+                   {}, None)  # type: ignore[arg-type]
+
+    def test_missing_state_before_raises(self):
+        with self.assertRaises(ValueError):
+            verify("build_workshop", {"kind": "still",
+                                      "pos": [95, 106, 175]},
+                   "not a state", {})  # type: ignore[arg-type]
+
+    def test_missing_required_kwarg_raises(self):
+        # build_workshop without pos: the verifier cannot name what
+        # to look for, so it must raise, not pass or guess.
+        with self.assertRaises(ValueError):
+            verify("build_workshop", {"kind": "still"}, {}, {})
+
+    def test_wrong_type_kwarg_raises(self):
+        with self.assertRaises(ValueError):
+            verify("build_workshop",
+                   {"kind": "still", "pos": ["95", 106, 175]}, {}, {})
+        with self.assertRaises(ValueError):
+            verify("build_workshop",
+                   {"kind": "still", "pos": [95, 106]}, {}, {})
+        with self.assertRaises(ValueError):
+            verify("deconstruct_building", {"building_id": "8"},
+                   {}, {})
+        with self.assertRaises(ValueError):
+            verify("queue_job",
+                   {"building_id": 8, "job": "brew", "count": 0},
+                   {}, {})
+        with self.assertRaises(ValueError):
+            verify("manager_order_create",
+                   {"job_type": "brew", "amount": 0}, {}, {})
+        with self.assertRaises(ValueError):
+            verify("labor_toggle",
+                   {"unit": "Mestthos", "labor": "BREWING",
+                    "on": "yes"}, {}, {})
+
+    def test_bool_is_not_an_int(self):
+        # bool is an int subclass in Python; a True building_id
+        # must not slip through as 1.
+        with self.assertRaises(ValueError):
+            verify("deconstruct_building", {"building_id": True},
+                   {}, {})
+
+    def test_non_dict_section_entries_do_not_crash(self):
+        # A malformed state with a non-dict buildings entry must
+        # not crash a check — the entry is dropped, the real
+        # building still verifies.
+        before = _state(buildings=[])
+        after = _state(buildings=["not a building", _still(id=8)])
+        out = verify("build_workshop",
+                     {"kind": "still", "pos": [95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+
+class TestUnknownAction(unittest.TestCase):
+    def test_unknown_action_is_unverifiable_not_pass(self):
+        out = verify("do_a_barrel_roll", {}, {}, {})
+        self.assertIsInstance(out, Verdict)
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+        self.assertNotEqual(out.outcome, PASS)
+        self.assertIn("no postcondition defined", out.reason)
+
+    def test_ui_action_is_unverifiable(self):
+        out = verify("ui:appoint_noble", {}, {}, {})
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_log_action_is_unverifiable(self):
+        out = verify("log", {}, {}, {})
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
+class TestBuildWorkshop(unittest.TestCase):
+    def test_build_that_appears_passes(self):
+        before = _state(buildings=[_still(id=7,
+                                          center=(90, 100, 175))])
+        after = _state(buildings=[_still(id=7, center=(90, 100, 175)),
+                                  _still(id=8, center=(95, 106, 175))])
+        out = verify("build_workshop",
+                     {"kind": "still", "pos": [95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+        self.assertIn("Still", out.reason)
+
+    def test_build_that_does_not_appear_fails(self):
+        before = _state(buildings=[])
+        after = _state(buildings=[])
+        out = verify("build_workshop",
+                     {"kind": "still", "pos": [95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        # The reason names the missing building (kind + site).
+        self.assertIn("Still", out.reason)
+        self.assertIn("95", out.reason)
+
+    def test_build_elsewhere_fails(self):
+        before = _state(buildings=[])
+        after = _state(buildings=[_still(id=8, center=(50, 50, 175))])
+        out = verify("build_workshop",
+                     {"kind": "still", "pos": [95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("Still", out.reason)
+
+    def test_pre_existing_building_does_not_count(self):
+        # The same Still stood there before the action: the build
+        # added nothing, so the check must fail, not pass on the
+        # pre-existing building.
+        before = _state(buildings=[_still(id=8, center=(95, 106, 175))])
+        after = _state(buildings=[_still(id=8, center=(95, 106, 175))])
+        out = verify("build_workshop",
+                     {"kind": "still", "pos": [95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_kind_case_insensitive(self):
+        before = _state(buildings=[])
+        after = _state(buildings=[_still(id=8)])
+        out = verify("build_workshop",
+                     {"kind": "Still", "pos": [95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_unknown_kind_is_unverifiable(self):
+        out = verify("build_workshop",
+                     {"kind": "smelter", "pos": [95, 106, 175]},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_missing_buildings_section_is_unverifiable(self):
+        out = verify("build_workshop",
+                     {"kind": "still", "pos": [95, 106, 175]},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
+class TestBuildFarmPlot(unittest.TestCase):
+    def test_plot_that_appears_passes(self):
+        plot = _building(9, "FarmPlot", center=(100, 100, 175),
+                         x1=99, y1=99, x2=101, y2=101, z=175)
+        out = verify("build_farm_plot",
+                     {"x": 99, "y": 99, "z": 175, "width": 3,
+                      "height": 3},
+                     _state(buildings=[]), _state(buildings=[plot]))
+        self.assertEqual(out.outcome, PASS)
+
+    def test_plot_elsewhere_fails(self):
+        plot = _building(9, "FarmPlot", center=(50, 50, 175),
+                         x1=49, y1=49, x2=51, y2=51, z=175)
+        out = verify("build_farm_plot",
+                     {"x": 99, "y": 99, "z": 175, "width": 3,
+                      "height": 3},
+                     _state(buildings=[]), _state(buildings=[plot]))
+        self.assertEqual(out.outcome, FAIL)
+
+
+class TestSetFarmCrop(unittest.TestCase):
+    def test_crop_is_unverifiable_from_state(self):
+        # The observe state carries no farm-plot crop field.
+        out = verify("set_farm_crop",
+                     {"building_id": 9, "plant": "PLUMP_HELMET"},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+        self.assertIn("crop", out.reason)
+
+
+class TestBuildFurniture(unittest.TestCase):
+    def test_bed_that_appears_passes(self):
+        bed = _building(12, "Bed", center=(100, 100, 175))
+        out = verify("build_furniture",
+                     {"kind": "Bed", "pos": [100, 100, 175]},
+                     _state(buildings=[]), _state(buildings=[bed]))
+        self.assertEqual(out.outcome, PASS)
+
+    def test_wrong_kind_fails(self):
+        table = _building(12, "Table", center=(100, 100, 175))
+        out = verify("build_furniture",
+                     {"kind": "Bed", "pos": [100, 100, 175]},
+                     _state(buildings=[]),
+                     _state(buildings=[table]))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_unknown_furniture_kind_is_unverifiable(self):
+        out = verify("build_furniture",
+                     {"kind": "Throne", "pos": [100, 100, 175]},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
+class TestCreateStockpile(unittest.TestCase):
+    def test_stockpile_that_appears_passes(self):
+        pile = _building(20, "Stockpile", center=(100, 100, 175),
+                         x1=98, y1=98, x2=102, y2=102, z=175)
+        out = verify("create_stockpile",
+                     {"category": "food", "pos": [98, 98, 175],
+                      "width": 5, "height": 5},
+                     _state(buildings=[]), _state(buildings=[pile]))
+        self.assertEqual(out.outcome, PASS)
+        # The reason is honest about the category limit.
+        self.assertIn("category", out.reason)
+
+    def test_no_stockpile_fails(self):
+        out = verify("create_stockpile",
+                     {"category": "food", "pos": [98, 98, 175],
+                      "width": 5, "height": 5},
+                     _state(buildings=[]), _state(buildings=[]))
+        self.assertEqual(out.outcome, FAIL)
+
+
+class TestCreateZone(unittest.TestCase):
+    def test_zone_that_appears_passes(self):
+        zone = _building(21, "ActivityZone", center=(100, 100, 175),
+                         x1=98, y1=98, x2=102, y2=102, z=175)
+        out = verify("create_zone",
+                     {"zone_type": "meeting", "pos": [98, 98, 175],
+                      "width": 5, "height": 5},
+                     _state(buildings=[]), _state(buildings=[zone]))
+        self.assertEqual(out.outcome, PASS)
+
+    def test_no_zone_fails(self):
+        out = verify("create_zone",
+                     {"zone_type": "meeting", "pos": [98, 98, 175],
+                      "width": 5, "height": 5},
+                     _state(buildings=[]), _state(buildings=[]))
+        self.assertEqual(out.outcome, FAIL)
+
+
+class TestDeconstructBuilding(unittest.TestCase):
+    def test_gone_after_passes(self):
+        before = _state(buildings=[_still(id=8)])
+        after = _state(buildings=[])
+        out = verify("deconstruct_building", {"building_id": 8},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_still_present_fails(self):
+        before = _state(buildings=[_still(id=8)])
+        after = _state(buildings=[_still(id=8)])
+        out = verify("deconstruct_building", {"building_id": 8},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_absent_before_fails(self):
+        # Nothing was there to deconstruct: the action's claim is
+        # false even though the end state (gone) holds.
+        out = verify("deconstruct_building", {"building_id": 8},
+                     _state(buildings=[]), _state(buildings=[]))
+        self.assertEqual(out.outcome, FAIL)
+
+
+class TestDesignateDig(unittest.TestCase):
+    def test_designations_increase_passes(self):
+        before = _state(designations={"dig_total": 0})
+        after = _state(designations={"dig_total": 25})
+        out = verify("designate_dig",
+                     {"box": [95, 106, 175, 95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_no_increase_fails(self):
+        before = _state(designations={"dig_total": 10})
+        after = _state(designations={"dig_total": 10})
+        out = verify("designate_dig",
+                     {"box": [95, 106, 175, 95, 106, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_clear_decrease_passes(self):
+        before = _state(designations={"dig_total": 25})
+        after = _state(designations={"dig_total": 0})
+        out = verify("designate_dig",
+                     {"box": [95, 106, 175, 95, 106, 175],
+                      "mode": "clear"},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_missing_designations_section_is_unverifiable(self):
+        out = verify("designate_dig",
+                     {"box": [95, 106, 175, 95, 106, 175]},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
+class TestDigToCompletion(unittest.TestCase):
+    def test_dig_completion_is_unverifiable_from_state(self):
+        # Tile terrain is not carried in the observe state; the
+        # authoritative check is digging.verify_dig.
+        out = verify("dig_to_completion",
+                     {"box": [95, 106, 175, 95, 106, 174],
+                      "mode": "down-stair"},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+        self.assertIn("verify_dig", out.reason)
+
+
+class TestPlantDesignations(unittest.TestCase):
+    def test_chop_jobs_appear_passes(self):
+        before = _state(jobs=[])
+        after = _state(jobs=[_job(1, type="FellTree",
+                                  job_type=36)])
+        out = verify("designate_chop",
+                     {"box": [90, 90, 175, 100, 100, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_chop_no_jobs_fails(self):
+        out = verify("designate_chop",
+                     {"box": [90, 90, 175, 100, 100, 175]},
+                     _state(jobs=[]), _state(jobs=[]))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_gather_jobs_appear_passes(self):
+        before = _state(jobs=[])
+        after = _state(jobs=[_job(2, type="GatherPlants",
+                                  job_type=57)])
+        out = verify("designate_gather",
+                     {"box": [90, 90, 175, 100, 100, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_unmark_clears_jobs(self):
+        before = _state(jobs=[_job(2, type="GatherPlants",
+                                   job_type=57)])
+        after = _state(jobs=[])
+        out = verify("designate_gather",
+                     {"box": [90, 90, 175, 100, 100, 175],
+                      "mark": False},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_missing_jobs_section_is_unverifiable(self):
+        out = verify("designate_chop",
+                     {"box": [90, 90, 175, 100, 100, 175]},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
+class TestManagerOrders(unittest.TestCase):
+    def test_new_order_passes(self):
+        before = _state(manager_orders=[])
+        after = _state(manager_orders=[
+            _order("CustomReaction", 2, 2)])
+        out = verify("manager_order_create",
+                     {"job_type": "brew", "amount": 2},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_order_growth_passes(self):
+        before = _state(manager_orders=[
+            _order("CustomReaction", 1, 1)])
+        after = _state(manager_orders=[
+            _order("CustomReaction", 3, 3)])
+        out = verify("manager_order_create",
+                     {"job_type": "brew", "amount": 2},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_no_order_fails(self):
+        out = verify("manager_order_create",
+                     {"job_type": "brew", "amount": 2},
+                     _state(manager_orders=[]),
+                     _state(manager_orders=[]))
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("brew", out.reason)
+
+    def test_remove_by_id_passes(self):
+        before = _state(manager_orders=[
+            _order("CustomReaction", 2, 2, id=5)])
+        after = _state(manager_orders=[])
+        out = verify("manager_order_remove", {"order_id": 5},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_remove_still_present_fails(self):
+        orders = [_order("CustomReaction", 2, 2, id=5)]
+        out = verify("manager_order_remove", {"order_id": 5},
+                     _state(manager_orders=orders),
+                     _state(manager_orders=orders))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_remove_never_existed_fails(self):
+        out = verify("manager_order_remove", {"order_id": 5},
+                     _state(manager_orders=[]),
+                     _state(manager_orders=[]))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_remove_count_fallback_passes(self):
+        # Orders with no id field: the count falling is the signal.
+        before = _state(
+            manager_orders=[_order("CustomReaction", 2, 2)],
+            manager_order_count=2)
+        after = _state(
+            manager_orders=[_order("CustomReaction", 2, 2)],
+            manager_order_count=1)
+        out = verify("manager_order_remove", {"order_id": 5},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_missing_orders_is_unverifiable(self):
+        out = verify("manager_order_create",
+                     {"job_type": "brew", "amount": 1},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
+class TestLaborToggle(unittest.TestCase):
+    def test_turning_on_passes(self):
+        citizen = _citizen(3, "Mestthos", ["BREWING"])
+        out = verify("labor_toggle",
+                     {"unit": "Mestthos", "labor": "BREWING",
+                      "on": True},
+                     _state(units=[_citizen(3, "Mestthos", [])]),
+                     _state(units=[citizen]))
+        self.assertEqual(out.outcome, PASS)
+
+    def test_turning_off_passes(self):
+        out = verify("labor_toggle",
+                     {"unit": 3, "labor": "BREWING", "on": False},
+                     _state(units=[_citizen(3, "Mestthos",
+                                            ["BREWING"])]),
+                     _state(units=[_citizen(3, "Mestthos", [])]))
+        self.assertEqual(out.outcome, PASS)
+
+    def test_wrong_state_fails(self):
+        out = verify("labor_toggle",
+                     {"unit": "Mestthos", "labor": "BREWING",
+                      "on": True},
+                     _state(units=[_citizen(3, "Mestthos", [])]),
+                     _state(units=[_citizen(3, "Mestthos", [])]))
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("BREWING", out.reason)
+
+    def test_missing_citizen_fails(self):
+        out = verify("labor_toggle",
+                     {"unit": "Nobody", "labor": "BREWING",
+                      "on": True},
+                     _state(units=[]), _state(units=[]))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_missing_units_section_is_unverifiable(self):
+        out = verify("labor_toggle",
+                     {"unit": "Mestthos", "labor": "BREWING",
+                      "on": True},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
+class TestQueueJob(unittest.TestCase):
+    def _brew_job(self, id):
+        return _job(id, type="CustomReaction", job_type=211,
+                    reaction="BREW_DRINK_FROM_PLANT")
+
+    def test_queued_job_passes(self):
+        before = _state(jobs=[])
+        after = _state(jobs=[self._brew_job(101)])
+        out = verify("queue_job",
+                     {"building_id": 8, "job": "brew", "count": 1},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_no_new_job_fails(self):
+        before = _state(jobs=[self._brew_job(101)])
+        after = _state(jobs=[self._brew_job(101)])
+        out = verify("queue_job",
+                     {"building_id": 8, "job": "brew", "count": 1},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_wrong_reaction_does_not_count(self):
+        # A MAKE WOODEN BED reaction is not a brew, even though
+        # both are CustomReaction jobs.
+        before = _state(jobs=[])
+        after = _state(jobs=[_job(101, type="CustomReaction",
+                                  job_type=211,
+                                  reaction="MAKE WOODEN BED")])
+        out = verify("queue_job",
+                     {"building_id": 8, "job": "brew", "count": 1},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_unknown_job_is_unverifiable(self):
+        out = verify("queue_job",
+                     {"building_id": 8, "job": "smelt", "count": 1},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
+class TestTasks(unittest.TestCase):
+    def test_brew_drink_increase_passes(self):
+        before = _state(stocks={"drink_units": 64})
+        after = _state(stocks={"drink_units": 69})
+        out = verify("task:brew", {}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_brew_job_queued_passes(self):
+        before = _state(stocks={"drink_units": 64},
+                        jobs=[])
+        after = _state(stocks={"drink_units": 64},
+                       jobs=[_job(101, type="CustomReaction",
+                                  job_type=211,
+                                  reaction="BREW_DRINK_FROM_PLANT")])
+        out = verify("task:brew", {}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_brew_no_job_no_drink_fails(self):
+        # The required case: a brew with no job and no drink
+        # change fails, with a reason naming both.
+        before = _state(stocks={"drink_units": 64}, jobs=[])
+        after = _state(stocks={"drink_units": 64}, jobs=[])
+        out = verify("task:brew", {}, before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("64", out.reason)
+        self.assertIn("brew", out.reason.lower())
+
+    def test_cook_food_increase_passes(self):
+        before = _state(stocks={"food_units": 90})
+        after = _state(stocks={"food_units": 95})
+        out = verify("task:cook", {}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_cook_no_change_fails(self):
+        before = _state(stocks={"food_units": 90}, jobs=[])
+        after = _state(stocks={"food_units": 90}, jobs=[])
+        out = verify("task:cook", {}, before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_make_barrel_stock_increase_passes(self):
+        before = _state(stocks={"barrels": 15}, jobs=[])
+        after = _state(stocks={"barrels": 16}, jobs=[])
+        out = verify("task:make_barrel", {}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_make_bed_item_increase_passes(self):
+        before = _state(items=[{"type": "BED", "units": 2}],
+                        jobs=[])
+        after = _state(items=[{"type": "BED", "units": 3}],
+                       jobs=[])
+        out = verify("task:make_bed", {}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_gather_job_present_passes(self):
+        before = _state(jobs=[], stocks={"food_units": 90})
+        after = _state(
+            jobs=[_job(3, type="GatherPlants", job_type=57)],
+            stocks={"food_units": 90})
+        out = verify("task:gather", {}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_gather_nothing_fails(self):
+        before = _state(jobs=[], stocks={"food_units": 90})
+        after = _state(jobs=[], stocks={"food_units": 90})
+        out = verify("task:gather", {}, before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_farm_seeds_decrease_passes(self):
+        before = _state(jobs=[], stocks={"seeds_units": 10})
+        after = _state(jobs=[], stocks={"seeds_units": 7})
+        out = verify("task:farm", {}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_stock_drink_is_drink_check(self):
+        before = _state(stocks={"drink_units": 64}, jobs=[])
+        after = _state(stocks={"drink_units": 64}, jobs=[])
+        out = verify("task:stock_drink", {}, before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_unknown_task_is_unverifiable(self):
+        out = verify("task:smelt", {}, _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
+class TestPause(unittest.TestCase):
+    def test_pause_state_matches(self):
+        out = verify("pause", {"paused": True},
+                     _state(status={"paused": False}),
+                     _state(status={"paused": True}))
+        self.assertEqual(out.outcome, PASS)
+
+    def test_pause_state_mismatch_fails(self):
+        out = verify("pause", {"paused": True},
+                     _state(status={"paused": False}),
+                     _state(status={"paused": False}))
+        self.assertEqual(out.outcome, FAIL)
+
+
+class TestCoverage(unittest.TestCase):
+    """Every action the harness can run has a postcondition check.
+
+    A new action added to actions.ACTIONS (or a new task added to
+    daemon.TASK_DEFS) must land here too — this test fails until
+    the verifier covers it, so a new action cannot silently go
+    unverified.
+    """
+
+    # Minimal valid kwargs per action, so the check runs instead of
+    # raising on a missing kwarg.
+    ACTION_KWARGS = {
+        "designate_dig": {"box": [0, 0, 175, 1, 1, 175]},
+        "dig_to_completion": {"box": [0, 0, 175, 1, 1, 175]},
+        "designate_chop": {"box": [0, 0, 175, 1, 1, 175]},
+        "designate_gather": {"box": [0, 0, 175, 1, 1, 175]},
+        "manager_order_create": {"job_type": "brew", "amount": 1},
+        "manager_order_remove": {"order_id": 1},
+        "build_workshop": {"kind": "still", "pos": [95, 106, 175]},
+        "labor_toggle": {"unit": "Mestthos", "labor": "BREWING",
+                         "on": True},
+        "queue_job": {"building_id": 8, "job": "brew", "count": 1},
+        "build_farm_plot": {"x": 99, "y": 99, "z": 175},
+        "set_farm_crop": {"building_id": 9,
+                          "plant": "PLUMP_HELMET"},
+        "build_furniture": {"kind": "Bed", "pos": [100, 100, 175]},
+        "deconstruct_building": {"building_id": 8},
+        "create_stockpile": {"category": "food",
+                             "pos": [98, 98, 175]},
+        "create_zone": {"zone_type": "meeting",
+                        "pos": [98, 98, 175]},
+        "task:brew": {},
+        "task:cook": {},
+        "task:make_bed": {},
+        "task:make_barrel": {},
+        "task:gather": {},
+        "task:farm": {},
+        "task:stock_drink": {},
+    }
+
+    def test_every_action_has_a_check(self):
+        from dfagent_harness.actions import ACTIONS
+        from dfagent_harness.daemon import TASK_DEFS
+        names = sorted(ACTIONS) + sorted(
+            f"task:{name}" for name in TASK_DEFS)
+        missing_kwargs = [n for n in names
+                          if n not in self.ACTION_KWARGS]
+        self.assertEqual(missing_kwargs, [],
+                         "test needs minimal kwargs for these actions")
+        uncovered = []
+        for name in names:
+            out = verify(name, self.ACTION_KWARGS[name],
+                         _state(), _state())
+            if "no postcondition defined" in out.reason:
+                uncovered.append(name)
+        self.assertEqual(uncovered, [])
+
+    def test_verdict_is_a_dataclass_dict(self):
+        out = verify("task:brew", {}, _state(), _state())
+        self.assertEqual(out.to_dict()["outcome"], out.outcome)
+        self.assertIn("reason", out.to_dict())
+
+
+if __name__ == "__main__":
+    unittest.main()

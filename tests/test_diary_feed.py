@@ -23,7 +23,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import diary  # noqa: E402
-from dfagent_harness.dwarves import dwarf_record  # noqa: E402
+from dfagent_harness.clock import absolute_tick  # noqa: E402
+from dfagent_harness.dwarves import (diff_unit_samples, dwarf_record,  # noqa: E402
+                                     is_minor)
 
 
 class FakeStore:
@@ -2930,6 +2932,201 @@ class TestEnumGuards(unittest.TestCase):
         self.assertNotIn("14", types)
         # Resolved names pass through, lowercased.
         self.assertIn("annoyance", types)
+
+
+class TestFeedFreshPerDwarf(unittest.TestCase):
+    """LP-8: the per-dwarf feed is built from a fresh snapshot of
+    the living — a dwarf dead at or before the day end is not
+    listed as alive days after they died, and a baby/child
+    carries no strange mood (the live feed's "Atîs Ginettun was
+    in a strange mood" — Atîs is a baby). The fix is at the feed
+    builder, not in the rendered text: the dead are excluded
+    from the records, the counts, the threads and the lite
+    fallback, and the minor's mood is stripped where the record
+    is built."""
+
+    def _sample(self, name, profession="Miner", **over):
+        kw = dict(name=name, profession=profession, mood=-1,
+                  mood_name="none", stress_level=40000,
+                  stress_category=3, needs=[], wounds=[], job="",
+                  relations=[])
+        kw.update(over)
+        return kw
+
+    def _day(self, day_start=100800, year=125):
+        return day_start, year
+
+    def test_dead_dwarf_excluded_from_feed(self):
+        # Cog dies mid-day (absolute tick, LP-14); Lor lives.
+        # Cog's last sample is pre-death state — the old feed
+        # listed him as alive on later days from exactly that.
+        store = FakeStore()
+        for tick in (100800, 101999):
+            store.add_unit(
+                100, tick,
+                **self._sample("Lor Mebzuthkin"))
+            store.add_unit(
+                101, tick,
+                **self._sample("Cog Letmossazir"))
+        store.add_death(absolute_tick(125, 101000), 101,
+                        "died of thirst")
+        store.add_trend("drink", 100800, 38)
+        store.add_trend("drink", 101999, 35)
+        feed = diary.build_diary_feed(store, FakeJournal(), 100800,
+                                      "Erushtathtat", 125)
+        names = [r["name"] for r in feed["dwarves"]]
+        self.assertEqual(names, ["Lor Mebzuthkin"])
+        self.assertEqual(feed["population"], 1)
+        counts = {g["key"]: g for g in feed["group_counts"]}
+        self.assertEqual(counts["wounded"]["total"], 1)
+        # The death itself still reaches the entry, named, with
+        # its cause — exclusion is from the living record only.
+        deaths = feed["summary"]["deaths"]
+        self.assertEqual(len(deaths), 1)
+        self.assertEqual(deaths[0].get("name"), "Cog Letmossazir")
+        self.assertEqual(deaths[0].get("cause"), "died of thirst")
+        # And no open thread keeps him "alive" either.
+        self.assertNotIn(
+            "Cog Letmossazir",
+            [t["subject"] for t in feed["threads"]])
+
+    def test_dwarf_dead_after_day_end_still_listed(self):
+        # A death the NEXT day does not exclude the dwarf from
+        # this day's feed: they were alive for it.
+        store = FakeStore()
+        for tick in (100800, 101999):
+            store.add_unit(
+                100, tick,
+                **self._sample("Lor Mebzuthkin"))
+        store.add_death(absolute_tick(125, 102500), 100,
+                        "died of thirst")
+        feed = diary.build_diary_feed(store, FakeJournal(), 100800,
+                                      "Erushtathtat", 125)
+        self.assertEqual(
+            [r["name"] for r in feed["dwarves"]],
+            ["Lor Mebzuthkin"])
+
+    def test_baby_and_child_carry_no_mood(self):
+        # Atîs (baby) and a child, both sampled with a mood the
+        # game data carries; an adult with the same mood is the
+        # control — theirs is real and stays.
+        store = FakeStore()
+        for uid, name, prof in (
+                (201, "Atîs Ginettun", "Dwarven Baby"),
+                (202, "Kikrost Child", "Dwarven Child"),
+                (203, "Olon Medtobalod", "Brewer")):
+            store.add_unit(uid, 100800,
+                           **self._sample(name, prof))
+            store.add_unit(uid, 101999,
+                           **self._sample(name, prof, mood=2,
+                                          mood_name="Fey"))
+        feed = diary.build_diary_feed(store, FakeJournal(), 100800,
+                                      "Erushtathtat", 125)
+        recs = {r["name"]: r for r in feed["dwarves"]}
+        for name in ("Atîs Ginettun", "Kikrost Child"):
+            self.assertEqual(recs[name]["mood"], "none")
+            kinds = [c["kind"] for c in recs[name]["changes"]]
+            self.assertNotIn("mood_changed", kinds)
+        self.assertEqual(recs["Olon Medtobalod"]["mood"], "Fey")
+        kinds = [c["kind"]
+                 for c in recs["Olon Medtobalod"]["changes"]]
+        self.assertIn("mood_changed", kinds)
+        # No strange-mood thread for either minor; one for Olon.
+        moods = [t for t in feed["threads"]
+                 if t["kind"] == "strange_mood"]
+        self.assertEqual([t["subject"] for t in moods],
+                         ["Olon Medtobalod"])
+        # The mood count names Olon only.
+        counts = {g["key"]: g for g in feed["group_counts"]}
+        self.assertEqual(counts["mood"]["names"],
+                         ["Olon Medtobalod"])
+
+    def test_minor_mood_stripped_in_diff_and_record(self):
+        self.assertTrue(is_minor({"profession": "Dwarven Baby"}))
+        self.assertTrue(is_minor({"profession": "Dwarven Child"}))
+        self.assertTrue(is_minor({"profession": "Human Baby"}))
+        self.assertFalse(is_minor({"profession": "Miner"}))
+        self.assertFalse(is_minor({"profession": ""}))
+        self.assertFalse(is_minor({}))
+        prev = self._sample("Atîs Ginettun", "Dwarven Baby")
+        curr = dict(prev)
+        curr["mood"] = 2
+        curr["mood_name"] = "Fey"
+        self.assertEqual(diff_unit_samples(prev, curr), [])
+        self.assertEqual(dwarf_record(curr)["mood"], "none")
+        # The adult control: the same mood pair IS a change.
+        prev_a = self._sample("Olon Medtobalod", "Brewer")
+        curr_a = dict(prev_a)
+        curr_a["mood"] = 2
+        curr_a["mood_name"] = "Fey"
+        kinds = [c["kind"]
+                 for c in diff_unit_samples(prev_a, curr_a)]
+        self.assertIn("mood_changed", kinds)
+
+    def test_dead_relation_carries_no_state(self):
+        # Lor's friend Cog is dead: the relation line keeps the
+        # name (the bond was real) but carries no mood/stress
+        # state — a dead dwarf has no current state to report.
+        store = FakeStore()
+        rel = {"unit_id": 101, "type": "friend",
+               "name": "Cog Letmossazir", "in_fort": True,
+               "histfig_id": 500}
+        for tick in (100800, 101999):
+            store.add_unit(
+                100, tick,
+                **self._sample("Lor Mebzuthkin",
+                               relations=[rel]))
+            store.add_unit(
+                101, tick,
+                **self._sample("Cog Letmossazir"))
+        store.add_death(absolute_tick(125, 101000), 101,
+                        "died of thirst")
+        feed = diary.build_diary_feed(store, FakeJournal(), 100800,
+                                      "Erushtathtat", 125)
+        lor = feed["dwarves"][0]
+        self.assertEqual(len(lor["relations"]), 1)
+        self.assertNotIn("mood", lor["relations"][0])
+        self.assertNotIn("stress", lor["relations"][0])
+
+    def test_dead_dwarf_excluded_from_lite_feed(self):
+        # A day with no full samples falls back to the lite
+        # record — the dead dwarf must not ride in through it
+        # either.
+        store = FakeStore()
+        store.add_unit(100, 100900, job="Drink2")
+        store.add_unit(101, 100900, job="Drink2")
+        store.add_death(absolute_tick(125, 100950), 101,
+                        "died of thirst")
+        lite = diary._lite_dwarf_feed(store, 100800, 2, 125)
+        self.assertEqual(
+            [r.get("unit_id") for r in lite["records"]], [100])
+        self.assertEqual(lite["sampled"], 1)
+
+    def test_day_with_no_feed_data_is_not_writable(self):
+        # The catch-up's guard: a day with nothing in any source
+        # gets NO entry — the feed refuses it instead of handing
+        # the model a stale record to invent from. An eventless
+        # day with a fresh record still passes (Mikey's relaxed
+        # bar: two or three honest lines), but a day with no
+        # record at all does not.
+        feed = diary.build_diary_feed(FakeStore(), FakeJournal(),
+                                      100800, "Erushtathtat", 125)
+        writable, why = diary.feed_is_writable(feed)
+        self.assertFalse(writable)
+        self.assertTrue(why.startswith("feed too thin"))
+        # A day whose only record is a 4-day-old lite sample,
+        # with no decisions and only trend stocks, is refused
+        # the same way.
+        store = FakeStore()
+        store.add_unit(101, 101999,
+                       **self._sample("Olon Medtobalod",
+                                      "Brewer"))
+        store.add_trend("drink", 101999, 35)
+        feed = diary.build_diary_feed(store, FakeJournal(), 105600,
+                                      "Erushtathtat", 125)
+        writable, why = diary.feed_is_writable(feed)
+        self.assertFalse(writable)
+        self.assertTrue(why.startswith("feed too thin"))
 
 
 if __name__ == "__main__":

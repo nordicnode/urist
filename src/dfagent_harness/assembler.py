@@ -44,12 +44,14 @@ from typing import Any, Optional
 
 from .attention import build_attention
 from .clock import (absolute_tick_from_state,
-                    absolute_tick_from_status, sample_decision)
+                    absolute_tick_from_status, day_index,
+                    sample_decision)
 from .spatial import estimate_tokens
-from .store import Store
+from .store import Store, TICKS_PER_DAY
 
 __all__ = [
     "TokenAccountant", "assemble", "suggest", "sample_daily",
+    "sample_daily_days",
     "TARGET_TOKENS", "WARNING_TOKENS", "COMPACTION_TOKENS",
     "NEVER_TOKENS", "MAX_ATTENTION_ITEMS", "MAX_EXCEPTION_ITEMS",
     "MAX_REPORTS", "MAX_EVENTS", "MAX_AREAS", "MAX_HISTORY",
@@ -1265,8 +1267,58 @@ def _areas_compact(areas: Optional[list[dict[str, Any]]],
     return out
 
 
-def sample_daily(state: dict[str, Any], store: Store) -> bool:
-    """Sample trends + unit history once per in-game day.
+# LP-8: how many missed days one planner tick may catch up. A
+# tick spans 2-3 day boundaries in normal play (the game runs
+# ~33 ticks/sec, a day ~36s, vs planner ticks ~75-90s); a longer
+# gap means the daemon was down while the game ran on. Past a
+# week there is no distinct observation left to attribute per
+# day — the stamped state would be this tick's state carried
+# back across weeks, which fabricates a history — so the oldest
+# days stay unwritten (as they were before the catch-up) and
+# only the most recent week is caught up.
+MAX_CATCHUP_DAYS = 7
+
+
+def _sample_state_at(state: dict[str, Any], store: Store,
+                     tick: int) -> None:
+    """Sample the state's trends + unit history at ``tick``: the
+    metrics (drink, food, wood, stone, population) and one row
+    per citizen (dwarves.record_citizens is the single mapping
+    from a live citizen record to a Store sample). The last
+    sampled day is the max trend tick across ALL metrics, not
+    drink alone (2026-11-27, external review Table 4 row 1):
+    if the stocks section fails, no drink sample lands and a
+    drink-only gate never blocks — unit history rewrites every
+    tick, trends grow unbounded, and the per-day diary write
+    fires every tick. Any metric landing proves a sample was
+    taken that day."""
+    status = state.get("status") or {}
+    stocks = state.get("stocks") or {}
+    units = state.get("units") or {}
+    citizens = units.get("citizens") or []
+    pop = status.get("population") or {}
+    metrics = {
+        "drink": stocks.get("drink_units"),
+        "food": stocks.get("food_units"),
+        "wood": stocks.get("wood_units"),
+        "stone": stocks.get("stone_units"),
+        "population": len(citizens) or pop.get("citizens"),
+    }
+    for metric, val in metrics.items():
+        if isinstance(val, (int, float)):
+            store.sample_trend(tick, metric, float(val))
+    # One sample per citizen (the diary write uses the same
+    # function to capture the run-end state, since no samples are
+    # taken while the loop is paused).
+    from .dwarves import record_citizens
+    record_citizens(store, tick, citizens)
+
+
+def sample_daily_days(state: dict[str, Any], store: Store
+                      ) -> list[int]:
+    """Sample trends + unit history once per in-game day, and
+    return the ABSOLUTE day-start ticks newly sampled in this
+    call (``[]`` when nothing was sampled).
 
     Called every tick; samples only when the absolute day number
     has advanced past the last sampled day (LP-14: the clock is
@@ -1274,14 +1326,35 @@ def sample_daily(state: dict[str, Any], store: Store) -> bool:
     year_tick comparison fired the reload check at EVERY year
     boundary, when the year tick wraps 403199 -> 0, and
     ``Store.clear_timeline`` wiped trends, unit history and
-    deaths). Returns True when a sample was taken. Metrics:
-    drink, food, wood, stone, population. Unit history: one row
-    per citizen. An unparseable clock samples nothing and clears
+    deaths). An unparseable clock samples nothing and clears
     nothing (fail closed — never wipe on bad input).
+
+    LP-8 catch-up: a planner tick can span several day
+    boundaries, and the old code sampled only the latest day, so
+    a tick spanning two boundaries silently dropped the
+    intermediate day's diary entry (no error) — entries landed
+    ~1 in 3 days. Every day from the day after the last sampled
+    day through the current day is sampled now, so the daemon
+    can write an entry for each ended day. A missed day's stamp
+    is its last tick, carrying the state as first observed after
+    the day ended — the same convention the old code already used
+    for the latest day (it sampled at ``now``, inside the new
+    day, and the diary wrote the day that just ended from it).
+    The current day keeps its real observation tick. Consecutive
+    missed days stamped with the same state diff to no changes,
+    which is honest: nothing was observed to change. The day's
+    events, deaths and decisions still come from the Journal /
+    Store by tick, so a missed day with real events gets a real
+    entry — and a missed day with nothing in any source gets no
+    entry, because feed_is_writable refuses a feed with no fresh
+    per-dwarf record, no usable lite record, no decisions and
+    only trend stocks. The catch-up can never invent an event
+    for a day with no feed data; it can only surface the feed
+    the day already has.
     """
     now = absolute_tick_from_state(state)
     if now is None:
-        return False
+        return []
     # Reload check: if the current tick is BEHIND the last sampled
     # tick, the game was reloaded to an earlier save and the old
     # timeline is dead. Its samples would corrupt every burn rate
@@ -1303,33 +1376,22 @@ def sample_daily(state: dict[str, Any], store: Store) -> bool:
         store.clear_timeline()
         last = None
     elif decision == "skip":
-        return False
-    # The last sampled day is the max trend tick across ALL
-    # metrics, not drink alone (2026-11-27, external review Table
-    # 4 row 1): if the stocks section fails, no drink sample
-    # lands and a drink-only gate never blocks — unit history
-    # rewrites every tick, trends grow unbounded, and the per-day
-    # diary write fires every tick. Any metric landing proves a
-    # sample was taken that day.
-    status = state.get("status") or {}
-    stocks = state.get("stocks") or {}
-    units = state.get("units") or {}
-    citizens = units.get("citizens") or []
-    pop = status.get("population") or {}
-    metrics = {
-        "drink": stocks.get("drink_units"),
-        "food": stocks.get("food_units"),
-        "wood": stocks.get("wood_units"),
-        "stone": stocks.get("stone_units"),
-        "population": len(citizens) or pop.get("citizens"),
-    }
-    for metric, val in metrics.items():
-        if isinstance(val, (int, float)):
-            store.sample_trend(now, metric, float(val))
-    # One sample per citizen (dwarves.record_citizens is the single
-    # mapping from a live citizen record to a Store sample — the
-    # diary write uses the same function to capture the run-end
-    # state, since no samples are taken while the loop is paused).
-    from .dwarves import record_citizens
-    record_citizens(store, now, citizens)
-    return True
+        return []
+    first_day = (day_index(last) + 1 if last is not None
+                 else day_index(now))
+    now_day = day_index(now)
+    days = list(range(first_day, now_day + 1))
+    if len(days) > MAX_CATCHUP_DAYS:
+        days = days[-MAX_CATCHUP_DAYS:]
+    for day in days:
+        tick = (now if day == now_day
+                else (day + 1) * TICKS_PER_DAY - 1)
+        _sample_state_at(state, store, tick)
+    return [day * TICKS_PER_DAY for day in days]
+
+
+def sample_daily(state: dict[str, Any], store: Store) -> bool:
+    """Sample trends + unit history once per in-game day (see
+    ``sample_daily_days`` for the catch-up). Returns True when a
+    sample was taken."""
+    return bool(sample_daily_days(state, store))

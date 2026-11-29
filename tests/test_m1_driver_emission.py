@@ -52,7 +52,8 @@ def _valid_reply():
     return {"content": json.dumps(
         {"reasoning": "brew", "actions": []}),
         "model": "deepseek-v4.1-flash-1017",
-        "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+        "usage": {"prompt_tokens": 100, "completion_tokens": 20,
+                  "cached_tokens": 40},
         "temperature": 0.2}
 
 
@@ -218,6 +219,7 @@ class TestModelCallRecord(unittest.TestCase):
             rec = recs[0]
             self.assertEqual(rec["prompt_tokens"], 100)
             self.assertEqual(rec["completion_tokens"], 20)
+            self.assertEqual(rec["cached_tokens"], 40)
             self.assertEqual(rec["model"], "deepseek-v4.1-flash-1017")
             self.assertEqual(rec["temperature"], 0.2)
             self.assertIsInstance(rec["latency_s"], float)
@@ -252,6 +254,24 @@ class TestModelCallRecord(unittest.TestCase):
             self.assertEqual(len(recs), 1)
             self.assertIsNone(recs[0]["prompt_tokens"])
             self.assertIsNone(recs[0]["completion_tokens"])
+            self.assertIsNone(recs[0]["cached_tokens"])
+
+    def test_cached_tokens_from_prompt_tokens_details(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            driver = _driver(tmp)
+            driver.args.mock = False
+            reply = dict(_valid_reply())
+            reply["usage"] = {"prompt_tokens": 100,
+                              "completion_tokens": 20,
+                              "prompt_tokens_details":
+                                  {"cached_tokens": 25}}
+            driver.model = _FakeModel([reply])
+            driver.tick_no = 1
+            driver._model_decide(_snap())
+            recs = [r for r in _log_records(tmp)
+                    if r.get("kind") == "model_call"]
+            self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0]["cached_tokens"], 25)
 
     def test_malformed_usage_logs_none_tokens(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -266,6 +286,7 @@ class TestModelCallRecord(unittest.TestCase):
                     if r.get("kind") == "model_call"]
             self.assertIsNone(recs[0]["prompt_tokens"])
             self.assertIsNone(recs[0]["completion_tokens"])
+            self.assertIsNone(recs[0]["cached_tokens"])
 
     def test_mock_guidance_off_has_nothing_to_run(self):
         with tempfile.TemporaryDirectory() as tmp:

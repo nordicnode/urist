@@ -61,6 +61,87 @@ FREEINFERENCE_BASE = "https://freeinference.org"
 #: appears in the list it can be reconsidered.
 DEFAULT_MODEL = "qwen3.6-35b"
 
+#: Per-model rates in $ per million tokens, from GET /v1/models
+#: ``pricing`` (verified live 2026-11-28). Cache writes are $0 on
+#: both models (input_cache_writes "0"), so there is no write
+#: term: a cached prompt token costs the read rate, an uncached
+#: prompt token the prompt rate. Mikey's qwen numbers (input
+#: $0.08, output $0.28, cache hit $0.01) match the API; his
+#: cache-write $0.08 does not — the API says $0, and the
+#: dashboard's per-request costs confirm it: the comparison-day
+#: call with 8,159 prompt tokens, 5,400 cached, 107 out priced
+#: $0.0003, which is the read-rate formula, not a write charge.
+RATES = {
+    "qwen3.6-35b": {"prompt": 0.08, "cache_read": 0.01,
+                    "completion": 0.28},
+    "deepseek-v4-flash": {"prompt": 0.44, "cache_read": 0.014,
+                          "completion": 1.32},
+}
+
+#: Model ids with known rates (the models this key can use for
+#: chat). glm-5.3-flash is deliberately absent: it is not on this
+#: key, so its rate is unknown and its cost is never guessed.
+FREEINFERENCE_MODEL_IDS = frozenset(RATES)
+
+
+def _token_count(value: object) -> int | None:
+    """An int token count from a record, or None. Strict: a bool,
+    a float, or a non-numeric string is not a count (a log with
+    one is malformed, never silently coerced)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value >= 0 else None
+
+
+def cost_usd(model: object, prompt_tokens: object,
+             completion_tokens: object,
+             cached_tokens: object = 0) -> float | None:
+    """$ cost of one chat call, or None when it cannot be known.
+    ``cached_tokens`` is the API's usage count (top-level
+    ``cached_tokens`` or ``prompt_tokens_details.cached_tokens``);
+    None means the log did not record it, so it is treated as 0
+    and the result is an upper bound — the caller says so. A
+    cached count larger than the prompt is clamped to the prompt.
+    Unknown model or missing/negative tokens -> None, never an
+    invented number."""
+    if not isinstance(model, str) or model not in RATES:
+        return None
+    prompt = _token_count(prompt_tokens)
+    completion = _token_count(completion_tokens)
+    if prompt is None or completion is None:
+        return None
+    cached = _token_count(cached_tokens)
+    cached = 0 if cached is None else min(cached, prompt)
+    rates = RATES[model]
+    return (((prompt - cached) * rates["prompt"]
+             + cached * rates["cache_read"]
+             + completion * rates["completion"]) / 1_000_000)
+
+
+def total_cost_usd(call_records: list[dict]) -> tuple[float | None,
+                                                     bool]:
+    """(cost, exact) for a run's model_call records. Exact is
+    False when any record lacks cached_tokens (the cost is then
+    an upper bound). None when there are no records, a record
+    lacks tokens, or a record's model has no known rate."""
+    if not call_records:
+        return None, True
+    total = 0.0
+    exact = True
+    for rec in call_records:
+        if not isinstance(rec, dict):
+            return None, True
+        cost = cost_usd(rec.get("model"), rec.get("prompt_tokens"),
+                        rec.get("completion_tokens"),
+                        rec.get("cached_tokens"))
+        if cost is None:
+            return None, True
+        total += cost
+        cached = rec.get("cached_tokens")
+        if not isinstance(cached, int) or isinstance(cached, bool):
+            exact = False
+    return total, exact
+
 #: FreeInference sits behind Cloudflare, which answers 403
 #: (error code 1010, "bad browser") to urllib's default
 #: "Python-urllib/3.12" User-Agent — verified live 2026-11-28:

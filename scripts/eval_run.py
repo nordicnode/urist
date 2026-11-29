@@ -167,7 +167,10 @@ def cmd_replay(args) -> int:
         })
         print(f"{log}: v1 {v2['composite_v1']:.1f} "
               f"v2 {v2['composite_v2']} "
-              f"({v2['v2_status']}) validity={manifest['validity']}")
+              f"({v2['v2_status']}) validity={manifest['validity']}"
+              + (f" cost=${manifest['efficiency']['cost_usd']:.4f}"
+                 if manifest['efficiency']['cost_usd'] is not None
+                 else ""))
         if args.write_manifests:
             ev.write_manifest(log, **{
                 "scenario_id": args.scenario, "tier": args.tier,

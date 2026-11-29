@@ -317,7 +317,7 @@ class DaemonClient:
 # so the daemon's diary writer can use the same model.
 from dfagent_harness.freepi import FreePiClient  # noqa: E402
 from dfagent_harness.freeinference import (  # noqa: E402
-    API_KEY_PATH, FreeInferenceClient)
+    API_KEY_PATH, FreeInferenceClient, cost_usd as fi_cost_usd)
 # The evaluation manifest reads these off the run log; the driver
 # is the only thing that can record them at run time.
 from dfagent_harness.evaluation import (  # noqa: E402
@@ -787,6 +787,10 @@ class M1Driver:
         self.catalog_text: str | None = None
         self.actions_taken = 0
         self.idle_ticks = 0
+        # FreeInference spend for this run (Mikey, 2026-11-28:
+        # per-run, per-model cost, FreeInference only). Accrued
+        # per model call in _model_call; printed at exit.
+        self._fi_cost_usd = 0.0
         # The run's own record for the diary (POST /v1/control/diary
         # at day-complete run end): the model's decisions in order,
         # each with its reason and outcome, plus the start snapshot
@@ -1159,18 +1163,24 @@ class M1Driver:
     def _model_call(self, messages: list[dict]) -> str:
         """One model call attempt, timed and logged as a
         ``model_call`` record (EVALUATION.md driver emission spec):
-        prompt/completion tokens from the API's usage field,
-        latency, model, temperature. The record is per ATTEMPT —
-        a parse retry is a second call with its own record. The
-        usage counts are the API's (verified live 2026-11-27);
-        when the API omits usage the tokens are None, never
-        invented. A transport error raises (the caller's
-        model-failure path) and no record is logged for it."""
+        prompt/completion/cached tokens from the API's usage
+        field, latency, model, temperature. The record is per
+        ATTEMPT — a parse retry is a second call with its own
+        record. The usage counts are the API's (verified live
+        2026-11-27); when the API omits usage the tokens are
+        None, never invented. ``cached_tokens`` is the
+        FreeInference usage count (top-level, or under
+        ``prompt_tokens_details``); a provider that does not
+        report it logs None. On FreeInference the call's $ cost
+        is accrued into ``self._fi_cost_usd`` (Mikey, 2026-11-28:
+        per-run cost, FreeInference only). A transport error
+        raises (the caller's model-failure path) and no record
+        is logged for it."""
         started = time.monotonic()
         res = self.model.chat_full(messages)
         latency = time.monotonic() - started
         usage = res.get("usage") if isinstance(res, dict) else None
-        prompt_tokens = completion_tokens = None
+        prompt_tokens = completion_tokens = cached_tokens = None
         if isinstance(usage, dict):
             try:
                 prompt_tokens = int(usage["prompt_tokens"])
@@ -1180,6 +1190,17 @@ class M1Driver:
                 completion_tokens = int(usage["completion_tokens"])
             except (KeyError, TypeError, ValueError):
                 completion_tokens = None
+            try:
+                cached_tokens = int(usage["cached_tokens"])
+            except (KeyError, TypeError, ValueError):
+                cached_tokens = None
+            if cached_tokens is None:
+                details = usage.get("prompt_tokens_details")
+                if isinstance(details, dict):
+                    try:
+                        cached_tokens = int(details["cached_tokens"])
+                    except (KeyError, TypeError, ValueError):
+                        cached_tokens = None
         model_id = None
         if isinstance(res, dict):
             model_id = res.get("model") or self.args.model
@@ -1190,7 +1211,13 @@ class M1Driver:
                   model=model_id, temperature=temperature,
                   prompt_tokens=prompt_tokens,
                   completion_tokens=completion_tokens,
+                  cached_tokens=cached_tokens,
                   latency_s=round(latency, 3))
+        if getattr(self.args, "provider", "freepi") == "freeinference":
+            call_cost = fi_cost_usd(model_id, prompt_tokens,
+                                    completion_tokens, cached_tokens)
+            if call_cost is not None:
+                self._fi_cost_usd += call_cost
         content = res.get("content") if isinstance(res, dict) else None
         if not isinstance(content, str):
             raise RuntimeError(
@@ -1755,6 +1782,11 @@ def main() -> int:
         else:
             print("m1: exit — WARNING: pause could not be verified; "
                   "the game may still be running", flush=True)
+        if driver.args.provider == "freeinference" \
+                and driver._fi_cost_usd:
+            print(f"m1: exit — FreeInference cost "
+                  f"${driver._fi_cost_usd:.4f} "
+                  f"({driver.args.model})", flush=True)
         # Persist the run's progress. DF dies often (the
         # Resetting-textures abort) and every death wipes the
         # in-memory progress — runs #9/#10 built a still and a

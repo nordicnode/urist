@@ -212,6 +212,83 @@ class TestListModels(unittest.TestCase):
         self.assertEqual(urlopen.call_count, 1)
 
 
+class TestCost(unittest.TestCase):
+    def test_qwen_no_cache(self):
+        # 10,000 in + 500 out, nothing cached.
+        self.assertAlmostEqual(
+            freeinference.cost_usd("qwen3.6-35b", 10000, 500),
+            (10000 * 0.08 + 500 * 0.28) / 1_000_000, places=7)
+
+    def test_qwen_with_cache_matches_dashboard(self):
+        # The comparison-day call (2026-11-28): 8,159 prompt,
+        # 5,400 cached, 107 out — the dashboard priced it $0.0003.
+        self.assertAlmostEqual(
+            freeinference.cost_usd("qwen3.6-35b", 8159, 107, 5400),
+            0.0003, places=4)
+
+    def test_deepseek_with_cache(self):
+        self.assertAlmostEqual(
+            freeinference.cost_usd("deepseek-v4-flash", 10000, 500,
+                                   4000),
+            (6000 * 0.44 + 4000 * 0.014 + 500 * 1.32) / 1_000_000,
+            places=7)
+
+    def test_unknown_model_is_none(self):
+        self.assertIsNone(
+            freeinference.cost_usd("glm-5.3-flash", 100, 10))
+        self.assertIsNone(freeinference.cost_usd(None, 100, 10))
+
+    def test_missing_or_bad_tokens_is_none(self):
+        self.assertIsNone(
+            freeinference.cost_usd("qwen3.6-35b", None, 10))
+        self.assertIsNone(
+            freeinference.cost_usd("qwen3.6-35b", 100, None))
+        self.assertIsNone(
+            freeinference.cost_usd("qwen3.6-35b", "100", 10))
+        self.assertIsNone(
+            freeinference.cost_usd("qwen3.6-35b", 100, 10.5))
+        self.assertIsNone(
+            freeinference.cost_usd("qwen3.6-35b", -1, 10))
+
+    def test_cached_over_prompt_clamps(self):
+        # Cached cannot exceed the prompt: clamp, never a
+        # negative uncached term.
+        self.assertAlmostEqual(
+            freeinference.cost_usd("qwen3.6-35b", 100, 10, 200),
+            freeinference.cost_usd("qwen3.6-35b", 100, 10, 100))
+
+    def test_total_sums_and_exact_flag(self):
+        recs = [{"model": "qwen3.6-35b", "prompt_tokens": 1000,
+                 "completion_tokens": 100, "cached_tokens": 400},
+                {"model": "qwen3.6-35b", "prompt_tokens": 2000,
+                 "completion_tokens": 200, "cached_tokens": 0}]
+        total, exact = freeinference.total_cost_usd(recs)
+        # (600*0.08 + 400*0.01 + 100*0.28) + (2000*0.08 + 200*0.28)
+        # = 80 + 216 micro-dollars.
+        self.assertAlmostEqual(total, 0.000296, places=7)
+        self.assertTrue(exact)
+
+    def test_total_without_cached_tokens_is_upper_bound(self):
+        recs = [{"model": "qwen3.6-35b", "prompt_tokens": 1000,
+                 "completion_tokens": 100}]
+        total, exact = freeinference.total_cost_usd(recs)
+        self.assertAlmostEqual(
+            total, freeinference.cost_usd("qwen3.6-35b", 1000, 100))
+        self.assertFalse(exact)
+
+    def test_total_unknown_model_or_no_records_is_none(self):
+        self.assertEqual(freeinference.total_cost_usd([]),
+                         (None, True))
+        recs = [{"model": "glm-5.3-flash", "prompt_tokens": 100,
+                 "completion_tokens": 10, "cached_tokens": 0}]
+        self.assertEqual(freeinference.total_cost_usd(recs),
+                         (None, True))
+        recs = [{"model": "qwen3.6-35b", "prompt_tokens": None,
+                 "completion_tokens": 10, "cached_tokens": 0}]
+        self.assertEqual(freeinference.total_cost_usd(recs),
+                         (None, True))
+
+
 class TestMissingKey(unittest.TestCase):
     def test_no_key_file_raises_at_construction(self):
         import tempfile

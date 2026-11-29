@@ -24,6 +24,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+from dfagent_harness.freeinference import (
+    FREEINFERENCE_MODEL_IDS, total_cost_usd)
 from dfagent_harness.scoring import (
     classify_action_failure, classify_model_failure,
     compute_score, failure_taxonomy, milestone_bonus,
@@ -146,9 +148,12 @@ def build_manifest(run_log: str | Path,
                      {})
     model_id = model or run.get("model") or "unknown"
     provider = ("free-pi" if model_id in FREEPI_MODEL_IDS
+                else "freeinference"
+                if model_id in FREEINFERENCE_MODEL_IDS
                 else "unknown")
     if provider == "unknown":
-        gaps.append("provider (model id not a known Free Pi id)")
+        gaps.append("provider (model id not a known Free Pi or "
+                    "FreeInference id)")
 
     # Token counts: only from explicit model_call records (the
     # format the driver will emit once Phase 1 lands in it). The
@@ -208,8 +213,23 @@ def build_manifest(run_log: str | Path,
     taxonomy = failure_taxonomy(run)
 
     if cost_usd is None:
-        cost_usd = 0.0 if provider == "free-pi" else None
-        if cost_usd is None:
+        if provider == "free-pi":
+            cost_usd = 0.0
+        elif provider == "freeinference":
+            # FreeInference only (Mikey, 2026-11-28): the run's
+            # $ cost from its model_call records. A log written
+            # before cached_tokens was logged still costs out,
+            # but as an upper bound — the gap says so.
+            fi_cost, fi_exact = total_cost_usd(call_records)
+            if fi_cost is None:
+                gaps.append("cost_usd (FreeInference cost could not "
+                            "be computed from the log)")
+            else:
+                cost_usd = fi_cost
+                if not fi_exact:
+                    gaps.append("cost_usd is an upper bound: some "
+                                "model_call records lack cached_tokens")
+        else:
             gaps.append("cost_usd (provider unknown)")
 
     model_params = (dict(FREEPI_MODEL_PARAMS)

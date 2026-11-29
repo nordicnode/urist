@@ -11,6 +11,7 @@ line.
 import copy
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -244,6 +245,169 @@ class TestDiffDetectorArrivals(unittest.TestCase):
         found = self.det.detect(s2)
         self.assertEqual(types(found), ["new_arrival"])
         self.assertNotEqual(found[0].get("dedup_key"), key1)
+
+
+class TestDiffDetectorArrivalSeeding(unittest.TestCase):
+    """LP-12: a daemon restart re-published all 13 present
+    non-citizen units as new arrivals (events.jsonl seq 7827–7839,
+    tick 156387, at_baseline True), each 5–7 times across history —
+    the fresh detector's baseline knew nothing, and the bus dedup
+    could not catch it (activation counter restarted at 1, fresh
+    dedup keys). Seeding the detector with the ids a previous run
+    already announced must suppress exactly those, and nothing else.
+    The seed ids below are the real re-fired units.
+    """
+
+    # (unit id, kind) from the 2026-11-29 restart re-fire.
+    KNOWN = [(5559, "wildlife"), (5619, "wildlife"),
+             (5410, "visitor"), (5678, "visitor"),
+             (2485, "visitor"),
+             (5414, "livestock"), (5415, "livestock"),
+             (5416, "livestock"), (5417, "livestock"),
+             (5418, "livestock"), (5419, "livestock"),
+             (5681, "livestock"), (5682, "livestock")]
+
+    def setUp(self):
+        self.base = load_base()
+
+    @staticmethod
+    def _add_unit(state, key, **rec):
+        state["units"].setdefault(key, []).append(rec)
+        return state
+
+    _SECTION = {"wildlife": "wildlife", "visitor": "visitors",
+                "livestock": "livestock"}
+
+    def _state_with_known(self):
+        s = copy.deepcopy(self.base)
+        for uid, kind in self.KNOWN:
+            self._add_unit(s, self._SECTION[kind],
+                           id=uid, name="Known", race="KNOWN",
+                           pos=[100, 100, 175], kind=kind,
+                           role=kind)
+        return s
+
+    def test_seeded_ids_do_not_fire_on_first_poll(self):
+        seed = {uid for uid, _ in self.KNOWN}
+        det = ev.DiffDetector(known_arrival_ids=seed)
+        self.assertEqual(det.known_arrival_ids, seed)
+        found = det.detect(self._state_with_known())
+        self.assertEqual(by_type(found, "new_arrival"), [])
+        self.assertEqual(det.arrivals, [])
+
+    def test_seeded_baseline_still_surfaces_genuinely_new_units(self):
+        seed = {uid for uid, _ in self.KNOWN}
+        det = ev.DiffDetector(known_arrival_ids=seed)
+        s = self._state_with_known()
+        self._add_unit(s, "visitors", id=9999, name="Stranger",
+                       race="HUMAN", pos=[99, 99, 175],
+                       kind="visitor", role="visitor")
+        found = det.detect(s)
+        self.assertEqual(types(found), ["new_arrival"])
+        self.assertEqual(found[0]["data"]["unit_id"], 9999)
+        self.assertTrue(found[0]["data"]["at_baseline"])
+
+    def test_genuinely_new_unit_fires_after_baseline(self):
+        det = ev.DiffDetector()
+        det.detect(self.base)
+        s2 = copy.deepcopy(self.base)
+        self._add_unit(s2, "visitors", id=9999, name="Stranger",
+                       race="HUMAN", pos=[99, 99, 175],
+                       kind="visitor", role="visitor")
+        found = det.detect(s2)
+        self.assertEqual(types(found), ["new_arrival"])
+        self.assertEqual(found[0]["data"]["unit_id"], 9999)
+        self.assertFalse(found[0]["data"]["at_baseline"])
+
+    def test_baseline_reset_with_same_seed_emits_nothing(self):
+        # Restart: a fresh detector, the same seed, the same state.
+        seed = {uid for uid, _ in self.KNOWN}
+        state = self._state_with_known()
+        first = ev.DiffDetector(known_arrival_ids=seed)
+        self.assertEqual(first.detect(copy.deepcopy(state)), [])
+        restarted = ev.DiffDetector(known_arrival_ids=seed)
+        self.assertEqual(restarted.detect(copy.deepcopy(state)), [])
+        # And a second restart, from a frozenset seed: same result.
+        restarted2 = ev.DiffDetector(
+            known_arrival_ids=frozenset(seed))
+        self.assertEqual(restarted2.detect(copy.deepcopy(state)), [])
+
+    def test_seeded_id_absent_at_baseline_still_never_fires(self):
+        # A known unit off-map at restart, back on a later poll:
+        # already announced by a previous run, so not new.
+        seed = {uid for uid, _ in self.KNOWN}
+        det = ev.DiffDetector(known_arrival_ids=seed)
+        self.assertEqual(det.detect(self.base), [])
+        s2 = self._state_with_known()
+        found = det.detect(s2)
+        self.assertEqual(by_type(found, "new_arrival"), [])
+
+    def test_malformed_seed_fails_loudly(self):
+        # A seed that is not a set of ints is a bug, not a default:
+        # every bad shape must raise, never silently behave as
+        # unseeded (which would re-fire everything on restart).
+        with self.assertRaises(TypeError):
+            ev.DiffDetector(known_arrival_ids=[5559, 5410])
+        with self.assertRaises(TypeError):
+            ev.DiffDetector(known_arrival_ids=5559)
+        with self.assertRaises(TypeError):
+            ev.DiffDetector(known_arrival_ids="5559")
+        with self.assertRaises(TypeError):
+            ev.DiffDetector(known_arrival_ids={5559: True})
+        with self.assertRaises(TypeError):
+            ev.DiffDetector(known_arrival_ids={5559, "5410"})
+        with self.assertRaises(TypeError):
+            ev.DiffDetector(known_arrival_ids={5559, None})
+        with self.assertRaises(TypeError):
+            ev.DiffDetector(known_arrival_ids={5559, True})
+        with self.assertRaises(TypeError):
+            ev.DiffDetector(known_arrival_ids={5559, 5410.0})
+        # None is the only non-set allowed: explicitly unseeded.
+        ev.DiffDetector(known_arrival_ids=None)
+        ev.DiffDetector()
+
+
+class TestKnownArrivalIdsFromJournal(unittest.TestCase):
+    """The daemon's seed source: the bus journal (events.jsonl) is
+    the only durable record of announced arrivals — the Store's
+    unit_history is per-citizen, and arrivals are non-citizens."""
+
+    def _write_journal(self, directory, lines):
+        path = Path(directory) / "events.jsonl"
+        path.write_text("\n".join(lines) + "\n")
+        return path
+
+    def test_collects_new_arrival_ids(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = self._write_journal(d, [
+                json.dumps({"seq": 1, "type": "daemon_started",
+                            "data": {}}),
+                json.dumps({"seq": 2, "type": "new_arrival",
+                            "data": {"unit_id": 5559}}),
+                json.dumps({"seq": 3, "type": "new_arrival",
+                            "data": {"unit_id": 5559}}),
+                json.dumps({"seq": 4, "type": "new_arrival",
+                            "data": {"unit_id": 5410}}),
+                json.dumps({"seq": 5, "type": "citizen_new",
+                            "data": {"unit_id": 9999}}),
+                json.dumps({"seq": 6, "type": "new_arrival",
+                            "data": {"unit_id": "5414"}}),
+                json.dumps({"seq": 7, "type": "new_arrival",
+                            "data": {}}),
+                json.dumps({"seq": 8, "type": "new_arrival"}),
+                "{not json",
+                "[1, 2, 3]",
+            ])
+            self.assertEqual(
+                ev.known_arrival_ids_from_journal(path),
+                {5559, 5410})
+
+    def test_missing_journal_is_empty_seed(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(
+                ev.known_arrival_ids_from_journal(
+                    Path(d) / "events.jsonl"),
+                set())
 
 
 class TestDiffDetectorCaravans(unittest.TestCase):

@@ -48,6 +48,7 @@ from .events import (
     EventPoller,
     WatcherDrainer,
     install_watcher,
+    known_arrival_ids_from_journal,
     make_event,
 )
 from .history import SeasonTracker
@@ -614,6 +615,19 @@ class Daemon:
         # boundary still closes the ended season on the first
         # observe in the new season.
         self._seed_season_tracker()
+        # LP-12: seed the poll-diff arrivals baseline from the bus
+        # journal, so a restart cannot re-fire units a previous
+        # run already announced as new arrivals — a fresh
+        # detector's baseline re-published all 13 present
+        # non-citizen units after the 2026-11-29 restart, each
+        # 5–7 times across history. (The season-tracker seeding
+        # above touches no detector state: the restart is the only
+        # arrivals reset path.)
+        known_arrivals = known_arrival_ids_from_journal(
+            self.state_dir / "events.jsonl")
+        self.journal.log_event(
+            "arrivals_seeded",
+            f"{len(known_arrivals)} known arrival ids from journal")
         self.poller = EventPoller(
             self.client, self.bus, drainer=drainer,
             fast_interval=self.config.fast_interval,
@@ -621,7 +635,8 @@ class Daemon:
             slow_interval=self.config.slow_interval,
             lock=self.lock,
             continuity=continuity,
-            on_continuity=self._on_continuity_report)
+            on_continuity=self._on_continuity_report,
+            known_arrival_ids=known_arrivals)
         self.planner = Planner(
             self.client, self.journal,
             backoff_s=self.config.backoff_s,

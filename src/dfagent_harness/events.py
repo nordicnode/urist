@@ -87,6 +87,7 @@ __all__ = [
     "WatcherDrainer",
     "drain_watch_log",
     "watcher_record_to_event",
+    "known_arrival_ids_from_journal",
     "install_watcher",
     "uninstall_watcher",
     "watcher_status",
@@ -304,6 +305,44 @@ def _distress_for(citizen: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
+def known_arrival_ids_from_journal(path: Path | str) -> set[int]:
+    """Unit ids already announced as ``new_arrival`` in a bus journal
+    (``events.jsonl``): the seed a fresh :class:`DiffDetector` needs
+    so a daemon restart cannot re-fire them (LP-12).
+
+    The journal is the only durable record of announced arrivals:
+    the Store's ``unit_history`` is per-citizen daily samples, and
+    the re-fired units are wildlife / visitors / livestock, which
+    the Store never records. The full file is scanned, not just the
+    bus ring's last 1000 events — an arrival announced long ago
+    must still seed. A missing journal means a fresh fort: an empty
+    set. Malformed lines are skipped, like
+    :meth:`EventBus._load_journal` — a corrupt line must not kill
+    daemon start.
+    """
+    out: set[int] = set()
+    try:
+        lines = Path(path).read_text().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") != "new_arrival":
+            continue
+        data = event.get("data")
+        if not isinstance(data, dict):
+            continue
+        uid = data.get("unit_id")
+        if type(uid) is int:
+            out.add(uid)
+    return out
+
+
 class DiffDetector:
     """Compares consecutive observe snapshots and emits catalog events.
 
@@ -317,9 +356,42 @@ class DiffDetector:
     one event per change (edge-triggered — a persisting condition does
     not re-fire unless its severity rises). All state is per-instance;
     create a fresh detector per fort run.
+
+    ``known_arrival_ids`` (LP-12): unit ids a previous detector run
+    already announced as ``new_arrival`` — the daemon seeds this from
+    the bus journal on start (see
+    :func:`known_arrival_ids_from_journal`). A seeded id never fires
+    ``new_arrival`` again, on the baseline or on a later diff: a
+    fresh detector's baseline used to re-publish every present
+    non-citizen unit after a daemon restart (2026-11-29: all 13
+    present units re-fired, each 5–7 times across history), and the
+    bus dedup could not catch it — the new detector's activation
+    counter restarted at 1, minting fresh dedup keys. The seed is
+    deliberately NOT extended by this detector's own emissions: a
+    unit that arrives, leaves, and returns within one run still
+    re-fires (its return is a genuine new arrival); the seed is the
+    previous runs' memory, and the journal records this run's
+    emissions for the next restart to seed from. A seed that is not
+    a set of ints is a bug, not a default: it raises TypeError.
     """
 
-    def __init__(self) -> None:
+    def __init__(self,
+                 known_arrival_ids: Optional[set[int] | frozenset[int]]
+                 = None) -> None:
+        if known_arrival_ids is None:
+            self._known_arrivals: set[int] = set()
+        else:
+            if not isinstance(known_arrival_ids, (set, frozenset)):
+                raise TypeError(
+                    "known_arrival_ids must be a set of ints, got "
+                    f"{type(known_arrival_ids).__name__}")
+            bad = [v for v in known_arrival_ids
+                   if type(v) is not int]
+            if bad:
+                raise TypeError(
+                    "known_arrival_ids must contain only ints, got "
+                    f"{bad[0]!r}")
+            self._known_arrivals = set(known_arrival_ids)
         self._prev: Optional[dict[str, Any]] = None
         # unit_id -> {kind: severity} currently active
         self._distress: dict[int, dict[str, str]] = {}
@@ -379,6 +451,11 @@ class DiffDetector:
         events.extend(self._diff_mandates(state, tick, year))
         events.extend(self._diff_caravans(prev, state, tick, year))
         return events
+
+    @property
+    def known_arrival_ids(self) -> set[int]:
+        """Unit ids seeded as already-announced arrivals (a copy)."""
+        return set(self._known_arrivals)
 
     @property
     def arrivals(self) -> list[dict[str, Any]]:
@@ -488,14 +565,22 @@ class DiffDetector:
 
     def _baseline_arrivals(self, state: dict[str, Any], tick,
                            year) -> list[dict[str, Any]]:
+        # LP-12: a unit a previous run already announced is known,
+        # not new — the baseline surfaces only units nobody has
+        # told the agent about yet.
         return [self._make_arrival(rec, tick, year, True)
-                for rec in _other_units(state).values()]
+                for rec in _other_units(state).values()
+                if rec.get("id") not in self._known_arrivals]
 
     def _diff_arrivals(self, prev, state, tick, year):
         events: list[dict[str, Any]] = []
         po, co = _other_units(prev), _other_units(state)
         for uid, rec in co.items():
-            if uid not in po:
+            # LP-12: same as the baseline — a seeded id was already
+            # announced by a previous run, even if it was absent
+            # from this run's baseline snapshot and only shows up
+            # now (off-map at restart, back later).
+            if uid not in po and uid not in self._known_arrivals:
                 events.append(
                     self._make_arrival(rec, tick, year, False))
         return events
@@ -1215,7 +1300,9 @@ class EventPoller:
                  lock: Optional[threading.RLock] = None,
                  continuity: Optional[WatcherContinuity] = None,
                  on_continuity: Optional[
-                     Callable[[dict[str, Any]], None]] = None) -> None:
+                     Callable[[dict[str, Any]], None]] = None,
+                 known_arrival_ids: Optional[
+                     set[int] | frozenset[int]] = None) -> None:
         self.client = client
         self.bus = bus
         self.drainer = drainer
@@ -1229,7 +1316,12 @@ class EventPoller:
         self.paused_interval = paused_interval
         self.slow_interval = slow_interval
         self.lock = lock or threading.RLock()
-        self.detector = DiffDetector()
+        # LP-12: unit ids a previous run already announced as
+        # new_arrival (seeded from the bus journal by the daemon),
+        # so a restart cannot re-fire them. None = unseeded: the
+        # detector behaves exactly as before.
+        self.detector = DiffDetector(
+            known_arrival_ids=known_arrival_ids)
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_state: Optional[dict[str, Any]] = None

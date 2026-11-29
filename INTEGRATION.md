@@ -1049,3 +1049,252 @@ above (158 -> ~50 deaths across 127 -> 128), which is the exact
 behaviour the "sample" decision at the boundary now prevents.
 Do not claim this item live-verified until the 129 boundary is
 observed.
+
+---
+
+# INTEGRATION.md — LP-stress: stress-first intervention (track branch)
+
+Track branch: `track/lp-stress`, base `95b1675`.
+Design doc: `docs/STRESS.md` (UNVERIFIED marks inside).
+
+This track touched NO shared files. Everything below is for the
+coordinator to apply at merge. New files on this branch:
+
+- `src/dfagent_harness/stress.py` (+ `tests/test_stress.py`,
+  45 offline tests, all passing; ruff clean)
+- This section of INTEGRATION.md.
+
+Live grounding (coordinator-verified, fort Erushtathtat
+129-04-10 — do not re-probe): Logem Uzolònul (5073), stress
+level 99994, category 0 ("at breaking point"), labors BREWER /
+HERBALIST / MINE / PLANT. His dig was cancelled 9x with an
+EMPTY reason (pick ruled out: STRESS, not the pick).
+
+## 0. What the module gives you (full signatures)
+
+All in `dfagent_harness.stress`, pure, no harness imports:
+
+```python
+STRESS_WORDS: dict[int, str]   # 0 "at breaking point" .. 6 "serene"
+BREAKING = 0
+HIGHLY_STRESSED = 1
+ABLE_MIN_CATEGORY = 2          # a dwarf can work at category >= 2
+
+classify(citizen: dict) -> tuple[level | None, category: int, words: str]
+stress_band(category) -> int   # 0 breaking, 1 highly stressed, 2 able
+rank_candidates(citizens: list[dict]) -> list[dict]
+dig_allowed(miners: list[dict]) -> bool
+dig_block_reason(miners: list[dict]) -> str | None
+stress_cause(actor: dict | None, reason: str | None) -> str | None
+is_stress_cause(reason) -> bool
+stress_block_holds(reason: str, citizens: list[dict],
+                   candidates: list[dict] | None = None) -> bool
+breaking_dwarf_item(citizen: dict) -> dict | None
+breaking_dwarf_items(citizens: list[dict]) -> list[dict]
+```
+
+Fail-closed / fail-loud split (also in the module docstring):
+a *value* the game could plausibly produce that the module does
+not recognise — missing/None category, or an int outside 0..6 —
+reads as category 0 (most stressed). A breaking dwarf is never
+handed labor because his stress could not be read. A *type*
+error — non-dict citizen, missing/non-dict stress dict, non-int
+level/category (bools rejected), non-list citizen list — raises
+`TypeError` instead of silently passing. `stress_block_holds`
+raises `ValueError` on a non-stress reason: dispatch on
+`is_stress_cause()` first, never route an unrecognised reason
+there (the existing `_cause_still_holds` fails closed with
+`return True`, and this predicate must not become a silent
+hold-by-accident).
+
+`STRESS_WORDS` is a deliberate COPY of `dwarves.STRESS_WORDS`
+(zero harness imports in this module). If `dwarves.py` changes
+the words, change them here too.
+
+## 1. Wiring points
+
+### 1a. Rules 1b/1c sort replacement (planner.py:649, :696)
+
+Replace the inline sort in both rules with `rank_candidates`:
+
+```python
+# 1b, planner.py:649 — was:
+#   _candidates.sort(key=lambda c: (0 if c.get("idle") else 1, ...))
+_candidates = rank_candidates(_candidates)
+if not _candidates:
+    continue
+```
+
+Same at 1c (planner.py:696). Two consequences to handle:
+
+* `rank_candidates` EXCLUDES category-0 citizens, so it can
+  return `[]` where the old sort never did — both rules must
+  skip (not index `[0]`) on an empty result.
+* The 1b/1c candidate pre-filters (dict, int id, list labors,
+  not in `_NONWORKING_PROFESSIONS`) stay as they are;
+  `rank_candidates` re-validates and raises on malformed input,
+  which the pre-filter makes unreachable in practice.
+
+Effect (STRESS.md §2.1): stress band first, then idle-first,
+then peasant, then lowest id WITHIN a band. A breaking idle
+dwarf loses to a busy content dwarf — the band decides before
+idleness is looked at.
+
+### 1b. Dig rule gate (planner.py:1048 shallow, :1121 deep)
+
+In `decide()` (planner.py:448), before either dig block appends
+`dig_to_completion`, compute the MINE holders from
+`s["citizen_list"]` and gate:
+
+```python
+_mine_holders = [c for c in s["citizen_list"]
+                 if isinstance(c, dict)
+                 and isinstance(c.get("labors"), list)
+                 and "MINE" in c["labors"]]
+if not dig_allowed(_mine_holders):
+    decisions.append(Decision(
+        1, "needs", "dig held: no miner able to dig",
+        dig_block_reason(_mine_holders),
+        "log", {"message": dig_block_reason(_mine_holders)},
+        goal_key="expansion:dig:held"))
+    # and do NOT append the dig_to_completion decision
+```
+
+Apply to BOTH the shallow block (planner.py:1048) and the deep
+block (:1121) — they are mutually exclusive, so one gate helper
+at the top of `decide()` serving both is the clean shape. The
+held-dig decision is a `log` action (same shape as the existing
+distress log decision): it consumes no action slot and names
+the reason, e.g. "no miner able to dig — Logem at breaking
+point (stress category 0); waiting on stress recovery or
+migrants". Gather/brew continue unaffected — the gate silences
+only the dig.
+
+### 1c. Stress-cause failure block (planner.py:1714, :1771, :1798, :1823)
+
+Three pieces, in order:
+
+**Capture the actor's stress at failure time.** `_block`
+(planner.py:1798) is called from `_feed_loop_detector`
+(:1771, only when severity >= 2 and `ok is False`), and
+neither receives state or an actor — and a `dig_to_completion`
+Decision carries no unit id in its kwargs (the game picks the
+worker). The coordinator must thread the citizen list from
+`tick()` (planner.py:1514, which has `state`) through
+`_feed_loop_detector` into `_block`, and `_block` calls
+`stress_cause(actor, fail_reason)`. For the dig the actor is
+the worst-stressed MINE holder in the state at failure time
+(lowest category, then lowest id); for a `labor_toggle` the
+actor is the Decision's `kwargs["unit"]`. When `stress_cause`
+returns a string, that string REPLACES "unknown cause" as the
+record's reason; when it returns None, keep the existing
+behaviour exactly. Do not record a stress cause for a failure
+whose reason already names a cause — `stress_cause` returns
+None for those by design (a known reason keeps its own cause
+even from a breaking dwarf).
+
+**Hold predicate.** In `_cause_still_holds` (planner.py:1823),
+before the final fail-closed `return True`:
+
+```python
+if is_stress_cause(reason):
+    return stress_block_holds(reason, s["citizen_list"],
+                              candidates=_dig_candidates(s))
+```
+
+`_cause_still_holds` already has `s = _summary(state)`, so the
+citizen list is at hand. `candidates` is the could-take-it set
+for THAT action: for the dig, MINE holders plus adults who
+could be given MINE (rule 1c's filter without the MINE
+exclusion — same shape as 1b/1c, never children). Do NOT pass
+`None` (all citizens) for the dig: a calm child would clear a
+dig block no child can work. For other actions the candidate
+set is whoever could take that action; if no such set is
+definable, `None` (all citizens) is the conservative fallback
+— it can only clear the block, never hold it wrongly, and an
+empty set holds (fail closed). The check is state-based, NOT
+a timer, matching the existing failure-memory semantics.
+
+**Suggestion.** In `loop_warnings` (planner.py:1919), when
+`is_stress_cause(rec reason)`, the suggestion must name stress
+and the unblock condition, e.g. "Blocked until a miner
+recovers to stress category >= 2 or a calmer dwarf arrives.
+Do not retry the dig; brew and gather meanwhile." The
+snapshot/journal path needs no change: `daemon.py:1616` and
+`server/routes_observe.py:146` already surface
+`loop_warnings()`, so a stress cause in the record appears in
+GET /v1/snapshot and the journal automatically — verify live
+that it does.
+
+### 1d. Breaking-dwarf attention item (attention.py:323)
+
+In `build_attention()`, after the loop items, extend with the
+breaking-dwarf items for the state's citizens:
+
+```python
+from .stress import breaking_dwarf_items
+items.extend(breaking_dwarf_items(
+    [c for c in (units.get("citizens") or [])
+     if isinstance(c, dict)]))
+```
+
+Note the shape difference: attention reads citizens from
+`state["units"]["citizens"]`, the planner from the summary's
+`citizen_list` — `breaking_dwarf_items` takes plain citizen
+dicts either way, so no adapter is needed. Item shape is
+already the attention shape (`priority` 1, `kind`
+`"breaking_dwarf"`, `text`, `unit_id`, `pos`, `at_baseline`
+False, `tick` None); the existing P0-first sort at
+attention.py:554 slots it with the loop/threat items. Text
+(STRESS.md §2.4): "<name> is at breaking point — no production
+is proposed for them; what would unblock it is stress recovery,
+a calmer dwarf, or migrants."
+
+## 2. Live-proof bar (STRESS.md §4 — ALL UNVERIFIED)
+
+On the live fort with Logem at category 0, after the daemon
+restarts on the merged + wired code:
+
+1. No `dig_to_completion` decision for a full planner cycle
+   (>= 5 ticks), while gather decisions continue.
+2. No `labor_toggle` on Logem in the same window.
+3. `loop_warnings` / journal `loop_blocked` carries a stress
+   cause for the dig site.
+4. The snapshot carries the breaking-dwarf P1 item.
+5. (Conditional) The dig resumes if his category rises to
+   >= 2 or a calmer migrant arrives — may not be observable
+   in this fort; do not claim it without the event.
+
+A unit test alone is not verification (AGENTS.md). Nothing
+here is proven until the coordinator runs it live.
+
+## 3. Honest limits (STRESS.md §3 — do not expand scope at merge)
+
+* No cure for a 1-dwarf fort at max stress. The protocol keeps
+  Logem fed and watered (gather continues) and waits for
+  migrants or stress recovery. It does not invent stone, slabs,
+  or migrants.
+* No burrow/isolation: no DFHack burrow create API in r8
+  (R2-15); raw struct manipulation is UNVERIFIED and out of
+  scope. NOT implemented here; do not add it at merge.
+* No hospital: R2-11 unmerged, on hold per the live-proof halt.
+* No forced rest: no such harness action exists.
+* No ghost relief without a slab: the slab chain still needs
+  stone, which needs a dig, which needs a working miner. The
+  protocol breaks the WASTED-TICK half of the circle, not the
+  stone half.
+* The value is early: in a multi-dwarf fort, stressed dwarves
+  come off frustrating work BEFORE they break, and the failing
+  job goes to a calmer dwarf.
+
+## 4. What this track verified (offline only)
+
+* `tests/test_stress.py`: 45 tests, all passing offline
+  (run from the worktree with the main repo's venv — the
+  worktree has no `.venv` of its own).
+* `ruff check` clean on both new files (ruff.toml: Pyflakes
+  rules only, F).
+* Full offline suite + commit-alone gate: see the track's final
+  report to the parent (numbers recorded there, not here).
+* NOT verified: anything live. The coordinator owns §2 above.
+

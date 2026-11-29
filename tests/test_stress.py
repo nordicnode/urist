@@ -1,0 +1,416 @@
+"""Offline tests for the stress-first intervention (stress.py).
+
+No game needed. The live case is the coordinator-verified state
+of Erushtathtat 129-04-10: Logem Uzolònul (5073), stress level
+99994, category 0 ("at breaking point"), labors BREWER /
+HERBALIST / MINE / PLANT — his dig cancelled 9x with an EMPTY
+reason (pick ruled out: STRESS verdict, not the pick).
+
+Malformed-input rule (AGENTS.md): every function parsing
+untrusted input gets a malformed-input table, and malformed
+input must fail LOUDLY (TypeError/ValueError) — never silently
+pass as a calm dwarf, an allowed dig, or a cleared block.
+"""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from dfagent_harness.stress import (  # noqa: E402
+    breaking_dwarf_item,
+    breaking_dwarf_items,
+    classify,
+    dig_allowed,
+    dig_block_reason,
+    is_stress_cause,
+    rank_candidates,
+    stress_band,
+    stress_block_holds,
+    stress_cause,
+)
+
+
+def citizen(cid, category, level=0, idle=False, profession="Peasant",
+            name=None, labors=None, pos=None, stress=None):
+    """A snapshot citizen dict. ``stress`` overrides the stress
+    dict outright (for malformed shapes); otherwise it is built
+    from category/level."""
+    c = {"id": cid, "name": name if name is not None else f"Dwarf{cid}",
+         "idle": idle, "profession": profession}
+    if labors is not None:
+        c["labors"] = labors
+    if pos is not None:
+        c["pos"] = pos
+    if stress is not None:
+        c["stress"] = stress
+    else:
+        c["stress"] = {"level": level, "category": category}
+    return c
+
+
+# The live dwarf: Logem, category 0, level 99994, MINE holder.
+LOGEM = lambda **kw: citizen(5073, 0, level=99994, name="Logem",
+                             labors=["BREWER", "HERBALIST", "MINE",
+                                     "PLANT"], **kw)
+
+
+class TestClassify(unittest.TestCase):
+    def test_all_categories_map(self):
+        expected = {
+            0: "at breaking point", 1: "highly stressed",
+            2: "stressed", 3: "content", 4: "relaxed",
+            5: "very relaxed", 6: "serene",
+        }
+        for category, words in expected.items():
+            level, got, got_words = classify(
+                citizen(1, category, level=12345))
+            self.assertEqual((got, got_words), (category, words))
+            self.assertEqual(level, 12345)
+
+    def test_missing_category_fails_closed_to_breaking(self):
+        level, category, words = classify(
+            citizen(1, 3, stress={"level": 500}))
+        self.assertEqual((category, words),
+                         (0, "at breaking point"))
+        self.assertEqual(level, 500)
+
+    def test_none_category_fails_closed_to_breaking(self):
+        _, category, words = classify(
+            citizen(1, 3, stress={"level": 0, "category": None}))
+        self.assertEqual((category, words), (0, "at breaking point"))
+
+    def test_unknown_category_int_fails_closed_to_breaking(self):
+        for unknown in (7, -1, 99):
+            _, category, words = classify(citizen(1, unknown))
+            self.assertEqual((category, words),
+                             (0, "at breaking point"),
+                             f"category {unknown}")
+
+    def test_missing_level_is_none_not_an_error(self):
+        level, category, _ = classify(
+            citizen(1, 3, stress={"category": 3}))
+        self.assertIsNone(level)
+        self.assertEqual(category, 3)
+
+    def test_malformed(self):
+        bad = [
+            ("non-dict citizen", "not a dict"),
+            ("non-dict citizen", 42),
+            ("non-dict citizen", None),
+            ("missing stress dict", {"id": 1}),
+            ("non-dict stress", citizen(1, 3, stress="high")),
+            ("non-dict stress", {"id": 1, "stress": None}),
+            ("non-int category", citizen(1, "1")),
+            ("non-int category", citizen(1, 1.0)),
+            ("bool category", citizen(1, True)),
+            ("non-int level", citizen(1, 3, stress={
+                "level": "high", "category": 3})),
+            ("bool level", citizen(1, 3, stress={
+                "level": True, "category": 3})),
+        ]
+        for label, value in bad:
+            with self.assertRaises(TypeError, msg=label):
+                classify(value)
+
+
+class TestStressBand(unittest.TestCase):
+    def test_bands(self):
+        self.assertEqual(stress_band(0), 0)
+        self.assertEqual(stress_band(1), 1)
+        for able in (2, 3, 4, 5, 6):
+            self.assertEqual(stress_band(able), 2, f"category {able}")
+
+    def test_unknown_fails_closed_to_breaking_band(self):
+        for unknown in (None, "1", 1.0, True, 7, -1, {}, []):
+            self.assertEqual(stress_band(unknown), 0,
+                             f"{unknown!r}")
+
+
+class TestRankCandidates(unittest.TestCase):
+    def test_category_zero_excluded_entirely(self):
+        ranked = rank_candidates([LOGEM(idle=True), citizen(2, 3)])
+        self.assertEqual([c["id"] for c in ranked], [2])
+
+    def test_category_one_sorts_after_category_two_plus(self):
+        ranked = rank_candidates([citizen(1, 1, idle=True),
+                                  citizen(2, 3, idle=False),
+                                  citizen(3, 2, idle=False)])
+        self.assertEqual([c["id"] for c in ranked], [2, 3, 1])
+
+    def test_idle_first_applies_within_a_band_only(self):
+        # A breaking idle dwarf loses to a busy content dwarf:
+        # the band decides before idleness is even looked at.
+        ranked = rank_candidates([LOGEM(idle=True),
+                                  citizen(2, 3, idle=False)])
+        self.assertEqual([c["id"] for c in ranked], [2])
+        # And a highly stressed idle dwarf loses to a busy calm one.
+        ranked = rank_candidates([citizen(1, 1, idle=True),
+                                  citizen(2, 3, idle=False)])
+        self.assertEqual([c["id"] for c in ranked], [2, 1])
+
+    def test_idle_first_applies_within_a_band(self):
+        ranked = rank_candidates([citizen(1, 3, idle=False),
+                                  citizen(2, 3, idle=True)])
+        self.assertEqual([c["id"] for c in ranked], [2, 1])
+
+    def test_peasant_then_lowest_id_within_a_band(self):
+        ranked = rank_candidates([
+            citizen(9, 3, idle=True, profession="Carpenter"),
+            citizen(5, 3, idle=True, profession="Peasant"),
+            citizen(3, 3, idle=True, profession="Peasant"),
+        ])
+        self.assertEqual([c["id"] for c in ranked], [3, 5, 9])
+
+    def test_returns_new_list_input_untouched(self):
+        citizens = [citizen(2, 3), citizen(1, 1)]
+        ranked = rank_candidates(citizens)
+        self.assertIsNot(ranked, citizens)
+        self.assertEqual([c["id"] for c in citizens], [2, 1])
+
+    def test_malformed(self):
+        bad = [
+            ("non-list citizens", "not a list"),
+            ("non-list citizens", None),
+            ("non-list citizens", {"id": 1}),
+            ("non-dict citizen", ["not a dict"]),
+            ("non-dict citizen", [None]),
+            ("missing stress dict", [{"id": 1}]),
+            ("non-int category", [citizen(1, "1")]),
+            ("non-int id", [citizen("1", 3)]),
+            ("bool id", [citizen(True, 3)]),
+            ("missing id", [{"stress": {"level": 0, "category": 3}}]),
+        ]
+        for label, value in bad:
+            with self.assertRaises(TypeError, msg=label):
+                rank_candidates(value)
+
+
+class TestDigAllowed(unittest.TestCase):
+    def test_false_when_no_miner(self):
+        self.assertFalse(dig_allowed([]))
+
+    def test_false_when_all_holders_breaking_or_highly_stressed(self):
+        self.assertFalse(dig_allowed([LOGEM(), citizen(2, 1)]))
+        self.assertFalse(dig_allowed([citizen(2, 1)]))
+        self.assertFalse(dig_allowed([citizen(2, 0)]))
+
+    def test_true_when_any_holder_able(self):
+        self.assertTrue(dig_allowed([LOGEM(), citizen(2, 2)]))
+        self.assertTrue(dig_allowed([citizen(2, 3)]))
+        self.assertTrue(dig_allowed([citizen(2, 1), citizen(3, 6)]))
+
+    def test_malformed(self):
+        bad = [
+            ("non-list miners", "not a list"),
+            ("non-list miners", None),
+            ("non-dict miner", ["not a dict"]),
+            ("missing stress dict", [{"id": 1}]),
+            ("non-int category", [citizen(1, "0")]),
+        ]
+        for label, value in bad:
+            with self.assertRaises(TypeError, msg=label):
+                dig_allowed(value)
+
+
+class TestDigBlockReason(unittest.TestCase):
+    def test_none_when_allowed(self):
+        self.assertIsNone(dig_block_reason([citizen(2, 3)]))
+
+    def test_names_worst_holder(self):
+        reason = dig_block_reason([LOGEM(), citizen(2, 1)])
+        self.assertEqual(
+            reason,
+            "no miner able to dig — Logem at breaking point "
+            "(stress category 0); waiting on stress recovery "
+            "or migrants")
+
+    def test_worst_is_lowest_category_then_lowest_id(self):
+        reason = dig_block_reason([citizen(9, 1, name="Nine"),
+                                   citizen(5, 1, name="Five")])
+        self.assertIn("Five highly stressed (stress category 1)",
+                      reason)
+
+    def test_no_holders(self):
+        self.assertEqual(
+            dig_block_reason([]),
+            "no miner able to dig — no citizen holds MINE; "
+            "waiting on stress recovery or migrants")
+
+    def test_malformed(self):
+        with self.assertRaises(TypeError):
+            dig_block_reason("not a list")
+        with self.assertRaises(TypeError):
+            dig_block_reason([citizen(1, "0")])
+
+
+class TestStressCause(unittest.TestCase):
+    def test_empty_reason_breaking_actor_is_stress_caused(self):
+        self.assertEqual(
+            stress_cause(LOGEM(), ""),
+            "cancelled by Logem at breaking point "
+            "(stress category 0)")
+
+    def test_unknown_reason_variants(self):
+        for reason in ("", None, "unknown cause", "  ",
+                       "Unknown Cause"):
+            self.assertEqual(
+                stress_cause(citizen(2, 1, name="Urist"), reason),
+                "cancelled by Urist highly stressed "
+                "(stress category 1)",
+                f"reason {reason!r}")
+
+    def test_unnamed_actor_reads_as_a_dwarf(self):
+        actor = {"id": 7, "stress": {"level": 0, "category": 0}}
+        self.assertEqual(
+            stress_cause(actor, ""),
+            "cancelled by a dwarf at breaking point "
+            "(stress category 0)")
+
+    def test_known_reason_is_not_stress_caused(self):
+        for reason in ("site not free", "no planned entrance",
+                       "overlaps a building"):
+            self.assertIsNone(stress_cause(LOGEM(), reason),
+                              f"reason {reason!r}")
+
+    def test_able_actor_is_not_stress_caused(self):
+        for category in (2, 3, 6):
+            self.assertIsNone(
+                stress_cause(citizen(2, category), ""),
+                f"category {category}")
+
+    def test_no_actor_is_not_stress_caused(self):
+        self.assertIsNone(stress_cause(None, ""))
+
+    def test_malformed(self):
+        bad = [
+            ("non-dict actor", ("not a dict", "")),
+            ("non-dict actor", (42, "")),
+            ("non-str reason", (LOGEM(), 42)),
+            ("non-str reason", (LOGEM(), ["empty"])),
+            ("non-int category", (citizen(1, "0"), "")),
+            ("missing stress dict", ({"id": 1}, "")),
+        ]
+        for label, (actor, reason) in bad:
+            with self.assertRaises(TypeError, msg=label):
+                stress_cause(actor, reason)
+
+
+class TestIsStressCause(unittest.TestCase):
+    def test_round_trip(self):
+        self.assertTrue(is_stress_cause(stress_cause(LOGEM(), "")))
+        self.assertTrue(is_stress_cause(
+            stress_cause(citizen(2, 1, name="Urist"), None)))
+
+    def test_not_stress_causes(self):
+        for reason in ("site not free", "", None, 42,
+                       "cancelled by Logem (stress category 2)",
+                       "cancelled by Logem at breaking point",
+                       "cancelled by Logem at breaking point "
+                       "(stress category 0) extra"):
+            self.assertFalse(is_stress_cause(reason),
+                             f"reason {reason!r}")
+
+
+class TestStressBlockHolds(unittest.TestCase):
+    def setUp(self):
+        self.reason = stress_cause(LOGEM(), "")
+
+    def test_holds_while_all_candidates_stressed(self):
+        self.assertTrue(stress_block_holds(
+            self.reason, [LOGEM(), citizen(2, 1)]))
+
+    def test_clears_when_one_reaches_able(self):
+        self.assertFalse(stress_block_holds(
+            self.reason, [LOGEM(), citizen(2, 2)]))
+
+    def test_clears_when_acting_dwarf_recovers(self):
+        recovered = LOGEM()
+        recovered["stress"] = {"level": 1000, "category": 3}
+        self.assertFalse(stress_block_holds(self.reason, [recovered]))
+
+    def test_holds_when_no_citizens_left(self):
+        self.assertTrue(stress_block_holds(self.reason, []))
+
+    def test_candidates_subset_decides(self):
+        # A calm dwarf who cannot take the action does not clear
+        # the block; a calm candidate does.
+        citizens = [LOGEM(), citizen(2, 3)]
+        self.assertTrue(stress_block_holds(
+            self.reason, citizens, candidates=[LOGEM()]))
+        self.assertFalse(stress_block_holds(
+            self.reason, citizens,
+            candidates=[LOGEM(), citizen(2, 3)]))
+
+    def test_non_stress_reason_raises_not_silent_hold(self):
+        with self.assertRaises(ValueError):
+            stress_block_holds("site not free", [LOGEM()])
+        with self.assertRaises(ValueError):
+            stress_block_holds("", [LOGEM()])
+        with self.assertRaises(ValueError):
+            stress_block_holds(None, [LOGEM()])
+
+    def test_malformed(self):
+        bad = [
+            ("non-list citizens", ("not a list", None)),
+            ("non-list citizens", (None, None)),
+            ("non-dict citizen", (["not a dict"], None)),
+            ("non-int category", ([citizen(1, "0")], None)),
+            ("non-list candidates", ([LOGEM()], "not a list")),
+        ]
+        for label, (citizens, candidates) in bad:
+            with self.assertRaises(TypeError, msg=label):
+                stress_block_holds(self.reason, citizens, candidates)
+
+
+class TestBreakingDwarfItem(unittest.TestCase):
+    def test_category_zero_item(self):
+        item = breaking_dwarf_item(LOGEM(pos=[29, 22, 180]))
+        self.assertEqual(item, {
+            "priority": 1,
+            "kind": "breaking_dwarf",
+            "text": ("Logem is at breaking point — no production "
+                     "is proposed for them; what would unblock it "
+                     "is stress recovery, a calmer dwarf, or "
+                     "migrants."),
+            "unit_id": 5073,
+            "pos": [29, 22, 180],
+            "at_baseline": False,
+            "tick": None,
+        })
+
+    def test_not_breaking_is_none(self):
+        for category in (1, 2, 3, 6):
+            self.assertIsNone(
+                breaking_dwarf_item(citizen(2, category)),
+                f"category {category}")
+
+    def test_name_fallback_and_bad_pos(self):
+        actor = {"id": 7, "stress": {"level": 0, "category": 0},
+                 "pos": "nowhere"}
+        item = breaking_dwarf_item(actor)
+        self.assertIn("#7 is at breaking point", item["text"])
+        self.assertIsNone(item["pos"])
+        self.assertEqual(item["unit_id"], 7)
+
+    def test_items_plural(self):
+        items = breaking_dwarf_items(
+            [LOGEM(), citizen(2, 1), citizen(3, 0, name="Second")])
+        self.assertEqual([i["unit_id"] for i in items], [5073, 3])
+        self.assertEqual(breaking_dwarf_items([]), [])
+        self.assertEqual(breaking_dwarf_items([citizen(2, 3)]), [])
+
+    def test_malformed(self):
+        with self.assertRaises(TypeError):
+            breaking_dwarf_item("not a dict")
+        with self.assertRaises(TypeError):
+            breaking_dwarf_item({"id": 1})
+        with self.assertRaises(TypeError):
+            breaking_dwarf_items("not a list")
+        with self.assertRaises(TypeError):
+            breaking_dwarf_items([citizen(1, "0")])
+
+
+if __name__ == "__main__":
+    unittest.main()

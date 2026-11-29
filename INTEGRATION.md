@@ -776,3 +776,276 @@ leave them alone at merge too.
 - Full offline suite + pristine-worktree commit gate: see the
   completion report (numbers recorded there, not here — this
   file is wiring, not a log).
+
+---
+
+# INTEGRATION.md — LP-14: the year boundary wipes the timeline
+
+Track: LP-14 (year-boundary timeline wipe). Module:
+`src/dfagent_harness/clock.py`, tests `tests/test_clock.py`
+(30 tests, 50 subtests, all passing; ruff clean). Built and
+tested offline only — the live proof is the coordinator's job
+after merge (it waits for the next year boundary; see the
+live-proof bar at the end).
+
+## What happened
+
+The year tick wraps 403199 -> 0 at every New Year.
+`sample_daily` compared raw year ticks, so its reload check fired
+at EVERY year boundary and `Store.clear_timeline` wiped trends,
+unit_history AND deaths. Proven live 2026-11-29 ~14:30-14:40 UTC:
+the fort crossed year 127 -> 128 and deaths went 158 rows -> ~50;
+unit_history was wiped (later death diagnoses read "unknown — no
+history recorded for this dwarf"); burn-rate trends reset. The
+LP-9 backfilled death rows will be wiped again at the 129 boundary
+if this is not merged.
+
+`clock.py` is the fix's pure logic. The coordinator wires it into
+the shared files below — this branch deliberately does not, so the
+merge stays reviewable as one wiring commit.
+
+## Design decision: absolute ticks (option (a))
+
+`absolute = year * 403200 + year_tick`, from the observe status,
+which carries both halves (`src/dfagent_harness/lua/status.lua`:
+`year` = `df.global.cur_year`, `year_tick` =
+`df.global.cur_year_tick` in 0..403199; `date` is the `"128-02-13"`
+form of the same pair). The Store's trend / unit_history / deaths
+ticks become absolute ticks. One clock everywhere: the reload
+check, the day-advance gate, and the 7-day burn windows all become
+plain integer comparisons, and burn rates keep working across a
+boundary instead of going blind for the first week of each year
+(`until_tick=year_tick` excludes last year's rows today).
+
+The rejected alternative (b) — keep year_ticks in the Store and
+compare (year, year_tick) pairs — needs the sampled year persisted
+beside the year_tick rows, leaves two clocks in the Store, and
+leaves the exact trap that caused LP-14 (a future reader comparing
+raw ticks) in place. It also leaves the burn-rate blind week.
+Absolute ticks are the proper fix, not the bandage.
+
+Two traps the wiring must not fall into (both covered by
+`tests/test_clock.py`):
+
+1. **The day-advance gate has the same wrap bug.** After a
+   boundary the last sampled day is 335 and the new day is 0, so
+   `335 >= 0` would skip sampling FOREVER. Fixing only the reload
+   check freezes sampling. The gate must run on absolute days
+   (`clock.day_index`). `clock.sample_decision` orders reload
+   first, then the gate.
+2. **An unparseable clock must never clear.** Missing/non-int/
+   out-of-range `year` or `year_tick` (or a non-dict status) makes
+   the parsers return `None`; the wired `sample_daily` must then
+   return `False` (no sample, no clear), exactly as it does today
+   for a missing `year_tick`. Never wipe on bad input.
+
+## Wiring point 1 (the fix): `assembler.py::sample_daily`
+
+File `src/dfagent_harness/assembler.py`, lines 1215-1283 (base
+`39d6eca`). Replace the clock handling:
+
+```python
+from .clock import absolute_tick_from_state, sample_decision
+
+def sample_daily(state, store):
+    # ... docstring: update "(year_tick // 1200)" to absolute days
+    now = absolute_tick_from_state(state)
+    if now is None:
+        return False
+    last = store.latest_sample_tick()  # absolute once wired (pt 2)
+    decision = sample_decision(last, now)
+    if decision == "reload":
+        store.clear_timeline()
+    elif decision == "skip":
+        return False
+    # "sample" and post-"reload" fall through; everything below
+    # passes the ABSOLUTE tick, not year_tick:
+    #   store.sample_trend(now, metric, float(val))   (line 1267)
+    #   record_citizens(store, now, citizens)          (line 1273)
+```
+
+Delete the old reload-check comment block's year_tick framing or
+re-point it at the absolute tick; keep the 2026-11-27 history
+(drink-0 timeline, Table 4 row 8) — the reason for clearing on a
+genuine reload is unchanged. The `_state()` fixture in
+`tests/test_assembler.py` already carries `"year": 125` in the
+status, so no fixture change is needed for the new tests.
+
+## Wiring point 2: `store.py` — docstrings only, no logic change
+
+File `src/dfagent_harness/store.py`. The tick arithmetic in
+`trend_samples` (362), `burn_rate` (451), `days_remaining` (481),
+`latest_sample_tick` (377), `earliest_unit_z` (416),
+`earliest_unit_tick` (574) and the `ORDER BY tick` reads is
+already absolute-tick-correct once the writers convert — verify
+by reading, do not rewrite. Update the docstrings that promise
+year_ticks:
+
+- Module docstring, lines 23-24: "Everything is timestamped in
+  game time (year_tick)" -> absolute ticks
+  (`year * 403200 + year_tick`; see `clock.py`).
+- `latest_sample_tick` (377): "Max tick" -> max ABSOLUTE tick.
+- `sample_trend` (351), `record_unit_history` (512),
+  `record_death` (618): their `tick` parameter is an absolute
+  tick after wiring. `clear_timeline` (401) / `clear_trends`
+  (390) are unchanged.
+
+## Wiring point 3: `assembler.py::assemble` / `_stocks` — burn rates
+
+`assembler.py` line 1040 (`tick = status.get("year_tick")`) feeds
+`_stocks` (281), whose `burn_rate` (327) / `days_remaining`
+(331) calls pass that year_tick. Pass the absolute tick instead
+(same `absolute_tick_from_status(status)` call as point 1, or
+thread the value from `sample_daily`'s site — do not compute it
+twice in different ways). Otherwise the 7-day window's
+`until_tick` excludes last year's rows for the first week of
+each year and the stocks section prints no burn rate every
+January.
+
+## Wiring point 4: death writers — convert bus ticks to absolute
+
+Bus events carry BOTH halves (`events.py::make_event`, lines
+153-180: `"tick"` is the year_tick, `"year"` is the calendar
+year), so both sites can convert with `clock.absolute_tick`:
+
+- `daemon.py::_record_recent_deaths` (1437; `dtick` at 1459-1461):
+  `dtick = ev.get("tick")` is a year_tick. Convert with the
+  event's `ev.get("year")`; the fallback `tick or 0` at 1460-1461
+  is the year_tick passed in from `_record_snapshot` (1509) —
+  convert that too (the state's `year` is available in
+  `_record_snapshot` at 1534).
+- `death_backfill.py` (181-186): `recorded` is built from
+  `store.deaths()` (absolute after wiring) and `death.tick` is a
+  bus year_tick. Convert `death.tick` with the journal event's
+  year before the known-set comparison AND before
+  `record_death` — comparing a year_tick against absolute keys
+  would re-record every backfilled death as a duplicate.
+
+## Wiring point 5: diary + season readers — year-local bounds
+
+The diary and the season records are year-local by design (they
+take `year` separately; `diary.day_range` (101) and
+`history.season_tick_range` return year_tick bounds). Their
+comparisons against Store ticks must account for the Store ticks
+now being absolute. Two forms are both correct — pick ONE and
+apply it consistently at every site:
+
+- **Form M (modulo, smaller diff):** reduce each Store tick with
+  `clock.year_tick_of(tick)` at the comparison. Sites:
+  `diary.py::build_daily_summary` trend loop (557, 564) and deaths
+  loop (573-578); `diary.py` lite-feed `record_tick` uses
+  (1475-1477, `date_str(record_tick, year)` at 1738,
+  `rec_day = record_tick // TICKS_PER_DAY` at 1911);
+  `diary.py::build_diary_feed` `first_tick` gates (1856-1875).
+  `first_seen_tick` (1839, 1873) comes from `day_events`
+  (year_tick, transient) — NOT a Store tick, leave it alone.
+  Under form M, pre-existing year_tick rows keep matching
+  (their value mod 403200 is themselves).
+- **Form A (absolute bounds, closes a known flaw):** convert the
+  day/season bounds to absolute once and compare absolute ticks.
+  This is the better form for `daemon.py::_build_season_record`
+  (1264; year-local `tick_start`/`tick_end` at 1284-1286; death
+  match loop at ~1305-1316), because its own comment (lines
+  ~1300-1304) records the flaw that deaths are matched by
+  year_tick only and a post-rollover record could include a
+  same-tick death from a prior year. Form A closes that flaw;
+  form M preserves it. Under form A the comment must be removed
+  as fixed. Either form is fine for the diary sites.
+
+Do NOT feed absolute ticks into the diary write trigger itself:
+`daemon.py` lines 1518 (`tick >= TICKS_PER_DAY` guard) and 1532
+(`prev_start = (tick // _TPD - 1) * _TPD`) use the year_tick from
+1509, and the diary functions take year-local day starts. Under
+absolute ticks the 1518 guard becomes vacuous (always true) —
+coordinator decision: keep reading year_tick there (preserves the
+existing one-skipped-entry-per-year behaviour at the boundary)
+or drop the guard and rely on `feed_is_writable`. Do not
+silently let it become vacuous.
+
+Untouched (verified, no action): `history.py` season tracking
+already works on (year, year_tick) pairs; `spatial._tick`
+(921) `derived_at_tick` is written but never compared to Store
+ticks; `assembler.py` snapshot ticks (1143) are diff baselines
+whose tick is never read for logic; `events.py:1391`,
+`daemon.py:1249/3101`, `planner.py:278`, `attention.py:347`,
+`suspended_job.py:627` read year_tick for transient, non-Store
+purposes.
+
+## Migration: do NOT clear at merge
+
+Rows written before this fix carry year_ticks (< 403200) with no
+recorded year, so they cannot be re-stamped exactly. They go
+stale-but-harmless, by construction:
+
+- First post-merge sample: stored max (~403k) < absolute now
+  (~51.6M at year 128), so no reload is detected and no clear
+  fires. The day gate also passes (old max day <= 335 << absolute
+  day ~43008).
+- The 7-day burn windows (`since = now - 7 * 1200`) exclude all
+  old rows; `ORDER BY tick` sorts them before the new rows, so
+  `unit_history` most-recent reads and `diagnose_death`'s
+  `history[-1]` land on the newest absolute row.
+- **Never run `clear_timeline` as a migration step.** That would
+  destroy exactly the LP-9 backfilled deaths this fix exists to
+  protect. Old rows age out of every window on their own; the
+  LP-9 deaths keep their year_tick ticks and remain readable by
+  the diary/season readers under form M (modulo is identity for
+  them).
+
+## Existing tests the coordinator must update at merge
+
+`clock.py` is additive, so the offline suite is green on this
+branch as-is. The wiring changes what the Store holds, so these
+seeded-tick assertions must move to absolute ticks when the
+wiring lands (all in `tests/`, base `39d6eca`):
+
+- `test_assembler.py::test_stocks_burn_rate_from_trends` (328):
+  seeds drink trends at year_ticks `i * 1200` and sets state
+  `year_tick = 7 * 1200`. After point 3, `burn_rate` is called
+  with an absolute tick and the window excludes the seeds.
+  Seed `absolute_tick(125, i * 1200)` instead.
+- `test_assembler.py::test_sample_daily_invalidates_trends_on_reload`
+  (683): asserts `pts[0][0] == 85 * TICKS_PER_DAY` — becomes
+  `absolute_tick(125, 85 * TICKS_PER_DAY)`.
+- `test_assembler.py::test_sample_daily_gate_uses_any_metric` (706):
+  seeds `sample_trend(tick, "food", 25)` with a year_tick; after
+  point 1 the stored max is a year_tick while `now` is absolute,
+  so the gate passes and the test's expected `False` flips.
+  Seed the absolute tick.
+- `test_assembler.py::test_sample_daily_reload_clears_history_and_deaths`
+  (721): seeds `record_death(200 * TICKS_PER_DAY, ...)` and
+  asserts the post-reload unit_history tick is `85 * 1200` —
+  both become absolute ticks.
+- `test_death_backfill.py` (209, 226-227): seeds
+  `record_unit_history(369000, ...)` / `record_death(374306, ...)`
+  with year_ticks while the backfill compares against bus ticks —
+  update to absolute ticks per point 4.
+- `test_daemon.py::test_boundary_record_includes_death_and_bus_events`
+  (1100): seeds `record_death(60000, ...)` and expects it in a
+  season record. Under form M the seed still matches; under
+  form A it must become absolute. Update to match the chosen
+  form.
+- `test_rebuild_diary.py` (335-338): seeds trends at 100800 for
+  diary summaries. Same form dependence as above.
+- `test_store.py`: unaffected — pure Store relative-tick
+  arithmetic, identical on absolute values. No changes.
+
+## Live-proof bar (for the coordinator, after merge)
+
+After merge + daemon restart, the deaths/trends tables survive
+the NEXT year boundary (129): the deaths count does not collapse
+and trend samples continue across it. Concretely: record
+`SELECT COUNT(*) FROM deaths` and `SELECT MAX(tick) FROM trends`
+before the boundary, and again after the first sample past it;
+the deaths count must be unchanged-or-grown (never collapsed
+toward ~50) and `MAX(tick)` must be an absolute tick past
+`129 * 403200`.
+
+**Honest note:** that proof waits for the boundary — roughly one
+game-year of wall time. The code-level proof until then is
+`tests/test_clock.py` (30 tests, incl. the boundary-advance /
+genuine-reload / day-gate matrix) plus the pre-fix wipe documented
+above (158 -> ~50 deaths across 127 -> 128), which is the exact
+behaviour the "sample" decision at the boundary now prevents.
+Do not claim this item live-verified until the 129 boundary is
+observed.

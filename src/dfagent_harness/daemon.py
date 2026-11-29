@@ -1609,7 +1609,7 @@ class Daemon:
         events. Areas + survey come from the server's CACHE only —
         a tick never triggers a scan. Failures are logged, never
         fatal to the tick."""
-        from .assembler import assemble, sample_daily
+        from .assembler import assemble, sample_daily_days
         areas = None
         survey_data = None
         surface_z = None
@@ -1677,20 +1677,21 @@ class Daemon:
             self.journal.log_event("snapshot_error",
                                    f"assemble failed: {exc}")
             return
-        sampled = sample_daily(state, self.store)
+        days = sample_daily_days(state, self.store)
         tick = (state.get("status") or {}).get("year_tick")
-        # Diary (GOAL.md step 4): when a new day is sampled, the day
-        # that just ended gets its entry. The entry is AI-written
-        # from the per-dwarf feed (diary.write_ai_entry) — the
-        # template renderer is retired from the write path (Mikey:
-        # it reads as a list, not a diary entry). Every claim traces
-        # to a recorded Store/Journal row via the feed. On model
-        # failure the day is skipped (logged, never fatal to the
-        # tick); a template list is never written instead.
-        if sampled and isinstance(tick, int) and tick >= TICKS_PER_DAY:
+        # Diary (GOAL.md step 4): when new days are sampled, each
+        # day that just ended gets its entry (LP-8 catch-up: a
+        # planner tick spans 2-3 day boundaries, so one tick can
+        # end several days). The entry is AI-written from the
+        # per-dwarf feed (diary.write_ai_entry) — the template
+        # renderer is retired from the write path (Mikey: it reads
+        # as a list, not a diary entry). Every claim traces to a
+        # recorded Store/Journal row via the feed. On model failure
+        # the day is skipped (logged, never fatal to the tick); a
+        # template list is never written instead.
+        if days and isinstance(tick, int) and tick >= TICKS_PER_DAY:
             try:
-                from .diary import (TICKS_PER_DAY as _TPD,
-                                    build_diary_feed,
+                from .diary import (build_diary_feed,
                                     feed_is_writable,
                                     merge_driver_record,
                                     write_ai_entry)
@@ -1700,50 +1701,86 @@ class Daemon:
                 # 2026-11-28) — Free Pi is avoided (Mikey 2026-11-28);
                 # the Free Pi diary writes failed every tick with an
                 # SSL WRONG_VERSION_NUMBER error (live, 2026-11-29).
+                from .clock import year_tick_of
                 from .freeinference import FreeInferenceClient
-                prev_start = (tick // _TPD - 1) * _TPD
+                from .store import TICKS_PER_YEAR
+                # LP-8: days are absolute day starts and INCLUDE
+                # the current (not yet ended) day; diary days are
+                # all but the last element, oldest first. A
+                # catch-up can cross a year boundary, so each
+                # day's year-local start AND year are derived
+                # from its absolute start, never from the live
+                # status (which is the current year's).
                 fort = (state.get("status") or {}).get("fort_name") or ""
-                year = (state.get("status") or {}).get("year") or 0
-                feed = build_diary_feed(
-                    self.store, self.journal, prev_start, fort, year,
-                    state_dir=self.state_dir,
-                    watch_log_path=self.watch_log,
-                    run_logs_dir=self.repo_dir / "logs")
-                # Fresh stocks from this tick's full paused collect
-                # (audit R8): the trigger has no driver stocks to
-                # merge, so without this the entry's numbers come
-                # from the Store's single 04-01 trend sample for
-                # every later day. Best-effort: a missing stocks
-                # section leaves the trend in place, and the
-                # writability guard below judges it.
-                stocks = state.get("stocks") or {}
-                fresh_end: dict[str, Any] = {}
-                for key, field in (
-                        ("drink", "drink_units"),
-                        ("food", "food_units"),
-                        ("wood", "wood_units"),
-                        ("stone", "stone_units")):
-                    val = stocks.get(field)
-                    if isinstance(val, int):
-                        fresh_end[key] = val
-                pop = (state.get("status") or {}).get("population")
-                if isinstance(pop, int):
-                    fresh_end["population"] = pop
-                if fresh_end:
-                    merge_driver_record(
-                        feed["summary"], stocks_end=fresh_end)
-                    feed["summary"]["stocks_source"] = "fresh"
-                # Skip, never write from stale (audit R2): a day
-                # with no fresh per-dwarf record, no usable lite
-                # record, no decisions and only trend stocks is
-                # logged and skipped, not handed to the model.
-                writable, why = feed_is_writable(feed)
-                if not writable:
-                    self.journal.log_event(
-                        "diary_error", f"diary write skipped: {why}")
-                else:
-                    write_ai_entry(FreeInferenceClient(), feed,
-                                   self.state_dir)
+                ended = days[:-1]
+                for _i, _d in enumerate(ended):
+                    if _d == 0:
+                        continue
+                    try:
+                        prev_start = year_tick_of(_d)
+                        year = _d // TICKS_PER_YEAR
+                        feed = build_diary_feed(
+                            self.store, self.journal, prev_start,
+                            fort, year,
+                            state_dir=self.state_dir,
+                            watch_log_path=self.watch_log,
+                            run_logs_dir=self.repo_dir / "logs")
+                        # Fresh stocks from this tick's full paused
+                        # collect (audit R8): the trigger has no
+                        # driver stocks to merge, so without this
+                        # the entry's numbers come from the Store's
+                        # single 04-01 trend sample for every later
+                        # day. Best-effort: a missing stocks
+                        # section leaves the trend in place, and
+                        # the writability guard below judges it.
+                        # Merge ONLY for the most recent ended day
+                        # (the sample at `now` IS that day's end
+                        # state). Older catch-up days keep their
+                        # backfilled trend rows; merging today's
+                        # numbers onto them would misdate the
+                        # stocks.
+                        if _i == len(ended) - 1:
+                            stocks = state.get("stocks") or {}
+                            fresh_end: dict[str, Any] = {}
+                            for key, field in (
+                                    ("drink", "drink_units"),
+                                    ("food", "food_units"),
+                                    ("wood", "wood_units"),
+                                    ("stone", "stone_units")):
+                                val = stocks.get(field)
+                                if isinstance(val, int):
+                                    fresh_end[key] = val
+                            pop = (state.get("status") or {}).get(
+                                "population")
+                            if isinstance(pop, int):
+                                fresh_end["population"] = pop
+                            if fresh_end:
+                                merge_driver_record(
+                                    feed["summary"],
+                                    stocks_end=fresh_end)
+                                feed["summary"]["stocks_source"] = \
+                                    "fresh"
+                        # Skip, never write from stale (audit R2): a day
+                        # with no fresh per-dwarf record, no usable lite
+                        # record, no decisions and only trend stocks is
+                        # logged and skipped, not handed to the model.
+                        writable, why = feed_is_writable(feed)
+                        if not writable:
+                            self.journal.log_event(
+                                "diary_error",
+                                f"diary write skipped: {why}")
+                        else:
+                            write_ai_entry(FreeInferenceClient(), feed,
+                                           self.state_dir)
+                    except Exception as exc:  # noqa: BLE001 - per-day
+                        # LP-15: log the traceback, not just the
+                        # message — "tuple index out of range"
+                        # names no raising site. One day's failure
+                        # never kills the later days.
+                        self.journal.log_event(
+                            "diary_error",
+                            f"diary write failed: {exc}\n"
+                            f"{traceback.format_exc()}")
             except Exception as exc:  # noqa: BLE001 - never kill tick
                 # LP-15: log the traceback, not just the message —
                 # "tuple index out of range" names no raising site.

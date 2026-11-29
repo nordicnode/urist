@@ -1636,8 +1636,9 @@ class RecordSnapshotSurfaceZTests(unittest.TestCase):
             daemon.planner = None
             with mock.patch("dfagent_harness.assembler.assemble",
                             return_value=self._snap()) as asm, \
-                    mock.patch("dfagent_harness.assembler.sample_daily",
-                               return_value=None):
+                    mock.patch(
+                        "dfagent_harness.assembler.sample_daily_days",
+                        return_value=[]):
                 daemon._record_snapshot(self._state())
             self.assertEqual(asm.call_args.kwargs["surface_z"], 175)
             self._close(daemon)
@@ -1650,10 +1651,192 @@ class RecordSnapshotSurfaceZTests(unittest.TestCase):
             daemon.planner = None
             with mock.patch("dfagent_harness.assembler.assemble",
                             return_value=self._snap()) as asm, \
-                    mock.patch("dfagent_harness.assembler.sample_daily",
-                               return_value=None):
+                    mock.patch(
+                        "dfagent_harness.assembler.sample_daily_days",
+                        return_value=[]):
                 daemon._record_snapshot(self._state())
             self.assertIsNone(asm.call_args.kwargs["surface_z"])
+            self._close(daemon)
+
+
+class DiaryCatchUpWiringTests(unittest.TestCase):
+    """LP-8 wiring: _record_snapshot loops over every ended day
+    from sample_daily_days (oldest first), deriving each day's
+    year-local start and year from its absolute start, merging
+    fresh stocks only for the most recent ended day, and
+    isolating one day's failure from the later days."""
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _state(self, year_tick=2400):
+        # Live status is year-LOCAL: absolute 405600 is year 1,
+        # year_tick 2400. The canned days below are absolute.
+        return {"status": {"year_tick": year_tick, "year": 1,
+                           "season": 0, "fort_name": "Test",
+                           "population": 1},
+                "units": {"citizens": []},
+                "buildings": {"list": []},
+                "stocks": {"drink_units": 26, "food_units": 19,
+                           "wood_units": 85, "stone_units": 0}}
+
+    def _snap(self):
+        return {"text": "", "sections": {}, "tokens": 0,
+                "wire_tokens": 0, "tick": 405600, "cuts": [],
+                "suggestion": "", "cost": {}}
+
+    def _drive(self, daemon, days, writable_side=None,
+               write_side=None):
+        """Run one _record_snapshot with canned sample_daily_days
+        output; returns (build, writable, merge, write) mocks."""
+        build = mock.Mock(
+            side_effect=lambda *a, **k: {"summary": {}})
+        writable = mock.Mock(
+            side_effect=writable_side) \
+            if writable_side is not None else mock.Mock(
+                return_value=(True, "ok"))
+        merge = mock.Mock()
+        write = mock.Mock(side_effect=write_side) \
+            if write_side is not None else mock.Mock()
+        with mock.patch("dfagent_harness.assembler.assemble",
+                        return_value=self._snap()), \
+                mock.patch(
+                    "dfagent_harness.assembler.sample_daily_days",
+                    return_value=days), \
+                mock.patch("dfagent_harness.diary.build_diary_feed",
+                           build), \
+                mock.patch("dfagent_harness.diary.feed_is_writable",
+                           writable), \
+                mock.patch(
+                    "dfagent_harness.diary.merge_driver_record",
+                    merge), \
+                mock.patch("dfagent_harness.diary.write_ai_entry",
+                           write), \
+                mock.patch(
+                    "dfagent_harness.freeinference."
+                    "FreeInferenceClient",
+                    return_value=mock.Mock()):
+            daemon._record_snapshot(self._state())
+        return build, writable, merge, write
+
+    def _events(self, daemon):
+        return [(e["kind"], e["detail"])
+                for e in daemon.journal.recent_events()]
+
+    def test_catch_up_writes_each_ended_day_oldest_first(self):
+        # Absolute starts crossing the year boundary: 402000 is
+        # year 0 (year_tick 402000), 403200 is year 1 day 0,
+        # 404400 is year 1 day 1; 405600 is the current day.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = None
+            daemon.poller = None
+            daemon.planner = None
+            build, _, _, write = self._drive(
+                daemon, [402000, 403200, 404400, 405600])
+            self.assertEqual(
+                [c.args[2] for c in build.call_args_list],
+                [402000, 0, 1200])
+            self.assertEqual(
+                [c.args[4] for c in build.call_args_list],
+                [0, 1, 1])
+            self.assertEqual(write.call_count, 3)
+            self._close(daemon)
+
+    def test_fresh_stocks_merged_only_for_last_day(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = None
+            daemon.poller = None
+            daemon.planner = None
+            feeds = []
+
+            def _feed(*args, **kwargs):
+                feed = {"summary": {}}
+                feeds.append(feed)
+                return feed
+
+            with mock.patch("dfagent_harness.assembler.assemble",
+                            return_value=self._snap()), \
+                    mock.patch(
+                        "dfagent_harness.assembler.sample_daily_days",
+                        return_value=[402000, 403200, 404400,
+                                      405600]), \
+                    mock.patch("dfagent_harness.diary.build_diary_feed",
+                               side_effect=_feed), \
+                    mock.patch(
+                        "dfagent_harness.diary.feed_is_writable",
+                        return_value=(True, "ok")), \
+                    mock.patch(
+                        "dfagent_harness.diary.merge_driver_record",
+                        ) as merge, \
+                    mock.patch("dfagent_harness.diary.write_ai_entry"), \
+                    mock.patch(
+                        "dfagent_harness.freeinference."
+                        "FreeInferenceClient",
+                        return_value=mock.Mock()):
+                daemon._record_snapshot(self._state())
+            self.assertEqual(len(feeds), 3)
+            self.assertEqual(merge.call_count, 1)
+            # The merge went to the LAST day's feed summary only.
+            self.assertIs(merge.call_args.args[0],
+                          feeds[-1]["summary"])
+            self.assertEqual(
+                merge.call_args.kwargs["stocks_end"]["drink"], 26)
+            self._close(daemon)
+
+    def test_day_zero_start_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = None
+            daemon.poller = None
+            daemon.planner = None
+            build, _, _, write = self._drive(daemon, [0, 1200, 2400])
+            self.assertEqual(
+                [c.args[2] for c in build.call_args_list], [1200])
+            self.assertEqual(
+                [c.args[4] for c in build.call_args_list], [0])
+            self.assertEqual(write.call_count, 1)
+            self._close(daemon)
+
+    def test_one_day_failure_does_not_kill_later_days(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = None
+            daemon.poller = None
+            daemon.planner = None
+            build, _, _, write = self._drive(
+                daemon, [402000, 403200, 404400, 405600],
+                write_side=[Exception("boom"), None, None])
+            self.assertEqual(build.call_count, 3)
+            self.assertEqual(write.call_count, 3)
+            failed = [d for k, d in self._events(daemon)
+                      if k == "diary_error"
+                      and "diary write failed" in d]
+            self.assertEqual(len(failed), 1)
+            self.assertIn("boom", failed[0])
+            self._close(daemon)
+
+    def test_unwritable_day_skipped_not_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = None
+            daemon.poller = None
+            daemon.planner = None
+            _, _, _, write = self._drive(
+                daemon, [402000, 403200, 404400, 405600],
+                writable_side=[(False, "feed too thin or stale"),
+                               (True, "ok"), (True, "ok")])
+            self.assertEqual(write.call_count, 2)
+            skipped = [d for k, d in self._events(daemon)
+                       if k == "diary_error"
+                       and "diary write skipped" in d]
+            self.assertEqual(len(skipped), 1)
             self._close(daemon)
 
 

@@ -759,7 +759,7 @@ class TestDiaryWriteRetryValidation(_HttpCase):
                 return EXACT_0405_ENTRY
 
         with mock.patch(
-                "dfagent_harness.freepi.FreePiClient", StubClient):
+                "dfagent_harness.freeinference.FreeInferenceClient", StubClient):
             status, raw = self._req(
                 "POST", "/v1/control/diary", self.RETRY_BODY)
         self.assertEqual(status, 503, raw)
@@ -838,7 +838,7 @@ class TestDiaryWriteRetryFeedCarriesEntriesAndThreads(_HttpCase):
                         "day passed without incident.")
 
         with mock.patch(
-                "dfagent_harness.freepi.FreePiClient", StubClient):
+                "dfagent_harness.freeinference.FreeInferenceClient", StubClient):
             status, raw = self._req(
                 "POST", "/v1/control/diary",
                 TestDiaryWriteRetryValidation.RETRY_BODY)

@@ -192,7 +192,11 @@ def diary_write(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict
     from ..diary import (build_diary_feed,
                         merge_driver_record, write_ai_entry)
     from ..dwarves import record_citizens
-    from ..freepi import FreePiClient
+    # FreeInference, not Free Pi (Mikey 2026-11-28; the Free Pi
+    # diary writes failed every tick live with an SSL error,
+    # and the daemon has no proxy vars without the service's
+    # EnvironmentFile — fixed 2026-11-29).
+    from ..freeinference import FreeInferenceClient
     try:
         citizens = body.get("citizens") or []
         if citizens:
@@ -276,7 +280,7 @@ def diary_write(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict
             _error(handler, 503, "DIARY_FAILED",
                    f"diary write failed: {why}")
             return
-        path = write_ai_entry(FreePiClient(),
+        path = write_ai_entry(FreeInferenceClient(),
                               feed, ctx.daemon.state_dir)
     except Exception as exc:  # noqa: BLE001 - best-effort
         _error(handler, 503, "DIARY_FAILED",

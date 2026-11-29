@@ -21,6 +21,15 @@ StartLimitIntervalSec=1800
 [Service]
 Type=simple
 Environment=HOME=/home/hatch
+# Egress (live 2026-11-29): the daemon makes outbound HTTPS calls
+# (diary writes via FreeInference, wiki model downloads). Without
+# the proxy vars it has no route out — urllib connects direct and
+# the egress infrastructure answers non-TLS, so every model call
+# fails SSL WRONG_VERSION_NUMBER. /etc/environment carries the
+# egress proxy + the CA bundle for its TLS interception. (The
+# wiki embedding load overrides NO_PROXY for its subprocess, so
+# the bare-IPv6 entries here do not reach httpx.)
+EnvironmentFile=/etc/environment
 WorkingDirectory=/home/hatch/workspace/df-agent-harness
 ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/dfh.py daemon
 Restart=on-failure

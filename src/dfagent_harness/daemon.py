@@ -1881,8 +1881,32 @@ class Daemon:
                     site["deep_stage"] = cached.get("deep_stage")
                     site["deep_room"] = cached.get("deep_room")
                     site["deep_seen"] = cached.get("deep_seen")
+                    site["deep_xy"] = cached.get("deep_xy")
                 else:
                     site["deep_stage"] = None
+                # LP-13 deep-stone fix (2026-11-29, decision
+                # 1034): the deep down-stair cannot go on the
+                # stair column — the landing reads "passage" and
+                # the designation refuses it. It goes on a
+                # room-floor tile beside the stair; derive it once
+                # (nearest floor tile in the room box) and keep
+                # it for the whole deep dig. No floor tile means
+                # the deep dig cannot start — exhausted, not blind.
+                if site.get("deep_xy") is None:
+                    from .stone_dig import deep_column_tile
+
+                    def _class_at(x, y, z):
+                        try:
+                            return digging.column_classes_at(
+                                self.client, x, y, [z]).get(z)
+                        except Exception:  # noqa: BLE001 - unreadable
+                            return None
+
+                    site["deep_xy"] = deep_column_tile(
+                        site["room"], site["stairs"], _class_at)
+                    if site["deep_xy"] is None:
+                        self._dig_site = None
+                        return None
                 if self._deep_advance(site, state):
                     self._dig_site = None
                     return None
@@ -1917,6 +1941,18 @@ class Daemon:
         from . import digging
         stairs = site["stairs"]
         room_z = site["room"][2]
+        # The deep column stands on deep_xy (a room-floor tile),
+        # never the stair column: the landing reads "passage"
+        # and a down-stair designation refuses it (live,
+        # decision 1034). No deep_xy means exhausted — never dig
+        # blind.
+        deep_xy = site.get("deep_xy")
+        if (not isinstance(deep_xy, (list, tuple))
+                or len(deep_xy) != 2
+                or any(not isinstance(v, int)
+                       or isinstance(v, bool) for v in deep_xy)):
+            return True
+        dx, dy = deep_xy
         jobs = (state.get("jobs") or {}).get("list") or []
 
         def _dig_in(box: list[int]) -> bool:
@@ -1939,22 +1975,19 @@ class Daemon:
                  "cavern space")
         stage = site.get("deep_stage")
         if stage is None:
-            if _dig_in([stairs[0], stairs[1], room_z,
-                        stairs[0], stairs[1], room_z]):
+            if _dig_in([dx, dy, room_z, dx, dy, room_z]):
                 site["deep_stage"] = "deep_stairs"
                 site["deep_seen"] = True
             return False
         if stage == "deep_stairs":
-            if _dig_in([stairs[0], stairs[1], room_z,
-                        stairs[0], stairs[1], room_z]):
+            if _dig_in([dx, dy, room_z, dx, dy, room_z]):
                 site["deep_seen"] = True
             elif site.get("deep_seen"):
                 site["deep_stage"] = "deep_upstairs"
                 site["deep_seen"] = False
             return False
         if stage == "deep_upstairs":
-            if _dig_in([stairs[0], stairs[1], room_z - 1,
-                        stairs[0], stairs[1], room_z - 1]):
+            if _dig_in([dx, dy, room_z - 1, dx, dy, room_z - 1]):
                 site["deep_seen"] = True
             elif site.get("deep_seen"):
                 site["deep_stage"] = "deep_room"
@@ -1964,7 +1997,7 @@ class Daemon:
                 try:
                     room = digging.derive_room_box(
                         self.client,
-                        (stairs[0], stairs[1], room_z),
+                        (dx, dy, room_z),
                         site.get("surface_z"),
                         entrance=(stairs[0], stairs[1]))
                 except Exception:  # noqa: BLE001 - no room is exhausted

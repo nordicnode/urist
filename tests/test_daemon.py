@@ -1530,6 +1530,11 @@ class DigSiteTests(unittest.TestCase):
             def _classes(client, x, y, zs):
                 if (x, y) == (96, 96):
                     return {175: "passage", 174: "passage"}
+                if (x, y) == (95, 96):
+                    # A room-floor tile beside the stair: the deep
+                    # column stands here, not on the stair (live,
+                    # decision 1034).
+                    return {174: "floor"}
                 return {174: "open space"}
 
             with mock.patch(
@@ -1542,6 +1547,7 @@ class DigSiteTests(unittest.TestCase):
             self.assertIsNotNone(site)
             self.assertTrue(site.get("deep"))
             self.assertIsNone(site.get("deep_stage"))
+            self.assertEqual(tuple(site.get("deep_xy")), (95, 96))
             self._close(daemon)
 
     def test_no_rectangle_means_exhausted(self):

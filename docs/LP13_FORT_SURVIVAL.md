@@ -128,14 +128,23 @@ expansion / deeper-stone dig stage). No stone → no kitchen
 (no slabs, no stone crafts).
 
 **Fix (implemented in `stone_dig.py`):** a deeper-stone dig
-stage — the same three-stage dig one level down, on the same
-stair column (sx, sy): `deep_stairs` (down-stair at (sx, sy,
-174), the room floor), `deep_upstairs` (up-stair at (sx, sy,
-173) — a down-stair does NOT open the tile below, LP-10),
-`deep_room` (room at z173 via `digging.derive_room_box` off the
-(sx, sy, 174) stair, same call as the z174 room). The room is
-soil, so stone should be one level down; the embark has deep
-metal/flux.
+stage — the same three-stage dig one level down, on a ROOM-FLOOR
+tile beside the stair (`deep_xy`, daemon-derived via
+`deep_column_tile`: the nearest room tile whose class at the room
+level is "floor"). CORRECTION 2026-11-29: the first version put
+the deep down-stair on the stair column (sx, sy, 174); the gate
+was fixed to accept a "passage" landing as standable, but the
+designation itself refuses it — live decision 1034: "not all
+tiles are a valid shape for DownStair" — and a live column probe
+showed why: (95, 95, 174) reads "passage" (the up-stair landing)
+while the room tiles (95, 96, 174) and (96, 96, 174) read
+"floor". A down-stair is designated through a FLOOR, so the deep
+column stands on a room-floor tile: `deep_stairs` (down-stair at
+(dx, dy, 174)), `deep_upstairs` (up-stair at (dx, dy, 173) — a
+down-stair does NOT open the tile below, LP-10), `deep_room`
+(room at z173 via `digging.derive_room_box` off the (dx, dy, 174)
+tile, same call as the z174 room). The room is soil, so stone
+should be one level down; the embark has deep metal/flux.
 
 **Design decision — stage advance is by JOB COMPLETION, not tile
 class.** The surface dig stages on tile class (floor → passage),

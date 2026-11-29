@@ -1,0 +1,16 @@
+{
+  "scenario": "S1",
+  "region": 6,
+  "preset": "SMALL REGION 250Y",
+  "bar": 5,
+  "tried": [
+    {
+      "seed": 20261128,
+      "matches": 42,
+      "reused": false
+    }
+  ],
+  "accepted_seed": 20261128,
+  "harness_commit": "c71235985329211964b81bc0465c3e84b8c02ebe",
+  "screened_at": "2026-11-29T00:59:10.846995+00:00"
+}

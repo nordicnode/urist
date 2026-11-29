@@ -38,6 +38,7 @@ from typing import Any, Callable, Optional
 from dfhack_rpc import DFHackClient
 
 from .actions import act
+from .loop_detector import LoopDetector
 
 __all__ = [
     "Decision",
@@ -761,6 +762,12 @@ class Planner:
         self._ui_stockpile = ui_stockpile
         self._last_attempt: dict[str, float] = {}
         self._last_failure: dict[str, float] = {}
+        # R2-1 loop detector: one instance per daemon run, fed once
+        # per executed action. _loop_logged maps (kind, goal_key) to
+        # the highest severity already journalled, so a verdict is
+        # logged once per episode and again on each escalation.
+        self._loop_detector = LoopDetector()
+        self._loop_logged: dict[tuple[str, str], int] = {}
         self.ticks = 0
         self.decisions_made = 0
         self.actions_ok = 0
@@ -840,6 +847,7 @@ class Planner:
             if d.action.startswith("ui:"):
                 ok, result = self._run_ui(d)
                 self._record(d, tick, year, ok, result, now, records)
+                self._feed_loop_detector(d, ok, tick, now)
                 if ok:
                     executed += 1
                 continue
@@ -856,6 +864,7 @@ class Planner:
                 recorded = f"{result.reason} {result.fix}"
             self._record(d, tick, year, result.ok, recorded, now,
                          records, took_ms=took_ms)
+            self._feed_loop_detector(d, result.ok, tick, now)
             self._last_attempt[d.goal_key] = now
             if result.ok:
                 self.actions_ok += 1
@@ -872,6 +881,46 @@ class Planner:
                 if result.error_kind != "transport":
                     self._last_failure[d.goal_key] = now
         return records
+
+    def _feed_loop_detector(self, d: Decision, ok: bool,
+                            tick: Optional[int], now: float) -> None:
+        """Feed one executed action to the loop detector (R2-1)
+        and act on any verdict it returns."""
+        self._handle_loop_verdict(
+            self._loop_detector.observe(
+                d.action, d.kwargs, d.reason,
+                ok=ok, tick=tick, goal_key=d.goal_key),
+            tick, now)
+
+    def _handle_loop_verdict(self, verdict: Optional[dict[str, Any]],
+                             tick: Optional[int], now: float) -> None:
+        """Act on a loop-detector verdict (R2-1).
+
+        Severity 1 logs once per episode; severity >= 2 also puts
+        the goal into backoff and tells the detector an intervention
+        happened, so a later recurrence escalates instead of
+        re-warning. A verdict is never allowed to end the tick or
+        the run — a loop is a planning failure, not a game failure.
+        """
+        if verdict is None:
+            return
+        kind = str(verdict.get("kind", ""))
+        goal_key = str(verdict.get("goal_key", ""))
+        severity = int(verdict.get("severity", 1))
+        key = (kind, goal_key)
+        if self._loop_logged.get(key, 0) >= severity:
+            return  # same open episode, already logged at this level
+        self._loop_logged[key] = severity
+        detail = (f"{kind} loop: {verdict.get('action')} "
+                  f"goal={goal_key or '-'} "
+                  f"count={verdict.get('count')} "
+                  f"severity={severity} "
+                  f"ticks={verdict.get('ticks')} :: "
+                  f"{verdict.get('suggestion')}")
+        self.journal.log_event("loop_detected", detail, tick=tick)
+        if severity >= 2 and goal_key:
+            self._last_failure[goal_key] = now
+            self._loop_detector.note_intervention(goal_key)
 
     def _record(self, d: Decision, tick: Optional[int],
                 year: Optional[int], ok: bool, result: str, now: float,

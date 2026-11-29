@@ -497,5 +497,156 @@ class PlannerTickTests(unittest.TestCase):
             journal.close()
 
 
+class PlannerLoopDetectorTests(unittest.TestCase):
+    """R2-1 wiring: Planner.tick feeds the loop detector once per
+    executed action and acts on its verdicts (journal + backoff).
+    decide() is mocked so the exact Decision stream is controlled;
+    act() is mocked ok so a repeated decision is a planning loop,
+    not an action failure."""
+
+    def _brew(self) -> Decision:
+        return Decision(priority=1, domain="needs",
+                        decision="brew drink", reason="drink 2 < 20",
+                        action="queue_job",
+                        kwargs={"job": "brew", "building_id": 8},
+                        goal_key="drink:brew")
+
+    def _gather(self) -> Decision:
+        return Decision(priority=2, domain="needs",
+                        decision="gather plants",
+                        reason="food 5 < 15",
+                        action="queue_job",
+                        kwargs={"job": "gather"},
+                        goal_key="food:gather")
+
+    def _ok_act(self):
+        result = mock.Mock()
+        result.ok = True
+        result.reason = "done"
+        result.fix = None
+        result.error_kind = None
+        return result
+
+    def _loop_events(self, journal: Journal) -> list[dict]:
+        return [e for e in journal.recent_events()
+                if e["kind"] == "loop_detected"]
+
+    def test_repeat_three_ticks_logs_loop_detected(self):
+        # decide() returns two identical brew decisions per tick;
+        # max_actions_per_tick=1 defers the second, so the detector
+        # sees exactly one brew per tick. The loop must fire on
+        # tick 3 (not tick 2 — deferred decisions are not fed).
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=60.0, max_actions_per_tick=1)
+            brew = self._brew()
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[brew, brew]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()):
+                planner.tick(state, manager=True, sites=_sites())
+                planner.tick(state, manager=True, sites=_sites())
+                self.assertEqual(self._loop_events(journal), [])
+                planner.tick(state, manager=True, sites=_sites())
+            events = self._loop_events(journal)
+            self.assertEqual(len(events), 1)
+            self.assertIn("repeat", events[0]["detail"])
+            self.assertIn("drink:brew", events[0]["detail"])
+            self.assertIn("severity=1", events[0]["detail"])
+            # The tick still completes; a loop never ends the run.
+            self.assertEqual(planner.ticks, 3)
+            journal.close()
+
+    def test_recurrence_escalates_to_backoff(self):
+        # 3 brews (severity 1 logged), one different action to
+        # close the episode, 3 brews again: the second detection
+        # is severity 2, logs again, and puts the goal in backoff.
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=60.0, max_actions_per_tick=1)
+            brew = self._brew()
+            gather = self._gather()
+            streams = [[brew, brew]] * 3 + [[gather]] + [[brew, brew]] * 3
+            with mock.patch("dfagent_harness.planner.decide",
+                            side_effect=streams), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()):
+                for _ in range(7):
+                    planner.tick(state, manager=True, sites=_sites())
+            events = self._loop_events(journal)
+            self.assertEqual(len(events), 2)
+            self.assertIn("severity=1", events[1]["detail"])
+            self.assertIn("severity=2", events[0]["detail"])
+            self.assertIn("drink:brew",
+                          planner._last_failure)
+            # Next tick the brewed goal is skipped as backoff, not
+            # executed (and not fed to the detector again).
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[brew, brew]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()) as mock_act:
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(
+                [r["status"] for r in records
+                 if r["goal_key"] == "drink:brew"],
+                ["backoff", "backoff"])
+            self.assertEqual(mock_act.call_count, 0)
+            journal.close()
+
+    def test_clean_run_no_false_positive(self):
+        # Ordinary production with gaps and varied actions: no
+        # 3-consecutive repeat, no cycle, no recurring failure.
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=60.0, max_actions_per_tick=1)
+            brew = self._brew()
+            gather = self._gather()
+            cook = Decision(priority=2, domain="needs",
+                            decision="cook meal", reason="food 5 < 15",
+                            action="queue_job",
+                            kwargs={"job": "cook"},
+                            goal_key="food:cook")
+            streams = [[brew], [gather], [brew], [cook]]
+            with mock.patch("dfagent_harness.planner.decide",
+                            side_effect=streams), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()):
+                for _ in range(4):
+                    planner.tick(state, manager=True, sites=_sites())
+            self.assertEqual(self._loop_events(journal), [])
+            journal.close()
+
+    def test_ui_action_also_feeds_detector(self):
+        # A ui: action repeated 3 ticks is a loop too.
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(
+                client=object(), journal=journal, backoff_s=60.0,
+                max_actions_per_tick=1,
+                ui_appoint=lambda c, p, u, display=None: {
+                    "ok": True, "reason": "appointed"})
+            noble = Decision(priority=1, domain="nobles",
+                             decision="appoint mayor",
+                             reason="no mayor", action="ui:appoint_noble",
+                             kwargs={"position": "mayor", "unit_id": 7},
+                             goal_key="nobles:mayor")
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[noble]):
+                for _ in range(3):
+                    planner.tick(state, manager=True, sites=_sites())
+            events = self._loop_events(journal)
+            self.assertEqual(len(events), 1)
+            self.assertIn("ui:appoint_noble", events[0]["detail"])
+            journal.close()
+
+
 if __name__ == "__main__":
     unittest.main()

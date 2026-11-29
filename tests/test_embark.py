@@ -168,6 +168,21 @@ def test_read_match_grid_normalises_dict_matches(monkeypatch):
     assert res["count"] == 2
 
 
+def test_confirm_embark_runs_lua_helper(monkeypatch):
+    # confirm_embark must feed the embark key through the Lua helper
+    # (embark_confirm.lua), not through an X11 key.
+    seen = {}
+
+    def fake_run_helper(client, name, params, timeout=30.0):
+        seen["name"] = name
+        return {"ok": True, "fed": "SETUP_EMBARK"}
+
+    monkeypatch.setattr(embark, "_run_helper", fake_run_helper)
+    res = embark.confirm_embark(None)
+    assert seen["name"] == "embark_confirm.lua"
+    assert res == {"ok": True, "fed": "SETUP_EMBARK"}
+
+
 def test_generate_world_reuse_skips_regen(monkeypatch, tmp_path):
     # A complete world.dat + reuse_world=True must not run -gen at all:
     # the timeout that orphaned the generating DF is the live case

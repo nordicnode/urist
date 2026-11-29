@@ -75,7 +75,8 @@ __all__ = [
     "M2_PROFILE", "PROFILE_FIELDS", "EmbarkError", "EmbarkResult",
     "write_profile", "read_profile_civs", "read_profile",
     "run_fileresult", "read_fileresult_file", "probe_embark",
-    "read_match_grid", "move_cursor_to", "move_rect_to", "set_rect",
+    "read_match_grid", "confirm_embark", "move_cursor_to",
+    "move_rect_to", "set_rect",
     "embark", "verify_fort_loaded", "generate_world",
     "navigate_to_embark_screen", "scan_matches", "embark_site",
     "DEFAULT_CIVS", "viewport_for_cursor", "screen_to_world",
@@ -336,26 +337,6 @@ def _keys_one(wid: str, display: str, key: str,
     ui._keys(wid, display, key, delay=delay)
 
 
-def _keys_hold(wid: str, display: str, key: str, hold: float = 0.2,
-               delay: float = 0.35) -> None:
-    """Send one key held down for ``hold`` seconds, then release.
-
-    A rapid down+up can be missed by SDL2's state polling at a low
-    frame rate (the game never sees the press). Holding the key
-    guarantees it is observed. The hold is short (well under key
-    repeat), so it registers as exactly one press.
-    """
-    env = dict(os.environ)
-    env["DISPLAY"] = display
-    subprocess.run(["xdotool", "keydown", "--window", wid, key],
-                   capture_output=True, timeout=10, env=env, check=True)
-    time.sleep(hold)
-    subprocess.run(["xdotool", "keyup", "--window", wid, key],
-                   capture_output=True, timeout=10, env=env, check=True)
-    if delay:
-        time.sleep(delay)
-
-
 # ----------------------------------------------------------------------
 # Finder profile
 # ----------------------------------------------------------------------
@@ -521,6 +502,17 @@ def read_match_grid(client: DFHackClient,
     if isinstance(m, dict):
         res["matches"] = [m[k] for k in sorted(m, key=lambda k: int(k))]
     return res
+
+
+def confirm_embark(client: DFHackClient,
+                   timeout: float = 30.0) -> dict[str, Any]:
+    """Feed SETUP_EMBARK to the embark screen via DFHack (no X11 key).
+
+    Delivers the interface key straight to the viewscreen through
+    DFHack's simulateInput, bypassing xdotool and SDL entirely.
+    Returns the helper dict (ok, fed).
+    """
+    return _run_helper(client, "embark_confirm.lua", {}, timeout=timeout)
 
 
 # ----------------------------------------------------------------------
@@ -693,29 +685,50 @@ def embark(client: DFHackClient, wid: str, display: str,
         except Exception:  # noqa: BLE001 - best-effort check
             overlay_closed = False
     print(f"embark: overlay closed: {overlay_closed}", flush=True)
+    # Embark by feeding the interface key straight to the viewscreen
+    # (DFHack simulateInput): no X11 key, so the sdl12-compat path
+    # cannot swallow it. Fall back to the xdotool 'e' (which works
+    # under real SDL 1.2) if the feed does not reach the setup screen.
+    embarked = False
     for _ in range(3):
-        # Send 'e' the same way the arrow keys go (one batched
-        # xdotool call with --delay): the single-key and keydown
-        # routes both silently did nothing on the sdl12-compat path,
-        # while the batched arrow keys demonstrably move the cursor.
-        _keys_fast(wid, display, "e")
+        try:
+            res = confirm_embark(client, timeout=timeout)
+            if not res.get("ok"):
+                print(f"embark: Lua confirm refused: "
+                      f"{res.get('error', res.get('reason'))}", flush=True)
+                break
+        except Exception as exc:  # noqa: BLE001 - fall back to keys
+            print(f"embark: Lua confirm failed: {exc}", flush=True)
+            break
         try:
             _wait_screen(client, SCREEN_SETUP, timeout=10.0)
+            print("embark: reached setup screen via Lua confirm",
+                  flush=True)
+            embarked = True
             break
         except EmbarkError:
-            try:
-                last = _screen_name(client)
-            except Exception as exc:  # noqa: BLE001 - diagnostic only
-                last = f"probe failed: {exc}"
-            try:
-                st = probe_embark(client, timeout=timeout)
-                rect = st.get("rect_min") if st.get("ok") else st.get("error")
-            except Exception as exc:  # noqa: BLE001 - diagnostic only
-                rect = f"probe failed: {exc}"
-            print(f"embark: 'e' try failed, screen now: {last!r}, "
-                  f"rect_min: {rect!r}", flush=True)
             continue
-    else:
+    if not embarked:
+        for _ in range(3):
+            _keys_fast(wid, display, "e")
+            try:
+                _wait_screen(client, SCREEN_SETUP, timeout=10.0)
+                embarked = True
+                break
+            except EmbarkError:
+                try:
+                    last = _screen_name(client)
+                except Exception as exc:  # noqa: BLE001 - diagnostic only
+                    last = f"probe failed: {exc}"
+                try:
+                    st = probe_embark(client, timeout=timeout)
+                    rect = st.get("rect_min") if st.get("ok") else st.get("error")
+                except Exception as exc:  # noqa: BLE001 - diagnostic only
+                    rect = f"probe failed: {exc}"
+                print(f"embark: 'e' try failed, screen now: {last!r}, "
+                      f"rect_min: {rect!r}", flush=True)
+                continue
+    if not embarked:
         raise EmbarkError(
             "embark: 'e' did not reach the setup screen after 3 tries "
             "(if the rect was set by Lua, re-sync it by keys first)")

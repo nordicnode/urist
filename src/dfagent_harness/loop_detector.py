@@ -1,0 +1,332 @@
+"""Loop detector (R2-1, harness-level).
+
+Detects when the planner keeps taking the same action for the same
+reason without making progress, and says what to do about it.
+
+The gap register's proof bar (R2-1): "detect repeated
+same-action+same-reason across ticks, escalate or change". This module
+is the detection half: pure logic over the stream of executed
+attempts, no DFHack/RPC calls, no game state. The daemon calls
+:func:`LoopDetector.observe` once per executed action and acts on the
+verdict; the wiring lives in INTEGRATION.md (the coordinator does it
+at merge time).
+
+What counts as a loop — three shapes, checked in this order:
+
+``repeat``
+    The same action (same name, same kwargs, same normalised reason)
+    on consecutive ticks. The planner's backoff (180s, ~6 ticks at
+    the 30s planner interval) blocks a *failing* goal, so a
+    consecutive repeat is almost always a *succeeding* action whose
+    effect is not changing the state it complains about — e.g. queue
+    a brew every tick while drink stays 0 because the job never
+    completes. Threshold: 3 in a row. Rationale: 2 in a row is
+    normal (one retry, or a two-step rule firing twice); 3 in a row
+    with the reason unchanged means the state is not moving.
+
+``recurring``
+    The same action failing again and again with gaps between
+    attempts — the backoff shape. A failing action cannot repeat on
+    consecutive ticks, so this counts failures of the same key inside
+    a window instead: 3 failures of the same action+reason within
+    the last 12 attempts. Only failed attempts count: a succeeding
+    action recurring with gaps is ordinary production (brewing every
+    few ticks is the fort working, not stuck).
+
+``cycle``
+    A short cycle of distinct actions repeating, e.g. A, B, A, B or
+    A, B, C, A, B, C. Period 2 or 3, seen twice in full. A cycle
+    means each action's failure (or success) hands off to the next
+    without progress.
+
+Normalisation: the planner's ``reason`` strings embed numbers
+("drink 0, no still", "drink 2, no still"), so reasons are compared
+with digit runs replaced by ``#`` — the same complaint at a different
+count is the same reason. Kwargs are compared as canonical JSON
+(sorted keys), so key order does not matter.
+
+Escalation: a verdict carries ``severity``. The first time a key is
+detected it is 1 ("log a warning and watch"); if the same key is
+detected again after the loop cleared, severity rises — the loop
+recurred after the last warning, so the suggestion hardens to
+blocking the goal for a cooldown and forcing a different action.
+``note_intervention`` lets the daemon record that it acted, so a
+detection that follows an intervention is already an escalation.
+
+Malformed input fails loudly: a missing/empty action name, a
+non-dict or non-JSON-serialisable kwargs, or a wrong-typed field
+raises instead of silently passing — a detector that swallows bad
+input would report "no loop" for a stream it never understood.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import deque
+from dataclasses import dataclass
+from typing import Any
+
+# Thresholds (see the module docstring for the rationale of each).
+REPEAT_THRESHOLD = 3  # same key on this many consecutive ticks
+RECURRING_WINDOW = 12  # attempts; window for recurring failures
+RECURRING_THRESHOLD = 3  # failures of one key inside the window
+MAX_CYCLE_PERIOD = 3  # longest cycle period detected (2 or 3)
+CYCLE_REPEATS = 2  # a period must repeat this many times in full
+HISTORY = 24  # attempts retained; bounds memory, covers 2 windows
+
+_DIGITS = re.compile(r"\d+")
+
+
+def _normalise_reason(reason: str | None) -> str:
+    """Collapse a planner reason to its shape: numbers become ``#``.
+
+    "drink 0, no still" and "drink 2, no still" are the same
+    complaint at a different count, so they must match.
+    """
+    if reason is None:
+        return ""
+    return _DIGITS.sub("#", " ".join(reason.lower().split()))
+
+
+def _canonical_kwargs(kwargs: dict[str, Any]) -> str:
+    """Canonical JSON for kwargs, so key order does not matter.
+
+    Raises ValueError for values JSON cannot represent (a set, an
+    arbitrary object): such kwargs cannot be compared reliably, and
+    silently stringifying them would merge distinct actions.
+    """
+    try:
+        return json.dumps(kwargs, sort_keys=True)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"kwargs are not JSON-serialisable: {exc}") from exc
+
+
+@dataclass(frozen=True)
+class _Attempt:
+    """One executed action, reduced to what loop detection needs."""
+
+    tick: int | None
+    action: str
+    goal_key: str
+    kwargs: str  # canonical JSON
+    reason: str  # normalised
+    ok: bool | None
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        """Loop identity: action + kwargs + reason (goal_key rides
+        along for reporting but is NOT part of the key — the same
+        action taken for the same reason from two rules is one
+        loop, not two)."""
+        return (self.action, self.kwargs, self.reason)
+
+
+class LoopDetector:
+    """Track executed actions and flag loops. One instance per run.
+
+    Feed it with :meth:`observe` once per executed action, in tick
+    order. It returns a verdict dict when the latest attempt
+    completes a loop, else ``None``. Verdict shape::
+
+        {"loop": True, "kind": "repeat" | "recurring" | "cycle",
+         "action": <action name>, "goal_key": <goal_key>,
+         "reason": <normalised reason>,
+         "count": <streak | window count | cycle length>,
+         "ticks": [<game tick, ...>],
+         "severity": <1 on first detection, higher on recurrence>,
+         "suggestion": <what the daemon should do>}
+    """
+
+    def __init__(self) -> None:
+        self._history: deque[_Attempt] = deque(maxlen=HISTORY)
+        # Episodes per key: how many times this key's loop has
+        # ended after being detected. Drives severity on recurrence.
+        self._episodes: dict[tuple[str, str, str], int] = {}
+        # Keys currently in a detected loop (their streak has not
+        # broken yet). A key leaves this set when a different key
+        # is observed — that ends the episode.
+        self._open: set[tuple[str, str, str]] = set()
+
+    def __len__(self) -> int:
+        return len(self._history)
+
+    def reset(self) -> None:
+        """Clear all state: history, episodes, open loops."""
+        self._history.clear()
+        self._episodes.clear()
+        self._open.clear()
+
+    def note_intervention(self, goal_key: str) -> None:
+        """Record that the daemon acted on a loop (blocked the goal,
+        forced a different action). The next detection of any key
+        from that goal is an escalation, not a first warning.
+
+        Implemented by closing the open episodes for the goal: the
+        loop is treated as ended by the intervention, so a
+        recurrence counts as a new episode.
+        """
+        if not isinstance(goal_key, str):
+            raise TypeError("goal_key must be a str")
+        for attempt in list(self._history):
+            if attempt.goal_key == goal_key and attempt.key in self._open:
+                self._close_episode(attempt.key)
+
+    def observe(self, action: str, kwargs: dict[str, Any],
+                reason: str | None, *, ok: bool | None = None,
+                tick: int | None = None,
+                goal_key: str = "") -> dict[str, Any] | None:
+        """Record one executed action; return a verdict if it
+        completes a loop, else None.
+
+        ``action`` is the act() name (e.g. "queue_job"); ``kwargs``
+        its arguments; ``reason`` the planner's reason string;
+        ``ok`` whether the action succeeded (None when unknown);
+        ``tick`` the game tick; ``goal_key`` the planner's backoff
+        identity (e.g. "drink:brew").
+        """
+        if not isinstance(action, str):
+            raise TypeError("action must be a str")
+        if not action:
+            raise ValueError("action must be a non-empty string")
+        if not isinstance(kwargs, dict):
+            raise TypeError("kwargs must be a dict")
+        if reason is not None and not isinstance(reason, str):
+            raise TypeError("reason must be a str or None")
+        if ok is not None and not isinstance(ok, bool):
+            raise TypeError("ok must be a bool or None")
+        if tick is not None and not isinstance(tick, int):
+            raise TypeError("tick must be an int or None")
+        if not isinstance(goal_key, str):
+            raise TypeError("goal_key must be a str")
+        attempt = _Attempt(
+            tick=tick, action=action, goal_key=goal_key,
+            kwargs=_canonical_kwargs(kwargs),
+            reason=_normalise_reason(reason), ok=ok)
+        self._history.append(attempt)
+        self._end_episodes_for_other_keys(attempt.key)
+        verdict = (self._check_repeat(attempt)
+                   or self._check_cycle(attempt)
+                   or self._check_recurring(attempt))
+        if verdict is not None:
+            self._open.add(attempt.key)
+        return verdict
+
+    def recent(self, n: int = 10) -> list[dict[str, Any]]:
+        """Last ``n`` attempts as plain dicts (debugging/status)."""
+        return [{"tick": a.tick, "action": a.action,
+                 "goal_key": a.goal_key, "reason": a.reason,
+                 "ok": a.ok} for a in list(self._history)[-n:]]
+
+    # -- internals -----------------------------------------------------
+
+    def _close_episode(self, key: tuple[str, str, str]) -> None:
+        self._episodes[key] = self._episodes.get(key, 0) + 1
+        self._open.discard(key)
+
+    def _end_episodes_for_other_keys(
+            self, current: tuple[str, str, str]) -> None:
+        """A different key breaks every open loop: its episode ends
+        (so a later recurrence escalates) and its streak resets."""
+        for key in list(self._open):
+            if key != current:
+                self._close_episode(key)
+
+    def _severity(self, key: tuple[str, str, str]) -> int:
+        return self._episodes.get(key, 0) + 1
+
+    def _verdict(self, kind: str, attempt: _Attempt, count: int,
+                 ticks: list[int | None]) -> dict[str, Any]:
+        severity = self._severity(attempt.key)
+        who = attempt.goal_key or attempt.action
+        if severity >= 2:
+            if kind == "repeat":
+                suggestion = (
+                    f"block {who} for a cooldown and force a "
+                    "different action — the same action keeps "
+                    "succeeding without changing the state it "
+                    "complains about, and the loop recurred after "
+                    "the last warning")
+            elif kind == "recurring":
+                suggestion = (
+                    f"block {who} until the underlying state "
+                    "changes — the same action keeps failing and "
+                    "its fix hint is not being applied, and the "
+                    "loop recurred after the last warning")
+            else:  # cycle
+                suggestion = (
+                    "break the cycle by forcing an action outside "
+                    "it — each step hands off to the next without "
+                    "progress, and the cycle recurred after the "
+                    "last warning")
+        elif kind == "repeat":
+            suggestion = (
+                f"log a loop warning for {who} and watch the next "
+                "tick — the same action keeps succeeding without "
+                "changing the state it complains about")
+        elif kind == "recurring":
+            suggestion = (
+                f"log a loop warning for {who} and watch the next "
+                "tick — the same action keeps failing")
+        else:  # cycle
+            suggestion = (
+                f"log a loop warning for {who} and watch the next "
+                "tick — the actions are cycling without progress")
+        return {"loop": True, "kind": kind, "action": attempt.action,
+                "goal_key": attempt.goal_key, "reason": attempt.reason,
+                "count": count, "ticks": ticks, "severity": severity,
+                "suggestion": suggestion}
+
+    def _check_repeat(
+            self, attempt: _Attempt) -> dict[str, Any] | None:
+        """Same key on consecutive ticks, past the threshold."""
+        streak = 0
+        ticks: list[int | None] = []
+        for past in reversed(self._history):
+            if past.key != attempt.key:
+                break
+            streak += 1
+            ticks.append(past.tick)
+        if streak >= REPEAT_THRESHOLD:
+            return self._verdict("repeat", attempt, streak,
+                                 list(reversed(ticks)))
+        return None
+
+    def _check_cycle(
+            self, attempt: _Attempt) -> dict[str, Any] | None:
+        """A short period repeating in full, e.g. A, B, A, B."""
+        keys = [a.key for a in self._history]
+        for period in (2, 3):
+            need = period * CYCLE_REPEATS
+            if len(keys) < need:
+                continue
+            window = keys[-need:]
+            if all(window[i] == window[i + period]
+                   for i in range(period)):
+                # All-identical windows are the repeat case, not a
+                # cycle (period 1 in disguise).
+                if len(set(window)) == 1:
+                    continue
+                ticks = [a.tick for a in list(self._history)[-need:]]
+                return self._verdict("cycle", attempt, need, ticks)
+        return None
+
+    def _check_recurring(
+            self, attempt: _Attempt) -> dict[str, Any] | None:
+        """Same key failing repeatedly inside the window.
+
+        Only failed attempts count: a succeeding action recurring
+        with gaps is ordinary production. The attempt that just
+        arrived must itself be a failure.
+        """
+        if attempt.ok is not False:
+            return None
+        window = list(self._history)[-RECURRING_WINDOW:]
+        hits = [a for a in window
+                if a.key == attempt.key and a.ok is False]
+        if len(hits) >= RECURRING_THRESHOLD:
+            return self._verdict(
+                "recurring", attempt, len(hits),
+                [a.tick for a in hits])
+        return None

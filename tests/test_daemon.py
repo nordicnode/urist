@@ -1460,7 +1460,9 @@ class DigSiteTests(unittest.TestCase):
             self.assertIsNone(daemon._derive_dig_site(self._state()))
             self._close(daemon)
 
-    def test_room_stage_when_stair_dug(self):
+    def test_upstairs_stage_when_stair_dug_soil_below(self):
+        # Stair dug (passage), ground below still solid soil: the
+        # next step carves the up-stair, not the room.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             daemon.server = mock.Mock()
@@ -1470,8 +1472,77 @@ class DigSiteTests(unittest.TestCase):
                     return_value={175: "passage", 174: "soil"}):
                 site = daemon._derive_dig_site(self._state())
             self.assertIsNotNone(site)
+            self.assertEqual(site["stage"], "upstairs")
+            self._close(daemon)
+
+    def test_room_stage_when_landing_open(self):
+        # Stair dug, landing open below: the room is derived (and
+        # cached); the centre probe sees soil, so it is not done.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(170)
+
+            def _classes(client, x, y, zs):
+                if (x, y) == (96, 96):
+                    return {175: "passage", 174: "passage"}
+                return {174: "soil"}
+
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=_classes), \
+                    mock.patch(
+                        "dfagent_harness.digging.derive_room_box",
+                        return_value=(94, 96, 174, 98, 98, 174)) as room:
+                site = daemon._derive_dig_site(self._state())
+            self.assertIsNotNone(site)
             self.assertEqual(site["stage"], "room")
-            self.assertEqual(site["stairs"][2], 175)
+            self.assertEqual(site["room"], (94, 96, 174, 98, 98, 174))
+            self.assertEqual(room.call_count, 1)
+            # Second call reuses the cached room (no re-derive).
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=_classes), \
+                    mock.patch(
+                        "dfagent_harness.digging.derive_room_box",
+                        return_value=(1, 1, 174, 2, 2, 174)) as room2:
+                site2 = daemon._derive_dig_site(self._state())
+            self.assertEqual(site2["room"], (94, 96, 174, 98, 98, 174))
+            self.assertEqual(room2.call_count, 0)
+            self._close(daemon)
+
+    def test_room_exhausted_when_centre_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(170)
+
+            def _classes(client, x, y, zs):
+                if (x, y) == (96, 96):
+                    return {175: "passage", 174: "passage"}
+                return {174: "open space"}
+
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=_classes), \
+                    mock.patch(
+                        "dfagent_harness.digging.derive_room_box",
+                        return_value=(94, 96, 174, 98, 98, 174)):
+                self.assertIsNone(daemon._derive_dig_site(self._state()))
+            self._close(daemon)
+
+    def test_no_rectangle_means_exhausted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(170)
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    return_value={175: "passage", 174: "passage"}), \
+                    mock.patch(
+                        "dfagent_harness.digging.derive_room_box",
+                        return_value=None):
+                self.assertIsNone(daemon._derive_dig_site(self._state()))
             self._close(daemon)
 
     def test_stairs_stage_when_floor(self):
@@ -1485,18 +1556,6 @@ class DigSiteTests(unittest.TestCase):
                 site = daemon._derive_dig_site(self._state())
             self.assertIsNotNone(site)
             self.assertEqual(site["stage"], "stairs")
-            self._close(daemon)
-
-    def test_exhausted_when_room_open(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            daemon = self._daemon(tmp)
-            daemon.server = mock.Mock()
-            daemon.server.spatial_cache.get.return_value = self._areas(170)
-            with mock.patch(
-                    "dfagent_harness.digging.column_classes_at",
-                    return_value={175: "passage", 174: "open space"}):
-                site = daemon._derive_dig_site(self._state())
-            self.assertIsNone(site)
             self._close(daemon)
 
     def test_unreadable_column_defaults_stairs(self):

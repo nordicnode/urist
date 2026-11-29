@@ -1601,15 +1601,17 @@ class Daemon:
         # the LP-1 stair was dug at (95, 95, 175) every later dig
         # targeted the same already-dug tile and the gate refused
         # it ("passage, not a floor") while the 7x7 room below sat
-        # undug (soil). One column read at the stairs (x, y) covers
-        # both levels: a "floor" stair tile means stage "stairs"
-        # (dig the down-stair); a dug stair ("passage") means stage
-        # "room" (dig the room box out — the stone source and the
-        # underground farm room); an already-open room means the
-        # site is exhausted (None — expansion digging past one room
-        # is a follow-up, not a silent re-dig). An unreadable
-        # column defaults to "stairs": the gate is the backstop and
-        # refuses a wrong guess as a precondition, never a crash.
+        # undug (soil). The sequence is FARMING.md's (verified live
+        # 2026-11-27): down-stair, then up-stair on the tile
+        # directly below (the miner stands on the down-stair above
+        # and carves it), then the room in strips flanking the stair
+        # column. One column read at the stairs (x, y) covers both
+        # levels: a "floor" stair tile means stage "stairs"; a dug
+        # stair ("passage") with solid ground below means stage
+        # "upstairs"; a dug stair with the landing open below means
+        # stage "room". An unreadable column defaults to "stairs":
+        # the gate is the backstop and refuses a wrong guess as a
+        # precondition, never a crash.
         try:
             classes = digging.column_classes_at(
                 self.client, site["stairs"][0], site["stairs"][1],
@@ -1618,14 +1620,51 @@ class Daemon:
             classes = {}
         stair_cls = classes.get(site["stairs"][2])
         room_cls = classes.get(site["room"][2])
-        if stair_cls == "passage":
-            if room_cls in ("floor", "passage", "air", "open space",
-                            "open sky", "cavern space"):
+        _open = ("floor", "passage", "air", "open space", "open sky",
+                 "cavern space")
+        if stair_cls == "passage" and room_cls in _open:
+            site["stage"] = "room"
+            site["reason"] += ("; stair and landing dug, digging the "
+                               "room out next")
+            # The room is the largest §7.2-clean rectangle beside
+            # the stair (derive_room_box): ~50 gate checks, so it
+            # runs once per stage transition and is cached — the map
+            # only changes when tiles are dug.
+            cached = self._dig_site
+            room = None
+            if (isinstance(cached, dict)
+                    and cached.get("stairs") == site["stairs"]
+                    and cached.get("stage") == "room"
+                    and isinstance(cached.get("room"), (list, tuple))
+                    and len(cached["room"]) == 6):
+                room = tuple(cached["room"])
+            else:
+                try:
+                    room = digging.derive_room_box(
+                        self.client, site["stairs"], surface_z,
+                        entrance=(site["stairs"][0], site["stairs"][1]))
+                except Exception:  # noqa: BLE001 - no room is exhausted
+                    room = None
+            if room is None:
                 self._dig_site = None
                 return None
-            site["stage"] = "room"
-            site["reason"] += ("; stair already dug, digging the "
-                               "room out next")
+            # A dug-out room centre means the site is exhausted: a
+            # fully dug room must not be re-designated every tick.
+            cx = (room[0] + room[3]) // 2
+            cy = (room[1] + room[4]) // 2
+            try:
+                centre = digging.column_classes_at(
+                    self.client, cx, cy, [room[2]]).get(room[2])
+            except Exception:  # noqa: BLE001 - unknown is "not done"
+                centre = None
+            if centre in _open:
+                self._dig_site = None
+                return None
+            site["room"] = room
+        elif stair_cls == "passage":
+            site["stage"] = "upstairs"
+            site["reason"] += ("; stair dug, carving the up-stair "
+                               "below it next")
         else:
             site["stage"] = "stairs"
         self._dig_site = site

@@ -588,6 +588,91 @@ def verify_dig(client: DFHackClient, box: tuple[int, ...],
             "terrain_ok": terrain_ok, "reason": reason}
 
 
+def derive_room_box(client: DFHackClient,
+                    stairs: tuple[int, int, int],
+                    surface_z: int,
+                    entrance: Optional[tuple[int, int]] = None,
+                    size: int = 7,
+                    min_side: int = 3) -> Optional[tuple[int, ...]]:
+    """The diggable room under the stair: the largest rectangle of
+    tiles (in the size×size area centred on the stairs, one level
+    below it) that the §7.2 gate passes for a horizontal dig, with
+    each side at least min_side (3: a farm plot fits). The rectangle
+    must NOT contain the stairs tile and must touch it on a side:
+    the room is dug in strips flanking the stair column (FARMING.md
+    — verified live 2026-11-27), because the site check needs an
+    open tile BESIDE the box at the same level, and the stair
+    landing only counts when it is outside the box. A rectangle
+    containing the stair fails that check even when every tile in
+    it passes §7.2.
+
+    The pass map comes from check_dig_site per tile (mode "dig") —
+    the gate itself, so the derivation can never disagree with it
+    (a tree on the surface above a tile trips §7.2 for that tile,
+    so scattered refusals shrink the room instead of blocking it).
+    Returns (x0, y0, z, x1, y1, z) or None when no rectangle of
+    min_side fits. One column read per tile (~50 reads): callers
+    cache the result — the map only changes when tiles are dug.
+    Largest wins; ties go to the lowest x0, then lowest y0."""
+    sx, sy, sz = stairs
+    z = sz - 1
+    half = size // 2
+    x_lo, x_hi = max(0, sx - half), min(191, sx + half)
+    y_lo, y_hi = max(0, sy - half), min(191, sy + half)
+    # Pass map, one gate check per tile.
+    ok: dict[tuple[int, int], bool] = {}
+    for x in range(x_lo, x_hi + 1):
+        for y in range(y_lo, y_hi + 1):
+            one = check_dig_site(client, x, y, z, mode="dig",
+                                 surface_z=surface_z,
+                                 entrance=entrance)
+            ok[(x, y)] = bool(one.get("ok", False))
+    # Prefix sums over the map for O(1) rectangle checks.
+    xs = list(range(x_lo, x_hi + 1))
+    ys = list(range(y_lo, y_hi + 1))
+    pref: dict[tuple[int, int], int] = {}
+    for i, x in enumerate(xs):
+        for j, y in enumerate(ys):
+            v = 1 if ok[(x, y)] else 0
+            pref[(i, j)] = (v + pref.get((i - 1, j), 0)
+                            + pref.get((i, j - 1), 0)
+                            - pref.get((i - 1, j - 1), 0))
+
+    def _all_pass(x0: int, y0: int, x1: int, y1: int) -> bool:
+        i0, j0 = x0 - x_lo, y0 - y_lo
+        i1, j1 = x1 - x_lo, y1 - y_lo
+        total = (pref[(i1, j1)] - pref.get((i0 - 1, j1), 0)
+                 - pref.get((i1, j0 - 1), 0)
+                 + pref.get((i0 - 1, j0 - 1), 0))
+        return total == (x1 - x0 + 1) * (y1 - y0 + 1)
+
+    def _touches_stair(x0: int, y0: int, x1: int, y1: int) -> bool:
+        # Adjacent on a side (not containing it, not diagonal-only):
+        # some tile of the rectangle is orthogonally next to the
+        # stairs tile.
+        return ((x0 <= sx <= x1 and (y0 == sy + 1 or y1 == sy - 1))
+                or (y0 <= sy <= y1 and (x0 == sx + 1 or x1 == sx - 1)))
+
+    best: Optional[tuple[int, int, int, int]] = None
+    best_key: Optional[tuple[int, int, int]] = None
+    for x0 in range(x_lo, x_hi + 1):
+        for x1 in range(x0 + min_side - 1, x_hi + 1):
+            for y0 in range(y_lo, y_hi + 1):
+                for y1 in range(y0 + min_side - 1, y_hi + 1):
+                    if not (x0 <= sx <= x1 and y0 <= sy <= y1) \
+                            and _touches_stair(x0, y0, x1, y1) \
+                            and _all_pass(x0, y0, x1, y1):
+                        area = (x1 - x0 + 1) * (y1 - y0 + 1)
+                        key = (area, -x0, -y0)
+                        if best_key is None or key > best_key:
+                            best_key = key
+                            best = (x0, y0, x1, y1)
+    if best is None:
+        return None
+    x0, y0, x1, y1 = best
+    return (x0, y0, z, x1, y1, z)
+
+
 def derive_dig_site(areas: dict[str, Any],
                     fort_centre: tuple[int, int],
                     surface_z: int) -> dict[str, Any]:

@@ -709,5 +709,69 @@ class TestTileClassAt(unittest.TestCase):
                 {175: None, 174: None})
 
 
+class TestDeriveRoomBox(unittest.TestCase):
+    """derive_room_box (LP-10): the largest §7.2-clean rectangle
+    beside the stair (never containing it), min side 3."""
+
+    # The live 7x7 map at z174 (probed 2026-11-29): 33 pass, 16
+    # refused (§7.2 — trees on the surface above).
+    _REFUSED = {
+        (92, 94), (92, 95), (92, 96), (92, 98),
+        (93, 94), (93, 96), (93, 97), (93, 98),
+        (94, 93), (94, 94),
+        (95, 92), (95, 93),
+        (96, 92), (96, 93),
+        (97, 93),
+        (98, 92),
+    }
+
+    def _check(self, refused):
+        def _fake(client, x, y, z, mode, **kw):
+            return {"ok": (x, y) not in refused}
+        return _fake
+
+    def test_live_map_largest_clean_rectangle_beside_stair(self):
+        with mock.patch.object(digging, "check_dig_site",
+                               side_effect=self._check(self._REFUSED)):
+            box = digging.derive_room_box(
+                mock.Mock(), (95, 95, 175), 175, entrance=(95, 95))
+        # South wins the tie (both 15 tiles; lowest x0): x94-98,
+        # y96-98 — beside the stair, never containing it.
+        self.assertEqual(box, (94, 96, 174, 98, 98, 174))
+
+    def test_all_refused_returns_none(self):
+        refused = {(x, y) for x in range(92, 99)
+                   for y in range(92, 99)}
+        with mock.patch.object(digging, "check_dig_site",
+                               side_effect=self._check(refused)):
+            self.assertIsNone(digging.derive_room_box(
+                mock.Mock(), (95, 95, 175), 175, entrance=(95, 95)))
+
+    def test_below_min_side_returns_none(self):
+        # Only a 2x2 clean patch beside the stair: too small for a
+        # farm plot (min side 3).
+        refused = {(x, y) for x in range(92, 99)
+                   for y in range(92, 99)
+                   if (x, y) not in {(96, 95), (96, 96),
+                                     (97, 95), (97, 96)}}
+        with mock.patch.object(digging, "check_dig_site",
+                               side_effect=self._check(refused)):
+            self.assertIsNone(digging.derive_room_box(
+                mock.Mock(), (95, 95, 175), 175, entrance=(95, 95)))
+
+    def test_clean_area_not_touching_stair_returns_none(self):
+        # A clean 3x3 far from the stair does not count: the room
+        # must touch the stair landing (the open neighbour).
+        refused = {(x, y) for x in range(92, 99)
+                   for y in range(92, 99)
+                   if (x, y) not in {(92, 92), (92, 93), (92, 94),
+                                     (93, 92), (93, 93), (93, 94),
+                                     (94, 92), (94, 93), (94, 94)}}
+        with mock.patch.object(digging, "check_dig_site",
+                               side_effect=self._check(refused)):
+            self.assertIsNone(digging.derive_room_box(
+                mock.Mock(), (95, 95, 175), 175, entrance=(95, 95)))
+
+
 if __name__ == "__main__":
     unittest.main()

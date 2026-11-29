@@ -366,6 +366,23 @@ class DecideProductionTests(unittest.TestCase):
         # space reached through it, never a new hole to open sky.
         self.assertEqual(digs[0].kwargs["entrance"], [97, 97])
 
+    def test_upstairs_stage_carves_up_stair(self):
+        # LP-10: a down-stair does not open the tile below, so the
+        # next step carves the up-stair on the tile directly below
+        # the down-stair (FARMING.md sequence).
+        state = load_state()  # stone 0 in the fixture
+        site = {"stairs": (97, 97, 175),
+                "room": (94, 94, 174, 100, 100, 174),
+                "stage": "upstairs"}
+        decisions = decide(state, dig_site=site)
+        digs = [d for d in decisions if d.goal_key == "expansion:dig"]
+        self.assertEqual(len(digs), 1)
+        self.assertEqual(digs[0].action, "dig_to_completion")
+        self.assertEqual(digs[0].kwargs["mode"], "up-stair")
+        self.assertEqual(digs[0].kwargs["box"],
+                         [97, 97, 174, 97, 97, 174])
+        self.assertEqual(digs[0].kwargs["entrance"], [97, 97])
+
     def test_priority_order_survival_first(self):
         state = load_state()
         _set_stock(state, drink_units=1, food_units=2)

@@ -719,15 +719,38 @@ def decide(state: dict[str, Any],
     # then a room one z-level below. The action is dig_to_completion
     # (check -> designate -> job -> terrain change), not a bare
     # designation. No site, no dig. The site carries a "stage"
-    # (LP-10): "stairs" digs the down-stair; "room" digs the 7x7
-    # room out once the stair is dug — the room is the stone source
-    # and the underground farm room, and re-digging the already-dug
-    # stair is what the gate refused every tick before staging.
+    # (LP-10, FARMING.md sequence): "stairs" digs the down-stair;
+    # "upstairs" carves the up-stair on the tile directly below it
+    # (a down-stair does NOT open the tile below); "room" digs the
+    # room out in a strip flanking the stair column once the landing
+    # is open — the room is the stone source and the underground
+    # farm room, and re-digging the already-dug stair is what the
+    # gate refused every tick before staging.
     if has_s and s["stone"] == 0 and dig_site is not None and not any(
             d.goal_key.startswith("drink:") and not _blocked(d.goal_key)
             for d in decisions):
         stairs = dig_site["stairs"]
-        if dig_site.get("stage") == "room":
+        if dig_site.get("stage") == "upstairs":
+            decisions.append(Decision(
+                5, "expansion", "carve the up-stair below the down-stair",
+                "stone 0u — the down-stair is dug, so carve the "
+                "up-stair on the tile directly below it (a down-stair "
+                "does not open the tile below)",
+                "dig_to_completion",
+                {"box": [stairs[0], stairs[1], stairs[2] - 1,
+                         stairs[0], stairs[1], stairs[2] - 1],
+                 "mode": "up-stair",
+                 # The embark level rides with the site so the dig
+                 # action's site check can tell surface from
+                 # cavern/dug space (2026-11-27, external review
+                 # Table 5 row 6).
+                 "surface_z": dig_site.get("surface_z"),
+                 # The planned entrance is the stair (x, y): the
+                 # up-stair joins it from below, never a new hole
+                 # to open sky (§7.2).
+                 "entrance": [stairs[0], stairs[1]]},
+                goal_key="expansion:dig"))
+        elif dig_site.get("stage") == "room":
             room = dig_site["room"]
             decisions.append(Decision(
                 5, "expansion", "dig out the underground room",

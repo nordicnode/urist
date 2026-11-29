@@ -87,12 +87,52 @@ class TestDfWindowId(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0,
                                              stdout="4194312\n")
 
-        with mock.patch("dfagent_harness.ui.subprocess.run", fake_run):
+        with mock.patch("dfagent_harness.ui.shutil.which",
+                        return_value="xdotool"), \
+                mock.patch("dfagent_harness.ui.subprocess.run",
+                           fake_run):
             self.assertEqual(df_window_id(":97"), "4194312")
         self.assertEqual(seen["argv"],
                          ["xdotool", "search", "--onlyvisible",
                           "--class", "Dwarf_Fortress"])
         self.assertEqual(seen["env"]["DISPLAY"], ":97")
+
+    def test_xdotool_found_off_system_path(self):
+        # After a VM replacement apt may be locked and recover.sh
+        # falls back to an extracted xdotool under scratch/tools.
+        # df_window_id must resolve it from the caller's PATH,
+        # not from a hardcoded /usr/bin:/bin (2026-11-28: the S3
+        # screening failed "no DF window on :97" with the game
+        # running, because xdotool only existed in scratch/tools).
+        import subprocess
+        import unittest.mock as mock
+
+        tools_xdotool = ("/home/x/scratch/tools/xdotool/usr/bin"
+                         "/xdotool")
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen["argv"] = argv
+            return subprocess.CompletedProcess(argv, 0,
+                                             stdout="4194312\n")
+
+        with mock.patch("dfagent_harness.ui.shutil.which",
+                        return_value=tools_xdotool), \
+                mock.patch("dfagent_harness.ui.subprocess.run",
+                           fake_run):
+            self.assertEqual(df_window_id(":97"), "4194312")
+        self.assertEqual(seen["argv"][0], tools_xdotool)
+
+    def test_xdotool_nowhere_is_none(self):
+        # No xdotool anywhere on PATH: return None without
+        # invoking a subprocess at all.
+        import unittest.mock as mock
+
+        with mock.patch("dfagent_harness.ui.shutil.which",
+                        return_value=None), \
+                mock.patch("dfagent_harness.ui.subprocess.run",
+                           side_effect=AssertionError("must not run")):
+            self.assertIsNone(df_window_id(":99"))
 
     def test_returns_last_match(self):
         # A stale window from a previous run can linger (process
@@ -107,7 +147,10 @@ class TestDfWindowId(unittest.TestCase):
             return subprocess.CompletedProcess(
                 argv, 0, stdout="4194300\n4194358\n")
 
-        with mock.patch("dfagent_harness.ui.subprocess.run", fake_run):
+        with mock.patch("dfagent_harness.ui.shutil.which",
+                        return_value="xdotool"), \
+                mock.patch("dfagent_harness.ui.subprocess.run",
+                           fake_run):
             self.assertEqual(df_window_id(":97"), "4194358")
 
     def test_empty_result_is_none(self):
@@ -117,7 +160,10 @@ class TestDfWindowId(unittest.TestCase):
         def fake_run(argv, **kwargs):
             return subprocess.CompletedProcess(argv, 1, stdout="")
 
-        with mock.patch("dfagent_harness.ui.subprocess.run", fake_run):
+        with mock.patch("dfagent_harness.ui.shutil.which",
+                        return_value="xdotool"), \
+                mock.patch("dfagent_harness.ui.subprocess.run",
+                           fake_run):
             self.assertIsNone(df_window_id(":99"))
 
     def test_xdotool_missing_is_none(self):
@@ -126,7 +172,10 @@ class TestDfWindowId(unittest.TestCase):
         def fake_run(argv, **kwargs):
             raise OSError("no xdotool")
 
-        with mock.patch("dfagent_harness.ui.subprocess.run", fake_run):
+        with mock.patch("dfagent_harness.ui.shutil.which",
+                        return_value="xdotool"), \
+                mock.patch("dfagent_harness.ui.subprocess.run",
+                           fake_run):
             self.assertIsNone(df_window_id(":99"))
 
 

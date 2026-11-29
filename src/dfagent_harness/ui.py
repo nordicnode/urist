@@ -20,6 +20,7 @@ fortress view) on entry, and they leave it there on exit.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -178,10 +179,24 @@ def df_window_id(display: str = ":99") -> Optional[str]:
     which --name "Dwarf Fortress" does not match either. --class
     finds both windows; --onlyvisible excludes the unmapped helper
     and leaves exactly the viewable game window.
+
+    xdotool is resolved from the caller's PATH (shutil.which), not
+    from a hardcoded PATH: after a VM replacement apt may be locked
+    and recover.sh falls back to an extracted xdotool under
+    scratch/tools, which a hardcoded PATH=/usr/bin:/bin can never
+    see. A hardcoded PATH made this lookup silently return None
+    even while DF was up (observed 2026-11-28: the S3 screening
+    failed "no DF window on :97" with the game running and a
+    visible window, because xdotool only existed in scratch/tools).
+    Callers that drive DF after a replacement source
+    scratch/tools-env.sh so the extracted xdotool is on PATH.
     """
+    xdotool = shutil.which("xdotool")
+    if xdotool is None:
+        return None
     try:
         out = subprocess.run(
-            ["xdotool", "search", "--onlyvisible", "--class",
+            [xdotool, "search", "--onlyvisible", "--class",
              "Dwarf_Fortress"],
             capture_output=True, text=True, timeout=10,
             env={"DISPLAY": display, "PATH": "/usr/bin:/bin"},

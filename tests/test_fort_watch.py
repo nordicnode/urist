@@ -1,0 +1,1010 @@
+"""Offline tests for the VG-10 DF-death crash trigger in fort_watch.
+
+No game, no systemd, no network: the DF dir, save dir, journal
+and daemon HTTP API are all temp/fake. The systemctl unit state,
+the DF-alive check and the reset-failed call are injected
+callables; the restore runs against temp save folders.
+"""
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent
+                       / "scripts"))
+
+from dfagent_harness import fort_reload as fr  # noqa: E402
+
+import fort_watch as fw  # noqa: E402
+
+SAVE = "region2-00125-04-12"
+NOW = 1700000000.0
+
+_JOURNAL_SCHEMA = """
+CREATE TABLE daemon_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at REAL NOT NULL,
+    tick INTEGER,
+    kind TEXT NOT NULL,
+    detail TEXT
+);
+"""
+
+
+def _make_journal(tmp: Path, rows=()) -> Path:
+    """Temp journal.db; rows are (at, tick, kind, detail)."""
+    fd, name = tempfile.mkstemp(dir=tmp, prefix="journal-",
+                                suffix=".db")
+    os.close(fd)
+    db = Path(name)
+    conn = sqlite3.connect(str(db))
+    conn.executescript(_JOURNAL_SCHEMA)
+    for at, tick, kind, detail in rows:
+        conn.execute(
+            "INSERT INTO daemon_events (at, tick, kind, detail) "
+            "VALUES (?, ?, ?, ?)", (at, tick, kind, detail))
+    conn.commit()
+    conn.close()
+    return db
+
+
+def _live_journal(tmp: Path, at: float = NOW,
+                 tick: int = 219017) -> Path:
+    """A journal whose newest ticked row is a live fort at
+    ``tick`` — the daemon's last write before it died."""
+    return _make_journal(
+        tmp, [(at, tick, "watcher_continuity",
+               f"last_tick={tick}")])
+
+
+def _make_save_tree(tmp: Path, base: str = "dat_only",
+                    backups=(("00125-07-01", b"old-backup"),
+                             ("00129-07-03", b"new-backup"))
+                    ) -> tuple[Path, Path]:
+    """Temp DF dir + save dir. ``base`` is "dat_only" (fallen /
+    crashed: world.dat, no world.sav), "loadable" (world.sav
+    present) or "missing" (no base folder at all). Backups are
+    (in-game date, world.sav bytes); the newest date wins."""
+    df_dir = tmp / "df"
+    save_dir = df_dir / "data" / "save"
+    if base in ("dat_only", "loadable"):
+        base_dir = save_dir / SAVE
+        base_dir.mkdir(parents=True, exist_ok=True)
+        if base == "dat_only":
+            (base_dir / "world.dat").write_bytes(b"fallen-world")
+        else:
+            (base_dir / "world.sav").write_bytes(b"live-world")
+    for date, content in backups:
+        d = save_dir / f"{SAVE}-{date}"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "world.sav").write_bytes(content)
+    return df_dir, save_dir
+
+
+def _seed_state(tmp: Path, **kw) -> None:
+    """Pre-seed a resurrection state file so poll_once does not
+    take the first-run baseline branch (which skips the crash
+    check for that poll)."""
+    st = fr.ResurrectionState(save=SAVE, last_handled_event_id=0,
+                              **kw)
+    st.save_to(fr.state_path(tmp, SAVE))
+
+
+def _healthy_http(drink: int = 25, paused: bool = True):
+    """HTTP fakes for a fully successful recovery: health says
+    DF reachable, status shows 7 citizens / paused / drink,
+    resume + control confirm the loop unpaused."""
+    def _get(url, token=None, timeout=10):
+        if url.endswith("/v1/health"):
+            return 200, {"ok": True, "df_reachable": True}
+        if url.endswith("/v1/status"):
+            return 200, {"population": 7, "paused": paused,
+                         "drink": drink, "tick": 219100}
+        if url.endswith("/v1/control/daemon"):
+            return 200, {"loop_paused": False}
+        return 404, None
+
+    def _post(url, token=None, timeout=10):
+        if url.endswith("/v1/control/daemon/resume"):
+            return 200, {"ok": True, "loop_paused": False}
+        return 404, None
+
+    return _get, _post
+
+
+def _ctx(tmp: Path, journal_db: Path, df_dir: Path,
+         save_dir: Path, **kw) -> fw.WatchContext:
+    """WatchContext with fakes: a clock that advances on sleep,
+    no real systemctl, no real HTTP unless the test passes
+    callables, no real /proc scan."""
+    now = [NOW]
+
+    def _now():
+        return now[0]
+
+    def _sleep(seconds):
+        now[0] += seconds
+
+    ctx = fw.WatchContext(
+        state_dir=tmp, save=SAVE, journal_db=journal_db,
+        df_dir=df_dir, save_dir=save_dir, now=_now, sleep=_sleep,
+        restarter=kw.pop("restarter", lambda unit: True),
+        unit_resetter=kw.pop("unit_resetter", lambda unit: True),
+        unit_state=kw.pop("unit_state", lambda unit: "active"),
+        df_alive=kw.pop("df_alive", lambda: True),
+        http_get=kw.pop("http_get", lambda *a, **k: (404, None)),
+        http_post=kw.pop("http_post", lambda *a, **k: (404, None)),
+        **kw)
+    ctx._clock = now  # tests may advance ctx._clock[0]
+    return ctx
+
+
+def _journal_kinds(db: Path) -> list[str]:
+    conn = sqlite3.connect(str(db))
+    rows = conn.execute(
+        "SELECT kind FROM daemon_events ORDER BY id").fetchall()
+    conn.close()
+    return [r[0] for r in rows]
+
+
+def _load_continuity(tmp: Path) -> fw.Continuity:
+    cont, _ = fw.Continuity.load(
+        fw.continuity_path(tmp, SAVE), SAVE)
+    return cont
+
+
+class TestSaveStateAndBackups(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def test_base_save_state_table(self):
+        # Each case gets its own tree: a "loadable" call after a
+        # "dat_only" call in the same dir would leave both files.
+        cases = (("dat_only", "dat_only"), ("loadable", "loadable"),
+                 ("missing", "missing"))
+        for i, (base, expected) in enumerate(cases):
+            with self.subTest(base=base):
+                sub = self.tmp / f"case{i}"
+                sub.mkdir()
+                _, save_dir = _make_save_tree(sub, base=base)
+                self.assertEqual(fw.base_save_state(save_dir, SAVE),
+                                 expected)
+        # Both files present reads as loadable (a load could
+        # work), never as the crash signature.
+        sub = self.tmp / "both"
+        sub.mkdir()
+        _, save_dir = _make_save_tree(sub, base="dat_only")
+        (save_dir / SAVE / "world.sav").write_bytes(b"x")
+        self.assertEqual(fw.base_save_state(save_dir, SAVE), "both")
+
+    def test_base_save_state_malformed_table(self):
+        _, save_dir = _make_save_tree(self.tmp)
+        for bad in ("", None, 123, "../evil", "a/b", "a b"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    fw.base_save_state(save_dir, bad)
+
+    def test_newest_backup_by_ingame_date_not_mtime(self):
+        _, save_dir = _make_save_tree(self.tmp)
+        # Make the OLDER backup's world.sav newer on disk: mtime
+        # must not win (reload_fort's rule — mtime lies after a
+        # copy).
+        old = save_dir / f"{SAVE}-00125-07-01" / "world.sav"
+        new = save_dir / f"{SAVE}-00129-07-03" / "world.sav"
+        os.utime(old, (NOW + 1000, NOW + 1000))
+        os.utime(new, (NOW - 1000, NOW - 1000))
+        self.assertEqual(fw.newest_dated_backup(save_dir, SAVE),
+                         f"{SAVE}-00129-07-03")
+
+    def test_newest_backup_skips_folders_without_world_sav(self):
+        _, save_dir = _make_save_tree(self.tmp, backups=())
+        d = save_dir / f"{SAVE}-00129-07-03"
+        d.mkdir(parents=True)  # dated, but no world.sav inside
+        self.assertIsNone(fw.newest_dated_backup(save_dir, SAVE))
+
+    def test_newest_backup_malformed_save(self):
+        _, save_dir = _make_save_tree(self.tmp)
+        with self.assertRaises(ValueError):
+            fw.newest_dated_backup(save_dir, "../evil")
+
+
+class TestRestore(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def test_restore_preserves_fallen_save_and_copies_newest(self):
+        _, save_dir = _make_save_tree(self.tmp)
+        backup, error = fw.restore_base_from_newest_backup(
+            save_dir, SAVE, now=NOW)
+        self.assertEqual(backup, f"{SAVE}-00129-07-03")
+        self.assertIsNone(error)
+        base = save_dir / SAVE
+        self.assertEqual((base / "world.sav").read_bytes(),
+                         b"new-backup")
+        # The fallen save is preserved aside, never deleted.
+        asides = list(save_dir.glob(f"{SAVE}-dead-*"))
+        self.assertEqual(len(asides), 1)
+        self.assertEqual((asides[0] / "world.dat").read_bytes(),
+                         b"fallen-world")
+        # The backup folder itself is untouched (never loaded
+        # as-is, never written into).
+        self.assertEqual(
+            (save_dir / f"{SAVE}-00129-07-03" / "world.sav"
+             ).read_bytes(), b"new-backup")
+
+    def test_restore_missing_base_needs_no_aside(self):
+        _, save_dir = _make_save_tree(self.tmp, base="missing")
+        backup, error = fw.restore_base_from_newest_backup(
+            save_dir, SAVE, now=NOW)
+        self.assertEqual(backup, f"{SAVE}-00129-07-03")
+        self.assertIsNone(error)
+        self.assertEqual(
+            (save_dir / SAVE / "world.sav").read_bytes(),
+            b"new-backup")
+        self.assertEqual(list(save_dir.glob(f"{SAVE}-dead-*")), [])
+
+    def test_restore_refuses_loadable_base(self):
+        _, save_dir = _make_save_tree(self.tmp, base="loadable")
+        backup, error = fw.restore_base_from_newest_backup(
+            save_dir, SAVE, now=NOW)
+        self.assertIsNone(backup)
+        self.assertIn("not world.dat-only", error)
+        self.assertEqual(
+            (save_dir / SAVE / "world.sav").read_bytes(),
+            b"live-world")
+
+    def test_restore_no_backup(self):
+        _, save_dir = _make_save_tree(self.tmp, backups=())
+        backup, error = fw.restore_base_from_newest_backup(
+            save_dir, SAVE, now=NOW)
+        self.assertIsNone(backup)
+        self.assertIn("no dated backup", error)
+        # The fallen base is untouched.
+        self.assertEqual(
+            (save_dir / SAVE / "world.dat").read_bytes(),
+            b"fallen-world")
+
+    def test_restore_copy_failure_rolls_aside_back(self):
+        _, save_dir = _make_save_tree(self.tmp)
+        with mock.patch("shutil.copytree",
+                        side_effect=OSError("disk full")):
+            backup, error = fw.restore_base_from_newest_backup(
+                save_dir, SAVE, now=NOW)
+        self.assertIsNone(backup)
+        self.assertIn("could not copy backup", error)
+        # Base is back in place, aside folder gone.
+        self.assertEqual(
+            (save_dir / SAVE / "world.dat").read_bytes(),
+            b"fallen-world")
+        self.assertEqual(list(save_dir.glob(f"{SAVE}-dead-*")), [])
+
+    def test_restore_copy_failure_with_failed_rollback_names_aside(self):
+        _, save_dir = _make_save_tree(self.tmp)
+        real_move = shutil.move
+        calls = []
+
+        def _move(src, dst, *a, **k):
+            calls.append((src, dst))
+            if len(calls) > 1:
+                raise OSError("rollback failed")
+            return real_move(src, dst, *a, **k)
+
+        with mock.patch("shutil.copytree",
+                        side_effect=OSError("disk full")), \
+                mock.patch("shutil.move", side_effect=_move):
+            backup, error = fw.restore_base_from_newest_backup(
+                save_dir, SAVE, now=NOW)
+        self.assertIsNone(backup)
+        self.assertIn("rollback failed", error)
+        self.assertIn("survives aside", error)
+        # Base is gone, but the fallen save survives aside.
+        self.assertFalse((save_dir / SAVE).exists())
+        asides = list(save_dir.glob(f"{SAVE}-dead-*"))
+        self.assertEqual(len(asides), 1)
+        self.assertEqual((asides[0] / "world.dat").read_bytes(),
+                         b"fallen-world")
+
+    def test_crash_signature_stable_and_changes_with_new_tick(self):
+        _, save_dir = _make_save_tree(self.tmp)
+        sig1 = fw.crash_signature(SAVE, save_dir, 219017)
+        sig2 = fw.crash_signature(SAVE, save_dir, 219017)
+        self.assertEqual(sig1, sig2)
+        self.assertNotEqual(
+            sig1, fw.crash_signature(SAVE, save_dir, 219018))
+        # A missing world.dat still yields a signature (0:0),
+        # never an exception.
+        _, save_dir = _make_save_tree(self.tmp, base="missing")
+        self.assertTrue(
+            fw.crash_signature(SAVE, save_dir, 219017))
+
+
+class TestPreserveCrashEvidence(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def test_copies_logs_with_timestamp_names(self):
+        df_dir = self.tmp / "df"
+        df_dir.mkdir()
+        (df_dir / "stderr.log").write_text("double free\n")
+        (df_dir / "stdout.log").write_text("")
+        harness = self.tmp / "harness"
+        (harness / "logs").mkdir(parents=True)
+        (harness / "logs" / "dfhack.log").write_text("Aborted\n")
+        copied = fw.preserve_crash_evidence(df_dir, harness)
+        crash_dir = harness / "logs" / "df-crashes"
+        self.assertEqual(sorted(copied),
+                         sorted(p.name for p in crash_dir.iterdir()))
+        self.assertTrue(any(n.startswith("stderr-")
+                            for n in copied))
+        self.assertTrue(any(n.startswith("dfhack-")
+                            for n in copied))
+        # The empty stdout.log is not copied.
+        self.assertFalse(any(n.startswith("stdout-")
+                             for n in copied))
+
+    def test_missing_logs_is_not_an_error(self):
+        df_dir = self.tmp / "df"
+        df_dir.mkdir()
+        self.assertEqual(
+            fw.preserve_crash_evidence(df_dir, self.tmp), [])
+
+
+class TestContinuity(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def test_round_trip(self):
+        cont = fw.Continuity(
+            save=SAVE, last_live_at=NOW, last_live_tick=219017,
+            df_absent_since=NOW - 5,
+            pending_crash={"signature": "crash:x", "first_seen_at": NOW,
+                           "last_attempt_at": NOW, "counted": True,
+                           "restored_backup": f"{SAVE}-00129-07-03",
+                           "restored_sav_mtime_ns": 123,
+                           "restored_sav_size": 456},
+            last_handled_crash_signature="crash:old",
+            last_handled_crash_at=NOW - 60)
+        path = fw.continuity_path(self.tmp, SAVE)
+        cont.save_to(path)
+        loaded, error = fw.Continuity.load(path, SAVE)
+        self.assertIsNone(error)
+        self.assertEqual(loaded, cont)
+
+    def test_malformed_table(self):
+        path = fw.continuity_path(self.tmp, SAVE)
+        bad_docs = (
+            "{not json",
+            "[1, 2]",
+            json.dumps({"version": 99, "save": SAVE}),
+            json.dumps({"version": 1, "save": "other-save"}),
+            json.dumps({"version": 1, "save": SAVE,
+                        "last_live_at": "soon"}),
+            json.dumps({"version": 1, "save": SAVE,
+                        "last_live_tick": 1.5}),
+            json.dumps({"version": 1, "save": SAVE,
+                        "pending_crash": {"signature": "x"}}),
+            json.dumps({"version": 1, "save": SAVE,
+                        "pending_crash": {
+                            "signature": "x", "first_seen_at": NOW,
+                            "last_attempt_at": NOW,
+                            "counted": "yes"}}),
+            json.dumps({"version": 1, "save": SAVE,
+                        "pending_crash": {
+                            "signature": "x", "first_seen_at": NOW,
+                            "last_attempt_at": NOW, "counted": True,
+                            "restored_backup": 123,
+                            "restored_sav_mtime_ns": None,
+                            "restored_sav_size": None}}),
+            json.dumps({"version": 1, "save": SAVE,
+                        "pending_crash": {
+                            "signature": "x", "first_seen_at": NOW,
+                            "last_attempt_at": NOW, "counted": True,
+                            "restored_backup": None,
+                            "restored_sav_mtime_ns": 123,
+                            "restored_sav_size": None}}),
+            json.dumps({"version": 1, "save": SAVE,
+                        "last_handled_crash_signature": ""}),
+        )
+        for doc in bad_docs:
+            with self.subTest(doc=doc[:40]):
+                path.write_text(doc)
+                _, error = fw.Continuity.load(path, SAVE)
+                self.assertIsNotNone(error)
+
+    def test_missing_file_is_fresh_not_error(self):
+        loaded, error = fw.Continuity.load(
+            fw.continuity_path(self.tmp, SAVE), SAVE)
+        self.assertIsNone(error)
+        self.assertIsNone(loaded.last_live_at)
+        self.assertIsNone(loaded.pending_crash)
+
+
+class TestLatestTickedRow(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def test_newest_ticked_row_ignores_unticked_rows(self):
+        db = _make_journal(self.tmp, [
+            (NOW - 100, 219000, "watcher_continuity", "last_tick"),
+            (NOW - 10, None, "daemon_stopped", "graceful"),
+            (NOW, None, "fort_resurrected", "by watcher"),
+        ])
+        row = fw.latest_ticked_journal_row(db)
+        self.assertEqual(row, {"at": NOW - 100, "tick": 219000})
+
+    def test_no_journal_or_no_ticked_rows_is_none(self):
+        self.assertIsNone(
+            fw.latest_ticked_journal_row(self.tmp / "nope.db"))
+        db = _make_journal(self.tmp, [
+            (NOW, None, "daemon_started", "x")])
+        self.assertIsNone(fw.latest_ticked_journal_row(db))
+
+    def test_malformed_row_raises(self):
+        db = _make_journal(self.tmp, [
+            (NOW, "not-a-tick", "watcher_continuity", "x")])
+        with self.assertRaises(ValueError):
+            fw.latest_ticked_journal_row(db)
+
+
+class TestDecideCrash(unittest.TestCase):
+    def test_first_crash_restarts_and_counts(self):
+        state = fr.ResurrectionState(save=SAVE)
+        action, kind, detail, new = fw.decide_crash(
+            state, "crash:x", False, NOW)
+        self.assertEqual(action, "restart")
+        self.assertEqual(kind, fr.JOURNAL_RESURRECTED)
+        self.assertEqual(new.resurrections, 1)
+        self.assertIn("1/3", detail)
+
+    def test_already_counted_retry_does_not_recount(self):
+        state = fr.ResurrectionState(save=SAVE, resurrections=1)
+        _, _, _, new = fw.decide_crash(state, "crash:x", True, NOW)
+        self.assertEqual(new.resurrections, 1)
+
+    def test_retry_allowed_at_max(self):
+        # A retry of an already-counted fall is allowed even at
+        # the max: it was counted when it first fired.
+        state = fr.ResurrectionState(save=SAVE, resurrections=3)
+        action, _, _, new = fw.decide_crash(state, "crash:x", True,
+                                            NOW)
+        self.assertEqual(action, "restart")
+        self.assertEqual(new.resurrections, 3)
+
+    def test_fourth_fall_trips_guard(self):
+        state = fr.ResurrectionState(save=SAVE, resurrections=3)
+        action, kind, detail, new = fw.decide_crash(
+            state, "crash:x", False, NOW)
+        self.assertEqual(action, "guard_trip")
+        self.assertEqual(kind, fr.JOURNAL_GUARD)
+        self.assertTrue(new.guard_tripped)
+        self.assertIn("fort_watch.py reset", detail)
+
+    def test_guarded_skips_silently(self):
+        state = fr.ResurrectionState(save=SAVE, resurrections=3,
+                                     guard_tripped=True,
+                                     guard_tripped_at=NOW)
+        action, kind, detail, new = fw.decide_crash(
+            state, "crash:x", False, NOW)
+        self.assertEqual((action, kind, detail), ("skip_guarded",
+                                                  None, None))
+        self.assertTrue(new.guard_tripped)
+
+    def test_bad_signature_raises(self):
+        state = fr.ResurrectionState(save=SAVE)
+        for bad in ("", None, 123):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    fw.decide_crash(state, bad, False, NOW)
+
+
+class TestCrashTriggerPoll(unittest.TestCase):
+    """End-to-end poll_once tests for the VG-10 trigger."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _setup(self, unit_state="failed", df_alive=False,
+               base="dat_only", journal_at=NOW, **ctx_kw):
+        db = _live_journal(self.tmp, at=journal_at)
+        df_dir, save_dir = _make_save_tree(self.tmp, base=base)
+        _seed_state(self.tmp)
+        return db, df_dir, save_dir, ctx_kw
+
+    def test_failed_unit_dat_only_live_fort_restores(self):
+        db, df_dir, save_dir, _ = self._setup()
+        get, post = _healthy_http()
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True,
+                   http_get=get, http_post=post)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT])
+        self.assertEqual(state.resurrections, 1)
+        # Restored from the NEWEST dated backup, into the base.
+        self.assertEqual(
+            (save_dir / SAVE / "world.sav").read_bytes(),
+            b"new-backup")
+        self.assertEqual(len(list(save_dir.glob(f"{SAVE}-dead-*"))),
+                         1)
+        self.assertIn(fr.JOURNAL_RESURRECTED, _journal_kinds(db))
+        cont = _load_continuity(self.tmp)
+        self.assertIsNotNone(cont.last_handled_crash_signature)
+        self.assertIsNone(cont.pending_crash)
+        # Second poll: handled, no second restart.
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 1)
+        self.assertEqual(state.resurrections, 1)
+
+    def test_sustained_absent_under_active_unit_fires(self):
+        db, df_dir, save_dir, _ = self._setup(unit_state="active")
+        get, post = _healthy_http()
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "active",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True,
+                   http_get=get, http_post=post)
+        # First poll: absence just started, not sustained.
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [])
+        self.assertEqual(state.resurrections, 0)
+        # One poll interval later, DF still absent: sustained.
+        ctx._clock[0] += fr.POLL_INTERVAL_S
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 1)
+        self.assertEqual(state.resurrections, 1)
+
+    def test_deliberate_stop_never_resurrects(self):
+        db, df_dir, save_dir, _ = self._setup()
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "inactive",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [])
+        self.assertEqual(state.resurrections, 0)
+        # The fallen base is untouched: no restore, no aside.
+        self.assertEqual(
+            (save_dir / SAVE / "world.dat").read_bytes(),
+            b"fallen-world")
+        self.assertEqual(list(save_dir.glob(f"{SAVE}-dead-*")), [])
+
+    def test_deactivating_unit_never_fires(self):
+        db, df_dir, save_dir, _ = self._setup()
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "deactivating",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [])
+        self.assertEqual(state.resurrections, 0)
+
+    def test_unknown_unit_state_never_fires(self):
+        db, df_dir, save_dir, _ = self._setup()
+        restarts = []
+        for bad_state in (None, "banana", 123):
+            with self.subTest(bad_state=bad_state):
+                ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                           unit_state=lambda unit, s=bad_state: s,
+                           df_alive=lambda: False,
+                           restarter=lambda unit: restarts.append(
+                               unit) or True)
+                state = fw.poll_once(ctx)
+                self.assertEqual(restarts, [])
+                self.assertEqual(state.resurrections, 0)
+
+    def test_stale_last_live_never_fires(self):
+        db, df_dir, save_dir, _ = self._setup(
+            journal_at=NOW - fw.LIVE_WINDOW_S - 1)
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [])
+        self.assertEqual(state.resurrections, 0)
+
+    def test_loadable_base_never_fires(self):
+        db, df_dir, save_dir, _ = self._setup(base="loadable")
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [])
+        self.assertEqual(state.resurrections, 0)
+
+    def test_no_backup_logs_loudly_without_restart_or_count(self):
+        db = _live_journal(self.tmp)
+        df_dir, save_dir = _make_save_tree(self.tmp, backups=())
+        _seed_state(self.tmp)
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [])
+        self.assertEqual(state.resurrections, 0)
+        self.assertIn(fr.JOURNAL_FAILED, _journal_kinds(db))
+        # Marked handled: the next poll does not log it again.
+        kinds_before = _journal_kinds(db)
+        state = fw.poll_once(ctx)
+        self.assertEqual(_journal_kinds(db), kinds_before)
+        self.assertEqual(restarts, [])
+
+    def test_guard_trips_at_three_and_escalates(self):
+        db, df_dir, save_dir, _ = self._setup()
+        _seed_state(self.tmp, resurrections=3)
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [])
+        self.assertTrue(state.guard_tripped)
+        self.assertEqual(_journal_kinds(db).count(fr.JOURNAL_GUARD),
+                         1)
+        # Later polls: guarded, no second guard event.
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [])
+        self.assertEqual(_journal_kinds(db).count(fr.JOURNAL_GUARD),
+                         1)
+
+    def test_restart_failure_retries_after_backoff_without_recount(self):
+        db, df_dir, save_dir, _ = self._setup()
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or False)
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 1)
+        self.assertEqual(state.resurrections, 1)
+        # Within the backoff: no retry.
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 1)
+        # After the backoff: restart-only retry (the restore
+        # already landed — no second aside folder), still one
+        # resurrection.
+        ctx._clock[0] += fr.RETRY_BACKOFF_S + 1
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 2)
+        self.assertEqual(state.resurrections, 1)
+        self.assertEqual(len(list(save_dir.glob(f"{SAVE}-dead-*"))),
+                         1)
+
+    def test_retry_skipped_when_base_no_longer_matches_restore(self):
+        db, df_dir, save_dir, _ = self._setup()
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or False)
+        fw.poll_once(ctx)  # restore lands, restart fails
+        self.assertEqual(len(restarts), 1)
+        # Someone loads a different save into the base: the
+        # pending retry must not restart a stranger's fort.
+        (save_dir / SAVE / "world.sav").write_bytes(b"other-save")
+        ctx._clock[0] += fr.RETRY_BACKOFF_S + 1
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 1)
+        self.assertEqual(state.resurrections, 1)
+
+    def test_recovery_failure_after_restore_retries_restart_only(self):
+        db, df_dir, save_dir, _ = self._setup()
+        restarts = []
+        # Health never reports DF reachable: recovery times out.
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True,
+                   http_get=lambda *a, **k: (
+                       200, {"df_reachable": False}),
+                   http_post=lambda *a, **k: (404, None))
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 1)
+        self.assertEqual(state.resurrections, 1)
+        # After the backoff the retry restarts only: still one
+        # aside folder, still one resurrection.
+        ctx._clock[0] += fr.RETRY_BACKOFF_S + 1
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 2)
+        self.assertEqual(state.resurrections, 1)
+        self.assertEqual(len(list(save_dir.glob(f"{SAVE}-dead-*"))),
+                         1)
+
+    def test_drink_below_floor_pauses_loudly_without_loop(self):
+        db, df_dir, save_dir, _ = self._setup()
+        get, post = _healthy_http(drink=5, paused=True)
+        resumes = []
+        restarts = []
+
+        def _post(url, token=None, timeout=10):
+            if url.endswith("/v1/control/daemon/resume"):
+                resumes.append(url)
+            return post(url, token, timeout)
+
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True,
+                   http_get=get, http_post=_post)
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 1)
+        self.assertEqual(state.resurrections, 1)
+        # The loop was NOT resumed (the fort stays paused) and
+        # the failure is journaled.
+        self.assertEqual(resumes, [])
+        self.assertIn(fr.JOURNAL_FAILED, _journal_kinds(db))
+        # Marked handled: no restore loop on the next poll.
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 1)
+        self.assertEqual(state.resurrections, 1)
+
+    def test_unpaused_after_restore_is_a_guard_failure(self):
+        db, df_dir, save_dir, _ = self._setup()
+        get, post = _healthy_http(drink=25, paused=False)
+        resumes = []
+
+        def _post(url, token=None, timeout=10):
+            if url.endswith("/v1/control/daemon/resume"):
+                resumes.append(url)
+            return post(url, token, timeout)
+
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   http_get=get, http_post=_post)
+        state = fw.poll_once(ctx)
+        self.assertEqual(resumes, [])
+        self.assertEqual(state.resurrections, 1)
+        self.assertIn(fr.JOURNAL_FAILED, _journal_kinds(db))
+
+    def test_game_over_path_still_works_unchanged(self):
+        db = _make_journal(self.tmp, [
+            (NOW, 2000, "game_over", "old fall")])
+        df_dir, save_dir = _make_save_tree(self.tmp)
+        get, post = _healthy_http()
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   http_get=get, http_post=post)
+        fw.poll_once(ctx)  # baseline
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "INSERT INTO daemon_events (at, tick, kind, detail) "
+            "VALUES (?, ?, ?, ?)",
+            (NOW + 1, 2100, "game_over", "new fall"))
+        conn.commit()
+        conn.close()
+        state = fw.poll_once(ctx)
+        self.assertEqual(state.resurrections, 1)
+        self.assertEqual(state.last_handled_event_id, 2)
+
+    def test_game_over_failure_escalates_to_crash_restore_once(self):
+        # The blind game_over reload fails (DF is dead, the base
+        # is world.dat-only); the crash path takes over the SAME
+        # fall in the same poll, sharing the one count.
+        db = _make_journal(self.tmp, [
+            (NOW - 60, 219000, "watcher_continuity", "live"),
+            (NOW, 219017, "game_over", "fall")])
+        df_dir, save_dir = _make_save_tree(self.tmp)
+        _seed_state(self.tmp)
+        get, post = _healthy_http()
+        calls = []
+
+        def _restarter(unit):
+            calls.append(unit)
+            return len(calls) > 1  # first (blind) fails, second ok
+
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=_restarter,
+                   http_get=get, http_post=post)
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(state.resurrections, 1)  # not 2
+        self.assertEqual(state.last_handled_event_id, 2)
+        self.assertIsNone(state.pending_event_id)
+        self.assertEqual(
+            (save_dir / SAVE / "world.sav").read_bytes(),
+            b"new-backup")
+
+    def test_reload_request_skips_crash_check(self):
+        db, df_dir, save_dir, _ = self._setup()
+        req = self.tmp / "reload-request"
+        req.write_text("python scripts/reload_fort.py region2 --exact")
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   reload_request=req,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [])
+        self.assertEqual(state.resurrections, 0)
+
+    def test_unconfigured_context_never_runs_crash_check(self):
+        # A default-constructed context (no df-dir) must never
+        # observe the live save dir or unit.
+        db = _live_journal(self.tmp)
+        _seed_state(self.tmp)
+        restarts = []
+        ctx = fw.WatchContext(
+            state_dir=self.tmp, save=SAVE, journal_db=db,
+            now=lambda: NOW, sleep=lambda s: None,
+            restarter=lambda unit: restarts.append(unit) or True,
+            unit_state=lambda unit: "failed",
+            df_alive=lambda: False,
+            http_get=lambda *a, **k: (404, None),
+            http_post=lambda *a, **k: (404, None))
+        self.assertFalse(ctx.crash_configured)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [])
+        self.assertEqual(state.resurrections, 0)
+
+    def test_status_reports_crash_inputs(self):
+        import io
+        from contextlib import redirect_stdout
+        db, df_dir, save_dir, _ = self._setup()
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(fw.cmd_status(ctx), 0)
+        out = json.loads(buf.getvalue())
+        crash = out["crash"]
+        self.assertEqual(crash["base_save_state"], "dat_only")
+        self.assertEqual(crash["newest_backup"],
+                         f"{SAVE}-00129-07-03")
+        self.assertEqual(crash["df_unit_state"], "failed")
+
+
+class TestVerifyPostRestoreGuards(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _ctx_for(self, get):
+        now = [NOW]
+
+        def _now():
+            return now[0]
+
+        def _sleep(seconds):
+            now[0] += seconds
+
+        ctx = fw.WatchContext(
+            state_dir=self.tmp, save=SAVE,
+            journal_db=self.tmp / "journal.db",
+            now=_now, sleep=_sleep, http_get=get,
+            http_post=lambda *a, **k: (404, None))
+        ctx._clock = now
+        return ctx
+
+    def test_guards_pass(self):
+        get, _ = _healthy_http(drink=25, paused=True)
+        ctx = self._ctx_for(get)
+        ok, reason = fw.verify_post_restore_guards(
+            ctx, NOW + fr.RECOVERY_TIMEOUT_S)
+        self.assertEqual((ok, reason), (True, ""))
+
+    def test_not_paused_fails_fast(self):
+        get, _ = _healthy_http(drink=25, paused=False)
+        ctx = self._ctx_for(get)
+        ok, reason = fw.verify_post_restore_guards(
+            ctx, NOW + fr.RECOVERY_TIMEOUT_S)
+        self.assertEqual((ok, reason), (False, "not_paused"))
+        # No polling: the fake clock did not advance.
+        self.assertEqual(ctx._clock[0], NOW)
+
+    def test_drink_low_fails_fast(self):
+        get, _ = _healthy_http(drink=9, paused=True)
+        ctx = self._ctx_for(get)
+        ok, reason = fw.verify_post_restore_guards(
+            ctx, NOW + fr.RECOVERY_TIMEOUT_S)
+        self.assertEqual((ok, reason), (False, "drink_low"))
+        self.assertEqual(ctx._clock[0], NOW)
+
+    def test_unreadable_status_times_out(self):
+        ctx = self._ctx_for(lambda *a, **k: (404, None))
+        ok, reason = fw.verify_post_restore_guards(
+            ctx, NOW + fr.RECOVERY_TIMEOUT_S)
+        self.assertEqual((ok, reason), (False, "status_timeout"))
+
+
+class TestUnitHelpers(unittest.TestCase):
+    def test_unit_active_state_parses_show_output(self):
+        with mock.patch("subprocess.run") as run:
+            run.return_value = mock.Mock(
+                returncode=0, stdout="failed\n", stderr="")
+            self.assertEqual(fw.unit_active_state("u"), "failed")
+
+    def test_unit_active_state_malformed_table(self):
+        cases = (
+            mock.Mock(returncode=1, stdout="failed\n", stderr=""),
+            mock.Mock(returncode=0, stdout="", stderr=""),
+            mock.Mock(returncode=0, stdout="a\nb\n", stderr=""),
+        )
+        for proc in cases:
+            with self.subTest(proc=proc):
+                with mock.patch("subprocess.run",
+                                return_value=proc):
+                    self.assertIsNone(fw.unit_active_state("u"))
+        with mock.patch("subprocess.run",
+                        side_effect=OSError("no systemctl")):
+            self.assertIsNone(fw.unit_active_state("u"))
+
+    def test_reset_failed_unit(self):
+        with mock.patch("subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="",
+                                         stderr="")
+            self.assertTrue(fw.reset_failed_unit("u"))
+            run.assert_called_once()
+            args = run.call_args[0][0]
+            self.assertEqual(args[:2], ["systemctl", "reset-failed"])
+        with mock.patch("subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=1, stdout="",
+                                         stderr="nope")
+            self.assertFalse(fw.reset_failed_unit("u"))
+
+    def test_default_df_alive_unknown_without_run_df(self):
+        self.assertIsNone(fw.default_df_alive(None))
+
+
+if __name__ == "__main__":
+    unittest.main()

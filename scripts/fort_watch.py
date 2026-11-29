@@ -41,6 +41,30 @@ Eval runs: stop the watcher unit first (``systemctl stop
 urist-fort-watch.service``). An eval anchor fall must not be
 resurrected or counted against the pinned save. The watcher also
 skips any poll while a reload-request file exists (backstop).
+
+Second trigger (VG-10): the ``game_over`` path is blind when DF
+dies WITH the daemon — a fall followed by a map-unload abort, or
+a DF crash, kills the RPC before the daemon can journal
+``game_over`` (proven live 2026-11-29 23:09:54-23:10:12 UTC: the
+fort fell, DF died, the daemon stopped via ``Requires=``, no
+``game_over`` was ever written, and ``urist-df-main`` loop-failed
+20 times on ``load-save: Can't find save`` because the base
+folder held ``world.dat`` but no ``world.sav`` — DF renames
+``world.sav`` to ``world.dat`` on load). So the watcher also
+fires on DF-death evidence from its OWN observations (never the
+daemon's journal, which may be dead): the df-main unit
+``failed`` (or DF absent for a full poll interval while the unit
+claims active/activating), PLUS the base save ``world.dat``-only,
+PLUS a last known live fort (newest ticked journal row within
+24 h). It then restores the base folder from the newest dated
+backup (the coordinator's proven manual pattern), never loads a
+backup folder as-is, and verifies the post-load guards (game
+paused; drink >= 10) before declaring success. A deliberate
+``systemctl stop`` leaves the unit ``inactive``, never
+``failed``, and never sustains DF-absent under an active unit —
+so it never fires. The N=3 resurrection guard is shared with
+the ``game_over`` path: both paths count against the same
+``ResurrectionState``.
 """
 
 from __future__ import annotations
@@ -49,6 +73,9 @@ import argparse
 import fcntl
 import json
 import os
+import re
+import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -62,9 +89,53 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import fort_reload as fr  # noqa: E402
 
+# run_df.py owns the (process name, cwd) identification of the DF
+# this watcher watches; reuse it rather than duplicating the
+# /proc scan. It is stdlib-only at import time (reload_fort is
+# imported lazily inside its main()), so this does not pull the
+# daemon's import chain into the watchdog. Unavailable -> the
+# DF-alive check degrades to "unknown" and the sustained-absent
+# trigger simply cannot fire (the unit-failed trigger is
+# unaffected).
+try:
+    sys.path.insert(0, str(Path(__file__).resolve().parent
+                           / "supervisor"))
+    import run_df as _run_df  # noqa: E402
+except Exception:  # noqa: BLE001 - optional, degrades gracefully
+    _run_df = None
+
 DEFAULT_BASE_URL = "http://127.0.0.1:8765"
 DEFAULT_RELOAD_REQUEST = (
     Path.home() / ".config" / "df-agent-harness" / "reload-request")
+
+#: Post-restore drink floor (mirrors reload_fort.py GUARD 2: a
+#: save below this is refused, never silently handed to a run).
+DRINK_FLOOR = 10
+#: How recent the last known live fort must be for the crash
+#: trigger to fire. The daemon stops writing ticked journal rows
+#: the moment it dies, so the newest ticked row freezes at the
+#: fall; older than this, the crash is stale and needs a human.
+LIVE_WINDOW_S = 24 * 3600
+#: Continuity-file (the watcher's own liveness record) format
+#: version and per-save filename prefix.
+CONTINUITY_VERSION = 1
+CONTINUITY_FILENAME_PREFIX = "fort-watch-continuity-"
+#: Dated AUTOBACKUP folders: <base>-YYYYY-MM-DD (same rule as
+#: reload_fort.py's _DATE_RE, duplicated so the watcher stays
+#: import-independent of reload_fort).
+_DATE_RE = re.compile(r"^(.+)-(\d{5})-(\d{2})-(\d{2})$")
+
+
+def default_df_dir() -> Path:
+    """The DF install dir this repo's stack runs from
+    (``third_party/df_47_05`` under the repo root)."""
+    return (Path(__file__).resolve().parent.parent
+            / "third_party" / "df_47_05")
+
+
+def default_harness_root() -> Path:
+    """The repo root (holds ``logs/df-crashes/``)."""
+    return Path(__file__).resolve().parent.parent
 
 
 def default_state_dir() -> Path:
@@ -98,6 +169,18 @@ class WatchContext:
     reload_request: Path = DEFAULT_RELOAD_REQUEST
     journal_db: Optional[Path] = None
     token: Optional[str] = None
+    # Crash-trigger (VG-10) configuration. ``df_dir``/``save_dir``
+    # are None by default: the crash trigger is OFF unless the
+    # caller configures it (main() always does, from the repo
+    # layout or --df-dir/--save-dir). A default-constructed
+    # context — e.g. the LP-19 game_over tests — must never
+    # observe the live save dir or the live unit and act on it.
+    df_dir: Optional[Path] = None
+    save_dir: Optional[Path] = None
+    harness_root: Optional[Path] = None
+    unit_state: Callable[[str], Any] = None  # type: ignore[assignment]
+    unit_resetter: Callable[[str], bool] = None  # type: ignore[assignment]
+    df_alive: Callable[[], Any] = None  # type: ignore[assignment]
     now: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
     restarter: Callable[..., bool] = None  # type: ignore[assignment]
@@ -109,6 +192,22 @@ class WatchContext:
             self.journal_db = self.state_dir / "journal.db"
         if self.restarter is None:
             self.restarter = restart_df_unit
+        if self.harness_root is None:
+            self.harness_root = default_harness_root()
+        if self.save_dir is None and self.df_dir is not None:
+            self.save_dir = Path(self.df_dir) / "data" / "save"
+        if self.unit_state is None:
+            self.unit_state = unit_active_state
+        if self.unit_resetter is None:
+            self.unit_resetter = reset_failed_unit
+        if self.df_alive is None:
+            self.df_alive = lambda: default_df_alive(self.df_dir)
+
+    @property
+    def crash_configured(self) -> bool:
+        """True when the crash trigger has a DF/save dir to
+        observe. False for a default-constructed context."""
+        return self.df_dir is not None and self.save_dir is not None
 
 
 def _read_token(state_dir: Path) -> Optional[str]:
@@ -142,6 +241,519 @@ def restart_df_unit(unit: str,
     return True
 
 
+def unit_active_state(unit: str, timeout: float = 15) -> Optional[str]:
+    """``systemctl show <unit> --property=ActiveState --value``.
+
+    Returns the state (``active``, ``inactive``, ``failed``,
+    ``activating``, ``deactivating``, ...) or None when it cannot
+    be determined (no systemd, unknown unit, timeout, empty or
+    multi-line output). Never raises: an unknown unit state is
+    "no crash evidence", not a crash. Silent on failure — the
+    ``status`` command surfaces the state (or "unknown") for an
+    operator, and a failed lookup must not spam the journal
+    every poll."""
+    try:
+        proc = subprocess.run(
+            ["systemctl", "show", unit, "--property=ActiveState",
+             "--value"], timeout=timeout, capture_output=True,
+            text=True)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode != 0:
+        return None
+    state = (proc.stdout or "").strip()
+    if not state or "\n" in state:
+        return None
+    return state
+
+
+def reset_failed_unit(unit: str, timeout: float = 30) -> bool:
+    """``systemctl reset-failed <unit>`` (best-effort). A
+    start-limit-hit unit refuses new starts until its failure
+    state is cleared — the coordinator's proven manual pattern
+    is reset-failed THEN start, so the crash path does the same
+    before its restart. True on exit 0; any failure is False,
+    never an exception (the caller still attempts the restart).
+    """
+    try:
+        proc = subprocess.run(["systemctl", "reset-failed", unit],
+                              timeout=timeout, capture_output=True,
+                              text=True)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        _log(f"systemctl reset-failed {unit} failed: {exc}")
+        return False
+    if proc.returncode != 0:
+        _log(f"systemctl reset-failed {unit} exited "
+             f"{proc.returncode}: {(proc.stderr or '').strip()}")
+        return False
+    return True
+
+
+def default_df_alive(df_dir: Optional[Path]) -> Optional[bool]:
+    """True when a Dwarf_Fortress process has ``df_dir`` as its
+    cwd (via run_df.find_df_pid), False when none does, None
+    when the check is unavailable (run_df unimportable, no
+    df_dir, or /proc unreadable). None means "unknown", never
+    "dead": only a positive False feeds the sustained-absent
+    trigger."""
+    if df_dir is None or _run_df is None:
+        return None
+    try:
+        return _run_df.find_df_pid(Path(df_dir)) is not None
+    except Exception:  # noqa: BLE001 - degrades to unknown
+        return None
+
+
+def latest_ticked_journal_row(
+        journal_db: Path) -> Optional[dict[str, Any]]:
+    """The newest journal row that carries a game tick
+    (``at``, ``tick``), or None when there is none (or no
+    journal DB). The daemon writes ticked rows (notably
+    ``watcher_continuity`` with the last live tick) while the
+    fort lives and stops the moment it dies, so this freezes at
+    the fall — it is the watcher's "last known live fort" and
+    needs no live daemon. A malformed row raises ValueError
+    (loud, like the game_over reader); a corrupt DB raises
+    sqlite3.DatabaseError. Un-ticked rows (``daemon_started``,
+    the watcher's own appends) prove the daemon ran, not that a
+    fort was live, so they are ignored."""
+    if not Path(journal_db).exists():
+        return None
+    conn = sqlite3.connect(f"file:{Path(journal_db)}?mode=ro",
+                           uri=True, timeout=10)
+    try:
+        row = conn.execute(
+            "SELECT at, tick FROM daemon_events WHERE tick IS NOT "
+            "NULL ORDER BY id DESC LIMIT 1").fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    at, tick = row
+    if isinstance(at, bool) or not isinstance(at, (int, float)):
+        raise ValueError(
+            f"malformed journal row: at must be a number, got "
+            f"{at!r}")
+    if isinstance(tick, bool) or not isinstance(tick, int):
+        raise ValueError(
+            f"malformed journal row: tick must be an int, got "
+            f"{tick!r}")
+    return {"at": float(at), "tick": tick}
+
+
+def base_save_state(save_dir: Path, save: str) -> str:
+    """State of the pinned base save folder, by its files:
+
+    - ``"dat_only"`` — ``world.dat`` present, no ``world.sav``:
+      the fort was loaded when DF died (DF renames
+      ``world.sav`` to ``world.dat`` on load) and nothing
+      saved it back. This is the fall/crash signature.
+    - ``"loadable"`` — ``world.sav`` present (a blind
+      ``load-save`` could work; the crash path must not fire).
+    - ``"missing"`` — neither file (the base folder is gone or
+      empty; same as ``dat_only`` with nothing to preserve).
+    - ``"both"`` — both present (should not happen; treated as
+      loadable — a load could work — so the crash path does not
+      fire).
+
+    Raises ValueError on a bad save name."""
+    fr.validate_save_name(save)
+    base = Path(save_dir) / save
+    has_dat = (base / "world.dat").is_file()
+    has_sav = (base / "world.sav").is_file()
+    if has_dat and not has_sav:
+        return "dat_only"
+    if has_sav and not has_dat:
+        return "loadable"
+    if has_dat and has_sav:
+        return "both"
+    return "missing"
+
+
+def newest_dated_backup(save_dir: Path, save: str) -> Optional[str]:
+    """Newest dated autobackup folder for ``save`` — a folder
+    named ``<save>-YYYYY-MM-DD`` holding a ``world.sav``,
+    newest by the in-game date in the suffix, NOT by mtime
+    (same rule as reload_fort.resolve_save; mtime is
+    unreliable after a copy). Returns the folder name, or None
+    when no dated backup with a ``world.sav`` exists. Raises
+    ValueError on a bad save name."""
+    fr.validate_save_name(save)
+    if not Path(save_dir).is_dir():
+        return None
+    best: Optional[tuple[tuple[int, int, int], str]] = None
+    for entry in sorted(Path(save_dir).iterdir()):
+        if not entry.is_dir():
+            continue
+        m = _DATE_RE.match(entry.name)
+        if not m or m.group(1) != save:
+            continue
+        if not (entry / "world.sav").is_file():
+            continue
+        date = (int(m.group(2)), int(m.group(3)), int(m.group(4)))
+        if best is None or date > best[0]:
+            best = (date, entry.name)
+    return best[1] if best else None
+
+
+def crash_signature(save: str, save_dir: Path,
+                    last_live_tick: Optional[int]) -> str:
+    """Fingerprint of one crash, stable while unrestored: the
+    fallen ``world.dat``'s mtime/size plus the last live tick.
+    A retry of the same crash (same unrestored base, same frozen
+    journal) has the same signature and must not count again;
+    a new crash (different base state or tick) differs. The
+    journal's max id is deliberately NOT part of it: the
+    watcher's own failure appends would change it and turn a
+    retry into a "new" crash."""
+    base = Path(save_dir) / save
+    dat = base / "world.dat"
+    try:
+        st = dat.stat()
+        mtime_ns, size = st.st_mtime_ns, st.st_size
+    except OSError:
+        mtime_ns, size = 0, 0
+    return f"crash:{save}:{mtime_ns}:{size}:{last_live_tick}"
+
+
+def preserve_crash_evidence(df_dir: Path,
+                            harness_root: Path) -> list[str]:
+    """Copy DF's log streams aside BEFORE killing/relaunching
+    DF — the same evidence reload_fort.preserve_crash_evidence
+    saves, in the same place (``logs/df-crashes/*-<UTC ts>.log``)
+    and the same names. Duplicated (not imported) so the
+    watcher stays import-independent of reload_fort, which
+    pulls the harness/DFHack chain at import time; keep the two
+    in sync if either changes. Returns the copied basenames.
+    Never raises: evidence must never block a restore."""
+    copied: list[str] = []
+    try:
+        crash_dir = Path(harness_root) / "logs" / "df-crashes"
+        crash_dir.mkdir(parents=True, exist_ok=True)
+        ts = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+        for name in ("stderr.log", "stdout.log"):
+            src = Path(df_dir) / name
+            if src.is_file() and src.stat().st_size > 0:
+                shutil.copy2(src, crash_dir / f"{name[:-4]}-{ts}.log")
+                copied.append(f"{name[:-4]}-{ts}.log")
+        dfhack_log = Path(harness_root) / "logs" / "dfhack.log"
+        if dfhack_log.is_file() and dfhack_log.stat().st_size > 0:
+            shutil.copy2(dfhack_log, crash_dir / f"dfhack-{ts}.log")
+            copied.append(f"dfhack-{ts}.log")
+    except Exception as exc:  # noqa: BLE001 - never block a restore
+        _log(f"crash evidence preservation failed (continuing): "
+             f"{exc}")
+    return copied
+
+
+def restore_base_from_newest_backup(
+        save_dir: Path, save: str, now: Optional[float] = None
+        ) -> tuple[Optional[str], Optional[str]]:
+    """Restore the pinned base folder from its newest dated
+    backup — the coordinator's proven manual pattern (4th time
+    2026-11-29): preserve the fallen save aside, then copy the
+    backup into the base folder. The supervisor pin keeps
+    pointing at the base folder; a backup folder is NEVER
+    loaded as-is (its autosaves would overwrite the only good
+    copy). Returns ``(backup_folder, None)`` on success or
+    ``(None, error)`` on failure. The aside folder is
+    ``<save>-dead-<UTC ts>`` (UTC wall time — the watcher
+    cannot know the fallen save's in-game date; the manual
+    pattern used the in-game date, e.g.
+    ``region2-00125-04-12-dead-00129-07-15``). A failed copy
+    rolls the aside folder back into place, so the base is
+    never left half-restored."""
+    fr.validate_save_name(save)
+    base = Path(save_dir) / save
+    state = base_save_state(save_dir, save)
+    if state not in ("dat_only", "missing"):
+        return None, (f"base save {save} is {state}, not "
+                      f"world.dat-only; refusing to restore over it")
+    backup = newest_dated_backup(save_dir, save)
+    if backup is None:
+        return None, (f"no dated backup with world.sav for {save}")
+    aside = None
+    if state == "dat_only":
+        ts = time.strftime("%Y%m%d-%H%M%S",
+                           time.gmtime(now if now is not None
+                                       else time.time()))
+        aside = Path(save_dir) / f"{save}-dead-{ts}"
+        n = 2
+        while aside.exists():
+            aside = Path(save_dir) / f"{save}-dead-{ts}-{n}"
+            n += 1
+        try:
+            shutil.move(str(base), str(aside))
+        except OSError as exc:
+            return None, (f"could not preserve fallen save aside "
+                          f"({base} -> {aside}): {exc}")
+    try:
+        shutil.copytree(str(Path(save_dir) / backup), str(base))
+    except OSError as exc:
+        if aside is not None:
+            try:
+                shutil.move(str(aside), str(base))
+            except OSError:
+                # The base folder is gone, but the fallen save
+                # survives aside — say so plainly, so the
+                # operator knows exactly where to recover from.
+                return None, (
+                    f"could not copy backup {backup} into {base}: "
+                    f"{exc}; AND the rollback failed — the base "
+                    f"folder is gone, the fallen save survives "
+                    f"aside at {aside}")
+        return None, (f"could not copy backup {backup} into "
+                      f"{base}: {exc}")
+    return backup, None
+
+
+def continuity_path(state_dir: Path | str, save: str) -> Path:
+    """Continuity-file path for a save (per-save, like the
+    resurrection state file)."""
+    return Path(state_dir) / (
+        CONTINUITY_FILENAME_PREFIX + fr.validate_save_name(save)
+        + ".json")
+
+
+@dataclass(frozen=True)
+class Continuity:
+    """The watcher's own liveness record for one save: the last
+    live fort it observed, whether DF has been absent, and
+    which DF-death crashes it already handled or has pending.
+
+    This file — NOT the daemon's journal — is the crash
+    trigger's memory of "the fort was live". The daemon may be
+    dead (that is the point of the trigger), so nothing the
+    daemon wrote after the fall can be trusted, and nothing in
+    memory survives a watcher restart. It lives in the daemon
+    state dir (survives restarts and VM replacements, like the
+    resurrection state file).
+    """
+    version: int = CONTINUITY_VERSION
+    save: str = fr.DEFAULT_SAVE
+    last_live_at: Optional[float] = None
+    last_live_tick: Optional[int] = None
+    df_absent_since: Optional[float] = None
+    pending_crash: Optional[dict[str, Any]] = None
+    last_handled_crash_signature: Optional[str] = None
+    last_handled_crash_at: Optional[float] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "save": self.save,
+            "last_live_at": self.last_live_at,
+            "last_live_tick": self.last_live_tick,
+            "df_absent_since": self.df_absent_since,
+            "pending_crash": self.pending_crash,
+            "last_handled_crash_signature":
+                self.last_handled_crash_signature,
+            "last_handled_crash_at": self.last_handled_crash_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any, save: str) -> "Continuity":
+        """Strict parse: any wrong-typed field raises ValueError
+        and the caller starts fresh (reported), never silently
+        trusting a half-written file. A fresh file has no last
+        live fort, so the crash trigger cannot fire until one is
+        observed — the safe first-run behaviour."""
+        if not isinstance(data, dict):
+            raise ValueError("continuity must be a JSON object")
+        version = data.get("version")
+        if version != CONTINUITY_VERSION:
+            raise ValueError(
+                f"unsupported continuity version: {version!r}")
+        stored_save = data.get("save")
+        if stored_save != save:
+            raise ValueError(
+                f"continuity file is for save {stored_save!r}, not "
+                f"{save!r}")
+
+        def _float_or_none(key: str) -> Optional[float]:
+            val = data.get(key)
+            if val is None:
+                return None
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise ValueError(
+                    f"continuity {key} must be a number or null, "
+                    f"got {val!r}")
+            return float(val)
+
+        def _int_or_none(key: str) -> Optional[int]:
+            val = data.get(key)
+            if val is None:
+                return None
+            if isinstance(val, bool) or not isinstance(val, int):
+                raise ValueError(
+                    f"continuity {key} must be an int or null, "
+                    f"got {val!r}")
+            return val
+
+        pending = data.get("pending_crash")
+        if pending is not None:
+            if not isinstance(pending, dict):
+                raise ValueError(
+                    "continuity pending_crash must be an object or "
+                    f"null, got {pending!r}")
+            sig = pending.get("signature")
+            if not isinstance(sig, str) or not sig:
+                raise ValueError(
+                    "continuity pending_crash.signature must be a "
+                    f"non-empty str, got {sig!r}")
+            for key in ("first_seen_at", "last_attempt_at"):
+                val = pending.get(key)
+                if (isinstance(val, bool)
+                        or not isinstance(val, (int, float))):
+                    raise ValueError(
+                        "continuity pending_crash."
+                        f"{key} must be a number, got {val!r}")
+            if not isinstance(pending.get("counted"), bool):
+                raise ValueError(
+                    "continuity pending_crash.counted must be a "
+                    f"bool, got {pending.get('counted')!r}")
+            restored = pending.get("restored_backup")
+            if restored is not None and (
+                    not isinstance(restored, str) or not restored):
+                raise ValueError(
+                    "continuity pending_crash.restored_backup "
+                    "must be a non-empty str or null, got "
+                    f"{restored!r}")
+            restored_stat = {}
+            for key in ("restored_sav_mtime_ns",
+                        "restored_sav_size"):
+                val = pending.get(key)
+                if val is not None and (
+                        isinstance(val, bool)
+                        or not isinstance(val, int)):
+                    raise ValueError(
+                        "continuity pending_crash."
+                        f"{key} must be an int or null, got "
+                        f"{val!r}")
+                restored_stat[key] = val
+            if restored is None and (
+                    restored_stat["restored_sav_mtime_ns"] is not None
+                    or restored_stat["restored_sav_size"] is not None):
+                raise ValueError(
+                    "continuity pending_crash has a restored-save "
+                    "stat but no restored_backup")
+            pending = {
+                "signature": sig,
+                "first_seen_at": float(pending["first_seen_at"]),
+                "last_attempt_at": float(pending["last_attempt_at"]),
+                "counted": pending["counted"],
+                "restored_backup": restored,
+                "restored_sav_mtime_ns":
+                    restored_stat["restored_sav_mtime_ns"],
+                "restored_sav_size":
+                    restored_stat["restored_sav_size"],
+            }
+        handled_sig = data.get("last_handled_crash_signature")
+        if handled_sig is not None and (
+                not isinstance(handled_sig, str) or not handled_sig):
+            raise ValueError(
+                "continuity last_handled_crash_signature must be a "
+                f"non-empty str or null, got {handled_sig!r}")
+        return cls(
+            version=CONTINUITY_VERSION,
+            save=save,
+            last_live_at=_float_or_none("last_live_at"),
+            last_live_tick=_int_or_none("last_live_tick"),
+            df_absent_since=_float_or_none("df_absent_since"),
+            pending_crash=pending,
+            last_handled_crash_signature=handled_sig,
+            last_handled_crash_at=_float_or_none(
+                "last_handled_crash_at"),
+        )
+
+    @classmethod
+    def load(cls, path: Path | str,
+             save: str) -> tuple["Continuity", Optional[str]]:
+        """Load continuity, or a fresh record plus an error note
+        when the file is missing (note None — a first run is not
+        an error), corrupt, the wrong version, or for another
+        save."""
+        path = Path(path)
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return cls(save=save), None
+        except OSError as exc:
+            return cls(save=save), f"cannot read continuity file: {exc}"
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            return cls(save=save), f"corrupt continuity file (bad JSON): {exc}"
+        try:
+            return cls.from_dict(data, save), None
+        except ValueError as exc:
+            return cls(save=save), f"corrupt continuity file: {exc}"
+
+    def save_to(self, path: Path | str) -> None:
+        """Atomic save (temp file + rename in the same dir)."""
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(self.to_dict(), indent=2),
+                       encoding="utf-8")
+        tmp.replace(path)
+
+
+def decide_crash(state: fr.ResurrectionState, signature: str,
+                 already_counted: bool, now: float
+                 ) -> tuple[str, Optional[str], Optional[str],
+                            fr.ResurrectionState]:
+    """Decide what one DF-death crash does — the crash-path twin
+    of ``fr.decide``, against the SAME count and guard (the two
+    paths share one ``ResurrectionState``; a fall costs one
+    resurrection however it was detected).
+
+    Returns ``(action, journal_kind, journal_detail, new_state)``:
+    - ``"restart"`` — count below the max (or this fall was
+      already counted — by a pending ``game_over`` event, or by
+      a pending crash retry — so a retry does not count again):
+      restore and restart. ``last_handled_event_id`` /
+      ``pending_event_id`` are the ``game_over`` path's fields
+      and are left alone here; on success ``handle_crash``
+      advances them past a pending event for the same fall.
+    - ``"guard_trip"`` — this fall would exceed the max: trip
+      the guard, no restart. The detail names the save, the
+      count, the max, and the reset command.
+    - ``"skip_guarded"`` — the guard already tripped: no
+      restart, no new journal event (the trip was already
+      logged loudly once). Pure: returns a new state, never
+      mutates the input."""
+    if not isinstance(signature, str) or not signature:
+        raise ValueError(
+            f"crash signature must be a non-empty str, got "
+            f"{signature!r}")
+    if state.guard_tripped:
+        return ("skip_guarded", None, None, state)
+    if state.resurrections >= fr.MAX_RESURRECTIONS \
+            and not already_counted:
+        detail = (
+            f"fort_resurrection_guard: save {state.save} has fallen "
+            f"{state.resurrections + 1} times; max resurrections "
+            f"({fr.MAX_RESURRECTIONS}) reached — NOT restarting. "
+            f"The fort keeps dying from the same save; a human "
+            f"must look at why before it is resurrected again. "
+            f"Reset deliberately with: fort_watch.py reset --save "
+            f"{state.save}")
+        return ("guard_trip", fr.JOURNAL_GUARD, detail,
+                replace(state, guard_tripped=True,
+                        guard_tripped_at=now))
+    n = state.resurrections if already_counted \
+        else state.resurrections + 1
+    detail = (
+        f"resurrecting save {state.save} (resurrection {n}/"
+        f"{fr.MAX_RESURRECTIONS}) after DF-death crash "
+        f"{signature}"
+        + (" (retry)" if already_counted else ""))
+    return ("restart", fr.JOURNAL_RESURRECTED, detail,
+            replace(state, resurrections=n,
+                    last_restart_attempt_at=now))
+
+
 def _wait_for(ctx: WatchContext, label: str, check: Callable[[], bool],
               deadline: float) -> bool:
     """Poll ``check`` until True or the deadline. Any exception
@@ -158,7 +770,54 @@ def _wait_for(ctx: WatchContext, label: str, check: Callable[[], bool],
     return False
 
 
-def recover_after_restart(ctx: WatchContext) -> tuple[bool, str]:
+def verify_post_restore_guards(ctx: WatchContext,
+                               deadline: float
+                               ) -> tuple[bool, str]:
+    """Post-restore guards (VG-10): the game must be paused and
+    drink must be at or above the floor, read live from ``GET
+    /v1/status`` (which reports ``paused`` and ``drink``).
+
+    Returns ``(ok, reason)`` with reason one of ``""``,
+    ``"not_paused"``, ``"drink_low"``, ``"status_timeout"``.
+    A readable ``paused: false`` or ``drink < DRINK_FLOOR`` is
+    terminal — polling longer cannot change a fact about the
+    loaded save, so fail fast. An unreadable status (daemon
+    down, 503, malformed body) is transient and is retried
+    until the deadline."""
+    while ctx.now() < deadline:
+        try:
+            status, body = ctx.http_get(
+                f"{ctx.base_url}/v1/status", ctx.token, timeout=30)
+        except Exception as exc:  # noqa: BLE001 - transient
+            _log(f"post-restore guards: status read failed ({exc}); "
+                 f"retrying")
+            ctx.sleep(5)
+            continue
+        if status != 200 or not isinstance(body, dict):
+            ctx.sleep(5)
+            continue
+        paused = body.get("paused")
+        drink = body.get("drink")
+        if paused is False:
+            return False, "not_paused"
+        if isinstance(drink, bool) or not isinstance(drink, int):
+            ctx.sleep(5)
+            continue
+        if paused is True and drink >= DRINK_FLOOR:
+            _log(f"post-restore guards OK: paused, drink {drink} "
+                 f">= {DRINK_FLOOR}")
+            return True, ""
+        if drink < DRINK_FLOOR:
+            return False, "drink_low"
+        ctx.sleep(5)
+    _log("post-restore guards: timed out waiting for a readable "
+         "status")
+    return False, "status_timeout"
+
+
+def recover_after_restart(ctx: WatchContext,
+                          post_restore_guards: bool = False
+                          ) -> tuple[bool, str]:
     """Verify a restart actually brought the fort back, then
     resume the loop. Three gates, in order:
 
@@ -171,6 +830,11 @@ def recover_after_restart(ctx: WatchContext) -> tuple[bool, str]:
        endpoint, and it is the check AGENTS.md prescribes).
     3. ``POST /v1/control/daemon/resume`` + ``GET
        /v1/control/daemon`` shows ``loop_paused`` false.
+
+    With ``post_restore_guards`` (crash path only) there is an
+    extra gate between 2 and 3: ``GET /v1/status`` must show the
+    game paused and drink >= DRINK_FLOOR, before the loop is
+    resumed.
 
     Returns ``(ok, stage)`` where stage names the gate that
     failed ("" when all passed)."""
@@ -196,6 +860,20 @@ def recover_after_restart(ctx: WatchContext) -> tuple[bool, str]:
                      deadline):
         return False, "fort_loaded"
     _log("recovery: fort loaded (citizens > 0)")
+
+    if post_restore_guards:
+        # VG-10 crash path only: the restore replays from a
+        # backup, so verify the post-load guards (paused, drink
+        # floor) BEFORE resuming the loop. A guard failure here
+        # is terminal for this crash — the caller marks it
+        # handled (no retry: the same backup would fail the
+        # same guard) and leaves the fort paused, loudly logged.
+        ok, reason = verify_post_restore_guards(ctx, deadline)
+        if not ok:
+            _log(f"recovery: POST-RESTORE GUARD FAILED ({reason}) — "
+                 f"NOT resuming the loop; the fort is left paused "
+                 f"for a human to look at")
+            return False, "post_restore_guard"
 
     try:
         status, _ = ctx.http_post(
@@ -274,6 +952,370 @@ def handle_event(ctx: WatchContext, state: fr.ResurrectionState,
                    last_resurrected_at=ctx.now())
 
 
+def _update_continuity_observations(
+        ctx: WatchContext,
+        continuity: Continuity) -> Continuity:
+    """Refresh the continuity record from this poll's
+    observations (best-effort; any failure keeps the old
+    values, never raises):
+
+    - Last live fort: the newest ticked journal row (the daemon
+      stops writing them the moment it dies, so this freezes at
+      the fall). A newer row replaces the stored one; an older
+      or missing journal never moves it backwards.
+    - DF absence: when DF is positively absent while the unit
+      reports active/activating, record when the absence
+      started (first poll that saw it); when DF is alive, or
+      the unit is inactive/failed/deactivating, clear it. The
+      sustained-absent trigger needs the absence to span a full
+      poll interval — a healthy restart leaves DF absent for
+      seconds, never a whole interval.
+    Returns the (possibly new) continuity; the caller saves it
+    when it changed."""
+    new = continuity
+    try:
+        row = latest_ticked_journal_row(ctx.journal_db)
+    except Exception as exc:  # noqa: BLE001 - keep old values
+        _log(f"continuity: cannot read journal ({exc}); keeping "
+             f"last live fort as-is")
+        row = None
+    if row is not None:
+        if (new.last_live_at is None
+                or row["at"] > new.last_live_at):
+            new = replace(new, last_live_at=row["at"],
+                          last_live_tick=row["tick"])
+    try:
+        alive = ctx.df_alive()
+    except Exception:  # noqa: BLE001 - unknown, keep as-is
+        alive = None
+    try:
+        unit = ctx.unit_state(ctx.df_unit)
+    except Exception:  # noqa: BLE001 - unknown, keep as-is
+        unit = None
+    if not isinstance(unit, str):
+        unit = None
+    if alive is True or unit in ("inactive", "failed",
+                                "deactivating"):
+        if new.df_absent_since is not None:
+            new = replace(new, df_absent_since=None)
+    elif alive is False and unit in ("active", "activating"):
+        if new.df_absent_since is None:
+            new = replace(new, df_absent_since=ctx.now())
+    return new
+
+
+def _base_is_restored_copy(save_dir: Path, save: str,
+                           pending: dict[str, Any]) -> bool:
+    """True when the base folder's ``world.sav`` is still the
+    copy a previous attempt restored (same mtime_ns + size as
+    recorded right after that restore). This is what makes a
+    restart-only retry safe: it proves nobody has since loaded
+    a different save into the base folder — the retry restarts
+    the restore it already made, it never restarts a stranger's
+    fort. Any unreadable file, or a mismatch, is False."""
+    mtime_ns = pending.get("restored_sav_mtime_ns")
+    size = pending.get("restored_sav_size")
+    if mtime_ns is None or size is None:
+        return False
+    try:
+        st = (Path(save_dir) / save / "world.sav").stat()
+    except OSError:
+        return False
+    return (st.st_mtime_ns, st.st_size) == (mtime_ns, size)
+
+
+def detect_crash(ctx: WatchContext, state: fr.ResurrectionState,
+                 continuity: Continuity) -> Optional[dict[str, Any]]:
+    """Evaluate the DF-death crash trigger. Returns a crash dict
+    (``signature``, ``backup``, ``base_state``,
+    ``last_live_tick``, ``last_live_at``, ``unit_state``,
+    ``already_counted``, ``restored_already``) when ALL of these
+    hold, else None:
+
+    A. Restart-only retry of a pending resurrection whose
+       restore already landed: the unit is still ``failed``,
+       the backoff has elapsed, and the base folder is still
+       the restored copy (its ``world.sav`` stat matches the
+       one recorded at restore time). The fresh-crash trigger
+       below cannot see this case — the restore consumed it
+       (the base is loadable now) — so without this branch a
+       failed restart/recovery after a successful restore
+       would never be retried.
+    B. Fresh crash: death evidence (unit ``failed``, or DF
+       absent for a full poll interval under an
+       active/activating unit) PLUS the base save
+       ``world.dat``-only (or missing) PLUS the last known
+       live fort (newest ticked journal row) within
+       LIVE_WINDOW_S PLUS this crash signature not already
+       handled and not inside the retry backoff.
+
+    (Checked by the handler, not here:) a newest dated backup
+    exists — when it does not, this still returns a crash dict
+    with ``backup`` None, so the handler can log loudly once
+    and mark it handled instead of spamming every poll with a
+    crash it cannot fix.
+
+    ``already_counted`` is True when this fall was already
+    counted — a pending ``game_over`` event for the same fall,
+    or a pending crash retry — so a retry/restore does not
+    count as a second resurrection. Raises on a malformed
+    journal row (loud); a missing journal means no live fort
+    was ever observed, so no crash."""
+    if not ctx.crash_configured:
+        return None
+    now = ctx.now()
+    try:
+        unit = ctx.unit_state(ctx.df_unit)
+    except Exception:  # noqa: BLE001 - unknown unit state
+        unit = None
+    if not isinstance(unit, str):
+        return None
+    row = latest_ticked_journal_row(ctx.journal_db)
+    if row is None or now - row["at"] > LIVE_WINDOW_S:
+        return None
+    pending = continuity.pending_crash
+    if pending is not None and pending.get("restored_backup"):
+        # Branch A: the restore landed; only the restart or
+        # the recovery failed. Retry the restart alone, after
+        # the backoff, only while the unit is still failed and
+        # the base is still our restored copy.
+        if now - pending["last_attempt_at"] < fr.RETRY_BACKOFF_S:
+            return None
+        if unit == "failed" and _base_is_restored_copy(
+                ctx.save_dir, ctx.save, pending):
+            return {"signature": pending["signature"],
+                    "backup": pending["restored_backup"],
+                    "base_state": "loadable",
+                    "last_live_tick": row["tick"],
+                    "last_live_at": row["at"], "unit_state": unit,
+                    "already_counted": True,
+                    "restored_already": True,
+                    "restored_sav_mtime_ns":
+                        pending["restored_sav_mtime_ns"],
+                    "restored_sav_size":
+                        pending["restored_sav_size"]}
+        # The base is no longer our restore (something else
+        # intervened) — fall through: a fresh crash is
+        # evaluated on its own terms below, and the stale
+        # pending record simply never matches again.
+    failed = unit == "failed"
+    sustained_absent = (
+        unit in ("active", "activating")
+        and continuity.df_absent_since is not None
+        and now - continuity.df_absent_since >= ctx.poll_interval)
+    if not failed and not sustained_absent:
+        return None
+    base_state = base_save_state(ctx.save_dir, ctx.save)
+    if base_state not in ("dat_only", "missing"):
+        return None
+    signature = crash_signature(ctx.save, ctx.save_dir,
+                                row["tick"])
+    if signature == continuity.last_handled_crash_signature:
+        return None
+    already_counted = state.pending_event_id is not None
+    if pending is not None and pending["signature"] == signature:
+        if now - pending["last_attempt_at"] < fr.RETRY_BACKOFF_S:
+            _log(f"crash {signature}: restore failed recently; "
+                 f"backing off")
+            return None
+        already_counted = already_counted or bool(
+            pending["counted"])
+    backup = newest_dated_backup(ctx.save_dir, ctx.save)
+    return {"signature": signature, "backup": backup,
+            "base_state": base_state,
+            "last_live_tick": row["tick"],
+            "last_live_at": row["at"], "unit_state": unit,
+            "already_counted": already_counted,
+            "restored_already": False,
+            "restored_sav_mtime_ns": None,
+            "restored_sav_size": None}
+
+
+def handle_crash(ctx: WatchContext, state: fr.ResurrectionState,
+                 continuity: Continuity,
+                 crash: dict[str, Any]
+                 ) -> tuple[fr.ResurrectionState, Continuity]:
+    """Handle one detected DF-death crash. Returns the new
+    (resurrection state, continuity); the caller saves both.
+
+    Order (the proven manual pattern, automated): journal the
+    intent, preserve crash evidence, restore the base folder
+    from the newest dated backup, ``reset-failed`` the unit,
+    restart it, then verify the recovery INCLUDING the
+    post-restore guards (paused; drink floor) before resuming
+    the loop. A guard failure leaves the fort paused and the
+    crash handled (no retry — the same backup would fail the
+    same guard); any other failure records a pending crash for
+    a retry after the backoff, without counting again."""
+    now = ctx.now()
+    signature = crash["signature"]
+    handled = replace(
+        continuity, last_handled_crash_signature=signature,
+        last_handled_crash_at=now, pending_crash=None)
+    if crash["backup"] is None:
+        # No backup to restore from: nothing to count and no
+        # guard to trip — log loudly once, mark handled, and
+        # let a human pick a save. (Checked before decide_crash
+        # so a backup-less crash never spends a resurrection or
+        # trips the guard.)
+        _log(f"CRASH-NO-BACKUP save={state.save} unit="
+             f"{crash['unit_state']} base={crash['base_state']} "
+             f"last_live_tick={crash['last_live_tick']}: DF died "
+             f"with the daemon and there is NO dated backup to "
+             f"restore from — NOT restarting; a human must pick a "
+             f"save. No resurrection counted.")
+        fr.append_journal_event(
+            ctx.journal_db, fr.JOURNAL_FAILED,
+            f"fort_resurrection_failed: save {state.save} crashed "
+            f"(DF-death, {signature}) but no dated backup with "
+            f"world.sav exists; NOT restarting; a human must "
+            f"pick a save")
+        return state, handled
+    action, kind, detail, new_state = decide_crash(
+        state, signature, crash["already_counted"], now)
+    if action == "skip_guarded":
+        _log(f"crash {signature}: guard already tripped for "
+             f"{state.save}; no restart")
+        return new_state, handled
+    if action == "guard_trip":
+        _log(f"crash {signature}: GUARD TRIPPED for {state.save} "
+             f"— no restart")
+        if fr.append_journal_event(ctx.journal_db, kind, detail) is None:
+            _log("WARNING: could not write guard event to "
+                 "journal.db; the guard still holds in the state "
+                 "file")
+        return new_state, handled
+    # action == "restart"
+    backup = crash["backup"]
+    if crash["restored_already"]:
+        # The restore already landed on an earlier attempt;
+        # only the restart/recovery failed. Restart alone —
+        # re-restoring would needlessly rewind the base.
+        _log(f"crash {signature}: {detail}; base already "
+             f"restored from backup {backup}, restarting only")
+        restored = backup
+        restored_stat = (crash["restored_sav_mtime_ns"],
+                         crash["restored_sav_size"])
+    else:
+        _log(f"crash {signature}: {detail}; restoring from "
+             f"backup {backup}")
+        restored = None
+        restored_stat = (None, None)
+    if fr.append_journal_event(ctx.journal_db, kind, detail) is None:
+        _log("WARNING: could not write resurrection event to "
+             "journal.db; continuing with the restore")
+    copied = preserve_crash_evidence(ctx.df_dir, ctx.harness_root)
+    if copied:
+        _log(f"crash {signature}: crash evidence preserved "
+             f"({', '.join(copied)})")
+    if not crash["restored_already"]:
+        restored, error = restore_base_from_newest_backup(
+            ctx.save_dir, ctx.save, now=now)
+        if restored is None:
+            _log(f"crash {signature}: RESTORE FAILED ({error}); "
+                 f"will retry after the "
+                 f"{fr.RETRY_BACKOFF_S:.0f}s backoff")
+            fr.append_journal_event(
+                ctx.journal_db, fr.JOURNAL_FAILED,
+                f"resurrection of save {state.save} after DF-death "
+                f"crash {signature}: restore from backup failed "
+                f"({error}); retrying after backoff, count stays "
+                f"{new_state.resurrections}/{fr.MAX_RESURRECTIONS}")
+            return new_state, replace(
+                continuity,
+                pending_crash={"signature": signature,
+                               "first_seen_at": now,
+                               "last_attempt_at": now,
+                               "counted": True,
+                               "restored_backup": None,
+                               "restored_sav_mtime_ns": None,
+                               "restored_sav_size": None})
+        _log(f"crash {signature}: restored base {ctx.save} from "
+             f"backup {restored}")
+        try:
+            sav_stat = (Path(ctx.save_dir) / ctx.save
+                        / "world.sav").stat()
+            restored_stat = (sav_stat.st_mtime_ns, sav_stat.st_size)
+        except OSError:
+            restored_stat = (None, None)
+    # From here on the restore has landed (this attempt or an
+    # earlier one): a failure is a pending resurrection whose
+    # retry restarts only, identified by the restored save's
+    # stat (see detect_crash branch A).
+    pending = replace(
+        continuity,
+        pending_crash={"signature": signature,
+                       "first_seen_at": now,
+                       "last_attempt_at": now,
+                       "counted": True,
+                       "restored_backup": restored,
+                       "restored_sav_mtime_ns": restored_stat[0],
+                       "restored_sav_size": restored_stat[1]})
+    if not ctx.unit_resetter(ctx.df_unit):
+        _log(f"crash {signature}: reset-failed {ctx.df_unit} "
+             f"failed; attempting the restart anyway")
+    if not ctx.restarter(ctx.df_unit):
+        _log(f"crash {signature}: restart of {ctx.df_unit} "
+             f"failed; will retry after the "
+             f"{fr.RETRY_BACKOFF_S:.0f}s backoff")
+        fr.append_journal_event(
+            ctx.journal_db, fr.JOURNAL_FAILED,
+            f"resurrection of save {state.save} after DF-death "
+            f"crash {signature}: systemctl restart "
+            f"{ctx.df_unit} failed; retrying after backoff, "
+            f"count stays {new_state.resurrections}/"
+            f"{fr.MAX_RESURRECTIONS}")
+        return new_state, pending
+    ok, stage = recover_after_restart(ctx, post_restore_guards=True)
+    if not ok:
+        if stage == "post_restore_guard":
+            # The restore+reload worked but the loaded save
+            # fails the post-load guards (unpaused, or drink
+            # below the floor): the same backup would fail the
+            # same guard, so there is no retry — mark handled,
+            # log loudly, leave the fort paused.
+            _log(f"CRASH-GUARD-FAILED save={state.save} "
+                 f"signature={signature} backup={restored}: "
+                 f"post-restore guard failed; NOT retrying and "
+                 f"NOT resuming the loop; the fort is left paused "
+                 f"for a human to look at")
+            fr.append_journal_event(
+                ctx.journal_db, fr.JOURNAL_FAILED,
+                f"resurrection of save {state.save} after "
+                f"DF-death crash {signature}: restored from "
+                f"backup {restored} but the post-restore guard "
+                f"failed; NOT retrying (the same backup would "
+                f"fail the same guard); the fort is left paused")
+            return new_state, handled
+        _log(f"crash {signature}: recovery failed at stage "
+             f"{stage!r} after restarting {ctx.df_unit}; will "
+             f"retry after the backoff")
+        fr.append_journal_event(
+            ctx.journal_db, fr.JOURNAL_FAILED,
+            f"resurrection of save {state.save} after DF-death "
+            f"crash {signature}: restart issued but recovery "
+            f"failed at stage {stage}; retrying after backoff, "
+            f"count stays {new_state.resurrections}/"
+            f"{fr.MAX_RESURRECTIONS}")
+        return new_state, pending
+    _log(f"RESURRECTED-OK-CRASH save={state.save} "
+         f"count={new_state.resurrections}/{fr.MAX_RESURRECTIONS} "
+         f"crash={signature} backup={restored}")
+    # A pending game_over event for the same fall (the blind
+    # reload already counted it) is now handled via the crash
+    # path: advance past it so the game_over path does not
+    # retry a fall that is already resurrected.
+    success_state = replace(
+        new_state,
+        last_handled_event_id=(
+            state.pending_event_id
+            if state.pending_event_id is not None
+            else new_state.last_handled_event_id),
+        pending_event_id=None,
+        last_resurrected_at=ctx.now())
+    return success_state, handled
+
+
 def poll_once(ctx: WatchContext) -> fr.ResurrectionState:
     """One poll cycle. Returns the (saved) state."""
     path = fr.state_path(ctx.state_dir, ctx.save)
@@ -315,7 +1357,43 @@ def poll_once(ctx: WatchContext) -> fr.ResurrectionState:
             continue
         state = handle_event(ctx, state, event)
         state.save_to(path)
+    if ctx.crash_configured:
+        state = _poll_crash(ctx, state, path)
     return state
+
+
+def _poll_crash(ctx: WatchContext, state: fr.ResurrectionState,
+                state_path: Path) -> fr.ResurrectionState:
+    """The VG-10 crash half of a poll: refresh the continuity
+    record, evaluate the DF-death trigger, and handle a crash.
+    Any failure here leaves the (game_over) state as-is and
+    retries next poll — a crash-check failure must never lose a
+    game_over resurrection. The continuity file is saved when
+    it changed; the resurrection state is saved after a crash
+    is handled."""
+    cpath = continuity_path(ctx.state_dir, ctx.save)
+    continuity, error = Continuity.load(cpath, ctx.save)
+    if error is not None:
+        _log(f"continuity file {cpath}: {error}; starting fresh "
+             f"(no last live fort until one is observed)")
+    updated = _update_continuity_observations(ctx, continuity)
+    if updated.to_dict() != continuity.to_dict():
+        continuity = updated
+        continuity.save_to(cpath)
+    try:
+        crash = detect_crash(ctx, state, continuity)
+    except Exception as exc:  # noqa: BLE001 - retry next poll
+        _log(f"cannot evaluate crash trigger ({exc}); retrying "
+             f"next poll")
+        return state
+    if crash is None:
+        return state
+    new_state, new_continuity = handle_crash(ctx, state, continuity,
+                                             crash)
+    new_state.save_to(state_path)
+    if new_continuity.to_dict() != continuity.to_dict():
+        new_continuity.save_to(cpath)
+    return new_state
 
 
 def run_loop(ctx: WatchContext, once: bool = False) -> int:
@@ -334,8 +1412,12 @@ def run_loop(ctx: WatchContext, once: bool = False) -> int:
     except OSError:
         _log("another fort_watch is already running; exiting")
         return 2
+    crash_note = (f"crash_trigger=on (df_dir={ctx.df_dir})"
+                  if ctx.crash_configured else
+                  "crash_trigger=off (no df-dir configured)")
     _log(f"watching save={ctx.save} journal={ctx.journal_db} "
-         f"unit={ctx.df_unit} interval={ctx.poll_interval:.0f}s")
+         f"unit={ctx.df_unit} interval={ctx.poll_interval:.0f}s "
+         f"{crash_note}")
     try:
         while True:
             try:
@@ -389,6 +1471,35 @@ def cmd_status(ctx: WatchContext) -> int:
            "state_error": error,
            "unhandled_game_over": unhandled,
            "max_resurrections": fr.MAX_RESURRECTIONS}
+    if ctx.crash_configured:
+        # Best-effort crash-trigger inputs (never raise: status
+        # is read-only). A missing/corrupt continuity reads as
+        # a fresh record with its error noted.
+        cpath = continuity_path(ctx.state_dir, ctx.save)
+        continuity, cerror = Continuity.load(cpath, ctx.save)
+        crash_info: dict[str, Any] = {
+            "continuity": continuity.to_dict(),
+            "continuity_error": cerror,
+        }
+        try:
+            crash_info["base_save_state"] = base_save_state(
+                ctx.save_dir, ctx.save)
+        except Exception as exc:  # noqa: BLE001 - read-only
+            crash_info["base_save_state"] = None
+            crash_info["base_save_state_error"] = str(exc)
+        try:
+            crash_info["newest_backup"] = newest_dated_backup(
+                ctx.save_dir, ctx.save)
+        except Exception as exc:  # noqa: BLE001 - read-only
+            crash_info["newest_backup"] = None
+            crash_info["newest_backup_error"] = str(exc)
+        try:
+            unit = ctx.unit_state(ctx.df_unit)
+            crash_info["df_unit_state"] = unit if isinstance(
+                unit, str) else None
+        except Exception:  # noqa: BLE001 - read-only
+            crash_info["df_unit_state"] = None
+        out["crash"] = crash_info
     print(json.dumps(out, indent=2))
     return 0
 
@@ -417,6 +1528,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--reload-request", default=None,
                     help="requested-reload file (default: "
                          "~/.config/df-agent-harness/reload-request)")
+    ap.add_argument("--df-dir", default=None,
+                    help="DF install dir (default: the repo's "
+                         "third_party/df_47_05); enables the "
+                         "VG-10 DF-death crash trigger")
+    ap.add_argument("--save-dir", default=None,
+                    help="save dir (default: <df-dir>/data/save)")
     sub = ap.add_subparsers(dest="command", required=True)
     run_p = sub.add_parser("run", help="poll for falls and resurrect")
     run_p.add_argument("--poll-interval", type=float,
@@ -437,6 +1554,9 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(str(exc))
     state_dir = Path(args.state_dir) if args.state_dir \
         else default_state_dir()
+    df_dir = Path(args.df_dir) if args.df_dir else default_df_dir()
+    save_dir = (Path(args.save_dir) if args.save_dir else
+                df_dir / "data" / "save")
     ctx = WatchContext(
         state_dir=state_dir,
         save=args.save,
@@ -447,6 +1567,8 @@ def main(argv: list[str] | None = None) -> int:
                         if args.reload_request else DEFAULT_RELOAD_REQUEST),
         journal_db=(Path(args.journal_db) if args.journal_db else None),
         token=_read_token(state_dir),
+        df_dir=df_dir,
+        save_dir=save_dir,
     )
     if args.command == "run":
         return run_loop(ctx, once=args.once)

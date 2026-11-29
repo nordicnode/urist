@@ -617,6 +617,11 @@ class Daemon:
         # surfaced meeting is journaled once, not every tick it
         # stays up (it blocks the clock until a human acts).
         self._last_liaison_focus: Optional[str] = None
+        # LP-17: in-dwarfmode announcement popup detector — the
+        # stuck-unpause counter plus the last captured announcement
+        # key (one daemon run; see announcement_popup.py).
+        from .announcement_popup import AnnouncementPopupDetector
+        self._popup_detector = AnnouncementPopupDetector()
         # Fortress history (docs/HISTORY.md): one season tracker per
         # daemon, the previous season's end stocks/population (the
         # next record's start values), and the last full collect
@@ -1203,7 +1208,81 @@ class Daemon:
             return
         with self.lock:
             if get_paused(self.client):
-                set_paused(self.client, False)
+                try:
+                    set_paused(self.client, False)
+                except Exception:
+                    # LP-17: a refused unpause may be an
+                    # in-dwarfmode announcement popup (force-pause;
+                    # focus stays dwarfmode/Default, so
+                    # dialogs.advance never sees it). Count it; at
+                    # threshold, capture then dismiss. Unless the
+                    # resolve clears the popup the exception still
+                    # propagates to the loop's daemon_error log.
+                    if self._popup_detector.note_unpause_failure():
+                        if self._resolve_announcement_popup():
+                            return
+                    raise
+                self._popup_detector.note_unpause_success()
+
+    def _resolve_announcement_popup(self) -> bool:
+        """LP-17: capture-then-dismiss a suspected announcement popup.
+
+        Runs only when the focus is dwarfmode/Default (the popup
+        lives inside dwarfmode; any other focus belongs to
+        dialogs.advance). Returns True when the popup was captured
+        and dismissed and the unpause now sticks.
+        """
+        from . import dialogs
+        from .announcement_popup import resolve_popup
+        from .events import make_event
+        if self.client is None:
+            return False
+        try:
+            focus = dialogs.current_focus(self.client)
+        except Exception:
+            return False
+        if focus != "dwarfmode/Default":
+            return False
+        last = self.poller.last_state if self.poller is not None else None
+        status = (last or {}).get("status") or {}
+        tick = status.get("year_tick")
+        year = status.get("year")
+
+        def record(rec):
+            # CAPTURE-THEN-DISMISS: this runs BEFORE any Enter is
+            # sent (enforced inside resolve_popup). Journal first
+            # (durable, verbatim), then the bus (the observation
+            # stream the LLM and the diary read).
+            detail = (
+                f"world announcement (tick {tick}, year "
+                f"{rec.get('year')}, time {rec.get('time')}, "
+                f"source {rec.get('source')}): {rec['text']}")
+            self.journal.log_event(
+                "world_announcement", detail,
+                tick=tick if isinstance(tick, int) else None)
+            if self.bus is not None:
+                self.bus.publish(make_event(
+                    "report", "notice",
+                    {"text": rec["text"], "pos": None,
+                     "announcement": True,
+                     "source": "announcement-popup"},
+                    tick=tick if isinstance(tick, int) else None,
+                    year=year if isinstance(year, int) else None,
+                    dedup_key=f"report:{rec['key']}"))
+
+        audit = resolve_popup(self.client, record,
+                              detector=self._popup_detector)
+        if audit.get("ok"):
+            self.journal.log_event(
+                "dialog_dismissed",
+                f"announcement popup -> dwarfmode/Default "
+                f"(attempts={audit.get('attempts')}); "
+                f"text: {audit['record']['text'][:200]}")
+            return True
+        self.journal.log_event(
+            "dialog_blocked",
+            f"announcement popup stuck: {audit.get('reason')}")
+        return False
 
     # -- fortress history (docs/HISTORY.md) --------------------------
     def _season_end_values(self, state: dict[str, Any]

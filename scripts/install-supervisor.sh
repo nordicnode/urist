@@ -78,12 +78,17 @@ print('killed main DF:', rf.kill_df(Path('$HARNESS/third_party/df_47_05')))
 print('killed scratch DF:', rf.kill_df(Path('$HARNESS/scratch/m2-embark/df')))
 " || true
 for disp in 99 98; do
-  pkill -f "^Xvfb :$disp" 2>/dev/null || true
+  pkill -f "Xvfb :$disp( |$)" 2>/dev/null || true
 done
 sleep 2
-if pgrep -x Xvfb >/dev/null || pgrep -x Dwarf_Fortress >/dev/null; then
+# Handover guard: do not start the target while a manual DF or
+# Xvfb is still alive. Scope the Xvfb check to the displays the
+# stack owns (:99 main, :98 scratch) — the gen display :97 may
+# already be up and must not block the handover (2026-11-28:
+# :97 being up made this guard exit 4).
+if pgrep -f "Xvfb :99( |$)" >/dev/null || pgrep -f "Xvfb :98( |$)" >/dev/null || pgrep -x Dwarf_Fortress >/dev/null; then
   echo "install-supervisor: WARNING — manual processes still alive:" >&2
-  pgrep -a -x Xvfb >&2 || true
+  pgrep -a -f "Xvfb :9[89]( |$)" >&2 || true
   pgrep -a -x Dwarf_Fortress >&2 || true
   echo "install-supervisor: not starting the target; clear them first" >&2
   exit 4

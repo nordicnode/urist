@@ -79,11 +79,14 @@ if [ -f "$DINIT" ]; then
 fi
 
 # 2. Virtual display :99. Log goes to the workspace, not /tmp, so it
-#    survives the next replacement.
-if ! pgrep -x Xvfb >/dev/null; then
+#    survives the next replacement. Check for :99 specifically —
+#    the gen display :97 may already be up and must not count as
+#    ":99 running" (2026-11-28: :97 being up made this step skip
+#    :99, so the DF launched on DISPLAY=:99 died with no display).
+if ! pgrep -f "Xvfb :99( |$)" >/dev/null; then
   Xvfb :99 -screen 0 1024x768x24 >"$HARNESS/logs/xvfb99.log" 2>&1 &
 else
-  echo "Xvfb already running, leaving it alone"
+  echo "Xvfb :99 already running, leaving it alone"
 fi
 
 # 3. DF + DFHack. Always launch with ./dfhack (loads DFHack), never ./df.

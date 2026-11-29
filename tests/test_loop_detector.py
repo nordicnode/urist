@@ -186,6 +186,101 @@ class TestRecurringFailure(unittest.TestCase):
         self.assertIsNone(out)
 
 
+class TestTransientOccupancyNormalisation(unittest.TestCase):
+    """LP bed loop (2026-11-29): a ``site not free`` failure at
+    (97, 100, 175) names every unit standing on the tile — 0, 1 or
+    2 "unit at 97,100" clauses depending on who walks past that
+    tick — and the "Fix:" hint flips with it ("wait for the unit
+    to move" vs "pick a different free 3x3 site"). All three are
+    the same failure at the same site, so they must normalise to
+    ONE key, and the recurring verdict must fire at 3 failures
+    inside the window."""
+
+    def _bed_fail(self, reason):
+        return {"action": "build_furniture",
+                "kwargs": {"kind": "Bed", "pos": [97, 100, 175]},
+                "reason": reason, "goal_key": "production:bed",
+                "ok": False}
+
+    def _gap_actions(self):
+        gather = {"action": "designate_gather",
+                  "kwargs": {"box": [70, 87, 42, 92, 98, 42]},
+                  "reason": "drink 0, gather plants",
+                  "goal_key": "drink:gather", "ok": True}
+        build = {"action": "build_workshop",
+                 "kwargs": {"kind": "Still", "x": 90, "y": 90, "z": 42},
+                 "reason": "no still", "goal_key": "drink:still",
+                 "ok": True}
+        return gather, build
+
+    def test_unit_clauses_do_not_fragment_the_key(self):
+        # The three live variants of the 97,100 failure: the unit
+        # count (and the hint it flips) is the only difference.
+        no_unit = ("site not free: tile 97,100 has stale building "
+                   "occupancy; building Bed #15 overlaps site. "
+                   "Fix: pick a different free 3x3 site on open "
+                   "ground. Verified alternative site: (97,99,175) "
+                   "— far from any hostile, but in the open.")
+        one_unit = ("site not free: tile 97,100 has stale building "
+                    "occupancy; unit at 97,100; building Bed #15 "
+                    "overlaps site. Fix: wait for the unit to move, "
+                    "or pick a different free 3x3 site. Verified "
+                    "alternative site: (97,99,175) — far from any "
+                    "hostile, but in the open.")
+        two_units = ("site not free: tile 97,100 has stale building "
+                     "occupancy; unit at 97,100; unit at 97,100; "
+                     "building Bed #15 overlaps site. Fix: wait for "
+                     "the unit to move, or pick a different free "
+                     "3x3 site. Verified alternative site: "
+                     "(97,99,175) — far from any hostile, but in "
+                     "the open.")
+        det = LoopDetector()
+        gather, build = self._gap_actions()
+        # Fail, gather, fail, build, fail — the backoff shape, and
+        # the irregular gaps keep it from looking like a cycle.
+        out = _feed(det, [self._bed_fail(no_unit), gather,
+                          self._bed_fail(one_unit), build,
+                          self._bed_fail(two_units)])
+        # One key: all three normalised reasons are identical, and
+        # neither the unit clauses nor the advice tail survive.
+        reasons = {a["reason"] for a in det.recent(5)
+                   if a["action"] == "build_furniture"}
+        self.assertEqual(len(reasons), 1)
+        reason = reasons.pop()
+        self.assertNotIn("unit at", reason)
+        self.assertNotIn("fix:", reason)
+        self.assertEqual(
+            reason, "site not free: tile #,# has stale building "
+                    "occupancy; building bed ## overlaps site.")
+        # ... so the recurring verdict fires at 3 failures.
+        self.assertIsNotNone(out)
+        self.assertEqual(out["kind"], "recurring")
+        self.assertEqual(out["count"], 3)
+
+    def test_unit_clause_first_in_list_normalises_the_same(self):
+        # The unit clause can also lead the problem list (it is
+        # emitted in probe order); stripping it must not leave a
+        # dangling separator that splits the key.
+        det = LoopDetector()
+        det.observe("build_furniture",
+                    {"kind": "Bed", "pos": [97, 100, 175]},
+                    "site not free: unit at 97,100; building Bed #15 "
+                    "overlaps site. Fix: wait for the unit to move, "
+                    "or pick a different free 3x3 site.",
+                    ok=False, tick=100, goal_key="production:bed")
+        det.observe("build_furniture",
+                    {"kind": "Bed", "pos": [97, 100, 175]},
+                    "site not free: building Bed #15 overlaps site. "
+                    "Fix: pick a different free 3x3 site on open "
+                    "ground.",
+                    ok=False, tick=101, goal_key="production:bed")
+        reasons = {a["reason"] for a in det.recent(2)}
+        self.assertEqual(len(reasons), 1)
+        self.assertEqual(
+            reasons.pop(),
+            "site not free: building bed ## overlaps site.")
+
+
 class TestClearAndEscalation(unittest.TestCase):
     def test_different_action_breaks_the_streak(self):
         det = LoopDetector()
@@ -269,6 +364,23 @@ class TestMalformedInput(unittest.TestCase):
             det.observe("queue_job", {}, "reason", tick="100")
         with self.assertRaises(TypeError):
             det.observe("queue_job", {}, "reason", goal_key=7)
+
+    def test_bad_site_kwargs_raise(self):
+        # A bad site fails loudly, not silently: a set-valued pos
+        # is not JSON-serialisable, so the kwargs cannot be
+        # compared reliably — the detector must raise rather than
+        # stringify two different sites into one key.
+        det = LoopDetector()
+        with self.assertRaises(ValueError):
+            det.observe("build_furniture",
+                        {"kind": "Bed", "pos": {97, 100, 175}},
+                        "site not free: tile 97,100 has stale "
+                        "building occupancy")
+        # And a bad reason type raises too (a failure reason is a
+        # string or None, never a number).
+        with self.assertRaises(TypeError):
+            det.observe("build_furniture",
+                        {"kind": "Bed", "pos": [97, 100, 175]}, 123)
 
     def test_none_reason_is_allowed(self):
         det = LoopDetector()

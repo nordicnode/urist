@@ -42,7 +42,18 @@ What counts as a loop — three shapes, checked in this order:
 Normalisation: the planner's ``reason`` strings embed numbers
 ("drink 0, no still", "drink 2, no still"), so reasons are compared
 with digit runs replaced by ``#`` — the same complaint at a different
-count is the same reason. Kwargs are compared as canonical JSON
+count is the same reason. Transient occupancy is stripped too: a
+``site not free`` failure names every unit standing on the tile
+("unit at 97,100"), and the count varies tick to tick as dwarves
+walk past, so the same blocked site would otherwise hash to a
+different key per unit count and never reach the recurring
+threshold. Which units stand on a tile says nothing about the
+failure — the site being occupied is the cause — so the clauses
+are removed before comparing. The advice tail is stripped for the
+same reason: everything from "Fix:" on is advice derived from
+the problems (which hint, which verified alternative site), so it
+varies with the same transient state and is not part of the
+failure's identity. Kwargs are compared as canonical JSON
 (sorted keys), so key order does not matter.
 
 Escalation: a verdict carries ``severity``. The first time a key is
@@ -76,17 +87,47 @@ CYCLE_REPEATS = 2  # a period must repeat this many times in full
 HISTORY = 24  # attempts retained; bounds memory, covers 2 windows
 
 _DIGITS = re.compile(r"\d+")
+# A unit standing on the tile, as probe_site.lua reports it
+# ("unit at 97,100"). Transient: dwarves walk on and off the tile
+# between ticks, so the clause's presence — and how many times it
+# appears — varies while the failure stays the same.
+_UNIT_AT = re.compile(r"unit at \d+\s*,\s*\d+")
+# The advice tail of a failure message ("Fix: wait for the unit
+# to move ..." / "Fix: gather the blocking plant(s) first ...").
+# It is derived from the problems, not part of the failure's
+# identity, and it varies with the same transient state (the hint
+# changes when a unit is present; the verified alternative site
+# changes with the placement cache).
+_FIX_TAIL = re.compile(r"(?:^|\s)fix:.*$")
+# Separator runs left behind when a clause is stripped out of a
+# "; "-joined problem list ("a; unit at 97,100; b" -> "a; ; b").
+_SEPARATOR_RUN = re.compile(r"(?:\s*;\s*){2,}")
 
 
 def _normalise_reason(reason: str | None) -> str:
     """Collapse a planner reason to its shape: numbers become ``#``.
 
     "drink 0, no still" and "drink 2, no still" are the same
-    complaint at a different count, so they must match.
+    complaint at a different count, so they must match. Transient
+    occupancy mentions are stripped first: "unit at 97,100"
+    appears 0, 1 or 2 times in the same failure depending on how
+    many units happen to stand on the tile that tick, and the
+    "Fix:" advice tail varies with it (a unit present flips the
+    hint to "wait for the unit to move"). Neither is the cause —
+    the site being occupied is — so both go, and the separators
+    they leave behind are tidied, before the digits collapse.
+    A reason that was only advice normalises to "".
     """
     if reason is None:
         return ""
-    return _DIGITS.sub("#", " ".join(reason.lower().split()))
+    s = " ".join(reason.lower().split())
+    s = _FIX_TAIL.sub("", s)
+    s = _UNIT_AT.sub("", s)
+    s = _SEPARATOR_RUN.sub("; ", s)
+    s = re.sub(r":\s*;", ":", s)
+    s = re.sub(r";\s*\.", ".", s)
+    s = re.sub(r"\s*;\s*$", "", s)
+    return _DIGITS.sub("#", " ".join(s.split()))
 
 
 def _canonical_kwargs(kwargs: dict[str, Any]) -> str:

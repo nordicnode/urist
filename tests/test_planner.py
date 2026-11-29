@@ -53,6 +53,26 @@ def _add_building(state: dict, type_: str, subtype=None, bid=99):
     state["buildings"]["count"] = len(state["buildings"]["list"])
 
 
+def _add_bed(state: dict, pos, bid=99):
+    """A Bed building at pos, counted in the building summary.
+    The bed rule reads the count for its grid index and the list
+    for occupancy, so both must agree."""
+    entry = {"id": bid, "type": "Bed", "type_id": 0,
+             "x1": pos[0], "y1": pos[1], "x2": pos[0], "y2": pos[1],
+             "z": pos[2], "center": list(pos),
+             "construction_stage": 3, "jobs": 0,
+             "contained_items": 0}
+    state["buildings"]["list"].append(entry)
+    summary = state["buildings"]["summary"]
+    for e in summary:
+        if e["type"] == "Bed":
+            e["count"] += 1
+            break
+    else:
+        summary.append({"type": "Bed", "count": 1})
+    state["buildings"]["count"] = len(state["buildings"]["list"])
+
+
 def _add_hostile(state: dict, pos, race="BIRD_EAGLE", uid=9001):
     state["units"]["hostiles"] = [
         {"id": uid, "name": "eagle", "race": race, "pos": list(pos)}]
@@ -505,6 +525,64 @@ class DecideProductionTests(unittest.TestCase):
         places = [d for d in decisions if d.goal_key == "production:bed"]
         self.assertEqual(len(places), 1)
         self.assertEqual(places[0].action, "build_furniture")
+
+    def test_bed_rule_skips_occupied_grid_tile(self):
+        # LP bed loop (2026-11-29): the grid proposed (97, 100,
+        # 175) while Bed #15 already stood there, and the build
+        # failed 17 ticks running. A grid tile a building already
+        # overlaps is never proposed — the rule moves to the next
+        # free tile in the grid.
+        state = load_state()
+        _add_building(state, "Workshop", "Carpenters", bid=12)
+        state["items"]["by_type"].append(
+            {"type": "BED", "units": 2, "stacks": 2})
+        # One bed, on the idx-1 tile the count would propose.
+        _add_bed(state, (91, 90, 175), bid=11)
+        decisions = decide(state, sites=_sites())
+        places = [d for d in decisions if d.goal_key == "production:bed"]
+        self.assertEqual(len(places), 1)
+        self.assertEqual(places[0].kwargs["pos"], [92, 90, 175])
+
+    def test_bed_rule_skips_the_live_97_100_tile(self):
+        # The live shape: bed_origin (94, 99, 175), 8 beds, and
+        # Bed #15 already at the idx-8 tile (97, 100, 175). The
+        # rule must propose idx 9, never the occupied tile.
+        state = load_state()
+        _add_building(state, "Workshop", "Carpenters", bid=12)
+        state["items"]["by_type"].append(
+            {"type": "BED", "units": 2, "stacks": 2})
+        origin = (94, 99, 175)
+        for i in range(7):  # idx 0..6
+            _add_bed(state, (origin[0] + (i % 5),
+                             origin[1] + (i // 5), origin[2]),
+                     bid=10 + i)
+        _add_bed(state, (97, 100, 175), bid=20)  # idx 8, Bed #15
+        # 8 beds need 9 citizens for the rule to run (fixture: 7).
+        state["units"]["citizens"].extend([{}, {}])
+        sites = dict(_sites())
+        sites["bed_origin"] = origin
+        decisions = decide(state, sites=sites)
+        places = [d for d in decisions if d.goal_key == "production:bed"]
+        self.assertEqual(len(places), 1)
+        self.assertEqual(places[0].kwargs["pos"], [98, 100, 175])
+
+    def test_bed_rule_proposes_nothing_when_block_full(self):
+        # A whole 5x5 block past the nominal slot is occupied (one
+        # big building covers it): no bed decision this tick, not
+        # an unbounded scan and not a doomed build.
+        state = load_state()
+        _add_building(state, "Workshop", "Carpenters", bid=12)
+        state["items"]["by_type"].append(
+            {"type": "BED", "units": 2, "stacks": 2})
+        state["buildings"]["list"].append({
+            "id": 50, "type": "Workshop", "subtype": "Masons",
+            "type_id": 0, "x1": 90, "y1": 90, "x2": 94, "y2": 94,
+            "z": 175, "center": [92, 92, 175],
+            "construction_stage": 3, "jobs": 0,
+            "contained_items": 0})
+        decisions = decide(state, sites=_sites())
+        places = [d for d in decisions if d.goal_key == "production:bed"]
+        self.assertEqual(places, [])
 
     def test_stone_zero_digs_down(self):
         state = load_state()  # stone 0 in the fixture
@@ -1479,6 +1557,61 @@ class PlannerLoopInterventionTests(unittest.TestCase):
                  if r["goal_key"] == "production:bed"],
                 ["executed"])
             self.assertEqual(mock_act.call_count, 1)
+            journal.close()
+
+    def test_plant_block_holds_without_building(self):
+        # LP bed loop (2026-11-29): the 95,100 plant case cycled
+        # loop_blocked <-> loop_unblocked six times. The cause
+        # check only looked at buildings, so a plant-blocked site
+        # read as "cleared" — a plant is not a building — and the
+        # planner retried it. A plant cause must fail closed: the
+        # state carries no shrub positions, so the check cannot
+        # verify the plant is gone.
+        state = load_state()
+        # No building at (95, 100, 175): the old check would
+        # return False here and unblock.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            bed = self._bed(pos=(95, 100, 175))
+            gather = self._gather()
+            plant_reason = (
+                "site not free: plant at 95,100. Fix: gather the "
+                "blocking plant(s) first (designate_gather on a "
+                "small box covering), wait for the gather to "
+                "finish (advance the clock), then retry the build "
+                "— or pick a different free 3x3 site.")
+            streams = [[bed]] * 3 + [[gather]] + [[bed]] * 3
+            with mock.patch("dfagent_harness.planner.decide",
+                            side_effect=streams), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._fail_act(
+                                   plant_reason)):
+                for _ in range(7):
+                    planner.tick(state, manager=True, sites=_sites())
+            key = ("build_furniture", "production:bed",
+                   (95, 100, 175))
+            self.assertIn(key, planner._failed)
+            self.assertEqual(len(self._blocked_events(journal)), 1)
+            # Two more ticks with no building at the site: the
+            # block holds — no loop_unblocked, still "blocked",
+            # act() never called.
+            for _ in range(2):
+                with mock.patch("dfagent_harness.planner.decide",
+                                return_value=[bed]), \
+                        mock.patch("dfagent_harness.planner.act",
+                                   return_value=self._ok_act()) \
+                        as mock_act:
+                    records = planner.tick(state, manager=True,
+                                           sites=_sites())
+                self.assertIn(key, planner._failed)
+                self.assertEqual(
+                    [r["status"] for r in records
+                     if r["goal_key"] == "production:bed"],
+                    ["blocked"])
+                self.assertEqual(mock_act.call_count, 0)
+            self.assertEqual(self._unblocked_events(journal), [])
             journal.close()
 
     def test_different_site_not_blocked(self):

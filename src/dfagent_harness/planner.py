@@ -371,6 +371,41 @@ def _distressed(summary: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _site_occupied(buildings: list, site: tuple) -> bool:
+    """True when any building's rect overlaps the site (a pos
+    of 3 ints, or a box of 6). A building carries x1/y1/x2/y2/z.
+    This mirrors postcondition._rect_overlap (same validation,
+    same overlap rule) — if that rule changes, change this one
+    too; a malformed entry never counts as an overlap. One rule
+    for both callers: the bed rule in decide() (skip grid tiles
+    a building already stands on) and Planner._cause_still_holds
+    (a blocked site is free only when no building overlaps it)."""
+    if len(site) == 3:
+        x, y, z = site
+        w, h = 1, 1
+    elif len(site) == 6:
+        x, y, z = site[0], site[1], site[2]
+        w = site[3] - site[0] + 1
+        h = site[4] - site[1] + 1
+    else:
+        return False
+    for b in buildings:
+        if not isinstance(b, dict):
+            continue
+        try:
+            x1, y1, x2, y2, bz = (b["x1"], b["y1"], b["x2"],
+                                 b["y2"], b["z"])
+        except (KeyError, TypeError):
+            continue
+        if any(isinstance(v, bool) or not isinstance(v, int)
+               for v in (x1, y1, x2, y2, bz)):
+            continue
+        if (bz == z and x1 <= x + w - 1 and x2 >= x
+                and y1 <= y + h - 1 and y2 >= y):
+            return True
+    return False
+
+
 # ----------------------------------------------------------------------
 # Rules: decide(state, events) -> ordered decisions (pure)
 # ----------------------------------------------------------------------
@@ -765,17 +800,39 @@ def decide(state: dict[str, Any],
             # Place beds in a grid from bed_origin; find the first
             # free 1x1 the daemon will verify (site check happens in
             # the action). Queue one placement per tick.
+            # The grid is blind to what already stands there: it
+            # never checked the live buildings list, so it
+            # re-proposed tiles a bed already occupies (2026-11-29:
+            # Bed #15 has been at (97, 100, 175) all along, and the
+            # rule kept proposing it — 17 failed ticks). Skip grid
+            # tiles a building already overlaps; buildings ARE in
+            # the observe state, so this costs nothing. The scan is
+            # bounded (25 cells past the nominal slot): if a whole
+            # 5x5 block past it is occupied, no bed decision this
+            # tick rather than an unbounded scan. Plant tiles are
+            # NOT skipped here — decide() is pure over the state
+            # and the state carries no shrub positions, so a plant
+            # can only be caught by the probe in the action; a
+            # plant-blocked site is held off by the failure memory
+            # instead (see _cause_still_holds).
             idx = beds
-            pos = [bed_origin[0] + (idx % 5),
-                   bed_origin[1] + (idx // 5),
-                   bed_origin[2]]
-            decisions.append(Decision(
-                4, "production", "place a bed",
-                f"{beds} beds for {s['citizens']} citizens; "
-                f"{bed_items} bed item(s) in stock",
-                "build_furniture",
-                {"kind": "Bed", "pos": pos},
-                goal_key="production:bed"))
+            pos = None
+            for _ in range(25):
+                cand = (bed_origin[0] + (idx % 5),
+                        bed_origin[1] + (idx // 5),
+                        bed_origin[2])
+                if not _site_occupied(s["buildings"], cand):
+                    pos = [cand[0], cand[1], cand[2]]
+                    break
+                idx += 1
+            if pos is not None:
+                decisions.append(Decision(
+                    4, "production", "place a bed",
+                    f"{beds} beds for {s['citizens']} citizens; "
+                    f"{bed_items} bed item(s) in stock",
+                    "build_furniture",
+                    {"kind": "Bed", "pos": pos},
+                    goal_key="production:bed"))
         elif has_s and has_j and s["wood"] >= 1 \
                 and _count_jobs(s, "CustomReaction") == 0:
             decisions.append(Decision(
@@ -1494,37 +1551,9 @@ class Planner:
             return tuple(box)
         return ()
 
-    @staticmethod
-    def _site_occupied(buildings: list, site: tuple) -> bool:
-        """True when any building's rect overlaps the site (a pos
-        of 3 ints, or a box of 6). A building carries x1/y1/x2/y2/z.
-        This mirrors postcondition._rect_overlap (same validation,
-        same overlap rule) — if that rule changes, change this one
-        too; a malformed entry never counts as an overlap."""
-        if len(site) == 3:
-            x, y, z = site
-            w, h = 1, 1
-        elif len(site) == 6:
-            x, y, z = site[0], site[1], site[2]
-            w = site[3] - site[0] + 1
-            h = site[4] - site[1] + 1
-        else:
-            return False
-        for b in buildings:
-            if not isinstance(b, dict):
-                continue
-            try:
-                x1, y1, x2, y2, bz = (b["x1"], b["y1"], b["x2"],
-                                     b["y2"], b["z"])
-            except (KeyError, TypeError):
-                continue
-            if any(isinstance(v, bool) or not isinstance(v, int)
-                   for v in (x1, y1, x2, y2, bz)):
-                continue
-            if (bz == z and x1 <= x + w - 1 and x2 >= x
-                    and y1 <= y + h - 1 and y2 >= y):
-                return True
-        return False
+    # One overlap rule for the module (see _site_occupied above);
+    # the staticmethod is the Planner's spelling of it.
+    _site_occupied = staticmethod(_site_occupied)
 
     def _block(self, action: str, goal_key: str,
                kwargs: dict[str, Any], fail_reason: Optional[str],
@@ -1562,7 +1591,16 @@ class Planner:
         treated the same way:
         - site occupied ("site not free", "overlaps", "occupied"):
           a building still overlaps the site in the state's
-          buildings list.
+          buildings list — EXCEPT a plant ("plant at"): the
+          state summary carries no shrub positions, so the check
+          cannot verify the plant is gone, and a plant is not a
+          building, so the buildings-only check reads "cleared"
+          for a plant that is still there. A plant cause fails
+          closed: the site stays blocked for the daemon run
+          (the failure message's own hint says to gather the
+          blocking plant(s) first, but the gather rule does not
+          specifically clear bed sites, so the block must not
+          clear on its own; there are many bedroom tiles).
         - no entrance ("new entrance", "no planned entrance"):
           the daemon has still derived no dig site — the stairs
           ARE the planned entrance, so a derived site means an
@@ -1583,6 +1621,15 @@ class Planner:
                 or "occupied" in reason
                 or "stale building" in reason):
             if not site:
+                return True
+            if "plant at" in reason:
+                # Fail closed: the check has no plant data (the
+                # state summary carries no shrub positions), so it
+                # cannot verify the plant is gone. Assuming it
+                # cleared is the bug — 2026-11-29, the 95,100 plant
+                # case cycled loop_blocked <-> loop_unblocked six
+                # times because the buildings-only check below
+                # returned False for a plant-blocked site.
                 return True
             return self._site_occupied(buildings, site)
         if ("new entrance" in reason or "no planned entrance" in reason):

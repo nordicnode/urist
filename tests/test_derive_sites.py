@@ -157,6 +157,61 @@ class TestUndergroundFarmSite(unittest.TestCase):
         self.assertEqual(out["farm_site"], (90, 95, 175))
 
 
+class TestBedSites(unittest.TestCase):
+    """LP bed loop follow-up (2026-11-29): _derive_sites offers
+    verified 1x1 furniture sites (subtype "bed") for the bed rule
+    — the blind grid from bed_origin proposed a WALL tile live.
+    The planner proposes only these; the derivation is the
+    verified source."""
+
+    def _find(self, calls):
+        def _fake(client, kind, w, h, centre, surface_z, from_pos,
+                  limit=5, **kw):
+            calls.append((kind, w, h, kw.get("subtype")))
+            if kind == "furniture":
+                return {"sites": [{"pos": [97, 99, 175], "kind": kind},
+                                  {"pos": [96, 100, 175], "kind": kind}],
+                        "blocked": []}
+            return {"sites": [{"pos": [97, 96, 175], "kind": kind}],
+                    "blocked": []}
+        return _fake
+
+    def test_bed_sites_from_furniture_search(self):
+        server = _FakeServer(_areas_dict())
+        d = _daemon(server, _FakeClientPausable())
+        calls = []
+        with mock.patch("dfagent_harness.placement.find_sites",
+                        side_effect=self._find(calls)):
+            out = d._derive_sites(_state())
+        self.assertIsNotNone(out)
+        self.assertEqual(out["bed_sites"],
+                         [(97, 99, 175), (96, 100, 175)])
+        self.assertIn(("furniture", 1, 1, "bed"), calls)
+        self.assertIsNotNone(d._placement_cache)
+        self.assertEqual(
+            [tuple(s["pos"])
+             for s in d._placement_cache["furniture"]],
+            [(97, 99, 175), (96, 100, 175)])
+
+    def test_bed_sites_empty_when_search_fails(self):
+        # A failed search is "no build", never a guessed site.
+        server = _FakeServer(_areas_dict())
+        d = _daemon(server, _FakeClientPausable())
+
+        def _fake(client, kind, w, h, centre, surface_z, from_pos,
+                  limit=5, **kw):
+            if kind == "furniture":
+                raise RuntimeError("probe exploded")
+            return {"sites": [{"pos": [97, 96, 175], "kind": kind}],
+                    "blocked": []}
+        with mock.patch("dfagent_harness.placement.find_sites",
+                        side_effect=_fake):
+            out = d._derive_sites(_state())
+        self.assertIsNotNone(out)
+        self.assertEqual(out["bed_sites"], [])
+        self.assertEqual(d._placement_cache["furniture"], [])
+
+
 class TestGetPlacementColdCache(unittest.TestCase):
     def test_get_placement_warms_areas_on_demand(self):
         server = _FakeServer(_areas_dict())

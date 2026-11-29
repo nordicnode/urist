@@ -18,6 +18,7 @@ from dfagent_harness.planner import (  # noqa: E402
     Decision,
     Journal,
     Planner,
+    _bed_sites,
     decide,
     state_summary,
 )
@@ -55,8 +56,8 @@ def _add_building(state: dict, type_: str, subtype=None, bid=99):
 
 def _add_bed(state: dict, pos, bid=99):
     """A Bed building at pos, counted in the building summary.
-    The bed rule reads the count for its grid index and the list
-    for occupancy, so both must agree."""
+    The bed rule reads the count (the beds < citizens gate) and
+    the list for occupancy, so both must agree."""
     entry = {"id": bid, "type": "Bed", "type_id": 0,
              "x1": pos[0], "y1": pos[1], "x2": pos[0], "y2": pos[1],
              "z": pos[2], "center": list(pos),
@@ -83,12 +84,15 @@ def _sites():
     """Area-derived sites (the only source since 2026-11-26: the
     stale Athelunol WORKSHOP_SITES fallback is gone, so a build
     decision needs explicit sites). Three workshop sites (still
-    takes [0], carpenter [1], kitchen [2]), a bed origin, a farm
-    site, and a food stockpile box."""
+    takes [0], carpenter [1], kitchen [2]), verified bed sites
+    (1x1 furniture, subtype "bed" — the bed rule proposes only
+    these, never a blind grid tile), a farm site, and a food
+    stockpile box."""
     return {
         "workshop_sites": [(97, 96, 175), (96, 96, 175),
                            (98, 96, 175)],
         "bed_origin": (90, 90, 175),
+        "bed_sites": [(92, 90, 175), (93, 90, 175)],
         "farm_site": (90, 95, 175),
         "food_stockpile_box": (93, 87, 176, 97, 91, 176),
     }
@@ -526,27 +530,34 @@ class DecideProductionTests(unittest.TestCase):
         self.assertEqual(len(places), 1)
         self.assertEqual(places[0].action, "build_furniture")
 
-    def test_bed_rule_skips_occupied_grid_tile(self):
-        # LP bed loop (2026-11-29): the grid proposed (97, 100,
-        # 175) while Bed #15 already stood there, and the build
-        # failed 17 ticks running. A grid tile a building already
+    def test_bed_rule_skips_occupied_verified_site(self):
+        # LP bed loop (2026-11-29): a site a building already
         # overlaps is never proposed — the rule moves to the next
-        # free tile in the grid.
+        # VERIFIED site in the list. (The old grid version of this
+        # test proposed the next grid cell; the grid is gone, so
+        # the verified list is the only source.)
         state = load_state()
         _add_building(state, "Workshop", "Carpenters", bid=12)
         state["items"]["by_type"].append(
             {"type": "BED", "units": 2, "stacks": 2})
-        # One bed, on the idx-1 tile the count would propose.
-        _add_bed(state, (91, 90, 175), bid=11)
+        # One bed, on the first verified site.
+        _add_bed(state, (92, 90, 175), bid=11)
         decisions = decide(state, sites=_sites())
         places = [d for d in decisions if d.goal_key == "production:bed"]
         self.assertEqual(len(places), 1)
-        self.assertEqual(places[0].kwargs["pos"], [92, 90, 175])
+        self.assertEqual(places[0].kwargs["pos"], [93, 90, 175])
 
     def test_bed_rule_skips_the_live_97_100_tile(self):
         # The live shape: bed_origin (94, 99, 175), 8 beds, and
         # Bed #15 already at the idx-8 tile (97, 100, 175). The
-        # rule must propose idx 9, never the occupied tile.
+        # rule must never propose the occupied tile — and, since
+        # 2026-11-29, it proposes only VERIFIED sites: the old
+        # expectation here was [98, 100, 175] (the next grid cell),
+        # but live decision 938 (tick 345028) proved that tile is
+        # WALL, so asserting it would pin the bug. The verified
+        # list is the only source; the proposal is its first free
+        # entry, and neither the occupied tile nor the WALL tile
+        # next to it is ever proposed.
         state = load_state()
         _add_building(state, "Workshop", "Carpenters", bid=12)
         state["items"]["by_type"].append(
@@ -560,29 +571,57 @@ class DecideProductionTests(unittest.TestCase):
         # 8 beds need 9 citizens for the rule to run (fixture: 7).
         state["units"]["citizens"].extend([{}, {}])
         sites = dict(_sites())
-        sites["bed_origin"] = origin
+        sites["bed_sites"] = [(96, 100, 175), (99, 99, 175)]
         decisions = decide(state, sites=sites)
         places = [d for d in decisions if d.goal_key == "production:bed"]
         self.assertEqual(len(places), 1)
-        self.assertEqual(places[0].kwargs["pos"], [98, 100, 175])
+        self.assertEqual(places[0].kwargs["pos"], [96, 100, 175])
+        self.assertNotIn(places[0].kwargs["pos"],
+                         [[97, 100, 175], [98, 100, 175]])
 
-    def test_bed_rule_proposes_nothing_when_block_full(self):
-        # A whole 5x5 block past the nominal slot is occupied (one
-        # big building covers it): no bed decision this tick, not
-        # an unbounded scan and not a doomed build.
+    def test_bed_rule_proposes_nothing_without_verified_sites(self):
+        # No verified bed site means "no build", not a doomed
+        # build: the old grid proposed the next cell whatever it
+        # was (a WALL tile, live 2026-11-29), so an empty verified
+        # list proposes nothing this tick. (The old test pinned a
+        # whole 5x5 block occupied; that shape is subsumed — the
+        # search returns no sites when no floor is free.)
         state = load_state()
         _add_building(state, "Workshop", "Carpenters", bid=12)
         state["items"]["by_type"].append(
             {"type": "BED", "units": 2, "stacks": 2})
-        state["buildings"]["list"].append({
-            "id": 50, "type": "Workshop", "subtype": "Masons",
-            "type_id": 0, "x1": 90, "y1": 90, "x2": 94, "y2": 94,
-            "z": 175, "center": [92, 92, 175],
-            "construction_stage": 3, "jobs": 0,
-            "contained_items": 0})
-        decisions = decide(state, sites=_sites())
+        sites = dict(_sites())
+        sites["bed_sites"] = []
+        decisions = decide(state, sites=sites)
         places = [d for d in decisions if d.goal_key == "production:bed"]
         self.assertEqual(places, [])
+
+    def test_malformed_bed_sites_raise(self):
+        # decide() is pure over the sites it is given: a malformed
+        # bed_sites entry fails loudly (ValueError), never a silent
+        # pass or a doomed build at a bad tile.
+        state = load_state()
+        for bad in ([(92, 90)],                      # too short
+                    [("x", 90, 175)],                # non-int
+                    [(92, 90, True)],                # bool is not int
+                    ["92,90,175"],                   # not a triple
+                    [[92, 90, 175, 1]]):             # too long
+            sites = dict(_sites())
+            sites["bed_sites"] = bad
+            with self.assertRaises(ValueError, msg=f"bed_sites={bad!r}"):
+                decide(state, sites=sites)
+
+    def test_bed_sites_validation_table(self):
+        # _bed_sites itself: well-formed entries (list or tuple)
+        # normalise to int triples; anything else raises.
+        self.assertEqual(_bed_sites([(92, 90, 175), [93, 90, 175]]),
+                         [(92, 90, 175), (93, 90, 175)])
+        self.assertEqual(_bed_sites(None), [])
+        self.assertEqual(_bed_sites([]), [])
+        for bad in ([(92, 90)], [("x", 90, 175)], [(92, 90, True)],
+                    ["92,90,175"], [[92, 90, 175, 1]], [None]):
+            with self.assertRaises(ValueError, msg=f"entry={bad!r}"):
+                _bed_sites(bad)
 
     def test_stone_zero_digs_down(self):
         state = load_state()  # stone 0 in the fixture
@@ -1612,6 +1651,86 @@ class PlannerLoopInterventionTests(unittest.TestCase):
                     ["blocked"])
                 self.assertEqual(mock_act.call_count, 0)
             self.assertEqual(self._unblocked_events(journal), [])
+            journal.close()
+
+    def test_wall_block_holds_without_building(self):
+        # LP bed loop follow-up (2026-11-29): the 98,100 case
+        # failed "tile 98,100 is WALL", and the old cause check
+        # only fail-closed "plant at" — a WALL-only reason fell
+        # through to the buildings-only check, found no building,
+        # and read "cleared", so the block cycled. A wall cause
+        # must fail closed: the state carries no tile-class data,
+        # so the check cannot verify the wall is gone (and a wall
+        # never goes away except by digging).
+        state = load_state()
+        # No building at (98, 100, 175): the old check would
+        # return False here and unblock.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            bed = self._bed(pos=(98, 100, 175))
+            gather = self._gather()
+            wall_reason = (
+                "site not free: tile 98,100 is WALL; no path from "
+                "96,101,175 to site centre 98,100,175. Fix: pick a "
+                "different free 3x3 site on open ground.")
+            streams = [[bed]] * 3 + [[gather]] + [[bed]] * 3
+            with mock.patch("dfagent_harness.planner.decide",
+                            side_effect=streams), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._fail_act(
+                                   wall_reason)):
+                for _ in range(7):
+                    planner.tick(state, manager=True, sites=_sites())
+            key = ("build_furniture", "production:bed",
+                   (98, 100, 175))
+            self.assertIn(key, planner._failed)
+            self.assertEqual(len(self._blocked_events(journal)), 1)
+            # Two more ticks with no building at the site: the
+            # block holds — no loop_unblocked, still "blocked",
+            # act() never called.
+            for _ in range(2):
+                with mock.patch("dfagent_harness.planner.decide",
+                                return_value=[bed]), \
+                        mock.patch("dfagent_harness.planner.act",
+                                   return_value=self._ok_act()) \
+                        as mock_act:
+                    records = planner.tick(state, manager=True,
+                                           sites=_sites())
+                self.assertIn(key, planner._failed)
+                self.assertEqual(
+                    [r["status"] for r in records
+                     if r["goal_key"] == "production:bed"],
+                    ["blocked"])
+                self.assertEqual(mock_act.call_count, 0)
+            self.assertEqual(self._unblocked_events(journal), [])
+            journal.close()
+
+    def test_cause_still_holds_tile_shape(self):
+        # Direct pin on the branch: any "tile x,y is SHAPE"
+        # problem (WALL, RAMP, STAIR, ...) fails closed — the
+        # check has no tile-class data. A plain overlap reason
+        # still clears when no building overlaps the site.
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            for shape in ("WALL", "RAMP", "STAIR_UP"):
+                record = {"reason": (
+                    f"site not free: tile 98,100 is {shape}."),
+                    "site": (98, 100, 175)}
+                self.assertTrue(
+                    planner._cause_still_holds(record, state, None),
+                    f"{shape} must fail closed")
+            # Control: an overlap reason with no building at the
+            # site clears (the old behaviour, unchanged).
+            record = {"reason": (
+                "site not free: building Bed #12 overlaps site."),
+                "site": (98, 100, 175)}
+            self.assertFalse(
+                planner._cause_still_holds(record, state, None))
             journal.close()
 
     def test_different_site_not_blocked(self):

@@ -1746,7 +1746,11 @@ class Daemon:
         The farm_site is likewise the first verified farm_plot site
         at the surface level (LP-3: the fixed offset lands on WALL
         on a hilly map), and underground_farm_site the first verified
-        farm_plot site one level below it, in the dug room.
+        farm_plot site one level below it, in the dug room. The
+        bed_sites are likewise the verified 1x1 furniture sites
+        (subtype "bed") — the planner's old bed grid from bed_origin
+        proposed a WALL tile (98, 100, 175) live on 2026-11-29, so
+        beds come from the probe now, never from a blind grid.
         """
         from . import placement as placement_mod
         from . import sites as sites_mod
@@ -1809,10 +1813,33 @@ class Daemon:
             sp = {"sites": []}
         workshop_sites = [tuple(s["pos"]) for s in ws.get("sites") or []]
         stockpile_sites = [tuple(s["pos"]) for s in sp.get("sites") or []]
+        # Bed sites (LP bed loop, 2026-11-29): the planner's old
+        # 5-wide grid from bed_origin was blind to tile class,
+        # plants, and pathing — it proposed a WALL tile (98, 100,
+        # 175) the tick after the occupied-tile skip fixed
+        # (97, 100, 175) (live decision 938, tick 345028). Beds now
+        # come from the same verified search as workshops: 1x1
+        # "furniture" sites, subtype "bed" — every tile
+        # FLOOR/PEBBLES, no plant, no unit, no overlapping
+        # building, reachable from the fort centre. A site the
+        # search cannot verify is "no build", not a doomed build.
+        # The bed affinity factor clusters beds near beds, so the
+        # verified list keeps the old grid's dormitory shape.
+        bed_sites: list[tuple[int, int, int]] = []
+        try:
+            bed = placement_mod.find_sites(
+                self.client, "furniture", 1, 1, centre, surface_z,
+                from_pos, limit=8, ctx=score_ctx, subtype="bed")
+            bed_sites = [tuple(s["pos"]) for s in bed.get("sites")
+                         or []]
+        except Exception:  # noqa: BLE001 - no sites is "no build"
+            bed_sites = []
+            bed = {"sites": []}
         self._placement_cache = {
             "workshop": ws.get("sites") or [],
             "stockpile": sp.get("sites") or [],
             "zone": sp.get("sites") or [],
+            "furniture": bed.get("sites") or [],
             "centre": [cx, cy, surface_z],
             "from": list(from_pos),
         }
@@ -1875,6 +1902,7 @@ class Daemon:
             out["food_stockpile_box"] = (sx, sy, sz, sx + 4, sy + 4, sz)
         out["underground_farm_site"] = underground_farm_site
         out["farm_site"] = surface_farm_site
+        out["bed_sites"] = bed_sites
         return out
 
     def get_placement(self, kind: str, width: int, height: int,

@@ -599,6 +599,42 @@ def test_find_sites_unknown_subtype_raises():
             subtype="nope")
 
 
+def test_find_sites_furniture_bed_verifies_1x1():
+    # LP bed loop follow-up (2026-11-29): the daemon derives bed
+    # sites as 1x1 "furniture" sites, subtype "bed". A WALL tile
+    # never appears in the verified list: the probe layer keeps a
+    # not-free candidate out, and the next free tile is offered
+    # instead. (The fake client's default slice is all floor, so
+    # the nearest candidate is the centre tile itself.)
+    client = _FakeClient()
+    # The nearest candidate (97, 97, 175) probes as a WALL tile.
+    client.probe_results[(97, 97, 175)] = {
+        "ok": True, "free": False, "reachable": False,
+        "problems": ["tile 97,97 is WALL"]}
+    out = placement.find_sites(
+        client, "furniture", 1, 1, centre=(97, 97, 175),
+        surface_z=175, from_pos=(97, 97, 175), limit=3,
+        subtype="bed")
+    assert out["sites"], "a wall tile must not empty the list"
+    assert all(site["pos"] != [97, 97, 175] for site in out["sites"])
+    assert all(site["reachable"] is True for site in out["sites"])
+    assert all(site["width"] == 1 and site["height"] == 1
+               for site in out["sites"])
+    assert out["blocked"], "the wall candidate must be reported"
+    assert "WALL" in out["blocked"][0]["reason"]
+
+
+def test_find_sites_furniture_bed_unknown_subtype_raises():
+    # Malformed input fails loudly: an unknown furniture subtype
+    # raises before any probe runs.
+    client = _FakeClient()
+    with pytest.raises(ValueError, match="unknown subtype"):
+        placement.find_sites(
+            client, "furniture", 1, 1, centre=(97, 97, 175),
+            surface_z=175, from_pos=(97, 97, 175),
+            subtype="nope")
+
+
 def test_build_score_context_never_raises_on_empty_state():
     # The builder records None for missing pieces, never raises —
     # a factor that needs the missing piece scores neutral.

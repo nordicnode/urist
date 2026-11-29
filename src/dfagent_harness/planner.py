@@ -29,6 +29,7 @@ deferred), trade (no caravan on this fort yet), metal industry
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -377,8 +378,8 @@ def _site_occupied(buildings: list, site: tuple) -> bool:
     This mirrors postcondition._rect_overlap (same validation,
     same overlap rule) — if that rule changes, change this one
     too; a malformed entry never counts as an overlap. One rule
-    for both callers: the bed rule in decide() (skip grid tiles
-    a building already stands on) and Planner._cause_still_holds
+    for both callers: the bed rule in decide() (skip verified bed
+    sites a building already stands on) and Planner._cause_still_holds
     (a blocked site is free only when no building overlaps it)."""
     if len(site) == 3:
         x, y, z = site
@@ -404,6 +405,29 @@ def _site_occupied(buildings: list, site: tuple) -> bool:
                 and y1 <= y + h - 1 and y2 >= y):
             return True
     return False
+
+
+def _bed_sites(raw: Any) -> list[tuple[int, int, int]]:
+    """Verified bed sites from the sites dict, validated.
+
+    The daemon derives bed_sites from placement.find_sites
+    ("furniture", 1x1, subtype "bed") — every entry is a verified
+    free + reachable tile. A malformed entry (not [x, y, z] ints)
+    raises ValueError rather than silently proposing a bad tile:
+    decide() is pure over the sites it is given, so bad sites in
+    means a loud failure, not a doomed build.
+    """
+    sites: list[tuple[int, int, int]] = []
+    for entry in raw or []:
+        if (isinstance(entry, (list, tuple)) and len(entry) == 3
+                and all(isinstance(v, int)
+                        and not isinstance(v, bool) for v in entry)):
+            sites.append((entry[0], entry[1], entry[2]))
+        else:
+            raise ValueError(
+                f"bad bed site {entry!r} in sites['bed_sites'] "
+                "(want [x, y, z] ints)")
+    return sites
 
 
 # ----------------------------------------------------------------------
@@ -432,14 +456,17 @@ def decide(state: dict[str, Any],
     planner does not dig — the hardcoded coordinates are gone, and
     digging blind is worse than not digging. ``sites`` is the
     area-derived site dict (sites.derive_sites: workshop_sites,
-    bed_origin, farm_site, food_stockpile_box); when None the
+    farm_site, food_stockpile_box); when None the
     planner does NOT build — the stale Athelunol z=42 constants
     (WORKSHOP_SITES etc.) were removed as the fallback 2026-11-26:
     area-derived sites are the source, and building blind at z=42
     on the wrong fort is worse than not building. The daemon adds
     ``underground_farm_site`` (a verified farm_plot rect in the dug
-    room, or None) for the plump-helmet staple plot. Callers that need
-    build decisions (the offline tests) pass explicit sites.
+    room, or None) for the plump-helmet staple plot, and
+    ``bed_sites`` (verified 1x1 furniture sites, subtype "bed",
+    from placement.find_sites — the bed rule proposes only those,
+    never a blind grid tile). Callers that need build decisions
+    (the offline tests) pass explicit sites.
     ``gather_box`` is the shrub-probed gather box (the daemon
     derives it, like the dig site); when None the planner does not
     gather — no fallback to a stale box (LP-4: the old GATHER_BOX
@@ -458,17 +485,17 @@ def decide(state: dict[str, Any],
     # sites is None (or a key is missing) the planner does NOT build
     # — no fallback to the stale Athelunol z=42 constants (removed
     # 2026-11-26). An empty workshop_sites list means "no free site";
-    # a None bed_origin / farm_site / food_box means "no site".
-    # The build rules below guard on these, so a missing site skips
-    # the build instead of crashing or building blind.
+    # an empty bed_sites list (or a None farm_site / food_box) means
+    # "no site". The build rules below guard on these, so a missing
+    # site skips the build instead of crashing or building blind.
     if sites is None:
         workshop_sites: list[tuple[int, int, int]] = []
-        bed_origin = None
+        bed_sites: list[tuple[int, int, int]] = []
         farm_site = None
         food_box = None
     else:
         workshop_sites = sites.get("workshop_sites") or []
-        bed_origin = sites.get("bed_origin")
+        bed_sites = _bed_sites(sites.get("bed_sites"))
         farm_site = sites.get("farm_site")
         food_box = sites.get("food_stockpile_box")
     gather = gather_box
@@ -796,35 +823,31 @@ def decide(state: dict[str, Any],
     bed_items = s["items_by_type"].get("BED", 0)
     if has_b and has_i and carpenter is not None \
             and beds < s["citizens"]:
-        if bed_items > 0 and bed_origin is not None:
-            # Place beds in a grid from bed_origin; find the first
-            # free 1x1 the daemon will verify (site check happens in
-            # the action). Queue one placement per tick.
-            # The grid is blind to what already stands there: it
-            # never checked the live buildings list, so it
-            # re-proposed tiles a bed already occupies (2026-11-29:
-            # Bed #15 has been at (97, 100, 175) all along, and the
-            # rule kept proposing it — 17 failed ticks). Skip grid
-            # tiles a building already overlaps; buildings ARE in
-            # the observe state, so this costs nothing. The scan is
-            # bounded (25 cells past the nominal slot): if a whole
-            # 5x5 block past it is occupied, no bed decision this
-            # tick rather than an unbounded scan. Plant tiles are
-            # NOT skipped here — decide() is pure over the state
-            # and the state carries no shrub positions, so a plant
-            # can only be caught by the probe in the action; a
-            # plant-blocked site is held off by the failure memory
-            # instead (see _cause_still_holds).
-            idx = beds
+        if bed_items > 0 and bed_sites:
+            # Verified sites only (2026-11-29): the old 5-wide grid
+            # from bed_origin was blind to tile class, plants, and
+            # pathing — it proposed (98, 100, 175), a WALL tile, the
+            # tick after the occupied-tile skip fixed (97, 100, 175)
+            # (live decision 938, tick 345028). bed_sites comes from
+            # placement.find_sites ("furniture", 1x1, subtype "bed")
+            # in daemon._derive_sites: every tile FLOOR/PEBBLES, no
+            # plant, no unit, no overlapping building, and reachable
+            # from the fort centre (probe_site.lua's five layers).
+            # The grid is gone — a site the search cannot verify is
+            # "no build", not a doomed build. The buildings-list
+            # skip stays as belt-and-braces (the probe already
+            # checks overlap, but the state may be a tick stale):
+            # the first verified site no building overlaps is the
+            # proposal. Queue one placement per tick. Plant tiles
+            # need no skip here — the probe excludes them, so a
+            # plant-blocked site never reaches this list (the
+            # failure-memory hold in _cause_still_holds is the
+            # backstop for a site proposed before this change).
             pos = None
-            for _ in range(25):
-                cand = (bed_origin[0] + (idx % 5),
-                        bed_origin[1] + (idx // 5),
-                        bed_origin[2])
+            for cand in bed_sites:
                 if not _site_occupied(s["buildings"], cand):
                     pos = [cand[0], cand[1], cand[2]]
                     break
-                idx += 1
             if pos is not None:
                 decisions.append(Decision(
                     4, "production", "place a bed",
@@ -1591,11 +1614,12 @@ class Planner:
         treated the same way:
         - site occupied ("site not free", "overlaps", "occupied"):
           a building still overlaps the site in the state's
-          buildings list — EXCEPT a plant ("plant at"): the
-          state summary carries no shrub positions, so the check
-          cannot verify the plant is gone, and a plant is not a
-          building, so the buildings-only check reads "cleared"
-          for a plant that is still there. A plant cause fails
+          buildings list — EXCEPT a plant ("plant at") and a
+          non-floor tile shape ("tile x,y is WALL/RAMP/..."): the
+          state summary carries no shrub positions and no tile
+          class, so the check cannot verify the plant is gone or
+          the tile became floor, and terrain only changes by
+          digging — a wall never goes away on its own. Both fail
           closed: the site stays blocked for the daemon run
           (the failure message's own hint says to gather the
           blocking plant(s) first, but the gather rule does not
@@ -1630,6 +1654,18 @@ class Planner:
                 # case cycled loop_blocked <-> loop_unblocked six
                 # times because the buildings-only check below
                 # returned False for a plant-blocked site.
+                return True
+            if re.search(r"tile \d+,\d+ is [a-z_]+", reason):
+                # Fail closed, same class as a plant: probe_site
+                # reports a non-floor tile shape as "tile x,y is
+                # WALL" (or RAMP, STAIR, ...), and the check has no
+                # tile-class data, so it cannot verify the shape
+                # changed. Terrain only changes by digging — a wall
+                # never goes away on its own. 2026-11-29: the
+                # 98,100 WALL case (decision 938, tick 345028)
+                # would have cycled the same way, because the
+                # buildings-only check below returns False for a
+                # wall-blocked site with no building on it.
                 return True
             return self._site_occupied(buildings, site)
         if ("new entrance" in reason or "no planned entrance" in reason):

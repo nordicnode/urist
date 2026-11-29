@@ -725,6 +725,330 @@ class PlannerLoopDetectorTests(unittest.TestCase):
             journal.close()
 
 
+class PlannerLoopInterventionTests(unittest.TestCase):
+    """R2-1 intervention (Mikey 2026-11-29): a severity >= 2 loop
+    verdict blocks the failing action+site in the planner's
+    failure memory — it is NOT re-proposed while its cause still
+    holds, and the freed ticks go to the next-best goal. The
+    block clears only when the cause clears (site free, entrance
+    known), never by a timer. decide() is mocked so the exact
+    Decision stream is controlled; act() is mocked to fail with
+    the live failure reasons.
+
+    These tests use backoff_s=0.0 on purpose: a failing action
+    sets _last_failure, and a nonzero backoff would keep the next
+    ticks from executing, so the detector would never see the 3
+    failures it needs. The block is independent of the backoff —
+    tick() checks it first — and the live proof covers the real
+    backoff+block interaction.
+    """
+
+    def _bed(self, pos=(94, 101, 175)) -> Decision:
+        return Decision(priority=4, domain="production",
+                        decision="place a bed",
+                        reason="11 beds for 22 citizens",
+                        action="build_furniture",
+                        kwargs={"kind": "Bed", "pos": list(pos)},
+                        goal_key="production:bed")
+
+    def _dig(self) -> Decision:
+        return Decision(priority=5, domain="expansion",
+                        decision="dig down for stone",
+                        reason="stone 0u",
+                        action="dig_to_completion",
+                        kwargs={"box": [95, 106, 175, 95, 106, 175],
+                                "mode": "down-stair"},
+                        goal_key="expansion:dig")
+
+    def _brew(self) -> Decision:
+        return Decision(priority=1, domain="needs",
+                        decision="brew drink", reason="drink 2 < 20",
+                        action="queue_job",
+                        kwargs={"job": "brew", "building_id": 8},
+                        goal_key="drink:brew")
+
+    def _gather(self) -> Decision:
+        return Decision(priority=2, domain="needs",
+                        decision="gather plants",
+                        reason="food 5 < 15",
+                        action="queue_job",
+                        kwargs={"job": "gather"},
+                        goal_key="food:gather")
+
+    def _fail_act(self, reason: str):
+        result = mock.Mock()
+        result.ok = False
+        result.reason = reason
+        result.fix = None
+        result.error_kind = "precondition"
+        return result
+
+    def _ok_act(self):
+        result = mock.Mock()
+        result.ok = True
+        result.reason = "done"
+        result.fix = None
+        result.error_kind = None
+        return result
+
+    def _blocked_events(self, journal: Journal) -> list[dict]:
+        return [e for e in journal.recent_events()
+                if e["kind"] == "loop_blocked"]
+
+    def _unblocked_events(self, journal: Journal) -> list[dict]:
+        return [e for e in journal.recent_events()
+                if e["kind"] == "loop_unblocked"]
+
+    def _add_bed_at(self, state: dict, pos) -> None:
+        state["buildings"]["list"].append({
+            "id": 12, "type": "Bed", "type_id": 0,
+            "x1": pos[0], "y1": pos[1], "x2": pos[0], "y2": pos[1],
+            "z": pos[2], "center": list(pos),
+            "construction_stage": 3, "jobs": 0,
+            "contained_items": 0})
+
+    def _drive_bed_loop(self, planner, state, bed, gather):
+        # 3 failing beds (severity 1), one different action to
+        # close the episode, 3 failing beds again: the second
+        # detection is severity 2, and the block is recorded.
+        streams = [[bed]] * 3 + [[gather]] + [[bed]] * 3
+        with mock.patch("dfagent_harness.planner.decide",
+                        side_effect=streams), \
+                mock.patch(
+                    "dfagent_harness.planner.act",
+                    return_value=self._fail_act(
+                        "site not free: tile 94,101 has stale "
+                        "building occupancy; building Bed #12 "
+                        "overlaps site.")):
+            for _ in range(7):
+                planner.tick(state, manager=True, sites=_sites())
+
+    def test_severity_two_blocks_the_failing_site(self):
+        state = load_state()
+        self._add_bed_at(state, (94, 101, 175))
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            bed = self._bed()
+            self._drive_bed_loop(planner, state, bed, self._gather())
+            # The block is recorded and journalled.
+            key = ("build_furniture", "production:bed",
+                   (94, 101, 175))
+            self.assertIn(key, planner._failed)
+            self.assertEqual(len(self._blocked_events(journal)), 1)
+            self.assertIn("build_furniture",
+                          self._blocked_events(journal)[0]["detail"])
+            self.assertIn("site not free",
+                          self._blocked_events(journal)[0]["detail"])
+            # The next tick does NOT execute the bed at that site:
+            # it is reported "blocked", and act() is never called.
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[bed]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()) as mock_act:
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(
+                [r["status"] for r in records
+                 if r["goal_key"] == "production:bed"],
+                ["blocked"])
+            self.assertEqual(mock_act.call_count, 0)
+            journal.close()
+
+    def test_blocked_site_unblocks_when_free(self):
+        state = load_state()
+        self._add_bed_at(state, (94, 101, 175))
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            bed = self._bed()
+            self._drive_bed_loop(planner, state, bed, self._gather())
+            key = ("build_furniture", "production:bed",
+                   (94, 101, 175))
+            self.assertIn(key, planner._failed)
+            # The bed is demolished: the site is free now.
+            state["buildings"]["list"] = [
+                b for b in state["buildings"]["list"]
+                if not (b.get("type") == "Bed"
+                        and b.get("x1") == 94 and b.get("y1") == 101)]
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[bed]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()) as mock_act:
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertNotIn(key, planner._failed)
+            self.assertEqual(len(self._unblocked_events(journal)), 1)
+            self.assertEqual(
+                [r["status"] for r in records
+                 if r["goal_key"] == "production:bed"],
+                ["executed"])
+            self.assertEqual(mock_act.call_count, 1)
+            journal.close()
+
+    def test_different_site_not_blocked(self):
+        state = load_state()
+        self._add_bed_at(state, (94, 101, 175))
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            self._drive_bed_loop(planner, state, self._bed(),
+                                 self._gather())
+            # A bed at a different (free) site runs normally.
+            other = self._bed(pos=(95, 101, 175))
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[other]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()) as mock_act:
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(
+                [r["status"] for r in records
+                 if r["goal_key"] == "production:bed"],
+                ["executed"])
+            self.assertEqual(mock_act.call_count, 1)
+            journal.close()
+
+    def test_dig_blocked_until_entrance_known(self):
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            dig = self._dig()
+            gather = self._gather()
+            streams = [[dig]] * 3 + [[gather]] + [[dig]] * 3
+            with mock.patch("dfagent_harness.planner.decide",
+                            side_effect=streams), \
+                    mock.patch(
+                        "dfagent_harness.planner.act",
+                        return_value=self._fail_act(
+                            "this would open a new entrance to the "
+                            "surface — no planned entrance is known; "
+                            "dig at the derived dig site instead")):
+                for _ in range(7):
+                    planner.tick(state, manager=True, sites=_sites())
+            key = ("dig_to_completion", "expansion:dig",
+                   (95, 106, 175, 95, 106, 175))
+            self.assertIn(key, planner._failed)
+            # No entrance known: still blocked.
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[dig]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()) as mock_act:
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(), dig_site=None)
+            self.assertEqual(
+                [r["status"] for r in records
+                 if r["goal_key"] == "expansion:dig"],
+                ["blocked"])
+            self.assertEqual(mock_act.call_count, 0)
+            # An entrance is now known (a derived dig site): the
+            # block clears and the dig runs.
+            dig_site = {"stairs": (95, 106, 175),
+                        "room": (92, 103, 174, 98, 109, 174),
+                        "surface_z": 175}
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[dig]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()) as mock_act:
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       dig_site=dig_site)
+            self.assertNotIn(key, planner._failed)
+            self.assertEqual(
+                [r["status"] for r in records
+                 if r["goal_key"] == "expansion:dig"],
+                ["executed"])
+            self.assertEqual(mock_act.call_count, 1)
+            journal.close()
+
+    def test_freed_tick_goes_to_next_goal(self):
+        # The blocked bed must not consume the tick: the brew
+        # (the next decision in the list) executes instead.
+        state = load_state()
+        self._add_bed_at(state, (94, 101, 175))
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=2)
+            self._drive_bed_loop(planner, state, self._bed(),
+                                 self._gather())
+            bed = self._bed()
+            brew = self._brew()
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[bed, brew]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()) as mock_act:
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            by_goal = {r["goal_key"]: r["status"] for r in records}
+            self.assertEqual(by_goal.get("production:bed"), "blocked")
+            self.assertEqual(by_goal.get("drink:brew"), "executed")
+            self.assertEqual(mock_act.call_count, 1)
+            # Only the brew was executed — act() saw its kwargs.
+            self.assertEqual(
+                mock_act.call_args[1].get("job"), "brew")
+            journal.close()
+
+    def test_succeeding_repeat_is_not_blocked(self):
+        # A succeeding action that repeats (the "repeat" kind) is
+        # legitimate production, not a failure: it must NOT be
+        # blocked — it stays on the backoff, and the next tick
+        # reports it as "backoff", not "blocked". Blocking it
+        # would stop the fort working (this regressed
+        # test_recurrence_escalates_to_backoff).
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=60.0, max_actions_per_tick=1)
+            brew = self._brew()
+            gather = self._gather()
+            streams = [[brew]] * 3 + [[gather]] + [[brew]] * 3
+            with mock.patch("dfagent_harness.planner.decide",
+                            side_effect=streams), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()):
+                for _ in range(7):
+                    planner.tick(state, manager=True, sites=_sites())
+            self.assertEqual(planner._failed, {})
+            self.assertEqual(self._blocked_events(journal), [])
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[brew]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()) as mock_act:
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(
+                [r["status"] for r in records
+                 if r["goal_key"] == "drink:brew"],
+                ["backoff"])
+            self.assertEqual(mock_act.call_count, 0)
+            journal.close()
+
+    def test_loop_warnings_surface_the_block(self):
+        state = load_state()
+        self._add_bed_at(state, (94, 101, 175))
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            self._drive_bed_loop(planner, state, self._bed(),
+                                 self._gather())
+            warnings = planner.loop_warnings()
+            self.assertEqual(len(warnings), 1)
+            self.assertEqual(warnings[0]["action"], "build_furniture")
+            self.assertEqual(warnings[0]["goal_key"], "production:bed")
+            self.assertEqual(warnings[0]["site"], [94, 101, 175])
+            self.assertIn("site not free", warnings[0]["reason"])
+            self.assertIn("Do not retry", warnings[0]["suggestion"])
+            journal.close()
+
+
 class PlannerPostconditionTests(unittest.TestCase):
     """R2-2 wiring: Planner.tick verifies an executed action's
     claimed effect against a fresh paused state. A fail verdict

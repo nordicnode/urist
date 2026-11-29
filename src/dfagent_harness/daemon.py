@@ -1244,11 +1244,19 @@ class Daemon:
             survey_data = cache.get("survey")
         detector = self.poller.detector if self.poller is not None \
             else None
+        # R2-1 intervention: the planner's active loop blocks ride
+        # the snapshot (Attention, priority 1) so the model sees
+        # what is blocked and why instead of repeating it. The
+        # planner may be None before start(); then no loop has been
+        # detected and the section is simply absent.
+        loops = (self.planner.loop_warnings()
+                 if self.planner is not None else None)
         try:
             snap = assemble(state, store=self.store,
                             detector=detector, areas=areas,
                             survey=survey_data,
-                            trading=self._trading_cache)
+                            trading=self._trading_cache,
+                            loops=loops)
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
                                    f"assemble failed: {exc}")

@@ -323,7 +323,8 @@ def describe_arrival(data: dict[str, Any],
 def build_attention(state: dict[str, Any],
                     detector: Any,
                     surface_z: Optional[int] = None,
-                    window_ticks: int = ATTENTION_WINDOW_TICKS
+                    window_ticks: int = ATTENTION_WINDOW_TICKS,
+                    loops: Optional[list[dict[str, Any]]] = None
                     ) -> list[dict[str, Any]]:
     """Build the attention list: threats first, then low stocks,
     then new arrivals.
@@ -333,9 +334,13 @@ def build_attention(state: dict[str, Any],
     which case the arrivals are skipped and only the threats +
     stocks are reported. An arrival stays in attention for
     ``window_ticks`` after its tick, then drops out — it is still
-    in the journal. Returns items sorted P0-first: {"priority",
-    "kind", "text", "unit_id", "pos", "at_baseline", "tick"}
-    (arrivals carry their tick; threats and stocks carry none).
+    in the journal. ``loops`` is the planner's active loop blocks
+    (R2-1 intervention, Planner.loop_warnings): each names a
+    failing action+site and its cause, at priority 1, so the model
+    sees what is blocked and why instead of repeating it. Returns
+    items sorted P0-first: {"priority", "kind", "text", "unit_id",
+    "pos", "at_baseline", "tick"} (arrivals carry their tick;
+    threats and stocks carry none).
     """
     items: list[dict[str, Any]] = []
     status = state.get("status") or {}
@@ -343,6 +348,31 @@ def build_attention(state: dict[str, Any],
     units = state.get("units") or {}
     citizens = [c.get("pos") for c in units.get("citizens") or []
                 if isinstance(c, dict) and c.get("pos")]
+    # Loop blocks (priority 1, R2-1 intervention): a failing
+    # action+site the planner will not re-propose while its cause
+    # holds. The model must see the block and the cause, or it
+    # will keep choosing the same failing action.
+    for loop in (loops or []):
+        if not isinstance(loop, dict):
+            continue
+        action = str(loop.get("action") or "")
+        site = loop.get("site")
+        site_txt = (f" at {site}" if site else "")
+        pos = None
+        if (isinstance(site, (list, tuple)) and len(site) == 3
+                and all(isinstance(v, int) and not isinstance(v, bool)
+                        for v in site)):
+            pos = list(site)
+        reason = str(loop.get("reason") or "unknown cause")
+        items.append({
+            "priority": 1, "kind": "loop",
+            "text": (f"LOOP: {action}{site_txt} is blocked — "
+                     f"{reason} Do not retry it at this site; "
+                     f"work on the next goal instead (brew and "
+                     f"gather while drink and food are low)."),
+            "unit_id": None, "pos": pos,
+            "at_baseline": False, "tick": None,
+        })
     # Threats (priority 1): hostiles, nearest distance to a citizen.
     for h in units.get("hostiles") or []:
         if not isinstance(h, dict):

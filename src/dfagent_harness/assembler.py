@@ -205,8 +205,11 @@ def _briefing_lines(briefing: Any) -> list[str]:
 
 
 def _attention(state: dict[str, Any], detector: Any,
-               surface_z: Optional[int]) -> tuple[str, str]:
-    items = build_attention(state, detector, surface_z=surface_z)
+               surface_z: Optional[int],
+               loops: Optional[list[dict[str, Any]]] = None
+               ) -> tuple[str, str]:
+    items = build_attention(state, detector, surface_z=surface_z,
+                            loops=loops)
     return _attention_items(items)
 
 
@@ -1010,6 +1013,7 @@ def assemble(state: dict[str, Any],
              sites: Optional[dict[str, Any]] = None,
              placement: Optional[dict[str, Any]] = None,
              trading: Optional[dict[str, Any]] = None,
+             loops: Optional[list[dict[str, Any]]] = None,
              accountant: Optional[TokenAccountant] = None
              ) -> dict[str, Any]:
     """Build the per-tick snapshot (text first, diff + index).
@@ -1026,6 +1030,10 @@ def assemble(state: dict[str, Any],
     before the first compute. The Trade section is capped at three
     buy items by trading.trade_snapshot_lines and must not grow
     with population, buy-list size, or trade-stockpile size.
+    ``loops`` is the planner's active loop blocks
+    (Planner.loop_warnings, R2-1 intervention): they surface in
+    the Attention section at priority 1 so the model sees what is
+    blocked and why instead of repeating it.
     """
     acct = accountant or TokenAccountant()
     status = state.get("status") or {}
@@ -1037,7 +1045,7 @@ def assemble(state: dict[str, Any],
     # threats + stocks checks need no detector; only the arrivals
     # need one (and are skipped without it).
     att_items = build_attention(state, detector,
-                                surface_z=surface_z)
+                                surface_z=surface_z, loops=loops)
     att_text, att_short = _attention_items(att_items)
     header_text, header_short = _header(state)
     goals_text, goals_short = _goals(goals)

@@ -281,6 +281,33 @@ class TestBuildAttention(WikiFixtureMixin, unittest.TestCase):
         self.assertIn("174 levels below the fort",
                       items[0]["text"])
 
+    def test_loop_blocks_surface_at_priority_one(self):
+        # R2-1 intervention: the planner's active loop blocks ride
+        # the attention list at priority 1, naming the blocked
+        # action+site and its cause, so the model sees what it must
+        # not repeat. Without loops the same state is empty.
+        loops = [{"action": "build_furniture",
+                  "goal_key": "production:bed",
+                  "site": [94, 101, 175],
+                  "reason": ("site not free: tile 94,101 has stale "
+                             "building occupancy; building Bed #12 "
+                             "overlaps site."),
+                  "suggestion": "Do not retry this action."}]
+        items = at.build_attention(_state(), StubDetector([]),
+                                   loops=loops)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["priority"], 1)
+        self.assertEqual(items[0]["kind"], "loop")
+        self.assertIn("LOOP: build_furniture", items[0]["text"])
+        self.assertIn("[94, 101, 175]", items[0]["text"])
+        self.assertIn("site not free", items[0]["text"])
+        self.assertIn("Do not retry", items[0]["text"])
+        self.assertEqual(items[0]["pos"], [94, 101, 175])
+        # Malformed loop entries are skipped, never fatal.
+        items = at.build_attention(_state(), StubDetector([]),
+                                   loops=["not-a-dict", None])
+        self.assertEqual(items, [])
+
 
 if __name__ == "__main__":
     unittest.main()

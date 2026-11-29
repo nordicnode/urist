@@ -853,6 +853,21 @@ class Planner:
         # logged once per episode and again on each escalation.
         self._loop_detector = LoopDetector()
         self._loop_logged: dict[tuple[str, str], int] = {}
+        # R2-1 intervention (Mikey 2026-11-29): the failure memory.
+        # The detector only pauses (a 180s backoff) and then retries
+        # the same failure — it detects, it does not redirect.
+        # _failed records what failed and why, keyed on
+        # (action, goal_key, site) where site is the pos/box the
+        # action targeted (or () for a non-spatial action). A
+        # decision matching a record is NOT re-proposed while the
+        # cause still holds; it is unblocked only when the cause
+        # clears (the site becomes free, an entrance is known),
+        # never by a timer. This is general — it keys on the
+        # failing action+site and the failure reason, never on a
+        # named action — so any action that loops is redirected,
+        # and the freed ticks go to the next decision in the list
+        # (brew / gather while the fort runs dry).
+        self._failed: dict[tuple[str, str, tuple], dict[str, Any]] = {}
         self.ticks = 0
         self.decisions_made = 0
         self.actions_ok = 0
@@ -886,6 +901,16 @@ class Planner:
         blocked = frozenset(
             k for k, t in self._last_failure.items()
             if now - t < self.backoff_s)
+        # R2-1 intervention: drop blocks whose cause cleared, so a
+        # site that became free (or an entrance now known) is back
+        # on the table before decide() runs. A prune failure never
+        # kills the tick — the blocks stay and the tick proceeds.
+        try:
+            self._prune_failures(state, dig_site)
+        except Exception as exc:  # noqa: BLE001 - prune is advisory
+            self.journal.log_event(
+                "planner_error", f"prune_failures failed: {exc}",
+                tick=tick)
         try:
             decisions = decide(state, events, manager=manager,
                                blocked=blocked, dig_site=dig_site,
@@ -898,6 +923,17 @@ class Planner:
         for d in decisions:
             if executed >= self.max_actions_per_tick:
                 records.append({**d.to_dict(), "status": "deferred",
+                                "ok": None})
+                continue
+            # R2-1 intervention: a decision matching a failure
+            # record is NOT executed — the failing action+site stays
+            # off the table while its cause holds. It is recorded
+            # as "blocked" (not silently dropped), and the tick's
+            # remaining actions go to the next decision in the list
+            # — the next-best goal (brew / gather), not the loop.
+            rec = self._is_blocked(d)
+            if rec is not None:
+                records.append({**d.to_dict(), "status": "blocked",
                                 "ok": None})
                 continue
             now = time.time()
@@ -932,7 +968,9 @@ class Planner:
             if d.action.startswith("ui:"):
                 ok, result = self._run_ui(d)
                 self._record(d, tick, year, ok, result, now, records)
-                self._feed_loop_detector(d, ok, tick, now)
+                self._feed_loop_detector(
+                    d, ok, tick, now,
+                    fail_reason=result if not ok else None)
                 if ok:
                     executed += 1
                 continue
@@ -965,7 +1003,9 @@ class Planner:
                     tick=tick)
             self._record(d, tick, year, effective_ok, recorded, now,
                          records, took_ms=took_ms)
-            self._feed_loop_detector(d, effective_ok, tick, now)
+            self._feed_loop_detector(
+                d, effective_ok, tick, now,
+                fail_reason=recorded if not effective_ok else None)
             self._last_attempt[d.goal_key] = now
             if effective_ok:
                 self.actions_ok += 1
@@ -1015,17 +1055,25 @@ class Planner:
             return None
 
     def _feed_loop_detector(self, d: Decision, ok: bool,
-                            tick: Optional[int], now: float) -> None:
+                            tick: Optional[int], now: float,
+                            fail_reason: Optional[str] = None) -> None:
         """Feed one executed action to the loop detector (R2-1)
-        and act on any verdict it returns."""
+        and act on any verdict it returns. ``fail_reason`` is the
+        action's result reason (why it failed) — the loop verdict
+        carries only the decision's rationale, not the failure
+        cause, and the block needs the cause."""
         self._handle_loop_verdict(
             self._loop_detector.observe(
                 d.action, d.kwargs, d.reason,
                 ok=ok, tick=tick, goal_key=d.goal_key),
-            tick, now)
+            tick, now, ok=ok, kwargs=d.kwargs,
+            fail_reason=fail_reason)
 
     def _handle_loop_verdict(self, verdict: Optional[dict[str, Any]],
-                             tick: Optional[int], now: float) -> None:
+                             tick: Optional[int], now: float,
+                             ok: Optional[bool] = None,
+                             kwargs: Optional[dict[str, Any]] = None,
+                             fail_reason: Optional[str] = None) -> None:
         """Act on a loop-detector verdict (R2-1).
 
         Severity 1 logs once per episode; severity >= 2 also puts
@@ -1033,6 +1081,15 @@ class Planner:
         happened, so a later recurrence escalates instead of
         re-warning. A verdict is never allowed to end the tick or
         the run — a loop is a planning failure, not a game failure.
+
+        The failure-memory block (the redirect) is recorded ONLY
+        when the action FAILED (``ok is False``): a succeeding
+        action that repeats (the "repeat" kind — e.g. brewing three
+        ticks running while drink is low) is legitimate production
+        that the backoff pauses briefly, and blocking it until a
+        cause clears would stop the fort working. A failing
+        action+site is what stays off the table until its cause
+        clears.
         """
         if verdict is None:
             return
@@ -1053,6 +1110,171 @@ class Planner:
         if severity >= 2 and goal_key:
             self._last_failure[goal_key] = now
             self._loop_detector.note_intervention(goal_key)
+            if ok is False:
+                self._block(str(verdict.get("action", "")),
+                            goal_key, kwargs or {}, fail_reason, tick)
+
+    # -- R2-1 intervention: the failure memory --------------------------
+    @staticmethod
+    def _site_key(kwargs: dict[str, Any]) -> tuple:
+        """The site an action targeted, as a hashable key: the pos
+        (builds) or the box (digs), else () for a non-spatial
+        action. The block is keyed on this, so a different derived
+        site is never blocked — only the exact failing site stays
+        off the table."""
+        pos = kwargs.get("pos")
+        if (isinstance(pos, (list, tuple)) and len(pos) == 3
+                and all(isinstance(v, int) and not isinstance(v, bool)
+                        for v in pos)):
+            return tuple(pos)
+        box = kwargs.get("box")
+        if (isinstance(box, (list, tuple)) and len(box) == 6
+                and all(isinstance(v, int) and not isinstance(v, bool)
+                        for v in box)):
+            return tuple(box)
+        return ()
+
+    @staticmethod
+    def _site_occupied(buildings: list, site: tuple) -> bool:
+        """True when any building's rect overlaps the site (a pos
+        of 3 ints, or a box of 6). A building carries x1/y1/x2/y2/z.
+        This mirrors postcondition._rect_overlap (same validation,
+        same overlap rule) — if that rule changes, change this one
+        too; a malformed entry never counts as an overlap."""
+        if len(site) == 3:
+            x, y, z = site
+            w, h = 1, 1
+        elif len(site) == 6:
+            x, y, z = site[0], site[1], site[2]
+            w = site[3] - site[0] + 1
+            h = site[4] - site[1] + 1
+        else:
+            return False
+        for b in buildings:
+            if not isinstance(b, dict):
+                continue
+            try:
+                x1, y1, x2, y2, bz = (b["x1"], b["y1"], b["x2"],
+                                     b["y2"], b["z"])
+            except (KeyError, TypeError):
+                continue
+            if any(isinstance(v, bool) or not isinstance(v, int)
+                   for v in (x1, y1, x2, y2, bz)):
+                continue
+            if (bz == z and x1 <= x + w - 1 and x2 >= x
+                    and y1 <= y + h - 1 and y2 >= y):
+                return True
+        return False
+
+    def _block(self, action: str, goal_key: str,
+               kwargs: dict[str, Any], fail_reason: Optional[str],
+               tick: Optional[int]) -> None:
+        """Record a failing action+site in the failure memory
+        (R2-1 intervention). The record is keyed on
+        (action, goal_key, site) and carries the failure reason —
+        the cause. It is NOT a timer: it clears only when
+        _cause_still_holds says the cause is gone (see
+        _prune_failures, called each tick). A second block for the
+        same key refreshes the reason, never duplicates the record.
+        """
+        if not action:
+            return
+        site = self._site_key(kwargs)
+        key = (action, goal_key, site)
+        reason = (fail_reason or "").strip() or "unknown cause"
+        self._failed[key] = {"reason": reason, "tick": tick,
+                             "site": site}
+        site_txt = (f" at {list(site)}" if site else "")
+        self.journal.log_event(
+            "loop_blocked",
+            f"{action} goal={goal_key}{site_txt} is blocked until "
+            f"its cause clears :: {reason}",
+            tick=tick)
+
+    def _cause_still_holds(self, record: dict[str, Any],
+                           state: dict[str, Any],
+                           dig_site: Optional[dict[str, Any]]
+                           ) -> bool:
+        """Whether a blocked action+site's failure cause still
+        holds against the current state (R2-1 intervention). The
+        check is on the CAUSE — the failure reason — never on a
+        named action, so any action failing the same way is
+        treated the same way:
+        - site occupied ("site not free", "overlaps", "occupied"):
+          a building still overlaps the site in the state's
+          buildings list.
+        - no entrance ("new entrance", "no planned entrance"):
+          the daemon has still derived no dig site — the stairs
+          ARE the planned entrance, so a derived site means an
+          entrance is known.
+        - anything else: fail closed — the cause is assumed to
+          still hold. The block is keyed on the site, so a
+          different derived site is never blocked; only the exact
+          failing site stays off. (A non-spatial failure with an
+          unrecognised reason therefore stays blocked until the
+          daemon restarts — conservative, and named in the gap
+          register, not silent.)
+        """
+        reason = str(record.get("reason") or "").lower()
+        site = record.get("site") or ()
+        s = _summary(state)
+        buildings = s.get("buildings") or []
+        if ("site not free" in reason or "overlaps" in reason
+                or "occupied" in reason
+                or "stale building" in reason):
+            if not site:
+                return True
+            return self._site_occupied(buildings, site)
+        if ("new entrance" in reason or "no planned entrance" in reason):
+            return dig_site is None
+        return True
+
+    def _prune_failures(self, state: dict[str, Any],
+                        dig_site: Optional[dict[str, Any]]) -> None:
+        """Drop failure records whose cause no longer holds
+        (R2-1 intervention). Called at the start of every tick,
+        before decide() — so a site that became free, or an
+        entrance that is now known, is back on the table the same
+        tick. Each unblock is journalled (never silent)."""
+        for key, record in list(self._failed.items()):
+            if not self._cause_still_holds(record, state, dig_site):
+                del self._failed[key]
+                action, goal_key, site = key
+                site_txt = (f" at {list(site)}" if site else "")
+                self.journal.log_event(
+                    "loop_unblocked",
+                    f"{action} goal={goal_key}{site_txt} is back on "
+                    f"the table — its cause cleared :: "
+                    f"{record.get('reason', '')}")
+
+    def _is_blocked(self, d: Decision) -> Optional[dict[str, Any]]:
+        """The failure record blocking this decision, or None.
+        A decision is blocked when its (action, goal_key, site)
+        matches a record — the exact failing combination, not the
+        goal as a whole, so the same action at a different site
+        (or a different action for the same goal) still runs."""
+        key = (d.action, d.goal_key, self._site_key(d.kwargs))
+        return self._failed.get(key)
+
+    def loop_warnings(self) -> list[dict[str, Any]]:
+        """Active loop blocks, for the snapshot (R2-1): the model
+        must see what is blocked and why, so it does not repeat
+        it. One entry per record: action, goal_key, site, reason,
+        and what to do instead."""
+        out = []
+        for (action, goal_key, site), rec in self._failed.items():
+            out.append({
+                "action": action,
+                "goal_key": goal_key,
+                "site": list(site) if site else None,
+                "reason": rec.get("reason", ""),
+                "suggestion": (
+                    "Do not retry this action at this site until "
+                    "its cause clears. Work on the next goal "
+                    "instead — brew and gather while drink and "
+                    "food are low."),
+            })
+        return out
 
     def _record(self, d: Decision, tick: Optional[int],
                 year: Optional[int], ok: bool, result: str, now: float,

@@ -1,20 +1,26 @@
 # urist-daemon — the harness daemon (HTTP 127.0.0.1:8765), foreground
 # mode. Requires the main DF: it starts only after urist-df-main
 # reports ready (fort loaded and paused). Requires= also stops the
-# daemon when the DF unit stops, and systemd restarts it fresh once
-# the DF is reloaded — so a DF death always yields a fresh daemon
-# bound to the new DF incarnation, never a daemon holding a stale
-# RPC connection (observed live 2026-11-27: DF killed 19:59:09,
-# daemon stopped 19:59:25, both back healthy 19:59:50).
+# daemon when the DF unit stops. Requires= does NOT restart the
+# daemon when the DF unit is restarted — a plain `systemctl restart
+# urist-df-main` leaves the daemon down (proven live 2026-11-29:
+# DF up 23:32:58, daemon only at 23:33:26 via a manual start).
+# The daemon comes back either via `systemctl start
+# urist-stack.target` (which starts all six units) or, in the
+# crash path, via the watcher restarting it explicitly (VG-10b).
+# (Observed 2026-11-27: DF killed 19:59:09, daemon stopped
+# 19:59:25, both back healthy 19:59:50 — that recovery went
+# through the stack target, not an automatic daemon restart.)
 # TimeoutStopSec=120 lets the graceful stop finish its quicksave.
 [Unit]
 Description=Urist harness daemon
 Requires=urist-df-main.service
 After=urist-df-main.service
 PartOf=urist-stack.target
-# Start limit: the daemon restarts once per DF restart (Requires=),
-# so it shares the DF unit's cadence — see urist-df-main.service
-# for why the burst is 20, not 5.
+# Start limit: the daemon does NOT restart once per DF restart
+# (Requires= only stops it when DF stops); its own Restart=
+# on-failure retries a failing daemon. The burst is 20, not 5,
+# for the same reason as urist-df-main.service — see there.
 StartLimitBurst=20
 StartLimitIntervalSec=1800
 

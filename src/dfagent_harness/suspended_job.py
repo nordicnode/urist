@@ -169,6 +169,9 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     # engraving is DETAIL (unit_labors, "stone detailing").
     ("ConstructSlab", None): "MASON",
     ("EngraveSlab", None): "DETAIL",
+    # LEVER-1 wiring: a PullLever job is worked by a dwarf with
+    # the PULL_LEVER labor (a real unit_labor in the fixture).
+    ("PullLever", None): "PULL_LEVER",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT"): "BREWER",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT_GROWTH"): "BREWER",
     ("CustomReaction", "MAKE WOODEN BED"): "CARPENTER",
@@ -243,6 +246,8 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     # engrave on items_by_type SLAB > 0 instead).
     ("ConstructSlab", None): [("stone_units", 1, "1 stone")],
     ("EngraveSlab", None): [("SLAB", 1, "1 slab in stock")],
+    # LEVER-1 wiring: a pull needs no materials.
+    ("PullLever", None): [],
 }
 
 #: Causes, in the order they are checked. The first match wins.

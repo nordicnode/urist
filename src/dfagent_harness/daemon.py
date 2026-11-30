@@ -1167,10 +1167,11 @@ class Daemon:
         # _diagnose_suspended_jobs).
         self._diagnose_suspended_jobs(state)
         # R2-13: trap maintenance sweep from the same collect (see
-        # _sweep_traps). Until the buildings.lua read-back lands,
-        # every trap diagnoses "unknown" and the sweep journals
-        # nothing — the unknown list is the read-back gap, not a
-        # trap problem.
+        # _sweep_traps). buildings.lua now emits trap_type, but
+        # not loaded / jammed / contents / prisoner, so
+        # arming_state still returns "unknown" and the sweep
+        # journals nothing — the unknown list is the read-back
+        # gap, not a trap problem.
         self._sweep_traps(state)
         # LP-13: trends for the trend rules (same numbers the
         # snapshot's attention items see — one helper, one source),

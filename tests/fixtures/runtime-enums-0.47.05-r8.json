@@ -818,5 +818,8 @@
   "BOOKBINDING",
   "INTRIGUE",
   "RIDING"
+ ],
+ "trap_type": [
+  "Lever"
  ]
 }

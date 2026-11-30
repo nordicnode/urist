@@ -103,7 +103,8 @@ class TestAssemble(unittest.TestCase):
         for name in ("header", "attention", "goals", "status",
                      "stocks", "units", "entities", "buildings",
                      "jobs", "reports", "areas", "events",
-                     "history", "placement", "trade", "military"):
+                     "history", "placement", "trade", "military",
+                     "levers"):
             self.assertIn(name, snap["sections"], name)
         self.assertEqual(snap["tick"], 72000)
         self.assertGreater(snap["tokens"], 0)
@@ -135,6 +136,36 @@ class TestAssemble(unittest.TestCase):
         military = snap["sections"]["military"]
         self.assertIn("Threat: 1 goblin (ambush)", military)
         self.assertIn("nearest 2 tiles", military)
+
+    def test_levers_section_renders_one_lever(self):
+        # Lever-wiring: one lever in the buildings list renders
+        # as one line naming its id, its state, and its link.
+        state = _state()
+        state["buildings"] = {
+            "summary": [{"type": "Trap", "count": 1}],
+            "list": [{"id": 12, "type": "Trap",
+                      "trap_type": "Lever", "state": 0,
+                      "name": "", "center": [95, 95, 175],
+                      "jobs": [],
+                      "linked_mechanisms": [
+                          {"item_id": 101, "target_id": 41,
+                           "target_type": "Door",
+                           "target_state": "closed"}]}]}
+        snap = assemble(state, store=self.store,
+                        detector=_Detector())
+        self.assertIn("levers", snap["sections"])
+        levers = snap["sections"]["levers"]
+        self.assertIn("Lever #12", levers)
+        self.assertIn("Door #41", levers)
+
+    def test_levers_section_renders_no_levers(self):
+        # Lever-wiring: a fort with no levers renders as none
+        # built yet, never a guessed state.
+        snap = assemble(_state(), store=self.store,
+                        detector=_Detector())
+        self.assertIn("levers", snap["sections"])
+        self.assertIn("Levers: none built yet.",
+                      snap["sections"]["levers"])
 
     def test_trade_section_renders_buy_list(self):
         trading = {

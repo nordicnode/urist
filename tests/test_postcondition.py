@@ -342,6 +342,101 @@ class TestBuildTrap(unittest.TestCase):
         self.assertEqual(out.outcome, UNVERIFIABLE)
 
 
+def _lever_building(id=12, center=(95, 106, 175)):
+    lever = _building(id, "Trap", center=center,
+                      x1=center[0], y1=center[1], x2=center[0],
+                      y2=center[1], z=center[2])
+    lever["trap_type"] = "Lever"
+    return lever
+
+
+class TestBuildLever(unittest.TestCase):
+    def test_lever_that_appears_passes(self):
+        out = verify("build_lever", {"pos": [95, 106, 175]},
+                     _state(buildings=[]),
+                     _state(buildings=[_lever_building()]))
+        self.assertEqual(out.outcome, PASS)
+        self.assertIn("lever", out.reason)
+
+    def test_lever_that_does_not_appear_fails(self):
+        out = verify("build_lever", {"pos": [95, 106, 175]},
+                     _state(buildings=[]), _state(buildings=[]))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_non_lever_trap_at_site_fails(self):
+        # A stonefall trap at the site is not the lever asked
+        # for: the check requires trap_type Lever (or absent,
+        # for an old snapshot without the read-back).
+        trap = _building(8, "Trap", center=(95, 106, 175),
+                         x1=95, y1=106, x2=95, y2=106, z=175)
+        trap["trap_type"] = "StoneFallTrap"
+        out = verify("build_lever", {"pos": [95, 106, 175]},
+                     _state(buildings=[]),
+                     _state(buildings=[trap]))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_pre_existing_lever_does_not_count(self):
+        lever = _lever_building()
+        out = verify("build_lever", {"pos": [95, 106, 175]},
+                     _state(buildings=[lever]),
+                     _state(buildings=[lever]))
+        self.assertEqual(out.outcome, FAIL)
+
+
+class TestPullLever(unittest.TestCase):
+    def test_new_pull_lever_job_passes(self):
+        out = verify("pull_lever", {"lever_id": 12},
+                     _state(jobs=[]),
+                     _state(jobs=[_job(5, type="PullLever",
+                                       job_type=149)]))
+        self.assertEqual(out.outcome, PASS)
+        self.assertIn("PullLever", out.reason)
+
+    def test_no_new_pull_lever_job_fails(self):
+        out = verify("pull_lever", {"lever_id": 12},
+                     _state(jobs=[]), _state(jobs=[]))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_other_job_type_does_not_count(self):
+        # The match is by TYPE NAME, not the numeric id — the
+        # fixture's ids drift from live (147 vs 149), so a
+        # number match would be a second VG-19.
+        out = verify("pull_lever", {"lever_id": 12},
+                     _state(jobs=[]),
+                     _state(jobs=[_job(5, type="CustomReaction",
+                                       job_type=149)]))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_missing_jobs_section_is_unverifiable(self):
+        out = verify("pull_lever", {"lever_id": 12},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
+class TestLinkLever(unittest.TestCase):
+    def test_new_link_job_passes(self):
+        out = verify("link_lever",
+                     {"lever_id": 12, "target_id": 41},
+                     _state(jobs=[]),
+                     _state(jobs=[_job(7,
+                                       type="LinkBuildingToTrigger",
+                                       job_type=148)]))
+        self.assertEqual(out.outcome, PASS)
+        self.assertIn("LinkBuildingToTrigger", out.reason)
+
+    def test_no_new_link_job_fails(self):
+        out = verify("link_lever",
+                     {"lever_id": 12, "target_id": 41},
+                     _state(jobs=[]), _state(jobs=[]))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_missing_jobs_section_is_unverifiable(self):
+        out = verify("link_lever",
+                     {"lever_id": 12, "target_id": 41},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
 class TestBuildFarmPlot(unittest.TestCase):
     def test_plot_that_appears_passes(self):
         plot = _building(9, "FarmPlot", center=(100, 100, 175),
@@ -814,6 +909,9 @@ class TestCoverage(unittest.TestCase):
                         "material": "stone_units"},
         "build_trap": {"trap_type": "stonefall",
                        "pos": [95, 106, 175]},
+        "build_lever": {"pos": [95, 106, 175]},
+        "pull_lever": {"lever_id": 12},
+        "link_lever": {"lever_id": 12, "target_id": 41},
         "labor_toggle": {"unit": "Mestthos", "labor": "BREWING",
                          "on": True},
         "queue_job": {"building_id": 8, "job": "brew", "count": 1},

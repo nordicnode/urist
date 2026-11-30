@@ -67,9 +67,10 @@ proof. Hospital and wells are written and waiting to merge.
 Lever linking works live in 0.47.05 — the `LinkBuildingToTrigger`
 job, worked by a mechanic with two mechanisms, linked a lever to
 a door on the scratch fort (2026-11-30) and two pulls moved the
-door closed → open → closed. The planner wiring (plan_link, pull
-action, snapshot read-back) is the follow-up; linking through the
-planner stays blocked until it lands.
+door closed → open → closed. The planner wiring is in place
+(plan_link returns the job-creation steps; pull_lever, link_lever
+and build_lever actions; the Lever snapshot section) — the wiring
+itself still owes its live proof on the scratch fort after merge.
 
 ## How it works
 

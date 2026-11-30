@@ -188,6 +188,22 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     "make_cabinet": {"job_type": 211,
                      "reaction_name": "MAKE WOODEN CABINET",
                      "skill": "CARPENTRY"},
+    # Lever pull (LEVER-1 wiring): NOT a workshop job — a PullLever
+    # job on a lever building, queued by queue_job through
+    # act_job.lua, which attaches the GeneralRefBuildingHolderst
+    # ref the job needs (lever.rb lever_pull_job shape; the
+    # holder ref is the one act_job.lua proved a job needs or
+    # the game segfaults when a dwarf claims it). job_type 149
+    # is the LIVE df.job_type.PullLever id, verified by the
+    # coordinator 2026-11-30 on the scratch fort — the runtime
+    # fixture still says 147 (its job_types list has drifted,
+    # gap VG-19, which stays open). skill is None: PullLever
+    # has no df.job_skill; the dwarf needs the PULL_LEVER labor
+    # (a real unit_labor in the fixture). No materials: a pull
+    # needs no items (materials.JOB_MATERIALS["pull_lever"] is
+    # []); the suspended-job tables name the labor the same way.
+    "pull_lever": {"job_type": 149, "reaction_name": None,
+                   "skill": None},
 }
 
 #: Furniture kind -> item type that must exist in stock to place it
@@ -1591,13 +1607,16 @@ def _cancel_reason(client: DFHackClient, timeout: float = 30.0) -> str:
 
 
 def queue_job(client: DFHackClient, building_id: int, job: str,
-              count: int = 1, timeout: float = 30.0) -> ActionResult:
-    """Queue ``count`` copies of a workshop job on a building.
+              count: int = 1, timeout: float = 30.0,
+              do_now: bool = False) -> ActionResult:
+    """Queue ``count`` copies of a job on a building.
 
     ``job`` is a :data:`JOB_SPECS` name (``brew``, ``cook``,
     ``make_bed``, ...). Verification: the returned job ids appear in
     the world jobs list. The job being *worked* is not part of this
     action — the planner watches job_completed events for that.
+    ``do_now`` sets ``job.flags.do_now`` (lever.rb: a pull at high
+    priority); it is False for ordinary workshop jobs.
     """
     started = time.monotonic()
     spec = JOB_SPECS.get(job)
@@ -1642,7 +1661,8 @@ def queue_job(client: DFHackClient, building_id: int, job: str,
                           {"building_id": building_id,
                            "job_type": spec["job_type"],
                            "reaction_name": spec["reaction_name"],
-                           "count": count},
+                           "count": count,
+                           "do_now": do_now},
                           timeout=timeout)
     after = _read_section(client, "jobs", timeout=timeout)
     took_ms = round((time.monotonic() - started) * 1000)
@@ -2129,11 +2149,20 @@ def build_trap(client: DFHackClient, trap_type: str,
     """
     started = time.monotonic()
     from . import traps
-    try:
-        design = traps.design_trap(trap_type, pos, weapons=weapons)
-        params = traps.build_params(design)
-    except ValueError as exc:
-        raise _Fail("precondition", str(exc))
+    if trap_type == "lever":
+        # A lever is a Trap, not a placement trap type: no
+        # design_trap entry exists for it (it is not a defensive
+        # trap-line item), so there is no design to build params
+        # from. Its df.trap_type name is "Lever" (live-verified
+        # 2026-11-30: lever building 8 read Trap/Lever) and it
+        # costs 1 mechanism (trap_inputs[Lever]).
+        params = {"subtype": "Lever"}
+    else:
+        try:
+            design = traps.design_trap(trap_type, pos, weapons=weapons)
+            params = traps.build_params(design)
+        except ValueError as exc:
+            raise _Fail("precondition", str(exc))
     if len(pos) != 3 or not all(isinstance(v, int) for v in pos):
         raise _Fail("precondition", f"bad pos: {pos!r} (want 3 ints)")
     site = _run_helper(client, "probe_site.lua",
@@ -2192,6 +2221,11 @@ def build_trap(client: DFHackClient, trap_type: str,
         raise _Fail("verification",
                     f"trap #{building_id} placed as "
                     f"{placed.get('type')!r}, not a Trap")
+    if trap_type == "lever" and placed.get("trap_type") is not None \
+            and placed.get("trap_type") != "Lever":
+        raise _Fail("verification",
+                    f"lever #{building_id} placed as trap_type "
+                    f"{placed.get('trap_type')!r}, not Lever")
     placed_mat = _run_helper(client, "probe_bldg_mat.lua",
                              {"building_id": building_id}, timeout=timeout)
     if not placed_mat.get("ok", False):
@@ -2241,8 +2275,191 @@ def build_trap(client: DFHackClient, trap_type: str,
         after={"building_count": after_place.get("count"),
                "building": done["building"]},
         reason=(f"{trap_type} trap #{building_id} built at "
-                f"{done['building'].get('center')} (payload not "
-                f"loaded by this action — see the live proof)"),
+                f"{done['building'].get('center')}"
+                + ("" if trap_type == "lever" else
+                   " (payload not loaded by this action — see the "
+                   "live proof)")),
+        took_ms=took_ms, detail=base)
+
+
+def build_lever(client: DFHackClient, pos: tuple[int, int, int],
+                build_timeout: float = DEFAULT_BUILD_TIMEOUT,
+                timeout: float = 30.0,
+                placement: Optional[dict[str, Any]] = None,
+                from_pos: Optional[tuple[int, int, int]] = None
+                ) -> ActionResult:
+    """Place one lever (1x1 Trap, subtype Lever) and wait for its
+    construction to finish.
+
+    The lever build (LEVER-1 §6.2): trap_inputs[Lever] = 1
+    mechanism, via act_build.lua (type Trap — the subtype lookup
+    is type-aware since the R2-13 wiring, df.trap_type for Trap,
+    not df.workshop_type). A thin wrapper over build_trap's
+    "lever" case, so the placement, material probe, verification
+    and construction wait are the one trap-build path, not a
+    copy: the placed building is verified as a Trap with
+    trap_type Lever on the re-read. The result carries
+    action "build_lever" (the build_trap result re-wrapped).
+    """
+    result = build_trap(client, "lever", pos,
+                        build_timeout=build_timeout, timeout=timeout,
+                        placement=placement, from_pos=from_pos)
+    return ActionResult(
+        ok=result.ok, action="build_lever",
+        before=result.before, after=result.after,
+        reason=result.reason, error_kind=result.error_kind,
+        detail=result.detail, took_ms=result.took_ms,
+        mechanism=result.mechanism, fix=result.fix)
+
+
+def pull_lever(client: DFHackClient, lever_id: int,
+               purpose: Optional[str] = None,
+               confirmed: bool = False,
+               priority: bool = False,
+               timeout: float = 30.0) -> ActionResult:
+    """Pull one lever: queue a PullLever job on it.
+
+    The gate is levers.plan_pull, run against the live lever
+    record: the pull is refused when the plan is not ok (lever
+    identity unverified, a pull already pending, a one-shot
+    target without confirmation, no purpose for an unlinked
+    pull). The buildings record carries a job COUNT, not job
+    types, so a pending pull it cannot see is checked directly
+    against the jobs section (a PullLever job at the lever's
+    center). The job itself goes through queue_job's
+    "pull_lever" JOB_SPECS entry (PullLever, live job_type 149)
+    and act_job.lua, which attaches the
+    GeneralRefBuildingHolderst ref (lever.rb lever_pull_job)
+    — queue_job already supports that ref type, verified by
+    reading act_job.lua: it adds the holder ref to every job
+    it creates. ``priority`` sets flags.do_now (lever.rb: a
+    pull at high priority). ``purpose`` names why an unlinked
+    pull is wanted; ``confirmed`` must be True to pull a lever
+    linked to a one-shot device (Support, Cage).
+    """
+    started = time.monotonic()
+    from . import levers
+    if isinstance(lever_id, bool) or not isinstance(lever_id, int):
+        raise _Fail("precondition",
+                    f"bad lever_id: {lever_id!r} (want an int)")
+    buildings = _read_section(client, "buildings", timeout=timeout)
+    lever = next((b for b in buildings.get("list") or []
+                  if b.get("id") == lever_id), None)
+    if lever is None:
+        raise _Fail("precondition", f"no building #{lever_id}")
+    try:
+        plan = levers.plan_pull(
+            lever, purpose=purpose, confirmed=confirmed,
+            state={"buildings": buildings})
+    except ValueError as exc:
+        raise _Fail("precondition", str(exc))
+    if not plan["ok"]:
+        reason = plan.get("reason") or "pull refused"
+        decision = plan.get("decision")
+        if decision:
+            reason = f"{reason} — {decision}"
+        raise _Fail("precondition", reason)
+    center = lever.get("center")
+    if isinstance(center, (list, tuple)) and len(center) == 3:
+        jobs = _read_section(client, "jobs", timeout=timeout)
+        for job in jobs.get("list") or []:
+            if isinstance(job, dict) \
+                    and job.get("type") == "PullLever" \
+                    and list(job.get("pos") or []) == list(center):
+                raise _Fail(
+                    "precondition",
+                    "a PullLever job is already queued on this "
+                    "lever; wait for it to complete before "
+                    "ordering another")
+    result = queue_job(client, lever_id, "pull_lever", count=1,
+                       timeout=timeout, do_now=priority)
+    return ActionResult(
+        ok=result.ok, action="pull_lever",
+        before=result.before, after=result.after,
+        reason=result.reason, error_kind=result.error_kind,
+        detail={**result.detail, "lever_id": lever_id,
+                "priority": priority,
+                "warnings": plan.get("warnings") or []},
+        took_ms=round((time.monotonic() - started) * 1000),
+        mechanism=result.mechanism, fix=result.fix)
+
+
+def link_lever(client: DFHackClient, lever_id: int, target_id: int,
+               mechanism_ids: Any,
+               timeout: float = 30.0) -> ActionResult:
+    """Link a lever to one target with the real link job.
+
+    The gate is levers.plan_link, run against the live lever and
+    target records with the caller's mechanism ids: the link is
+    refused when the plan is not ok (lever identity unverified,
+    an unlinkable target, or no mechanism ids supplied — the
+    probe block is gone; the route is proven live 2026-11-30,
+    job 1301). The job itself is created by act_link_lever.lua
+    from levers.link_job_spec (LinkBuildingToTrigger, live
+    job_type 148, two TRAPPARTS items with roles LinkToTarget /
+    LinkToTrigger, holder + triggertarget refs); a mechanic
+    works it. Verification: the returned job id appears in the
+    world jobs list. ``mechanism_ids`` is [lever-end,
+    target-end]: two free TRAPPARTS item ids, not in a job and
+    not in a building (the caller picks them from the items
+    section, as the live probe did, #6624/#6632).
+    """
+    started = time.monotonic()
+    from . import levers
+    buildings = _read_section(client, "buildings", timeout=timeout)
+    blist = buildings.get("list") or []
+    lever = next((b for b in blist
+                  if b.get("id") == lever_id), None)
+    if lever is None:
+        raise _Fail("precondition", f"no building #{lever_id}")
+    target = next((b for b in blist
+                   if b.get("id") == target_id), None)
+    if target is None:
+        raise _Fail("precondition", f"no building #{target_id}")
+    try:
+        plan = levers.plan_link(lever, [target],
+                                mechanism_ids=mechanism_ids)
+    except ValueError as exc:
+        raise _Fail("precondition", str(exc))
+    if not plan["ok"]:
+        reason = plan.get("reason") or "link refused"
+        fix = plan.get("fix")
+        if fix:
+            reason = f"{reason} — {fix}"
+        raise _Fail("precondition", reason)
+    jobs_before = _read_section(client, "jobs", timeout=timeout)
+    out = _helper_or_fail(
+        client, "act_link_lever.lua",
+        {"lever_id": lever_id, "target_id": target_id,
+         "mechanism_ids": list(plan["steps"][0]["kwargs"]
+                               ["mechanism_ids"])},
+        timeout=timeout)
+    job_id = out.get("job_id")
+    after = _read_section(client, "jobs", timeout=timeout)
+    listed = {j.get("id") for j in after.get("list") or []}
+    took_ms = round((time.monotonic() - started) * 1000)
+    base = {"lever_id": lever_id, "target_id": target_id,
+            "mechanism_ids": list(plan["steps"][0]["kwargs"]
+                                  ["mechanism_ids"]),
+            "job_id": job_id,
+            "spec": plan["steps"][0].get("spec")}
+    if not isinstance(job_id, int) or job_id < 0 \
+            or job_id not in listed:
+        return ActionResult(
+            ok=False, action="link_lever",
+            before={"job_count": jobs_before.get("count")},
+            after={"job_count": after.get("count")},
+            reason=(f"link job #{job_id} for lever #{lever_id} "
+                    f"-> building #{target_id} not found in the "
+                    f"world job list on re-read"),
+            error_kind="verification", took_ms=took_ms, detail=base)
+    return ActionResult(
+        ok=True, action="link_lever",
+        before={"job_count": jobs_before.get("count")},
+        after={"job_count": after.get("count")},
+        reason=(f"linked lever #{lever_id} to building "
+                f"#{target_id} (LinkBuildingToTrigger job "
+                f"#{job_id}; a mechanic works it)"),
         took_ms=took_ms, detail=base)
 
 
@@ -2478,6 +2695,9 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "build_workshop": build_workshop,
     "build_depot": build_depot,
     "build_trap": build_trap,
+    "build_lever": build_lever,
+    "pull_lever": pull_lever,
+    "link_lever": link_lever,
     "labor_toggle": labor_toggle,
     "queue_job": queue_job,
     "build_farm_plot": build_farm_plot,

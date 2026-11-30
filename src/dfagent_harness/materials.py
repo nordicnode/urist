@@ -133,6 +133,11 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     # LP-13: memorial slabs at the mason's.
     "make_slab": [_STONE_1],
     "engrave_slab": [_SLAB_1],
+    # LEVER-1 wiring: a lever pull needs no items — the dwarf
+    # walks over and pulls. The empty list keeps queue_job's
+    # material fail-fast a pass (and the drift test requires
+    # every JOB_SPECS key to have a materials entry).
+    "pull_lever": [],
 }
 
 #: Workshop build materials, by WORKSHOP_CATALOG kind. Each entry is

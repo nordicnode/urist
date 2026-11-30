@@ -210,13 +210,94 @@ NOTES: dict[str, dict[str, Any]] = {
             "verified as a Trap building at the pos, not as a "
             "loaded trap.",
             "Traps are never linked to a lever by this action — "
-            "there is no DFHack link-lever API. Use self-triggered "
-            "traps (stone-fall, weapon, cage), which need no link.",
+            "link a built trap with link_lever (the real "
+            "LinkBuildingToTrigger job, proven live 2026-11-30). "
+            "Use self-triggered traps (stone-fall, weapon, cage), "
+            "which need no link.",
             "A trap on the entrance tile or blocking the only "
             "entrance is refused by traps.plan_trap_line; never "
             "override that refusal.",
         ],
         "example": {"trap_type": "stonefall", "pos": [95, 95, 175]},
+    },
+    "build_lever": {
+        "params": {
+            "pos": "A 3-element (x, y, z) position on the ground — "
+                   "use a clear floor tile inside the fort, "
+                   "reachable by a mechanic; never guess "
+                   "coordinates.",
+        },
+        "constraints": [
+            "A lever costs exactly 1 mechanism in stock "
+            "(TRAPCOMP, trap_inputs[Lever]) — the action fails "
+            "fast without one. The make_mechanism job is not "
+            "wired yet, so a mechanism must already be in stock.",
+            "The placed building is verified as a Trap with "
+            "trap_type Lever on the re-read. A lever does "
+            "nothing until it is linked (link_lever) and pulled "
+            "(pull_lever).",
+        ],
+        "example": {"pos": [95, 95, 175]},
+    },
+    "pull_lever": {
+        "params": {
+            "lever_id": "The lever building's id (from the "
+                        "snapshot's Levers section).",
+            "purpose": "Why the pull is wanted — required when "
+                       "the lever links to nothing (an unlinked "
+                       "pull moves a dwarf and does nothing else).",
+            "confirmed": "Must be true to pull a lever linked to "
+                         "a one-shot device (Support, Cage): the "
+                         "pull destroys it and cannot be undone.",
+            "priority": "True pulls at high priority "
+                        "(job.flags.do_now, lever.rb). Defaults to "
+                        "false.",
+        },
+        "constraints": [
+            "The pull is refused when the lever's identity is "
+            "unverified, a pull is already pending on it, or it "
+            "links to a one-shot device without confirmation.",
+            "A pull is never instant: a dwarf with the PULL_LEVER "
+            "labor walks over and pulls it. A delayed target "
+            "(floodgate, bridge: 100 steps) ignores further "
+            "signals until the first takes effect.",
+            "Devices follow the lever's state, they do not "
+            "toggle — except a gear assembly, which toggles on "
+            "either signal.",
+        ],
+        "example": {"lever_id": 12},
+    },
+    "link_lever": {
+        "params": {
+            "lever_id": "The lever building's id (from the "
+                        "snapshot's Levers section).",
+            "target_id": "The device building's id (Door, "
+                        "Floodgate, Hatch, Grate, Bars, Bridge, "
+                        "Support, Cage, GearAssembly, or a trap "
+                        "that needs a link).",
+            "mechanism_ids": "Two free mechanism item ids, "
+                             "[lever-end, target-end] — TRAPPARTS "
+                             "items, not in a job and not in a "
+                             "building. Pick them from the items "
+                             "section; the observe state carries "
+                             "no per-item ids.",
+        },
+        "constraints": [
+            "Linking costs 2 mechanisms per device (one at each "
+            "end) plus a dwarf with the MECHANIC labor doing a "
+            "LinkBuildingToTrigger job — the real in-game route, "
+            "proven live 2026-11-30 (job 1301). There is no "
+            "other route: never construct a link by moving items "
+            "or writing refs.",
+            "Self-triggered traps (stone-fall, weapon, cage) need "
+            "no link — they fire on their own. Only upright "
+            "spear traps and flood control need a lever.",
+            "A device can have any number of levers; a lever can "
+            "link to any number of devices. There is no de-link "
+            "without disassembling the lever or the device.",
+        ],
+        "example": {"lever_id": 12, "target_id": 41,
+                    "mechanism_ids": [101, 102]},
     },
     "labor_toggle": {
         "params": {

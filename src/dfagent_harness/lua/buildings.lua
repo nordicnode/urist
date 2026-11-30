@@ -45,6 +45,74 @@ local ok, err = pcall(function()
       if raw == nil then return nil end
       return tostring(raw.id)
     end, nil)
+    -- Trap subtype / state / links (lever wiring, LEVER-1 §6.1):
+    -- a lever is building_trapst with trap_type Lever, read via
+    -- getSubtype() through df.trap_type — proven live 2026-11-30
+    -- (lever building 8 read Trap/Lever). state is 0/1.
+    -- linked_mechanisms follows lever.rb lever_descr: each
+    -- linked mechanism's BUILDING_HOLDER general ref names the
+    -- target building; when the target responds to gate_flags
+    -- (door / floodgate / hatch / grate / bars / bridge) its
+    -- gate state is read (closed/opened, closing/opening with
+    -- timer). Every read is best-effort (dfh_try, omit when
+    -- unavailable): a Trap with no trap_type is "unknown", never
+    -- a guessed lever.
+    local trap_type = dfh_try(function()
+      if tname ~= 'Trap' then return nil end
+      local st = b:getSubtype()
+      if st ~= nil and st ~= -1 then
+        return tostring(df.trap_type[st])
+      end
+      return nil
+    end, nil)
+    local trap_state = dfh_try(function()
+      if tname ~= 'Trap' then return nil end
+      return b.state
+    end, nil)
+    local linked_mechanisms = dfh_try(function()
+      if tname ~= 'Trap' then return nil end
+      local linked = dfh_arr()
+      for _, item in ipairs(b.linked_mechanisms) do
+        local target_id = nil
+        for _, ref in ipairs(item.general_refs) do
+          if tostring(df.general_ref_type[ref:getType()])
+              == 'BUILDING_HOLDER' then
+            target_id = dfh_try(function()
+              return ref.building_id end, nil)
+            break
+          end
+        end
+        -- No holder ref, no target: the link is unreadable, so
+        -- the entry is omitted (best-effort) rather than emitted
+        -- without a target_id, which levers.linked_targets
+        -- rejects as malformed.
+        if target_id ~= nil then
+          local entry = {item_id = item.id, target_id = target_id}
+          local tgt = df.building.find(target_id)
+          if tgt ~= nil then
+            entry.target_type = tostring(
+              df.building_type[tgt:getType()])
+            local gate = dfh_try(function()
+              return tgt.gate_flags end, nil)
+            if gate ~= nil then
+              local gstate = gate.closed and 'closed' or 'opened'
+              local timer = dfh_try(function()
+                return tgt.timer end, nil)
+              if gate.closing and timer ~= nil then
+                gstate = gstate .. ', closing (' .. tostring(timer)
+                  .. ')'
+              elseif gate.opening and timer ~= nil then
+                gstate = gstate .. ', opening (' .. tostring(timer)
+                  .. ')'
+              end
+              entry.target_state = gstate
+            end
+          end
+          linked[#linked+1] = entry
+        end
+      end
+      return linked
+    end, nil)
     local entry = {
       id = b.id,
       type = tname,
@@ -58,6 +126,11 @@ local ok, err = pcall(function()
     if subtype ~= nil then entry.subtype = subtype end
     if crop_index ~= nil then entry.crop_index = crop_index end
     if crop ~= nil then entry.crop = crop end
+    if trap_type ~= nil then entry.trap_type = trap_type end
+    if trap_state ~= nil then entry.state = trap_state end
+    if linked_mechanisms ~= nil then
+      entry.linked_mechanisms = linked_mechanisms
+    end
     list[#list+1] = entry
   end
   local summary = dfh_arr()

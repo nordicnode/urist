@@ -6,6 +6,7 @@ emits today plus the trap read-back INTEGRATION.md asks it to add
 (see the module docstring for the field contract).
 """
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -136,6 +137,24 @@ class TestDescribeLever(unittest.TestCase):
     def test_pending_pull(self):
         rec = _lever(jobs=[{"type": "PullLever"}])
         self.assertTrue(describe_lever(rec)["pending_pull"])
+
+    def test_jobs_count_is_not_a_pending_pull(self):
+        # buildings.lua emits a job COUNT, not job records: a
+        # count cannot say whether a PullLever job is among
+        # them, so pending_pull stays False and the count is
+        # named in unknown instead of raising (the old code
+        # raised ValueError on an int jobs field).
+        rec = _lever(jobs=2)
+        got = describe_lever(rec)
+        self.assertFalse(got["pending_pull"])
+        self.assertTrue(any("pending_pull" in u
+                            for u in got["unknown"]))
+
+    def test_jobs_count_zero_is_clean(self):
+        rec = _lever(jobs=0)
+        got = describe_lever(rec)
+        self.assertFalse(got["pending_pull"])
+        self.assertEqual(got["unknown"], [])
 
     def test_other_jobs_do_not_count(self):
         rec = _lever(jobs=[{"type": "ConstructBuilding"}])
@@ -275,8 +294,10 @@ class TestPlanPull(unittest.TestCase):
         self.assertEqual(got["steps"][0]["job"], "PullLever")
         self.assertEqual(got["steps"][0]["labor"], "PULL_LEVER")
         self.assertTrue(any("100 steps" in w for w in got["warnings"]))
-        self.assertIn("pull_lever JOB_SPECS entry",
-                      got["wiring_needed"][0])
+        # The wiring exists now (pull_lever JOB_SPECS entry +
+        # queue_job + act_job.lua do_now): nothing is left to
+        # wire, so wiring_needed is empty.
+        self.assertEqual(got["wiring_needed"], [])
 
     def test_door_pull_no_delay_warning(self):
         lev = _lever(linked_mechanisms=[
@@ -417,39 +438,92 @@ class TestPlanPull(unittest.TestCase):
 
 
 class TestPlanLink(unittest.TestCase):
-    def test_valid_plan_blocked_with_job_route(self):
-        # LEVER-1 (Mikey, 2026-11-29): ONE route — the real
-        # LinkBuildingToTrigger job, UNVERIFIED until the
-        # scratch-fort probe. fake_linking is the read-back
-        # spec only, never a route, so the step reason names
-        # the job and never offers fake_linking as one.
+    def test_valid_plan_creates_job_steps(self):
+        # Lever-wiring (probe PASSED 2026-11-30, job 1301): the
+        # route is proven, so plan_link returns the job-creation
+        # steps — one link_lever action per target, each carrying
+        # its link_job_spec — instead of a blocked step.
+        # fake_linking is the read-back spec only, never a route.
+        got = plan_link(_lever(), [_target()],
+                        mechanism_ids=[101, 102])
+        self.assertTrue(got["ok"])
+        self.assertEqual(len(got["steps"]), 1)
+        step = got["steps"][0]
+        self.assertFalse(step["blocked"])
+        self.assertEqual(step["action"], "link_lever")
+        self.assertEqual(step["kwargs"], {
+            "lever_id": 12, "target_id": 41,
+            "mechanism_ids": [101, 102]})
+        self.assertEqual(step["mechanisms_needed"], 2)
+        self.assertEqual(step["labor"], "MECHANIC")
+        self.assertEqual(step["spec"],
+                         link_job_spec(12, 41, [101, 102]))
+        self.assertIn("LinkBuildingToTrigger", step["detail"])
+        self.assertIn("never a construction route",
+                      step["detail"])
+        self.assertEqual(got["mechanisms_needed"], 2)
+        self.assertEqual(got["route"], LINK_JOB_ROUTE)
+        self.assertIn("PROVEN", got["route"]["status"])
+        self.assertEqual(got["readback_spec"], READBACK_SPEC)
+        self.assertIn("never the construction route",
+                      got["readback_spec"]["note"])
+        self.assertNotIn("reason", got)
+        self.assertNotIn("fix", got)
+
+    def test_no_mechanism_ids_is_refused_not_probe_blocked(self):
+        # Without mechanism ids the plan cannot create the jobs
+        # — but the refusal is about the missing input, not the
+        # probe: "blocked until the probe passes" must not
+        # appear anywhere in the plan.
         got = plan_link(_lever(), [_target()])
         self.assertFalse(got["ok"])
         self.assertEqual(len(got["steps"]), 1)
         step = got["steps"][0]
         self.assertTrue(step["blocked"])
         self.assertEqual(step["action"], "link_lever")
-        self.assertEqual(step["mechanisms_needed"], 2)
-        self.assertEqual(step["labor"], "MECHANIC")
-        self.assertIn("LinkBuildingToTrigger", step["reason"])
-        # The step reason may name fake_linking only to disown
-        # it as a construction route — never as a route.
-        self.assertIn("never a construction route",
-                      step["reason"])
-        self.assertIn("read-back specification", step["reason"])
-        self.assertNotIn("fallback", step["reason"])
-        self.assertEqual(got["mechanisms_needed"], 2)
-        self.assertEqual(got["route"], LINK_JOB_ROUTE)
-        self.assertIn("UNVERIFIED", got["route"]["status"])
-        self.assertEqual(got["readback_spec"], READBACK_SPEC)
-        self.assertIn("never the construction route",
-                      got["readback_spec"]["note"])
-        self.assertIn("no fallback", got["fix"])
+        self.assertIsNone(step["kwargs"]["mechanism_ids"])
+        self.assertIn("mechanism", got["reason"])
+        self.assertIn("mechanism_ids", got["fix"])
+        self.assertNotIn("probe", got["reason"])
+        self.assertNotIn("probe", got["fix"])
+        self.assertNotIn("UNVERIFIED", str(got))
 
     def test_two_targets_need_four_mechanisms(self):
         got = plan_link(_lever(), [_target(id=41),
-                                   _target(id=42, type="Door")])
+                                   _target(id=42, type="Door")],
+                        mechanism_ids=[101, 102, 103, 104])
+        self.assertTrue(got["ok"])
         self.assertEqual(got["mechanisms_needed"], 4)
+        self.assertEqual(len(got["steps"]), 2)
+        self.assertEqual(got["steps"][0]["kwargs"]["target_id"], 41)
+        self.assertEqual(got["steps"][1]["kwargs"]["target_id"], 42)
+        self.assertEqual(
+            got["steps"][0]["kwargs"]["mechanism_ids"], [101, 102])
+        self.assertEqual(
+            got["steps"][1]["kwargs"]["mechanism_ids"], [103, 104])
+
+    def test_wrong_mechanism_count_raises(self):
+        with self.assertRaises(ValueError):
+            plan_link(_lever(), [_target()], mechanism_ids=[101])
+        with self.assertRaises(ValueError):
+            plan_link(_lever(), [_target()],
+                      mechanism_ids=[101, 102, 103])
+
+    def test_duplicate_mechanism_ids_raise(self):
+        with self.assertRaises(ValueError):
+            plan_link(_lever(), [_target()],
+                      mechanism_ids=[101, 101])
+        with self.assertRaises(ValueError):
+            plan_link(_lever(), [_target(id=41),
+                                 _target(id=42, type="Door")],
+                      mechanism_ids=[101, 102, 102, 104])
+
+    def test_non_int_mechanism_ids_raise(self):
+        with self.assertRaises(ValueError):
+            plan_link(_lever(), [_target()],
+                      mechanism_ids=[101, "102"])
+        with self.assertRaises(ValueError):
+            plan_link(_lever(), [_target()], mechanism_ids="101,102")
 
     def test_no_targets_refused(self):
         got = plan_link(_lever(), [])
@@ -465,7 +539,7 @@ class TestPlanLink(unittest.TestCase):
         got = plan_link(
             _lever(),
             [_target(type="Trap", trap_type="CageTrap")])
-        self.assertFalse(got["ok"])  # still blocked: no route
+        self.assertFalse(got["ok"])  # no mechanism ids supplied
         self.assertTrue(any("self-triggered" in n
                             for n in got["notes"]))
 
@@ -495,14 +569,17 @@ class TestPlanLink(unittest.TestCase):
 
     def test_link_job_route_table(self):
         # One route, not two: fake_linking is the read-back
-        # spec, not a route (LEVER-1).
+        # spec, not a route (LEVER-1). The route is PROVEN live
+        # 2026-11-30 (job 1301); the id is the LIVE enum id 148
+        # — the fixture still says 146 (gap VG-19).
         self.assertEqual(LINK_JOB_ROUTE["route"],
                          "LinkBuildingToTrigger job")
         self.assertEqual(LINK_JOB_ROUTE["job_type"],
                          LINK_JOB_TYPE)
-        self.assertEqual(LINK_JOB_ROUTE["job_type_id"], 146)
-        self.assertEqual(LINK_JOB_TYPE_ID, 146)
-        self.assertIn("UNVERIFIED", LINK_JOB_ROUTE["status"])
+        self.assertEqual(LINK_JOB_ROUTE["job_type_id"], 148)
+        self.assertEqual(LINK_JOB_TYPE_ID, 148)
+        self.assertIn("PROVEN", LINK_JOB_ROUTE["status"])
+        self.assertIn("1301", LINK_JOB_ROUTE["status"])
         self.assertEqual(READBACK_SPEC["name"],
                          "fake_linking end state (read-back spec "
                          "only)")
@@ -548,7 +625,9 @@ class TestLinkJobSpec(unittest.TestCase):
         spec = link_job_spec(12, 41, [101, 102])
         self.assertEqual(spec["job_type"],
                          "LinkBuildingToTrigger")
-        self.assertEqual(spec["job_type_id"], 146)
+        # 148 is the LIVE id (verified 2026-11-30); the fixture
+        # still says 146 (gap VG-19).
+        self.assertEqual(spec["job_type_id"], 148)
         self.assertEqual(spec["building_id"], 12)
         self.assertEqual(spec["triggertarget_id"], 41)
         self.assertEqual(spec["labor"], "MECHANIC")
@@ -863,6 +942,71 @@ class TestMalformedInput(unittest.TestCase):
         for bad in (None, {}, "x", 12):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 plan_link(_lever(), bad)
+
+
+class TestBuildingsLuaTrapFields(unittest.TestCase):
+    """buildings.lua must emit the Trap read-back §6 item 1:
+    trap_type, state, linked_mechanisms — best-effort, so a
+    missing field is omitted, never a crash. No Lua runtime
+    exists offline, so these are source assertions on the
+    established seam (as the rtti track does for act_job.lua).
+    """
+
+    def setUp(self):
+        self.src = (_LUA_DIR / "buildings.lua").read_text()
+
+    def test_trap_subtype_through_df_trap_type(self):
+        self.assertIn("getSubtype", self.src)
+        self.assertIn("df.trap_type", self.src)
+
+    def test_trap_state_emitted(self):
+        self.assertIn("entry.state = trap_state", self.src)
+        self.assertIn("b.state", self.src)
+
+    def test_linked_mechanisms_follow_holder_refs(self):
+        # lever.rb lever_descr: a mechanism's BUILDING_HOLDER
+        # general ref names the target building.
+        self.assertIn("linked_mechanisms", self.src)
+        self.assertIn("BUILDING_HOLDER", self.src)
+
+    def test_gate_state_is_best_effort(self):
+        self.assertIn("gate_flags", self.src)
+        self.assertIn("dfh_try", self.src)
+        # A target that does not respond to gate_flags is
+        # skipped silently, never read blind.
+        self.assertIn("pcall", self.src)
+
+    def test_no_rtti_classname_for_trap_type(self):
+        # The _rtti_classname fix (95d6dfb): type names come
+        # from the enum tables, never from _rtti_classname.
+        self.assertNotIn("_rtti_classname", self.src)
+
+    def test_entries_without_holder_ref_are_omitted(self):
+        # levers.linked_targets raises ValueError on an entry
+        # with no target_id, so buildings.lua must not emit
+        # a linked_mechanisms entry it cannot resolve.
+        self.assertIn("ref.building_id", self.src)
+        self.assertIn("the entry is omitted", self.src)
+
+
+class TestFixtureTrapType(unittest.TestCase):
+    """The runtime-enums fixture carries trap_type with
+    Lever = 0 (live-verified 2026-11-30: the probe read lever
+    8 as Trap/Lever via getSubtype()). No other trap type is
+    in the fixture — none is live-verified, and the upright
+    spear/spike df.trap_type name is explicitly UNVERIFIED."""
+
+    def test_lever_is_trap_type_zero(self):
+        fixture = json.loads(
+            (Path(__file__).resolve().parent / "fixtures"
+             / "runtime-enums-0.47.05-r8.json").read_text())
+        self.assertEqual(fixture["trap_type"], ["Lever"])
+
+    def test_no_other_trap_types(self):
+        fixture = json.loads(
+            (Path(__file__).resolve().parent / "fixtures"
+             / "runtime-enums-0.47.05-r8.json").read_text())
+        self.assertEqual(len(fixture["trap_type"]), 1)
 
 
 if __name__ == "__main__":

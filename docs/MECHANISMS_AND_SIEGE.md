@@ -388,14 +388,18 @@ instead. The harness's phase 4 tries the real job: create a
 `LinkBuildingToTrigger` job on the lever, with the target
 building as `triggertarget` and two mechanism items as job items
 with roles `LinkToTarget` (device end) and `LinkToTrigger`
-(trigger end), and let a mechanic work it. Whether the game
-accepts a directly created link job, validates it, and dispatches
-a mechanic to it is UNVERIFIED. It is the first thing phase 4
-probes, because a working link job is a typed, verifiable route
-and fake linking is not. There is no second route: if the job
-fails, phase 4 reports that specific failure with the evidence
-and the link stays blocked (Mikey, 2026-11-29: "It's important
-that it gets properly implemented").
+(trigger end), and let a mechanic work it. PROVEN live
+2026-11-30 on the scratch fort (Udibendok, region5): the game
+accepted the directly created link job (job 1301, lever 8, door
+9, mechanisms #6624/#6632), validated it, dispatched a mechanic
+to it, and the link read back complete — a pull then moved the
+door closed→open and a second pull moved it back
+(lever1-probe-redo/PROBE-REPORT.md). A working link job is a
+typed, verifiable route and fake linking is not. There is no
+second route: if the job fails, phase 4 reports that specific
+failure with the evidence and the link stays blocked (Mikey,
+2026-11-29: "It's important that it gets properly
+implemented").
 
 **The read-back spec: `fake_linking`'s end state, understood,
 never constructed.** `advfort.lua` lines 1028 to 1044 show the
@@ -1556,7 +1560,9 @@ tasks are composed tasks.
   evidence (the job record as created, the mechanic's state, any
   cancellation reason the game gives) and stop: there is no
   fallback to `fake_linking`, and no drawbridge is promised.
-  The link stays blocked until a real route is proven.
+  A real route is now proven (live probe 2026-11-30, job 1301,
+  lever 8, door 9 — see section 6.4), so the link is no longer
+  blocked on that account.
 - Add a `link_lever` action on the job route once the probe
   passes, with the magma-safe mechanism placed at the device
   end when the device is hot, and the choice recorded.

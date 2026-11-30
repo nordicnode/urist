@@ -22,10 +22,11 @@
 -- and the BUILDING_HOLDER ref with a fail-fast getHolder check
 -- (a job without it segfaults the game when a dwarf claims it,
 -- run #12/#13/#14, 2026-11-27). Job pos is the lever center.
--- UNVERIFIED until the scratch-fort probe in
--- docs/integrations/INTEGRATION-LEVER1.md passes. If the game
--- rejects this job, the probe reports that failure with evidence;
--- there is no fallback. Prints one JSON object.
+-- PROVEN live 2026-11-30 on the scratch fort (Udibendok,
+-- region5): job 1301 linked lever 8 to door 9, the link read
+-- back complete, and two pulls moved the door closed→open→
+-- closed (lever1-probe-redo/PROBE-REPORT.md). Prints one JSON
+-- object.
 local ok, err = pcall(function()
   local lever_id = PARAMS.lever_id
   local target_id = PARAMS.target_id

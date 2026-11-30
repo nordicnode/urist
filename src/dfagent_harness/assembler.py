@@ -744,6 +744,25 @@ def _military(state: dict[str, Any]) -> tuple[str, str]:
     return "\n".join(lines), short
 
 
+def _levers(state: dict[str, Any]) -> tuple[str, str]:
+    """Compact Lever section (LEVER-1 wiring): one line per
+    lever, capped at 5 by levers.lever_snapshot_lines (a summary
+    line names the rest). A state with no levers renders as no
+    levers, never a guessed state; a lever record that lacks a
+    field names it unknown. A failure in the lines is a short
+    error line, never a crash — the section is advisory, the
+    tick must not die on it.
+    """
+    from .levers import lever_snapshot_lines
+    try:
+        lines = lever_snapshot_lines(state)
+    except (ValueError, TypeError) as exc:
+        return (f"Levers: unavailable ({exc}).", "unavailable")
+    if not lines:
+        return ("Levers: none built yet.", "no levers")
+    return "\n".join(lines), lines[0]
+
+
 def _trade(state: dict[str, Any],
            trading: Optional[dict[str, Any]]) -> tuple[str, str]:
     """Compact Trade section (TRADING.md §13.1): depot / caravan /
@@ -1240,6 +1259,12 @@ def assemble(state: dict[str, Any],
     # count, or stockpile size.
     military_text, military_short = _military(state)
 
+    # Levers (LEVER-1 wiring): one line per lever, capped at 5
+    # by levers.lever_snapshot_lines — which way each stands,
+    # what each controls, whether a pull is pending. A fort with
+    # no levers renders as none, never a guessed state.
+    levers_text, levers_short = _levers(state)
+
     # Trade (depot / caravan / broker; top 3 buy items; sell
     # readiness). The daemon feeds its trading cache (buy list,
     # caravan, broker); the section is capped at three buy items by
@@ -1284,6 +1309,8 @@ def assemble(state: dict[str, Any],
                  cut=lambda: trade_text.split("\n")[0]),
         _section("military", military_text, military_short, 75,
                  cut=lambda: military_text.split("\n")[0]),
+        _section("levers", levers_text, levers_short, 75,
+                 cut=lambda: levers_text.split("\n")[0]),
         _section("events", events_text, events_short, 75,
                  cut=lambda: ""),
         _section("history", history_text, history_short, 30,

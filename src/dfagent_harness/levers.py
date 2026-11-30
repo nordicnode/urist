@@ -16,12 +16,14 @@ What the module consumes: buildings from ``state["buildings"]["list"]``
 (buildings.lua). A lever record is the shape INTEGRATION.md asks
 buildings.lua to add: ``id``, ``type`` == ``"Trap"``, ``trap_type``
 (a ``df.trap_type`` name, ``"Lever"``), ``state`` (0 or 1, or None),
-``name`` (str, may be empty), ``center`` [x, y, z], ``jobs`` (list;
-PullLever entries), ``linked_mechanisms`` (list of
-``{"target_id", "target_type", "target_state"}``). Until that
-read-back lands, every function that needs it returns ``"unknown"``
-with the reason. It never claims a lever is on, off, or linked when
-the harness cannot see it.
+``name`` (str, may be empty), ``center`` [x, y, z], ``jobs`` (a
+list of ``{"type": ...}`` job records, as probe_link.lua emits —
+or a job COUNT, as buildings.lua emits, in which case a pending
+pull is unknown, never claimed), ``linked_mechanisms`` (list of
+``{"target_id", "target_type", "target_state"}``). When a
+record lacks a field, every function that needs it returns
+``"unknown"`` with the reason. It never claims a lever is on,
+off, or linked when the harness cannot see it.
 
 Rules the module enforces (the game's, not mine):
 
@@ -38,13 +40,17 @@ Rules the module enforces (the game's, not mine):
   of devices; a device can have any number of levers. There is no
   de-link without disassembling the lever or the device.
 * The link route is ONE route: the real LinkBuildingToTrigger job
-  (``link_job_spec`` + ``act_link_lever.lua``), UNVERIFIED until
-  the scratch-fort probe in docs/integrations/INTEGRATION-LEVER1.md
-  passes. ``fake_linking`` is NEVER a construction route — it is
-  only the read-back specification (``READBACK_SPEC``) for
-  verifying a link, checked by ``verify_link_readback``. If the
-  job route fails, the failure is reported with evidence and the
-  link stays blocked; there is no fallback (Mikey, 2026-11-29:
+  (``link_job_spec`` + ``act_link_lever.lua``), PROVEN live
+  2026-11-30 on the scratch fort (Udibendok, region5): job 1301
+  linked lever 8 to door 9 with mechanisms #6624/#6632,
+  ``verify_link_readback`` returned linked:true with all four
+  checks, and two pulls moved the door closed→open→closed
+  (~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/lever1-probe-redo/PROBE-REPORT.md).
+  ``fake_linking`` is NEVER a construction route — it is only the
+  read-back specification (``READBACK_SPEC``) for verifying a
+  link, checked by ``verify_link_readback``. If the job route
+  fails, the failure is reported with evidence and the link
+  stays blocked; there is no fallback (Mikey, 2026-11-29:
   "It's important that it gets properly implemented").
 * Pulling is a PullLever job done by a dwarf with the PULL_LEVER
   labor. The dwarf may be far away, so a pull is never instant.
@@ -157,13 +163,15 @@ TARGET_BEHAVIOR: dict[str, dict[str, Any]] = {
 }
 
 #: The link job type. ``df.job_type.LinkBuildingToTrigger`` is
-#: index 146 of ``job_types`` in the runtime fixture
-#: (tests/fixtures/runtime-enums-0.47.05-r8.json) — the fixture
-#: list is 0-based, so the numeric id is 146. The Lua helper uses
-#: the enum name; the Python spec pins the number so a fixture
-#: drift is caught by the tests, not by a live game.
+#: index 148 of the LIVE ``df.job_type`` enum — verified live by
+#: the coordinator 2026-11-30 on the scratch fort (the fixture
+#: tests/fixtures/runtime-enums-0.47.05-r8.json still says 146:
+#: its job_types list has drifted from the live enum, gap VG-19,
+#: which stays open — do NOT "fix" the fixture here). The Lua
+#: helper uses the enum name; the Python spec pins the live
+#: number so a drift is caught by the tests, not by a live game.
 LINK_JOB_TYPE = "LinkBuildingToTrigger"
-LINK_JOB_TYPE_ID = 146
+LINK_JOB_TYPE_ID = 148
 
 #: The ONE link route: the real in-game job. The commented-out
 #: code in ``gui/advfort.lua`` ``LinkBuilding`` (~1073-1081)
@@ -173,24 +181,32 @@ LINK_JOB_TYPE_ID = 146
 #: (``df.job_item_ref.T_role``), pre-actions (set filters, assign
 #: job items, assign link refs) and post-actions (assign building
 #: ref, assign link roles) — but it was commented out in favour
-#: of ``fake_linking`` and never run by the harness. Status stays
-#: UNVERIFIED until the scratch-fort probe in
-#: docs/integrations/INTEGRATION-LEVER1.md passes. There is no
+#: of ``fake_linking`` and never run by the harness. Status is
+#: PROVEN live 2026-11-30 on the scratch fort (Udibendok,
+#: region5): job 1301 linked lever 8 to door 9, the link read
+#: back complete, and two pulls moved the door closed→open→
+#: closed (lever1-probe-redo/PROBE-REPORT.md). There is no
 #: second route: if this job fails, the failure is reported with
 #: evidence and the link stays blocked (Mikey, 2026-11-29).
 LINK_JOB_ROUTE = {
     "route": "LinkBuildingToTrigger job",
     "job_type": LINK_JOB_TYPE,
     "job_type_id": LINK_JOB_TYPE_ID,
-    "evidence": ("df.job_type.LinkBuildingToTrigger is in the "
-                 "runtime fixture job_types (index 146); "
-                 "gui/advfort.lua LinkBuilding shows the makeJob "
-                 "shape (two TRAPPARTS items, roles LinkToTarget "
-                 "/ LinkToTrigger, holder + triggertarget refs) "
-                 "but it is commented out"),
-    "status": "UNVERIFIED: real in-game job, never run by the "
-              "harness — probe: "
-              "docs/integrations/INTEGRATION-LEVER1.md",
+    "evidence": ("df.job_type.LinkBuildingToTrigger is 148 in the "
+                 "live enum (verified 2026-11-30; the fixture "
+                 "still says 146 — its job_types list has drifted, "
+                 "gap VG-19); gui/advfort.lua LinkBuilding shows "
+                 "the makeJob shape (two TRAPPARTS items, roles "
+                 "LinkToTarget / LinkToTrigger, holder + "
+                 "triggertarget refs) and the scratch-fort probe "
+                 "ran it: job 1301, lever 8, door 9, mechanisms "
+                 "#6624/#6632, link read back complete, two pulls "
+                 "moved the door closed→open→closed"),
+    "status": "PROVEN live 2026-11-30 on the scratch fort "
+              "(Udibendok, region5): job 1301, lever 8, door 9, "
+              "mechanisms #6624/#6632 — see "
+              "docs/integrations/INTEGRATION-LEVER1.md and "
+              "lever1-probe-redo/PROBE-REPORT.md",
 }
 
 #: The ``fake_linking`` end state as a READ-BACK SPECIFICATION
@@ -330,7 +346,7 @@ def describe_lever(record: Any) -> dict[str, Any]:
     and is not Lever, raises ValueError. A record with no
     trap_type at all is described as a possible lever with
     ``trap_type`` in ``unknown``: the harness cannot prove it
-    is a lever until the read-back lands.
+    is a lever from this record.
     """
     rec = _require_mapping(record, "lever record")
     if rec.get("type") != "Trap":
@@ -361,8 +377,25 @@ def describe_lever(record: Any) -> dict[str, Any]:
     center = rec.get("center")
     pos = _pos3(center, "lever center") if center is not None \
         else None
-    jobs = rec.get("jobs") or []
-    jobs = _require_list(jobs, "lever jobs")
+    jobs = rec.get("jobs")
+    jobs_is_count = isinstance(jobs, int) \
+        and not isinstance(jobs, bool)
+    if jobs_is_count:
+        # buildings.lua emits a job COUNT, not job records, so a
+        # snapshot record cannot say whether a PullLever job is
+        # among them — pending_pull is unknown from this record,
+        # never claimed. The pull action checks the jobs section
+        # itself (actions.pull_lever), so the gate does not depend
+        # on this field. probe_link.lua records carry the real
+        # list and are read below.
+        if jobs > 0:
+            unknown.append(
+                "pending_pull (buildings.lua carries a job count, "
+                "not job types — the pull action checks the jobs "
+                "section)")
+        jobs = []
+    jobs = _require_list(jobs if jobs is not None else [],
+                         "lever jobs")
     pending = any(
         (j.get("type") if isinstance(j, dict) else None)
         == "PullLever" for j in jobs)
@@ -523,10 +556,11 @@ def plan_pull(lever: Any, *, purpose: Optional[str] = None,
     order already pending, a one-shot target without
     confirmation, no purpose for an unlinked pull). ``decision``
     names what the model must decide when ok is False for a
-    one-shot pull. ``wiring_needed`` names the harness piece
-    the pull needs (a pull_lever JOB_SPECS entry); the plan
-    itself is game-logic sound, the wiring is the
-    coordinator's merge-time job.
+    one-shot pull. ``wiring_needed`` is empty: the pull is
+    wired (``pull_lever`` JOB_SPECS entry in actions.py, a
+    PullLever job with a GeneralRefBuildingHolderst ref to the
+    lever, per lever.rb, via act_job.lua; the ``pull_lever``
+    action runs this plan and refuses when ok is False).
     """
     lev = _require_mapping(lever, "lever")
     if state is not None:
@@ -549,12 +583,13 @@ def plan_pull(lever: Any, *, purpose: Optional[str] = None,
             "refusals": [],
             "decision": None,
             "wiring_needed": [],
-            "reason": ("lever identity unverified: buildings.lua "
-                       "does not emit trap_type yet, so the "
+            "reason": ("lever identity unverified: this building "
+                       "record carries no trap_type, so the "
                        "harness cannot prove this building is a "
                        "lever"),
-            "fix": "add the trap_type read-back first "
-                   "(INTEGRATION.md)",
+            "fix": ("re-observe the fort: buildings.lua emits "
+                    "trap_type for Trap buildings; use a fresh "
+                    "snapshot"),
         }
     if trap_type != LEVER_TRAP_TYPE:
         raise ValueError(f"lever trap_type must be 'Lever', got "
@@ -608,8 +643,8 @@ def plan_pull(lever: Any, *, purpose: Optional[str] = None,
             "trap_type": None,
         }) if link["target_type"] != "Trap" else None
         if link["target_type"] == "Trap":
-            # Trap link entries carry no trap_type until the
-            # read-back lands; the behavior cannot be known.
+            # Trap link entries carry no trap_type when the
+            # record lacks it; the behavior cannot be known.
             warnings.append(
                 f"linked Trap #{link['target_id']} has no "
                 f"trap_type in the state, so what this pull "
@@ -682,11 +717,7 @@ def plan_pull(lever: Any, *, purpose: Optional[str] = None,
         "warnings": warnings,
         "refusals": [],
         "decision": None,
-        "wiring_needed": [
-            "pull_lever JOB_SPECS entry in actions.py (PullLever "
-            "job with a GeneralRefBuildingHolderst ref to the "
-            "lever, per lever.rb), wired to act_job.lua",
-        ],
+        "wiring_needed": [],
     }
 
 
@@ -760,31 +791,45 @@ def _multi_lever_conflict(lever: Any,
 # ------------------------------------------------------------------
 
 def plan_link(lever: Any, targets: Any,
-              state: Optional[Any] = None) -> dict[str, Any]:
+              state: Optional[Any] = None,
+              mechanism_ids: Optional[Any] = None) -> dict[str, Any]:
     """Plan linking a lever to its targets.
 
     ``lever`` is a buildings-list record (``type`` == ``"Trap"``,
     ``trap_type`` == ``"Lever"``). ``targets`` is a list of
     buildings-list records. ``state`` is the optional full
     observe state, used only to count mechanisms on hand.
+    ``mechanism_ids`` is the optional flat list of mechanism
+    item ids, two per target in target order ([lever-end,
+    target-end] per target, exactly as ``link_job_spec``
+    takes them): the caller picks two free TRAPPARTS items per
+    target — not in a job, not in a building — from the items
+    section, as the live probe did (#6624/#6632). The observe
+    state carries no per-item ids, so the plan cannot pick them
+    itself; without them the plan is refused with the fix
+    naming what is missing.
 
-    The honest answer today: the harness cannot link a lever
-    YET. There is exactly one route — the real
-    LinkBuildingToTrigger job (see LINK_JOB_ROUTE and
-    ``link_job_spec``) — and it is UNVERIFIED: the harness has
-    never created the job, so the link step in the returned plan
-    is marked blocked and the plan's ``ok`` is False. The model
-    must not be told it can link a lever until the coordinator
-    proves the job live on the scratch fort
-    (docs/integrations/INTEGRATION-LEVER1.md). ``fake_linking``
+    The route is the real LinkBuildingToTrigger job (see
+    LINK_JOB_ROUTE and ``link_job_spec``), PROVEN live
+    2026-11-30 on the scratch fort (Udibendok, region5): job
+    1301 linked lever 8 to door 9, the link read back complete
+    against READBACK_SPEC, and two pulls moved the door
+    closed→open→closed
+    (docs/integrations/INTEGRATION-LEVER1.md,
+    lever1-probe-redo/PROBE-REPORT.md). The plan's steps are
+    the job-creation steps (one ``link_lever`` action per
+    target, each carrying its ``link_job_spec``); the
+    ``link_lever`` action runs them. ``fake_linking``
     (gui/advfort.lua:1028-1049) is NOT a route at all: it is
     only the read-back specification (READBACK_SPEC) that
     ``verify_link_readback`` checks a finished link against.
     If the job route fails, the failure is reported with
     evidence and the link stays blocked — there is no fallback.
     The plan still validates everything else (lever identity,
-    target types, mechanism count) so the coordinator's live
-    probe starts from a checked plan, not a guess.
+    target types, mechanism count) so a refused plan names its
+    reason, not a guess. Malformed ``mechanism_ids`` (not a
+    list, wrong length, non-int or duplicate ids) raises
+    ValueError.
     """
     lev = _require_mapping(lever, "lever")
     target_list = _require_list(targets, "targets")
@@ -798,12 +843,13 @@ def plan_link(lever: Any, targets: Any,
         return {
             "ok": False,
             "steps": [],
-            "reason": ("lever identity unverified: buildings.lua "
-                       "does not emit trap_type yet, so the "
+            "reason": ("lever identity unverified: this building "
+                       "record carries no trap_type, so the "
                        "harness cannot prove this building is a "
                        "lever"),
-            "fix": "add the trap_type read-back first "
-                   "(INTEGRATION.md)",
+            "fix": ("re-observe the fort: buildings.lua emits "
+                    "trap_type for Trap buildings; use a fresh "
+                    "snapshot"),
         }
     if trap_type != LEVER_TRAP_TYPE:
         raise ValueError(f"lever trap_type must be 'Lever', got "
@@ -837,45 +883,87 @@ def plan_link(lever: Any, targets: Any,
                    "GearAssembly",
         }
     mechanisms = MECHANISMS_PER_LINK * len(target_list)
-    steps = [{
-        "action": "link_lever",
-        "kwargs": {
-            "lever_id": lev.get("id"),
-            "target_ids": [t.get("id") for t in target_list],
-        },
-        "blocked": True,
-        "reason": (
-            "no live-proven link route exists yet. The route is "
-            "the real LinkBuildingToTrigger job "
-            "(df.job_type.LinkBuildingToTrigger, id 146: job on "
-            "the lever, target as triggertarget, two TRAPPARTS "
-            "job items with roles LinkToTarget / LinkToTrigger, "
-            "worked by a mechanic) — built by link_job_spec and "
-            "act_link_lever.lua, UNVERIFIED until the "
-            "scratch-fort probe in "
-            "docs/integrations/INTEGRATION-LEVER1.md passes. "
-            "fake_linking (gui/advfort.lua:1028-1049) is only "
-            "the read-back specification for verifying a link, "
-            "never a construction route."),
-        "mechanisms_needed": mechanisms,
-        "labor": "MECHANIC",
-    }]
+    if mechanism_ids is None:
+        # The route is proven; what is missing is the caller's
+        # input — two free mechanism ids per target. The steps
+        # name the job-creation shape, blocked on that input
+        # alone: "blocked until the probe passes" is no longer
+        # a reason, and is not named here.
+        steps = [{
+            "action": "link_lever",
+            "kwargs": {
+                "lever_id": lev.get("id"),
+                "target_id": t.get("id"),
+                "mechanism_ids": None,
+            },
+            "blocked": True,
+            "reason": (
+                "two free mechanism item ids are needed for "
+                "this link (one lever-end, one target-end, "
+                "TRAPPARTS, not in a job and not in a building) "
+                "and none were supplied — the observe state "
+                "carries no per-item ids, so the caller picks "
+                "them from the items section, as the live probe "
+                "did (#6624/#6632)"),
+            "mechanisms_needed": MECHANISMS_PER_LINK,
+            "labor": "MECHANIC",
+        } for t in target_list]
+        return {
+            "ok": False,
+            "steps": steps,
+            "notes": notes,
+            "mechanisms_needed": mechanisms,
+            "route": LINK_JOB_ROUTE,
+            "readback_spec": READBACK_SPEC,
+            "reason": ("link step blocked: no mechanism ids "
+                       "supplied"),
+            "fix": ("pass mechanism_ids (two free TRAPPARTS item "
+                    "ids per target, in target order, "
+                    "[lever-end, target-end] each) — pick them "
+                    "from the items section"),
+        }
+    mech_list = _require_list(mechanism_ids, "mechanism_ids")
+    if len(mech_list) != mechanisms:
+        raise ValueError("mechanism_ids must have exactly "
+                         f"{mechanisms} entries (2 per target), "
+                         f"got {len(mech_list)}")
+    for mech in mech_list:
+        _require_int(mech, "mechanism_ids entry")
+    if len(set(mech_list)) != len(mech_list):
+        raise ValueError("mechanism_ids must be distinct items, "
+                         f"got {mech_list!r}")
+    steps = []
+    for i, target in enumerate(target_list):
+        pair = mech_list[2 * i:2 * i + 2]
+        spec = link_job_spec(lev.get("id"), target.get("id"), pair)
+        steps.append({
+            "action": "link_lever",
+            "kwargs": {
+                "lever_id": lev.get("id"),
+                "target_id": target.get("id"),
+                "mechanism_ids": list(pair),
+            },
+            "blocked": False,
+            "spec": spec,
+            "detail": (
+                "create a LinkBuildingToTrigger job "
+                f"(id {LINK_JOB_TYPE_ID}) on the lever with the "
+                "target as triggertarget and two TRAPPARTS job "
+                "items with roles LinkToTarget / LinkToTrigger; "
+                "a mechanic works it (proven live 2026-11-30, "
+                "job 1301). fake_linking is only the read-back "
+                "specification for verifying the link, never a "
+                "construction route."),
+            "mechanisms_needed": MECHANISMS_PER_LINK,
+            "labor": "MECHANIC",
+        })
     return {
-        "ok": False,
+        "ok": True,
         "steps": steps,
         "notes": notes,
         "mechanisms_needed": mechanisms,
         "route": LINK_JOB_ROUTE,
         "readback_spec": READBACK_SPEC,
-        "reason": "link step blocked: LinkBuildingToTrigger job "
-                  "route unproven live",
-        "fix": "coordinator live probe "
-               "(docs/integrations/INTEGRATION-LEVER1.md): run "
-               "the LinkBuildingToTrigger job on the scratch "
-               "fort and verify the link reads back against "
-               "READBACK_SPEC, then pull to prove the device "
-               "moves. If the job fails, report that failure "
-               "with evidence; there is no fallback.",
     }
 
 
@@ -889,7 +977,8 @@ def link_job_spec(lever_id: Any, target_id: Any,
     shape ``act_link_lever.lua`` creates, so the coordinator's
     live probe and the Lua helper agree on every field:
 
-    * ``job_type`` LinkBuildingToTrigger (id 146), on the lever
+    * ``job_type`` LinkBuildingToTrigger (id 148, live-verified
+      2026-11-30 — the fixture still says 146, gap VG-19), on the lever
       building, with the target as ``triggertarget``.
     * Two TRAPPARTS job items (quantity 1 each) with roles
       ``LinkToTarget`` (items[0]) and ``LinkToTrigger``

@@ -468,6 +468,93 @@ def _check_build_trap(kwargs: dict[str, Any],
         f"state_after at all")
 
 
+def _check_build_lever(kwargs: dict[str, Any],
+                       before: dict[str, Any],
+                       after: dict[str, Any]) -> Verdict:
+    pos = _require_pos(kwargs, "pos")
+    after_list = _buildings(after)
+    if after_list is None:
+        return _cannot("state_after has no buildings section")
+    before_list = _buildings(before)
+
+    def predicate(b: dict[str, Any]) -> bool:
+        return (b.get("type") == "Trap"
+                and b.get("trap_type") in (None, "Lever")
+                and _rect_overlap(b, pos[0], pos[1], pos[2], 1, 1))
+
+    matched, is_new = _appeared(before_list, after_list, predicate)
+    if matched and is_new:
+        found = _describe_building(matched[0])
+        return _pass(f"lever built at {pos}: {found}"
+                     f"{_new_note(before_list)}")
+    levers = [b for b in after_list
+              if b.get("type") == "Trap"
+              and b.get("trap_type") in (None, "Lever")]
+    if levers:
+        places = ", ".join(_describe_building(b) for b in levers[:3])
+        return _fail(
+            f"expected a new lever at {pos} (1x1); the levers in "
+            f"state_after are {places} — none is new at that site")
+    return _fail(
+        f"expected a new lever at {pos} (1x1); no lever in "
+        f"state_after at all")
+
+
+def _count_jobs_named(state: dict[str, Any],
+                      job_type_name: str) -> int | None:
+    """Jobs of one type NAME in the jobs list (the list carries
+    the name; the numeric id is fixture-derived and drifts —
+    the 146/148 and 147/149 gaps — so the name is the match
+    here, not the number)."""
+    entries = _job_list(state)
+    if entries is None:
+        return None
+    return sum(1 for j in entries
+               if j.get("type") == job_type_name)
+
+
+def _check_lever_job(kwargs: dict[str, Any],
+                     before: dict[str, Any],
+                     after: dict[str, Any],
+                     job_type_name: str, what: str) -> Verdict:
+    """One new lever job of ``job_type_name`` in the jobs list.
+
+    A job that already completed between the states leaves the
+    list, so this check needs a promptly collected state_after
+    — a late state can false-fail a finished job. The reason
+    names the numbers so that case is recognisable.
+    """
+    n_before = _count_jobs_named(before, job_type_name)
+    n_after = _count_jobs_named(after, job_type_name)
+    if n_before is None or n_after is None:
+        return _cannot("one of the states has no jobs section")
+    delta = n_after - n_before
+    if delta >= 1:
+        return _pass(f"{what}: {job_type_name} jobs "
+                     f"{n_before} -> {n_after} (delta {delta})")
+    return _fail(f"expected 1 new {job_type_name} job ({what}), "
+                 f"but matching jobs went {n_before} -> {n_after} "
+                 f"(delta {delta})")
+
+
+def _check_pull_lever(kwargs: dict[str, Any],
+                      before: dict[str, Any],
+                      after: dict[str, Any]) -> Verdict:
+    lever_id = _require_int(kwargs, "lever_id")
+    return _check_lever_job(kwargs, before, after, "PullLever",
+                            f"pull on lever #{lever_id}")
+
+
+def _check_link_lever(kwargs: dict[str, Any],
+                      before: dict[str, Any],
+                      after: dict[str, Any]) -> Verdict:
+    lever_id = _require_int(kwargs, "lever_id")
+    target_id = _require_int(kwargs, "target_id")
+    return _check_lever_job(
+        kwargs, before, after, "LinkBuildingToTrigger",
+        f"link of lever #{lever_id} to building #{target_id}")
+
+
 def _check_build_farm_plot(kwargs: dict[str, Any],
                            before: dict[str, Any],
                            after: dict[str, Any]) -> Verdict:
@@ -1229,6 +1316,9 @@ _CHECKS: dict[str, Any] = {
     "build_workshop": _check_build_workshop,
     "build_depot": _check_build_depot,
     "build_trap": _check_build_trap,
+    "build_lever": _check_build_lever,
+    "pull_lever": _check_pull_lever,
+    "link_lever": _check_link_lever,
     "labor_toggle": _check_labor_toggle,
     "queue_job": _check_queue_job,
     "build_farm_plot": _check_build_farm_plot,

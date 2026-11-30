@@ -342,6 +342,11 @@ class FakeGame:
                  "center": [params["x"] + 1, params["y"] + 1, params["z"]],
                  "construction_stage": 0, "jobs": 1,
                  "contained_items": 0,
+                 # The real buildings.lua re-read carries the
+                 # trap_type (df.trap_type) for Trap buildings,
+                 # so the mock stores it the same way.
+                 **({"trap_type": params.get("subtype")}
+                    if params.get("type") == "Trap" else {}),
                  # No material filter in the params means the real
                  # game sometimes creates a mat-NONE building; the
                  # mock stores -1 so the fail-fast path is exercised.
@@ -406,6 +411,22 @@ class FakeGame:
                 self.next_job_id += 1
             return {"ok": True, "action": "queue-job",
                     "job_ids": ids, "count": count}
+        if name == "act_link_lever.lua":
+            # The real helper creates a LinkBuildingToTrigger job
+            # on the lever and returns its id; the mock records
+            # that job so link_lever's id-presence verification
+            # works. (job_type 148 is the LIVE id, 2026-11-30.)
+            self.jobs.append({"id": self.next_job_id,
+                              "type": "LinkBuildingToTrigger",
+                              "job_type": 148,
+                              "holder_building_id":
+                                  params.get("lever_id"),
+                              "pos": [0, 0, 0]})
+            job_id = self.next_job_id
+            self.next_job_id += 1
+            return {"ok": True, "action": "link-lever",
+                    "job_id": job_id,
+                    "job_type": "LinkBuildingToTrigger"}
         if name == "act_labor.lua":
             # Mirrors the real helper: -1 is the by-name sentinel
             # (2026-11-27, external review Table 5 row 4); unit id
@@ -453,16 +474,28 @@ class FakeClient:
             raise DFHackError("simulated transport failure")
         m = re.search(r"^PARAMS = (.*)$", code, re.MULTILINE)
         params = _parse_lua_table(m.group(1)) if m else {}
-        # Match on the helper's own header line ("-- <name> ..."); the
-        # bodies mention each other (e.g. the shared des_tile note), so a
-        # bare substring match would misroute act_plants <-> probe_plants.
+        # Match on the helper's own header line: the line right
+        # after the PARAMS assignment (see _load_lua). A bare
+        # substring match misroutes: act_link_lever.lua's
+        # comments mention "-- act_job.lua" (its hard-won
+        # lessons), so substring matching would send a link call
+        # to the act_job branch, which then KeyErrors on
+        # building_id. The header line is the only marker.
+        lines = code.splitlines()
+        header = ""
+        for i, line in enumerate(lines):
+            if line.startswith("PARAMS = ") \
+                    and i + 1 < len(lines):
+                header = lines[i + 1]
+                break
         for name in ("probe_dig.lua", "act_dig.lua", "probe_plants.lua",
                      "act_plants.lua", "probe_jobs_at.lua",
                      "probe_material.lua", "probe_site.lua",
                      "probe_bldg_mat.lua",
                      "act_order.lua", "act_build.lua", "act_labor.lua",
-                     "act_furniture.lua", "act_job.lua"):
-            if f"-- {name}" in code:
+                     "act_furniture.lua", "act_job.lua",
+                     "act_link_lever.lua"):
+            if header.startswith(f"-- {name}"):
                 return self.game.run_helper(name, params)
         raise AssertionError("no helper marker found in Lua code")
 
@@ -993,6 +1026,205 @@ class TestBuildTrap(unittest.TestCase):
         self.assertTrue(self.game.paused)
 
 
+def _lever_building(**over):
+    building = {"id": 12, "type": "Trap", "trap_type": "Lever",
+                "state": 0, "x1": 95, "y1": 95, "x2": 95, "y2": 95,
+                "z": 175, "center": [95, 95, 175], "jobs": 0,
+                "linked_mechanisms": [
+                    {"item_id": 101, "target_id": 41,
+                     "target_type": "Door", "target_state": "closed"}]}
+    building.update(over)
+    return building
+
+
+class TestBuildLever(unittest.TestCase):
+    def setUp(self):
+        self.game = FakeGame()
+        self.client = _run_with_fake(self, self.game)
+        # A mechanism in stock: 1 accessible TRAPCOMP.
+        self.game.material["TRAPCOMP"] = {
+            "total": 2, "accessible": 1,
+            "mat_type": 0, "mat_index": 0}
+
+    def test_lever_build_completes(self):
+        r = actions.act(self.client, "build_lever",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.action, "build_lever")
+        self.assertEqual(r.after["building"]["type"], "Trap")
+        # The re-read carries the trap_type (the mock mirrors
+        # buildings.lua): the placed building is a Lever.
+        self.assertEqual(r.after["building"]["trap_type"], "Lever")
+        self.assertEqual(r.after["building"]["construction_stage"], 2)
+        self.assertTrue(self.game.paused)
+        # A lever has no payload: no payload suffix on the reason.
+        self.assertNotIn("payload", r.reason)
+
+    def test_lever_build_no_mechanism_is_precondition(self):
+        self.game.material["TRAPCOMP"] = {
+            "total": 0, "accessible": 0,
+            "mat_type": 0, "mat_index": 0}
+        r = actions.act(self.client, "build_lever",
+                        pos=(85, 85, 42))
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("mechanism", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+
+    def test_lever_build_timeout_reports_and_repauses(self):
+        self.game.complete_builds = False
+        r = actions.act(self.client, "build_lever",
+                        pos=(85, 85, 42), build_timeout=2.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "timeout")
+        self.assertTrue(self.game.paused)
+
+
+class TestPullLever(unittest.TestCase):
+    def setUp(self):
+        self.game = FakeGame()
+        self.client = _run_with_fake(self, self.game)
+        self.game.buildings.append(_lever_building())
+
+    def test_pull_queues_pull_lever_job(self):
+        r = actions.act(self.client, "pull_lever", lever_id=12)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.action, "pull_lever")
+        self.assertEqual(r.detail["lever_id"], 12)
+        self.assertFalse(r.detail["priority"])
+        self.assertEqual(r.detail["job"], "pull_lever")
+        self.assertEqual(len(r.detail["job_ids"]), 1)
+        # The mock act_job records a placeholder type, so the
+        # verification is by job-id presence, not type.
+        queued = [j for j in self.game.jobs
+                  if j["id"] == r.detail["job_ids"][0]]
+        self.assertEqual(len(queued), 1)
+        self.assertEqual(queued[0]["holder_building_id"], 12)
+
+    def test_pull_priority_passes_do_now(self):
+        r = actions.act(self.client, "pull_lever", lever_id=12,
+                        priority=True)
+        self.assertTrue(r.ok, r.reason)
+        self.assertTrue(r.detail["priority"])
+        queued = [c for c in self.game.calls
+                  if c[0] == "act_job.lua"]
+        self.assertEqual(len(queued), 1)
+        self.assertTrue(queued[0][1]["do_now"])
+
+    def test_pull_refuses_pending_pull(self):
+        # The buildings record carries a job COUNT, not types,
+        # so the pending pull is checked against the jobs
+        # section directly (a PullLever job at the lever's
+        # center) — the count alone cannot see it.
+        self.game.jobs.append({"id": 5, "type": "PullLever",
+                               "pos": [95, 95, 175]})
+        r = actions.act(self.client, "pull_lever", lever_id=12)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("already queued", r.reason)
+
+    def test_pull_refuses_unlinked_without_purpose(self):
+        self.game.buildings[-1] = _lever_building(
+            linked_mechanisms=[])
+        r = actions.act(self.client, "pull_lever", lever_id=12)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("purpose", r.reason)
+        # With a purpose the same unlinked pull is allowed.
+        r = actions.act(self.client, "pull_lever", lever_id=12,
+                        purpose="move a dwarf to the lever")
+        self.assertTrue(r.ok, r.reason)
+
+    def test_pull_refuses_one_shot_without_confirmation(self):
+        self.game.buildings[-1] = _lever_building(
+            linked_mechanisms=[
+                {"item_id": 101, "target_id": 41,
+                 "target_type": "Support", "target_state": None}])
+        r = actions.act(self.client, "pull_lever", lever_id=12)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("confirmed=True", r.reason)
+        r = actions.act(self.client, "pull_lever", lever_id=12,
+                        confirmed=True)
+        self.assertTrue(r.ok, r.reason)
+
+    def test_pull_refuses_non_lever(self):
+        self.game.buildings.append(
+            {"id": 41, "type": "Door", "center": [90, 90, 175],
+             "jobs": 0})
+        r = actions.act(self.client, "pull_lever", lever_id=41)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+
+    def test_pull_refuses_missing_building(self):
+        r = actions.act(self.client, "pull_lever", lever_id=999)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("no building #999", r.reason)
+
+
+class TestLinkLever(unittest.TestCase):
+    def setUp(self):
+        self.game = FakeGame()
+        self.client = _run_with_fake(self, self.game)
+        self.game.buildings.append(_lever_building(
+            linked_mechanisms=[]))
+        self.game.buildings.append(
+            {"id": 41, "type": "Door", "x1": 90, "y1": 90,
+             "x2": 90, "y2": 90, "z": 175, "center": [90, 90, 175],
+             "jobs": 0})
+
+    def test_link_creates_link_job(self):
+        before = len(self.game.jobs)
+        r = actions.act(self.client, "link_lever", lever_id=12,
+                        target_id=41, mechanism_ids=[101, 102])
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.action, "link_lever")
+        self.assertEqual(r.detail["lever_id"], 12)
+        self.assertEqual(r.detail["target_id"], 41)
+        self.assertEqual(r.detail["mechanism_ids"], [101, 102])
+        self.assertEqual(r.detail["spec"]["job_type"],
+                         "LinkBuildingToTrigger")
+        self.assertEqual(r.detail["spec"]["job_type_id"], 148)
+        self.assertIsInstance(r.detail["job_id"], int)
+        self.assertEqual(r.after["job_count"], before + 1)
+        job = next(j for j in self.game.jobs
+                   if j["id"] == r.detail["job_id"])
+        self.assertEqual(job["type"], "LinkBuildingToTrigger")
+        self.assertEqual(job["holder_building_id"], 12)
+
+    def test_link_refuses_without_mechanism_ids(self):
+        r = actions.act(self.client, "link_lever", lever_id=12,
+                        target_id=41, mechanism_ids=None)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("mechanism", r.reason)
+        self.assertNotIn("probe", r.reason)
+
+    def test_link_refuses_unlinkable_target(self):
+        self.game.buildings.append(
+            {"id": 50, "type": "Workshop", "subtype": "Still",
+             "center": [80, 80, 175], "jobs": 0})
+        r = actions.act(self.client, "link_lever", lever_id=12,
+                        target_id=50, mechanism_ids=[101, 102])
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("not linkable", r.reason)
+
+    def test_link_refuses_missing_building(self):
+        r = actions.act(self.client, "link_lever", lever_id=999,
+                        target_id=41, mechanism_ids=[101, 102])
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("no building #999", r.reason)
+
+    def test_link_refuses_wrong_mechanism_count(self):
+        r = actions.act(self.client, "link_lever", lever_id=12,
+                        target_id=41, mechanism_ids=[101])
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+
+
 class TestBuildFurniture(unittest.TestCase):
     def setUp(self):
         self.game = FakeGame()
@@ -1192,6 +1424,14 @@ class TestQueueJobHolderRef(unittest.TestCase):
         self.assertIn("job.general_refs:insert('#', ref)", src)
         self.assertIn("dfhack.job.getHolder(job)", src)
         self.assertIn("has no BUILDING_HOLDER ref", src)
+
+    def test_do_now_flag_is_wired(self):
+        # Lever-wiring (pull_lever priority): act_job.lua must
+        # honour a do_now PARAMS flag by setting
+        # job.flags.do_now (lever.rb: a pull at high priority).
+        src = (actions._LUA_DIR / "act_job.lua").read_text()
+        self.assertIn("do_now", src)
+        self.assertIn("job.flags.do_now = true", src)
 
 
 class TestLuaHelpersSyntax(unittest.TestCase):

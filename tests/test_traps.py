@@ -356,21 +356,39 @@ class TestPlanLink(unittest.TestCase):
         self.assertIn("trap_type", plan["reason"])
         self.assertIn("buildings.lua", plan["fix"])
 
-    def test_link_blocked_job_route_unproven(self):
+    def test_link_job_route_proven_with_mechanisms(self):
         # LEVER-1 (Mikey, 2026-11-29): ONE route — the real
-        # LinkBuildingToTrigger job, built but UNVERIFIED until
-        # the scratch-fort probe. fake_linking is named only as
-        # the read-back spec, never as a route or a fallback.
+        # LinkBuildingToTrigger job, PROVEN live 2026-11-30
+        # (job 1301). fake_linking is named only as the
+        # read-back spec, never as a route or a fallback.
+        lever = _building(trap_type="Lever")
+        target = _building(id=2, type="Floodgate")
+        plan = plan_link(lever, [target],
+                         mechanism_ids=[101, 102])
+        self.assertTrue(plan["ok"])
+        self.assertEqual(len(plan["steps"]), 1)
+        self.assertFalse(plan["steps"][0]["blocked"])
+        self.assertEqual(plan["steps"][0]["action"], "link_lever")
+        self.assertEqual(plan["steps"][0]["kwargs"],
+                         {"lever_id": 1, "target_id": 2,
+                          "mechanism_ids": [101, 102]})
+        self.assertIn("LinkBuildingToTrigger",
+                      plan["steps"][0]["detail"])
+        self.assertIn("never a construction route",
+                      plan["steps"][0]["detail"])
+
+    def test_link_without_mechanism_ids_refused(self):
+        # The route is proven; what is missing is the caller's
+        # input — two free mechanism ids. The refusal names
+        # the missing input, never the probe.
         lever = _building(trap_type="Lever")
         target = _building(id=2, type="Floodgate")
         plan = plan_link(lever, [target])
         self.assertFalse(plan["ok"])
         self.assertTrue(plan["steps"][0]["blocked"])
-        self.assertIn("LinkBuildingToTrigger",
-                      plan["steps"][0]["reason"])
-        self.assertIn("never a construction route",
-                      plan["steps"][0]["reason"])
-        self.assertIn("no fallback", plan["fix"])
+        self.assertIn("mechanism", plan["reason"])
+        self.assertNotIn("probe", plan["reason"])
+        self.assertNotIn("UNVERIFIED", str(plan))
 
     def test_self_triggered_target_needs_no_link(self):
         lever = _building(trap_type="Lever")

@@ -1,7 +1,10 @@
 -- act_job.lua — queue a job on a workshop via Lua (phase 4).
 -- PARAMS: building_id (int), job_type (int, df.job_type value),
 -- reaction_name (string or nil — set for CustomReaction jobs),
--- count (int, default 1 — how many copies to queue).
+-- count (int, default 1 — how many copies to queue),
+-- do_now (bool, default false — set job.flags.do_now, e.g. a
+-- high-priority PullLever: lever.rb sets do_now on a priority
+-- pull, and the harness's queue_job passes it through).
 -- Workshop item jobs (beds, barrels, brewing) are REACTIONS in
 -- 0.47.05, not job types: use job_type 211 (CustomReaction) with
 -- reaction_name e.g. 'BREW_DRINK_FROM_PLANT' or 'MAKE WOODEN BED'.
@@ -38,6 +41,7 @@ local ok, err = pcall(function()
     job.pos.x = b.centerx
     job.pos.y = b.centery
     job.pos.z = b.z
+    if PARAMS.do_now then job.flags.do_now = true end
     if reaction ~= nil then
       job.reaction_name = reaction.code
       -- DFHack Lua vectors are 0-BASED (ipairs yields ri = 0, 1,

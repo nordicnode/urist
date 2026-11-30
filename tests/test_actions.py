@@ -988,8 +988,9 @@ class TestBuildTrap(unittest.TestCase):
     def setUp(self):
         self.game = FakeGame()
         self.client = _run_with_fake(self, self.game)
-        # A mechanism in stock: 1 accessible TRAPCOMP.
-        self.game.material["TRAPCOMP"] = {
+        # A mechanism in stock: 1 accessible TRAPPARTS (VG-25:
+        # a mechanism is TRAPPARTS, not TRAPCOMP).
+        self.game.material["TRAPPARTS"] = {
             "total": 2, "accessible": 1,
             "mat_type": 0, "mat_index": 0}
 
@@ -1010,7 +1011,7 @@ class TestBuildTrap(unittest.TestCase):
         self.assertEqual(r.after["building"]["type"], "Trap")
 
     def test_trap_no_mechanism_is_precondition(self):
-        self.game.material["TRAPCOMP"] = {
+        self.game.material["TRAPPARTS"] = {
             "total": 0, "accessible": 0,
             "mat_type": 0, "mat_index": 0}
         r = actions.act(self.client, "build_trap",
@@ -1046,6 +1047,54 @@ class TestBuildTrap(unittest.TestCase):
         self.assertEqual(r.error_kind, "timeout")
         self.assertTrue(self.game.paused)
 
+    def test_trap_probes_trapparts_not_trapcomp(self):
+        # VG-25: the material probe must ask for TRAPPARTS (a
+        # mechanism), never TRAPCOMP. The fake stocks a decoy
+        # TRAPCOMP entry with nothing accessible, so the old
+        # code fails this build even though a mechanism is in
+        # stock — exactly the live failure.
+        self.game.material["TRAPCOMP"] = {
+            "total": 5, "accessible": 0,
+            "mat_type": 0, "mat_index": 0}
+        r = actions.act(self.client, "build_trap",
+                        trap_type="stonefall", pos=(85, 85, 42),
+                        build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        probed = [p["item_type"] for (name, p)
+                  in self.game.calls
+                  if name == "probe_material.lua"]
+        self.assertEqual(probed, ["TRAPPARTS"])
+
+    def test_trap_weapon_probes_trapparts(self):
+        # A defensive trap type whose trap_inputs entry also
+        # carries a second input (WeaponTrap: 1 mechanism + 1
+        # weapon): the mechanism probe is still TRAPPARTS.
+        r = actions.act(self.client, "build_trap",
+                        trap_type="weapon", pos=(85, 85, 42),
+                        weapons=3, build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        probed = [p["item_type"] for (name, p)
+                  in self.game.calls
+                  if name == "probe_material.lua"]
+        self.assertEqual(probed, ["TRAPPARTS"])
+
+    def test_trap_no_mechanism_names_verified_job_type(self):
+        # VG-25: the failure names the true state — the job
+        # type is settled (ConstructMechanisms 141, verified
+        # live 2026-11-30) and only the harness job spec is
+        # unwired (gap VG-20) — never "UNVERIFIED".
+        self.game.material["TRAPPARTS"] = {
+            "total": 0, "accessible": 0,
+            "mat_type": 0, "mat_index": 0}
+        r = actions.act(self.client, "build_trap",
+                        trap_type="stonefall", pos=(85, 85, 42))
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("ConstructMechanisms", r.reason)
+        self.assertIn("141", r.reason)
+        self.assertIn("VG-20", r.reason)
+        self.assertNotIn("UNVERIFIED", r.reason)
+
 
 def _lever_building(**over):
     building = {"id": 12, "type": "Trap", "trap_type": "Lever",
@@ -1062,8 +1111,9 @@ class TestBuildLever(unittest.TestCase):
     def setUp(self):
         self.game = FakeGame()
         self.client = _run_with_fake(self, self.game)
-        # A mechanism in stock: 1 accessible TRAPCOMP.
-        self.game.material["TRAPCOMP"] = {
+        # A mechanism in stock: 1 accessible TRAPPARTS (VG-25:
+        # a mechanism is TRAPPARTS, not TRAPCOMP).
+        self.game.material["TRAPPARTS"] = {
             "total": 2, "accessible": 1,
             "mat_type": 0, "mat_index": 0}
 
@@ -1082,7 +1132,7 @@ class TestBuildLever(unittest.TestCase):
         self.assertNotIn("payload", r.reason)
 
     def test_lever_build_no_mechanism_is_precondition(self):
-        self.game.material["TRAPCOMP"] = {
+        self.game.material["TRAPPARTS"] = {
             "total": 0, "accessible": 0,
             "mat_type": 0, "mat_index": 0}
         r = actions.act(self.client, "build_lever",
@@ -1099,6 +1149,21 @@ class TestBuildLever(unittest.TestCase):
         self.assertFalse(r.ok)
         self.assertEqual(r.error_kind, "timeout")
         self.assertTrue(self.game.paused)
+
+    def test_lever_probes_trapparts_not_trapcomp(self):
+        # VG-25, the live failure: build_lever at (96,90,50)
+        # failed precondition with 3 free mechanisms in stock
+        # because the probe asked for TRAPCOMP (0 in stock).
+        self.game.material["TRAPCOMP"] = {
+            "total": 5, "accessible": 0,
+            "mat_type": 0, "mat_index": 0}
+        r = actions.act(self.client, "build_lever",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        probed = [p["item_type"] for (name, p)
+                  in self.game.calls
+                  if name == "probe_material.lua"]
+        self.assertEqual(probed, ["TRAPPARTS"])
 
 
 class TestPullLever(unittest.TestCase):

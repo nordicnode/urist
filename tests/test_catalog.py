@@ -101,6 +101,15 @@ class TestCatalogOffline(unittest.TestCase):
                          desc["params"]["job_type"]["about"])
         self.assertEqual(desc["example"]["job_type"], "MakeBarrel")
 
+    def test_trap_catalog_names_trapparts_not_trapcomp(self):
+        # VG-25: a mechanism is TRAPPARTS, not TRAPCOMP — the
+        # catalog must not tell the model the wrong item type.
+        for name in ("build_trap", "build_lever"):
+            desc = catalog.describe(name)
+            text = str(desc["constraints"])
+            self.assertIn("TRAPPARTS", text, name)
+            self.assertNotIn("TRAPCOMP", text, name)
+
     def test_every_example_matches_declared_params(self):
         # Every example's keys must be declared params (from the
         # real function signature), and every string example value

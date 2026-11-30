@@ -2217,6 +2217,31 @@ def build_furniture(client: DFHackClient, kind: str,
         took_ms=took_ms, detail=base)
 
 
+#: Construction-material item type probed by build_trap, per
+#: trap type (DFHack buildings.lua trap_inputs table,
+#: MECHANISMS_AND_SIEGE §10.2): StoneFallTrap, WeaponTrap,
+#: CageTrap and Lever each take exactly 1 mechanism as a
+#: construction input, and a mechanism is df.item_type.TRAPPARTS
+#: — NOT TRAPCOMP (the trap-component type). VG-25: the probe
+#: used TRAPCOMP, so every build failed precondition while
+#: mechanisms sat in stock (live 2026-11-30: TRAPCOMP total 0 /
+#: accessible 0, TRAPPARTS total 6 / accessible 3). WeaponTrap
+#: takes a weapon as a second construction input, and the
+#: stone / cage of the other types are loaded after
+#: construction (LoadStoneTrap / LoadCageTrap) — none of that
+#: is probed here: the probe covers the mechanism, the single
+#: material filter act_build.lua passes to constructBuilding,
+#: and the payload is NOT loaded by this action (see the
+#: build_trap docstring). Upright spear traps are not Trap
+#: buildings (building_type.Weapon) and never reach the probe.
+_TRAP_MECHANISM_ITEM_TYPE: dict[str, str] = {
+    "stonefall": "TRAPPARTS",
+    "weapon": "TRAPPARTS",
+    "cage": "TRAPPARTS",
+    "lever": "TRAPPARTS",
+}
+
+
 def build_trap(client: DFHackClient, trap_type: str,
                pos: tuple[int, int, int],
                weapons: int = 1,
@@ -2237,14 +2262,25 @@ def build_trap(client: DFHackClient, trap_type: str,
     placement and the material, then wait for the
     ConstructBuilding job to finish.
 
-    The construction material is a MECHANISM (item type TRAPCOMP):
-    every trap needs exactly one. When none is accessible the
-    action fails precondition — a mechanism must be made at a
-    Mechanic's workshop first, and the make_mechanism job is NOT
-    wired yet (docs/integrations/INTEGRATION-R2-13.md §2: its exact job type /
-    reaction is UNVERIFIED and must be settled live, never
-    guessed), so the failure names that instead of a queue_job
-    that does not exist.
+    The construction material is a MECHANISM (item type
+    TRAPPARTS): every trap needs exactly one. A mechanism is
+    df.item_type.TRAPPARTS, NOT TRAPCOMP (the trap-component
+    type: weapon-trap parts) — VG-25, proven live 2026-11-30:
+    probe_material TRAPCOMP returned total 0 / accessible 0
+    while TRAPPARTS returned total 6 / accessible 3, and the
+    build had failed precondition with mechanisms in stock.
+    The per-type input is _TRAP_MECHANISM_ITEM_TYPE, read off
+    DFHack's buildings.lua trap_inputs table
+    (MECHANISMS_AND_SIEGE §10.2): every buildable trap type
+    takes exactly 1 mechanism as a construction input.
+    When none is accessible the action fails precondition —
+    a mechanism must be made at a Mechanic's workshop first.
+    The make_mechanism JOB TYPE is settled (ConstructMechanisms,
+    job type 141, verified live 2026-11-30: the coordinator's
+    probe made 3 mechanisms with it); what is NOT wired yet is
+    the harness job spec for making one (gap VG-20), so the
+    failure names that instead of a queue_job that does not
+    exist.
 
     The payload (stone for a stonefall trap, weapons for a weapon
     trap, a cage for a cage trap) is NOT loaded by this action:
@@ -2288,12 +2324,22 @@ def build_trap(client: DFHackClient, trap_type: str,
                     + _alternative_site(client, "trap", 1, 1,
                                         tuple(pos), placement,
                                         from_pos, timeout=timeout))
-    # The construction material is a mechanism (TRAPCOMP). The
+    # The construction material is a mechanism (TRAPPARTS,
+    # _TRAP_MECHANISM_ITEM_TYPE: the trap type's real input
+    # from DFHack's trap_inputs table, VG-25). The
     # availability is the ACCESSIBLE count, not the items
     # section's by_type total — the same probe build_workshop
     # uses (see build_furniture).
+    mechanism_item_type = _TRAP_MECHANISM_ITEM_TYPE.get(trap_type)
+    if mechanism_item_type is None:
+        raise _Fail(
+            "precondition",
+            f"no mechanism input known for trap type "
+            f"{trap_type!r} — read it from DFHack's "
+            f"buildings.lua trap_inputs table before building")
     probe = _run_helper(client, "probe_material.lua",
-                        {"item_type": "TRAPCOMP"}, timeout=timeout)
+                        {"item_type": mechanism_item_type},
+                        timeout=timeout)
     if not probe.get("ok", False):
         raise _Fail("transport",
                     f"material probe failed: {probe.get('error')}")
@@ -2301,9 +2347,9 @@ def build_trap(client: DFHackClient, trap_type: str,
         raise _Fail(
             "precondition",
             "no mechanism in stock to build a trap — make one first "
-            "at a Mechanic's workshop (the make_mechanism job is not "
-            "wired yet; its exact job type is UNVERIFIED and must be "
-            "settled live, never guessed)")
+            "at a Mechanic's workshop (ConstructMechanisms, job "
+            "type 141, verified live 2026-11-30; the harness "
+            "make_mechanism job spec is still unwired, gap VG-20)")
     mat = probe
     before = _read_section(client, "buildings", timeout=timeout)
     out = _helper_or_fail(client, "act_build.lua",

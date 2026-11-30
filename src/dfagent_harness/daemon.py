@@ -57,7 +57,7 @@ from .events import (
 from .history import SeasonTracker
 from .planner import Journal, Planner, state_summary
 from .server import create_server
-from .store import TICKS_PER_DAY, Store, diagnose_death
+from .store import TICKS_PER_DAY, TICKS_PER_YEAR, Store, diagnose_death
 from .suspended_job import SuspendedJobDiagnoser
 from .ui import appoint_noble as ui_appoint_noble
 from .ui import create_stockpile as ui_create_stockpile
@@ -132,6 +132,79 @@ def _parse_autosave_request(text: Any) -> Optional[bool]:
     if token == "false":
         return False
     return None
+
+
+def _parse_game_date(text: Any) -> Optional[tuple[int, int]]:
+    """Parse the ``print(df.global.cur_year, df.global.cur_year_tick)``
+    output (VG-44 quicksave collision guard).
+
+    The parser for untrusted input (a Lua print): Lua prints the
+    two numbers whitespace-separated (``"129\\t223327"``).
+    Anything else — a non-string, the wrong token count, a
+    non-integer token, a year < 1, a year_tick outside
+    0..403199 — returns None (unknown), never a guessed date: a
+    guessed date could skip a save that should run, or run a
+    save that should skip.
+    """
+    if not isinstance(text, str):
+        return None
+    parts = text.strip().split()
+    if len(parts) != 2:
+        return None
+    try:
+        year = int(parts[0])
+        year_tick = int(parts[1])
+    except ValueError:
+        return None
+    if year < 1 or year_tick < 0 or year_tick >= TICKS_PER_YEAR:
+        return None
+    return year, year_tick
+
+
+def _dated_backup_name(save_dir: str, year: int,
+                       year_tick: int) -> str:
+    """Dated-backup dir name for a save dir + in-game date (VG-44).
+
+    DF names an autosave backup ``<save_dir>-<YYYYY>-<MM>-<DD>``
+    (five-digit year — see reload_fort._DATE_RE), the date being
+    the CURRENT in-game date: 1,200 ticks per day, 28 days per
+    month (same math as attention._date_for_tick, which formats
+    the year unpadded). Raises ValueError on a non-str/empty
+    save_dir, a non-int half, a bool, ``year < 1``, or a
+    year_tick outside 0..403199 — the caller validates with
+    _parse_game_date first; a bad input here is a programming
+    error, never a guessed name.
+    """
+    if not isinstance(save_dir, str) or not save_dir:
+        raise ValueError(f"save_dir must be a non-empty str, "
+                         f"got {save_dir!r}")
+    if isinstance(year, bool) or not isinstance(year, int):
+        raise ValueError(f"year must be an int, got {year!r}")
+    if isinstance(year_tick, bool) or not isinstance(year_tick, int):
+        raise ValueError(
+            f"year_tick must be an int, got {year_tick!r}")
+    if year < 1:
+        raise ValueError(f"year must be >= 1, got {year}")
+    if year_tick < 0 or year_tick >= TICKS_PER_YEAR:
+        raise ValueError(
+            f"year_tick must be in 0..{TICKS_PER_YEAR - 1}, "
+            f"got {year_tick}")
+    day_of_year = year_tick // TICKS_PER_DAY
+    month = day_of_year // 28 + 1
+    day = day_of_year % 28 + 1
+    return f"{save_dir}-{year:05d}-{month:02d}-{day:02d}"
+
+
+def _backup_sav_mtime(backup_dir: Path) -> Optional[float]:
+    """world.sav mtime of a dated backup dir, or None when it has
+    no world.sav (a partial backup) or is unreadable. Never
+    raises: an unreadable backup is 'unknown', never a dead
+    quicksave."""
+    try:
+        ws = backup_dir / "world.sav"
+        return ws.stat().st_mtime if ws.exists() else None
+    except OSError:
+        return None
 
 
 def format_fort_ended_detail(
@@ -3718,6 +3791,34 @@ class Daemon:
             return None, None
         return fort_loaded(focus), focus
 
+    def _expected_backup_name(self, save_dir: str) -> Optional[str]:
+        """Dated-backup name the next autosave would write, or
+        None when the in-game date is unreadable (VG-44).
+
+        One Lua read of cur_year/cur_year_tick (same pattern as
+        _vg36c_read_flag: ``df.global.cur_year`` and
+        ``df.global.cur_year_tick`` are what status.lua already
+        reads for the observe clock). Never raises: an
+        unreachable DF or an unparseable read is 'unknown' and
+        the caller proceeds as before — the post-save tripwire
+        in _quicksave_if_due is the backstop for those cases.
+        """
+        if self.client is None:
+            return None
+        try:
+            out = self.client.run_lua(
+                "print(df.global.cur_year, "
+                "df.global.cur_year_tick)")
+        except Exception:  # noqa: BLE001 - unknown, proceed
+            return None
+        parsed = _parse_game_date(out)
+        if parsed is None:
+            return None
+        try:
+            return _dated_backup_name(save_dir, parsed[0], parsed[1])
+        except ValueError:
+            return None
+
     def _quicksave_if_due(self, force: bool = False) -> None:
         now = time.time()
         if not force and now - self._last_quicksave < \
@@ -3748,6 +3849,61 @@ class Daemon:
                         if save_path.exists() else 0.0)
         before_backups = {p.name for p in save_root.iterdir()
                           if p.is_dir() and p.name.startswith(save_dir)}
+        # VG-44 tripwire baseline: the world.sav mtime of each
+        # pre-existing backup (the base dir itself excluded — its
+        # world.sav is MEANT to advance). The old verification
+        # only looked for a NEW dir name, so an autosave that
+        # wrote INTO an existing same-date dir was invisible —
+        # journal rows 9448/9462 (2026-11-30) both read "no new
+        # backup appeared (world.sav advanced)" while the save
+        # had in fact overwritten the 07-16 backup in place,
+        # twice. The tripwire below compares these mtimes.
+        before_backup_sav = {
+            name: _backup_sav_mtime(save_root / name)
+            for name in before_backups if name != save_dir}
+        # VG-44: never trigger an autosave the game would land on
+        # an existing dated backup. DF names the backup from the
+        # CURRENT in-game date, so after a restore the fort sits
+        # on the restore point's date and the next quicksave
+        # overwrites the very backup it was restored from
+        # (2026-11-30: the 07-16 backup, twice — rows 9448/9462).
+        # The daemon cannot rename DF's target (the name is DF's
+        # choice, not a parameter), so the fix is to not fire at
+        # all when the target already holds a complete backup:
+        # that backup already IS the date's save, and the next
+        # quicksave — after the date rolls over, minutes of play
+        # later — saves normally. A failed or unknown probe never
+        # blocks the save; the tripwire below is the backstop.
+        # (1) No fort loaded: stop() already skips this case, but
+        # the /v1/control/quicksave endpoint (the m1 exit
+        # quicksave) reaches here directly — guard in the choke
+        # point so every caller is covered. Unknown (probe
+        # failed) still attempts the save, as in stop().
+        loaded, focus = self._fort_loaded_now()
+        if loaded is False:
+            focus_s = (f"focus {focus!r}"
+                       if focus is not None else "fort ended")
+            self.journal.log_event(
+                "quicksave_skipped",
+                "no fort loaded "
+                f"({focus_s}); quicksave skipped — "
+                "the menu-state game never processes a save")
+            return
+        # (2) Same-date backup already exists: skip, journal the
+        # name, leave the backup byte-identical. A dir without
+        # world.sav is a partial backup, not a restore point —
+        # the save proceeds and DF overwrites the partial dir.
+        expected = self._expected_backup_name(save_dir)
+        if expected is not None:
+            target = save_root / expected
+            if (target.is_dir()
+                    and _backup_sav_mtime(target) is not None):
+                self.journal.log_event(
+                    "quicksave_skipped",
+                    f"dated backup {expected} already exists; "
+                    "quicksave skipped — the existing backup is "
+                    "left untouched")
+                return
         # The save mechanism (verified live 2026-11-27): DFHack's
         # `quicksave` command shows an overlay whose render() sets
         # the autosave flag — but the overlay never renders while
@@ -3757,8 +3913,11 @@ class Daemon:
         # update the save). Set the flag DIRECTLY via Lua
         # (ui.main.autosave_request = true) and UNPAUSE the game so
         # its main loop processes it — the save only happens while
-        # the game is running. The autosave writes a dated backup
-        # folder (it does NOT update the base world.sav), so the
+        # the game is running. The autosave updates world.sav AND
+        # writes a dated backup folder named from the current
+        # in-game date (VG-44: the old comment claimed it did NOT
+        # update world.sav — rows 9448/9462 prove it does, and
+        # the 22:37 overwrite put the same md5 in both), so the
         # verification looks for a NEW backup folder. The game is
         # re-paused in a finally — a save must never leave it
         # running.
@@ -3813,6 +3972,24 @@ class Daemon:
             self.bus.publish(make_event(
                 "save", "info", {"saved": saved},
                 source="daemon"))
+        # VG-44 tripwire: did the save rewrite a PRE-EXISTING
+        # dated backup in place? The new-dir check above is blind
+        # to that (a same-date autosave lands on the existing dir
+        # name), so compare the pre-save world.sav mtimes. Any
+        # change names the backup in a loud daemon_error — a
+        # silent overwrite must never happen again. (The base
+        # dir's world.sav advancing is the expected signal, not
+        # an overwrite, and is excluded from the snapshot.)
+        overwritten = sorted(
+            name for name, mtime in before_backup_sav.items()
+            if _backup_sav_mtime(save_root / name) != mtime)
+        if overwritten:
+            self.journal.log_event(
+                "daemon_error",
+                "QUICKSAVE OVERWROTE existing dated backup(s) "
+                f"{', '.join(overwritten)} — the backup's "
+                "world.sav changed during the quicksave; the "
+                "restore point for that date is lost")
         if not saved:
             # H8: loud failure — neither signal appeared, so the
             # save did not process at all (the 2026-11-30
@@ -3824,7 +4001,10 @@ class Daemon:
                 "did not process; the game was re-paused. Check "
                 "AUTOBACKUP in data/init/d_init.txt (AUTOBACKUP:NO "
                 "means no dated backup is ever written)")
-        elif not new_backup:
+        elif not new_backup and not overwritten:
+            # The tripwire above already named the cause when a
+            # same-date backup was overwritten in place; without
+            # it, this is the genuine dated-backups-off case.
             self.journal.log_event(
                 "daemon_error",
                 f"quicksave finished but no new {save_dir} backup "

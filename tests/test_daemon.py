@@ -2558,6 +2558,323 @@ class TestQuicksaveVerification(unittest.TestCase):
             self._close(daemon)
 
 
+class _CollisionClient(_SaveClient):
+    """Fake DFHack client for VG-44 collision tests: answers the
+    save-dir probe, the in-game date probe, and the focus probe;
+    records whether the autosave flag was ever set."""
+
+    def __init__(self, save_dir="region2-00125-04-12",
+                 date="129 220636", focus="dwarfmode/Default",
+                 fail_focus=False):
+        self.save_dir = save_dir
+        self.date = date
+        self.focus = focus
+        self.fail_focus = fail_focus
+        self.flag_set = False
+
+    def run_lua(self, code, timeout=None):
+        if "cur_savegame" in code:
+            return self.save_dir
+        if "cur_year" in code:
+            return self.date
+        if "autosave_request = true" in code:
+            self.flag_set = True
+            return ""
+        return ""
+
+    def run_lua_json(self, code, timeout=None):
+        if self.fail_focus:
+            raise TransportError("DF dead")
+        return {"ok": True, "focus": self.focus}
+
+    def close(self):
+        pass
+
+
+class TestQuicksaveCollision(unittest.TestCase):
+    """VG-44: a quicksave must never overwrite an existing dated
+    backup. The pre-check skips the save (and journals the skip)
+    when the autosave's target name already holds a complete
+    backup, and the post-save tripwire names any backup rewritten
+    in place."""
+
+    def _daemon(self, tmp, date="129 220636",
+                focus="dwarfmode/Default", fail_focus=False,
+                backup_bytes=b"pinned-07-16"):
+        # The live save is region2-00125-04-12; the 07-16 dated
+        # backup is the restore point (date 129 220636 == 07-16).
+        df_dir = tmp / "df"
+        save_root = df_dir / "data" / "save"
+        (save_root / "region2-00125-04-12").mkdir(parents=True)
+        (save_root / "region2-00125-04-12" / "world.sav") \
+            .write_bytes(b"live")
+        backup = save_root / "region2-00125-04-12-00129-07-16"
+        backup.mkdir(parents=True)
+        if backup_bytes is not None:
+            (backup / "world.sav").write_bytes(backup_bytes)
+        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir)),
+                        state_dir=tmp / "state")
+        daemon.client = _CollisionClient(
+            date=date, focus=focus, fail_focus=fail_focus)
+        return daemon, df_dir, backup
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _events(self, daemon, kind):
+        return [e["detail"] for e in daemon.journal.recent_events()
+                if e["kind"] == kind]
+
+    def _run_quicksave(self, daemon, clock, force=True):
+        import dfagent_harness.daemon as daemon_mod
+        with mock.patch.object(daemon_mod, "set_paused",
+                               lambda client, paused: None), \
+                mock.patch.object(daemon_mod, "time", clock):
+            daemon._quicksave_if_due(force=force)
+
+    def test_same_date_backup_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, _df_dir, backup = self._daemon(tmp)
+            before = (backup / "world.sav").read_bytes()
+            self._run_quicksave(daemon, _FastClock())
+            # The flag was never set: no autosave was triggered.
+            self.assertFalse(daemon.client.flag_set)
+            # The pinned backup is byte-identical.
+            self.assertEqual((backup / "world.sav").read_bytes(),
+                             before)
+            skipped = self._events(daemon, "quicksave_skipped")
+            self.assertEqual(len(skipped), 1, skipped)
+            self.assertIn("region2-00125-04-12-00129-07-16",
+                          skipped[0])
+            self.assertEqual(self._events(daemon, "daemon_error"),
+                             [])
+            self._close(daemon)
+
+    def test_tick_path_skip_when_due(self):
+        # The interval path (force=False), not just the forced
+        # one: an aged _last_quicksave with a colliding date
+        # skips instead of saving.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, _df_dir, backup = self._daemon(tmp)
+            daemon._last_quicksave = 0
+            self._run_quicksave(daemon, _FastClock(), force=False)
+            self.assertFalse(daemon.client.flag_set)
+            self.assertEqual((backup / "world.sav").read_bytes(),
+                             b"pinned-07-16")
+            self.assertEqual(
+                len(self._events(daemon, "quicksave_skipped")), 1)
+            self._close(daemon)
+
+    def test_different_date_proceeds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            # year_tick 221836 is one in-game day later: 07-17.
+            daemon, df_dir, _backup = self._daemon(
+                tmp, date="129 221836")
+            created = []
+
+            def _drop_backup():
+                if not created:
+                    created.append(True)
+                    (df_dir / "data" / "save"
+                     / "region2-00125-04-12-00129-07-17").mkdir()
+
+            self._run_quicksave(daemon, _FastClock(_drop_backup))
+            self.assertTrue(daemon.client.flag_set)
+            self.assertEqual(
+                self._events(daemon, "quicksave_skipped"), [])
+            self.assertEqual(self._events(daemon, "daemon_error"),
+                             [])
+            self._close(daemon)
+
+    def test_partial_backup_without_world_sav_does_not_block(self):
+        # A dated dir with no world.sav is a partial backup, not
+        # a restore point — the save proceeds and DF may overwrite
+        # the partial dir.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, df_dir, _backup = self._daemon(
+                tmp, backup_bytes=None)
+            created = []
+
+            def _drop_backup():
+                if not created:
+                    created.append(True)
+                    (df_dir / "data" / "save"
+                     / "region2-00125-04-12-00129-07-17").mkdir()
+
+            self._run_quicksave(daemon, _FastClock(_drop_backup))
+            self.assertTrue(daemon.client.flag_set)
+            self.assertEqual(
+                self._events(daemon, "quicksave_skipped"), [])
+            self._close(daemon)
+
+    def test_unreadable_date_proceeds(self):
+        # Fail-open: a date the parser rejects must not block a
+        # save (the tripwire below is the backstop).
+        for date in ("", "garbage", "129", "129 403200",
+                     "129 abc", "0 220636"):
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                daemon, df_dir, _backup = self._daemon(
+                    tmp, date=date)
+                created = []
+
+                def _drop_backup():
+                    if not created:
+                        created.append(True)
+                        (df_dir / "data" / "save"
+                         / "region2-00125-04-12-00129-07-17").mkdir()
+
+                self._run_quicksave(daemon,
+                                    _FastClock(_drop_backup))
+                self.assertTrue(daemon.client.flag_set, date)
+                self.assertEqual(
+                    self._events(daemon, "quicksave_skipped"), [],
+                    date)
+                self._close(daemon)
+
+    def test_no_fort_loaded_skips_in_quicksave_itself(self):
+        # The endpoint path (m1 exit quicksave) reaches
+        # _quicksave_if_due directly, bypassing stop()'s guard —
+        # the choke point guards it too.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, _df_dir, backup = self._daemon(
+                tmp, focus="title")
+            self._run_quicksave(daemon, _FastClock())
+            self.assertFalse(daemon.client.flag_set)
+            self.assertEqual((backup / "world.sav").read_bytes(),
+                             b"pinned-07-16")
+            skipped = self._events(daemon, "quicksave_skipped")
+            self.assertEqual(len(skipped), 1, skipped)
+            self.assertIn("no fort loaded", skipped[0])
+            self._close(daemon)
+
+    def test_unknown_fort_proceeds(self):
+        # A failed focus probe is unknown, not "no fort" — the
+        # save is attempted, as in stop().
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, df_dir, _backup = self._daemon(
+                tmp, date="129 221836", fail_focus=True)
+            created = []
+
+            def _drop_backup():
+                if not created:
+                    created.append(True)
+                    (df_dir / "data" / "save"
+                     / "region2-00125-04-12-00129-07-17").mkdir()
+
+            self._run_quicksave(daemon, _FastClock(_drop_backup))
+            self.assertTrue(daemon.client.flag_set)
+            self.assertEqual(
+                self._events(daemon, "quicksave_skipped"), [])
+            self._close(daemon)
+
+    def test_overwrite_tripwire_names_rewritten_backup(self):
+        # The backstop: with a different date (no skip), a
+        # pre-existing backup whose world.sav changes mid-poll is
+        # named in a loud daemon_error, and the misleading
+        # "dated backups are off" row does NOT fire alongside it.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, df_dir, backup = self._daemon(
+                tmp, date="129 221836")
+            save_path = (df_dir / "data" / "save"
+                         / "region2-00125-04-12" / "world.sav")
+            bumped = []
+
+            def _bump_both():
+                if not bumped:
+                    bumped.append(True)
+                    future = time.time() + 3600
+                    os.utime(backup / "world.sav",
+                             (future, future))
+                    os.utime(save_path, (future, future))
+
+            self._run_quicksave(daemon, _FastClock(_bump_both))
+            errors = self._events(daemon, "daemon_error")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("QUICKSAVE OVERWROTE", errors[0])
+            self.assertIn("region2-00125-04-12-00129-07-16",
+                          errors[0])
+            self.assertNotIn("dated backups are off", errors[0])
+            self._close(daemon)
+
+
+class TestParseGameDate(unittest.TestCase):
+    """VG-44: _parse_game_date / _dated_backup_name — the
+    malformed-input table (AGENTS.md rule)."""
+
+    def test_parse_game_date_table(self):
+        import dfagent_harness.daemon as daemon_mod
+        cases = [
+            (None, None),
+            (123, None),
+            ("", None),
+            ("129", None),
+            ("129 220636 extra", None),
+            ("abc 220636", None),
+            ("129 abc", None),
+            ("129.0 220636", None),
+            ("0 220636", None),
+            ("-1 220636", None),
+            ("129 -1", None),
+            ("129 403200", None),
+            ("true false", None),
+            ("129 403199", (129, 403199)),
+            ("129\t220636", (129, 220636)),
+            ("  129  220636  ", (129, 220636)),
+            ("129 220636\n", (129, 220636)),
+            ("129 0", (129, 0)),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(
+                    daemon_mod._parse_game_date(text), expected)
+
+    def test_dated_backup_name_table(self):
+        import dfagent_harness.daemon as daemon_mod
+        name = daemon_mod._dated_backup_name
+        self.assertEqual(name("region2-00125-04-12", 129, 220636),
+                         "region2-00125-04-12-00129-07-16")
+        self.assertEqual(name("region2-00125-04-12", 125, 100800),
+                         "region2-00125-04-12-00125-04-01")
+        self.assertEqual(name("region2-00125-04-12", 129, 0),
+                         "region2-00125-04-12-00129-01-01")
+        self.assertEqual(name("region2-00125-04-12", 129, 403199),
+                         "region2-00125-04-12-00129-12-28")
+        for bad in [(("region2", 0, 0), ValueError),
+                    (("region2", True, 0), ValueError),
+                    (("region2", 129, True), ValueError),
+                    (("region2", 129, 403200), ValueError),
+                    (("region2", 129, -1), ValueError),
+                    (("region2", "129", 0), ValueError),
+                    (("", 129, 0), ValueError),
+                    ((None, 129, 0), ValueError)]:
+            with self.subTest(bad=bad):
+                self.assertRaises(bad[1], name, *bad[0])
+
+    def test_dated_backup_name_matches_reload_parser(self):
+        # The produced name parses back under reload_fort's
+        # _DATE_RE (copied here; scripts/ is not importable from
+        # tests): the date suffix is the in-game date.
+        import dfagent_harness.daemon as daemon_mod
+        date_re = re.compile(r"^(.+)-(\d{5})-(\d{2})-(\d{2})$")
+        produced = daemon_mod._dated_backup_name(
+            "region2-00125-04-12", 129, 220636)
+        m = date_re.match(produced)
+        self.assertIsNotNone(m, produced)
+        self.assertEqual(m.group(1), "region2-00125-04-12")
+        self.assertEqual(
+            (int(m.group(2)), int(m.group(3)), int(m.group(4))),
+            (129, 7, 16))
+
+
 class TestDInitSettingsLogging(unittest.TestCase):
     """H8: _log_d_init_settings reads data/init/d_init.txt once
     and journals AUTOSAVE/AUTOBACKUP; a missing file or one

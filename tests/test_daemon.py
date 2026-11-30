@@ -2619,7 +2619,14 @@ class TestDialogAdvanceFailureLogging(unittest.TestCase):
     next tick."""
 
     def _daemon(self, tmp):
-        daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+        # VG-36d gate fix (coordinator): pin df_dir to a temp dir
+        # with no save, so the failure-path save-dir sample is
+        # deterministically "absent". DaemonConfig() defaults df_dir
+        # to <repo>/third_party/df_47_05, which HAS a world.sav in
+        # the main repo (but not in a worktree) — the test passed
+        # in the worktree and failed on the merged tree.
+        daemon = Daemon(config=DaemonConfig(df_dir=str(Path(tmp) / "df")),
+                        state_dir=Path(tmp))
         daemon.client = object()
         daemon.poller = mock.Mock()
         return daemon

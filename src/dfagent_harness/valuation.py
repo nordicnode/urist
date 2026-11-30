@@ -41,7 +41,7 @@ Formula inputs and where each comes from (all per item):
   OPEN: live proof must confirm whether ``getItemBaseValue``
   returns the pure form base or base already multiplied by the
   material value (the doc wording is ambiguous) — see
-  INTEGRATION.md. Until that is settled the estimator treats
+  docs/integrations/INTEGRATION.md. Until that is settled the estimator treats
   it as the pure base.
 * ``material_value`` — the ``MATERIAL_VALUE`` of what the item
   is made of (wood 1, copper 2, iron/silver 10, steel/gold 30,
@@ -84,7 +84,7 @@ it with "no weight", as it should.
 
 This module is pure (no RPC, no daemon, no game) so the whole
 of it is offline-testable. It does NOT wire itself into the
-daemon, the planner, or the sell list — see INTEGRATION.md.
+daemon, the planner, or the sell list — see docs/integrations/INTEGRATION.md.
 """
 
 from __future__ import annotations
@@ -852,7 +852,7 @@ def to_sell_list_goods(records: Any, *,
     ``trade_screen.sellable`` read: ``artifact`` (any stack),
     ``mandated`` (any stack under a mandate),
     ``last_tool`` / ``last_seeds`` (False — the value probe
-    cannot know them; see INTEGRATION.md), ``stolen`` (False
+    cannot know them; see docs/integrations/INTEGRATION.md), ``stolen`` (False
     — same), ``contains_banned`` (True when the good or its
     container holds a banned token; needs ``banned_tokens``,
     else False), ``container_material`` (coarse kind of the
@@ -862,7 +862,7 @@ def to_sell_list_goods(records: Any, *,
     a False here means DFHack itself says the item cannot be
     traded — the coordinator must filter such goods before
     ``build_sell_list`` until ``sellable`` reads it; see
-    INTEGRATION.md).
+    docs/integrations/INTEGRATION.md).
 
     The ``value``/``weight`` contract: both are GROUP TOTALS
     (the density ``build_sell_list`` computes is total value /

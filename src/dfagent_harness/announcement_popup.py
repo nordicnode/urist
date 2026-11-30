@@ -76,7 +76,7 @@ returns ``ok=False`` with the reason naming the stuck popup, so
 the daemon can journal ``dialog_blocked`` and escalate the same
 way it does for any other blocking modal. The daemon wiring
 (including the journal + bus recording callback) is specified in
-``INTEGRATION-lp17-announcement-popup.md`` — this module never
+``docs/integrations/INTEGRATION-lp17-announcement-popup.md`` — this module never
 touches the daemon, the journal, or the bus itself.
 """
 

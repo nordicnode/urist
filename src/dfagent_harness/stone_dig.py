@@ -47,7 +47,7 @@ therefore tracks ``deep_stage`` in its cached dig-site dict and
 advances it when the stage's dig job leaves the jobs list (the
 same end-effect check TASK_DEFS uses: a job that disappears was
 worked). This module is the pure transition table; the daemon owns
-the state (see INTEGRATION.md).
+the state (see docs/integrations/INTEGRATION.md).
 
 Each plan dict carries exactly the kwargs dig_to_completion needs
 (box, mode, surface_z, entrance) plus the stage name and a reason,

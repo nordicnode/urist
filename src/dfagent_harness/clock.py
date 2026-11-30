@@ -60,7 +60,7 @@ exclude them; ``ORDER BY tick`` sorts them before the new rows, so
 ``history[-1]`` still land on the newest absolute row. The
 coordinator must NOT clear the timeline at migration to "fix" the
 old rows — that would destroy exactly the LP-9 deaths this fix
-exists to protect. See INTEGRATION.md for the full wiring list:
+exists to protect. See docs/integrations/INTEGRATION.md for the full wiring list:
 the Store writers that must convert to absolute ticks
 (``sample_daily``, daemon deaths, death backfill), the readers
 that must convert (``_stocks`` burn rates, the diary's year-local

@@ -255,7 +255,7 @@ class SurvivalRuleTests(unittest.TestCase):
         # in the diagnosis fixture: the trend/level gather rules
         # do not gate on citizens, so a dead fort handed a box
         # still gets a trend gather — pre-existing behaviour,
-        # unchanged by this fix; see INTEGRATION-LP21-fix.md.)
+        # unchanged by this fix; see docs/integrations/INTEGRATION-LP21-fix.md.)
         state = _state([], 204216, 25, 0)
         decisions = decide(state, manager=True, dig_site=DEEP_SITE,
                            sites=SITES, gather_box=None,

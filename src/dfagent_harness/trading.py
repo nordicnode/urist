@@ -7,7 +7,7 @@ filter, the never-sell / mandate filter, the profit verdict, and
 the trade-screen route decision all live there, and this module
 calls them. No DFHack/RPC calls live here — the module works on
 the observe state's plain dicts, and the daemon calls it and acts
-on the verdicts. The wiring lives in INTEGRATION.md (the
+on the verdicts. The wiring lives in docs/integrations/INTEGRATION.md (the
 coordinator does it at merge time). Zero harness imports other
 than ``trade_screen``.
 
@@ -38,7 +38,7 @@ What it covers, in doc order:
 * Animals (§7): the buy and sell rules with the pasture and
   nest-box checks. Named animals are the prerequisite: the
   units section emits animals only as a count today, so these
-  functions take named-animal dicts and the INTEGRATION.md
+  functions take named-animal dicts and the docs/integrations/INTEGRATION.md
   names the observation fix.
 * Model presentation (§13): the snapshot Trade section, three
   lines, capped — the buy list names 3 items, never the whole
@@ -1607,7 +1607,7 @@ def describe_liaison_meeting(focus: Any, *, has_depot: Any,
 # -- animals (TRADING.md §7) ----------------------------------------------
 # Prerequisite (named, not hidden): the units section emits
 # animals only as a count today. These functions take
-# named-animal dicts; the observation fix is in INTEGRATION.md.
+# named-animal dicts; the observation fix is in docs/integrations/INTEGRATION.md.
 
 #: Animal roles the buy/sell rules know (§7.1-7.3).
 ANIMAL_ROLES = frozenset({

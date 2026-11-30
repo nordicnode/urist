@@ -15,7 +15,7 @@ by the coordinator 2026-11-29 ~14:12-14:30 UTC — do not re-probe):
   "food is falling 2.3/day, 11.2 days left" — but decide()'s state
   carries no trend fields (_summary has levels only) and
   build_attention() receives no store/trends. This module is the
-  pure decision half; INTEGRATION.md names the plumbing
+  pure decision half; docs/integrations/INTEGRATION.md names the plumbing
   (daemon -> trends dict -> decide()/Planner.tick() and
   assembler -> build_attention()).
 * The planner's last ~12 ticks are ALL ``log`` distress decisions
@@ -106,7 +106,7 @@ def parse_trends(raw: Any) -> dict[str, dict[str, Optional[float]]]:
     """Validate an untrusted trends dict into sanitised trend data.
 
     Input shape (what the daemon will build from the Store — see
-    INTEGRATION.md)::
+    docs/integrations/INTEGRATION.md)::
 
         {"drink": {"level": 30, "burn_rate": 0.3, "days_left": 92.0},
          "food":  {"level": 26, "burn_rate": 2.3, "days_left": 11.2}}
@@ -254,7 +254,7 @@ def _as_summary(summary: Any) -> dict[str, Any]:
 
 def _as_context(context: Any) -> dict[str, Any]:
     """Defensive read of the trend-rule context (what decide()
-    already knows from its own state — see INTEGRATION.md):
+    already knows from its own state — see docs/integrations/INTEGRATION.md):
 
     kitchen: a Kitchen workshop exists; stills: number of Still
     workshops; brewable: brewable plant units in stock;
@@ -405,7 +405,7 @@ def survival_attention_items(summary: Any, trends: Any,
     items: {priority, kind, text, unit_id, pos, at_baseline, tick,
     briefing}. Briefings reuse the existing low_drink/low_food
     kinds (briefings.py); distress and ghost have no briefing kind
-    yet — INTEGRATION.md names the two BRIEFINGS entries to add,
+    yet — docs/integrations/INTEGRATION.md names the two BRIEFINGS entries to add,
     and until then their briefing is None and the item stands on
     its text (same degradation as attention._briefing_for).
 

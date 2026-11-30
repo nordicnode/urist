@@ -8,7 +8,7 @@ same-action+same-reason across ticks, escalate or change". This module
 is the detection half: pure logic over the stream of executed
 attempts, no DFHack/RPC calls, no game state. The daemon calls
 :func:`LoopDetector.observe` once per executed action and acts on the
-verdict; the wiring lives in INTEGRATION.md (the coordinator does it
+verdict; the wiring lives in docs/integrations/INTEGRATION.md (the coordinator does it
 at merge time).
 
 What counts as a loop — three shapes, checked in this order:

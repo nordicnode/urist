@@ -32,7 +32,7 @@ their live bars in docs/LP13_FORT_SURVIVAL.md):
    for a profession starting with "Ghostly" and returns [] on the
    current observe state; the Lua change (emit ``profession`` on
    compact records, or a ``ghost`` flag) is named in
-   INTEGRATION.md. VG-14 LANDED the Lua half differently: the
+   docs/integrations/INTEGRATION.md. VG-14 LANDED the Lua half differently: the
    collect partitions ghosts into their own ``units.ghosts`` list
    with ``dfhack.units.isGhost`` (the profession prefix still
    never appears on a unit record — it exists only in
@@ -78,7 +78,7 @@ ENGRAVE_SLAB_JOB_TYPE = 210
 SLAB_ITEM_TYPE = 87
 
 #: The JOB_SPECS entries the coordinator adds to actions.py (see
-#: INTEGRATION.md). Plain job types, not CustomReaction: Construct
+#: docs/integrations/INTEGRATION.md). Plain job types, not CustomReaction: Construct
 #: Slab / Engrave Slab are real df.job_type values, like cook's
 #: PrepareMeal (115). Skills from the enums' job_skills list:
 #: MASONRY makes the slab, DETAILSTONE engraves it (wiki Slab
@@ -260,7 +260,7 @@ def next_slab_step(summary: Any, ghost_name: Any, jobs: Any,
     indices follow decide()'s existing convention (workshop_sites
     list, mason takes the next free site after carpenter/still —
     the coordinator pins the index at wiring time; see
-    INTEGRATION.md).
+    docs/integrations/INTEGRATION.md).
     """
     if not isinstance(ghost_name, str) or not ghost_name:
         return None

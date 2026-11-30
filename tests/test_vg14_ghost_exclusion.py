@@ -1,6 +1,6 @@
 """VG-14 ghost exclusion in the collect (P0) — follow-up to LP-23.
 
-Live grounding (LP-23 diagnosis, INTEGRATION-LP23-diagnosis.md):
+Live grounding (LP-23 diagnosis, docs/integrations/INTEGRATION-LP23-diagnosis.md):
 the 129-07-03 fort's "21 citizens" were 19 ghosts + Logem
 (unit 5073, the sole LIVING citizen, insane) + Atîs (ghost
 baby). The LP-21 fix's ``isCitizen(u, true)`` counts ghosts, so

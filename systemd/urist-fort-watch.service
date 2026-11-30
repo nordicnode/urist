@@ -15,7 +15,7 @@
 # watcher; the stack target Wants it, so it comes up with the
 # stack. Stop this unit during eval runs: an eval anchor fall
 # must not be resurrected or counted against the pinned save
-# (see INTEGRATION-lp19-auto-reload.md).
+# (see docs/integrations/INTEGRATION-lp19-auto-reload.md).
 #
 # Runs as root (the runtime user), matching the rest of the stack.
 # HOME is set explicitly: the state dir and token follow $HOME.

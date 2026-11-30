@@ -16,7 +16,7 @@ durable journal at daemon start. This module is the pure scan +
 filter half of that fix — it reads the journal, collects the
 ``unit_death`` events, and returns the ones whose ``(unit_id, tick)``
 pair is not yet in the Store. The coordinator wires it in at daemon
-start (see INTEGRATION-lp9-death-backfill.md); this module never
+start (see docs/integrations/INTEGRATION-lp9-death-backfill.md); this module never
 touches the daemon, the live game, or the bus.
 
 Tolerance follows :func:`events.known_arrival_ids_from_journal` and

@@ -16,7 +16,7 @@ A probe result that is malformed (wrong types, bad coordinates)
 raises :class:`DepotProbeError` instead of producing candidates.
 
 This module does NOT wire anything into the daemon or the planner:
-the coordinator does that (see INTEGRATION.md in the repo root).
+the coordinator does that (see docs/integrations/INTEGRATION.md).
 It also does NOT change ``depot_site_ok`` / ``plan_depot`` semantics.
 """
 
@@ -38,7 +38,7 @@ DEPOT_SIZE = 5
 #: "Near the trade stockpile": Chebyshev distance from the rect
 #: centre, in tiles. A judgement call, not a doc number — TRADING.md
 #: says "near" without a distance. The Lua probe uses the same
-#: value; keep the two in sync. Flagged as tunable in INTEGRATION.md.
+#: value; keep the two in sync. Flagged as tunable in docs/integrations/INTEGRATION.md.
 NEAR_STOCKPILE_TILES = 20
 
 #: Parking sides the probe reports, in the order it tries them.

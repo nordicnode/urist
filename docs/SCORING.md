@@ -278,7 +278,7 @@ Both runs are in the leaderboard (`scores.db`).
 > never passed the store to the manifest builders, and even with a
 > store the absolute store ticks were compared raw against the
 > year-local log window, so no death could ever land in it. The
-> re-score (INTEGRATION-P4-scoring.md) measures lives from the
+> re-score (docs/integrations/INTEGRATION-P4-scoring.md) measures lives from the
 > log's population trace (7→7 in both runs — 0 deaths, lives 100
 > now evidenced, not assumed) and needs at 75: the zero-stock half
 > is measured clean (drink/food never hit zero), but the

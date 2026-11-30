@@ -6,7 +6,7 @@ design and placement, construction planning, arming and linking,
 and maintenance. Pure logic over the observe state dicts and the
 placement site dicts; no DFHack/RPC calls, no clock, no harness
 imports. The daemon calls it and acts on the verdicts; the wiring
-lives in INTEGRATION.md (the coordinator does it at merge time).
+lives in docs/integrations/INTEGRATION.md (the coordinator does it at merge time).
 
 The spec is docs/ADVANCED_MECHANICS.md §4 (and §6 for levers).
 Everything below is grounded in that doc. Anything the doc leaves
@@ -30,7 +30,7 @@ What the module consumes — the shapes are the observe state's own:
 * an optional ``threats`` list of [x, y, z] hostile positions
   (the placement ``ScoreContext.threats`` shape). When absent,
   urgency is not computed and the diagnosis says so.
-* a trap read-back record (the shape INTEGRATION.md asks
+* a trap read-back record (the shape docs/integrations/INTEGRATION.md asks
   buildings.lua to add): ``id``, ``type`` == ``"Trap"``,
   ``trap_type`` (a ``df.trap_type`` name), ``loaded`` (bool or
   None), ``jammed`` (bool or None), ``contents`` (list or None),
@@ -113,7 +113,7 @@ trusted as fact):
   ``df.workshop_type[...]`` — a trap subtype errors as
   "unknown workshop subtype". ``build_params`` emits the
   PARAMS for the fixed, type-aware lookup; the fix itself is
-  named in INTEGRATION.md.
+  named in docs/integrations/INTEGRATION.md.
 """
 
 import math
@@ -173,7 +173,7 @@ DANGER_RADIUS = 20
 #: The read-back buildings.lua must add before any trap's arming
 #: state can be known. Until it lands, arming_state returns
 #: "unknown" — never a claimed state. The coordinator copies
-#: this spec into the buildings.lua change (INTEGRATION.md).
+#: this spec into the buildings.lua change (docs/integrations/INTEGRATION.md).
 TRAP_READBACK_SPEC: dict[str, str] = {
     "trap_type": "df.trap_type name (StoneFallTrap / WeaponTrap / "
                  "CageTrap / Lever / PressurePlate / TrackStop), "
@@ -608,7 +608,7 @@ def plan_construction(designs: Any, state: Any) -> dict[str, Any]:
     state cannot count (mechanism, cage, weapons, spears) by
     state re-read; (3) build the trap via the fixed build action
     (``build_trap`` — the coordinator adds it to
-    ``actions.ACTIONS``; see INTEGRATION.md); (4) verify the
+    ``actions.ACTIONS``; see docs/integrations/INTEGRATION.md); (4) verify the
     trap exists in the buildings list (state re-read, no action).
 
     A checkable shortfall (no stone) fails the whole plan fast:
@@ -725,7 +725,7 @@ def build_params(design: Any) -> dict[str, Any]:
     ``df.workshop_type[...]`` — a trap subtype errors as
     "unknown workshop subtype". The fixed helper needs a
     type-aware lookup (``df.trap_type`` for ``Trap``); the fix
-    itself is named in INTEGRATION.md. This function emits the
+    itself is named in docs/integrations/INTEGRATION.md. This function emits the
     PARAMS that helper takes: kind ``"Trap"``, the df.trap_type
     name, and the position. For an upright spear trap the
     df.trap_type name is UNVERIFIED, so this raises ValueError
@@ -757,7 +757,7 @@ def build_params(design: Any) -> dict[str, Any]:
 def arming_state(trap_record: Any) -> dict[str, Any]:
     """The arming state of one trap, from its read-back record.
 
-    The record shape is TRAP_READBACK_SPEC (what INTEGRATION.md
+    The record shape is TRAP_READBACK_SPEC (what docs/integrations/INTEGRATION.md
     asks buildings.lua to add). Until that read-back lands the
     fields are absent and the answer is ``"unknown"`` with the
     reason — this module never claims a trap is armed when the
@@ -883,7 +883,7 @@ def plan_link(lever: Any, targets: Any,
                        "TRAP_READBACK_SPEC), so the harness cannot "
                        "tell this building is a lever"),
             "fix": "add the trap_type read-back to buildings.lua "
-                   "first (INTEGRATION.md)",
+                   "first (docs/integrations/INTEGRATION.md)",
         }
     if lever_type != "Lever":
         raise ValueError(

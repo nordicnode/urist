@@ -15,7 +15,7 @@ The gap register's proof bar (R2-5): "the doc's four-step
 investigation, then a route". This module is the investigation
 plus the route's pure half: detection, state naming, offer
 filtering, and the route decision. The daemon calls it and acts
-on the verdict; the wiring lives in INTEGRATION.md (the
+on the verdict; the wiring lives in docs/integrations/INTEGRATION.md (the
 coordinator does it at merge time). No DFHack/RPC calls live in
 this module — the Lua probes it needs are string constants the
 caller runs, and their output is parsed by the pure parsers
@@ -39,7 +39,7 @@ viewscreen. Findings (all from the DFHack install shipped in
   caravan state naming are readable via Lua with no screen at
   all. This closes the "no caravan detection" gap for the
   state-read half; the event half (turning it into an attention
-  entry) is wiring, named in INTEGRATION.md.
+  entry) is wiring, named in docs/integrations/INTEGRATION.md.
 * The trade viewscreen type exists: ``viewscreen_tradegoodsst``
   is in ``hack/symbols.xml`` and in the Ruby autogen. But its
   FIELDS are not defined in anything shipped locally — no
@@ -80,7 +80,7 @@ offline-only and the live game serializes under the
 coordinator. The probe is written and ready (``CARAVAN_DUMP_LUA``
 and ``TRADE_SCREEN_DUMP_LUA`` below, with the pure parsers
 :func:`parse_caravan_dump` and :func:`parse_trade_screen_dump`);
-the exact live-probe steps are in INTEGRATION.md for the
+the exact live-probe steps are in docs/integrations/INTEGRATION.md for the
 coordinator. The probe must also settle one conflict found in
 step 1: caravan.lua prints days remaining as
 ``time_remaining / 120`` while TRADING.md §2.1 (from the wiki)

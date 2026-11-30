@@ -2102,7 +2102,7 @@ def build_trap(client: DFHackClient, trap_type: str,
                ) -> ActionResult:
     """Place one trap (1x1) and wait for its construction to finish.
 
-    The trap build (TRAPS.md / INTEGRATION-R2-13 §2): the design
+    The trap build (TRAPS.md / docs/integrations/INTEGRATION-R2-13.md §2): the design
     comes from traps.design_trap (type, df.trap_type, components),
     the placement from traps.build_params (kind "Trap", the
     df.trap_type name, x/y/z). Mirrors build_furniture: probe the
@@ -2116,7 +2116,7 @@ def build_trap(client: DFHackClient, trap_type: str,
     every trap needs exactly one. When none is accessible the
     action fails precondition — a mechanism must be made at a
     Mechanic's workshop first, and the make_mechanism job is NOT
-    wired yet (INTEGRATION-R2-13 §2: its exact job type /
+    wired yet (docs/integrations/INTEGRATION-R2-13.md §2: its exact job type /
     reaction is UNVERIFIED and must be settled live, never
     guessed), so the failure names that instead of a queue_job
     that does not exist.
@@ -2124,7 +2124,7 @@ def build_trap(client: DFHackClient, trap_type: str,
     The payload (stone for a stonefall trap, weapons for a weapon
     trap, a cage for a cage trap) is NOT loaded by this action:
     whether constructBuilding loads it automatically is an open
-    question for the live proof (INTEGRATION-R2-13). The trap is
+    question for the live proof (docs/integrations/INTEGRATION-R2-13.md). The trap is
     verified as a Trap building at the pos, not as a loaded trap.
     """
     started = time.monotonic()

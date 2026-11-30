@@ -113,7 +113,7 @@ The write happens at two points, both in the daemon:
   (year, season). When a planner tick lands in a new season, the
   season that just ended gets its record. UNVERIFIED: the boundary
   trigger is not wired yet; the wiring point is named in
-  `INTEGRATION.md`.
+  `docs/integrations/INTEGRATION.md`.
 - **Run end.** When the daemon stops, the current season gets a
   partial record (`partial: true`), so a run that ends mid-season
   still leaves a record. The partial record is replaced when the
@@ -164,7 +164,7 @@ yet. A corrupt history file is an error, not a silent skip: hiding a
 broken record would hide lost data.
 
 UNVERIFIED: the endpoint is not wired yet; the wiring point is
-named in `INTEGRATION.md`.
+named in `docs/integrations/INTEGRATION.md`.
 
 ## Model presentation
 

@@ -6,7 +6,7 @@ close window.") force-paused the fort for ~1.5 h while the daemon
 logged 70 "pause flag did not stick" errors; one Enter via RFR
 PassKeyboardEvent cleared it and the unpause stuck. Live proof
 for THIS module is the coordinator's (see
-INTEGRATION-lp17-announcement-popup.md) — these tests prove the
+docs/integrations/INTEGRATION-lp17-announcement-popup.md) — these tests prove the
 pure logic: the stuck-unpause counter, the capture parser, and
 above all the capture-then-dismiss ORDERING.
 """

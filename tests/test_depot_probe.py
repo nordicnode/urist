@@ -4,7 +4,7 @@ Pure logic over canned probe_depot.lua output: no game, no daemon,
 no RPC. The canned output mirrors the Lua probe's JSON shape (see
 probe_depot.lua); the state shapes mirror test_trading.py's
 (_state / _site). The Lua file itself is not executed here — it runs
-only against a live fort (coordinator step, INTEGRATION.md).
+only against a live fort (coordinator step, docs/integrations/INTEGRATION.md).
 """
 
 import sys

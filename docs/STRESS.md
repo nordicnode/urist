@@ -81,7 +81,7 @@ semantics and cannot clear on stress recovery.
 
 Three mechanisms, all pure logic over the snapshot + decisions
 (no RPC), mirroring survival.py / clock.py. The track implements
-the module + tests + INTEGRATION.md; the coordinator wires it
+the module + tests + docs/integrations/INTEGRATION.md; the coordinator wires it
 at merge time.
 
 ### 2.1 Stress-aware candidate ranking
@@ -191,5 +191,5 @@ restarts on the merged + wired code:
   tests/test_stress.py, docs/STRESS.md (this doc).
 - Wiring (coordinator at merge): planner.py 1b/1c sort, dig
   rule gate, `_cause_still_holds` stress branch,
-  attention.py breaking-dwarf item. INTEGRATION.md in the track
+  attention.py breaking-dwarf item. docs/integrations/INTEGRATION.md in the track
   worktree lists the exact wiring points.

@@ -210,7 +210,7 @@ reset --save <save>`). State lives in
 `~/.config/df-agent-harness/fort-resurrection-<save>.json`.
 Stop the watcher during eval runs — an eval anchor fall must
 not be resurrected or counted. Full design, N reasoning, wiring,
-and the live-proof bar: `INTEGRATION-lp19-auto-reload.md`.
+and the live-proof bar: `docs/integrations/INTEGRATION-lp19-auto-reload.md`.
 
 ## Model presentation
 

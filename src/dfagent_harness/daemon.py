@@ -3303,7 +3303,7 @@ class Daemon:
         Goods with ``can_trade`` False are filtered before
         :func:`trading.build_sell_list` — DFHack itself says the
         item cannot be traded, and ``trade_screen.sellable`` has
-        no refusal slot for it yet (see INTEGRATION.md §5).
+        no refusal slot for it yet (see docs/integrations/INTEGRATION.md §5).
         """
         from . import trading
         from .trade_screen import ELF_BANNED_TOKENS

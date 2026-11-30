@@ -60,7 +60,7 @@
 -- treats nil as mandated (fail closed — selling a mandated item
 -- is a game penalty).
 -- CAN_TRADE: dfhack.items.canTrade(item); a false here is passed
--- through to the Python goods (can_trade) — see INTEGRATION.md,
+-- through to the Python goods (can_trade) — see docs/integrations/INTEGRATION.md,
 -- it needs a one-line follow-up in trade_screen.sellable before
 -- the sell list refuses on it.
 -- CONTAINERS: is_container is by type (BARREL/BIN/BOX/CAGE — there
@@ -74,7 +74,7 @@
 -- decoration's base (20, not 10) cannot be told from the struct
 -- offline, so the Python estimator prices every decoration at
 -- base 10 and flags the mismatch — live proof / a follow-up must
--- settle gem detection (see INTEGRATION.md).
+-- settle gem detection (see docs/integrations/INTEGRATION.md).
 -- MEALS: a prepared meal's value is mostly its ingredients, which
 -- the item struct does not expose in an obvious way — the probe
 -- does NOT decompose meals. The Python estimator will

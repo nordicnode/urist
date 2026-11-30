@@ -8,7 +8,7 @@ exists. This module is the response half: pure logic over the
 observe state dicts, no DFHack/RPC calls, no clock. The daemon
 calls :func:`assess_threat` once per snapshot and proposes the
 response from :func:`select_response`; the model decides. The
-wiring lives in INTEGRATION.md (the coordinator does it at merge
+wiring lives in docs/integrations/INTEGRATION.md (the coordinator does it at merge
 time).
 
 What the module consumes — the shapes are the observe state's own:

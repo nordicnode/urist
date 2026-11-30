@@ -400,7 +400,7 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
     an export_region screen was cleared: the fort has fallen and the
     game-over flow was dismissed, so the caller should stop the loop
     cleanly instead of ticking on; LP-16 hook, dialogs.py side only —
-    the daemon wiring is described in INTEGRATION-lp16-export-region.md). ``ok`` is False
+    the daemon wiring is described in docs/integrations/INTEGRATION-lp16-export-region.md). ``ok`` is False
     when a blocking screen is game-committing or unknown (refused) or
     when a dismiss did not remove the screen within ``max_rounds`` rounds. A refused trade
     screen also carries ``trade_state`` (the named state) and

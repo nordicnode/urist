@@ -46,7 +46,7 @@ before it is relied on.
   (`--store` / `--events`, defaulting to the daemon state dir);
   before that every published score's lives/needs = 100 was
   structural, never measured. All 19 manifests + 12 eval rows
-  re-scored (INTEGRATION-P4-scoring.md): every composite −2.5
+  re-scored (docs/integrations/INTEGRATION-P4-scoring.md): every composite −2.5
   (needs 100 → 75, dangerous half unmeasurable post-hoc).
 - **Phase 4 (v2 metrics): PARTIAL.** Expansion lands now
   (breadth of use from logged actions; both real runs score 12.5,

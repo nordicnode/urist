@@ -70,7 +70,7 @@ the Store's snapshot already carries distressed citizens in its
 Units exception list, so once the gate lands the `log` decision
 can be deleted rather than gated — but deleting it before the
 trend rules land would leave distress invisible in the journal,
-so gate first, delete second (see INTEGRATION.md merge order).
+so gate first, delete second (see docs/integrations/INTEGRATION.md merge order).
 
 ### B. Trend-blind thresholds (planner.py:66–69)
 
@@ -107,7 +107,7 @@ unknown is never read as safe or critical, and the existing level
 rules still run. The labor rule (§1b, planner.py:587) needs the
 same treatment at wiring time: extend its critical condition with
 "food/drink days-left <= 7" so hands get enabled before the level
-hits 5 (see INTEGRATION.md — a one-line condition change, no new
+hits 5 (see docs/integrations/INTEGRATION.md — a one-line condition change, no new
 module function). The kitchen build (§4, planner.py:812) needs no
 change once stone exists: it fires on stone >= 1, and the deep
 dig (§C) supplies the stone.
@@ -222,7 +222,7 @@ even though the level is above the warn line"), one distress
 item (P2, names capped at 3 + "and N more"), one ghost item per
 ghost (P1, naming the memorial-slab route). Briefings reuse the
 existing `low_drink` / `low_food` kinds; distress and ghost need
-two new `BRIEFINGS` entries (see INTEGRATION.md) — until then
+two new `BRIEFINGS` entries (see docs/integrations/INTEGRATION.md) — until then
 their briefing is None and the item stands on its text, the same
 degradation as `attention._briefing_for`.
 

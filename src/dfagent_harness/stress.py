@@ -4,7 +4,7 @@ docs/STRESS.md is the spec; this module is the pure decision half.
 No harness imports, no RPC, no game state — it reads only the
 snapshot citizen dicts the coordinator hands it (the same pattern
 as survival.py / clock.py). The coordinator wires it at merge time;
-INTEGRATION.md (worktree root) names the exact wiring points.
+docs/integrations/INTEGRATION.md names the exact wiring points.
 
 Live grounding (coordinator-verified on fort Erushtathtat,
 2026-11-29 ~17:20-17:30 UTC — do not re-probe): Logem Uzolònul

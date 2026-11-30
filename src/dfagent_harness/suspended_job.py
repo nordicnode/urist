@@ -15,7 +15,7 @@ The gap register's proof bar (R2-3): "a diagnosis path for
 suspended jobs". This module is the diagnosis half: pure logic over
 the observe state dicts, no DFHack/RPC calls, no clock. The daemon
 calls :class:`SuspendedJobDiagnoser.observe` once per snapshot and
-acts on the new diagnoses; the wiring lives in INTEGRATION.md (the
+acts on the new diagnoses; the wiring lives in docs/integrations/INTEGRATION.md (the
 coordinator does it at merge time).
 
 What the module consumes — the shapes are the observe state's own:

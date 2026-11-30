@@ -26,7 +26,7 @@ This module is the detection half: pure logic over the drain
 stream, no DFHack/RPC calls, no game state. The poller calls
 :meth:`WatcherContinuity.note_drain` once per drain cycle with the
 drainer's offsets, the converted events, and the current game tick,
-and acts on the report; the wiring lives in INTEGRATION.md (the
+and acts on the report; the wiring lives in docs/integrations/INTEGRATION.md (the
 coordinator does it at merge time).
 
 What it guarantees, and how:

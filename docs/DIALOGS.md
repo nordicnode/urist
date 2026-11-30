@@ -68,7 +68,7 @@ Wired in:
   cleared — LP-16), the daemon is to log a `game_over` event and
   stop the loop cleanly instead of ticking on; that wiring is still
   pending and is the coordinator's (see
-  `INTEGRATION-lp16-export-region.md`). This
+  `docs/integrations/INTEGRATION-lp16-export-region.md`). This
   replaces the `DIALOG_KEYS` keystroke path entirely.
 - **HTTP** (`POST /v1/control/advance`): runs the advance check on
   the daemon's client and returns the result dict; cleared/refused
@@ -284,7 +284,7 @@ new Lua, no keypress) and returns `game_over=true` from
 `advance()` whenever an export_region screen was cleared, so the
 daemon can log a `game_over` event and stop the loop cleanly.
 The daemon wiring is the coordinator's — see
-`INTEGRATION-lp16-export-region.md` in the worktree root.
+`docs/integrations/INTEGRATION-lp16-export-region.md`.
 
 **Live-proof bar (UNVERIFIED — the coordinator's call, against
 a real game-over screen; do NOT manufacture one — there is no
@@ -317,7 +317,7 @@ applies to it.** `dfhack.screen.dismiss` has no screen to
 dismiss, and no DFHack API exposes the in-dwarfmode announcement
 window. It is handled by its own module,
 `announcement_popup.py` (full design + daemon wiring in
-`INTEGRATION-lp17-announcement-popup.md`):
+`docs/integrations/INTEGRATION-lp17-announcement-popup.md`):
 
 - **Detection:** a stuck-unpause counter — 3 consecutive ticks
   where the daemon wanted unpaused but the pause flag read True.

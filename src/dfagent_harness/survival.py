@@ -77,6 +77,7 @@ __all__ = [
     "eat_boundary_actions",
     "CONSTRUCTION_LABORS",
     "construction_boundary_actions",
+    "pending_workshop_constructions",
     "survival_attention_items",
     "wounded_citizens",
     "hospital_next_step",
@@ -631,12 +632,16 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
     # VG-34: units suspended by another rule (construction) — the
     # suspend branch skips them; the resume path above keys only
     # on ``suspended``, so the other rule keeps its own resume.
+    # VG-35: the construction map is unit -> SET of job ids (one
+    # per re-suspension), so a value here is an int (legacy
+    # one-record shape) or an iterable of ints; a unit counts as
+    # other-suspended only when at least one valid job id
+    # survives validation (an empty set reads as no map).
     other: set[int] = set()
     if isinstance(other_suspended, dict):
-        for uid, jid in other_suspended.items():
+        for uid, value in other_suspended.items():
             if (isinstance(uid, int) and not isinstance(uid, bool)
-                    and isinstance(jid, int)
-                    and not isinstance(jid, bool)):
+                    and _as_job_id_set(value)):
                 other.add(uid)
     food = (eat_now if isinstance(eat_now, int)
             and not isinstance(eat_now, bool) else 0)
@@ -723,6 +728,94 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
     return out
 
 
+def _as_job_id_set(value: Any) -> set[int]:
+    """A resume-map value as a set of job ids (VG-35).
+
+    The construction map is unit -> SET of job ids (one entry
+    per re-suspension); the legacy VG-34 shape is unit -> one
+    int. Both read here: an int yields a one-element set, an
+    iterable of ints yields the valid ids, anything else (a
+    string, None, a dict, a set of non-ints) yields the empty
+    set — malformed entries are dropped, never raised over.
+    Bools are not ints here, as everywhere else in this module.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        return {value}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return {v for v in value
+                if isinstance(v, int) and not isinstance(v, bool)}
+    return set()
+
+
+def pending_workshop_constructions(
+        citizens: Any, jobs: Any, buildings: Any
+        ) -> list[dict[str, Any]]:
+    """Pending workshop constructions (VG-34, extracted VG-35).
+
+    Returns the ConstructBuilding jobs that are unsuspended,
+    have no worker assigned, and whose pos is a Workshop
+    building's center — the jobs rule 1e2 exists to serve, and
+    the same list decide()'s VG-35 gather gate reads. A missing
+    or malformed section reads as no pending construction: the
+    callers stay silent on unknown state, never suspend or gate
+    on it. ``citizens`` is the living citizen list (a job with
+    a worker is in progress, however old it is) — without it no
+    job can be proven unworked, so the answer is empty.
+    """
+    if not isinstance(citizens, list):
+        return []
+    workshop_centers: set[tuple[int, int, int]] = set()
+    if isinstance(buildings, list):
+        for building in buildings:
+            if not isinstance(building, dict):
+                continue
+            if building.get("type") != "Workshop":
+                continue
+            center = building.get("center")
+            if (isinstance(center, (list, tuple))
+                    and len(center) == 3
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool)
+                            for v in center)):
+                workshop_centers.add(
+                    (center[0], center[1], center[2]))
+    working: set[int] = set()
+    for citizen in citizens:
+        if not isinstance(citizen, dict):
+            continue
+        current = citizen.get("job")
+        if isinstance(current, dict):
+            job_id = current.get("id")
+            if isinstance(job_id, int) \
+                    and not isinstance(job_id, bool):
+                working.add(job_id)
+    pending: list[dict[str, Any]] = []
+    if isinstance(jobs, list):
+        for job in jobs:
+            if not isinstance(job, dict):
+                continue
+            if job.get("type") != "ConstructBuilding":
+                continue
+            if job.get("suspend") is True:
+                continue
+            job_id = job.get("id")
+            if (isinstance(job_id, int)
+                    and not isinstance(job_id, bool)
+                    and job_id in working):
+                continue
+            pos = job.get("pos")
+            if (not isinstance(pos, (list, tuple))
+                    or len(pos) != 3
+                    or not all(isinstance(v, int)
+                               and not isinstance(v, bool)
+                               for v in pos)):
+                continue
+            if (pos[0], pos[1], pos[2]) not in workshop_centers:
+                continue
+            pending.append(job)
+    return pending
+
+
 def construction_boundary_actions(citizens: Any, jobs: Any,
                                   buildings: Any,
                                   construction_suspended: Any = None,
@@ -757,12 +850,13 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     ``center`` is what the pending job's ``pos`` is matched
     against — the same match actions.build_workshop's completion
     check uses). ``construction_suspended`` is the Planner's
-    resume map (unit id -> job id, the jobs this rule suspended
-    and has not resumed yet); ``eat_suspended`` is the rule-1e
-    map, same shape — a unit in it is skipped in the suspend
-    branch (his job is already suspended; the eat rule owns its
-    resume). Non-dict maps read as empty; malformed entries are
-    dropped, never raised over.
+    resume map (unit id -> SET of job ids, one per suspension
+    this rule made and has not resumed yet — VG-35; a legacy
+    VG-34 int value reads as a one-element set); ``eat_suspended``
+    is the rule-1e map, unit id -> job id — a unit in it is
+    skipped in the suspend branch (his job is already suspended;
+    the eat rule owns its resume). Non-dict maps read as empty;
+    malformed entries are dropped, never raised over.
 
     Suspend (priority 2): a sane citizen holding a construction
     labor (CONSTRUCTION_LABORS — CARPENTER or MASON; the job
@@ -776,19 +870,28 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     worker assigned, its pos a Workshop building's center — and
     no able citizen is idle (an idle labor-holder would take the
     job at the next boundary, so nothing is suspended). One
-    decision per citizen per tick; a citizen already in
-    ``construction_suspended`` gets no second suspension (one
-    unit, one record — the suspended job is resumed, never
-    lost, when the construction clears).
+    suspend decision per citizen per tick; a citizen already in
+    ``construction_suspended`` whose current job is a NEW
+    suspendable job (not one already in his set) gets that job
+    suspended too (VG-35 re-suspension — the live shape: the
+    dwarf took a new PickupEquipment job at the boundary the
+    first suspend created, and the old one-record map stayed
+    silent while it ran). Each suspension removes one competing
+    job from the game's assignment pool until the construction
+    clears, so the pool shrinks by one per boundary instead of
+    refilling — provided no new competing jobs arrive (the
+    VG-35 gather gate in decide() stops the planner adding
+    more; see the honest limit below).
 
     Resume (priority 2): a citizen in ``construction_suspended``
-    whose suspended job still exists in the jobs list, once no
-    workshop construction is pending any more — the job was
-    completed or cancelled, so he picks up where he left off.
-    No decision while a construction is still pending, when the
-    job is gone (the Planner prunes the record instead), or when
-    the citizen is gone or insane (an insane dwarf will not
-    construct — VG-14).
+    once no workshop construction is pending any more — the job
+    was completed or cancelled — resumes ALL of his suspended
+    jobs, one resume decision per job id, so no suspended job
+    is ever lost. No resume while a construction is still
+    pending (the rule instead re-suspends the dwarf's new job),
+    no resume for a job that is gone (the Planner prunes the
+    record instead), and none when the citizen is gone or
+    insane (an insane dwarf will not construct — VG-14).
 
     Never fires: an idle able citizen exists (no suspension
     needed), the able dwarf is on a need job (Eat/Drink/Drink2/
@@ -808,18 +911,28 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     missing counters dict — this rule reads no counters at all)
     abstains.
 
-    Honest limit (same shape as the eat rule, and the reason the
-    resume bar is written the way it is): the suspend creates
-    ONE idle boundary. If the dwarf takes a different long job
-    at that boundary instead of the construction job, the rule
-    stays silent until that job ends — the one-record map blocks
-    a second suspension, so the construction waits out that
-    job's duration. The still precedent (constructions complete
-    in this fort when a dwarf is idle) and VG-18 (Eat fires at
-    once when idle) say the boundary is normally enough; a dwarf
-    who repeatedly takes hauling over construction at idle
-    boundaries is the next gap, not this one — the journal makes
-    it visible (suspend, then a new long job, no construction).
+    Honest limit (VG-35 — the VG-34 "ONE idle boundary" limit,
+    narrowed, not removed): re-suspension converges only while
+    the competing-job pool does not refill faster than the rule
+    drains it. Each suspend removes one job from the pool, and
+    the VG-35 gather gate stops the planner designating new
+    GatherPlants jobs while a construction is pending and the
+    able dwarf is the only worker — but the game itself still
+    creates jobs the planner cannot refuse (the PickupEquipment
+    ground-gear chain: the planner never assigns those, VG-23),
+    and the live evidence cannot tell whether job #5846 was the
+    next chain link (finite gear — the pool drains) or a
+    re-creation for the same gear #5830 served (the pool never
+    drains). If the game re-creates PickupEquipment for the same
+    gear indefinitely, the rule suspends one new job per tick
+    and the construction still waits — that is the live-proof
+    watch item, not something an offline pass can settle. The
+    still precedent (constructions complete in this fort when a
+    dwarf is idle) and VG-18 (Eat fires at once when idle) say
+    the boundary is normally enough; a dwarf who repeatedly
+    takes hauling over construction at idle boundaries is the
+    next gap, not this one — the journal makes it visible
+    (suspend, then a new long job, no construction).
     """
     if not isinstance(citizens, list):
         return []
@@ -831,13 +944,13 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
             jid = job.get("id")
             if isinstance(jid, int) and not isinstance(jid, bool):
                 job_by_id[jid] = job
-    suspended: dict[int, int] = {}
+    suspended: dict[int, set[int]] = {}
     if isinstance(construction_suspended, dict):
-        for uid, jid in construction_suspended.items():
-            if (isinstance(uid, int) and not isinstance(uid, bool)
-                    and isinstance(jid, int)
-                    and not isinstance(jid, bool)):
-                suspended[uid] = jid
+        for uid, value in construction_suspended.items():
+            if isinstance(uid, int) and not isinstance(uid, bool):
+                job_ids = _as_job_id_set(value)
+                if job_ids:
+                    suspended[uid] = job_ids
     eat_map: set[int] = set()
     if isinstance(eat_suspended, dict):
         for uid, jid in eat_suspended.items():
@@ -849,63 +962,11 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     # planner imports this module, so a top-level import would be
     # circular. _is_mood_insane is the one canonical check.
     from .planner import _is_mood_insane
-    # Workshop centers (buildings.lua): the pending job's pos
-    # must be one of these — the same match build_workshop's
-    # completion check uses (job pos == building center).
-    workshop_centers: set[tuple[int, int, int]] = set()
-    if isinstance(buildings, list):
-        for building in buildings:
-            if not isinstance(building, dict):
-                continue
-            if building.get("type") != "Workshop":
-                continue
-            center = building.get("center")
-            if (isinstance(center, (list, tuple))
-                    and len(center) == 3
-                    and all(isinstance(v, int)
-                            and not isinstance(v, bool)
-                            for v in center)):
-                workshop_centers.add(
-                    (center[0], center[1], center[2]))
-    # Citizens currently working a job, by job id — a
-    # ConstructBuilding job with a worker is in progress, however
-    # old it is (the suspended_job.py rule: never diagnose an
-    # in-progress job).
-    working: set[int] = set()
-    for citizen in citizens:
-        if not isinstance(citizen, dict):
-            continue
-        current = citizen.get("job")
-        if isinstance(current, dict):
-            job_id = current.get("id")
-            if isinstance(job_id, int) and not isinstance(job_id, bool):
-                working.add(job_id)
     # Pending workshop constructions: unsuspended, unworked, at a
     # Workshop center. A suspended construction never runs until
     # resumed, so it is not a starvation this rule can fix.
-    pending: list[dict[str, Any]] = []
-    if isinstance(jobs, list):
-        for job in jobs:
-            if not isinstance(job, dict):
-                continue
-            if job.get("type") != "ConstructBuilding":
-                continue
-            if job.get("suspend") is True:
-                continue
-            job_id = job.get("id")
-            if (isinstance(job_id, int)
-                    and not isinstance(job_id, bool)
-                    and job_id in working):
-                continue
-            pos = job.get("pos")
-            if (not isinstance(pos, (list, tuple))
-                    or len(pos) != 3
-                    or not all(isinstance(v, int)
-                               and not isinstance(v, bool) for v in pos)):
-                continue
-            if (pos[0], pos[1], pos[2]) not in workshop_centers:
-                continue
-            pending.append(job)
+    pending = pending_workshop_constructions(citizens, jobs,
+                                             buildings)
     # An idle able citizen takes the job at the next boundary —
     # no suspension is needed (and none is made). Able means
     # living, sane, holding a construction labor.
@@ -935,29 +996,41 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
         name = citizen.get("name")
         name = name if isinstance(name, str) and name else f"#{uid}"
         if uid in suspended:
-            # Resume path: a job of ours is pending for this dwarf.
-            job = job_by_id.get(suspended[uid])
-            if job is None:
-                continue  # job gone: the Planner prunes the record
-            if pending:
-                continue  # construction still pending: stay suspended
-            job_type = job.get("type")
-            job_type = (job_type if isinstance(job_type, str)
-                        else "job")
-            out.append({
-                "priority": 2, "domain": "needs",
-                "decision": (f"resume {job_type} for {name} "
-                             "(construction done)"),
-                "reason": (f"the pending workshop construction "
-                           f"cleared, so {name}'s suspended "
-                           f"{job_type} job {suspended[uid]} can "
-                           f"run again — resume it so he picks up "
-                           f"where he left off"),
-                "action": "resume_job",
-                "kwargs": {"job_id": suspended[uid], "unit": uid},
-                "goal_key": f"needs:construction-resume:{uid}"})
-            continue
-        if not pending:
+            # Resume path: jobs of ours are pending for this
+            # dwarf. Once no construction is pending, resume ALL
+            # of them (one decision per job id — VG-35: no
+            # suspended job may be lost); a job that vanished is
+            # skipped here and pruned by the Planner instead.
+            # While a construction is still pending there is no
+            # resume — fall through to the suspend branch below,
+            # so a NEW job the dwarf took at the last boundary
+            # gets suspended too (VG-35 re-suspension).
+            ours = sorted(j for j in suspended[uid]
+                          if j in job_by_id)
+            if not pending:
+                for job_id in ours:
+                    job = job_by_id[job_id]
+                    job_type = job.get("type")
+                    job_type = (job_type if isinstance(job_type, str)
+                                else "job")
+                    out.append({
+                        "priority": 2, "domain": "needs",
+                        "decision": (f"resume {job_type} for {name} "
+                                     "(construction done)"),
+                        "reason": (f"the pending workshop "
+                                   f"construction cleared, so "
+                                   f"{name}'s suspended {job_type} "
+                                   f"job {job_id} can run again — "
+                                   f"resume it so he picks up "
+                                   f"where he left off"),
+                        "action": "resume_job",
+                        "kwargs": {"job_id": job_id, "unit": uid},
+                        "goal_key":
+                            f"needs:construction-resume:{uid}"})
+                continue
+            # Pending is non-empty here: fall through to the
+            # suspend branch below (re-suspension).
+        elif not pending:
             continue  # no workshop construction pending: nothing
             # to suspend for, and no resume is owed either
         if uid in eat_map:
@@ -989,6 +1062,9 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
         job_id = current.get("id")
         if not isinstance(job_id, int) or isinstance(job_id, bool):
             continue
+        if job_id in suspended.get(uid, set()):
+            continue  # already suspended by us: the dwarf is not
+            # on it any more, so there is nothing to suspend
         current_record = job_by_id.get(job_id)
         if current_record is not None \
                 and current_record.get("suspend") is True:
@@ -1005,7 +1081,9 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
                        f"job {job_id}, a long job the game never "
                        f"preempts (VG-34: workshop #22 sat "
                        f"unbuilt ~16,000 ticks across a "
-                       f"PickupEquipment job) — suspend it so he "
+                       f"PickupEquipment job; VG-35: a new long "
+                       f"job taken at the created boundary is "
+                       f"suspended again) — suspend it so he "
                        f"goes idle and takes the construction job"),
             "action": "suspend_job",
             "kwargs": {"job_id": job_id, "unit": uid},

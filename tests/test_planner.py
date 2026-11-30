@@ -2667,6 +2667,134 @@ class DecideConstructionBoundaryTests(unittest.TestCase):
             [d for d in decide(state, manager=True, sites=_sites())
              if d.action == "resume_job"], [])
 
+    def test_re_suspends_new_job_through_decide(self):
+        # VG-35 live shape: #5754 already suspended for the
+        # construction, the dwarf took NEW PickupEquipment #5756
+        # at the boundary — rule 1e2 suspends #5756 too. Both
+        # map shapes read (legacy int, VG-35 set).
+        for cmap in ({15196: 5754}, {15196: {5754}}):
+            with self.subTest(cmap=cmap):
+                state = _construction_state(
+                    job={"type": "PickupEquipment", "id": 5756,
+                         "pos": [29, 22, 180]},
+                    jobs=[_pickup_job_state(5754, suspend=True),
+                          _pickup_job_state(5756),
+                          _construction_job_state()])
+                got = [d for d in decide(
+                    state, manager=True, sites=_sites(),
+                    construction_suspended=cmap)
+                    if d.action == "suspend_job"]
+                self.assertEqual(len(got), 1)
+                self.assertEqual(got[0].kwargs,
+                                 {"job_id": 5756, "unit": 15196})
+                self.assertEqual(got[0].goal_key,
+                                 "needs:construction-suspend:15196")
+
+    def test_resumes_all_suspended_jobs_through_decide(self):
+        # VG-35: when the construction clears, every suspended
+        # job gets its resume — none lost.
+        state = _construction_state(
+            job=None,
+            jobs=[_pickup_job_state(5754, suspend=True),
+                  _pickup_job_state(5756, suspend=True)],
+            stage=3)
+        got = [d for d in decide(
+            state, manager=True, sites=_sites(),
+            construction_suspended={15196: {5754, 5756}})
+            if d.action == "resume_job"]
+        self.assertEqual(len(got), 2)
+        self.assertEqual({d.kwargs["job_id"] for d in got},
+                         {5754, 5756})
+        self.assertTrue(all(
+            d.goal_key == "needs:construction-resume:15196"
+            for d in got))
+
+
+class DecideConstructionGatherGateTests(unittest.TestCase):
+    """VG-35 gather gate through decide(): while a workshop
+    construction is pending and the able dwarf is the only sane
+    worker, no new designate_gather decision goes out — the
+    planner stops refilling the competing-job pool. A fort with
+    another sane citizen, a sole citizen without the labor, or
+    no pending construction keeps gathering; brew/cook queueing
+    is never gated."""
+
+    def _gather_state(self, **kw):
+        # Sole fed CARPENTER citizen, craftsdwarf's workshop
+        # under construction, drink critical (0u), a Still, no
+        # brewable plants — rule 2 would gather for brewing.
+        state = _construction_state(**kw)
+        _set_stock(state, drink_units=0)
+        state["stocks"]["by_material"] = [
+            e for e in state["stocks"]["by_material"]
+            if e.get("type") != "PLANT"]
+        _add_building(state, "Workshop", "Still", bid=10)
+        return state
+
+    def _gathers(self, state, **kw):
+        return [d for d in decide(
+            state, manager=True, sites=_sites(),
+            gather_box=(70, 87, 175, 92, 98, 175), **kw)
+            if d.action == "designate_gather"]
+
+    def test_gate_drops_drink_gather_when_sole_able_citizen(self):
+        self.assertEqual(self._gathers(self._gather_state()), [])
+
+    def test_gather_fires_without_pending_construction(self):
+        # Same stocks, but the construction job is gone (the
+        # workshop is built): the gate has nothing to protect.
+        state = self._gather_state(
+            jobs=[_pickup_job_state()], stage=3)
+        got = self._gathers(state)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].goal_key, "drink:gather")
+
+    def test_gather_fires_with_two_sane_citizens(self):
+        # A second sane citizen (no construction labor, idle)
+        # means the builder is not the only worker: gathering
+        # resumes — the other dwarf does it while he builds.
+        state = self._gather_state()
+        citizen = state["units"]["citizens"][0]
+        other = dict(citizen)
+        other["id"] = 15197
+        other["name"] = "Second"
+        other["job"] = None
+        other["labors"] = ["MINE"]
+        state["units"]["citizens"].append(other)
+        got = self._gathers(state)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].goal_key, "drink:gather")
+
+    def test_gather_fires_when_sole_citizen_lacks_labor(self):
+        # The sole citizen cannot construct at all: the gate's
+        # "able dwarf" condition fails, so gathering continues.
+        state = self._gather_state(labors=["MINE", "HAUL_STONE"])
+        got = self._gathers(state)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].goal_key, "drink:gather")
+
+    def test_gate_drops_food_gather_too(self):
+        # Rule 2b's food gather (no kitchen, edible food
+        # critical) is gated the same way as the drink gather.
+        state = _construction_state()
+        _set_stock(state, food_units=0)
+        got = self._gathers(state)
+        self.assertEqual(got, [])
+
+    def test_brew_is_not_gated(self):
+        # Brewable plants in stock + an idle Still: the brew
+        # queue_job still fires while the construction is
+        # pending — the gate drops only designate_gather.
+        state = _construction_state()
+        _set_stock(state, drink_units=0)
+        _add_building(state, "Workshop", "Still", bid=10)
+        got = [d for d in decide(state, manager=True,
+                                 sites=_sites())
+               if d.goal_key == "drink:brew"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].action, "queue_job")
+        self.assertEqual(got[0].kwargs["job"], "brew")
+
 
 class DecideStressReliefTests(unittest.TestCase):
     """LP-26 rules 1f/1g through decide(): a citizen whose
@@ -2912,10 +3040,11 @@ class PlannerConstructionSuspensionTests(unittest.TestCase):
     successful resume, pruned when the job vanishes, untouched by
     a failed suspend — and never confused with the eat map."""
 
-    def _planner(self, tmp):
+    def _planner(self, tmp, max_actions=2):
         journal = Journal(Path(tmp) / "j.db")
         return Planner(client=object(), journal=journal,
-                       backoff_s=60.0, max_actions_per_tick=2)
+                       backoff_s=60.0,
+                       max_actions_per_tick=max_actions)
 
     def _ok_result(self):
         ok_result = mock.Mock()
@@ -2933,7 +3062,7 @@ class PlannerConstructionSuspensionTests(unittest.TestCase):
                             return_value=self._ok_result()) as mock_act:
                 planner.tick(state, manager=True, sites=_sites())
                 self.assertEqual(planner._construction_suspended,
-                                 {15196: 5754})
+                                 {15196: {5754}})
                 self.assertEqual(planner._eat_suspended, {})
                 self.assertTrue(any(
                     c.args[1] == "suspend_job"
@@ -2978,12 +3107,15 @@ class PlannerConstructionSuspensionTests(unittest.TestCase):
         del gone["jobs"]
         with tempfile.TemporaryDirectory() as tmp:
             planner = self._planner(tmp)
+            # Legacy one-record seed (VG-34 shape): tick()
+            # normalizes it to a set, and the missing jobs
+            # section prunes nothing.
             planner._construction_suspended = {15196: 5754}
             with mock.patch("dfagent_harness.planner.act",
                             return_value=self._ok_result()):
                 planner.tick(gone, manager=True, sites=_sites())
                 self.assertEqual(planner._construction_suspended,
-                                 {15196: 5754})
+                                 {15196: {5754}})
             planner.journal.close()
 
     def test_failed_suspend_does_not_record(self):
@@ -2999,6 +3131,138 @@ class PlannerConstructionSuspensionTests(unittest.TestCase):
                             return_value=fail_result):
                 planner.tick(state, manager=True, sites=_sites())
                 self.assertEqual(planner._construction_suspended, {})
+            planner.journal.close()
+
+    def test_tick_records_second_suspend_alongside_first(self):
+        # VG-35: the dwarf takes a new PickupEquipment job at
+        # the first suspend's boundary — the second tick's
+        # suspend ADDS to the set instead of replacing it.
+        first = _construction_state()
+        second = _construction_state(
+            job={"type": "PickupEquipment", "id": 5756,
+                 "pos": [29, 22, 180]},
+            jobs=[_pickup_job_state(5754, suspend=True),
+                  _pickup_job_state(5756),
+                  _construction_job_state()])
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_result()):
+                planner.tick(first, manager=True, sites=_sites())
+                self.assertEqual(planner._construction_suspended,
+                                 {15196: {5754}})
+                planner.tick(second, manager=True, sites=_sites())
+                self.assertEqual(planner._construction_suspended,
+                                 {15196: {5754, 5756}})
+            planner.journal.close()
+
+    def test_tick_resume_discards_one_job_keeps_other(self):
+        # VG-35: with only one action slot this tick, the first
+        # resume (lowest job id) lands and the other stays in
+        # the map for the next tick — no suspended job is lost
+        # to a partial resume.
+        cleared = _construction_state(
+            job=None,
+            jobs=[_pickup_job_state(5754, suspend=True),
+                  _pickup_job_state(5756, suspend=True)],
+            stage=3)
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp, max_actions=1)
+            planner._construction_suspended = {15196: {5754, 5756}}
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_result()) as mock_act:
+                planner.tick(cleared, manager=True, sites=_sites())
+                self.assertEqual(planner._construction_suspended,
+                                 {15196: {5756}})
+                resumed = [c.kwargs["job_id"]
+                           for c in mock_act.call_args_list
+                           if c.args[1] == "resume_job"]
+                self.assertEqual(resumed, [5754])
+            planner.journal.close()
+
+    def test_tick_prunes_vanished_job_keeps_survivor(self):
+        # VG-35: one suspended job vanished while the
+        # construction is still pending — the prune drops just
+        # that job id, and the survivor stays (no resume fires
+        # while a construction is pending).
+        pending = _construction_state(
+            job=None,
+            jobs=[_pickup_job_state(5756, suspend=True),
+                  _construction_job_state()])
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._construction_suspended = {15196: {5754, 5756}}
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_result()) as mock_act:
+                planner.tick(pending, manager=True, sites=_sites())
+                self.assertEqual(planner._construction_suspended,
+                                 {15196: {5756}})
+                self.assertFalse(any(
+                    c.args[1] == "resume_job"
+                    for c in mock_act.call_args_list))
+            planner.journal.close()
+
+    def test_tick_persistent_sequence_re_suspends_then_resumes_all(
+            self):
+        # VG-35 REFRAMED BAR (2026-11-30 ~14:40 UTC): the VG-34
+        # proof replay closed via the PRUNE path — both suspended
+        # jobs (#5774, #5844) vanished from the world jobs list
+        # (prune events 6673/6760), freeing the one-record map,
+        # so the resume half was never exercised. This test is
+        # the counterfactual the reframe names: the suspended jobs
+        # PERSIST. Tick 1 suspends GatherPlants #5774; tick 2 the
+        # dwarf took PickupEquipment #5844 at the boundary while
+        # #5774 is still in the jobs list — re-suspension fires
+        # (the map holds both); tick 3 the construction clears
+        # and BOTH jobs resume. No vanishing anywhere in the
+        # sequence.
+        first = _construction_state(
+            job={"type": "GatherPlants", "id": 5774,
+                 "pos": [1, 2, 3]},
+            jobs=[{"id": 5774, "type": "GatherPlants",
+                   "pos": [1, 2, 3], "suspend": False},
+                  _construction_job_state()])
+        second = _construction_state(
+            job={"type": "PickupEquipment", "id": 5844,
+                 "pos": [29, 22, 180]},
+            jobs=[{"id": 5774, "type": "GatherPlants",
+                   "pos": [1, 2, 3], "suspend": True},
+                  _pickup_job_state(5844),
+                  _construction_job_state()])
+        cleared = _construction_state(
+            job=None,
+            jobs=[{"id": 5774, "type": "GatherPlants",
+                   "pos": [1, 2, 3], "suspend": True},
+                  _pickup_job_state(5844, suspend=True)],
+            stage=3)
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_result()) as mock_act:
+                planner.tick(first, manager=True, sites=_sites())
+                self.assertEqual(planner._construction_suspended,
+                                 {15196: {5774}})
+                planner.tick(second, manager=True, sites=_sites())
+                self.assertEqual(planner._construction_suspended,
+                                 {15196: {5774, 5844}})
+                planner.tick(cleared, manager=True, sites=_sites())
+                self.assertEqual(planner._construction_suspended, {})
+                resumed = sorted(
+                    c.kwargs["job_id"]
+                    for c in mock_act.call_args_list
+                    if c.args[1] == "resume_job")
+                self.assertEqual(resumed, [5774, 5844])
+            planner.journal.close()
+
+    def test_status_counts_suspended_jobs_not_units(self):
+        # VG-35: status() reports the number of suspended JOBS
+        # (two for one unit with two suspensions), so the
+        # live-proof can see a stuck resume.
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._construction_suspended = {15196: {5754, 5756}}
+            self.assertEqual(
+                planner.status()["construction_suspended_jobs"], 2)
             planner.journal.close()
 
 

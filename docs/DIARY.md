@@ -119,6 +119,54 @@ names its worker by id, not by name: name a dwarf in an event only
 when the feed names them for that event. Never invent a name for an
 unnamed migrant.
 
+The same day bound covers a dwarf's STATE, not only their name: a
+relation's mood, stress, and changed flag come only from samples at
+or before the day end. A mood first recorded the next day must not
+colour this day's entry (LP-8: a relation's "fey" mood from the day
+after leaked into the feed). A dead dwarf is absent from the feed
+the day after their death tick, in the per-dwarf records, the lite
+records, and the open threads alike — their last sample is
+pre-death state, and presenting it as today's lists them as alive
+days after they died. A baby or child never carries a mood, in any
+record: the live feed's "Atîs was in a strange mood" was bad data
+(Atîs is a baby), and the record builder strips it where the record
+is built, never in the prompt renderer.
+
+## Gap markers: a dated hole beats silent absence
+
+When the feed is too thin to write from — no fresh per-dwarf record,
+no usable lite record, no decisions, and no fresh stocks — the day
+is skipped, never invented. After a daemon restart or recovery the
+store holds no samples for the days the daemon was down, so whole
+days skip this way (journal.db diary_errors 3696/3698, after the
+#24 recovery) and the diary goes silently quiet. The fix is a dated
+gap marker (`write_gap_marker` in diary.py, body starting "GAP — ",
+the rebuild's marker format): it names what was missing
+(`feed_gap_detail` lists each absent anchor) and says nothing was
+invented. A later real entry for the same date replaces the marker,
+and the rebuild skips GAP bodies instead of rewriting them with the
+model. The daemon wiring (call the marker in the skip branch,
+daemon.py, where the diary_error is logged) is a one-call step for
+the coordinator — see docs/integrations/INTEGRATION-LP8.md.
+
+## Rewinds: the old future is void
+
+When the fort is rewound to an earlier save, the diary entries past
+the rewind date describe a timeline that no longer exists: entries
+129-04-23 to 129-07-02 are void once the fort is back at 129-04-22.
+They are voided with `void_entries_after` (diary.py), which removes
+them and notes the voiding in the diary's preamble so the reader
+sees why the diary ends at the rewind date. When the daemon reaches
+a voided date again it overwrites the old entry — `write_entry`
+replaces by date, never appends alongside — and the prompt never
+shows the model the void future: recent entries are only those
+dated strictly before the day being written. The season tracker
+needs the same treatment on a rewind (it seeded "Autumn 129
+(complete)" from the old run while the fort sat at 04-22 Spring)
+and the daemon must call the voiding on its rewind path: both are
+LP-24, filed with its proof bar in INTEGRATION-LP8.md, not silently
+left double-booked.
+
 ## Stocks: intervals, never same-day events
 
 A ledger interval is not a same-day event. The 06-20 ledger says
@@ -133,6 +181,23 @@ day). The same rule covers every ledger change: both endpoint dates
 ride with the fact, and the start value is dated to where it came
 from (the 06-20 ledger's 6 is the previous entry's end, the 12th's
 number, not the 13th's).
+
+A stock alert and the ledger must agree, or only one of them
+reaches the model. The 129-05-18 entry wrote both halves of a
+contradiction — "holds seventeen units of food, though the last of
+it ran out" — because the stock_low food event at tick 155058 said
+0 while the ledger said food 17 (the old food counter and the trend
+ledger measured different things; VG-17 fixed the counter). The
+feed reconciles them (`_reconcile_stock_alerts` in diary.py): a
+"ran out" alert (units 0) is dropped when the ledger end for that
+stock is non-zero, and the drop is recorded on the feed
+(`dropped_stock_alerts`) instead of hidden. A "running low" alert
+(units > 0) is kept — an intraday dip the stock later recovered
+from is not a contradiction. The numbers validator is the backstop:
+a sentence that names a stock and says it ran out is a zero claim
+about that stock, whatever word does the running out ("the last of
+it ran out" evaded the old adjacent-word check), and it is rejected
+when the ledger end is non-zero.
 
 ## First sightings, and what is not ordered
 
@@ -162,7 +227,9 @@ the ledger line already says it.
 `diary.html`, regenerated from it).
 - Feed and prompt: `src/dfagent_harness/diary.py`
 (`build_diary_feed`, `diary_prompt`, `write_ai_entry`,
-`_stock_crisis_lines`, `_coverage_lines`); events:
+`_stock_crisis_lines`, `_coverage_lines`,
+`_reconcile_stock_alerts`, `write_gap_marker`,
+`void_entries_after`); events:
 `src/dfagent_harness/day_events.py` (`read_day_events`).
 - Rebuild: `scripts/rebuild_diary.py` (`--ai` rewrites from the
 same feed construction; `--dry-run` previews the feed).

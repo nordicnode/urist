@@ -1602,6 +1602,102 @@ def feed_is_writable(feed: dict[str, Any]) -> tuple[bool, str]:
                    "and no fresh stocks")
 
 
+def feed_gap_detail(feed: dict[str, Any]) -> str:
+    """What a refused feed is missing, as one human-readable
+    line — the same anchors feed_is_writable judges, named
+    individually so a gap marker (or a log line) says which
+    ones failed instead of only "too thin". A feed with
+    nothing missing reports that; the caller decides whether
+    that is a marker or a mistake."""
+    summary = feed.get("summary") or {}
+    stocks_ok = summary.get("stocks_source") in (
+        "run", "fresh", "ledger")
+    missing: list[str] = []
+    if not (feed.get("feed_fresh") and feed.get("dwarves")):
+        missing.append("no fresh per-dwarf record")
+    if not (feed.get("lite_dwarf_record_date")
+            or feed.get("partial_dwarf_record")):
+        missing.append("no usable lite record")
+    if not summary.get("decisions"):
+        missing.append("no decisions")
+    if not stocks_ok:
+        missing.append("no fresh stocks")
+    if not missing:
+        return "no gap: the feed carries a fresh record"
+    return "; ".join(missing)
+
+
+def write_gap_marker(state_dir: str | Path,
+                     summary: dict[str, Any],
+                     reason: str) -> Path:
+    """Write a dated gap marker for summary['date'] into
+    diary.md (and regenerate diary.html). A marker is a record
+    of a failure, not a diary entry: it says the day could not
+    be written and what was missing, so no reader mistakes it
+    for the day's story — LP-8: after a daemon restart/recovery
+    the feed goes stale and the day is skipped silently
+    (journal.db diary_errors 3696/3698: the store held no
+    samples, no decisions, no fresh stocks for those days), so
+    a gap the reader can see and date beats silent absence. The
+    body starts "GAP — " (the rebuild's marker format:
+    scripts/rebuild_diary.py skips GAP bodies instead of
+    rewriting them with the AI). A later real entry for the
+    same date replaces the marker (the same idempotence as
+    write_entry), and a later marker for the same date replaces
+    an earlier one. Written via write_ai_body, so it carries no
+    ledger line: its summary's stocks are not the day's."""
+    body = (f"GAP — no diary entry for this day: {reason}. The "
+            f"feed held nothing true to write from, so nothing "
+            f"was invented. A later entry for this date replaces "
+            f"this marker.")
+    return write_ai_body(state_dir, summary, body)
+
+
+def void_entries_after(state_dir: str | Path, date: str,
+                       reason: str) -> list[str]:
+    """Void every diary entry dated after ``date`` (the fort was
+    rewound to ``date``: entries past it describe a timeline
+    that no longer exists) and note the voiding in the diary's
+    preamble, so the reader sees why the diary ends at
+    ``date``. Returns the voided dates, in file order. The
+    entry FOR ``date`` itself is kept — the rewind restores
+    that day's save, so its entry still describes the day.
+    Re-running a date the daemon reaches again overwrites its
+    old entry (write_entry replaces by date), never duplicates
+    it. Raises ValueError on a malformed ``date`` — voiding on
+    a garbage date would delete the diary. A missing diary.md
+    voids nothing. Idempotent: a second call finds nothing to
+    void and adds no second note."""
+    if _date_key(date) == (0, 0, 0):
+        raise ValueError(f"void_entries_after: bad date {date!r}")
+    md_path = diary_md_path(state_dir)
+    if not md_path.exists():
+        return []
+    text = md_path.read_text()
+    idx = text.find("## ")
+    if idx == -1:
+        return []
+    preamble, rest = text[:idx], text[idx:]
+    entries = parse_entries(rest)
+    kept = [e for e in entries
+            if _date_key(e["date"]) <= _date_key(date)]
+    voided = [e["date"] for e in entries
+              if _date_key(e["date"]) > _date_key(date)]
+    if not voided:
+        return []
+    note = (f"> Note: entries after {date} were voided — "
+            f"{reason}.\n")
+    if "entries after " + date + " were voided" not in preamble:
+        preamble = preamble.rstrip("\n") + "\n\n" + note
+    md_path.write_text(_emit_entries(preamble, kept))
+    fort = ""
+    m = re.search(r"^# Diary of (.+)$", preamble, re.MULTILINE)
+    if m:
+        fort = m.group(1).strip()
+    render_html(md_path, diary_html_path(state_dir), fort)
+    return voided
+
+
 def apply_snapshot_counts(feed: dict[str, Any],
                           end: dict[str, Any]) -> bool:
     """Override a stale feed's wounded/idle counts with the run
@@ -1641,6 +1737,56 @@ def apply_snapshot_counts(feed: dict[str, Any],
         feed["dwarves"] = []
         feed["no_per_dwarf_samples"] = True
     return changed
+
+
+def _reconcile_stock_alerts(
+        summary: dict[str, Any],
+        alerts: list[dict[str, Any]] | None,
+        ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(kept, dropped) stock alerts, reconciled against the day's
+    ledger. A "ran out" alert (units 0) and a non-zero ledger end
+    for the same stock cannot both be true of the day — LP-8,
+    129-05-18: the stock_low food event at tick 155058 said 0
+    while the ledger said food 17, and the prompt handed the
+    model both, so the entry wrote "holds seventeen units of
+    food, though the last of it ran out". The ledger is the day's
+    measurement; the alert is dropped and the drop recorded, so
+    only one claim survives. A "running low" alert (units > 0)
+    is kept: an intraday dip the stock later recovered from is
+    not a contradiction. An alert the ledger has no end value
+    for is kept — no ground truth, no call. Malformed alerts
+    (not a dict, no stock kind, non-int units) are dropped and
+    recorded, never rendered: the prompt must not show a stock
+    claim with no stock in it."""
+    end = summary.get("stocks_end") or {}
+    kept: list[dict[str, Any]] = []
+    dropped: list[dict[str, Any]] = []
+    for alert in alerts or []:
+        if not isinstance(alert, dict):
+            dropped.append({"alert": alert,
+                            "reason": "malformed alert"})
+            continue
+        kind = alert.get("kind")
+        units = alert.get("units")
+        if kind not in ("drink", "food", "wood", "stone") \
+                or isinstance(units, bool) \
+                or not isinstance(units, int):
+            dropped.append({"kind": kind, "alert_units": units,
+                            "reason": "malformed alert"})
+            continue
+        ledger_end = end.get(kind)
+        # The Store returns ints or floats for stocks; a float
+        # end of 17.0 contradicts a zero alert exactly as an int
+        # 17 does. (bool is not a stock count.)
+        if units == 0 and isinstance(ledger_end, (int, float)) \
+                and not isinstance(ledger_end, bool) \
+                and ledger_end > 0:
+            dropped.append({"kind": kind, "alert_units": 0,
+                            "ledger_end": ledger_end,
+                            "reason": "ledger contradicts alert"})
+            continue
+        kept.append(alert)
+    return kept, dropped
 
 
 def build_diary_feed(store: Any, journal: Any,
@@ -1692,8 +1838,15 @@ def build_diary_feed(store: Any, journal: Any,
         resolved_watch = Path(watch_log_path)
     store_names: dict[int, str] = {}
     for _uid in store.unit_ids():
+        # Day-bounded (LP-8): only full samples at or before the
+        # day end — a name first recorded AFTER the day must not
+        # name anything on that day (DIARY.md, Names). The
+        # unfiltered version named a death from a sample recorded
+        # the next day.
         _full = [s for s in store.unit_history(_uid)
-                 if _is_full_sample(s)]
+                 if _is_full_sample(s)
+                 and isinstance(s.get("tick"), int)
+                 and year_tick_of(s["tick"]) <= last]
         if _full and _full[-1].get("name"):
             store_names[_uid] = _full[-1]["name"]
     events = read_day_events(events_path, year, first, store_names,
@@ -1738,8 +1891,15 @@ def build_diary_feed(store: Any, journal: Any,
                 # diff report every deity as "lost" and mark the
                 # dwarf changed when they did not (same bug as
                 # _feed_samples — a lite sample is not a baseline).
+                # Day-bounded (LP-8): only samples at or before
+                # the day end — the unfiltered version carried a
+                # relation's mood from the NEXT day into this
+                # day's feed (a "fey" mood first recorded after
+                # the day end).
                 rsamples = [s for s in store.unit_history(ruid)
-                            if _is_full_sample(s)]
+                            if _is_full_sample(s)
+                            and isinstance(s.get("tick"), int)
+                            and year_tick_of(s["tick"]) <= last]
                 if rsamples:
                     latest = rsamples[-1]
                     prev_r = rsamples[-2] \
@@ -1867,6 +2027,26 @@ def build_diary_feed(store: Any, journal: Any,
                 if rec_date != summary.get("date"):
                     feed["lite_dwarf_record_date"] = rec_date
     feed["events"] = events
+    # LP-8: reconcile the stock alerts against the ledger before
+    # anything renders them — a "ran out" alert the ledger
+    # contradicts must not reach the prompt (129-05-18). The
+    # drops are recorded on the feed, not hidden: a rebuild can
+    # see what was held back and why.
+    _kept, _dropped = _reconcile_stock_alerts(
+        summary, events.get("stock_alerts"))
+    feed["events"]["stock_alerts"] = _kept
+    if _dropped:
+        feed["dropped_stock_alerts"] = _dropped
+        # A dropped alert may have been the day's only event:
+        # has_events must not claim an event record the prompt
+        # then renders empty.
+        _ev = feed["events"]
+        _ev["has_events"] = bool(
+            _ev.get("reports") or _ev.get("weather")
+            or _ev.get("completions") or _ev.get("cancellations")
+            or _ev.get("arrivals") or _ev.get("departures")
+            or _ev.get("deaths") or _ev.get("distress")
+            or _ev.get("stock_alerts") or _ev.get("threats"))
     # Source coverage (P0-2): the feed states which sources were
     # live for the day. The events part (bus + watch log) comes
     # from read_day_events; the samples part is measured here from
@@ -3221,6 +3401,32 @@ def _check_numbers(body: str, feed: dict[str, Any]) -> None:
             raise ValueError(
                 f"diary AI entry says no {metric} left but the "
                 f"feed says {metric} {actual}")
+    # -- stocks: zero claims phrased with a pronoun ("the last
+    # of it ran out", LP-8 129-05-18: the sentence names the
+    # stock — "seventeen units of food" — but "it" stands in for
+    # it at "ran out", so the adjacent-word regex above never
+    # fires and the entry passed with a contradiction in it).
+    # A sentence that names a stock and says it ran out is a
+    # zero claim about that stock, whatever word does the
+    # running out. Strict by design: a same-day "ran out" with
+    # a non-zero ledger end is a contradiction, and a reject
+    # only skips the day — a false accept writes the lie.
+    for m in re.finditer(r"\bran out\b", lowered):
+        sent_start = max(lowered.rfind(".", 0, m.start()),
+                         lowered.rfind("!", 0, m.start()),
+                         lowered.rfind("?", 0, m.start()),
+                         lowered.rfind("\n", 0, m.start()))
+        sentence = lowered[sent_start + 1:_sentence_end(lowered,
+                                                         m.end())]
+        for word in _STOCK_WORDS:
+            if not re.search(rf"\b{word}\b", sentence):
+                continue
+            actual = _num(end.get(word))
+            if actual is None or actual == 0:
+                continue
+            raise ValueError(
+                f"diary AI entry says {word} ran out but the "
+                f"feed says {word} {actual}")
     # -- population: a number hard against a citizen noun.
     # Guard (the 04-01 probe): "Six dwarves carried wounds" is
     # a wound count, not a population count — when a group

@@ -130,9 +130,11 @@ def diagnose_failure(action: str, reason: str,
     # VG-23: suspend/resume a job by id. A job that finished or
     # was cancelled between the before-read and the write is gone:
     # decide again next tick from a fresh state, never retry the
-    # same id blindly.
+    # same id blindly. VG-26: the same fix covers the stale race
+    # (the dwarf moved on to another job, went idle, or is gone —
+    # the "stale suspend (VG-26 race)" text names it).
     if action_l in ("suspend_job", "resume_job"):
-        if "no job" in reason_l:
+        if "no job" in reason_l or "vg-26 race" in reason_l:
             return ("Fix: the job finished, was cancelled, or was "
                     "never there — decide again next tick from a "
                     "fresh state; do not retry the same job id "

@@ -65,6 +65,7 @@ __all__ = [
     "HUNGER_EAT_RESUME",
     "EAT_THRESHOLD",
     "EAT_SUSPENDABLE_JOBS",
+    "EAT_NEVER_SUSPEND_JOBS",
     "NEED_JOB_TYPES",
     "TREND_METRICS",
     "parse_trends",
@@ -129,10 +130,17 @@ DRINK_DAYS_CRITICAL = 7.0
 #: below starving.
 #:
 #: The idle cost is bounded by the job scope below: the rule
-#: fires only while the dwarf is mid-PickupEquipment (rare
-#: episodes — embark, migrants, re-equip), not for every job, so
-#: the ~8-day idle (30000 -> 39726) happens only in the exact
-#: configuration that killed Logem in run A.
+#: fires only while the dwarf is mid-suspendable-job (rare
+#: episodes — embark, migrants, re-equip, a long gather or haul),
+#: not for every job, so the ~8-day idle (30000 -> 39726)
+#: happens only in the exact configuration that killed Logem in
+#: run A. The margin still holds for the longest observed
+#: suspendable job (a GatherPlants job ran ~14000 ticks, VG-29):
+#: observed at hunger 30000 it is suspended at 30000, and even
+#: wholly failing, a 14000-tick job from 30000 reaches a boundary
+#: at ~44000 — past the eat threshold but still ~6000 below the
+#: 50000 starving line, and the suspend is what keeps it from
+#: getting there.
 #:
 #: HUNGER_EAT_RESUME = 10000: after eating hunger is ~1019, so
 #: the resume fires on the next planner tick after the meal. The
@@ -144,18 +152,70 @@ HUNGER_EAT_SUSPEND = 30_000
 HUNGER_EAT_RESUME = 10_000
 EAT_THRESHOLD = 39_726
 
-#: Job types the eat-boundary rule may suspend: long jobs proven
-#: live to hold a dwarf mid-job past the eat threshold. Only
-#: PickupEquipment is proven (VG-18). Other types are NOT
-#: suspended: short jobs reach a boundary on their own, and the
-#: need jobs below preempt or serve already.
-EAT_SUSPENDABLE_JOBS = frozenset({"PickupEquipment"})
+#: Job types the eat-boundary rule may suspend (VG-29 widening of
+#: the VG-23 PickupEquipment-only scope). Every member is a
+#: NON-SURVIVAL long job: a pure walk-and-carry (or walk-and-work)
+#: job with no workshop state and nothing that must finish for
+#: another dwarf to live, so suspending it drops the dwarf to idle
+#: and the job resumes cleanly afterwards — the same shape as the
+#: VG-23 PickupEquipment suspend (a suspended-while-carrying
+#: dwarf is the game's normal UI-suspend handling).
+#:
+#: * PickupEquipment — proven live (VG-18): ~5000 ticks per job,
+#:   chained, held Logem from hunger 40264 to berserk at 50885.
+#: * GatherPlants — proven live (VG-29): job #5777 lasted ~14000
+#:   ticks; Logem was on GatherPlants #5816 at hunger 32091 and
+#:   #5783 at 39139, both past the suspend line with no rule to
+#:   fire. A gather is a long walk to a distant shrub and back,
+#:   same shape as a far-gear PickupEquipment walk.
+#: * The hauling family (HaulStone / HaulWood / HaulItem / HaulFood
+#:   / HaulFurniture / HaulBody) + StoreItemInStockpile — pure
+#:   walk-carry-drop jobs, no workshop state, trivially resumable;
+#:   a far haul (distant stone, scattered stockpiles) is a long
+#:   walk that can span the eat threshold exactly like a
+#:   PickupEquipment walk. HaulBody: the corpse waits; no survival
+#:   cost to the hauler. HaulFood: the rule only fires with food
+#:   already in stock (eat_now > 0), so delaying restocking costs
+#:   no meal.
+#:
+#: OUT by the conservative rule (no live evidence the type holds a
+#: dwarf past the threshold, or suspend-safety genuinely
+#: ambiguous — do not suspend, record why):
+#: * FellTree / Dig / PlantSeeds / HarvestPlants /
+#:   ConstructBuilding / Fish / Hunt / workshop jobs
+#:   (CustomReaction, PrepareMeal, ...) — one tile, one tree, one
+#:   workshop stint each; short enough to reach a boundary on
+#:   their own, with no observed case past 30000. If live evidence
+#:   ever shows one holding a dwarf past the threshold, add it
+#:   here with the numbers cited — never on a hunch.
+#: * GiveWater / RecoverWounded (see EAT_NEVER_SUSPEND_JOBS
+#:   below) — survival-adjacent: tending a wounded dwarf. The
+#:   dwarf being fed or recovered may die while the job is
+#:   suspended, so these are never suspendable however hungry the
+#:   carrier is.
+EAT_SUSPENDABLE_JOBS = frozenset({
+    "PickupEquipment", "GatherPlants",
+    "HaulStone", "HaulWood", "HaulItem", "HaulFood",
+    "HaulFurniture", "HaulBody", "StoreItemInStockpile",
+})
+
+#: Job types that must never be suspended, however hungry the
+#: dwarf on them is (VG-29). GiveWater / RecoverWounded are
+#: survival-adjacent hospital jobs: the patient they serve may
+#: die while the job is suspended, so they are out of the rule
+#: entirely — not merely absent from EAT_SUSPENDABLE_JOBS, but
+#: guarded explicitly, so a future edit widening the allowlist
+#: cannot suspend one by accident (the NEED_JOB_TYPES guard
+#: below is the same pattern). Any other hospital/medical job is
+#: out by the closed allowlist even though it is not named here.
+EAT_NEVER_SUSPEND_JOBS = frozenset({"GiveWater", "RecoverWounded"})
 
 #: Need jobs that must never be suspended: Eat is the goal itself,
 #: and Sleep DOES preempt mid-job (VG-18 V11, CleanSelf -> Sleep
 #: at sleepiness 57611) and Drink serves readily (V15, drank at
 #: thirst ~26k) — suspending one would block the need it serves.
-NEED_JOB_TYPES = frozenset({"Eat", "Drink", "Sleep"})
+#: Drink2 is the second Drink variant (same need, same guard).
+NEED_JOB_TYPES = frozenset({"Eat", "Drink", "Drink2", "Sleep"})
 
 #: Metrics the trend plumbing carries. Anything else is dropped by
 #: parse_trends (fail closed: an unknown metric never drives a rule).
@@ -488,9 +548,11 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
 
     Suspend (priority 1): a sane citizen whose hunger is at or
     above HUNGER_EAT_SUSPEND, whose current job is a suspendable
-    long job (PickupEquipment — the only type proven live to hold
-    a dwarf past the eat threshold), and with food in stock to
-    eat. Suspending drops him to idle, and the game's Eat check
+    long job (EAT_SUSPENDABLE_JOBS — PickupEquipment and
+    GatherPlants proven live to hold a dwarf past the eat
+    threshold, plus the hauling family and StoreItemInStockpile,
+    all pure walk-carry-drop jobs; VG-29), and with food in stock
+    to eat. Suspending drops him to idle, and the game's Eat check
     fires at the next boundary (~39.7k hunger). One decision per
     citizen per tick; a citizen already in ``eat_suspended`` gets
     no second suspension (one unit, one record — the chain's next
@@ -505,9 +567,13 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
     is gone or insane (an insane dwarf will not eat — VG-14).
 
     Never fires: an idle citizen (the Eat check fires on its own),
-    a citizen on a need job (Eat/Drink/Sleep — suspending one
-    would block the need it serves), a citizen on any other job
-    type (short jobs reach a boundary on their own), a citizen
+    a citizen on a need job (Eat/Drink/Drink2/Sleep — suspending
+    one would block the need it serves), a citizen on a
+    never-suspend hospital job (GiveWater/RecoverWounded — the
+    patient may die while the job is suspended), a citizen on any
+    other job type (short jobs reach a boundary on their own, and
+    unproven long-looking types stay out until live evidence
+    shows they hold a dwarf past the threshold), a citizen
     with no food in stock (suspending gains no meal), or a
     malformed record (unknown is never read as hungry — a
     non-int hunger, a missing counters dict, or a job without an
@@ -585,6 +651,10 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
         if job_type in NEED_JOB_TYPES:
             continue  # a need job is never suspended, even if a
             # future edit adds its type to EAT_SUSPENDABLE_JOBS
+        if job_type in EAT_NEVER_SUSPEND_JOBS:
+            continue  # a hospital job is never suspended either:
+            # the patient it serves may die while it is suspended
+            # (VG-29) — same guard shape as the need jobs above
         if job_type not in EAT_SUSPENDABLE_JOBS:
             continue
         job_id = current.get("id")

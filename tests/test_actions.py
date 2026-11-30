@@ -133,9 +133,13 @@ class FakeGame:
         self.next_building_id = 1
         self.citizens = [
             {"id": 1, "name": "Udil Testdwarf",
-             "labors": ["MINE", "HAUL_STONE"]},
+             "labors": ["MINE", "HAUL_STONE"],
+             # Current job ({type, id, pos} or None) — the units
+             # section shape (units.lua); the VG-26 re-verification
+             # reads it to check the dwarf is still on the job.
+             "job": None},
             {"id": 2, "name": "Deduk Stâkudunib",
-             "labors": ["CARPENTER"]},
+             "labors": ["CARPENTER"], "job": None},
         ]
         self.material = {"WOOD": {"total": 3, "accessible": 3,
                                   # Stand-in wood material: the real
@@ -183,7 +187,9 @@ class FakeGame:
         if name == "units":
             return {"citizens": [
                 {"id": c["id"], "name": c["name"],
-                 "labors": list(c["labors"])} for c in self.citizens],
+                 "labors": list(c["labors"]),
+                 "job": (dict(c["job"]) if c.get("job") else None)}
+                for c in self.citizens],
                 "citizen_count": len(self.citizens)}
         if name == "reports":
             return {"announcements": [], "announcement_count": 0,
@@ -1691,6 +1697,12 @@ class TestSuspendResumeJob(unittest.TestCase):
         self.game.jobs = [
             {"id": 5754, "type": "PickupEquipment",
              "pos": [29, 22, 180], "suspend": False}]
+        # Citizen 1 is on the job (the VG-26 re-verification
+        # reads the units section for this); tests that model a
+        # stale race move him off it or remove him.
+        self.game.citizens[0]["job"] = {
+            "type": "PickupEquipment", "id": 5754,
+            "pos": [29, 22, 180]}
         self.client = _run_with_fake(self, self.game)
 
     def _job(self, job_id=5754):
@@ -1786,9 +1798,118 @@ class TestSuspendResumeJob(unittest.TestCase):
                 self.assertFalse(self._job()["suspend"])
 
     def test_unit_id_is_recorded(self):
-        r = actions.suspend_job(self.client, 5754, unit=15196)
+        # Unit 1 is the fake citizen on the job (setUp): the
+        # VG-26 re-verification needs a real citizen in the units
+        # section, so a made-up id no longer suspends.
+        r = actions.suspend_job(self.client, 5754, unit=1)
         self.assertTrue(r.ok, r.reason)
-        self.assertEqual(r.detail["unit"], 15196)
+        self.assertEqual(r.detail["unit"], 1)
+
+    # VG-26 stale race: the decision fires from the planner's
+    # snapshot, but the job can finish (or the dwarf move on) in
+    # the gap before the action runs. The action must re-verify
+    # from a fresh read that the job still exists AND the dwarf
+    # is still on it immediately before writing the flag; a stale
+    # race fails cleanly with the distinct race text, writes
+    # nothing, and never calls the helper.
+    def test_suspend_with_unit_on_job_writes_flag(self):
+        r = actions.suspend_job(self.client, 5754, unit=1)
+        self.assertTrue(r.ok, r.reason)
+        self.assertTrue(self._job()["suspend"])
+        self.assertIn(("act_job_suspend.lua",
+                       {"job_id": 5754, "suspend": True}),
+                      self.game.calls)
+
+    def test_suspend_stale_dwarf_moved_on_fails_cleanly(self):
+        # The job finished between decision and action, so the
+        # dwarf is idle now — the VG-26 race in its other shape
+        # (decision 1512's job #5864 was gone when the action
+        # ran; here the dwarf has already moved on).
+        self.game.citizens[0]["job"] = None
+        r = actions.act(self.client, "suspend_job",
+                        job_id=5754, unit=1)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("VG-26 race", r.reason)
+        self.assertIn("stale suspend", r.reason)
+        self.assertFalse(self._job()["suspend"])
+        self.assertNotIn(("act_job_suspend.lua",
+                          {"job_id": 5754, "suspend": True}),
+                         self.game.calls)
+
+    def test_suspend_stale_dwarf_on_other_job_fails_cleanly(self):
+        # The dwarf finished job 5754 and took another job: the
+        # flag for 5754 must not be written.
+        self.game.citizens[0]["job"] = {
+            "type": "GatherPlants", "id": 5756, "pos": [1, 2, 3]}
+        r = actions.act(self.client, "suspend_job",
+                        job_id=5754, unit=1)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("VG-26 race", r.reason)
+        self.assertIn("5756", r.reason)
+        self.assertFalse(self._job()["suspend"])
+        self.assertNotIn(("act_job_suspend.lua",
+                          {"job_id": 5754, "suspend": True}),
+                         self.game.calls)
+
+    def test_suspend_stale_unit_gone_fails_cleanly(self):
+        # The citizen left the units section (gone or dead).
+        self.game.citizens = [self.game.citizens[1]]
+        r = actions.act(self.client, "suspend_job",
+                        job_id=5754, unit=1)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("VG-26 race", r.reason)
+        self.assertFalse(self._job()["suspend"])
+        self.assertNotIn(("act_job_suspend.lua",
+                          {"job_id": 5754, "suspend": True}),
+                         self.game.calls)
+
+    def test_suspend_stale_job_gone_names_the_race(self):
+        # The job itself vanished between decision and action
+        # (decision 1512, job #5864): same distinct text, and the
+        # diagnose layer-4 fix still recognises it.
+        r = actions.act(self.client, "suspend_job", job_id=9999,
+                        unit=1)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("VG-26 race", r.reason)
+        self.assertIn("9999", r.reason)
+        self.assertIn("flag NOT written", r.reason)
+
+    def test_suspend_malformed_units_section_fails_cleanly(self):
+        # The units section cannot be read as citizens at all:
+        # fail closed (race text), never write a flag we cannot
+        # verify the dwarf is still on.
+        orig_section = self.game.section
+
+        def _bad(name):
+            if name == "units":
+                return {"citizens": "nope"}
+            return orig_section(name)
+
+        with mock.patch.object(self.game, "section",
+                               side_effect=_bad):
+            r = actions.act(self.client, "suspend_job",
+                            job_id=5754, unit=1)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("VG-26 race", r.reason)
+        self.assertFalse(self._job()["suspend"])
+        self.assertNotIn(("act_job_suspend.lua",
+                          {"job_id": 5754, "suspend": True}),
+                         self.game.calls)
+
+    def test_resume_with_idle_unit_still_succeeds(self):
+        # Resume has no dwarf-on-it check: a suspended dwarf is
+        # idle by design, so the flag clears even though he is
+        # not on the job.
+        self.game.jobs[0]["suspend"] = True
+        self.game.citizens[0]["job"] = None
+        r = actions.resume_job(self.client, 5754, unit=1)
+        self.assertTrue(r.ok, r.reason)
+        self.assertFalse(self._job()["suspend"])
 
     def test_unknown_action_still_raises(self):
         self.assertIn("suspend_job", actions.ACTIONS)

@@ -2466,6 +2466,24 @@ class DecideEatBoundaryTests(unittest.TestCase):
         self.assertEqual(got[0].priority, 1)
         self.assertEqual(got[0].goal_key, "needs:eat-suspend:15196")
 
+    def test_suspends_hungry_sole_citizen_mid_gather(self):
+        # VG-29: rule 1e fires on GatherPlants too — the widened
+        # allowlist reaches decide(), at the live hunger 32091
+        # (Logem on GatherPlants #5816).
+        state = _eat_state(
+            hunger=32091,
+            job={"type": "GatherPlants", "id": 5816,
+                 "pos": [1, 2, 3]},
+            jobs=[{"id": 5816, "type": "GatherPlants",
+                   "pos": [1, 2, 3], "suspend": False}], sole=True)
+        got = [d for d in decide(state, manager=True, sites=_sites())
+               if d.action == "suspend_job"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].kwargs,
+                         {"job_id": 5816, "unit": 15196})
+        self.assertEqual(got[0].priority, 1)
+        self.assertEqual(got[0].goal_key, "needs:eat-suspend:15196")
+
     def test_no_suspend_when_fed(self):
         state = _eat_state(
             hunger=1019,

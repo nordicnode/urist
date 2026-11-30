@@ -53,22 +53,34 @@ that could unblock it.
 - Food ≤15 (warn, or 1× citizens if larger) with a kitchen and no
   meal queued: cook 2.
 
-### Needs: eat boundary (VG-23)
+### Needs: eat boundary (VG-23, widened VG-29)
 - Eat fires ONLY at job boundaries (VG-18: Logem starved to berserk
   at hunger 50885 across a PickupEquipment chain, but ate at once
   when idle at ~39.7k). A hungry dwarf mid-long-job never gets a
   boundary in time, so rule 1e creates one: a sane citizen at hunger
-  ≥30000 whose current job is PickupEquipment (the only type proven
-  live to hold a dwarf past the threshold, ~5000 ticks per job,
-  chained) is suspended (priority 1, `suspend_job`) when food is in
-  stock, so he goes idle and Eat fires; once hunger is back below
-  10000 after the meal the job is resumed (priority 2,
+  ≥30000 whose current job is a suspendable long job
+  (PickupEquipment — proven live, ~5000 ticks per job, chained —
+  and GatherPlants — proven live, ~14000 ticks, VG-29 — plus the
+  hauling family HaulStone/HaulWood/HaulItem/HaulFood/
+  HaulFurniture/HaulBody and StoreItemInStockpile, all pure
+  walk-carry-drop jobs) is suspended (priority 1, `suspend_job`)
+  when food is in stock, so he goes idle and Eat fires; once hunger
+  is back below 10000 after the meal the job is resumed (priority 2,
   `resume_job`). Never fires for an idle citizen, a need job
-  (Eat/Drink/Sleep — Sleep preempts mid-job, Drink serves readily),
-  any other job type, without food in stock, or for an insane
+  (Eat/Drink/Drink2/Sleep — Sleep preempts mid-job, Drink serves
+  readily), a hospital job (GiveWater/RecoverWounded — the patient
+  may die while the job is suspended), any other job type (short
+  jobs reach a boundary on their own; unproven long-looking types
+  stay out until live evidence shows they hold a dwarf past the
+  threshold), without food in stock, or for an insane
   citizen / when the last dwarf is insane. The Planner holds the
   unit → job resume map; a daemon restart loses it (the R2-3
   diagnosis names the `resume_job` action for the orphaned job).
+  The suspend action re-verifies from fresh reads immediately
+  before writing the flag that the job still exists and the dwarf
+  is still on it — a stale job or a dwarf who moved on fails
+  cleanly as a precondition with the "stale suspend (VG-26 race)"
+  text and writes nothing (VG-26).
 
 ### Needs: distress
 - A citizen past a distress line (starving / dehydrated / exhausted /

@@ -1345,13 +1345,26 @@ def _group_counts(dwarves: list[dict[str, Any]]
     out = []
     for key, label, complement, pred in groups:
         names = [r["name"] for r in dwarves if pred(r)]
-        out.append({
+        entry: dict[str, Any] = {
             "key": key, "label": label, "complement": complement,
             "count": len(names), "total": total,
             "names": names,
             "not_names": [r["name"] for r in dwarves
                           if not pred(r)],
-        })
+        }
+        if key == "wounded":
+            # VG-38: the wounded count is wounded CITIZENS; the
+            # validator also needs the total wound COUNT — a
+            # citizen can carry several wounds, so "two wounds"
+            # on one dwarf is a true injury count, not a claim
+            # of two wounded dwarves. Sum of the per-dwarf wound
+            # counts (the same numbers the prompt shows per
+            # dwarf), so the validator checks injury counts
+            # against the same ground truth the model was shown.
+            entry["wound_total"] = sum(
+                r["wounds"] for r in dwarves
+                if isinstance(r.get("wounds"), int))
+        out.append(entry)
     return out
 
 
@@ -3032,6 +3045,26 @@ _GROUP_KEYWORDS = {
 }
 
 
+# Wound words that name injury INSTANCES, not wounded dwarves
+# (VG-38): "wounds", "injuries", "marks", "cuts", "bruises" are
+# counts of wounds; "wounded", "injured", "hurt", "cut",
+# "bruised" describe dwarves. A bare number next to an instance
+# noun ("two wounds", "three cuts") is an injury count, never a
+# wounded-dwarf count — the old code treated it as one, so any
+# entry mentioning the wound count failed whenever one citizen
+# carried 2+ wounds. "cut" is deliberately NOT in this set: a
+# bare "cut" is the adjective ("two cut dwarves" carries its
+# noun, so the dwarf-noun rule below still catches it), while
+# "cuts" is unambiguously the noun. The same set guards the word
+# after the match: "cutting wounds" / "bruising wounds" is an
+# injury count with a participle modifier, not a dwarf claim.
+_WOUND_NOUN_WORDS = frozenset({
+    "wound", "wounds", "wounding",
+    "injury", "injuries", "injuring",
+    "mark", "marks", "cuts", "bruise", "bruises",
+})
+
+
 # Number words the diary AI writes ("seven", "thirty-nine", "a
 # hundred and twenty-four") — the validator must read numbers as
 # words, not just digits, because the 04-05 entry wrote every
@@ -3279,6 +3312,47 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
             tail = cut[m.end():m.end() + 12]
             if re.match(r"\s*(?:apiece|each)\b", tail):
                 continue
+            if key == "wounded":
+                # VG-38: a bare injury count is not a
+                # wounded-dwarf count. "two wounds", "three
+                # cuts", "carrying two wounds" name wounds, and
+                # the feed's wounded count is wounded citizens
+                # — comparing the two rejected every entry that
+                # mentioned the wound count while one citizen
+                # carried 2+ wounds. A number is a dwarf claim
+                # only when a dwarf noun or a linking verb joins
+                # it to the condition ("two wounded dwarves",
+                # "two dwarves are wounded"), or when the word
+                # itself is a dwarf state ("six wounded"). A
+                # bare instance noun ("two wounds") — or a
+                # participle modifying one ("two cutting
+                # wounds") — is an injury count: checked
+                # against the feed's total wound count when the
+                # feed carries one, skipped when it does not
+                # (no ground truth, no guess — the rebuild's
+                # snapshot counts carry no wound total).
+                span = m.group(0)
+                has_dwarf = re.search(
+                    r"\b(?:dwarves?|souls?|citizens?)\b",
+                    span) is not None
+                has_verb = re.search(
+                    rf"\b(?:{_GROUP_VERBS})\b", span) is not None
+                kw = span.rsplit(None, 1)[-1] if span.strip() \
+                    else ""
+                after_kw = re.match(r"\s*([a-z]+)",
+                                    cut[m.end():])
+                if (not has_dwarf and not has_verb
+                        and (kw in _WOUND_NOUN_WORDS
+                             or (after_kw is not None
+                                 and after_kw.group(1)
+                                 in _WOUND_NOUN_WORDS))):
+                    total = g.get("wound_total")
+                    if isinstance(total, int) \
+                            and value != total:
+                        raise ValueError(
+                            f"diary AI entry claims {value} "
+                            f"wounds but the feed says {total}")
+                    continue
             if value != g["count"]:
                 raise ValueError(
                     f"diary AI entry claims {value} {key} but "

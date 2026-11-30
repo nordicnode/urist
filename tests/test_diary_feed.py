@@ -1521,6 +1521,144 @@ class TestValidateNumbers(unittest.TestCase):
             [33, 6])
 
 
+class TestWoundCountVsWoundedDwarves(unittest.TestCase):
+    """VG-38: a wound COUNT is not a wounded-DWARF count. Logem,
+    the sole citizen, carries 2-3 wounds; the feed says 1 of 1
+    wounded. The old validator read "two wounds" as a claim of
+    two wounded dwarves and rejected every entry that mentioned
+    the wound count — so no entry was ever written for a
+    re-reached day (daemon_events 6873/6877/6881). A bare injury
+    count is checked against the feed's total wound count
+    instead, and a wrong dwarf count still fails."""
+
+    def _feed(self, wounded=1, total=1, wound_total=2):
+        # Logem, sole citizen, carrying wound_total wounds.
+        group = {"key": "wounded", "count": wounded,
+                 "total": total,
+                 "names": ["Logem"] if wounded else [],
+                 "not_names": []}
+        if wound_total is not None:
+            group["wound_total"] = wound_total
+        return {
+            "summary": {
+                "stocks_start": {}, "stocks_end": {},
+                "arrivals": 0, "decisions": [],
+            },
+            "group_counts": [
+                group,
+                {"key": "idle", "count": 0, "total": total,
+                 "names": [], "not_names": []},
+            ],
+            "dwarves": [{"name": "Logem", "featured": True}],
+        }
+
+    def _body(self, text):
+        # Prose, long enough to pass the length check, naming
+        # the featured dwarf. The filler carries no numbers,
+        # no wound words, and no quantifiers.
+        return (text + " Logem sat by the still through the long "
+                "evening, watching the fort hold together in "
+                "silence, and said nothing at all.")
+
+    def test_bare_injury_counts_accepted(self):
+        # The VG-38 table: every one of these is a count of
+        # wounds on the one wounded dwarf, not a claim about
+        # how many dwarves are wounded.
+        cases = [
+            ("Logem carries two wounds from the fight.", 2),
+            ("Logem carries three wounds from the fight.", 3),
+            ("Logem is carrying two wounds, both of them old.",
+             2),
+            ("One dwarf with three cuts on his arms.", 3),
+            ("Two wounds on the only dwarf in the fort.", 2),
+            ("Two cutting wounds, neither of them fresh.", 2),
+            ("Six wounds between them, none of them fresh.", 6),
+        ]
+        for text, wound_total in cases:
+            with self.subTest(text=text):
+                feed = self._feed(
+                    wounded=6 if wound_total == 6 else 1,
+                    total=7 if wound_total == 6 else 1,
+                    wound_total=wound_total)
+                diary._validate_ai_entry(self._body(text), feed)
+
+    def test_one_wound_apiece_still_accepted(self):
+        # Already handled by the apiece guard — and it must
+        # stay accepted even though the wound total (2) is not
+        # one: "one wound apiece" is per-dwarf, not a total.
+        feed = self._feed(wound_total=2)
+        diary._validate_ai_entry(
+            self._body("Logem carries his hurts quietly, one "
+                       "wound apiece, and keeps working."),
+            feed)
+
+    def test_wrong_dwarf_counts_still_rejected(self):
+        # A wrong DWARF count must still fail: the fix
+        # distinguishes the claim, it does not weaken it.
+        cases = [
+            "Two wounded dwarves kept to their beds.",
+            "Two dwarves are wounded and kept to their beds.",
+            "Three souls are hurt and kept to their beds.",
+            "Six wounded kept to their beds through the day.",
+        ]
+        for text in cases:
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError):
+                    diary._validate_ai_entry(
+                        self._body(text), self._feed())
+
+    def test_wrong_injury_count_still_rejected(self):
+        # The replacement check: a bare injury count against
+        # the wrong total fails, instead of passing silently.
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(
+                self._body("Logem carries three wounds from the "
+                           "fight."),
+                self._feed(wound_total=2))
+        self.assertIn("wounds", str(ctx.exception))
+        with self.assertRaises(ValueError):
+            diary._validate_ai_entry(
+                self._body("Logem carries two wounds from the "
+                           "fight."),
+                self._feed(wound_total=3))
+
+    def test_bare_wound_count_skipped_without_wound_total(self):
+        # The rebuild's snapshot counts carry no wound total:
+        # a wound count the feed cannot verify is skipped,
+        # never guessed.
+        feed = self._feed(wound_total=None)
+        diary._validate_ai_entry(
+            self._body("Seven wounds, I counted them twice."),
+            feed)
+
+    def test_state_form_still_a_dwarf_claim(self):
+        # "six wounded" (no noun) is a dwarf state, not an
+        # injury count — it is checked against the wounded
+        # count, and passes only when that count is six.
+        feed = self._feed(wounded=6, total=7, wound_total=6)
+        diary._validate_ai_entry(
+            self._body("Six wounded kept to their beds through "
+                       "the day."),
+            feed)
+
+    def test_group_counts_carries_wound_total(self):
+        def rec(name, wounds):
+            return {"name": name, "wounds": wounds, "job": "",
+                    "needs": [], "mood": "none",
+                    "stress": {"category": -1}}
+
+        counts = {g["key"]: g for g in diary._group_counts(
+            [rec("Logem", 2)])}
+        self.assertEqual(counts["wounded"]["count"], 1)
+        self.assertEqual(counts["wounded"]["total"], 1)
+        self.assertEqual(counts["wounded"]["wound_total"], 2)
+        counts = {g["key"]: g for g in diary._group_counts(
+            [rec("A", 2), rec("B", 1), rec("C", 0)])}
+        self.assertEqual(counts["wounded"]["count"], 2)
+        self.assertEqual(counts["wounded"]["total"], 3)
+        self.assertEqual(counts["wounded"]["wound_total"], 3)
+
+
 class TestAIWriter(unittest.TestCase):
     GOOD = ("Olon Medtobalod spent the day at the still, his hands "
             "shaking a little more with each hour that passed "

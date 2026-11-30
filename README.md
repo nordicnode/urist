@@ -212,3 +212,4 @@ MIT. See [LICENSE](LICENSE).
 - [Dwarf Fortress](https://www.bay12games.com/dwarves/) — the game, by Bay 12 Games
 - [DFHack](https://github.com/DFHack/dfhack) — the modding API this harness drives
 - [Dwarf Fortress Wiki](https://dwarffortresswiki.org/) — the game's documentation
+- [FreeInference](https://freeinference.org) — Urist's default model, Qwen 3.6-35b, runs through FreeInference, a free OpenAI-compatible API run by Harvard SEAS MadSys Lab

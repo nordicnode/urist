@@ -134,6 +134,43 @@ def _parse_autosave_request(text: Any) -> Optional[bool]:
     return None
 
 
+def format_fort_ended_detail(
+        signal: Any, focus: Any, world_sav_mtime: Any,
+        game_tick: Any) -> str:
+    """Journal detail for a fort_ended event (VG-43/LP-16).
+
+    ``fort ended; signal=<signal>; focus=<focus>;
+    world.sav=<present (mtime N)|absent>; last game tick=<tick>;
+    no death required or expected — detection does not depend
+    on a unit_death event``
+
+    ``signal`` names which detector fired (see _handle_fort_ended:
+    world_sav_absent / export_region / export_region_dismissed /
+    title_no_fort). ``world_sav_mtime`` is the VG-36c save-dir
+    snapshot's world.sav mtime at detection (None = absent).
+    ``game_tick`` is the last known game tick (None = unknown).
+    A fall by insanity, not death — Logem went berserk and the
+    fort ended with no death at all (fall 17, 2026-11-30) — so
+    the detail states explicitly that no death is required or
+    expected. Malformed inputs degrade, never raise: a non-str
+    signal prints as repr, a non-numeric mtime reads as absent,
+    a non-int tick reads as unknown.
+    """
+    sig = signal if isinstance(signal, str) and signal \
+        else f"{signal!r}"
+    if isinstance(world_sav_mtime, (int, float)) \
+            and not isinstance(world_sav_mtime, bool):
+        sav = f"present (mtime {world_sav_mtime})"
+    else:
+        sav = "absent"
+    tick = (str(game_tick) if isinstance(game_tick, int)
+            and not isinstance(game_tick, bool) else "unknown")
+    return (f"fort ended; signal={sig}; focus={focus!r}; "
+            f"world.sav={sav}; last game tick={tick}; no death "
+            "required or expected — detection does not depend "
+            "on a unit_death event")
+
+
 def format_dialog_advance_failure(
         focus: Any, exc: Any, flag: Any, mtime: Any,
         space_fallbacks: Any = None) -> str:
@@ -757,6 +794,16 @@ class Daemon:
         self._dialog_tick_focus: Optional[str] = None
         self._dialog_tick_value: Optional[int] = None
         self._dialog_tick_at: float = 0.0
+        # VG-43/LP-16: fort-ended terminal state. _fort_ended is
+        # True once the detector has fired (one fort_ended
+        # journal row, loop stopped); _fort_seen_loaded is True
+        # once a tick has run with a fort loaded, so a title
+        # screen before any fort (daemon started while DF loads,
+        # or a fresh title) is a skip, not a fall — the title
+        # signal also needs world.sav absent (see
+        # _planner_tick), which a reload never has.
+        self._fort_ended: bool = False
+        self._fort_seen_loaded: bool = False
         # LP-17: in-dwarfmode announcement popup detector — the
         # stuck-unpause counter plus the last captured announcement
         # key (one daemon run; see announcement_popup.py).
@@ -996,15 +1043,35 @@ class Daemon:
                     "history_error",
                     f"run-end partial record failed: {exc}")
         if self.planner is not None:
-            # A failed save must not abort shutdown: the poller,
-            # server, and RPC connection still need closing (H4
-            # root cause, 2026-11-27 — the old code let a
-            # set_paused failure here escape stop() entirely).
-            try:
-                self._quicksave_if_due(force=True)
-            except Exception as exc:  # noqa: BLE001 - shutdown continues
+            # VG-43/LP-16: skip the stop-time quicksave when no
+            # fort is loaded (menu-state game). Fall 17 hung ~2
+            # min here: the flag-set + 90 s poll against a
+            # title-screen game never produces a backup, and
+            # systemd SIGKILLed the daemon at TimeoutStopUSec.
+            # Unknown (probe failed) still attempts the save —
+            # _quicksave_if_due fails fast against a dead game,
+            # and a failed probe must not read as "no fort".
+            loaded, focus = self._fort_loaded_now()
+            if loaded is False:
+                focus_s = (f"focus {focus!r}"
+                           if focus is not None else "fort ended")
                 self.journal.log_event(
-                    "daemon_error", f"shutdown quicksave failed: {exc}")
+                    "quicksave_skipped",
+                    "no fort loaded "
+                    f"({focus_s}); stop-time quicksave skipped — "
+                    "the menu-state game never processes a save")
+            else:
+                # A failed save must not abort shutdown: the
+                # poller, server, and RPC connection still need
+                # closing (H4 root cause, 2026-11-27 — the old
+                # code let a set_paused failure here escape
+                # stop() entirely).
+                try:
+                    self._quicksave_if_due(force=True)
+                except Exception as exc:  # noqa: BLE001 - shutdown continues
+                    self.journal.log_event(
+                        "daemon_error",
+                        f"shutdown quicksave failed: {exc}")
         if self.poller is not None:
             self.poller.stop(timeout=5.0)
         if self.bus is not None:
@@ -1081,6 +1148,13 @@ class Daemon:
                     "daemon_error",
                     f"planner tick failed: {exc}\n"
                     f"{traceback.format_exc()}")
+            if self._fort_ended:
+                # VG-43/LP-16: the loop ended with the fort — the
+                # planner thread exits instead of waking every
+                # interval to skip ticks forever. The daemon
+                # process stays up (HTTP + journal); stop() still
+                # runs a clean shutdown.
+                break
             self._stop.wait(self.config.planner_interval)
 
     def _dialog_prev_tick(self, focus: Any) -> Optional[int]:
@@ -1177,6 +1251,8 @@ class Daemon:
                 self._popup_detector.note_unpause_success()
 
     def _planner_tick(self) -> None:
+        if self._fort_ended:
+            return
         if self._loop_paused or self.poller is None \
                 or self.planner is None or self.client is None:
             print("dfh planner: tick skipped (loop paused or not "
@@ -1207,11 +1283,54 @@ class Daemon:
             _game_tick = absolute_tick_from_state(_last)
         except Exception:  # noqa: BLE001 - tick unknown, trace anyway
             _game_tick = None
+        # VG-43/LP-16: the save-dir baseline BEFORE this tick's
+        # trace, so a present -> absent world.sav transition is
+        # visible below. No second watcher: this reads the same
+        # baseline the VG-36c trace maintains.
+        save_before = self._vg36c_save_baseline
         self._vg36c_trace_tick(_game_tick)
+        save_after = self._vg36c_save_baseline
+        # VG-43/LP-16 signal 1 — world_sav_absent: world.sav was
+        # present and is now absent, witnessed by the trace in
+        # this tick. The save is gone, so the fort is gone (fall
+        # 17: world.sav mtime -> absent right after the
+        # export_region screen). Fires on any focus, before the
+        # no-fort branch — it needs no death, no focus, and no
+        # dialog. A reload never trips it: while DF is down the
+        # focus probe above fails and the tick returns before
+        # the trace, and while a save loads world.sav is present.
+        if (save_before is not None
+                and save_before[0] is not None
+                and save_after is not None
+                and save_after[0] is None):
+            self._handle_fort_ended(
+                "world_sav_absent", focus, _game_tick)
+            print("dfh planner: tick skipped (fort ended; "
+                  "world.sav absent)", flush=True)
+            return
         if not fort_loaded(focus):
+            # VG-43/LP-16 signal 3 — title_no_fort: the title
+            # screen with world.sav absent. A title screen
+            # alone is NOT a fall — a reload passes through
+            # title with the save present on disk, and a daemon
+            # started before any fort sits on title legitimately
+            # — so the signal needs world.sav absent AND
+            # (a fort seen loaded this run, or dated backups
+            # remaining as evidence a fort existed). A fresh
+            # title with no save and no backups still just
+            # skips, as before.
+            if (focus == "title" and save_after is not None
+                    and save_after[0] is None
+                    and (self._fort_seen_loaded
+                         or save_after[1])):
+                self._handle_fort_ended(
+                    "title_no_fort", focus, _game_tick)
             print(f"dfh planner: tick skipped (no fort loaded; "
                   f"focus {focus!r})", flush=True)
             return
+        # A fort is loaded: record it for the title signal (a
+        # title screen later this run is a fall, not a load).
+        self._fort_seen_loaded = True
         # A modal dialog freezes the tick even when the pause flag is
         # clear (verified live: the outpost liaison meeting left the
         # fort at tick 225920 for 20+ minutes while the planner kept
@@ -1244,6 +1363,22 @@ class Daemon:
                     print(f"dfh planner: dialog advance disabled "
                           f"by config; game on blocking focus "
                           f"{focus!r}; tick skipped", flush=True)
+                    # VG-43: the held dialog's text is captured
+                    # here — the LP-17 capture in dismiss_current
+                    # never runs while the kill-switch holds the
+                    # screen, and the text is gone once a human
+                    # dismisses it. Read-only; a non-textviewer
+                    # focus journals the reason, not text.
+                    self._capture_held_dialog(focus)
+                    # VG-43/LP-16 signal 2 — export_region: the
+                    # game-over modal, held, not dismissed. The
+                    # fort has fallen whether or not the screen
+                    # is dismissed, so the loop stops now instead
+                    # of skipping ticks on a dead fort.
+                    if isinstance(focus, str) and focus.startswith(
+                            "export_region"):
+                        self._handle_fort_ended(
+                            "export_region", focus, _game_tick)
                 return
             from . import dialogs
             # VG-36d: snapshot the set_paused Space-fallback
@@ -1338,7 +1473,14 @@ class Daemon:
                     "loop cleanly")
                 print("dfh planner: game over; stopping the loop",
                       flush=True)
-                self.set_loop_paused(True)
+                # VG-43/LP-16 signal 2 — export_region_dismissed:
+                # the same fall, as the deduped fort_ended event.
+                # The game_over row above is kept: fort_reload /
+                # fort_watch key the resurrection off it, and it
+                # is written ONLY when an export_region screen
+                # was actually cleared.
+                self._handle_fort_ended(
+                    "export_region_dismissed", focus, _game_tick)
                 return
             # VG-36c: a dismiss (or a resolved meeting) whose
             # removal is still pending. The screen is marked but
@@ -1389,6 +1531,19 @@ class Daemon:
                     self.journal.log_event("dialog_blocked", detail)
                     print(f"dfh planner: blocking focus {blocked!r}; "
                           f"{res.get('reason')}", flush=True)
+                # VG-43/LP-16 signal 2 — export_region, dismiss
+                # failed: the fort has fallen whether or not the
+                # dismiss took (a failed dismiss is a stuck modal,
+                # not a live fort), so the loop stops instead of
+                # retrying the dismiss on a dead fort forever.
+                # No game_over row here: that row means an
+                # export_region screen was actually cleared, and
+                # the resurrection watcher keys off it — a stuck
+                # screen needs a human, not a restart.
+                if isinstance(blocked, str) and blocked.startswith(
+                        "export_region"):
+                    self._handle_fort_ended(
+                        "export_region", blocked, _game_tick)
             return
         else:
             # VG-36c: playable screen — drop the tick baseline so
@@ -3467,6 +3622,101 @@ class Daemon:
                        "quicksave writes no dated backup")
         self.journal.log_event("d_init_settings", detail)
         print(f"dfh daemon: d_init {detail}", flush=True)
+
+    def _handle_fort_ended(self, signal: str, focus: Any,
+                           game_tick: Optional[int]) -> bool:
+        """Record the fort's end, once, and stop the loop (VG-43).
+
+        Journals ONE ``fort_ended`` event (deduped on
+        ``_fort_ended`` — later signals in the same run return
+        False and journal nothing), carrying the evidence: which
+        signal fired, the focus, the world.sav state from the
+        VG-36c save-dir snapshot, the last game tick, and that
+        no death is required or expected. Then stops the loop
+        cleanly: set_loop_paused persists the pause (a restart
+        starts paused too — right for a fallen fort; a
+        resurrection must resume the loop explicitly, as LP-16
+        already established) and pauses the game, and
+        _planner_loop breaks out on the flag so no further
+        ticks run. Do NOT kill DF: the title screen is a valid
+        state and the supervisor/reload path owns DF. A clean
+        stop, not a failure, so the supervisor does not
+        relaunch into a missing save (H3's pre-flight already
+        refuses one). Returns True when this call fired.
+
+        Signals (precedence is evaluation order in
+        _planner_tick): ``world_sav_absent`` (witnessed
+        present -> absent transition, any focus),
+        ``export_region`` (the game-over modal held, or its
+        dismiss failed), ``export_region_dismissed`` (the
+        modal cleared by dialogs.advance), ``title_no_fort``
+        (title screen with world.sav absent).
+        """
+        if self._fort_ended:
+            return False
+        self._fort_ended = True
+        try:
+            _mtime, _backups = self._vg36c_snapshot_save_dir()
+        except Exception:  # noqa: BLE001 - absent, not fatal
+            _mtime = None
+        detail = format_fort_ended_detail(
+            signal, focus, _mtime, game_tick)
+        tick = (game_tick if isinstance(game_tick, int)
+                and not isinstance(game_tick, bool) else None)
+        self.journal.log_event("fort_ended", detail, tick=tick)
+        print(f"dfh planner: fort ended ({signal}); stopping "
+              f"the loop", flush=True)
+        self.set_loop_paused(True)
+        return True
+
+    def _capture_held_dialog(self, focus: Any) -> None:
+        """Capture a held dialog's text (VG-43, kill-switch path).
+
+        Calls dialogs.capture_held_textviewer — read-only: no
+        dismiss, no pause, no keys, no state change — and
+        journals the result as its own ``dialog_text_captured``
+        row (the captured title/page/text, or the reason when
+        the focus is not a textviewer or the read failed).
+        Never raises: a failed capture journals its reason and
+        the tick goes on.
+        """
+        from . import dialogs
+
+        try:
+            capture = dialogs.capture_held_textviewer(
+                self.client, focus)
+        except Exception as exc:  # noqa: BLE001 - never kill tick
+            capture = {"ok": False,
+                       "reason": f"capture failed: {exc}"}
+        try:
+            detail = dialogs.textviewer_capture_detail(capture)
+        except Exception:  # noqa: BLE001 - never kill the tick
+            detail = "textviewer capture unreadable"
+        self.journal.log_event("dialog_text_captured", detail)
+
+    def _fort_loaded_now(self) -> tuple[Optional[bool], Optional[str]]:
+        """Stop-time fort check (VG-43/LP-16): is a fort loaded
+        right now? Returns (loaded, focus): True when the focus
+        probe says a fort is loaded, False when it says a menu
+        screen (or the fort already ended — no probe needed),
+        None when the probe fails and the state is unknown. A
+        failed probe must NOT read as "no fort": stop() attempts
+        the quicksave as before in that case, and
+        _quicksave_if_due itself fails fast against a dead game.
+        """
+        if self._fort_ended:
+            return False, None
+        if self.client is None:
+            return None, None
+        try:
+            from .ui import fort_loaded, get_focus
+            probe = get_focus(self.client, timeout=10.0)
+        except Exception:  # noqa: BLE001 - unknown, not "no fort"
+            return None, None
+        focus = probe.get("focus") if probe.get("ok") else None
+        if focus is None:
+            return None, None
+        return fort_loaded(focus), focus
 
     def _quicksave_if_due(self, force: bool = False) -> None:
         now = time.time()

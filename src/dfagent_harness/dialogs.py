@@ -308,6 +308,70 @@ def read_textviewer(client: DFHackClient) -> dict[str, Any]:
     return out
 
 
+def textviewer_capture_detail(tv: Any) -> str:
+    """The journal detail for one read_textviewer capture (VG-43).
+
+    ``textviewer title=<title> page=<file>[static ...]; text: <text>``
+    on a successful capture; ``textviewer capture failed: <reason>``
+    when the capture is ok False (not a textviewer, a failed read)
+    or malformed. The capture text is untrusted input (Lua JSON):
+    a non-str title/page/text degrades to "?" / "", absurd
+    lengths truncate, and a non-dict capture degrades — never a
+    raise. journal_detail reuses this for the textviewer half of
+    a dismiss line, and the daemon's kill-switch path journals
+    it as its own dialog_text_captured row.
+    """
+    if not isinstance(tv, dict):
+        return "textviewer capture unreadable (non-dict capture)"
+    if not tv.get("ok"):
+        reason = tv.get("reason")
+        if not isinstance(reason, str) or not reason:
+            reason = tv.get("error")
+        if not isinstance(reason, str) or not reason:
+            reason = "unknown reason"
+        if len(reason) > 500:
+            reason = reason[:500] + "… (truncated)"
+        return f"textviewer capture failed: {reason}"
+    title = tv.get("title")
+    title = title if isinstance(title, str) else "?"
+    fn = tv.get("page_filename")
+    fn = fn if isinstance(fn, str) else "?"
+    text = tv.get("text") or ""
+    if not isinstance(text, str):
+        text = ""
+    if len(text) > 2000:
+        text = text[:2000] + "… (truncated)"
+    static = (" [static data/announcement page — generic stock "
+              "text, not an epitaph; names no cause of death]"
+              if tv.get("static_page") is True else "")
+    return (f"textviewer title={title!r} page={fn}{static}; "
+            f"text: {text!r}")
+
+
+def capture_held_textviewer(client: DFHackClient,
+                            focus: Any) -> dict[str, Any]:
+    """Read-only capture of a HELD textviewer (VG-43).
+
+    The kill-switch path (dialog_advance=false) never dismisses,
+    so the LP-17 capture in dismiss_current never runs — the
+    held dialog's text would be lost when a human dismisses it
+    (fall 17, 2026-11-30: the ending textviewer was never
+    captured). This is the read half only: no dismiss, no pause,
+    no keys, no state change. A non-textviewer focus returns
+    ok False + reason without touching the game; a failed read
+    returns ok False + reason; never raises.
+    """
+    if not (isinstance(focus, str)
+            and focus.startswith("textviewer")):
+        return {"ok": False,
+                "reason": (f"focus {focus!r} is not a textviewer; "
+                           "no capture attempted")}
+    try:
+        return read_textviewer(client)
+    except Exception as exc:  # noqa: BLE001 - best-effort capture
+        return {"ok": False, "reason": f"capture failed: {exc}"}
+
+
 def journal_detail(audit: dict[str, Any]) -> str:
     """The journal line for a dismissed dialog (VG-14).
 
@@ -337,20 +401,7 @@ def journal_detail(audit: dict[str, Any]) -> str:
     tv = audit.get("textviewer")
     if not isinstance(tv, dict) or not tv.get("ok"):
         return base
-    title = tv.get("title")
-    title = title if isinstance(title, str) else "?"
-    fn = tv.get("page_filename")
-    fn = fn if isinstance(fn, str) else "?"
-    text = tv.get("text") or ""
-    if not isinstance(text, str):
-        text = ""
-    if len(text) > 2000:
-        text = text[:2000] + "… (truncated)"
-    static = (" [static data/announcement page — generic stock "
-              "text, not an epitaph; names no cause of death]"
-              if tv.get("static_page") else "")
-    return (f"{base}; textviewer title={title!r} page={fn}{static}; "
-            f"text: {text!r}")
+    return f"{base}; {textviewer_capture_detail(tv)}"
 
 
 def dismiss_current(client: DFHackClient) -> dict[str, Any]:

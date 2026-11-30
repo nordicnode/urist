@@ -99,13 +99,22 @@ def _seed_state(tmp: Path, **kw) -> None:
 def _healthy_http(drink: int = 25, paused: bool = True):
     """HTTP fakes for a fully successful recovery: health says
     DF reachable, status shows 7 citizens / paused / drink,
-    resume + control confirm the loop unpaused."""
+    resume + control confirm the loop unpaused. VG-11b: the
+    post-restore guard reads paused from /v1/pause and drink
+    from /v1/stocks, so the fake answers those too — the
+    /v1/status drink/paused stay for gate 2 and other
+    callers."""
     def _get(url, token=None, timeout=10):
         if url.endswith("/v1/health"):
             return 200, {"ok": True, "df_reachable": True}
         if url.endswith("/v1/status"):
             return 200, {"population": 7, "paused": paused,
                          "drink": drink, "tick": 219100}
+        if url.endswith("/v1/pause"):
+            return 200, {"paused": paused}
+        if url.endswith("/v1/stocks"):
+            return 200, {"drink_units": drink,
+                         "food_units": 41}
         if url.endswith("/v1/control/daemon"):
             return 200, {"loop_paused": False}
         return 404, None
@@ -1181,11 +1190,232 @@ class TestVerifyPostRestoreGuards(unittest.TestCase):
         self.assertEqual((ok, reason), (False, "drink_low"))
         self.assertEqual(ctx._clock[0], NOW)
 
-    def test_unreadable_status_times_out(self):
+    def test_unreadable_guard_reads_time_out(self):
         ctx = self._ctx_for(lambda *a, **k: (404, None))
         ok, reason = fw.verify_post_restore_guards(
             ctx, NOW + fr.RECOVERY_TIMEOUT_S)
-        self.assertEqual((ok, reason), (False, "status_timeout"))
+        self.assertEqual((ok, reason), (False, "guard_timeout"))
+
+
+class TestDrinkGuardLiveSourceVG11b(unittest.TestCase):
+    """VG-11b: the post-restore drink guard reads drink from the
+    LIVE stocks read (/v1/stocks), not the poller's lite
+    /v1/status — which reports drink 0 whenever the poller's
+    last fast collect had no stocks section (live-observed:
+    status drink 0, fort drink 26)."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _ctx_for(self, get):
+        now = [NOW]
+
+        def _now():
+            return now[0]
+
+        def _sleep(seconds):
+            now[0] += seconds
+
+        ctx = fw.WatchContext(
+            state_dir=self.tmp, save=SAVE,
+            journal_db=self.tmp / "journal.db",
+            now=_now, sleep=_sleep, http_get=get,
+            http_post=lambda *a, **k: (404, None))
+        ctx._clock = now
+        return ctx
+
+    def _mismatched_get(self, status_drink=0, live_drink=26,
+                        status_paused=True, live_paused=True,
+                        calls=None):
+        """Fake daemon where /v1/status disagrees with the live
+        reads: the poller's lite state says one thing, the
+        fresh /v1/pause + /v1/stocks reads say another."""
+        def get(url, token=None, timeout=10):
+            if calls is not None:
+                calls.append(url)
+            if url.endswith("/v1/health"):
+                return 200, {"ok": True, "df_reachable": True}
+            if url.endswith("/v1/status"):
+                return 200, {"population": 7,
+                             "paused": status_paused,
+                             "drink": status_drink,
+                             "tick": 219100}
+            if url.endswith("/v1/pause"):
+                return 200, {"paused": live_paused}
+            if url.endswith("/v1/stocks"):
+                return 200, {"drink_units": live_drink,
+                             "food_units": 41}
+            if url.endswith("/v1/control/daemon"):
+                return 200, {"loop_paused": False}
+            return 404, None
+        return get
+
+    def test_status_drink_zero_but_live_stocks_26_passes(self):
+        # The exact live-observed mismatch: /v1/status reports
+        # drink 0 (poller lite state, no stocks section) while
+        # the fort actually has 26. The guard must PASS — the
+        # old code false-failed terminally here and killed the
+        # recovery.
+        calls = []
+        ctx = self._ctx_for(self._mismatched_get(calls=calls))
+        ok, reason = fw.verify_post_restore_guards(
+            ctx, NOW + fr.RECOVERY_TIMEOUT_S)
+        self.assertEqual((ok, reason), (True, ""))
+        # The guard never consulted /v1/status at all: the
+        # pass can only have come from the live stocks read.
+        self.assertNotIn(f"{fw.DEFAULT_BASE_URL}/v1/status", calls)
+        self.assertIn(f"{fw.DEFAULT_BASE_URL}/v1/stocks", calls)
+        self.assertIn(f"{fw.DEFAULT_BASE_URL}/v1/pause", calls)
+
+    def test_live_stocks_low_fails_even_when_status_says_high(self):
+        # Mirror image: a stale-high /v1/status (drink 25) must
+        # not mask a genuinely low live reading — the live
+        # source governs, and the failure is still terminal
+        # (same backup would fail the same guard).
+        ctx = self._ctx_for(self._mismatched_get(
+            status_drink=25, live_drink=5))
+        ok, reason = fw.verify_post_restore_guards(
+            ctx, NOW + fr.RECOVERY_TIMEOUT_S)
+        self.assertEqual((ok, reason), (False, "drink_low"))
+        self.assertEqual(ctx._clock[0], NOW)
+
+    def test_status_paused_true_but_live_pause_false_fails(self):
+        # Paused comes from the live /v1/pause read too: a
+        # stale-true /v1/status must not mask a running game.
+        ctx = self._ctx_for(self._mismatched_get(
+            status_paused=True, live_paused=False))
+        ok, reason = fw.verify_post_restore_guards(
+            ctx, NOW + fr.RECOVERY_TIMEOUT_S)
+        self.assertEqual((ok, reason), (False, "not_paused"))
+        self.assertEqual(ctx._clock[0], NOW)
+
+    def test_status_paused_false_but_live_pause_true_passes(self):
+        # And the other way: a stale-false /v1/status must not
+        # fail a fort that is actually paused with drink 26.
+        ctx = self._ctx_for(self._mismatched_get(
+            status_paused=False, live_paused=True))
+        ok, reason = fw.verify_post_restore_guards(
+            ctx, NOW + fr.RECOVERY_TIMEOUT_S)
+        self.assertEqual((ok, reason), (True, ""))
+
+    def test_malformed_guard_reads_are_transient(self):
+        # Malformed-input table (AGENTS.md rule): a bad pause
+        # or stocks body is transient — retried until the
+        # deadline, never a terminal decision on a
+        # half-established read.
+        pause_cases = (
+            ("http 404", (404, None)),
+            ("non-dict body", (200, ["not", "a", "dict"])),
+            ("missing paused", (200, {})),
+            ("paused as string", (200, {"paused": "true"})),
+            ("paused null", (200, {"paused": None})),
+        )
+        for label, pause_resp in pause_cases:
+            with self.subTest(read="pause", case=label):
+                def get(url, token=None, timeout=10,
+                        resp=pause_resp):
+                    if url.endswith("/v1/pause"):
+                        return resp
+                    return 200, {"drink_units": 26}
+                ctx = self._ctx_for(get)
+                ok, reason = fw.verify_post_restore_guards(
+                    ctx, NOW + 30)
+                self.assertEqual((ok, reason),
+                                 (False, "guard_timeout"))
+        stocks_cases = (
+            ("http 503", (503, {"error": "busy"})),
+            ("non-dict body", (200, ["not", "a", "dict"])),
+            ("missing drink_units", (200, {})),
+            ("drink as string", (200, {"drink_units": "26"})),
+            ("drink as bool", (200, {"drink_units": True})),
+            ("drink null", (200, {"drink_units": None})),
+            ("drink as float", (200, {"drink_units": 26.5})),
+        )
+        for label, stocks_resp in stocks_cases:
+            with self.subTest(read="stocks", case=label):
+                def get(url, token=None, timeout=10,
+                        resp=stocks_resp):
+                    if url.endswith("/v1/pause"):
+                        return 200, {"paused": True}
+                    if url.endswith("/v1/stocks"):
+                        return resp
+                    return 404, None
+                ctx = self._ctx_for(get)
+                ok, reason = fw.verify_post_restore_guards(
+                    ctx, NOW + 30)
+                self.assertEqual((ok, reason),
+                                 (False, "guard_timeout"))
+        # A raising HTTP call is transient too.
+        with self.subTest(read="pause", case="raises"):
+            def get(url, token=None, timeout=10):
+                raise RuntimeError("http down")
+            ctx = self._ctx_for(get)
+            ok, reason = fw.verify_post_restore_guards(
+                ctx, NOW + 30)
+            self.assertEqual((ok, reason),
+                             (False, "guard_timeout"))
+
+    def test_transient_stocks_failure_then_recovery_passes(self):
+        # A 503 stocks read is retried, not terminal: the guard
+        # passes once the live read lands.
+        attempts = []
+
+        def get(url, token=None, timeout=10):
+            if url.endswith("/v1/pause"):
+                return 200, {"paused": True}
+            if url.endswith("/v1/stocks"):
+                attempts.append(url)
+                if len(attempts) < 3:
+                    return 503, {"error": "busy"}
+                return 200, {"drink_units": 26}
+            return 404, None
+
+        ctx = self._ctx_for(get)
+        ok, reason = fw.verify_post_restore_guards(
+            ctx, NOW + fr.RECOVERY_TIMEOUT_S)
+        self.assertEqual((ok, reason), (True, ""))
+        self.assertEqual(len(attempts), 3)
+
+    def test_crash_recovery_completes_on_status_drink_zero(self):
+        # End to end through poll_once: the crash path restores
+        # the save and the recovery COMPLETES even though
+        # /v1/status reports drink 0 — the old guard false-failed
+        # here at "post_restore_guard" and left the fort paused
+        # with the loop never resumed.
+        db = _live_journal(self.tmp)
+        df_dir, save_dir = _make_save_tree(self.tmp)
+        _seed_state(self.tmp)
+        # The get side carries the live-observed mismatch
+        # (/v1/status drink 0, live stocks 26); the post side
+        # is the healthy fake (resume + control).
+        get = self._mismatched_get()
+        _, post = _healthy_http()
+
+        def _post(url, token=None, timeout=10):
+            if url.endswith("/v1/control/daemon/resume"):
+                return 200, {"ok": True, "loop_paused": False}
+            return post(url, token, timeout)
+
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True,
+                   http_get=get, http_post=_post)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT])
+        self.assertEqual(state.resurrections, 1)
+        self.assertEqual(
+            (save_dir / SAVE / "world.sav").read_bytes(),
+            b"new-backup")
+        self.assertIn(fr.JOURNAL_RESURRECTED, _journal_kinds(db))
+        self.assertNotIn(fr.JOURNAL_FAILED, _journal_kinds(db))
 
 
 class TestUnitHelpers(unittest.TestCase):

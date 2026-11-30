@@ -80,6 +80,22 @@ failure leaves a pending crash, and the restart-only retry
 is down — not only when df-main is failed. The daemon restart
 is a restart, not a start, so it is idempotent whether the
 daemon is down or stale-running.
+
+Third fix (VG-11b): the post-restore drink guard no longer
+reads drink from ``GET /v1/status``. That endpoint returns the
+poller's pause-gated lite state, which reports drink 0 most of
+the time (stocks only on the poller's 60 s slow cadence, and
+every 10 s fast collect overwrites it with a stock-less state)
+— live-observed drink 0 while the fort had 26 — so the guard
+false-failed terminally on a good restore and killed the
+recovery. The guard now reads ``paused`` from ``GET /v1/pause``
+and drink from ``GET /v1/stocks``: both are fresh RPC reads on
+every call, live at guard time before the daemon loop has
+ticked. ``GET /v1/snapshot`` was rejected as the drink source
+(it returns assembled prose, and the Store diffing can collapse
+the stocks section to "unchanged"), as was reload_fort's own
+probe (a second RPC client from the watcher, with its own
+300 s timeout). See ``verify_post_restore_guards``.
 """
 
 from __future__ import annotations
@@ -794,23 +810,58 @@ def _wait_for(ctx: WatchContext, label: str, check: Callable[[], bool],
 def verify_post_restore_guards(ctx: WatchContext,
                                deadline: float
                                ) -> tuple[bool, str]:
-    """Post-restore guards (VG-10): the game must be paused and
-    drink must be at or above the floor, read live from ``GET
-    /v1/status`` (which reports ``paused`` and ``drink``).
+    """Post-restore guards (VG-10, live source VG-11b): the game
+    must be paused and drink must be at or above the floor,
+    read LIVE — ``paused`` from ``GET /v1/pause`` and ``drink``
+    from ``GET /v1/stocks``.
+
+    VG-11b: the VG-10 guard read both from ``GET /v1/status``,
+    which returns the poller's pause-gated lite state
+    (``ctx.get_state`` prefers ``poller.last_state``). The
+    poller collects stocks only on its 60 s slow cadence and
+    overwrites ``last_state`` with a stock-less fast collect
+    every 10 s while paused, so ``state_summary`` reports
+    ``drink: stocks.get("drink_units") or 0`` — 0 most of the
+    time — and the guard false-failed terminally on a good
+    restore (live-observed: /v1/status drink 0, fort drink 26).
+    ``GET /v1/stocks`` is a fresh paused RPC collect of exactly
+    the stocks section on every call (``collect_section`` ->
+    ``paused_read`` -> ``observe.collect(sections=("stocks",))``),
+    returning the raw ``drink_units`` int — the same field
+    reload_fort.py's GUARD 2 reads — and ``GET /v1/pause`` is a
+    fresh RPC read of the pause flag, not the poller's cached
+    state (which only updates while paused). Both are live by
+    construction at guard time: they need only the daemon up
+    and DF reachable (gate 1 already proved that) and work
+    before the daemon loop has ticked.
+
+    Why not the other live sources: ``GET /v1/snapshot`` is
+    also live, but it returns assembled PROSE — drink only as
+    "Stocks: drink 26, ..." in the stocks section text, which
+    the Store diffing can collapse to "stocks: unchanged
+    (drink 26, ...)", and it carries no machine-readable
+    ``paused`` at all — a terminal guard must not regex-parse
+    prose. reload_fort's own probe (``fr.wait_fort``) is live
+    too, but it opens a second DFHack RPC client from the
+    watcher (which otherwise talks to the daemon only via HTTP
+    + systemctl), polls focus every 10 s, and carries its own
+    300 s timeout that would fight this guard's deadline.
 
     Returns ``(ok, reason)`` with reason one of ``""``,
-    ``"not_paused"``, ``"drink_low"``, ``"status_timeout"``.
+    ``"not_paused"``, ``"drink_low"``, ``"guard_timeout"``.
     A readable ``paused: false`` or ``drink < DRINK_FLOOR`` is
     terminal — polling longer cannot change a fact about the
-    loaded save, so fail fast. An unreadable status (daemon
+    loaded save, so fail fast. An unreadable read (daemon
     down, 503, malformed body) is transient and is retried
-    until the deadline."""
+    until the deadline. A malformed ``paused`` (not a bool) is
+    transient too: the guard never decides on a
+    half-established read."""
     while ctx.now() < deadline:
         try:
             status, body = ctx.http_get(
-                f"{ctx.base_url}/v1/status", ctx.token, timeout=30)
+                f"{ctx.base_url}/v1/pause", ctx.token, timeout=10)
         except Exception as exc:  # noqa: BLE001 - transient
-            _log(f"post-restore guards: status read failed ({exc}); "
+            _log(f"post-restore guards: pause read failed ({exc}); "
                  f"retrying")
             ctx.sleep(5)
             continue
@@ -818,22 +869,34 @@ def verify_post_restore_guards(ctx: WatchContext,
             ctx.sleep(5)
             continue
         paused = body.get("paused")
-        drink = body.get("drink")
         if paused is False:
             return False, "not_paused"
+        if not isinstance(paused, bool):
+            ctx.sleep(5)
+            continue
+        try:
+            status, body = ctx.http_get(
+                f"{ctx.base_url}/v1/stocks", ctx.token, timeout=30)
+        except Exception as exc:  # noqa: BLE001 - transient
+            _log(f"post-restore guards: stocks read failed ({exc}); "
+                 f"retrying")
+            ctx.sleep(5)
+            continue
+        if status != 200 or not isinstance(body, dict):
+            ctx.sleep(5)
+            continue
+        drink = body.get("drink_units")
         if isinstance(drink, bool) or not isinstance(drink, int):
             ctx.sleep(5)
             continue
-        if paused is True and drink >= DRINK_FLOOR:
+        if drink >= DRINK_FLOOR:
             _log(f"post-restore guards OK: paused, drink {drink} "
                  f">= {DRINK_FLOOR}")
             return True, ""
-        if drink < DRINK_FLOOR:
-            return False, "drink_low"
-        ctx.sleep(5)
+        return False, "drink_low"
     _log("post-restore guards: timed out waiting for a readable "
-         "status")
-    return False, "status_timeout"
+         "pause/stocks read")
+    return False, "guard_timeout"
 
 
 def recover_after_restart(ctx: WatchContext,
@@ -853,9 +916,11 @@ def recover_after_restart(ctx: WatchContext,
        /v1/control/daemon`` shows ``loop_paused`` false.
 
     With ``post_restore_guards`` (crash path only) there is an
-    extra gate between 2 and 3: ``GET /v1/status`` must show the
-    game paused and drink >= DRINK_FLOOR, before the loop is
-    resumed.
+    extra gate between 2 and 3: ``GET /v1/pause`` must show the
+    game paused and ``GET /v1/stocks`` must show drink >=
+    DRINK_FLOOR, before the loop is resumed (VG-11b: live reads,
+    not the poller's lite ``/v1/status`` — see
+    ``verify_post_restore_guards``).
 
     Returns ``(ok, stage)`` where stage names the gate that
     failed ("" when all passed)."""

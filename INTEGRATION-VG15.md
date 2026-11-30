@@ -19,7 +19,7 @@ alive (ghost=false, killed=false, dead=false). 8 are ghosts
 (ghost=false, killed=true, dead=true): Rakust Cattenaval 5408,
 Ral Dalzatolin 5413, Cog Letmossazir 1778, Moldath Talinnomal
 2704, Amost Kùsushat 5678, Kogan Tekkudrigòth 2672, Solon
-Bimlegon 2485, Olon Melbillùbrit 5082, Avuz Nishzuntûr 5067,
+Bimlegon 2485, Olon Melbillùbrit 5068, Avuz Nishzuntûr 5067,
 Shorast Bomrekishen 5064, Atîs Ginettun 6241, Kikrost
 Ingishkonad 6557. The snapshot therefore still reported "13
 living citizens" (13x inflated), /v1/status population read 13,
@@ -217,18 +217,24 @@ the fixed partition — their fail-without-fix lives upstream in
 the collect (a hand-built fixture cannot see the collect bug),
 which is stated here, not hidden.
 
-Fixture note (open question for live-proof): the 04-22 fixture
-has 11 ghosts — the 8 the probe named among the 21
-isCitizen-passing units (Olon Medtobalod, Lòr, Zulban,
-Mestthos, Bomrek, Dastot, Olon Melbillûrit, Mûthkat) plus 3
-stand-ins (ids 9001–9003) for the ghosts in active that do NOT
-pass `isCitizen(u, true)` — the isGhost-first branch already
-catches those, which is why VG-14 reported them, but their live
-identities were not in the probe (it enumerated only the 21
-isCitizen-passing units). The fixture asserts the count and the
-shape, not their identities; live-proof must confirm the 3 real
-names. The 8/11 split is consistent with the coordinator's bar
-(ghosts=11) and the probe (8 isCitizen-passing ghosts).
+Fixture note (corrected by the coordinator's gate, 2026-11-30
+02:38 UTC — the track had the 5068/5082 pair crossed): the
+04-22 fixture has 11 ghosts — the 8 the probe named among the
+21 isCitizen-passing units (Olon Medtobalod, Lòr, Zulban,
+Mestthos, Bomrek, Dastot, Catten Tiristkol, Mûthkat) plus the 3
+ghosts in active that do NOT pass `isCitizen(u, true)` — the
+isGhost-first branch already catches those, which is why VG-14
+reported them. Their live identities are now confirmed
+(coordinator probe, dfhack-run, 2026-11-30 02:38 UTC, main
+fort, tick 126939, all 11 ghosts enumerated): Äs Oslanlumash
+Vathezoddom (5407), Litast Aknùbònul (1700), Sazir Zozstukos
+Ralûthtûrdug (5679) — all isCit=false. The fixture uses the
+real ids/names (no stand-ins); the earlier draft's stand-ins
+(ids 9001–9003) and the crossed 5068/5082 pair (Olon
+Melbillùbrit is the killed 5068, Catten Tiristkol is the ghost
+5082) are corrected in the fixture. The 8/11 split is
+consistent with the coordinator's bar (ghosts=11) and the probe
+(8 isCitizen-passing ghosts).
 
 Pre-existing, found while testing, NOT fixed here: if a caller
 hands `decide()` a gather box for a citizen-less fort, the trend
@@ -312,10 +318,10 @@ After merge, on that fort:
 - Reconciliation: `reconciled = true` on the units section
   (1 + 11 + 12 + hostiles + wildlife + visitors + livestock =
   69).
-- Open question to close at live-proof: the 3 ghosts beyond
-  the probe's 8 named ones — confirm their real names/ids
-  (expected total 11 ghosts; the fixture stands in ids
-  9001–9003 for them). If the live ghost count is 8, not 11,
-  the fixture's ghost list is wrong on count, not on shape —
-  say so and correct the fixture, do not adjust the code to
-  match.
+- The 3 ghosts beyond the probe's 8 named ones are confirmed
+  (coordinator probe 2026-11-30 02:38 UTC, all 11 ghosts
+  enumerated live): Äs Oslanlumash Vathezoddom (5407), Litast
+  Aknùbònul (1700), Sazir Zozstukos Ralûthtûrdug (5679) — all
+  isCit=false. Live-proof confirms the snapshot's Ghosts (11)
+  line names these three (plus the 8 citizen-ghosts) and no
+  other ids.

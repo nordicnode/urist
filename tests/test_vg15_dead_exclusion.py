@@ -94,7 +94,7 @@ DEAD_IDS_NAMES = [
     (5408, "Rakust Cattenaval"), (5413, "Ral Dalzatolin"),
     (1778, "Cog Letmossazir"), (2704, "Moldath Talinnomal"),
     (5678, "Amost Kùsushat"), (2672, "Kogan Tekkudrigòth"),
-    (2485, "Solon Bimlegon"), (5082, "Olon Melbillùbrit"),
+    (2485, "Solon Bimlegon"), (5068, "Olon Melbillùbrit"),
     (5067, "Avuz Nishzuntûr"), (5064, "Shorast Bomrekishen"),
     (6241, "Atîs Ginettun"), (6557, "Kikrost Ingishkonad"),
 ]
@@ -105,7 +105,7 @@ DEAD_IDS_NAMES = [
 GHOSTS_0422_IDS_NAMES = [
     (5409, "Olon Medtobalod"), (5410, "Lòr"), (5411, "Zulban"),
     (5412, "Mestthos"), (2232, "Bomrek"), (5680, "Dastot"),
-    (5068, "Olon Melbillûrit"), (5065, "Mûthkat"),
+    (5082, "Catten Tiristkol"), (5065, "Mûthkat"),
 ]
 
 
@@ -123,17 +123,20 @@ def _dead12():
 
 def _ghosts_0422():
     """The 11 ghosts the live snapshot is expected to report at
-    04-22: the 8 named above, plus 3 stand-ins for the ghosts in
-    active that do NOT pass isCitizen(u, true) — the isGhost-first
-    branch already catches those, which is why VG-14 reported
-    them, but their live identities were not in the probe (it
-    enumerated only the 21 isCitizen-passing units). Live-proof
-    must confirm the 3 real names; the fixture asserts the count
-    and the shape, not their identities."""
+    04-22: the 8 named above, plus the 3 ghosts in active that do
+    NOT pass isCitizen(u, true) — the isGhost-first branch already
+    catches those, which is why VG-14 reported them. Their live
+    identities are now confirmed (coordinator probe, dfhack-run,
+    2026-11-30 02:38 UTC, main fort, tick 126939): Äs (5407),
+    Litast (1700), Sazir (5679) — all isCit=false, so the earlier
+    stand-ins (ids 9001-9003) are replaced by the real records."""
     ghosts = [_ghost(uid, name)
               for uid, name in GHOSTS_0422_IDS_NAMES]
-    for i in range(3):
-        ghosts.append(_ghost(9001 + i, f"Ghost {9001 + i}"))
+    ghosts.extend([
+        _ghost(5407, "Äs Oslanlumash Vathezoddom"),
+        _ghost(1700, "Litast Aknùbònul"),
+        _ghost(5679, "Sazir Zozstukos Ralûthtûrdug"),
+    ])
     return ghosts
 
 

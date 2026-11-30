@@ -1719,6 +1719,63 @@ def queue_job(client: DFHackClient, building_id: int, job: str,
         took_ms=took_ms, detail=base)
 
 
+def _verify_unit_still_on_job(client: DFHackClient, job_id: int,
+                              unit: int,
+                              timeout: float = 30.0) -> None:
+    """VG-26 re-verification, run immediately before a suspend
+    writes the flag: one fresh read of the units section (never
+    the decision's snapshot) must show the citizen still on this
+    job. Raises :class:`_Fail` (precondition) with the distinct
+    "stale suspend (VG-26 race)" text when it does not — the
+    citizen is gone from the section, is idle, is on a different
+    job, or the section is too malformed to tell. Failing closed
+    here is the whole point: the flag must not be written for a
+    job the dwarf has already left, and a failure with this text
+    is never mistaken for a fired suspend.
+    """
+    units = _read_section(client, "units", timeout=timeout)
+    citizens = units.get("citizens") if isinstance(units, dict) else None
+    detail: Optional[str] = None
+    if not isinstance(citizens, list):
+        detail = "the units section has no citizen list to check"
+    else:
+        citizen = next(
+            (c for c in citizens
+             if isinstance(c, dict)
+             and isinstance(c.get("id"), int)
+             and not isinstance(c.get("id"), bool)
+             and c.get("id") == unit), None)
+        if citizen is None:
+            detail = (f"unit #{unit} is no longer in the units "
+                      f"section (gone or dead)")
+        else:
+            current = citizen.get("job")
+            if not isinstance(current, dict):
+                detail = (f"unit #{unit} is idle (no current job)")
+            else:
+                current_id = current.get("id")
+                if (not isinstance(current_id, int)
+                        or isinstance(current_id, bool)):
+                    detail = (f"unit #{unit} has a malformed "
+                              f"current job (no int id)")
+                elif current_id != job_id:
+                    current_type = current.get("type")
+                    current_type = (current_type
+                                    if isinstance(current_type, str)
+                                    else "job")
+                    detail = (f"unit #{unit} is now on "
+                              f"{current_type} job #{current_id}, "
+                              f"not job #{job_id}")
+    if detail is not None:
+        raise _Fail(
+            "precondition",
+            f"stale suspend (VG-26 race): {detail} — the job "
+            f"finished, was cancelled, or the dwarf moved on "
+            f"between the decision and the action; flag NOT "
+            f"written for job #{job_id}; decide again next tick "
+            f"from a fresh state")
+
+
 def _set_job_suspended(client: DFHackClient, job_id: int,
                        suspend: bool,
                        unit: Optional[int] = None,
@@ -1733,10 +1790,30 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
     ``dfhack.job.removeJob`` leaves a zombie listing that poisons
     workshop dispatch (VG-21, proven live 2026-11-30), and a
     manual unlink+delete of a job struct crashed the game once —
-    neither is ever used here. ``unit`` is the citizen the job was
-    suspended for (planner bookkeeping — the resume map keys on
-    it); it is validated and carried in the result detail, never
-    used to find the job.
+    neither is ever used here.
+
+    VG-26 stale race: the decision fires from the planner's
+    collect snapshot, but the job can finish or be cancelled in
+    the gap before this action runs — decision 1512 fired on job
+    #5864 and the suspend failed because the job was already
+    gone. So immediately before writing the flag this action
+    re-verifies, from FRESH reads taken here (never the
+    decision's snapshot), that (a) the job still exists in the
+    world jobs list, and (b) — on suspend only, and only when
+    ``unit`` is given — the dwarf is still on that job (one fresh
+    read of the units section: the citizen's current job id must
+    equal ``job_id``; see :func:`_verify_unit_still_on_job`).
+    Either check failing is a clean precondition failure with the
+    distinct "stale suspend (VG-26 race)" text, and the flag is
+    NOT written — a failed suspend must never be mistaken for a
+    fired one, and the decision retries next tick from fresh
+    state. Resume has no dwarf check: a suspended dwarf is idle
+    by design, so only the job's existence is re-verified.
+    ``unit`` is the citizen the job was suspended for (planner
+    bookkeeping — the resume map keys on it); it is validated and
+    carried in the result detail, and on suspend it is also the
+    re-verification subject. Without a unit there is no dwarf to
+    check, so only the job's existence is verified.
     """
     started = time.monotonic()
     if not isinstance(job_id, int) or isinstance(job_id, bool) \
@@ -1753,9 +1830,15 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
         (j for j in jobs_before.get("list") or []
          if j.get("id") == job_id), None)
     if target_before is None:
-        raise _Fail("precondition",
-                    f"no job #{job_id} in the world jobs list (it "
-                    f"finished or was cancelled)")
+        raise _Fail(
+            "precondition",
+            f"stale {verb} (VG-26 race): no job #{job_id} in the "
+            f"world jobs list (it finished or was cancelled "
+            f"between the decision and the action) — flag NOT "
+            f"written; decide again next tick from a fresh state")
+    if suspend and unit is not None:
+        _verify_unit_still_on_job(client, job_id, unit,
+                                  timeout=timeout)
     before = target_before.get("suspend") is True
     out = _helper_or_fail(client, "act_job_suspend.lua",
                           {"job_id": job_id, "suspend": suspend},
@@ -1805,6 +1888,11 @@ def suspend_job(client: DFHackClient, job_id: int,
     Verification: the flag reads set on the jobs-section re-read.
     The dwarf working the job abandons it and goes idle; the job
     stays listed and can be resumed with :func:`resume_job`.
+    Immediately before writing, the action re-verifies from fresh
+    reads that the job still exists and — when ``unit`` is given —
+    that the dwarf is still on it (VG-26); a stale job or a dwarf
+    who moved on fails cleanly as a precondition with the
+    "stale suspend (VG-26 race)" text and writes nothing.
     """
     return _set_job_suspended(client, job_id, True, unit=unit,
                               timeout=timeout)
@@ -1817,6 +1905,10 @@ def resume_job(client: DFHackClient, job_id: int,
 
     Verification: the flag reads clear on the jobs-section
     re-read. The game re-dispatches the job at the next boundary.
+    Immediately before writing, the action re-verifies from a
+    fresh read that the job still exists (VG-26); there is no
+    dwarf-on-it check on resume — a suspended dwarf is idle by
+    design.
     """
     return _set_job_suspended(client, job_id, False, unit=unit,
                               timeout=timeout)

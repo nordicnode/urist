@@ -335,7 +335,14 @@ NOTES: dict[str, dict[str, Any]] = {
             "zombies poison workshop dispatch). The VG-23 use is "
             "a hungry dwarf mid-PickupEquipment: suspend at hunger "
             "30000 so he goes idle and Eat fires, resume below "
-            "hunger 10000 after the meal.",
+            "hunger 10000 after the meal. VG-29 widens the rule "
+            "to GatherPlants (proven live, ~14000 ticks) and the "
+            "hauling family + StoreItemInStockpile. Immediately "
+            "before writing, the action re-verifies from fresh "
+            "reads that the job still exists and the dwarf is "
+            "still on it (VG-26); a stale job fails cleanly with "
+            "the 'stale suspend (VG-26 race)' text and writes "
+            "nothing.",
         ],
         "example": {"job_id": 5754, "unit": 15196},
     },

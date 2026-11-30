@@ -38,6 +38,23 @@ STATE = {"stocks": {"drink_units": 9, "food_units": 25,
 
 
 class TestDiagnoseOffline(unittest.TestCase):
+    def test_stale_suspend_race_names_the_fix(self):
+        # VG-26: the dwarf-moved-on race text (no "no job" in it)
+        # still gets the layer-4 fix — decide again next tick
+        # from a fresh state, never retry the same id blindly.
+        fix = diagnose.diagnose_failure(
+            "suspend_job",
+            "stale suspend (VG-26 race): unit #1 is now on "
+            "GatherPlants job #5756, not job #5754 — the job "
+            "finished, was cancelled, or the dwarf moved on "
+            "between the decision and the action; flag NOT "
+            "written for job #5754; decide again next tick from "
+            "a fresh state",
+            "precondition", STATE)
+        self.assertIsNotNone(fix)
+        self.assertIn("decide again next tick", fix)
+        self.assertIn("do not retry the same job id", fix)
+
     def test_brew_no_barrels_names_the_fix(self):
         # queue_job takes a JOB_SPECS key (make_barrel), not the
         # df.job_type name (MakeBarrel is a manager-order name).

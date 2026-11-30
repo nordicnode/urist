@@ -13,6 +13,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.survival import (  # noqa: E402
+    EAT_NEVER_SUSPEND_JOBS,
+    EAT_SUSPENDABLE_JOBS,
     HUNGER_EAT_RESUME,
     HUNGER_EAT_SUSPEND,
     days_left,
@@ -393,17 +395,87 @@ class TestEatBoundary(unittest.TestCase):
             [_eat_citizen(hunger=1019, job=_pickup())],
             [_pickup_job()], eat_now=329), [])
 
+    def test_gather_plants_suspends_at_live_hunger(self):
+        # VG-29: GatherPlants jobs are ALSO long — job #5777
+        # lasted ~14000 ticks, Logem was on #5816 at hunger 32091
+        # and #5783 at 39139 — and rule 1e never fired for them.
+        # The widened rule fires at the live hunger numbers.
+        for hunger in (32091, 39139):
+            with self.subTest(hunger=hunger):
+                job = {"type": "GatherPlants", "id": 5816,
+                       "pos": [1, 2, 3]}
+                got = eat_boundary_actions(
+                    [_eat_citizen(hunger=hunger, job=job)],
+                    [{"id": 5816, "type": "GatherPlants",
+                      "pos": [1, 2, 3], "suspend": False}],
+                    eat_now=329)
+                self.assertEqual(len(got), 1)
+                self.assertEqual(got[0]["action"], "suspend_job")
+                self.assertEqual(got[0]["kwargs"],
+                                 {"job_id": 5816, "unit": 1})
+
+    def test_every_suspendable_job_type_fires(self):
+        # The whole VG-29 allowlist fires at hunger >= 30000.
+        for job_type in sorted(EAT_SUSPENDABLE_JOBS):
+            with self.subTest(job_type=job_type):
+                job = {"type": job_type, "id": 99, "pos": [1, 2, 3]}
+                got = eat_boundary_actions(
+                    [_eat_citizen(hunger=35000, job=job)],
+                    [{"id": 99, "type": job_type, "pos": [1, 2, 3],
+                      "suspend": False}],
+                    eat_now=329)
+                self.assertEqual(len(got), 1, job_type)
+                self.assertEqual(got[0]["action"], "suspend_job")
+
+    def test_gather_plants_below_threshold_does_not_fire(self):
+        job = {"type": "GatherPlants", "id": 5816,
+               "pos": [1, 2, 3]}
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=29999, job=job)],
+            [{"id": 5816, "type": "GatherPlants", "pos": [1, 2, 3],
+              "suspend": False}],
+            eat_now=329), [])
+
     def test_need_jobs_never_suspended(self):
         # Eat/Drink/Sleep preempt or serve already (Sleep preempts
         # mid-job, Drink serves at ~26k thirst — VG-18 V11/V15),
         # and short jobs reach a boundary on their own: only the
-        # proven long job is suspended.
-        for job_type in ("Eat", "Drink", "Sleep", "CleanSelf",
-                         "GatherPlants", "Dig"):
+        # allowlisted long jobs are suspended. (GatherPlants used
+        # to be in this list — VG-29 proved it long and moved it
+        # to the allowlist.)
+        for job_type in ("Eat", "Drink", "Drink2", "Sleep",
+                         "CleanSelf", "Dig"):
             with self.subTest(job_type=job_type):
                 job = {"type": job_type, "id": 99, "pos": [1, 2, 3]}
                 self.assertEqual(eat_boundary_actions(
                     [_eat_citizen(hunger=35000, job=job)],
+                    [_pickup_job()], eat_now=329), [])
+
+    def test_hospital_jobs_never_suspended(self):
+        # VG-29: GiveWater / RecoverWounded are survival-adjacent
+        # — the patient they serve may die while the job is
+        # suspended — so they never fire, however hungry the
+        # carrier is.
+        for job_type in ("GiveWater", "RecoverWounded"):
+            with self.subTest(job_type=job_type):
+                job = {"type": job_type, "id": 99, "pos": [1, 2, 3]}
+                self.assertEqual(eat_boundary_actions(
+                    [_eat_citizen(hunger=45000, job=job)],
+                    [_pickup_job()], eat_now=329), [])
+
+    def test_unproven_long_looking_jobs_stay_out(self):
+        # Conservative by design (VG-29): FellTree, Dig,
+        # PlantSeeds, HarvestPlants, ConstructBuilding, Fish and
+        # Hunt look long but have no live evidence of holding a
+        # dwarf past the threshold, so they stay out of the rule
+        # until such evidence exists.
+        for job_type in ("FellTree", "Dig", "PlantSeeds",
+                         "HarvestPlants", "ConstructBuilding",
+                         "Fish", "Hunt", "CustomReaction"):
+            with self.subTest(job_type=job_type):
+                job = {"type": job_type, "id": 99, "pos": [1, 2, 3]}
+                self.assertEqual(eat_boundary_actions(
+                    [_eat_citizen(hunger=45000, job=job)],
                     [_pickup_job()], eat_now=329), [])
 
     def test_idle_citizen_needs_no_suspension(self):
@@ -435,6 +507,36 @@ class TestEatBoundary(unittest.TestCase):
             [_eat_citizen(hunger=35000, job=_pickup(5756))],
             [_pickup_job(), _pickup_job(5756, suspend=True)],
             eat_now=329, eat_suspended={1: 5754}), [])
+
+    def test_dead_band_holds_for_gather_plants(self):
+        # VG-29: the dead band (at most one suspend per hunger
+        # cycle; resume below 10000) is unchanged in shape by the
+        # widening — a GatherPlants job suspended at 35000 gets no
+        # second suspend while still hungry, and resumes once fed.
+        gather = {"type": "GatherPlants", "id": 5816,
+                  "pos": [1, 2, 3]}
+        gather_job = {"id": 5816, "type": "GatherPlants",
+                      "pos": [1, 2, 3], "suspend": True}
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=35000, job=gather)],
+            [gather_job], eat_now=329, eat_suspended={1: 5816}), [])
+        got = eat_boundary_actions(
+            [_eat_citizen(hunger=1019, job=None)],
+            [gather_job], eat_now=329, eat_suspended={1: 5816})
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["action"], "resume_job")
+        self.assertEqual(got[0]["kwargs"],
+                         {"job_id": 5816, "unit": 1})
+
+    def test_never_suspend_set_is_exactly_the_hospital_jobs(self):
+        # The VG-29 OUT decision is structural, not just an
+        # absence from the allowlist: these two are guarded
+        # explicitly so a future allowlist widening cannot sweep
+        # them in.
+        self.assertEqual(EAT_NEVER_SUSPEND_JOBS,
+                         {"GiveWater", "RecoverWounded"})
+        self.assertFalse(
+            EAT_NEVER_SUSPEND_JOBS & EAT_SUSPENDABLE_JOBS)
 
     def test_resume_after_meal(self):
         got = eat_boundary_actions(

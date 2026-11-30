@@ -54,7 +54,7 @@ Lua path already handles with a precise read-back.
 | `manager_order_create`, `manager_order_remove` | Lua (`act_order.lua`) + observe `jobs` section |
 | `build_workshop` | Lua (`act_build.lua`, `probe_site.lua`, `probe_material.lua`) + observe `buildings`/`jobs` sections + RFR pause for the construction wait |
 | `labor_toggle` | Lua (`act_labor.lua`) + observe `units` section |
-| `suspend_job`, `resume_job` | Lua (`act_job_suspend.lua`) + observe `jobs` section |
+| `suspend_job`, `resume_job` | Lua (`act_job_suspend.lua`) + observe `jobs` section (before-read) + observe `units` section (VG-26 dwarf-still-on-it re-verification on suspend) |
 
 ## Error model
 
@@ -204,12 +204,20 @@ untouched, so it can be resumed later. It is NOT a removal:
 workshop dispatch (VG-21, proven live 2026-11-30), and a manual
 unlink+delete of a job struct crashed the game once — neither is
 ever used here. `unit` is planner bookkeeping (the citizen the job
-was suspended for); it is validated and carried in the result, never
-used to find the job.
+was suspended for); it is validated and carried in the result, and
+on suspend it is also the re-verification subject (VG-26 below).
 
 * **Preconditions:** `job_id` is a non-negative int; the job is in
-  the world jobs list (a missing job — finished or cancelled between
-  the before-read and the write — is a precondition failure).
+  the world jobs list. Immediately before writing the flag, the
+  action re-verifies from fresh reads (never the decision's
+  snapshot) that the job still exists and — on suspend, when
+  `unit` is given — that the dwarf is still on it (VG-26: the
+  decision's snapshot can go stale in the planner gap, as decision
+  1512 did on job #5864). A stale job or a dwarf who moved on is
+  a clean precondition failure with the distinct "stale suspend
+  (VG-26 race)" text and writes nothing; the decision retries next
+  tick from fresh state. Resume re-verifies only the job's
+  existence (a suspended dwarf is idle by design).
 * **Postcondition:** the flag reads as set (suspend) / clear
   (resume) in the observe `jobs` section on re-read; a flag that
   did not move, or a job that vanished on re-read, is a

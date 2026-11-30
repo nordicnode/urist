@@ -1042,26 +1042,29 @@ def decide(state: dict[str, Any],
                 "log", {"message": _why},
                 goal_key="needs:no-able-worker"))
 
-    # -- 1e. Survival: eat boundary (VG-23) -------------------------
+    # -- 1e. Survival: eat boundary (VG-23, widened VG-29) ----------
     # Eat fires ONLY at job boundaries (VG-18: Logem starved to
     # berserk at hunger 50885 across a PickupEquipment chain, but
     # ate at once when idle at ~39.7k) — so a hungry dwarf stuck
     # mid-long-job never gets a boundary in time. This rule
-    # CREATES one: it suspends his current PickupEquipment job
-    # once hunger crosses the safety line (survival
-    # .HUNGER_EAT_SUSPEND, 30000 — well below the ~39.7k eat
-    # threshold and the 50885 berserk point), so he goes idle and
-    # Eat fires; after the meal it resumes the job (the Planner
-    # holds the unit -> job map and threads it in as
-    # ``eat_suspended`` — decide() cannot tell our suspension
-    # from the game's from state alone, so without the map there
-    # is no resume decision). Only PickupEquipment is suspended:
-    # it is the one job type proven live to hold a dwarf past the
-    # threshold (~5000 ticks per job, chained); need jobs
-    # (Eat/Drink/Sleep) and short jobs are never suspended, and
-    # the rule does not fire without food in stock, for an insane
-    # citizen, or when the last dwarf is insane (1d2 above —
-    # food cannot save a dwarf who will not eat).
+    # CREATES one: it suspends his current long job once hunger
+    # crosses the safety line (survival.HUNGER_EAT_SUSPEND, 30000
+    # — well below the ~39.7k eat threshold and the 50885 berserk
+    # point), so he goes idle and Eat fires; after the meal it
+    # resumes the job (the Planner holds the unit -> job map and
+    # threads it in as ``eat_suspended`` — decide() cannot tell
+    # our suspension from the game's from state alone, so without
+    # the map there is no resume decision). Suspended types are
+    # the VG-29 allowlist (survival.EAT_SUSPENDABLE_JOBS):
+    # PickupEquipment (proven live, ~5000 ticks per job, chained)
+    # and GatherPlants (proven live, ~14000 ticks — VG-29), plus
+    # the hauling family and StoreItemInStockpile (pure
+    # walk-carry-drop, trivially resumable); need jobs
+    # (Eat/Drink/Drink2/Sleep) and hospital jobs (GiveWater/
+    # RecoverWounded) are never suspended, and the rule does not
+    # fire without food in stock, for an insane citizen, or when
+    # the last dwarf is insane (1d2 above — food cannot save a
+    # dwarf who will not eat).
     if not _last_dwarf_insane:
         from .survival import eat_boundary_actions
         for _eb in eat_boundary_actions(

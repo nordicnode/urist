@@ -10,7 +10,9 @@ This wrapper owns the whole sequence:
   2. Run the reload command (reload_fort.py --exact for main,
      reload_scratch.py for scratch), which launches ./dfhack, loads
      the save, and verifies the pause. A nonzero reload exits this
-     wrapper nonzero, so systemd restarts it (Restart=on-failure).
+     wrapper with the reload's own exit code, so systemd restarts
+     it (Restart=on-failure) — except exit 2 (missing save), which
+     RestartPreventExitStatus=2 keeps from restarting (H3).
   3. Find the DF pid by scanning /proc for a Dwarf_Fortress process
      whose cwd is the target dir, then notify systemd ready
      (Type=notify: units ordered After= this one only start once the
@@ -226,7 +228,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"run_df[{args.name}]: reload failed "
               f"(exit {proc.returncode}); exiting for restart",
               flush=True)
-        return 1
+        # Propagate the reload's own exit code — do not collapse it
+        # to 1. systemd's RestartPreventExitStatus=2 on the DF units
+        # relies on the missing-save exit 2 reaching it, so a
+        # missing save fails the unit at once instead of burning
+        # the restart burst (H3, 2026-11-30). A reload killed by a
+        # signal has a negative returncode; that is not a reload
+        # exit code, so it still exits 1.
+        return proc.returncode if proc.returncode > 0 else 1
 
     # 3. Find the DF this reload launched, then report ready.
     pid = None

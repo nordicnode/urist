@@ -176,6 +176,49 @@ class TestWrapperExitCodes(unittest.TestCase):
             self.assertEqual(r.returncode, 1)
             self.assertIn("reload failed", r.stdout)
 
+    def _run_wrapper(self, reload_cmd):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            df_dir = Path(d) / "df"
+            df_dir.mkdir()
+            return subprocess.run(
+                [sys.executable,
+                 str(Path(__file__).resolve().parent.parent
+                     / "scripts" / "supervisor" / "run_df.py"),
+                 "--df-dir", str(df_dir), "--display", ":99",
+                 "--reload-cmd", reload_cmd, "--name", "test"],
+                capture_output=True, text=True, timeout=60)
+
+    def test_missing_save_exit_two_propagates(self):
+        # H3: reload_fort exits 2 on a missing --exact save; the
+        # wrapper must pass that code through so systemd's
+        # RestartPreventExitStatus=2 can fail the unit at once
+        # instead of burning the restart burst.
+        r = self._run_wrapper(
+            f"{sys.executable} -c \"import sys; sys.exit(2)\"")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("reload failed (exit 2)", r.stdout)
+
+    def test_guard_two_exit_three_propagates(self):
+        # Propagation is general, not special-cased to 2: a GUARD 2
+        # refusal (exit 3) also reaches systemd unchanged.
+        r = self._run_wrapper(
+            f"{sys.executable} -c \"import sys; sys.exit(3)\"")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("reload failed (exit 3)", r.stdout)
+
+
+class TestDfUnitPreflightConfig(unittest.TestCase):
+    """H3: both DF units must not restart on a missing-save exit 2."""
+
+    def test_units_prevent_restart_on_exit_two(self):
+        systemd = (Path(__file__).resolve().parent.parent / "systemd")
+        for unit in ("urist-df-main.service",
+                     "urist-df-scratch.service"):
+            text = (systemd / unit).read_text()
+            self.assertIn("RestartPreventExitStatus=2", text,
+                          f"{unit} is missing RestartPreventExitStatus=2")
+
 
 if __name__ == "__main__":
     unittest.main()

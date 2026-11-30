@@ -38,6 +38,12 @@ Environment=HOME=/home/hatch
 WorkingDirectory=/home/hatch/workspace/df-agent-harness
 ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/supervisor/run_df.py --df-dir /home/hatch/workspace/df-agent-harness/third_party/df_47_05 --display :99 --reload-cmd "/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/reload_fort.py region2-00125-04-12 --exact" --name main
 Restart=on-failure
+# H3: a missing save exits 2 (reload_fort pre-flight) and must NOT
+# burn the restart burst — the unit fails at once, loudly, instead
+# of relaunching 22 times against a save that does not exist
+# (2026-11-30). run_df propagates the reload's exit code so the 2
+# reaches systemd.
+RestartPreventExitStatus=2
 RestartSec=15
 TimeoutStartSec=600
 TimeoutStopSec=30

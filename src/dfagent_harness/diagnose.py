@@ -127,6 +127,16 @@ def diagnose_failure(action: str, reason: str,
         if "tree" in reason_l or "no " in reason_l:
             return ("Fix: pick a different area — there is no tree "
                     "here. Use the slice (/v1/slice) to find one.")
+    # VG-23: suspend/resume a job by id. A job that finished or
+    # was cancelled between the before-read and the write is gone:
+    # decide again next tick from a fresh state, never retry the
+    # same id blindly.
+    if action_l in ("suspend_job", "resume_job"):
+        if "no job" in reason_l:
+            return ("Fix: the job finished, was cancelled, or was "
+                    "never there — decide again next tick from a "
+                    "fresh state; do not retry the same job id "
+                    "blindly.")
     # A timeout / verification failure with no recognised cause:
     # say what to do (re-read state, do not blindly retry).
     if error_kind in ("timeout", "verification"):

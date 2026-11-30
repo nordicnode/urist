@@ -83,6 +83,8 @@ __all__ = [
     "build_workshop",
     "labor_toggle",
     "queue_job",
+    "suspend_job",
+    "resume_job",
     "build_farm_plot",
     "set_farm_crop",
     "build_furniture",
@@ -1697,6 +1699,109 @@ def queue_job(client: DFHackClient, building_id: int, job: str,
         took_ms=took_ms, detail=base)
 
 
+def _set_job_suspended(client: DFHackClient, job_id: int,
+                       suspend: bool,
+                       unit: Optional[int] = None,
+                       timeout: float = 30.0) -> ActionResult:
+    """Set a job's suspend flag (``job.flags.suspend``) and verify
+    it on re-read — the shared body of :func:`suspend_job` and
+    :func:`resume_job` (VG-23).
+
+    Suspending is the harness's established way to stop a job: the
+    dwarf abandons it and goes idle, and the job itself is
+    untouched, so it can be resumed later. It is NOT a removal:
+    ``dfhack.job.removeJob`` leaves a zombie listing that poisons
+    workshop dispatch (VG-21, proven live 2026-11-30), and a
+    manual unlink+delete of a job struct crashed the game once —
+    neither is ever used here. ``unit`` is the citizen the job was
+    suspended for (planner bookkeeping — the resume map keys on
+    it); it is validated and carried in the result detail, never
+    used to find the job.
+    """
+    started = time.monotonic()
+    if not isinstance(job_id, int) or isinstance(job_id, bool) \
+            or job_id < 0:
+        raise _Fail("precondition",
+                    f"job_id must be a non-negative int, got {job_id!r}")
+    if unit is not None and (not isinstance(unit, int)
+                             or isinstance(unit, bool)):
+        raise _Fail("precondition",
+                    f"unit must be an int or None, got {unit!r}")
+    verb = "suspend" if suspend else "resume"
+    jobs_before = _read_section(client, "jobs", timeout=timeout)
+    target_before = next(
+        (j for j in jobs_before.get("list") or []
+         if j.get("id") == job_id), None)
+    if target_before is None:
+        raise _Fail("precondition",
+                    f"no job #{job_id} in the world jobs list (it "
+                    f"finished or was cancelled)")
+    before = target_before.get("suspend") is True
+    out = _helper_or_fail(client, "act_job_suspend.lua",
+                          {"job_id": job_id, "suspend": suspend},
+                          timeout=timeout)
+    after = _read_section(client, "jobs", timeout=timeout)
+    target_after = next(
+        (j for j in after.get("list") or [] if j.get("id") == job_id),
+        None)
+    took_ms = round((time.monotonic() - started) * 1000)
+    base = {"job_id": job_id,
+            "job_type": out.get("job_type")
+            or target_before.get("type"),
+            "suspend": suspend, "unit": unit}
+    if target_after is None:
+        return ActionResult(
+            ok=False, action=("suspend_job" if suspend
+                              else "resume_job"),
+            before={"suspend": before}, after={"suspend": None},
+            reason=(f"job #{job_id} vanished from the world jobs "
+                    f"list on re-read after {verb}"),
+            error_kind="verification", took_ms=took_ms, detail=base)
+    after_flag = target_after.get("suspend") is True
+    if after_flag != suspend:
+        return ActionResult(
+            ok=False, action=("suspend_job" if suspend
+                              else "resume_job"),
+            before={"suspend": before},
+            after={"suspend": after_flag},
+            reason=(f"job #{job_id} not verified: wanted suspend "
+                    f"{'set' if suspend else 'clear'}, observed "
+                    f"{'set' if after_flag else 'clear'}"),
+            error_kind="verification", took_ms=took_ms, detail=base)
+    return ActionResult(
+        ok=True, action=("suspend_job" if suspend else "resume_job"),
+        before={"suspend": before}, after={"suspend": after_flag},
+        reason=(f"job #{job_id} ({base['job_type']}) "
+                f"{'suspended' if suspend else 'resumed'}"
+                + (f" for unit #{unit}" if unit is not None else "")),
+        took_ms=took_ms, detail=base)
+
+
+def suspend_job(client: DFHackClient, job_id: int,
+                unit: Optional[int] = None,
+                timeout: float = 30.0) -> ActionResult:
+    """Suspend a job by id (set ``job.flags.suspend``).
+
+    Verification: the flag reads set on the jobs-section re-read.
+    The dwarf working the job abandons it and goes idle; the job
+    stays listed and can be resumed with :func:`resume_job`.
+    """
+    return _set_job_suspended(client, job_id, True, unit=unit,
+                              timeout=timeout)
+
+
+def resume_job(client: DFHackClient, job_id: int,
+               unit: Optional[int] = None,
+               timeout: float = 30.0) -> ActionResult:
+    """Resume a suspended job by id (clear ``job.flags.suspend``).
+
+    Verification: the flag reads clear on the jobs-section
+    re-read. The game re-dispatches the job at the next boundary.
+    """
+    return _set_job_suspended(client, job_id, False, unit=unit,
+                              timeout=timeout)
+
+
 def build_farm_plot(client: DFHackClient, x: int, y: int, z: int,
                     width: int = 3, height: int = 3,
                     build_timeout: float = DEFAULT_BUILD_TIMEOUT,
@@ -2480,6 +2585,8 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "build_trap": build_trap,
     "labor_toggle": labor_toggle,
     "queue_job": queue_job,
+    "suspend_job": suspend_job,
+    "resume_job": resume_job,
     "build_farm_plot": build_farm_plot,
     "set_farm_crop": set_farm_crop,
     "build_furniture": build_furniture,

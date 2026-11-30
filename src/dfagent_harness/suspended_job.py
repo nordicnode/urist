@@ -126,10 +126,9 @@ choice, to be confirmed live by the coordinator):
 * The daemon calls ``observe`` once per snapshot; the tick is the
   ageing clock. A tick that goes backwards (a reload) rebases the
   first-seen tick instead of reporting a huge pending time.
-* There is currently no harness action to unsuspend a job. The
-  ``suspended`` suggestion says so and names the workaround
-  (cancel and re-queue); adding an unsuspend action is the
-  coordinator's call at merge time.
+* There is now a harness action to unsuspend a job (VG-23):
+  ``resume_job`` (actions.py, act_job_suspend.lua with
+  suspend=false). The ``suspended`` suggestion names it.
 """
 
 from __future__ import annotations
@@ -420,17 +419,18 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
                 f"{job.get('pos')} is suspended — a suspended "
                 "construction is usually 'Could not find path': no "
                 "dwarf can reach the site.",
-                "Cancel the job and rebuild where a dwarf can reach "
-                "it (a floor to stand on, a reachable area). There "
-                "is no harness action to unsuspend a job yet.")
+                f"Resume the job once a path exists (action "
+                f"resume_job, job {job_id} — unsuspend), or cancel "
+                f"it and rebuild where a dwarf can reach it (a "
+                f"floor to stand on, a reachable area).")
         return verdict(
             "suspended",
             f"Job {job_id} ({job_type}"
             f"{' / ' + reaction if reaction else ''}) is suspended "
             f"after {pending_ticks} ticks — a suspended job never "
             "runs until it is resumed.",
-            "Resume the job, or cancel it and re-queue it. There is "
-            "no harness action to unsuspend a job yet.")
+            f"Resume the job (action resume_job, job {job_id} — "
+            f"unsuspend it), or cancel it and re-queue it.")
 
     # Worker gone: a known worker id with no citizen carrying it.
     if worker_id is not None:

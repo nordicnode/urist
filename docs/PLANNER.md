@@ -53,6 +53,23 @@ that could unblock it.
 - Food ≤15 (warn, or 1× citizens if larger) with a kitchen and no
   meal queued: cook 2.
 
+### Needs: eat boundary (VG-23)
+- Eat fires ONLY at job boundaries (VG-18: Logem starved to berserk
+  at hunger 50885 across a PickupEquipment chain, but ate at once
+  when idle at ~39.7k). A hungry dwarf mid-long-job never gets a
+  boundary in time, so rule 1e creates one: a sane citizen at hunger
+  ≥30000 whose current job is PickupEquipment (the only type proven
+  live to hold a dwarf past the threshold, ~5000 ticks per job,
+  chained) is suspended (priority 1, `suspend_job`) when food is in
+  stock, so he goes idle and Eat fires; once hunger is back below
+  10000 after the meal the job is resumed (priority 2,
+  `resume_job`). Never fires for an idle citizen, a need job
+  (Eat/Drink/Sleep — Sleep preempts mid-job, Drink serves readily),
+  any other job type, without food in stock, or for an insane
+  citizen / when the last dwarf is insane. The Planner holds the
+  unit → job resume map; a daemon restart loses it (the R2-3
+  diagnosis names the `resume_job` action for the orphaned job).
+
 ### Needs: distress
 - A citizen past a distress line (starving / dehydrated / exhausted /
   wounded / stressed) logs a priority-1 `needs:distress` decision

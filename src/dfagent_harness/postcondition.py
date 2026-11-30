@@ -988,6 +988,49 @@ def _check_queue_job(kwargs: dict[str, Any],
         f"(delta {delta})")
 
 
+def _check_job_suspended(kwargs: dict[str, Any],
+                         before: dict[str, Any],
+                         after: dict[str, Any],
+                         want: bool) -> Verdict:
+    """Shared body of the suspend/resume checks (VG-23): the job's
+    suspend flag in state_after must read as wanted. The before
+    state is not needed — like labor_toggle, the check is "the
+    flag is set/clear after", so an already-suspended job counts
+    as a pass for suspend_job (the action is idempotent)."""
+    job_id = _require_int(kwargs, "job_id")
+    job_list = _job_list(after)
+    if job_list is None:
+        return _cannot("state_after has no jobs section")
+    job = next((j for j in job_list if j.get("id") == job_id), None)
+    if job is None:
+        return _cannot(
+            f"job #{job_id} is not in state_after's jobs list — "
+            f"it finished or was cancelled, so the flag cannot "
+            f"be shown")
+    flag = job.get("suspend") is True
+    verb = "suspended" if want else "resumed"
+    if flag == want:
+        return _pass(
+            f"job #{job_id} ({job.get('type')}) is {verb} in "
+            f"state_after")
+    return _fail(
+        f"job #{job_id} ({job.get('type')}): wanted suspend "
+        f"{'set' if want else 'clear'}, observed "
+        f"{'set' if flag else 'clear'} in state_after")
+
+
+def _check_suspend_job(kwargs: dict[str, Any],
+                       before: dict[str, Any],
+                       after: dict[str, Any]) -> Verdict:
+    return _check_job_suspended(kwargs, before, after, True)
+
+
+def _check_resume_job(kwargs: dict[str, Any],
+                      before: dict[str, Any],
+                      after: dict[str, Any]) -> Verdict:
+    return _check_job_suspended(kwargs, before, after, False)
+
+
 # -- composed tasks -----------------------------------------------------------
 
 
@@ -1231,6 +1274,8 @@ _CHECKS: dict[str, Any] = {
     "build_trap": _check_build_trap,
     "labor_toggle": _check_labor_toggle,
     "queue_job": _check_queue_job,
+    "suspend_job": _check_suspend_job,
+    "resume_job": _check_resume_job,
     "build_farm_plot": _check_build_farm_plot,
     "set_farm_crop": _check_set_farm_crop,
     "build_furniture": _check_build_furniture,

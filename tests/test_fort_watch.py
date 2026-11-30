@@ -551,7 +551,10 @@ class TestCrashTriggerPoll(unittest.TestCase):
                    or True,
                    http_get=get, http_post=post)
         state = fw.poll_once(ctx)
-        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT])
+        # VG-10b: the crash path restarts the DF unit AND the
+        # daemon unit, in that order, before waiting on health.
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT])
         self.assertEqual(state.resurrections, 1)
         # Restored from the NEWEST dated backup, into the base.
         self.assertEqual(
@@ -565,7 +568,7 @@ class TestCrashTriggerPoll(unittest.TestCase):
         self.assertIsNone(cont.pending_crash)
         # Second poll: handled, no second restart.
         state = fw.poll_once(ctx)
-        self.assertEqual(len(restarts), 1)
+        self.assertEqual(len(restarts), 2)
         self.assertEqual(state.resurrections, 1)
 
     def test_sustained_absent_under_active_unit_fires(self):
@@ -585,7 +588,8 @@ class TestCrashTriggerPoll(unittest.TestCase):
         # One poll interval later, DF still absent: sustained.
         ctx._clock[0] += fr.POLL_INTERVAL_S
         state = fw.poll_once(ctx)
-        self.assertEqual(len(restarts), 1)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT])
         self.assertEqual(state.resurrections, 1)
 
     def test_deliberate_stop_never_resurrects(self):
@@ -751,13 +755,19 @@ class TestCrashTriggerPoll(unittest.TestCase):
                        200, {"df_reachable": False}),
                    http_post=lambda *a, **k: (404, None))
         state = fw.poll_once(ctx)
-        self.assertEqual(len(restarts), 1)
+        # VG-10b: the retry restarts the DF unit and the daemon
+        # unit (the daemon start is what failed last time).
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT])
         self.assertEqual(state.resurrections, 1)
         # After the backoff the retry restarts only: still one
         # aside folder, still one resurrection.
         ctx._clock[0] += fr.RETRY_BACKOFF_S + 1
         state = fw.poll_once(ctx)
-        self.assertEqual(len(restarts), 2)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT,
+                                   fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT])
         self.assertEqual(state.resurrections, 1)
         self.assertEqual(len(list(save_dir.glob(f"{SAVE}-dead-*"))),
                          1)
@@ -780,7 +790,8 @@ class TestCrashTriggerPoll(unittest.TestCase):
                    or True,
                    http_get=get, http_post=_post)
         state = fw.poll_once(ctx)
-        self.assertEqual(len(restarts), 1)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT])
         self.assertEqual(state.resurrections, 1)
         # The loop was NOT resumed (the fort stays paused) and
         # the failure is journaled.
@@ -788,7 +799,7 @@ class TestCrashTriggerPoll(unittest.TestCase):
         self.assertIn(fr.JOURNAL_FAILED, _journal_kinds(db))
         # Marked handled: no restore loop on the next poll.
         state = fw.poll_once(ctx)
-        self.assertEqual(len(restarts), 1)
+        self.assertEqual(len(restarts), 2)
         self.assertEqual(state.resurrections, 1)
 
     def test_unpaused_after_restore_is_a_guard_failure(self):
@@ -851,7 +862,12 @@ class TestCrashTriggerPoll(unittest.TestCase):
                    restarter=_restarter,
                    http_get=get, http_post=post)
         state = fw.poll_once(ctx)
-        self.assertEqual(len(calls), 2)
+        # VG-10b: the blind game_over restart touches the DF
+        # unit only; the crash restore that follows restarts
+        # the DF unit AND the daemon unit.
+        self.assertEqual(calls, [fr.DEFAULT_DF_UNIT,
+                                 fr.DEFAULT_DF_UNIT,
+                                 fw.DEFAULT_DAEMON_UNIT])
         self.assertEqual(state.resurrections, 1)  # not 2
         self.assertEqual(state.last_handled_event_id, 2)
         self.assertIsNone(state.pending_event_id)
@@ -909,6 +925,211 @@ class TestCrashTriggerPoll(unittest.TestCase):
         self.assertEqual(crash["newest_backup"],
                          f"{SAVE}-00129-07-03")
         self.assertEqual(crash["df_unit_state"], "failed")
+        # VG-10b: the crash block also reports the daemon unit
+        # state (the fake returns "failed" for every unit).
+        self.assertEqual(crash["daemon_unit_state"], "failed")
+
+
+class TestDaemonRestartVG10b(unittest.TestCase):
+    """VG-10b: the crash path restarts the daemon explicitly,
+    and a daemon-start failure retries while df-main is active
+    and the daemon is down."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    @staticmethod
+    def _unit_states(states):
+        """unit_state fake dispatching on the unit name."""
+        def _state(unit):
+            return states.get(unit, "active")
+        return _state
+
+    def test_crash_restart_starts_daemon_after_df_main(self):
+        db = _live_journal(self.tmp)
+        df_dir, save_dir = _make_save_tree(self.tmp)
+        _seed_state(self.tmp)
+        get, post = _healthy_http()
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=self._unit_states(
+                       {fr.DEFAULT_DF_UNIT: "failed",
+                        fw.DEFAULT_DAEMON_UNIT: "inactive"}),
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True,
+                   http_get=get, http_post=post)
+        state = fw.poll_once(ctx)
+        # (a) DF first, daemon second, before any health wait.
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT])
+        self.assertEqual(state.resurrections, 1)
+        self.assertIsNone(_load_continuity(self.tmp).pending_crash)
+
+    def test_custom_daemon_unit_name_is_used(self):
+        db = _live_journal(self.tmp)
+        df_dir, save_dir = _make_save_tree(self.tmp)
+        _seed_state(self.tmp)
+        get, post = _healthy_http()
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   daemon_unit="custom-daemon.service",
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True,
+                   http_get=get, http_post=post)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                   "custom-daemon.service"])
+        self.assertEqual(state.resurrections, 1)
+
+    def test_daemon_already_running_is_restarted_idempotently(self):
+        # (c) The daemon reports active (stale-running) and the
+        # crash path still issues its restart: `systemctl
+        # restart` is idempotent, and skipping it would leave a
+        # daemon holding a stale RPC connection.
+        db = _live_journal(self.tmp)
+        df_dir, save_dir = _make_save_tree(self.tmp)
+        _seed_state(self.tmp)
+        get, post = _healthy_http()
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=self._unit_states(
+                       {fr.DEFAULT_DF_UNIT: "failed",
+                        fw.DEFAULT_DAEMON_UNIT: "active"}),
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True,
+                   http_get=get, http_post=post)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT])
+        self.assertEqual(state.resurrections, 1)
+        self.assertIsNone(_load_continuity(self.tmp).pending_crash)
+
+    def test_daemon_start_failure_retries_while_df_active(self):
+        # (b) The df restart succeeds but the daemon start
+        # fails: a pending crash is recorded, and the retry
+        # fires while df-main is ACTIVE and the daemon is down
+        # (Branch A extension) — no re-restore, no recount.
+        db = _live_journal(self.tmp)
+        df_dir, save_dir = _make_save_tree(self.tmp)
+        _seed_state(self.tmp)
+        get, post = _healthy_http()
+        restarts = []
+        daemon_ok = [False]
+        states = {fr.DEFAULT_DF_UNIT: "failed",
+                  fw.DEFAULT_DAEMON_UNIT: "inactive"}
+        alive = [False]
+
+        def _restarter(unit):
+            restarts.append(unit)
+            if unit == fw.DEFAULT_DAEMON_UNIT:
+                return daemon_ok[0]
+            return True
+
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=self._unit_states(states),
+                   df_alive=lambda: alive[0],
+                   restarter=_restarter,
+                   http_get=get, http_post=post)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT])
+        self.assertEqual(state.resurrections, 1)
+        cont = _load_continuity(self.tmp)
+        self.assertIsNotNone(cont.pending_crash)
+        self.assertEqual(cont.pending_crash["restored_backup"],
+                         f"{SAVE}-00129-07-03")
+        self.assertIn(fr.JOURNAL_FAILED, _journal_kinds(db))
+        # Within the backoff: no retry even though df-main is
+        # now active and the daemon is down.
+        states[fr.DEFAULT_DF_UNIT] = "active"
+        alive[0] = True
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 2)
+        # After the backoff: Branch A fires on df active +
+        # daemon down; the restore is NOT repeated (one aside
+        # folder) and the count stays 1.
+        daemon_ok[0] = True
+        ctx._clock[0] += fr.RETRY_BACKOFF_S + 1
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT,
+                                   fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT])
+        self.assertEqual(state.resurrections, 1)
+        self.assertEqual(len(list(save_dir.glob(f"{SAVE}-dead-*"))),
+                         1)
+        self.assertIsNone(_load_continuity(self.tmp).pending_crash)
+        self.assertEqual(
+            (save_dir / SAVE / "world.sav").read_bytes(),
+            b"new-backup")
+
+    def test_deliberate_stop_after_pending_crash_never_fires(self):
+        # (d) A pending crash exists (df restart failed), then
+        # the whole stack is deliberately stopped: df-main
+        # inactive, daemon inactive. Branch A must still never
+        # fire — the deliberate-stop distinction survives the
+        # VG-10b extension.
+        db = _live_journal(self.tmp)
+        df_dir, save_dir = _make_save_tree(self.tmp)
+        _seed_state(self.tmp)
+        restarts = []
+        states = {fr.DEFAULT_DF_UNIT: "failed",
+                  fw.DEFAULT_DAEMON_UNIT: "inactive"}
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=self._unit_states(states),
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or False)
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 1)
+        self.assertEqual(state.resurrections, 1)
+        self.assertIsNotNone(_load_continuity(self.tmp).pending_crash)
+        states[fr.DEFAULT_DF_UNIT] = "inactive"
+        ctx._clock[0] += fr.RETRY_BACKOFF_S + 1
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 1)
+        self.assertEqual(state.resurrections, 1)
+
+    def test_game_over_path_does_not_restart_daemon(self):
+        # (e) The game_over path is unchanged: the daemon is
+        # alive there, so only the DF unit is restarted.
+        db = _make_journal(self.tmp, [
+            (NOW, 2000, "game_over", "old fall")])
+        df_dir, save_dir = _make_save_tree(self.tmp)
+        get, post = _healthy_http()
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True,
+                   http_get=get, http_post=post)
+        fw.poll_once(ctx)  # baseline
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "INSERT INTO daemon_events (at, tick, kind, detail) "
+            "VALUES (?, ?, ?, ?)",
+            (NOW + 1, 2100, "game_over", "new fall"))
+        conn.commit()
+        conn.close()
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT])
+        self.assertEqual(state.resurrections, 1)
+        self.assertEqual(state.last_handled_event_id, 2)
+
+    def test_daemon_unit_cli_option(self):
+        ap = fw.build_parser()
+        args = ap.parse_args(["--save", SAVE, "run"])
+        self.assertEqual(args.daemon_unit, fw.DEFAULT_DAEMON_UNIT)
+        args = ap.parse_args(["--daemon-unit", "custom.service",
+                              "--save", SAVE, "run"])
+        self.assertEqual(args.daemon_unit, "custom.service")
 
 
 class TestVerifyPostRestoreGuards(unittest.TestCase):

@@ -65,6 +65,21 @@ paused; drink >= 10) before declaring success. A deliberate
 so it never fires. The N=3 resurrection guard is shared with
 the ``game_over`` path: both paths count against the same
 ``ResurrectionState``.
+
+Second fix (VG-10b): the crash path also restarts
+``urist-daemon.service`` explicitly, after the df-main restart
+and before waiting for daemon health — the daemon does NOT
+auto-start when df-main restarts (proven live 2026-11-29:
+df-main came up 23:32:58 UTC, the daemon only at 23:33:26 via a
+manual ``systemctl start urist-daemon.service``), despite the
+comment in ``urist-daemon.service`` claiming systemd "restarts
+it fresh once the DF is reloaded". Without this, gate 1
+(daemon health) times out and the recovery fails. A daemon-start
+failure leaves a pending crash, and the restart-only retry
+(Branch A) now also fires when df-main is active and the daemon
+is down — not only when df-main is failed. The daemon restart
+is a restart, not a start, so it is idempotent whether the
+daemon is down or stale-running.
 """
 
 from __future__ import annotations
@@ -105,6 +120,11 @@ except Exception:  # noqa: BLE001 - optional, degrades gracefully
     _run_df = None
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8765"
+#: Daemon unit, restarted explicitly by the crash path (VG-10b).
+#: The daemon does NOT auto-start on a df-main restart — proven
+#: live 2026-11-29 — so the watcher restarts it itself rather
+#: than trusting the (wrong) comment in urist-daemon.service.
+DEFAULT_DAEMON_UNIT = "urist-daemon.service"
 DEFAULT_RELOAD_REQUEST = (
     Path.home() / ".config" / "df-agent-harness" / "reload-request")
 
@@ -164,6 +184,7 @@ class WatchContext:
     state_dir: Path
     save: str
     df_unit: str = fr.DEFAULT_DF_UNIT
+    daemon_unit: str = DEFAULT_DAEMON_UNIT
     base_url: str = DEFAULT_BASE_URL
     poll_interval: float = fr.POLL_INTERVAL_S
     reload_request: Path = DEFAULT_RELOAD_REQUEST
@@ -1033,14 +1054,16 @@ def detect_crash(ctx: WatchContext, state: fr.ResurrectionState,
     hold, else None:
 
     A. Restart-only retry of a pending resurrection whose
-       restore already landed: the unit is still ``failed``,
-       the backoff has elapsed, and the base folder is still
-       the restored copy (its ``world.sav`` stat matches the
-       one recorded at restore time). The fresh-crash trigger
-       below cannot see this case — the restore consumed it
-       (the base is loadable now) — so without this branch a
-       failed restart/recovery after a successful restore
-       would never be retried.
+       restore already landed: the unit is still ``failed`` —
+       or (VG-10b) df-main is active/activating while the
+       daemon is down, which is what a failed daemon start
+       leaves behind — the backoff has elapsed, and the base
+       folder is still the restored copy (its ``world.sav``
+       stat matches the one recorded at restore time). The
+       fresh-crash trigger below cannot see this case — the
+       restore consumed it (the base is loadable now) — so
+       without this branch a failed restart/recovery after a
+       successful restore would never be retried.
     B. Fresh crash: death evidence (unit ``failed``, or DF
        absent for a full poll interval under an
        active/activating unit) PLUS the base save
@@ -1077,11 +1100,25 @@ def detect_crash(ctx: WatchContext, state: fr.ResurrectionState,
     if pending is not None and pending.get("restored_backup"):
         # Branch A: the restore landed; only the restart or
         # the recovery failed. Retry the restart alone, after
-        # the backoff, only while the unit is still failed and
-        # the base is still our restored copy.
+        # the backoff, only while the unit is still failed —
+        # or (VG-10b) df-main is up but the daemon is down,
+        # which is exactly what a failed daemon start leaves
+        # behind: the df restart succeeded, the daemon start
+        # did not, and gate 1 (daemon health) timed out. The
+        # base must still be our restored copy in both cases.
+        # A deliberate stop leaves df-main inactive with NO
+        # pending restore, so it can never match this branch
+        # (and an inactive df-main matches neither arm here).
         if now - pending["last_attempt_at"] < fr.RETRY_BACKOFF_S:
             return None
-        if unit == "failed" and _base_is_restored_copy(
+        daemon_down = False
+        if unit in ("active", "activating"):
+            try:
+                daemon_state = ctx.unit_state(ctx.daemon_unit)
+            except Exception:  # noqa: BLE001 - unknown daemon state
+                daemon_state = None
+            daemon_down = daemon_state in ("inactive", "failed")
+        if (unit == "failed" or daemon_down) and _base_is_restored_copy(
                 ctx.save_dir, ctx.save, pending):
             return {"signature": pending["signature"],
                     "backup": pending["restored_backup"],
@@ -1141,12 +1178,14 @@ def handle_crash(ctx: WatchContext, state: fr.ResurrectionState,
     Order (the proven manual pattern, automated): journal the
     intent, preserve crash evidence, restore the base folder
     from the newest dated backup, ``reset-failed`` the unit,
-    restart it, then verify the recovery INCLUDING the
-    post-restore guards (paused; drink floor) before resuming
-    the loop. A guard failure leaves the fort paused and the
-    crash handled (no retry — the same backup would fail the
-    same guard); any other failure records a pending crash for
-    a retry after the backoff, without counting again."""
+    restart it, restart the daemon unit explicitly (VG-10b —
+    it does not auto-start on a df-main restart), then verify
+    the recovery INCLUDING the post-restore guards (paused;
+    drink floor) before resuming the loop. A guard failure
+    leaves the fort paused and the crash handled (no retry —
+    the same backup would fail the same guard); any other
+    failure records a pending crash for a retry after the
+    backoff, without counting again."""
     now = ctx.now()
     signature = crash["signature"]
     handled = replace(
@@ -1263,6 +1302,31 @@ def handle_crash(ctx: WatchContext, state: fr.ResurrectionState,
             f"resurrection of save {state.save} after DF-death "
             f"crash {signature}: systemctl restart "
             f"{ctx.df_unit} failed; retrying after backoff, "
+            f"count stays {new_state.resurrections}/"
+            f"{fr.MAX_RESURRECTIONS}")
+        return new_state, pending
+    # VG-10b: the daemon does NOT auto-start when df-main
+    # restarts (proven live 2026-11-29: df-main up 23:32:58
+    # UTC, the daemon only at 23:33:26 via a manual start),
+    # despite the comment in urist-daemon.service claiming
+    # otherwise. Restart it explicitly — restart, not start,
+    # so this is idempotent whether it is down or
+    # stale-running — BEFORE waiting on daemon health, or
+    # gate 1 times out and the recovery fails. A failure here
+    # is retryable like any other recovery failure: the
+    # pending crash stays, and Branch A retries it once the
+    # backoff elapses (df-main active, daemon down). This is
+    # crash-path only: the game_over path never restarts the
+    # daemon (it is alive there).
+    if not ctx.restarter(ctx.daemon_unit):
+        _log(f"crash {signature}: restart of {ctx.daemon_unit} "
+             f"failed; will retry after the "
+             f"{fr.RETRY_BACKOFF_S:.0f}s backoff")
+        fr.append_journal_event(
+            ctx.journal_db, fr.JOURNAL_FAILED,
+            f"resurrection of save {state.save} after DF-death "
+            f"crash {signature}: systemctl restart "
+            f"{ctx.daemon_unit} failed; retrying after backoff, "
             f"count stays {new_state.resurrections}/"
             f"{fr.MAX_RESURRECTIONS}")
         return new_state, pending
@@ -1499,6 +1563,12 @@ def cmd_status(ctx: WatchContext) -> int:
                 unit, str) else None
         except Exception:  # noqa: BLE001 - read-only
             crash_info["df_unit_state"] = None
+        try:
+            daemon = ctx.unit_state(ctx.daemon_unit)
+            crash_info["daemon_unit_state"] = daemon if isinstance(
+                daemon, str) else None
+        except Exception:  # noqa: BLE001 - read-only
+            crash_info["daemon_unit_state"] = None
         out["crash"] = crash_info
     print(json.dumps(out, indent=2))
     return 0
@@ -1520,6 +1590,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "(default: the pinned main save)")
     ap.add_argument("--df-unit", default=fr.DEFAULT_DF_UNIT,
                     help="supervisor unit to restart")
+    ap.add_argument("--daemon-unit", default=DEFAULT_DAEMON_UNIT,
+                    help="daemon unit the crash path restarts after "
+                         "the DF unit (it does not auto-start on a "
+                         "DF restart)")
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL,
                     help="daemon HTTP base URL")
     ap.add_argument("--journal-db", default=None,
@@ -1561,6 +1635,7 @@ def main(argv: list[str] | None = None) -> int:
         state_dir=state_dir,
         save=args.save,
         df_unit=args.df_unit,
+        daemon_unit=args.daemon_unit,
         base_url=args.base_url,
         poll_interval=getattr(args, "poll_interval", fr.POLL_INTERVAL_S),
         reload_request=(Path(args.reload_request)

@@ -32,6 +32,7 @@ from typing import Any, Optional
 
 from .clock import year_tick_of
 from .day_events import read_day_events, read_workshop_map
+from .death_backfill import RefutedDeath, journal_refuted_death
 from .dwarves import (FEATURE_THRESHOLD, JOB_VERBS,
                       diff_unit_samples, dwarf_record, is_minor,
                       job_words, recent_emotions, salient_traits,
@@ -1897,7 +1898,8 @@ def build_diary_feed(store: Any, journal: Any,
         if _full and _full[-1].get("name"):
             store_names[_uid] = _full[-1]["name"]
     events = read_day_events(events_path, year, first, store_names,
-                             watch_log_path=resolved_watch)
+                             watch_log_path=resolved_watch,
+                             store=store)
     # The workshop map (run logs, not the journal — the journal
     # mixes forts and lacks the main fort's 04-01 still build):
     # pos -> {id, kind}, so a completion's position becomes a
@@ -2074,6 +2076,30 @@ def build_diary_feed(store: Any, journal: Any,
                 if rec_date != summary.get("date"):
                     feed["lite_dwarf_record_date"] = rec_date
     feed["events"] = events
+    # VG-40: deaths the feed gate refuted (a unit_death bus event
+    # for a unit with a Store sample after the death tick — the
+    # LP-25 false death reached the writer through this events
+    # section as "Died: ... died today (the record does not give
+    # the cause)" while the Store deaths table was already gated).
+    # The refusals are journaled as death_refuted events and
+    # recorded on the feed — never silently dropped — and the
+    # false deaths never reach the prompt. A rebuild of the same
+    # day re-journals the refusal (one row per feed build, as the
+    # backfill does per call); a refuted unit is NOT marked dead
+    # anywhere, so a later genuine death still lands.
+    refuted = events.get("deaths_refuted") or []
+    if refuted:
+        feed["deaths_refuted"] = refuted
+        for r in refuted:
+            if not isinstance(r, dict):
+                continue
+            uid = r.get("unit_id")
+            dtick = r.get("death_tick")
+            stick = r.get("sample_tick")
+            if (type(uid) is int and type(dtick) is int
+                    and type(stick) is int):
+                journal_refuted_death(
+                    journal, RefutedDeath(uid, dtick, stick))
     # LP-8: reconcile the stock alerts against the ledger before
     # anything renders them — a "ran out" alert the ledger
     # contradicts must not reach the prompt (129-05-18). The

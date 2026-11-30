@@ -79,6 +79,27 @@ FOOD_CRITICAL = 5
 #: must use this tuple, not a bare "Dwarven Child" check.
 _NONWORKING_PROFESSIONS = ("Dwarven Child", "Dwarven Baby")
 
+#: The insane moods (LP-21): df.mood_type 5 Melancholy, 6 Raving,
+#: 7 Berserk. The collect (units.lua, units_lite.lua) labels the
+#: citizen record with both the int and the name, so the planner
+#: can tell an insane citizen from a sane one — the mood field is
+#: the label, not a guess.
+_INSANE_MOOD_IDS = frozenset({5, 6, 7})
+_INSANE_MOOD_NAMES = frozenset({"Melancholy", "Raving", "Berserk"})
+
+#: Goal keys that already put a survival action on the table this
+#: tick (LP-21): the level rules (2, 2b), the trend rules (2b2) and
+#: the no-able-worker rule (1d) share them, so a failed gather or
+#: brew backs off under one key whichever rule proposed it. The
+#: 1d rule also checks the set before firing (belt-and-braces for
+#: a future rule move — at 1d no survival decision can exist yet
+#: in the tick).
+_SURVIVAL_GOAL_KEYS = frozenset({
+    "drink:brew", "drink:gather", "food:cook", "food:gather",
+    "drink:brew:trend", "drink:gather:trend",
+    "food:cook:trend", "food:gather:trend",
+})
+
 #: Threat tiers (tiles, Chebyshev distance hostile -> nearest citizen).
 #: <= critical: hold the game paused until the threat moves away.
 #: <= near: watch — log, and never send work designations near it.
@@ -366,8 +387,17 @@ def _distressed(summary: dict[str, Any]) -> list[dict[str, Any]]:
     """Citizens past a measured distress line (EVENTS.md)."""
     out = []
     for c in summary["citizen_list"]:
-        counters = c.get("counters") or {}
-        stress = c.get("stress") or {}
+        # LP-21: a malformed citizen record never raises out of
+        # decide() — a non-dict entry is skipped, and a non-dict
+        # counters/stress section reads as empty (the same
+        # fail-open shape the rule already used for a missing
+        # section: unknown is never read as distressed).
+        if not isinstance(c, dict):
+            continue
+        counters = c.get("counters")
+        counters = counters if isinstance(counters, dict) else {}
+        stress = c.get("stress")
+        stress = stress if isinstance(stress, dict) else {}
         kinds = []
         if (counters.get("hunger") or 0) >= 50_000:
             kinds.append("starving")
@@ -381,6 +411,54 @@ def _distressed(summary: dict[str, Any]) -> list[dict[str, Any]]:
             out.append({"id": c.get("id"), "name": c.get("name"),
                         "kinds": kinds})
     return out
+
+
+def _is_mood_insane(citizen: Any) -> bool:
+    """True when a citizen record carries an insane mood (LP-21).
+
+    The collect labels the mood both ways (``mood`` int and
+    ``mood_name`` str); either one naming Melancholy / Raving /
+    Berserk counts. A missing or malformed mood reads as sane —
+    the stress category is the other half of the able check, and
+    an unreadable record must never raise here (decide() is pure
+    over untrusted snapshot data).
+    """
+    if not isinstance(citizen, dict):
+        return False
+    mood = citizen.get("mood")
+    if (isinstance(mood, int) and not isinstance(mood, bool)
+            and mood in _INSANE_MOOD_IDS):
+        return True
+    return citizen.get("mood_name") in _INSANE_MOOD_NAMES
+
+
+def _able_workers(citizens: Any) -> list[dict[str, Any]]:
+    """Citizens who can work (LP-21): dict records, not
+    mood-insane, stress category in 2..6.
+
+    Never raises on malformed records: a non-dict citizen, a
+    missing/non-dict stress dict, or a non-int/out-of-range
+    category reads as NOT able — the same fail-closed direction
+    as stress.classify (an unreadable dwarf is never counted as
+    hands because his stress could not be read). The survival
+    rule then fires instead of silently assuming workers exist.
+    """
+    if not isinstance(citizens, (list, tuple)):
+        return []
+    able: list[dict[str, Any]] = []
+    for c in citizens:
+        if not isinstance(c, dict):
+            continue
+        if _is_mood_insane(c):
+            continue
+        stress = c.get("stress")
+        category = (stress.get("category")
+                    if isinstance(stress, dict) else None)
+        if (isinstance(category, int)
+                and not isinstance(category, bool)
+                and 2 <= category <= 6):
+            able.append(c)
+    return able
 
 
 def _site_occupied(buildings: list, site: tuple) -> bool:
@@ -496,6 +574,11 @@ def decide(state: dict[str, Any],
     Returns decisions sorted by priority.
     """
     s = _summary(state)
+    # LP-21: the dig-HELD log is decoupled from the dig site (§5):
+    # stone 0 with no miner able to dig logs the hold even when
+    # dig_site is None — the hold is about the miner, not the site.
+    # The dig action itself still needs a site; only the log is
+    # decoupled.
     # LP-13: trend data (Store burn/days-left, threaded from the
     # daemon) parsed once; the trend rules and the labor extension
     # below share it. A missing trend abstains everywhere — unknown
@@ -715,12 +798,111 @@ def decide(state: dict[str, Any],
                      "on": True},
                     goal_key=f"labor:MINE:{_chosen['id']}"))
 
-    # -- 2. Survival: drink --------------------------------------------
+    # Shared reads for the survival rules (LP-21: rule 1d runs
+    # before rules 2/2b, so these live here, not inside them).
     citizens = max(s["citizens"], 1)
     drink_warn = max(DRINK_WARN, citizens)
     drink = s["drink"]
     stills = _workshops(s, "Still")
     still = stills[0] if stills else None
+    food_warn = max(FOOD_WARN, citizens)
+    food = s["food"]
+    kitchen = _workshop(s, "Kitchen")
+
+    # -- 1d. Survival: no able worker (LP-21) -----------------------
+    # The fort with no able worker is already in extremis: every
+    # citizen is stress category <= 1 or mood-insane, so the labor
+    # rules (1b/1c) find no candidate, the stress protocol holds
+    # the dig, and the level/trend rules below fire only when
+    # their stock lines are crossed. But stocks only fall from
+    # here — there is no later tick at which the planner can act
+    # from a better position — so the gather/brew/cook goes out
+    # NOW, while the designation/job can still be placed: it
+    # stands for any recovery or lucid interval, and for the next
+    # migrant wave. This rule NEVER digs and NEVER toggles a labor
+    # (the stress hold is correctly scoped — H4 in the LP-21
+    # diagnosis — and this rule does not fight it): only
+    # designate_gather / queue_job. It runs before rules 2/2b/2b2
+    # so its brew/cook are live, not pre-empted by them (the
+    # level rules would emit the same actions on the same keys,
+    # and the sort-then-dedup would keep the first copy either
+    # way); the no-survival-action-yet check is belt-and-braces
+    # for a future rule move, since no survival decision can exist
+    # this early in the tick. A fort with nobody left at all stays
+    # silent — decide() must still return [] for a genuinely dead
+    # fort — and an unknown stocks section abstains, as everywhere
+    # else.
+    _citizens_present = [c for c in s["citizen_list"]
+                         if isinstance(c, dict)]
+    if (has_s and has_u and _citizens_present
+            and not _able_workers(_citizens_present)
+            and not any(d.goal_key in _SURVIVAL_GOAL_KEYS
+                        for d in decisions)):
+        _names = ", ".join(
+            (c.get("name") or f"#{c.get('id')}")
+            for c in _citizens_present[:3])
+        if len(_citizens_present) > 3:
+            _names += f" (+{len(_citizens_present) - 3} more)"
+        _why = (f"no citizen able to work ({_names} — stress "
+                f"category <= 1 or mood-insane); drink {drink}u, "
+                f"food {food}u")
+        _idle_stills = [b for b in stills
+                        if _queued_at(s, b, "CustomReaction") == 0]
+        if (has_j and kitchen is not None
+                and food <= FOOD_CRITICAL
+                and _count_jobs(s, "PrepareMeal") == 0):
+            decisions.append(Decision(
+                1, "needs", "cook a meal (no able worker)",
+                f"{_why} — queue the meal now, it stands for any "
+                f"recovery or the next migrant",
+                "queue_job",
+                {"building_id": kitchen["id"], "job": "cook",
+                 "count": 2},
+                goal_key="food:cook"))
+        elif (has_j and still is not None
+                and drink <= DRINK_CRITICAL
+                and _brewable_plants(s) > 0 and s["barrels"] > 0
+                and _idle_stills):
+            decisions.append(Decision(
+                1, "needs", "brew drink now (no able worker)",
+                f"{_why} — brew at still #{_idle_stills[0]['id']} "
+                f"now, it stands for any recovery or the next "
+                f"migrant",
+                "queue_job",
+                {"building_id": _idle_stills[0]["id"], "job": "brew",
+                 "count": min(5, _brewable_plants(s))},
+                goal_key="drink:brew"))
+        elif gather is not None:
+            if (drink <= DRINK_CRITICAL
+                    and _brewable_plants(s) == 0
+                    and food > FOOD_CRITICAL
+                    and kitchen is not None):
+                decisions.append(Decision(
+                    1, "needs",
+                    "gather plants for brewing (no able worker)",
+                    f"{_why} — no brewable plants in stock, gather "
+                    f"surface shrubs now",
+                    "designate_gather", {"box": list(gather)},
+                    goal_key="drink:gather"))
+            else:
+                decisions.append(Decision(
+                    1, "needs",
+                    "gather plants for food (no able worker)",
+                    f"{_why} — gather surface shrubs for raw food "
+                    f"now",
+                    "designate_gather", {"box": list(gather)},
+                    goal_key="food:gather"))
+        else:
+            decisions.append(Decision(
+                1, "needs", "no able worker and nothing to queue",
+                f"{_why} — no kitchen, no idle still with brewable "
+                f"plants and barrels, no gather box; the fort "
+                f"cannot feed itself until a worker recovers or "
+                f"migrants arrive",
+                "log", {"message": _why},
+                goal_key="needs:no-able-worker"))
+
+    # -- 2. Survival: drink --------------------------------------------
     if has_s and has_b and drink <= DRINK_CRITICAL:
         if still is not None:
             brewable = _brewable_plants(s)
@@ -819,9 +1001,6 @@ def decide(state: dict[str, Any],
             goal_key="drink:still2"))
 
     # -- 2b. Survival: food --------------------------------------------
-    food_warn = max(FOOD_WARN, citizens)
-    food = s["food"]
-    kitchen = _workshop(s, "Kitchen")
     if has_s and has_b and food <= FOOD_CRITICAL:
         if has_j and kitchen is not None \
                 and _count_jobs(s, "PrepareMeal") == 0:
@@ -1056,24 +1235,46 @@ def decide(state: dict[str, Any],
     # dig wastes the tick and re-arms the loop detector; the
     # held-dig log names the reason instead, and gather/brew
     # continue. Both dig blocks (shallow + deep) share the gate.
-    _dig_would_fire = (has_s and s["stone"] == 0
-                       and dig_site is not None
-                       and not any(
-                           d.goal_key.startswith("drink:")
-                           and not _blocked(d.goal_key)
-                           for d in decisions))
+    # LP-21: the hold is about the miner, not the site — log it
+    # whenever stone is 0 and no miner can dig, even when the dig
+    # site is None (fresh daemon, areas warm lost: the hold was
+    # the only surviving signal, and it died with the site). The
+    # DIG itself still needs a site (below); only the log is
+    # decoupled. The able-miner check runs whenever stone is 0 —
+    # with or without a site — so the dig action below can never
+    # fire on a fort with no able miner (a dead fort must not dig
+    # itself). A dead fort (no citizens at all) stays silent for
+    # the LOG: there is nobody to wait for, and decide() must
+    # still return [] for it. A malformed miner record never
+    # raises out of decide() — the dig is held and the reason says
+    # so (the old code let dig_allowed raise TypeError here; GLM
+    # T3b-2).
     _dig_allowed = True
     _dig_hold_reason: Optional[str] = None
-    if _dig_would_fire:
+    if has_s and s["stone"] == 0:
         from .stress import dig_allowed, dig_block_reason
         _mine_holders = [c for c in s["citizen_list"]
                          if isinstance(c, dict)
                          and isinstance(c.get("labors"), list)
                          and "MINE" in c["labors"]]
-        _dig_allowed = dig_allowed(_mine_holders)
-        if not _dig_allowed:
-            _dig_hold_reason = dig_block_reason(_mine_holders)
-    if _dig_would_fire and not _dig_allowed:
+        try:
+            _dig_allowed = dig_allowed(_mine_holders)
+            if not _dig_allowed:
+                _dig_hold_reason = dig_block_reason(_mine_holders)
+        except TypeError:
+            _dig_allowed = False
+            _dig_hold_reason = (
+                "no miner able to dig — a MINE holder's stress "
+                "record is unreadable; waiting on stress recovery "
+                "or migrants")
+    _dig_would_fire = (has_s and s["stone"] == 0
+                       and _citizens_present
+                       and not _dig_allowed
+                       and not any(
+                           d.goal_key.startswith("drink:")
+                           and not _blocked(d.goal_key)
+                           for d in decisions))
+    if _dig_would_fire:
         decisions.append(Decision(
             1, "needs", "dig held: no miner able to dig",
             _dig_hold_reason,

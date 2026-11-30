@@ -13,7 +13,11 @@ local ok, err = pcall(function()
   local n_cit, n_units = 0, 0
   for _, u in ipairs(df.global.world.units.all) do
     n_units = n_units + 1
-    if dfhack.units.isCitizen(u) then n_cit = n_cit + 1 end
+    -- LP-21: isCitizen(u, true) counts insane citizens (DFHack
+    -- 0.47.05-r8). A save with one living insane dwarf is
+    -- loadable — game-over is the game's call (export_region),
+    -- not this guard's — so ok must not go false on him.
+    if dfhack.units.isCitizen(u, true) then n_cit = n_cit + 1 end
   end
   local n_bld, wagon = 0, 0
   for _, b in ipairs(df.global.world.buildings.all) do

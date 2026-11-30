@@ -28,14 +28,14 @@ all UTC; Erushtathtat, fort region2):
   log-only: distress + dig-held, zero actions (decisions
   1291-1295, ticks 126939-126944).
 
-These tests pin the CURRENT behaviour against faithful fixtures
-of those two states. They are written to be FLIPPED by the fix:
-once the collect counts the insane citizen (and the planner gains
-a survival rule for a fort with no able worker), the 07-03
-fixture must produce a survival decision instead of [], and the
-04-22 fixture must produce an action instead of log-only output.
-The control test shows the mechanism: the same 07-03 state with
-a sane Logem visible again yields real decisions.
+These tests pinned the CURRENT behaviour against faithful fixtures
+of those two states. FLIPPED by the LP-21 fix (see the per-test
+notes): the 07-03 fixture with the insane citizen listed now
+produces a survival decision, the 04-22 fixture now produces an
+action instead of log-only output, and the 0-citizen fixture stays
+[] — it is now the empty-fort invariant (a genuinely dead fort
+decides nothing). The control test is unchanged: the same 07-03
+state with a sane Logem visible again yields real decisions.
 """
 
 import sys
@@ -48,12 +48,12 @@ from dfagent_harness.planner import decide  # noqa: E402
 
 
 def _logem(stress_level, stress_category, hunger, thirst, sleepiness,
-           wounded):
+           wounded, mood=-1, mood_name="none"):
     return {
         "id": 5073, "name": "Logem Uzolònul", "race": "Dwarf",
         "profession": "expedition leader", "profession_id": 0,
         "sex": 0, "age": 40, "pos": [143, 59, 175], "idle": True,
-        "job": None, "mood": -1, "mood_name": "none",
+        "job": None, "mood": mood, "mood_name": mood_name,
         "stress": {"level": stress_level, "category": stress_category},
         "counters": {"hunger": hunger, "thirst": thirst,
                      "sleepiness": sleepiness},
@@ -68,6 +68,13 @@ def _logem(stress_level, stress_category, hunger, thirst, sleepiness,
 #: Logem as the 129-04-22 snapshot records him: breaking point
 #: (category 0) but not mood-insane, so the collect still lists him.
 LOGEM_BREAKING = _logem(99998, 0, 12634, 10206, 45130, True)
+
+#: Logem as the collect lists him AFTER the fix: insane
+#: (Berserk, category 0) but alive — isCitizen(u, true) counts
+#: him, and the mood label rides along so the planner can tell
+#: he cannot work.
+LOGEM_INSANE = _logem(99998, 0, 12634, 10206, 45130, True,
+                      mood=7, mood_name="Berserk")
 
 #: The same dwarf sane (control): the collect fix must make the
 #: planner see him like this again once he is insane-but-alive.
@@ -192,54 +199,81 @@ class TestLp21Diagnosis(unittest.TestCase):
         citizens), food 0, drink 25, no kitchen. Live: decide()
         returned [] on every tick after 21:42:47 UTC (tick 202062)
         through the death at 219020 — zero journaled decisions.
-        FIX: this fixture must gain a survival decision (the
-        collect must list the insane citizen, and/or a rule must
-        fire on the stocks alone)."""
+        FLIPPED (LP-21 fix): [] is now CORRECT for this fixture —
+        it is a genuinely empty fort (no living citizen at all),
+        and decide() must still return [] for a dead fort. The
+        fix is upstream of this fixture: the collect lists the
+        insane citizen (see test_lp21_fix.py), so the real 07-03
+        state reaches decide() with LOGEM_INSANE, not [] — and
+        that fixture is test_0703_insane_sole_citizen below.
+        """
         state = _state([], 204216, 25, 0)
         decisions = decide(state, manager=True, dig_site=None,
                            sites=None, gather_box=None,
                            trends=TRENDS_0703)
         self.assertEqual(decisions, [])
 
-    def test_0703_zero_citizens_with_dig_site_only_dig_held_log(self):
-        """Same 07-03 state, but the areas warm worked so the dig
-        site is present (the 21:14 replay run, ticks 163710-202062:
-        exactly one decision per tick, always this log). The
-        dig-held log is the ONLY decision that survives 0 citizens
-        — it needs no citizen, only stone 0 + a dig site + no drink
-        decision. Everything else is silent: food 0 with no kitchen
-        needs a gather box that does not exist, drink 25 is above
-        the warn line, the trend gather is skipped when gather is
-        None, distress has nobody to be distressed about.
-        FIX: a survival decision (gather/brew) must appear here."""
-        state = _state([], 204216, 25, 0)
+    def test_0703_insane_sole_citizen_gathers(self):
+        """Same 07-03 state, but the collect now lists the insane
+        citizen (LP-21 fix: isCitizen(u, true)) and the daemon
+        derives a gather box from the fort centre (LP-21 fix:
+        _derive_gather_box no longer returns None with no
+        citizens to anchor on). The survival decision appears: a
+        food gather (no kitchen, food 0) via the no-able-worker
+        survival rule (1d), with the dig-held log beside it (the
+        only MINE holder is category 0) and the distress log. No
+        dig, no labor toggle — the stress hold still stands, and
+        the survival rule never issues either. (The gather arrives
+        as food:gather rather than food:gather:trend: rule 1d runs
+        before the trend rule and proposes the same designation
+        on the same box, and the sort-then-dedup keeps its copy.)
+        """
+        state = _state([LOGEM_INSANE], 204216, 25, 0)
         decisions = decide(state, manager=True, dig_site=DEEP_SITE,
-                           sites=SITES, gather_box=None,
+                           sites=SITES, gather_box=GATHER_BOX,
                            trends=TRENDS_0703)
-        self.assertEqual([d.goal_key for d in decisions],
-                         ["expansion:dig:held"])
-        self.assertTrue(all(d.action == "log" for d in decisions))
+        by_goal = {d.goal_key: d for d in decisions}
+        self.assertEqual(set(by_goal),
+                         {"food:gather", "needs:distress",
+                          "expansion:dig:held"})
+        self.assertEqual(by_goal["food:gather"].action,
+                         "designate_gather")
+        self.assertFalse([d for d in decisions
+                          if d.action == "dig_to_completion"])
+        self.assertFalse([d for d in decisions
+                          if d.action == "labor_toggle"])
 
-    def test_0422_breaking_sole_citizen_log_only(self):
+    def test_0422_breaking_sole_citizen_gathers(self):
         """129-04-22 at restore (journal decisions 1291-1295): the
         collect DOES list Logem (sane, category 0, mood none), so
-        distress fires — but the output is still log-only. Drink 26
+        distress fires — but the output was still log-only. Drink 26
         and food 19 sit above the warn lines, the trend days are
         comfortable, the labor rules find no candidate (the only
         citizen is category 0, so rank_candidates empties the
         list), and the dig is held (the only MINE holder is
-        category 0). Nothing in the planner acts on the fort's real
+        category 0). Nothing in the planner acted on the fort's real
         emergency: its sole citizen is at breaking point and will
         go insane at ~tick 162830 on the deterministic replay.
-        FIX: this fixture must produce an action (a survival
-        decision), not two logs."""
+        FLIPPED (LP-21 fix): the no-able-worker survival rule
+        (1d) now emits a food gather — with no able worker the
+        fort's stocks only fall, so the designation goes out now
+        and stands for any recovery or the next migrant. The two
+        logs remain; still no dig, no labor toggle.
+        """
         state = _state([LOGEM_BREAKING], 126939, 26, 19)
         decisions = decide(state, manager=True, dig_site=DEEP_SITE,
                            sites=SITES, gather_box=GATHER_BOX,
                            trends=TRENDS_0422)
-        self.assertEqual({d.goal_key for d in decisions},
-                         {"needs:distress", "expansion:dig:held"})
-        self.assertTrue(all(d.action == "log" for d in decisions))
+        by_goal = {d.goal_key: d for d in decisions}
+        self.assertEqual(set(by_goal),
+                         {"food:gather", "needs:distress",
+                          "expansion:dig:held"})
+        self.assertEqual(by_goal["food:gather"].action,
+                         "designate_gather")
+        self.assertFalse([d for d in decisions
+                          if d.action == "dig_to_completion"])
+        self.assertFalse([d for d in decisions
+                          if d.action == "labor_toggle"])
 
     def test_control_sane_citizen_restores_real_decisions(self):
         """Control: the identical 07-03 state with a sane Logem

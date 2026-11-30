@@ -793,6 +793,11 @@ class Daemon:
             token=self.token,
             allow_raw_actions=self.config.allow_raw_actions,
             lock=self.lock, daemon=self)
+        # LP-21: warm the areas once at start, before the planner
+        # thread starts, so the first tick is never blind (see
+        # _warm_areas). A failed warm journals and the tick-time
+        # warm still runs — start itself never fails on it.
+        self._warm_areas()
         self._planner_thread = threading.Thread(
             target=self._planner_loop, daemon=True,
             name="dfh-planner")
@@ -2267,6 +2272,42 @@ class Daemon:
         # Unknown stage: exhausted, never dig blind.
         return True
 
+    def _warm_areas(self) -> bool:
+        """Warm the areas cache once (LP-21): a fresh daemon used
+        to start blind — no dig site, no sites, no gather box
+        until the on-demand warm in _derive_sites succeeded — and
+        that warm failed silently. get_areas() populates the
+        server's spatial_cache itself, so one call here means the
+        first planner tick already has areas. Best-effort: a
+        failure journals (kind + error) and the tick-time warm
+        still runs. True when the cache holds areas afterwards.
+        """
+        if self.server is None:
+            return False
+        cache = getattr(self.server, "spatial_cache", None)
+        if cache and cache.get("areas"):
+            return True
+        warm = getattr(self.server, "get_areas", None)
+        if warm is None:
+            return False
+        try:
+            areas = warm()
+        except Exception as exc:  # noqa: BLE001 - journal + continue
+            self.journal.log_event(
+                "daemon_error",
+                f"areas warm failed at start: {exc}")
+            return False
+        if not areas:
+            self.journal.log_event(
+                "daemon_error",
+                "areas warm at start returned no areas")
+            return False
+        _listed = areas.get("areas") if isinstance(areas, dict) else None
+        _n = len(_listed) if isinstance(_listed, list) else 0
+        self.journal.log_event(
+            "areas_warmed", f"{_n} areas cached at start")
+        return True
+
     def _derive_sites(self, state: dict[str, Any]
                       ) -> Optional[dict[str, Any]]:
         """The planner's workshop/bed/farm/stockpile sites, derived
@@ -2313,9 +2354,19 @@ class Daemon:
                 return None
             try:
                 areas = warm()
-            except Exception:  # noqa: BLE001 - no areas, no sites
+            except Exception as exc:  # noqa: BLE001 - journal, no sites
+                # LP-21: the warm used to fail SILENTLY here, so a
+                # fresh daemon started blind (no dig site, no sites)
+                # and the journal could not say why — the 07-03 runs
+                # decided nothing at all. A failed warm is journaled
+                # (kind + error) and the tick continues with no sites.
+                self.journal.log_event(
+                    "daemon_error", f"areas warm failed: {exc}")
                 return None
             if not areas:
+                self.journal.log_event(
+                    "daemon_error",
+                    "areas warm returned no areas")
                 return None
         # The anchor: where the fort actually is (buildings first,
         # then citizens) — NOT the Surface bbox centre (the map
@@ -2612,17 +2663,27 @@ class Daemon:
         definition placement uses); the second is the areas'
         surface_z, so a dug-in fort's surface shrubs still win by
         richness. With no anchor and no areas, the fallback is
-        min-citizen-z. A paused read, no game time advances."""
+        min-citizen-z. LP-21: with no citizens at all the box
+        still anchors — on the building centroid / Surface bbox
+        centre, never on a citizen. A paused read, no game time
+        advances."""
         from .actions import _run_helper
         citizens = (state.get("units") or {}).get("citizens") or []
-        if not citizens:
-            return None
+        # LP-21: NO early return on an empty citizen list. The box
+        # anchors on the fort centre (placement_anchor: the
+        # building centroid first, then the areas' Surface bbox —
+        # see _ground_levels) when there is nobody to anchor on.
+        # The collect going blind (sole citizen insane) used to
+        # kill every gather; the box now survives it. With no
+        # anchor at all (no buildings, no areas, no citizens) the
+        # level fallback below still returns None.
         cache = getattr(self.server, "spatial_cache", None) \
             if self.server is not None else None
         areas = cache.get("areas") if cache else None
         centre, levels = self._ground_levels(state, areas)
         if not levels:
-            zs = [c["pos"][2] for c in citizens if c.get("pos")]
+            zs = [c["pos"][2] for c in citizens
+                  if isinstance(c, dict) and c.get("pos")]
             if not zs:
                 return None
             levels.append(min(zs))

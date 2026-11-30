@@ -47,7 +47,10 @@ local ok, err = pcall(function()
         pos = dfh_arr({u.pos.x, u.pos.y, u.pos.z}),
       }
     end
-    if dfhack.units.isCitizen(u) then
+    if dfhack.units.isCitizen(u, true) then
+      -- LP-21: the true flag counts insane citizens (see
+      -- units.lua) — the poller's lite collect went blind on the
+      -- same tick as the full one.
       local soul = u.status.current_soul
       local stress_level, stress_category = nil, nil
       if soul then
@@ -88,7 +91,8 @@ local ok, err = pcall(function()
     -- Neither citizen nor hostile: wildlife, visitor, or livestock.
     local is_host = dfhack.units.isOpposedToLife(u)
       or dfh_try(function() return u.flags1.active_invader end, false)
-    if not is_host and not dfhack.units.isCitizen(u) then
+    if not is_host and not dfhack.units.isCitizen(u, true) then
+      -- (LP-21: true, as above.)
       local is_an = dfh_try(
         function() return dfhack.units.isAnimal(u) end, false)
       if is_an then

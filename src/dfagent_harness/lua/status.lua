@@ -8,7 +8,12 @@ local ok, err = pcall(function()
   local citizens, jobless, animals, threats = 0, 0, 0, 0
   local total = #df.global.world.units.active
   for _, u in ipairs(df.global.world.units.active) do
-    if dfhack.units.isCitizen(u) then
+    -- LP-21: isCitizen(u, true) counts insane citizens (DFHack
+    -- 0.47.05-r8: the second parameter drops only the sanity
+    -- check). The bare call reported population 0 while the sole
+    -- citizen lived, insane — and the snapshot's population
+    -- fallback reads this count.
+    if dfhack.units.isCitizen(u, true) then
       citizens = citizens + 1
       if u.job.current_job == nil then jobless = jobless + 1 end
     elseif dfhack.units.isAnimal(u) then

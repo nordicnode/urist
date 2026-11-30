@@ -70,7 +70,16 @@ local ok, err = pcall(function()
         pos = dfh_arr({u.pos.x, u.pos.y, u.pos.z}),
       }
     end
-    if dfhack.units.isCitizen(u) then
+    if dfhack.units.isCitizen(u, true) then
+      -- LP-21: isCitizen(u) alone is sane-only (DFHack 0.47.05-r8:
+      -- the second parameter is ignore_sanity, and passing true
+      -- identifies citizens regardless of sanity). The bare call
+      -- dropped the sole citizen the moment he went insane, and
+      -- every survival rule reads this list. The true flag drops
+      -- only the sanity check — visitors, animals and hostiles
+      -- are still excluded. The mood field below labels the insane
+      -- dwarf (Melancholy/Raving/Berserk) so the planner can tell
+      -- him from a sane citizen.
       citizen_pos[#citizen_pos+1] = {u.pos.x, u.pos.y, u.pos.z}
       local soul = u.status.current_soul
       local needs = dfh_arr()
@@ -163,7 +172,9 @@ local ok, err = pcall(function()
     -- enough not to re-indent for the sake of hoisting them.)
     local is_host = dfhack.units.isOpposedToLife(u)
       or dfh_try(function() return u.flags1.active_invader end, false)
-    if not is_host and not dfhack.units.isCitizen(u) then
+    if not is_host and not dfhack.units.isCitizen(u, true) then
+      -- (LP-21: the re-check passes true too, so an insane citizen
+      -- is not misclassified as a visitor/wildlife.)
       local is_an = dfh_try(
         function() return dfhack.units.isAnimal(u) end, false)
       if is_an then

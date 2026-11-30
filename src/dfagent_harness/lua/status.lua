@@ -7,6 +7,7 @@ local ok, err = pcall(function()
   local season_idx = df.global.cur_season
   local citizens, jobless, animals, threats = 0, 0, 0, 0
   local ghosts = 0
+  local dead = 0
   local total = #df.global.world.units.active
   for _, u in ipairs(df.global.world.units.active) do
     -- LP-21: isCitizen(u, true) counts insane citizens (DFHack
@@ -18,9 +19,20 @@ local ok, err = pcall(function()
     -- 19 ghosts + 1 living insane dwarf + 1 ghost baby), so
     -- ghosts are counted separately with isGhost and never in
     -- ``citizens``: this population is the LIVING count.
+    -- VG-15: the true flag ALSO counts killed units that have
+    -- not risen as ghosts (live 04-22 probe: 12 of the 21
+    -- isCitizen-passing units were killed, ghost=false,
+    -- dead=true), so they are counted separately with isDead
+    -- (isKilled-or-isGhost) and never in ``citizens`` either.
+    -- The jobless count sits inside the citizen branch, so the
+    -- isDead exclusion fixes its inflation automatically.
     if dfhack.units.isGhost(u) then
       ghosts = ghosts + 1
-    elseif dfhack.units.isCitizen(u, true) then
+    elseif dfhack.units.isDead(u)
+        and dfhack.units.isCitizen(u, true) then
+      dead = dead + 1
+    elseif dfhack.units.isCitizen(u, true)
+        and not dfhack.units.isDead(u) then
       citizens = citizens + 1
       if u.job.current_job == nil then jobless = jobless + 1 end
     elseif dfhack.units.isAnimal(u) then
@@ -61,6 +73,7 @@ local ok, err = pcall(function()
     population = {
       citizens = citizens,
       ghosts = ghosts,
+      dead = dead,
       jobless = jobless,
       animals = animals,
       total_active_units = total,

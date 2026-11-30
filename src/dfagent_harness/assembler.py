@@ -238,9 +238,12 @@ def _status(state: dict[str, Any]) -> tuple[str, str]:
     citizens = units.get("citizens") or []
     hostiles = units.get("hostiles") or []
     # VG-14: the structural ghosts list (units.ghosts) — a
-    # non-list value reads as no ghosts, never a raise.
+    # non-list value reads as no ghosts, never a raise. VG-15:
+    # the structural dead-not-risen list (units.dead), same rule.
     ghosts = units.get("ghosts")
     ghosts = ghosts if isinstance(ghosts, list) else []
+    dead = units.get("dead")
+    dead = dead if isinstance(dead, list) else []
     pop = status.get("population") or {}
     idle = sum(1 for c in citizens if c.get("idle"))
     # The count uses wound_count — the same field describe_unit
@@ -254,26 +257,31 @@ def _status(state: dict[str, Any]) -> tuple[str, str]:
         if (c.get("wound_count") if isinstance(c.get("wound_count"), int)
             else len(c.get("wounds") or [])) > 0)
     total = (units.get("total_active_units")
-             or len(citizens) + len(ghosts) + len(hostiles)
+             or len(citizens) + len(ghosts) + len(dead) + len(hostiles)
              + len(units.get("wildlife") or [])
              + len(units.get("visitors") or [])
              + len(units.get("livestock") or []))
-    if ghosts:
+    if ghosts or dead:
         # VG-14: the citizens number is living-only (the collect
         # partitions ghosts out), and the ghosts are reported as
         # a separate count — never a single blended number a
-        # ghost can inflate. The "living" qualifier appears
-        # exactly when ghosts exist (it is what disambiguates
-        # the count); with no ghosts the line is byte-identical
-        # to before.
+        # ghost can inflate. VG-15: the same for the dead-not-risen.
+        # The "living" qualifier appears exactly when ghosts OR
+        # dead exist (it is what disambiguates the count); with
+        # neither, the line is byte-identical to before. Each
+        # non-empty class gets its own segment (a zero class is
+        # omitted, so the VG-14 line is byte-identical when
+        # there are ghosts but no dead).
+        ghost_seg = f", {len(ghosts)} ghosts" if ghosts else ""
+        dead_seg = f", {len(dead)} dead" if dead else ""
         text = (f"Population: {len(citizens)} living citizens "
-                f"({idle} idle, {wounded} wounded), "
-                f"{len(ghosts)} ghosts, "
+                f"({idle} idle, {wounded} wounded)"
+                f"{ghost_seg}{dead_seg}, "
                 f"{pop.get('animals', 0)} animals, "
                 f"{len(hostiles)} hostiles, {total} active units "
                 f"(reconciled).")
-        return text, (f"{len(citizens)} living citizens, "
-                      f"{len(ghosts)} ghosts, {len(hostiles)} "
+        return text, (f"{len(citizens)} living citizens"
+                      f"{ghost_seg}{dead_seg}, {len(hostiles)} "
                       f"hostiles")
     text = (f"Population: {len(citizens)} citizens "
             f"({idle} idle, {wounded} wounded), "
@@ -435,6 +443,30 @@ def _ghost_line(ghosts: Any) -> str:
     return f"Ghosts ({len(ghosts)})."
 
 
+def _dead_line(dead: Any) -> str:
+    """The snapshot's dead-not-risen line: count + names (VG-15).
+
+    The mirror of :func:`_ghost_line` for the killed citizens who
+    have not risen as ghosts yet: they are dead, they are not
+    citizens, and they will become ghosts — the model needs their
+    names (the slab route names ghosts, and these are its next
+    customers) without them ever reading as living. Same 20-name
+    cap, same malformed/empty rule: "" (no line), never a raise.
+    """
+    if not isinstance(dead, list) or not dead:
+        return ""
+    names = [d.get("name") for d in dead
+             if isinstance(d, dict)
+             and isinstance(d.get("name"), str) and d["name"]]
+    shown = ", ".join(names[:20])
+    extra = len(names) - 20
+    if extra > 0:
+        shown += f", and {extra} more"
+    if shown:
+        return f"Dead — not yet risen ({len(dead)}): {shown}."
+    return f"Dead — not yet risen ({len(dead)})."
+
+
 def _units(state: dict[str, Any]) -> tuple[str, str]:
     from .attention import describe_unit
     if "units" not in state:
@@ -444,11 +476,22 @@ def _units(state: dict[str, Any]) -> tuple[str, str]:
     citizens = units.get("citizens") or []
     ghosts = units.get("ghosts")
     ghosts = ghosts if isinstance(ghosts, list) else []
+    # VG-15: the structural dead-not-risen list (units.dead) —
+    # a non-list value reads as no dead, never a raise.
+    dead = units.get("dead")
+    dead = dead if isinstance(dead, list) else []
     if not citizens:
         ghost_line = _ghost_line(ghosts)
-        if ghost_line:
-            return (f"Units: no living citizens. {ghost_line}",
-                    f"0 citizens, {len(ghosts)} ghosts")
+        dead_line = _dead_line(dead)
+        lines = [l for l in (ghost_line, dead_line) if l]
+        if lines:
+            shorts = []
+            if ghosts:
+                shorts.append(f"{len(ghosts)} ghosts")
+            if dead:
+                shorts.append(f"{len(dead)} dead")
+            return (f"Units: no living citizens. {' '.join(lines)}",
+                    f"0 citizens, {', '.join(shorts)}")
         return "Units: no citizens.", "0 citizens"
     # Exception list only: distressed, wounded, or idle with a
     # problem — max 8, compact. The full citizen list is NEVER
@@ -467,6 +510,9 @@ def _units(state: dict[str, Any]) -> tuple[str, str]:
     ghost_line = _ghost_line(ghosts)
     if ghost_line:
         lines.append("  " + ghost_line)
+    dead_line = _dead_line(dead)
+    if dead_line:
+        lines.append("  " + dead_line)
     if exceptions:
         lines.append("  Exceptions (distressed / wounded / needy):")
         for c in exceptions[:MAX_EXCEPTION_ITEMS]:
@@ -1291,9 +1337,16 @@ def _units_compact(state: dict[str, Any]) -> str:
     citizens = units.get("citizens") or []
     ghosts = units.get("ghosts")
     ghosts = ghosts if isinstance(ghosts, list) else []
-    if ghosts:
-        return (f"Units: {len(citizens)} living citizens, "
-                f"{len(ghosts)} ghosts (compacted to counts).")
+    dead = units.get("dead")
+    dead = dead if isinstance(dead, list) else []
+    if ghosts or dead:
+        parts = [f"{len(citizens)} living citizens"]
+        if ghosts:
+            parts.append(f"{len(ghosts)} ghosts")
+        if dead:
+            parts.append(f"{len(dead)} dead")
+        return (f"Units: {', '.join(parts)} "
+                "(compacted to counts).")
     return f"Units: {len(citizens)} citizens (compacted to counts)."
 
 

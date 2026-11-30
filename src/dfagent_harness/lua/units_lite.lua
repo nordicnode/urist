@@ -10,6 +10,7 @@
 local ok, err = pcall(function()
   local citizens = dfh_arr()
   local ghosts = dfh_arr()
+  local dead = dfh_arr()
   local hostiles = dfh_arr()
   local wildlife = dfh_arr()
   local visitors = dfh_arr()
@@ -44,7 +45,11 @@ local ok, err = pcall(function()
     -- local is hoisted so a unit opposed to life lands in
     -- hostiles only, never twice. Ghost records carry the
     -- profession (this file's compact() does not) so the slab
-    -- route can name them.
+    -- route can name them. VG-15: the same isCitizen(u, true)
+    -- also counts killed-but-not-risen units (12 at 04-22), so
+    -- the dead-not-risen get their own list between the ghost
+    -- and citizen branches (isDead is isKilled-or-isGhost), and
+    -- the citizen branch requires not isDead.
     local is_host = dfhack.units.isOpposedToLife(u)
       or dfh_try(function() return u.flags1.active_invader end, false)
     if is_host then
@@ -63,11 +68,23 @@ local ok, err = pcall(function()
         profession = dfhack.units.getProfessionName(u),
         pos = dfh_arr({u.pos.x, u.pos.y, u.pos.z}),
       }
-    elseif not is_host and dfhack.units.isCitizen(u, true) then
+    elseif not is_host and dfhack.units.isDead(u)
+        and dfhack.units.isCitizen(u, true) then
+      dead[#dead+1] = {
+        id = u.id,
+        name = dfhack.TranslateName(dfhack.units.getVisibleName(u)),
+        race = dfhack.units.getRaceName(u),
+        profession = dfhack.units.getProfessionName(u),
+        pos = dfh_arr({u.pos.x, u.pos.y, u.pos.z}),
+      }
+    elseif not is_host and dfhack.units.isCitizen(u, true)
+        and not dfhack.units.isDead(u) then
       -- LP-21: the true flag counts insane citizens (see
       -- units.lua) — the poller's lite collect went blind on the
       -- same tick as the full one. VG-14: it also counts ghosts,
-      -- so the isGhost branch above runs first.
+      -- so the isGhost branch above runs first. VG-15: it also
+      -- counts killed-not-risen units, so the isDead branch
+      -- above runs first and this block requires not isDead.
       local soul = u.status.current_soul
       local stress_level, stress_category = nil, nil
       if soul then
@@ -110,7 +127,9 @@ local ok, err = pcall(function()
     if not is_host and not dfhack.units.isGhost(u)
         and not dfhack.units.isCitizen(u, true) then
       -- (LP-21: true, as above. VG-14: the isGhost re-check keeps
-      -- a ghost out of the visitor list it used to land in.)
+      -- a ghost out of the visitor list it used to land in.
+      -- VG-15: the isCitizen re-check keeps a dead-not-risen
+      -- citizen out too — it passes isCitizen.)
       local is_an = dfh_try(
         function() return dfhack.units.isAnimal(u) end, false)
       if is_an then
@@ -136,6 +155,8 @@ local ok, err = pcall(function()
     citizen_count = #citizens,
     ghosts = ghosts,
     ghost_count = #ghosts,
+    dead = dead,
+    dead_count = #dead,
     hostiles = hostiles,
     hostile_count = #hostiles,
     wildlife = wildlife,
@@ -145,7 +166,7 @@ local ok, err = pcall(function()
     livestock = livestock,
     livestock_count = #livestock,
     total_active_units = total,
-    reconciled = (#citizens + #ghosts + #hostiles + #wildlife + #visitors
+    reconciled = (#citizens + #ghosts + #dead + #hostiles + #wildlife + #visitors
                   + #livestock) == total,
     },
   }

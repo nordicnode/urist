@@ -10,7 +10,7 @@ local ok, err = pcall(function()
               error = "not in fortress mode (viewscreen_dwarfmodest)"}
     return
   end
-  local n_cit, n_ghost, n_units = 0, 0, 0
+  local n_cit, n_ghost, n_dead, n_units = 0, 0, 0, 0
   for _, u in ipairs(df.global.world.units.all) do
     n_units = n_units + 1
     -- LP-21: isCitizen(u, true) counts insane citizens (DFHack
@@ -20,10 +20,19 @@ local ok, err = pcall(function()
     -- VG-14 (LP-23): the true flag ALSO counts ghosts, so the
     -- living count gates here: a fort of only ghosts must NOT
     -- pass gate 2 (n_cit counts living citizens only; ghosts
-    -- are reported separately, never in n_cit).
+    -- are reported separately, never in n_cit). VG-15: the
+    -- true flag ALSO counts killed units that have not risen as
+    -- ghosts (12 at 04-22), so they are reported separately in
+    -- n_dead (isDead is isKilled-or-isGhost) and never in n_cit
+    -- either — a fort of only dead-not-risen must NOT pass
+    -- gate 2.
     if dfhack.units.isGhost(u) then
       n_ghost = n_ghost + 1
-    elseif dfhack.units.isCitizen(u, true) then
+    elseif dfhack.units.isDead(u)
+        and dfhack.units.isCitizen(u, true) then
+      n_dead = n_dead + 1
+    elseif dfhack.units.isCitizen(u, true)
+        and not dfhack.units.isDead(u) then
       n_cit = n_cit + 1
     end
   end
@@ -45,6 +54,7 @@ local ok, err = pcall(function()
     screen = "viewscreen_dwarfmodest",
     citizens = n_cit,
     ghosts = n_ghost,
+    dead = n_dead,
     units_all = n_units,
     buildings = n_bld,
     wagon = wagon,

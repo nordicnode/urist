@@ -86,8 +86,12 @@ class LuaCollectTests(unittest.TestCase):
     """
 
     #: file -> expected isCitizen(u, true) call count.
-    COLLECT_FILES = {"units.lua": 2, "units_lite.lua": 2,
-                     "status.lua": 1, "probe_fort_loaded.lua": 1}
+    #: VG-15: units.lua / units_lite.lua rose 2 -> 3 and
+    #: status.lua / probe_fort_loaded.lua 1 -> 2 — the new dead
+    #: branch also calls isCitizen(u, true) (the bucket is
+    #: citizen-scoped).
+    COLLECT_FILES = {"units.lua": 3, "units_lite.lua": 3,
+                     "status.lua": 2, "probe_fort_loaded.lua": 2}
 
     def test_no_bare_iscitizen_call_remains(self):
         for name in self.COLLECT_FILES:

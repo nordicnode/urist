@@ -138,10 +138,13 @@ class LuaCollectTests(unittest.TestCase):
     #: file -> expected isGhost(u) CODE calls (comments excluded).
     GHOST_FILES = {"units.lua": 2, "units_lite.lua": 2,
                    "status.lua": 1, "probe_fort_loaded.lua": 1}
-    #: file -> expected isCitizen(u, true) calls (LP-21 pin,
-    #: unchanged by VG-14).
-    CITIZEN_FILES = {"units.lua": 2, "units_lite.lua": 2,
-                     "status.lua": 1, "probe_fort_loaded.lua": 1}
+    #: file -> expected isCitizen(u, true) calls (LP-21 pin).
+    #: VG-15: units.lua / units_lite.lua rose 2 -> 3 — the new
+    #: dead branch also calls isCitizen(u, true) (the bucket is
+    #: citizen-scoped); status.lua / probe_fort_loaded.lua rose
+    #: 1 -> 2 the same way.
+    CITIZEN_FILES = {"units.lua": 3, "units_lite.lua": 3,
+                     "status.lua": 2, "probe_fort_loaded.lua": 2}
 
     def test_isghost_call_shape(self):
         for name, want in self.GHOST_FILES.items():
@@ -163,17 +166,22 @@ class LuaCollectTests(unittest.TestCase):
     def test_ghost_check_precedes_citizen_check(self):
         # The ghost branch must come FIRST: isCitizen(u, true)
         # counts ghosts, so a ghost reaching the citizen block is
-        # the LP-23 bug.
+        # the LP-23 bug. VG-15: the citizen branch also carries
+        # "and not isDead(u)" on its continuation line (the
+        # killed-not-risen exclusion), so the pinned string is
+        # the branch head and the tail is checked separately.
         for name in ("units.lua", "units_lite.lua"):
             code = _code_lines(name)
             ghost_at = code.find(
                 "if dfhack.units.isGhost(u) and not is_host then")
             citizen_at = code.find(
                 "elseif not is_host and dfhack.units.isCitizen(u, "
-                "true) then")
+                "true)")
             self.assertGreater(ghost_at, -1, name)
             self.assertGreater(citizen_at, -1, name)
             self.assertLess(ghost_at, citizen_at, name)
+            self.assertIn("not dfhack.units.isDead(u)",
+                          code[citizen_at:citizen_at + 120], name)
 
     def test_ghosts_list_emitted_and_reconciled(self):
         for name in ("units.lua", "units_lite.lua"):

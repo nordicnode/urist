@@ -96,14 +96,15 @@ missing sections are reported there, never silently dropped.
 | `focus` | `dfhack.gui.getCurFocus()`, e.g. `dwarfmode/Default` |
 | `fort_name` | Fort site name (the unique type-0 site in `world_data`), e.g. `Athelunol` |
 | `save_dir` | Save folder, e.g. `region1` |
-| `population` | `{citizens, ghosts, jobless, animals, total_active_units, threats}`. `citizens` is the LIVING count (VG-14: ghosts are partitioned out with `dfhack.units.isGhost` — `isCitizen(u, true)` counts them, LP-23). `ghosts` is the ghost count. `jobless` = living citizens with no `current_job`. `threats` = active units that are `isOpposedToLife` or have `flags1.active_invader`. `animals` = active units where `isAnimal` (includes pets, livestock, and wild animals on the map). |
+| `population` | `{citizens, ghosts, dead, jobless, animals, total_active_units, threats}`. `citizens` is the LIVING count (VG-14: ghosts are partitioned out with `dfhack.units.isGhost` — `isCitizen(u, true)` counts them, LP-23; VG-15: killed-but-not-risen units are partitioned out with `dfhack.units.isDead` — `isCitizen(u, true)` counts them too, 12 at 04-22). `ghosts` is the ghost count. `dead` is the killed-not-yet-risen count. `jobless` = living citizens with no `current_job`. `threats` = active units that are `isOpposedToLife` or have `flags1.active_invader`. `animals` = active units where `isAnimal` (includes pets, livestock, and wild animals on the map). |
 
 ### `units`
 
 | Field | Meaning |
 |---|---|
-| `citizens` | One object per LIVING citizen (see below), in `world.units.active` order. Ghosts are never here (VG-14) — see `ghosts`. |
+| `citizens` | One object per LIVING citizen (see below), in `world.units.active` order. Ghosts are never here (VG-14) — see `ghosts`. Dead-not-risen citizens are never here either (VG-15) — see `dead`. |
 | `ghosts`, `ghost_count` | Ghosts (dead citizens still haunting), compact `{id, name, race, profession, pos}` records — the slab route names them from here. A ghost is `dfhack.units.isGhost`; the "Ghostly " profession prefix exists only in announcement text, never on a unit record. |
+| `dead`, `dead_count` | Killed citizens who have not risen as ghosts yet, compact `{id, name, race, profession, pos}` records — they will become ghosts. A dead-not-risen unit is `dfhack.units.isDead` and `dfhack.units.isCitizen(u, true)` but not `isGhost`; `isDead` is `isKilled`-or-`isGhost` (r8 Lua API). Their frozen need counters are NOT distress — never use needs as a liveness signal. |
 | `citizen_count`, `hostiles`, `hostile_count` | Hostiles are active units matching the same threat test as `population.threats`, with `{id, name, race, pos}` |
 
 Per citizen:

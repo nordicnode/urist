@@ -3,8 +3,9 @@
 -- World-model design §4. All classes come from the same iteration
 -- over df.global.world.units.active; the fix is additive (new
 -- lists), not a new scan. The reconciliation invariant: living
--- citizens + ghosts + hostiles + wildlife + visitors + livestock
--- = total_active_units (no unit is dropped silently).
+-- citizens + ghosts + dead-not-risen + hostiles + wildlife +
+-- visitors + livestock = total_active_units (no unit is dropped
+-- silently).
 -- Prints one JSON object: {"ok": true, "section": "units", ...}
 local ok, err = pcall(function()
   local citizens = dfh_arr()
@@ -13,6 +14,7 @@ local ok, err = pcall(function()
   local visitors = dfh_arr()
   local livestock = dfh_arr()
   local ghosts = dfh_arr()
+  local dead = dfh_arr()
   local citizen_pos = dfh_arr()
   -- Compact record for a non-citizen unit (design §4.1): five
   -- fields, ~15 tokens each. VG-14: ghosts get their own list
@@ -28,7 +30,17 @@ local ok, err = pcall(function()
   -- isKilled-or-isGhost), never by the profession string — the
   -- "Ghostly " prefix exists only in announcement text, never
   -- on a unit record (slab.py). Additive field, the
-  -- reconciliation invariant is untouched.
+  -- reconciliation invariant is untouched. VG-15: isCitizen(u,
+  -- true) ALSO counts killed units that have not risen as ghosts
+  -- (live 04-22 probe, 2026-11-30: 12 of the 21 isCitizen-passing
+  -- units were killed, ghost=false, dead=true). A citizen is a
+  -- LIVING citizen: the dead-not-risen get their own list (the
+  -- dead branch below, isDead is isKilled-or-isGhost) and the
+  -- citizen branch requires not isDead — so the citizen count is
+  -- the living count and the dead are still reconciled, never
+  -- dropped. Needs are NOT a liveness signal: the dead records'
+  -- frozen counters (Rakust "hungry, very thirsty", Ral "very
+  -- hungry") read as distress on a corpse.
   local function compact(u, kind, role)
     return {
       id = u.id,
@@ -92,7 +104,19 @@ local ok, err = pcall(function()
       -- the ghost check comes FIRST — a ghost is listed here
       -- and never reaches the citizen block below.
       ghosts[#ghosts+1] = compact(u, 'ghost', 'haunting')
-    elseif not is_host and dfhack.units.isCitizen(u, true) then
+    elseif not is_host and dfhack.units.isDead(u)
+        and dfhack.units.isCitizen(u, true) then
+      -- VG-15: isCitizen(u, true) ALSO counts dead units that
+      -- have not risen as ghosts (isDead is isKilled-or-isGhost,
+      -- so this branch catches the killed-not-risen; the ghost
+      -- branch above already took the risen ones). A dead
+      -- citizen is listed here and never reaches the citizen
+      -- block below. The isCitizen gate keeps the bucket
+      -- citizen-scoped: a dead animal/visitor still classifies
+      -- below exactly as before.
+      dead[#dead+1] = compact(u, 'dead', 'dead')
+    elseif not is_host and dfhack.units.isCitizen(u, true)
+        and not dfhack.units.isDead(u) then
       -- LP-21: isCitizen(u) alone is sane-only (DFHack 0.47.05-r8:
       -- the second parameter is ignore_sanity, and passing true
       -- identifies citizens regardless of sanity). The bare call
@@ -102,9 +126,14 @@ local ok, err = pcall(function()
       -- lets ghosts in (the 07-03 fort's "21 citizens" were 19
       -- ghosts + 1 living insane dwarf + 1 ghost baby), so the
       -- isGhost branch above runs first and this block only ever
-      -- sees the living. The mood field below labels the insane
-      -- dwarf (Melancholy/Raving/Berserk) so the planner can tell
-      -- him from a sane citizen.
+      -- sees the living. VG-15: the true flag ALSO lets
+      -- killed-but-not-risen units in (12 at 04-22), so this
+      -- block additionally requires not isDead(u) — isDead is
+      -- isKilled-or-isGhost, the single doc-grounded liveness
+      -- test; the dead branch above runs first, so this is
+      -- belt-and-braces against a reorder. The mood field below
+      -- labels the insane dwarf (Melancholy/Raving/Berserk) so
+      -- the planner can tell him from a sane citizen.
       citizen_pos[#citizen_pos+1] = {u.pos.x, u.pos.y, u.pos.z}
       local soul = u.status.current_soul
       local needs = dfh_arr()
@@ -201,7 +230,9 @@ local ok, err = pcall(function()
       -- (LP-21: the re-check passes true too, so an insane citizen
       -- is not misclassified as a visitor/wildlife. VG-14: the
       -- isGhost re-check keeps a ghost out of the visitor list
-      -- it used to land in.)
+      -- it used to land in. VG-15: the isCitizen re-check keeps
+      -- a dead-not-risen citizen out too — it passes isCitizen,
+      -- so it never reaches this branch.)
       local is_an = dfh_try(
         function() return dfhack.units.isAnimal(u) end, false)
       if is_an then
@@ -254,6 +285,8 @@ local ok, err = pcall(function()
     citizen_count = #citizens,
     ghosts = ghosts,
     ghost_count = #ghosts,
+    dead = dead,
+    dead_count = #dead,
     hostiles = hostiles,
     hostile_count = #hostiles,
     wildlife = wildlife,
@@ -267,7 +300,7 @@ local ok, err = pcall(function()
     total_active_units = total,
     -- Reconciliation: the class counts sum to the game's count.
     -- If this is false, a unit was dropped silently (a bug).
-    reconciled = (#citizens + #ghosts + #hostiles + #wildlife + #visitors
+    reconciled = (#citizens + #ghosts + #dead + #hostiles + #wildlife + #visitors
                   + #livestock) == total,
     },
   }

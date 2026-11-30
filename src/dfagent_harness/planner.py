@@ -190,6 +190,10 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
     # non-list value reads as no ghosts, never a raise.
     ghosts = units.get("ghosts")
     ghosts = ghosts if isinstance(ghosts, list) else []
+    # VG-15: the structural dead-not-risen list (units.dead),
+    # same rule — killed citizens who have not risen as ghosts.
+    dead = units.get("dead")
+    dead = dead if isinstance(dead, list) else []
     summary = {
         # Section presence: a missing section means "unknown", never
         # "zero/absent". A failed collect must not make the planner
@@ -239,9 +243,15 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         # living counts. The ghost list rides along so the
         # last-dwarf-insane branch (1d2) and the slab route can
         # name them; a state without it (pre-VG-14 collect)
-        # reads as no ghosts, never as an error.
+        # reads as no ghosts, never as an error. VG-15: the
+        # dead-not-risen ride along the same way (units.dead,
+        # isDead) — killed citizens who will become ghosts; no
+        # rule counts them as living, and a state without the
+        # list reads as no dead, never as an error.
         "ghosts": ghosts,
         "ghost_count": len(ghosts),
+        "dead": dead,
+        "dead_count": len(dead),
     }
     return summary
 
@@ -846,7 +856,8 @@ def decide(state: dict[str, Any],
     # gates rules 2/2b/2b2 below: no survival rule queues food
     # or drink for a dwarf who will not eat or drink, and no
     # survival rule ever fires on ghost counts — the citizen
-    # list is living-only since the VG-14 collect. A fort with
+    # list is living-only since the VG-14 collect (VG-15: the
+    # dead-not-risen are partitioned out the same way). A fort with
     # two or more living citizens, or one sane citizen, never
     # reaches this branch: rule 1d still covers them. (VG-14
     # supersedes LP-21's "stands for the next migrant wave"

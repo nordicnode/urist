@@ -191,6 +191,25 @@ below for these labors only.
   (goal key `labor:CARPENTER:<id>` / `labor:MASON:<id>`), and
   the wood craftsdwarf's workshop then completes
   (construction_stage 1+).
+- VG-34: the construction-labor toggle alone does not build the
+  workshop. Enabling CARPENTER on a dwarf chained on long jobs
+  changes nothing until he goes idle — the pending
+  ConstructBuilding job is never taken (live: workshop #22 sat
+  unbuilt ~16,000 ticks with the labor held). Planner rule 1e2
+  (the construction boundary, `survival.py`) creates the idle
+  boundary by suspending the able dwarf's current suspendable
+  job while a workshop construction is pending, and resumes it
+  once the construction clears; `build_workshop` waits on a
+  workshop already under construction instead of placing a
+  second one, and the craft rule does not queue on a stage-0
+  workshop. This is not a labor exception (no new labor is
+  toggled) and does not change the §2.5 scope above.
+- UNVERIFIED (VG-34): the craftsdwarf's workshop placed by the
+  relief rule reaches construction_stage 1+ with the
+  construction labor held; no second workshop is placed while
+  one is pending; the suspended job resumes once the
+  construction clears; hunger/drink lines are respected while
+  the construction runs (rule 1e still fires at hunger 30,000).
 
 ## 3. Honest limits (what this does NOT do)
 

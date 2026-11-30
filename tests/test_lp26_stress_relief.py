@@ -272,6 +272,52 @@ class TestCraftStep(unittest.TestCase):
                      buildings=[_workshop(21, "Craftsdwarfs")]),
             [(97, 96, 175)]))
 
+    def test_no_queue_on_unbuilt_workshop(self):
+        # VG-34: the workshop stands (stage 0 — its
+        # ConstructBuilding job is still pending) but is not built
+        # yet. A craft queued on it would sit unworked, and its
+        # queued presence would then silence this rule while the
+        # workshop is still unbuilt — so the step waits instead.
+        crafter = _citizen(labors=["BREWER", "STONE_CRAFT"])
+        unbuilt = _workshop(22, "Craftsdwarfs")
+        unbuilt["construction_stage"] = 0
+        self.assertIsNone(craft_step(
+            _summary([crafter], stone=3, buildings=[unbuilt]),
+            [(97, 96, 175)]))
+
+    def test_queues_craft_when_workshop_built(self):
+        # Stage 1+ (the still precedent: built is stage 3) queues
+        # normally; a missing stage (the old summaries) reads as
+        # built, as test_queues_craft_when_workshop_and_labor
+        # already pins.
+        crafter = _citizen(labors=["BREWER", "STONE_CRAFT"])
+        built = _workshop(21, "Craftsdwarfs")
+        built["construction_stage"] = 3
+        step = craft_step(
+            _summary([crafter], stone=3, buildings=[built]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "queue_job")
+
+    def test_no_build_when_buildings_section_failed(self):
+        # VG-34: a failed buildings collect reads as "no
+        # workshop" — ordering a build on unknown state would
+        # place a second workshop while one is pending. The step
+        # stays silent instead.
+        summary = _summary([_citizen()])
+        summary["has_buildings"] = False
+        self.assertIsNone(craft_step(summary, [(97, 96, 175)]))
+
+    def test_build_when_buildings_section_present(self):
+        # The guard above fires only on an explicit False: a
+        # present section (or an older summary without the key)
+        # builds as before.
+        summary = _summary([_citizen()])
+        summary["has_buildings"] = True
+        step = craft_step(summary, [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+
     def test_silent_when_need_not_deep(self):
         mild = _citizen(needs=[
             {"need": "CraftObject", "level": 1, "focus": -19999}])

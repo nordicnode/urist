@@ -83,6 +83,47 @@ that could unblock it.
   cleanly as a precondition with the "stale suspend (VG-26 race)"
   text and writes nothing (VG-26).
 
+### Needs: construction boundary (VG-34)
+- The same starvation shape as the eat boundary, generalized
+  beyond hunger: DF jobs do not preempt, so a dwarf chained on
+  long walk-carry-drop jobs never hits the idle boundary at which
+  the game would assign him a pending ConstructBuilding job.
+  Live (2026-11-30): craftsdwarf's workshop #22 placed with the
+  CARPENTER labor held sat unbuilt ~16,000 ticks while Logem
+  stayed on PickupEquipment — the job persisted, material and
+  site were fine, the labor was held; he simply never went idle.
+  So rule 1e2 suspends the able dwarf's current suspendable job
+  (priority 2, `suspend_job` — below the eat suspend at 1, so
+  hunger still wins the tick, above the relief steps at 4) while
+  a workshop construction is pending and no able dwarf is idle,
+  and resumes it (priority 2, `resume_job`) once no workshop
+  construction is pending. "Able" means holding a construction
+  labor (CARPENTER or MASON — the job record carries no material,
+  so the rule uses the set, not one labor; see
+  `survival.CONSTRUCTION_LABORS`). Same guards as 1e: only the
+  VG-29 allowlist (PickupEquipment, GatherPlants, the hauling
+  family, StoreItemInStockpile) is suspendable; need jobs and
+  hospital jobs are never suspended; a suspended construction
+  (game-side) or one that already has a worker never triggers
+  it; a missing buildings section reads as no corroborated
+  construction. The Planner holds the unit → job resume map
+  (`_construction_suspended`), separate from the eat map
+  because the resume triggers differ (construction cleared vs.
+  fed); a same-tick double suspend of one job dedups to the eat
+  copy (same action + kwargs, higher priority), and each rule
+  skips units the other suspended. Gated on the last dwarf not
+  being insane. Honest limit: the suspend creates ONE idle
+  boundary — if the dwarf takes a different long job at it
+  instead of the construction job, the rule stays silent until
+  that job ends (one unit, one record, so the suspended job is
+  never lost). The still precedent says the boundary is
+  normally enough.
+- The action side matches: `build_workshop` waits on a workshop
+  of the requested kind that is already under construction
+  instead of placing a second one (see ACTIONS.md), and the
+  craft rule does not queue on a stage-0 workshop or order a
+  build when the buildings section failed (below).
+
 ### Needs: distress
 - A citizen past a distress line (starving / dehydrated / exhausted /
   wounded / stressed) logs a priority-1 `needs:distress` decision
@@ -106,8 +147,15 @@ that could unblock it.
   PrepareMeal suppresses the queue step), the craft gates on
   stone ≥ 1, the meal gates on ≥ 2 distinct food stacks, and the
   kitchen is NOT built here — the production rule owns kitchen
-  builds (stone-gated). The meal shares goal key `food:cook` with
-  the survival cook rules (same action, same cause on failure).
+  builds (stone-gated). VG-34: the craft queue step does not fire
+  on a workshop still under construction (`construction_stage` 0
+  — a craft queued on an unbuilt workshop sits unworked and then
+  silences the rule), and the build step does not fire when the
+  buildings section failed (`has_buildings` False — a failed
+  collect reads as "no workshop" and would order a second
+  placement while one is pending). The meal shares goal key
+  `food:cook` with the survival cook rules (same action, same
+  cause on failure).
   Gated on the last dwarf not being insane (an insane dwarf will
   not craft or eat; the slab route remains the lever there).
 - The labor steps are the STRESS.md §2.5 relief exception: a

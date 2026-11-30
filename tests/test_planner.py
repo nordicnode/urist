@@ -2541,6 +2541,133 @@ class DecideEatBoundaryTests(unittest.TestCase):
              if d.action == "resume_job"], [])
 
 
+def _construction_job_state(job_id=6001, suspend=False):
+    # The pending construction job for the craftsdwarf's workshop
+    # _add_building places (center [89, 86, 42]).
+    return {"id": job_id, "type": "ConstructBuilding",
+            "pos": [89, 86, 42], "suspend": suspend}
+
+
+_UNSET = object()
+
+
+def _construction_state(hunger=1019, job=_UNSET, jobs=None,
+                        labors=None, stage=0):
+    """Athelunol fixture, sole citizen fed, with a craftsdwarf's
+    workshop under construction (VG-34 live shape). The citizen
+    holds CARPENTER by default; hunger is fed (1019) so rule 1e
+    stays silent and only rule 1e2 can suspend."""
+    if job is _UNSET:
+        job = {"type": "PickupEquipment", "id": 5754,
+               "pos": [29, 22, 180]}
+    if jobs is None:
+        jobs = [_pickup_job_state(), _construction_job_state()]
+    state = _eat_state(hunger=hunger, job=job, jobs=jobs, sole=True)
+    citizen = state["units"]["citizens"][0]
+    citizen["labors"] = list(labors) if labors is not None else [
+        "MINE", "HAUL_STONE", "CARPENTER"]
+    _add_building(state, "Workshop", "Craftsdwarfs", bid=22)
+    building = state["buildings"]["list"][-1]
+    building["construction_stage"] = stage
+    building["jobs"] = 1 if stage == 0 else 0
+    return state
+
+
+class DecideConstructionBoundaryTests(unittest.TestCase):
+    """VG-34 rule 1e2 through decide(): a fed dwarf
+    mid-PickupEquipment gets his job suspended so he can take a
+    pending workshop construction job; the job resumes once the
+    construction clears."""
+
+    def test_suspends_fed_sole_citizen_mid_pickup(self):
+        state = _construction_state()
+        got = [d for d in decide(state, manager=True, sites=_sites())
+               if d.action == "suspend_job"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].kwargs,
+                         {"job_id": 5754, "unit": 15196})
+        self.assertEqual(got[0].priority, 2)
+        self.assertEqual(got[0].goal_key,
+                         "needs:construction-suspend:15196")
+
+    def test_hungry_eat_rule_wins_the_dedup(self):
+        # Hunger 35000: rule 1e and rule 1e2 both want to suspend
+        # the same job with the same kwargs — the sort-then-dedup
+        # keeps the eat copy (priority 1, earlier), so exactly one
+        # suspend fires and it records in the eat map, not the
+        # construction map.
+        state = _construction_state(hunger=35000)
+        got = [d for d in decide(state, manager=True, sites=_sites())
+               if d.action == "suspend_job"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].goal_key, "needs:eat-suspend:15196")
+
+    def test_no_suspend_when_idle(self):
+        state = _construction_state(job=None)
+        self.assertEqual(
+            [d for d in decide(state, manager=True, sites=_sites())
+             if d.action == "suspend_job"], [])
+
+    def test_no_suspend_without_construction_labor(self):
+        state = _construction_state(labors=["MINE", "HAUL_STONE"])
+        self.assertEqual(
+            [d for d in decide(state, manager=True, sites=_sites())
+             if d.action == "suspend_job"], [])
+
+    def test_no_suspend_when_last_dwarf_insane(self):
+        state = _construction_state()
+        citizen = state["units"]["citizens"][0]
+        citizen["mood"] = 7
+        citizen["mood_name"] = "Berserk"
+        self.assertEqual(
+            [d for d in decide(state, manager=True, sites=_sites())
+             if d.action == "suspend_job"], [])
+
+    def test_no_suspend_when_workshop_built(self):
+        # Stage 3: the construction finished, so no pending job
+        # exists and nothing is suspended (the jobs list carries
+        # no ConstructBuilding job either).
+        state = _construction_state(
+            jobs=[_pickup_job_state()], stage=3)
+        self.assertEqual(
+            [d for d in decide(state, manager=True, sites=_sites())
+             if d.action == "suspend_job"], [])
+
+    def test_resume_through_decide(self):
+        state = _construction_state(
+            job=None, jobs=[_pickup_job_state(suspend=True)],
+            stage=3)
+        got = [d for d in decide(
+            state, manager=True, sites=_sites(),
+            construction_suspended={15196: 5754})
+            if d.action == "resume_job"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].kwargs,
+                         {"job_id": 5754, "unit": 15196})
+        self.assertEqual(got[0].goal_key,
+                         "needs:construction-resume:15196")
+
+    def test_no_resume_while_construction_pending(self):
+        state = _construction_state(
+            job=None, jobs=[_pickup_job_state(suspend=True),
+                            _construction_job_state()])
+        self.assertEqual(
+            [d for d in decide(
+                state, manager=True, sites=_sites(),
+                construction_suspended={15196: 5754})
+             if d.action == "resume_job"], [])
+
+    def test_no_resume_without_map(self):
+        # Without the Planner's record, decide() cannot tell our
+        # suspension from the game's — no resume decision.
+        state = _construction_state(
+            job=None, jobs=[_pickup_job_state(suspend=True)],
+            stage=3)
+        self.assertEqual(
+            [d for d in decide(state, manager=True, sites=_sites())
+             if d.action == "resume_job"], [])
+
+
 class DecideStressReliefTests(unittest.TestCase):
     """LP-26 rules 1f/1g through decide(): a citizen whose
     CraftObject / EatGoodMeal need is deeply unmet gets the
@@ -2776,6 +2903,102 @@ class PlannerEatSuspensionTests(unittest.TestCase):
                             return_value=fail_result):
                 planner.tick(hungry, manager=True, sites=_sites())
                 self.assertEqual(planner._eat_suspended, {})
+            planner.journal.close()
+
+
+class PlannerConstructionSuspensionTests(unittest.TestCase):
+    """VG-34 Planner state: the construction-suspended map (unit
+    -> job) is recorded on a successful suspend, cleared on a
+    successful resume, pruned when the job vanishes, untouched by
+    a failed suspend — and never confused with the eat map."""
+
+    def _planner(self, tmp):
+        journal = Journal(Path(tmp) / "j.db")
+        return Planner(client=object(), journal=journal,
+                       backoff_s=60.0, max_actions_per_tick=2)
+
+    def _ok_result(self):
+        ok_result = mock.Mock()
+        ok_result.ok = True
+        ok_result.reason = "suspended"
+        ok_result.error_kind = None
+        ok_result.fix = None
+        return ok_result
+
+    def test_tick_records_suspend_in_construction_map_only(self):
+        state = _construction_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_result()) as mock_act:
+                planner.tick(state, manager=True, sites=_sites())
+                self.assertEqual(planner._construction_suspended,
+                                 {15196: 5754})
+                self.assertEqual(planner._eat_suspended, {})
+                self.assertTrue(any(
+                    c.args[1] == "suspend_job"
+                    for c in mock_act.call_args_list))
+            planner.journal.close()
+
+    def test_tick_resumes_when_construction_clears(self):
+        cleared = _construction_state(
+            job=None, jobs=[_pickup_job_state(suspend=True)],
+            stage=3)
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._construction_suspended = {15196: 5754}
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_result()) as mock_act:
+                planner.tick(cleared, manager=True, sites=_sites())
+                self.assertEqual(planner._construction_suspended, {})
+                self.assertTrue(any(
+                    c.args[1] == "resume_job"
+                    for c in mock_act.call_args_list))
+            planner.journal.close()
+
+    def test_tick_prunes_vanished_suspended_job(self):
+        gone = _construction_state(job=None, jobs=[], stage=3)
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._construction_suspended = {15196: 5754}
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_result()) as mock_act:
+                planner.tick(gone, manager=True, sites=_sites())
+                self.assertEqual(planner._construction_suspended, {})
+                self.assertFalse(any(
+                    c.args[1] == "resume_job"
+                    for c in mock_act.call_args_list))
+            planner.journal.close()
+
+    def test_missing_jobs_section_prunes_nothing(self):
+        # A failed jobs collect must not read as "the job is
+        # gone": the record survives a tick whose jobs section is
+        # absent.
+        gone = _construction_state(job=None, jobs=[], stage=3)
+        del gone["jobs"]
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._construction_suspended = {15196: 5754}
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_result()):
+                planner.tick(gone, manager=True, sites=_sites())
+                self.assertEqual(planner._construction_suspended,
+                                 {15196: 5754})
+            planner.journal.close()
+
+    def test_failed_suspend_does_not_record(self):
+        state = _construction_state()
+        fail_result = mock.Mock()
+        fail_result.ok = False
+        fail_result.reason = "read refused"
+        fail_result.error_kind = "transport"
+        fail_result.fix = None
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=fail_result):
+                planner.tick(state, manager=True, sites=_sites())
+                self.assertEqual(planner._construction_suspended, {})
             planner.journal.close()
 
 

@@ -178,6 +178,25 @@ wood (LP-26: the CraftObject relief needs the workshop; subtype
   labor) — so the build fails fast on the missing labor before
   anything is placed, naming the labor and the fix
   (`labor_toggle` it on first).
+* **Pending construction (VG-34):** when a workshop of the
+  requested kind is already under construction (an unsuspended
+  ConstructBuilding job at a standing workshop's center), no
+  second workshop is placed: the action waits on the pending one
+  instead and returns its outcome (ok with the finished stage,
+  timeout, or the cancellation), with
+  `already_under_construction` in the detail. The planner keys
+  its build rules on workshop existence, so it never re-orders a
+  build for a workshop that stands — but a build can still be
+  re-ordered on a tick whose buildings collect failed (the state
+  reads as "no workshop"), and the model can retry the build
+  after an ok=0 timeout (live: decision 1686 placed #22, still
+  unbuilt ~16,000 ticks later). A suspended pending job does NOT
+  trigger the guard: a suspended construction never runs until
+  resumed, so the caller places (the old behaviour) and the R2-3
+  diagnosis names the resume. The postcondition verifier accepts
+  the guard's success: a same-subtype workshop that advanced
+  from stage 0 to stage 1+ under the same id passes (no new
+  workshop at the requested pos is required).
 * **Postcondition:** the building appears in the `buildings` list
   immediately with a ConstructBuilding job; the game is then unpaused
   (if it was paused) and the action waits, bounded, for that job to

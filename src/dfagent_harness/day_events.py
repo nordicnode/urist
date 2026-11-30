@@ -49,7 +49,13 @@ and noise-filtered:
   (a "gone" whose unit has a later citizen_new is the poller
   re-baselining after a reload, not a departure).
 - deaths: citizen deaths only (unit_death resolved through the
-  name map); wildlife deaths counted only.
+  name map); wildlife deaths counted only. VG-40: when the caller
+  passes the Store, a unit_death for a unit with a Store sample
+  AFTER the death tick is refuted — the same corroboration gate
+  as death_backfill (a rewound-timeline / crash-day false death,
+  e.g. Logem 5073 @230287 on 129-07-24, seq 13101) — and lands in
+  deaths_refuted instead of deaths, never reaching the writer.
+  Without a Store the reader stays ungated (old behaviour).
 - distress: dwarf_distress events (named dwarf + kind).
 
 A missing or unreadable file yields an empty result
@@ -67,6 +73,9 @@ import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
+
+from .clock import absolute_tick
+from .death_backfill import RefutedDeath, refuting_sample_tick
 
 # Jobs a dwarf does every day without it being news. Counted with
 # their distinct workers; never narrated one by one.
@@ -200,6 +209,28 @@ def _is_report(text: str) -> bool:
 def _is_weather(text: str) -> bool:
     lowered = text.lower()
     return any(s in lowered for s in _WEATHER_SUBSTRINGS)
+
+
+def _refuted_death(store: Any, year: int, tick: int,
+                   uid: int) -> RefutedDeath | None:
+    """The RefutedDeath for a bus ``unit_death`` at year-local
+    ``tick``, or None when the death is NOT refuted (or cannot be
+    checked). The same shared helper as the Store gate
+    (death_backfill.refuting_sample_tick): refuted iff the unit
+    has a Store sample strictly AFTER the death tick (absolute —
+    the bus tick is converted with the calendar year). Fail-open
+    on an unusable year/tick: absolute_tick raising means the
+    death stands — a bad clock value must never eat a genuine
+    death. A Store without unit_history also fails open (the
+    helper returns None), same as the Store gate."""
+    try:
+        abs_tick = absolute_tick(year, tick)
+    except (TypeError, ValueError):
+        return None
+    sample_tick = refuting_sample_tick(store, uid, abs_tick)
+    if sample_tick is None:
+        return None
+    return RefutedDeath(uid, abs_tick, sample_tick)
 
 
 def _tick_range(path: str | Path, year: int, day_start_tick: int
@@ -416,6 +447,7 @@ def read_day_events(events_path: str | Path | None,
                     year: int, day_start_tick: int,
                     names: dict[int, str] | None = None,
                     watch_log_path: str | Path | None = None,
+                    store: Any = None,
                     ) -> dict[str, Any]:
     """The day's events from the daemon's bus event log.
 
@@ -429,17 +461,27 @@ def read_day_events(events_path: str | Path | None,
     position) and a second report source. When it is given,
     completions come from the raw log (clustered) plus bus
     completions that do not duplicate a raw cluster; without it
-    the bus is the only source. Returns a dict with reports,
+    the bus is the only source. ``store`` is the State Store, for
+    the VG-40 death corroboration gate: a ``unit_death`` for a
+    unit with a Store sample after the death tick is refuted and
+    reported in ``deaths_refuted``, never in ``deaths``. None
+    means ungated (the old behaviour — the offline callers
+    without a Store keep it). Returns a dict with reports,
     weather, completions, cancellations, arrivals, departures,
-    deaths, distress, wildlife counts, and has_events. Every list
-    is chronological; every count is exact. A completion entry
-    carries "pos" (the job's position, or None) and "job_id" so
-    the feed can resolve which workshop a job happened at."""
+    deaths, deaths_refuted, distress, wildlife counts, and
+    has_events. Every list is chronological; every count is exact.
+    A completion entry carries "pos" (the job's position, or
+    None) and "job_id" so the feed can resolve which workshop a
+    job happened at. A deaths_refuted entry carries "unit_id",
+    "name", "death_tick" (absolute) and "sample_tick" (absolute,
+    the refuting Store sample) — plain dicts, like the rest of
+    the result, so the feed can journal them without importing
+    the gate's dataclass."""
     day_end = day_start_tick + 1200 - 1
     result: dict[str, Any] = {
         "reports": [], "weather": [], "completions": [],
         "cancellations": [], "arrivals": [], "departures": [],
-        "deaths": [], "distress": [],
+        "deaths": [], "deaths_refuted": [], "distress": [],
         "wildlife_arrivals": 0, "wildlife_deaths": 0,
         "dropped_reports": 0, "has_events": False,
         "known_names": {}, "stock_alerts": [], "threats": [],
@@ -635,7 +677,45 @@ def read_day_events(events_path: str | Path | None,
                 gone.append({"name": nm, "unit_id": uid,
                              "tick": tick})
         elif etype == "unit_death":
-            uid = data.get("unit_id")
+            # VG-40: the corroboration gate, same shared helper
+            # as the Store gate (death_backfill). A unit_death
+            # for a unit with a Store sample AFTER the death tick
+            # is a rewound-timeline / crash-day false death: it
+            # is refuted here, recorded in deaths_refuted, and
+            # never reaches deaths — the writer never sees it.
+            # The old code took every bus death at face value, so
+            # the LP-25 false death (Logem 5073 @230287, bus seq
+            # 13101) reached the 129-07-24 entry as "Logem
+            # Uzolònul died today. The record does not give the
+            # cause." while the Store deaths table was already
+            # gated. A refuted death is NOT a wildlife death
+            # either — it is not a death at all. Fail-open: no
+            # Store (store None) means ungated, and a unit the
+            # Store never sampled is not refuted — a genuine
+            # death still lands. A refuted unit is not marked
+            # anywhere, so a LATER genuine death still lands.
+            udata = data if isinstance(data, dict) else {}
+            uid = udata.get("unit_id")
+            if type(uid) is not int:
+                # Unattributable (missing, bool, str, float):
+                # a bool IS an int to isinstance, so the strict
+                # check matters — True must not resolve as unit
+                # 1. Counted as wildlife, as an unnamed death
+                # always was; never a citizen death.
+                result["wildlife_deaths"] += 1
+                continue
+            if store is not None:
+                refuted = _refuted_death(store, year, tick, uid)
+                if refuted is not None:
+                    entry = {
+                        "unit_id": refuted.unit_id,
+                        "name": resolve(uid, tick),
+                        "death_tick": refuted.death_tick,
+                        "sample_tick": refuted.sample_tick,
+                    }
+                    if entry not in result["deaths_refuted"]:
+                        result["deaths_refuted"].append(entry)
+                    continue
             nm = resolve(uid, tick)
             if nm:
                 result["deaths"].append({"name": nm})

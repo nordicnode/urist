@@ -1834,9 +1834,11 @@ class Daemon:
             try:
                 from .diary import (TICKS_PER_DAY as _TPD,
                                     build_diary_feed,
+                                    feed_gap_detail,
                                     feed_is_writable,
                                     merge_driver_record,
-                                    write_ai_entry)
+                                    write_ai_entry,
+                                    write_gap_marker)
                 # Diary (GOAL.md step 4): when a new day is sampled, the day
                 # that just ended gets its entry. Written via
                 # FreeInference (qwen3.6-35b, the live model route since
@@ -1922,6 +1924,15 @@ class Daemon:
                             self.journal.log_event(
                                 "diary_error",
                                 f"diary write skipped: {why}")
+                            # LP-8: a dated gap marker beats silent
+                            # absence — after a restart the feed
+                            # goes stale and whole days skip
+                            # (diary_errors 3696/3698). The marker
+                            # names what was missing; a later real
+                            # entry for the date replaces it.
+                            write_gap_marker(
+                                self.state_dir, feed["summary"],
+                                feed_gap_detail(feed))
                         else:
                             write_ai_entry(FreeInferenceClient(), feed,
                                            self.state_dir)

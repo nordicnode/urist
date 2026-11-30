@@ -42,8 +42,10 @@ from .store import diagnose_death
 if TYPE_CHECKING:
     from .store import Store
 
-__all__ = ["JournalDeath", "collect_journal_deaths", "missing_deaths",
-           "record_missing_deaths"]
+__all__ = ["JournalDeath", "RefutedDeath", "collect_journal_deaths",
+           "journal_refuted_death", "latest_sample_tick",
+           "missing_deaths", "record_missing_deaths",
+           "refuted_death_detail", "refuting_sample_tick"]
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,101 @@ class JournalDeath:
     """
     unit_id: int
     tick: int
+
+
+@dataclass(frozen=True)
+class RefutedDeath:
+    """A ``unit_death`` the corroboration gate refused to record:
+    ``unit_id`` was reported dead at ``death_tick`` (absolute),
+    but the Store holds a unit_history sample for it at
+    ``sample_tick`` — AFTER the death tick, so the unit was
+    alive after it supposedly died. Frozen and hashable, so a
+    list of them dedupes with a set and compares directly in
+    tests.
+    """
+    unit_id: int
+    death_tick: int
+    sample_tick: int
+
+
+def latest_sample_tick(store: "Store", unit_id: int) -> Optional[int]:
+    """The latest Store unit_history sample tick for ``unit_id``,
+    or None when the unit has no samples. Only strict-int ticks
+    count (bools are not ints); a sample dict without an int
+    ``tick`` is ignored, never treated as a refutation. A store
+    without a ``unit_history`` method (an older test fake) yields
+    None — the gate then fails OPEN (records the death) rather
+    than gating on data it cannot read.
+    """
+    getter = getattr(store, "unit_history", None)
+    if not callable(getter):
+        return None
+    latest: Optional[int] = None
+    for sample in getter(unit_id) or []:
+        if not isinstance(sample, dict):
+            continue
+        tick = sample.get("tick")
+        if type(tick) is not int:
+            continue
+        if latest is None or tick > latest:
+            latest = tick
+    return latest
+
+
+def refuting_sample_tick(store: "Store", unit_id: int,
+                         death_tick: int) -> Optional[int]:
+    """The corroboration gate (diary GAP fix, 2026-11-30): the
+    Store sample tick that refutes a death at ``death_tick``
+    (absolute), or None when the death is NOT refuted.
+
+    A death is refuted iff the unit has a Store sample AFTER
+    the death tick — the unit was alive after it supposedly
+    died, so the bus/journal event is from a rewound timeline
+    or a crash-day false report, not a real death. Live case:
+    Logem (5073) has Store samples to tick 52285428, past both
+    false death ticks 52177256 (bus seq 11724, tick 164456 —
+    a death from a rewound timeline) and 52243087 (bus seq
+    13101, tick 230287 — the LP-25 false death from the
+    2026-11-30 15:10 UTC DF crash). Both rows were recorded by
+    the un-gated backfill, and a death row is forever
+    (``diary._dead_uids`` trusts it unconditionally), so the
+    diary feed skipped the fort's only living citizen for 29
+    straight GAP days.
+
+    Strictly after: a sample AT the death tick does not refute
+    (the unit may have been sampled that tick and died later
+    in it). No later sample — or no samples at all — means not
+    refuted: genuine deaths still land.
+    """
+    latest = latest_sample_tick(store, unit_id)
+    if latest is not None and latest > death_tick:
+        return latest
+    return None
+
+
+def refuted_death_detail(refuted: RefutedDeath) -> str:
+    """One human-readable line for a gated-out death, naming
+    the unit, the death tick, and the refuting sample tick —
+    the refusal must be visible, never a silent drop (no event
+    data is ever silently discarded)."""
+    return (f"unit {refuted.unit_id} death at tick "
+            f"{refuted.death_tick} refuted by Store sample at "
+            f"tick {refuted.sample_tick} — not recorded")
+
+
+def journal_refuted_death(journal: object,
+                          refuted: RefutedDeath) -> None:
+    """Journal a gated-out death as a ``death_refuted`` daemon
+    event (kind ``death_refuted``, tick = the death tick), so
+    the refusal is visible in journal.db. A ``None`` journal,
+    or one without ``log_event``, is a no-op — the caller still
+    holds the refusal in its ``refuted`` out-list, so the
+    refusal is never lost silently."""
+    log = getattr(journal, "log_event", None)
+    if not callable(log):
+        return
+    log("death_refuted", refuted_death_detail(refuted),
+        tick=refuted.death_tick)
 
 
 def _iter_journal_events(path: Path | str):
@@ -172,7 +269,9 @@ def missing_deaths(
 
 def record_missing_deaths(
         store: "Store", journal_path: Path | str,
-        reports: Optional[list[str]] = None
+        reports: Optional[list[str]] = None,
+        journal: object = None,
+        refuted: Optional[list[RefutedDeath]] = None
         ) -> list[JournalDeath]:
     """Backfill every missing journal death into ``store``.
 
@@ -187,11 +286,31 @@ def record_missing_deaths(
     already complete). ``reports`` is the snapshot's announcements
     list, passed through to ``diagnose_death``; ``None`` at daemon
     start, when no snapshot has run yet, is fine.
+
+    Corroboration gate (diary GAP fix, 2026-11-30): a death whose
+    unit has a Store sample AFTER the death tick is NOT recorded
+    — see :func:`refuting_sample_tick`. Each gated-out death is
+    appended to ``refuted`` (when the caller supplies the list)
+    and journaled as a ``death_refuted`` event via ``journal``
+    (the daemon's Journal; ``None`` means journaling is skipped
+    but the ``refuted`` list still holds the refusal, so it is
+    never silently dropped).
     """
     recorded = {(d["unit_id"], d["tick"]) for d in store.deaths()}
     missing = missing_deaths(journal_path, recorded)
+    actually_recorded: list[JournalDeath] = []
     for death in missing:
+        sample_tick = refuting_sample_tick(
+            store, death.unit_id, death.tick)
+        if sample_tick is not None:
+            refusal = RefutedDeath(death.unit_id, death.tick,
+                                   sample_tick)
+            if refuted is not None:
+                refuted.append(refusal)
+            journal_refuted_death(journal, refusal)
+            continue
         history = store.unit_history(death.unit_id)
         cause, ref = diagnose_death(death.unit_id, history, reports)
         store.record_death(death.tick, death.unit_id, cause, ref)
-    return missing
+        actually_recorded.append(death)
+    return actually_recorded

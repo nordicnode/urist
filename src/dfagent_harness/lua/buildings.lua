@@ -52,9 +52,11 @@ local ok, err = pcall(function()
     -- linked_mechanisms follows lever.rb lever_descr: each
     -- linked mechanism's BUILDING_HOLDER general ref names the
     -- target building; when the target responds to gate_flags
-    -- (door / floodgate / hatch / grate / bars / bridge) its
-    -- gate state is read (closed/opened, closing/opening with
-    -- timer). Every read is best-effort (dfh_try, omit when
+    -- (floodgate / hatch / grate / bars / bridge) its gate
+    -- state is read (closed/opened, closing/opening with
+    -- timer). A Door has no gate_flags — its state lives in
+    -- door_flags.closed (proven live 2026-11-30, VG-24).
+    -- Every read is best-effort (dfh_try, omit when
     -- unavailable): a Trap with no trap_type is "unknown", never
     -- a guessed lever.
     local trap_type = dfh_try(function()
@@ -92,20 +94,39 @@ local ok, err = pcall(function()
           if tgt ~= nil then
             entry.target_type = tostring(
               df.building_type[tgt:getType()])
-            local gate = dfh_try(function()
-              return tgt.gate_flags end, nil)
-            if gate ~= nil then
-              local gstate = gate.closed and 'closed' or 'opened'
-              local timer = dfh_try(function()
-                return tgt.timer end, nil)
-              if gate.closing and timer ~= nil then
-                gstate = gstate .. ', closing (' .. tostring(timer)
-                  .. ')'
-              elseif gate.opening and timer ~= nil then
-                gstate = gstate .. ', opening (' .. tostring(timer)
-                  .. ')'
+            -- VG-24: a Door has no gate_flags, so the gate
+            -- path below reads nothing for it and the entry
+            -- got no target_state (proven live 2026-11-30:
+            -- lever 8 linked to door 9 read back with no
+            -- target_state). A door's state lives in
+            -- door_flags.closed (door_state.lua probe, same
+            -- day: True when closed, False when open,
+            -- flipping with each pull). Doors carry no
+            -- closing/opening timer, so none is invented
+            -- for them — the timer suffix stays gate-only.
+            if entry.target_type == 'Door' then
+              local door = dfh_try(function()
+                return tgt.door_flags end, nil)
+              if door ~= nil then
+                entry.target_state = door.closed and 'closed'
+                  or 'opened'
               end
-              entry.target_state = gstate
+            else
+              local gate = dfh_try(function()
+                return tgt.gate_flags end, nil)
+              if gate ~= nil then
+                local gstate = gate.closed and 'closed' or 'opened'
+                local timer = dfh_try(function()
+                  return tgt.timer end, nil)
+                if gate.closing and timer ~= nil then
+                  gstate = gstate .. ', closing (' .. tostring(timer)
+                    .. ')'
+                elseif gate.opening and timer ~= nil then
+                  gstate = gstate .. ', opening (' .. tostring(timer)
+                    .. ')'
+                end
+                entry.target_state = gstate
+              end
             end
           end
           linked[#linked+1] = entry

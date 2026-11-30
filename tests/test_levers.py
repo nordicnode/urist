@@ -976,6 +976,47 @@ class TestBuildingsLuaTrapFields(unittest.TestCase):
         # skipped silently, never read blind.
         self.assertIn("pcall", self.src)
 
+    def test_door_target_state_reads_door_flags(self):
+        # VG-24: a Door has no gate_flags, so the gate path
+        # read nothing for it and lever 8's link to door 9
+        # came back with no target_state (live 2026-11-30).
+        # door_flags.closed tracks the door (door_state.lua
+        # probe, same day: True closed, False open).
+        self.assertIn("tgt.door_flags", self.src)
+        self.assertIn("door.closed and 'closed'", self.src)
+        self.assertIn("entry.target_type == 'Door'", self.src)
+
+    def test_gate_flags_kept_for_non_door_gate_types(self):
+        # The gate_flags path stays for floodgate / hatch /
+        # grate / bars / bridge, with the closing/opening
+        # timer suffix — it just no longer runs for doors.
+        self.assertIn("tgt.gate_flags", self.src)
+        self.assertIn("gate.closing", self.src)
+        self.assertIn("gate.opening", self.src)
+        self.assertIn("tgt.timer", self.src)
+
+    def test_no_timer_invented_for_doors(self):
+        # Doors carry no closing/opening timer: the timer
+        # read must live only in the gate branch, after the
+        # Door branch's else.
+        door_at = self.src.index("entry.target_type == 'Door'")
+        else_at = self.src.index("else", door_at)
+        self.assertNotIn("timer", self.src[door_at:else_at])
+
+    def test_comment_no_longer_lists_door_under_gate_flags(self):
+        # The old comment wrongly named "door" as a
+        # gate_flags target; the fix corrects it.
+        self.assertNotIn("(door / floodgate", self.src)
+
+    def test_unreadable_state_omits_target_state(self):
+        # Best-effort throughout: target_state is assigned
+        # only inside a nil-guarded branch, so a target
+        # whose state field is unreadable gets NO
+        # target_state, never a guessed one.
+        self.assertIn("if door ~= nil", self.src)
+        self.assertIn("if gate ~= nil", self.src)
+        self.assertEqual(self.src.count("entry.target_state ="), 2)
+
     def test_no_rtti_classname_for_trap_type(self):
         # The _rtti_classname fix (95d6dfb): type names come
         # from the enum tables, never from _rtti_classname.

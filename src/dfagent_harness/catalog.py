@@ -201,8 +201,10 @@ NOTES: dict[str, dict[str, Any]] = {
         },
         "constraints": [
             "Every trap needs exactly 1 mechanism in stock "
-            "(TRAPCOMP) — the action fails fast without one. The "
-            "make_mechanism job is not wired yet, so a mechanism "
+            "(TRAPPARTS) — the action fails fast without one. The "
+            "make_mechanism job spec is not wired yet (gap VG-20; "
+            "the job type itself, ConstructMechanisms 141, was "
+            "verified live 2026-11-30), so a mechanism "
             "must already be in stock.",
             "The payload (stone / weapons / cage) is NOT loaded by "
             "this action — whether the game loads it automatically "
@@ -229,9 +231,9 @@ NOTES: dict[str, dict[str, Any]] = {
         },
         "constraints": [
             "A lever costs exactly 1 mechanism in stock "
-            "(TRAPCOMP, trap_inputs[Lever]) — the action fails "
-            "fast without one. The make_mechanism job is not "
-            "wired yet, so a mechanism must already be in stock.",
+            "(TRAPPARTS, trap_inputs[Lever]) — the action fails "
+            "fast without one. The make_mechanism job spec is not "
+            "wired yet (gap VG-20), so a mechanism must already be in stock.",
             "The placed building is verified as a Trap with "
             "trap_type Lever on the re-read. A lever does "
             "nothing until it is linked (link_lever) and pulled "

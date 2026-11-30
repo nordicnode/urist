@@ -4,6 +4,8 @@ __pycache__/
 .venv/
 third_party/df_47_05/
 *.log
+logs/*.jsonl
+logs/*.json
 scratch/
 saves-clean/
 scenario-saves/

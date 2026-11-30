@@ -9,6 +9,8 @@ helpers themselves are exercised by tests/test_actions_live.py against
 the real game.
 """
 
+import contextlib
+import io
 import re
 import sys
 import unittest
@@ -2214,6 +2216,81 @@ class TestSuspendResumeJob(unittest.TestCase):
     def test_unknown_action_still_raises(self):
         self.assertIn("suspend_job", actions.ACTIONS)
         self.assertIn("resume_job", actions.ACTIONS)
+
+
+class TestSetPausedSpaceFallback(unittest.TestCase):
+    """VG-36d: every set_paused Space-fallback firing is logged (one
+    daemon-log line) and counted, so a keypress injected into a
+    dialog is visible instead of silent."""
+
+    def test_fallback_fires_once_logged_and_counted(self):
+        # SetPauseState never sticks in this stub, but one Space
+        # keypress (down + up) toggles the pause flag, so the
+        # retry sticks: exactly one fallback, one log line, and
+        # the call returns the wanted state.
+        client = _PauseToggleClient(paused=True)
+        before = actions.space_fallback_count()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            result = actions.set_paused(client, False)
+        self.assertFalse(result)
+        self.assertEqual(actions.space_fallback_count(), before + 1)
+        self.assertIn("Space fallback fired", buf.getvalue())
+        self.assertIn("wanted False", buf.getvalue())
+        self.assertEqual(client.calls.count("PassKeyboardEvent"), 2)
+
+    def test_no_fallback_when_set_sticks(self):
+        # When SetPauseState sticks first time, there is no log
+        # line and the counter does not move.
+        client = _PauseStickyClient(paused=True)
+        before = actions.space_fallback_count()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            result = actions.set_paused(client, False)
+        self.assertFalse(result)
+        self.assertEqual(actions.space_fallback_count(), before)
+        self.assertNotIn("Space fallback", buf.getvalue())
+
+
+class _PauseToggleClient:
+    """Stub DFHackClient where SetPauseState never sticks and one
+    Space keypress toggles the pause flag (the real game's
+    behaviour: down + up is one toggle)."""
+
+    def __init__(self, paused=True):
+        self.paused = paused
+        self.calls = []
+        self._space_sent = False
+
+    def call(self, method, msg, output_cls=None, **kwargs):
+        self.calls.append(method)
+        if method == "GetPauseState":
+            return _SingleBool(self.paused), ""
+        if method == "SetPauseState":
+            return None, ""
+        if method == "PassKeyboardEvent":
+            if not self._space_sent:
+                self._space_sent = True
+                self.paused = not self.paused
+            return None, ""
+        raise AssertionError(f"unexpected RPC {method!r}")
+
+
+class _PauseStickyClient:
+    """Stub DFHackClient where SetPauseState sticks first time."""
+
+    def __init__(self, paused=True):
+        self.paused = paused
+        self.calls = []
+
+    def call(self, method, msg, output_cls=None, **kwargs):
+        self.calls.append(method)
+        if method == "GetPauseState":
+            return _SingleBool(self.paused), ""
+        if method == "SetPauseState":
+            self.paused = bool(msg.Value)
+            return None, ""
+        raise AssertionError(f"unexpected RPC {method!r}")
 
 
 if __name__ == "__main__":

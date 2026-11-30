@@ -751,6 +751,70 @@ class TestCrashTriggerPoll(unittest.TestCase):
         self.assertEqual(len(restarts), 1)
         self.assertEqual(state.resurrections, 1)
 
+    def test_new_crash_during_backoff_is_detected_vg12(self):
+        # VG-12 (verified live 2026-11-30 ~00:41 UTC): crash 1
+        # restored 07-03, its recovery failed, and the fort
+        # fell AGAIN ~12 min later — a new world.dat, a new
+        # signature — while the pending crash was still inside
+        # its 1800s backoff. The watcher did not fire until
+        # the backoff elapsed, after df-main had already hit
+        # failed (NRestarts=20). A new fall must be detected
+        # immediately, on its own terms, not after the backoff.
+        db, df_dir, save_dir, _ = self._setup()
+        restarts = []
+        attempts = [0]
+
+        def _restarter(unit):
+            restarts.append(unit)
+            attempts[0] += 1
+            # Crash 1's restart fails; later restarts succeed.
+            return attempts[0] > 1
+
+        get, post = _healthy_http()
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=_restarter,
+                   http_get=get, http_post=post)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT])
+        self.assertEqual(state.resurrections, 1)
+        cont = _load_continuity(self.tmp)
+        self.assertIsNotNone(cont.pending_crash)
+        first_signature = cont.last_handled_crash_signature
+        # 13 min later — inside the 1800s backoff — the fort
+        # falls again: the restored world.sav is gone, a new
+        # world.dat is in its place, and the journal's newest
+        # ticked row is further on (the fort played after the
+        # restore before falling again).
+        ctx._clock[0] += 780
+        (save_dir / SAVE / "world.sav").unlink()
+        (save_dir / SAVE / "world.dat").write_bytes(b"fallen-again")
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "INSERT INTO daemon_events (at, tick, kind, detail) "
+            "VALUES (?, ?, ?, ?)",
+            (NOW + 780, 221715, "watcher_continuity",
+             "last_tick=221715"))
+        conn.commit()
+        conn.close()
+        state = fw.poll_once(ctx)
+        # The new fall is detected NOW, not after the backoff:
+        # both units restart and it counts as a second
+        # resurrection (a different fall, a different
+        # signature).
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                   fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT])
+        self.assertEqual(state.resurrections, 2)
+        self.assertEqual(
+            (save_dir / SAVE / "world.sav").read_bytes(),
+            b"new-backup")
+        cont = _load_continuity(self.tmp)
+        self.assertIsNone(cont.pending_crash)
+        self.assertNotEqual(cont.last_handled_crash_signature,
+                            first_signature)
+
     def test_recovery_failure_after_restore_retries_restart_only(self):
         db, df_dir, save_dir, _ = self._setup()
         restarts = []
@@ -937,6 +1001,75 @@ class TestCrashTriggerPoll(unittest.TestCase):
         # VG-10b: the crash block also reports the daemon unit
         # state (the fake returns "failed" for every unit).
         self.assertEqual(crash["daemon_unit_state"], "failed")
+
+
+class TestDetectCrashBackoffVG12(unittest.TestCase):
+    """Direct detect_crash tests for the VG-12 backoff rule:
+    the backoff suppresses a retry of the SAME crash only
+    while the base is still the restored copy. A new fall
+    (base no longer the restored copy) is evaluated by
+    Branch B without waiting out the backoff."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _pending(self, save_dir: Path,
+                 last_attempt_at: float) -> dict:
+        """A pending crash whose restore landed: the base
+        world.sav stat as recorded at restore time."""
+        st = (save_dir / SAVE / "world.sav").stat()
+        return {"signature": "crash:old",
+                "first_seen_at": last_attempt_at,
+                "last_attempt_at": last_attempt_at,
+                "counted": True,
+                "restored_backup": "00129-07-03",
+                "restored_sav_mtime_ns": st.st_mtime_ns,
+                "restored_sav_size": st.st_size}
+
+    def test_same_crash_retry_inside_backoff_still_suppressed(self):
+        # Base still the restored copy, df-main failed, 13 min
+        # into the backoff: Branch A returns None. The VG-12
+        # fix must not weaken this — a retry of the same crash
+        # still waits out the backoff.
+        db = _live_journal(self.tmp, tick=219017)
+        df_dir, save_dir = _make_save_tree(self.tmp, base="loadable")
+        cont = fw.Continuity(
+            save=SAVE,
+            pending_crash=self._pending(save_dir, NOW - 780))
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False)
+        self.assertIsNone(fw.detect_crash(
+            ctx, fr.ResurrectionState(save=SAVE), cont))
+
+    def test_new_crash_inside_backoff_is_detected(self):
+        # Same pending crash, 13 min into the backoff — but
+        # the base is no longer the restored copy: the fort
+        # fell again (new world.dat, no world.sav) and the
+        # journal's newest ticked row moved on. Branch B fires
+        # immediately, with a new signature, not counted yet,
+        # and not flagged as already restored.
+        db = _live_journal(self.tmp, tick=221715)
+        df_dir, save_dir = _make_save_tree(self.tmp, base="loadable")
+        pending = self._pending(save_dir, NOW - 780)
+        (save_dir / SAVE / "world.sav").unlink()
+        (save_dir / SAVE / "world.dat").write_bytes(b"fallen-again")
+        cont = fw.Continuity(save=SAVE, pending_crash=pending)
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False)
+        crash = fw.detect_crash(
+            ctx, fr.ResurrectionState(save=SAVE), cont)
+        self.assertIsNotNone(crash)
+        self.assertNotEqual(crash["signature"],
+                            pending["signature"])
+        self.assertEqual(crash["base_state"], "dat_only")
+        self.assertFalse(crash["restored_already"])
+        self.assertFalse(crash["already_counted"])
 
 
 class TestDaemonRestartVG10b(unittest.TestCase):

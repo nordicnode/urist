@@ -1124,7 +1124,12 @@ def detect_crash(ctx: WatchContext, state: fr.ResurrectionState,
        daemon is down, which is what a failed daemon start
        leaves behind — the backoff has elapsed, and the base
        folder is still the restored copy (its ``world.sav``
-       stat matches the one recorded at restore time). The
+       stat matches the one recorded at restore time). Inside
+       the backoff the retry is suppressed — but only while
+       the base is still the restored copy; when the base
+       changed (a new fall), Branch B evaluates the fresh
+       crash on its own terms without waiting out the backoff
+       (VG-12). The
        fresh-crash trigger below cannot see this case — the
        restore consumed it (the base is loadable now) — so
        without this branch a failed restart/recovery after a
@@ -1174,7 +1179,24 @@ def detect_crash(ctx: WatchContext, state: fr.ResurrectionState,
         # A deliberate stop leaves df-main inactive with NO
         # pending restore, so it can never match this branch
         # (and an inactive df-main matches neither arm here).
-        if now - pending["last_attempt_at"] < fr.RETRY_BACKOFF_S:
+        # VG-12: the backoff suppresses a retry of the SAME
+        # crash only while the base is still our restored
+        # copy. When the base is no longer that copy, this is
+        # not a retry at all — the fort fell again (a new
+        # world.dat, no world.sav) — so fall through and let
+        # Branch B evaluate the new fall on its own terms
+        # instead of waiting out the backoff: a new fall
+        # during a pending crash's backoff was invisible to
+        # the watcher (verified live 2026-11-30 ~00:41 UTC:
+        # crash 1 restored 07-03, its recovery failed at
+        # gate 2, the fort fell again ~00:30:30 with a new
+        # signature, df-main hit failed at ~00:40:06, but the
+        # watcher did not fire until the backoff elapsed
+        # ~00:58:52).
+        restored_copy = _base_is_restored_copy(
+            ctx.save_dir, ctx.save, pending)
+        if (now - pending["last_attempt_at"] < fr.RETRY_BACKOFF_S
+                and restored_copy):
             return None
         daemon_down = False
         if unit in ("active", "activating"):
@@ -1183,8 +1205,7 @@ def detect_crash(ctx: WatchContext, state: fr.ResurrectionState,
             except Exception:  # noqa: BLE001 - unknown daemon state
                 daemon_state = None
             daemon_down = daemon_state in ("inactive", "failed")
-        if (unit == "failed" or daemon_down) and _base_is_restored_copy(
-                ctx.save_dir, ctx.save, pending):
+        if (unit == "failed" or daemon_down) and restored_copy:
             return {"signature": pending["signature"],
                     "backup": pending["restored_backup"],
                     "base_state": "loadable",

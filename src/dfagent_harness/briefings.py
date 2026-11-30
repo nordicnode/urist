@@ -206,6 +206,26 @@ BRIEFINGS: dict[str, dict[str, str]] = {
                  "adds stress to a fort that may already be on "
                  "the edge."),
     },
+    "last_living_citizen": {
+        "what": ("Only one living citizen is left. Ghosts are not "
+                 "citizens — the count is living dwarves only — "
+                 "so this is the fort's true last dwarf, and the "
+                 "fort falls when they die."),
+        "matters": ("Whether the last dwarf is sane: an insane "
+                    "dwarf will not eat or drink, so food and "
+                    "drink cannot save them. The only levers are "
+                    "memorial slabs for the haunting ghosts, or "
+                    "new migrants."),
+        "options": ("Lay the ghosts to rest with memorial slabs "
+                    "(mason's workshop, stone, engraved with the "
+                    "ghost's name, placed as a memorial). If no "
+                    "slab route exists, say so plainly: the fort "
+                    "is lost, and no gather, brew, or cook job "
+                    "changes that."),
+        "cost": ("Queueing food for a dwarf who will not eat "
+                 "wastes the fort's last ticks. The fort ends by "
+                 "extinction the moment the last dwarf dies."),
+    },
 }
 
 # Cache of wiki references per event kind (the wiki is static).

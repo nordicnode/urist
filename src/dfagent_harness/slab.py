@@ -32,7 +32,13 @@ their live bars in docs/LP13_FORT_SURVIVAL.md):
    for a profession starting with "Ghostly" and returns [] on the
    current observe state; the Lua change (emit ``profession`` on
    compact records, or a ``ghost`` flag) is named in
-   INTEGRATION.md. The second route is the announcement text:
+   INTEGRATION.md. VG-14 LANDED the Lua half differently: the
+   collect partitions ghosts into their own ``units.ghosts`` list
+   with ``dfhack.units.isGhost`` (the profession prefix still
+   never appears on a unit record — it exists only in
+   announcement text), and ``find_ghosts`` reads that list first,
+   keeping the profession scan only as the fallback for older
+   states. The second route is the announcement text:
    ``parse_ghost_announcement`` parses "<name>, Ghostly <prof>
    has risen and is haunting" out of a report — whether
    reports.lua surfaces that announcement is itself UNVERIFIED.
@@ -125,28 +131,52 @@ def _is_ghost(rec: Any) -> bool:
 
 
 def find_ghosts(state: Any) -> list[dict[str, Any]]:
-    """Ghosts visible in the observe state: every unit list
-    (citizens, hostiles, visitors, wildlife, livestock) scanned
-    for a profession starting with "Ghostly ". Returns
-    {id, name, race, pos} per ghost. PROBED LIVE 2026-11-29
-    and it CANNOT work: the four journal-confirmed ghosts
-    (Lòr, Litast, Olon, Zulban) are in the visitors list with
-    their LIVING professions — profession enum CARPENTER /
-    JEWELER / FISH_CLEANER / BOWYER, display name "Carpenter"
-    etc. — and flags1/flags2 carry no ghost (or dead) field
-    at all in 0.47.05 DFHack. The "Ghostly " prefix exists
-    only in announcement text. So this returns [] on the live
-    fort, and callers must use the report/journal names
+    """Ghosts visible in the observe state.
+
+    VG-14: the collect now emits a structural ``units.ghosts``
+    list (units.lua / units_lite.lua partition ghosts out of the
+    citizen list with ``dfhack.units.isGhost``) — that list is
+    read FIRST. The profession scan below is the fallback for
+    older states that predate it (and for states built without a
+    Lua collect): a profession starting with "Ghostly ".
+
+    The profession scan ALONE was PROBED LIVE 2026-11-29 and it
+    CANNOT work: the four journal-confirmed ghosts (Lòr, Litast,
+    Olon, Zulban) are in the visitors list with their LIVING
+    professions — profession enum CARPENTER / JEWELER /
+    FISH_CLEANER / BOWYER, display name "Carpenter" etc. — and
+    flags1/flags2 carry no ghost (or dead) field at all in
+    0.47.05 DFHack. The "Ghostly " prefix exists only in
+    announcement text. So on a pre-VG-14 state this still
+    returns [], and callers must use the report/journal names
     (parse_ghost_announcement) instead — never read [] as
     "the ghost is gone". A ghost confirmed by other means
     (the announcement, the coordinator's live read) is passed
     to next_slab_step by name instead.
+
+    Returns {id, name, race, pos} per ghost.
     """
     if not isinstance(state, dict):
         return []
     units = state.get("units")
     if not isinstance(units, dict):
         return []
+    structural = units.get("ghosts")
+    if isinstance(structural, list) and structural:
+        out = []
+        for rec in structural:
+            if not isinstance(rec, dict):
+                continue
+            pos = rec.get("pos")
+            out.append({
+                "id": rec.get("id"),
+                "name": rec.get("name"),
+                "race": rec.get("race"),
+                "pos": (list(pos) if isinstance(pos, list)
+                        else None),
+            })
+        if out:
+            return out
     out = []
     for key in ("citizens", "hostiles", "visitors", "wildlife",
                 "livestock"):

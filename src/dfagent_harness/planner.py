@@ -186,6 +186,10 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
     jobs = state.get("jobs") or {}
     items = state.get("items") or {}
     citizens = units.get("citizens") or []
+    # VG-14: the structural ghosts list (units.ghosts) — a
+    # non-list value reads as no ghosts, never a raise.
+    ghosts = units.get("ghosts")
+    ghosts = ghosts if isinstance(ghosts, list) else []
     summary = {
         # Section presence: a missing section means "unknown", never
         # "zero/absent". A failed collect must not make the planner
@@ -229,6 +233,15 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
                           for e in items.get("by_type") or []},
         "by_material": stocks.get("by_material") or [],
         "citizen_list": citizens,
+        # VG-14 (LP-23): ghosts are NOT citizens. The collect
+        # partitions them into units.ghosts (isGhost) — the
+        # citizen list is living-only, and every rule below reads
+        # living counts. The ghost list rides along so the
+        # last-dwarf-insane branch (1d2) and the slab route can
+        # name them; a state without it (pre-VG-14 collect)
+        # reads as no ghosts, never as an error.
+        "ghosts": ghosts,
+        "ghost_count": len(ghosts),
     }
     return summary
 
@@ -574,6 +587,19 @@ def decide(state: dict[str, Any],
     Returns decisions sorted by priority.
     """
     s = _summary(state)
+    # VG-14: the ghost name for the slab route comes from the
+    # daemon's cache (decide's ghost_name), or — when decide()
+    # is called without it — from the state's own structural
+    # ghosts list (units.ghosts, VG-14 collect). One effective
+    # name, so the last-dwarf-insane branch (1d2) and rule 4a
+    # never disagree about whether a ghost is known.
+    if not (isinstance(ghost_name, str) and ghost_name):
+        for _g in s["ghosts"]:
+            if isinstance(_g, dict) and isinstance(_g.get("name"),
+                                                   str) \
+                    and _g["name"]:
+                ghost_name = _g["name"]
+                break
     # LP-21: the dig-HELD log is decoupled from the dig site (§5):
     # stone 0 with no miner able to dig logs the hold even when
     # dig_site is None — the hold is about the miner, not the site.
@@ -809,6 +835,77 @@ def decide(state: dict[str, Any],
     food = s["food"]
     kitchen = _workshop(s, "Kitchen")
 
+    # -- 1d2. Survival: last dwarf insane (VG-14, LP-23) ---------
+    # The fort with exactly one living citizen, and he is insane:
+    # gathering food cannot save a dwarf who will not eat (live:
+    # Logem cancels Eat: "Went insane"), and no brew/cook/gather
+    # stands for a recovery that cannot come — the only levers
+    # are memorial slabs for the battering ghosts (the LP-13 slab
+    # chain, rule 4a below) and, failing that, accepting the fort
+    # is lost. This branch REPLACES rule 1d for this state and
+    # gates rules 2/2b/2b2 below: no survival rule queues food
+    # or drink for a dwarf who will not eat or drink, and no
+    # survival rule ever fires on ghost counts — the citizen
+    # list is living-only since the VG-14 collect. A fort with
+    # two or more living citizens, or one sane citizen, never
+    # reaches this branch: rule 1d still covers them. (VG-14
+    # supersedes LP-21's "stands for the next migrant wave"
+    # rationale for this one state: the live 07-03 replay
+    # proved the gather jobs complete as the fort dies, useless
+    # to an insane dwarf, and no migrant wave came.)
+    _living = [c for c in s["citizen_list"] if isinstance(c, dict)]
+    _last_dwarf_insane = (
+        len(_living) == 1 and _is_mood_insane(_living[0]))
+    if _last_dwarf_insane:
+        from .slab import count_jobs as _count_slab_jobs
+        from .slab import next_slab_step as _slab_step_fn
+        _slab_step = _slab_step_fn(
+            s, ghost_name, s["jobs"], s["items_by_type"],
+            workshop_sites, engraved_slabs=engraved_slabs,
+            place_site=slab_site)
+        _last_name = _living[0].get("name") or "the last dwarf"
+        _mood = _living[0].get("mood_name")
+        _mood_txt = (f"{_mood} — insane"
+                     if isinstance(_mood, str) and _mood != "none"
+                     else "insane")
+        _ghost_n = len(s["ghosts"])
+        if _slab_step is not None:
+            _slab_txt = (f"the slab route is the lever: "
+                         f"{_slab_step['decision']} "
+                         f"({_slab_step['reason']}) — rule 4a queues "
+                         f"it this tick")
+        elif (_count_slab_jobs(s["jobs"], "ConstructSlab") > 0
+                or _count_slab_jobs(s["jobs"], "EngraveSlab") > 0):
+            _slab_txt = ("a slab is already being made/engraved — "
+                         "the route is in progress, not blocked")
+        else:
+            if not ghost_name:
+                _no_slab = "no ghost is known by name"
+            elif s["stone"] < 1:
+                _no_slab = (f"stone {s['stone']}u — no slab can be "
+                            f"made and no mason's workshop built")
+            elif not workshop_sites:
+                _no_slab = ("no verified workshop site for a "
+                            "mason's workshop")
+            elif engraved_slabs > 0 and slab_site is None:
+                _no_slab = ("an engraved slab is in stock but no "
+                            "verified site to place the memorial")
+            else:
+                _no_slab = "the slab route is blocked"
+            _slab_txt = (f"no slab route: {_no_slab} — the fort "
+                         f"is lost; it falls when {_last_name} dies")
+        decisions.append(Decision(
+            1, "needs", "last dwarf insane (no food will save him)",
+            f"only 1 living citizen left: {_last_name} is "
+            f"{_mood_txt}, he will not eat or drink (cancels Eat: "
+            f"Went insane). {_ghost_n} ghost(s) haunt the fort; "
+            f"{_slab_txt}. No gather/brew/cook is queued: food "
+            f"cannot save a dwarf who will not eat.",
+            "log", {"message": (
+                f"last dwarf insane: {_last_name} ({_mood_txt}); "
+                f"{_ghost_n} ghost(s); {_slab_txt}")},
+            goal_key="survival:last-dwarf-insane"))
+
     # -- 1d. Survival: no able worker (LP-21) -----------------------
     # The fort with no able worker is already in extremis: every
     # citizen is stress category <= 1 or mood-insane, so the labor
@@ -831,11 +928,14 @@ def decide(state: dict[str, Any],
     # this early in the tick. A fort with nobody left at all stays
     # silent — decide() must still return [] for a genuinely dead
     # fort — and an unknown stocks section abstains, as everywhere
-    # else.
+    # else. VG-14: skipped when the last dwarf is insane (1d2
+    # above replaces it — food cannot save a dwarf who will not
+    # eat).
     _citizens_present = [c for c in s["citizen_list"]
                          if isinstance(c, dict)]
     if (has_s and has_u and _citizens_present
             and not _able_workers(_citizens_present)
+            and not _last_dwarf_insane
             and not any(d.goal_key in _SURVIVAL_GOAL_KEYS
                         for d in decisions)):
         _names = ", ".join(
@@ -903,7 +1003,11 @@ def decide(state: dict[str, Any],
                 goal_key="needs:no-able-worker"))
 
     # -- 2. Survival: drink --------------------------------------------
-    if has_s and has_b and drink <= DRINK_CRITICAL:
+    # VG-14: gated on not-_last_dwarf_insane (1d2 above) — brewing
+    # or gathering for a dwarf who will not drink is the same
+    # ghost-aimed waste as 1d's gather.
+    if has_s and has_b and drink <= DRINK_CRITICAL \
+            and not _last_dwarf_insane:
         if still is not None:
             brewable = _brewable_plants(s)
             brewed = False
@@ -968,7 +1072,8 @@ def decide(state: dict[str, Any],
                     "build_workshop",
                     {"kind": "still", "pos": list(workshop_sites[0])},
                     goal_key="drink:still"))
-    elif has_s and has_b and drink <= drink_warn:
+    elif has_s and has_b and drink <= drink_warn \
+            and not _last_dwarf_insane:
         if has_j and still is not None and _brewable_plants(s) > 0 \
                 and s["barrels"] > 0:
             # LP-11: per-Still — top up every idle Still.
@@ -990,7 +1095,7 @@ def decide(state: dict[str, Any],
     # per tick: this branch (exactly one Still) and the no-Still
     # branch above (zero Stills) are mutually exclusive.
     if has_s and has_b and len(stills) == 1 and drink <= drink_warn \
-            and workshop_sites:
+            and workshop_sites and not _last_dwarf_insane:
         decisions.append(Decision(
             2, "needs", "build a second still (brew scale)",
             f"drink {drink}u (warn <= {drink_warn}) with only one "
@@ -1001,7 +1106,9 @@ def decide(state: dict[str, Any],
             goal_key="drink:still2"))
 
     # -- 2b. Survival: food --------------------------------------------
-    if has_s and has_b and food <= FOOD_CRITICAL:
+    # VG-14: gated on not-_last_dwarf_insane (1d2 above), as rule 2.
+    if has_s and has_b and food <= FOOD_CRITICAL \
+            and not _last_dwarf_insane:
         if has_j and kitchen is not None \
                 and _count_jobs(s, "PrepareMeal") == 0:
             decisions.append(Decision(
@@ -1019,7 +1126,8 @@ def decide(state: dict[str, Any],
                 f"surface shrubs for raw food now",
                 "designate_gather", {"box": list(gather)},
                 goal_key="food:gather"))
-    elif has_s and has_b and food <= food_warn:
+    elif has_s and has_b and food <= food_warn \
+            and not _last_dwarf_insane:
         if has_j and kitchen is not None \
                 and _count_jobs(s, "PrepareMeal") == 0:
             decisions.append(Decision(
@@ -1039,14 +1147,19 @@ def decide(state: dict[str, Any],
     # level rules. A decision with no building to run it is
     # skipped, never emitted blind.
     from .survival import trend_survival_actions
-    for _td in trend_survival_actions(
+    # VG-14: no trend food/drink actions when the last dwarf is
+    # insane (1d2 above) — a gather queued on days-left is the
+    # same waste as a level-rule gather.
+    _trend_actions = [] if _last_dwarf_insane else \
+        trend_survival_actions(
             s, _trends,
             {"kitchen": kitchen is not None,
              "stills": len(stills),
              "brewable": _brewable_plants(s),
              "barrels": s["barrels"],
              "gather": gather is not None,
-             "workshop_sites": len(workshop_sites)}):
+             "workshop_sites": len(workshop_sites)})
+    for _td in _trend_actions:
         _kwargs = dict(_td["kwargs"])
         if _td["action"] == "queue_job":
             if _td["kwargs"].get("job") == "brew":

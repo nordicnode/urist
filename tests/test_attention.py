@@ -39,6 +39,16 @@ def _state(tick=200000, citizens=((97, 97, 175),), hostiles=()):
     }
 
 
+#: Two citizens (VG-14): a 1-citizen state fires the
+#: last-living-citizen P0 attention item, so the arrival /
+#: threat / loop tests below use two citizens to keep their
+#: assertions about their subject. The second citizen sits
+#: one tile further from the (100, 100) hostile than the
+#: first, so the "3 tiles from the nearest dwarf" assertion
+#: still holds.
+_TWO_CITIZENS = ((97, 97, 175), (96, 96, 175))
+
+
 def _arrival(uid, kind, race, pos, tick=200000, at_baseline=False,
              dist=None):
     data = {"unit_id": uid, "name": race.title(), "race": race,
@@ -181,7 +191,8 @@ class TestBuildAttention(WikiFixtureMixin, unittest.TestCase):
     # Runs against the repo-local fixture dfq.py (see wiki_fixture.py),
     # not the external DF wiki export, so the offline suite is hermetic.
     def test_empty_when_nothing_to_say(self):
-        items = at.build_attention(_state(), StubDetector([]))
+        items = at.build_attention(
+            _state(citizens=_TWO_CITIZENS), StubDetector([]))
         self.assertEqual(items, [])
 
     def test_low_drink_item_carries_briefing_with_wiki(self):
@@ -207,7 +218,8 @@ class TestBuildAttention(WikiFixtureMixin, unittest.TestCase):
         det = StubDetector([
             _arrival(5490, "visitor", "TROLL", (148, 65, 123),
                      dist=120)])
-        state = _state(hostiles=(("GOBLIN", (100, 100, 175)),))
+        state = _state(citizens=_TWO_CITIZENS,
+                       hostiles=(("GOBLIN", (100, 100, 175)),))
         items = at.build_attention(state, det, surface_z=175)
         self.assertEqual([it["kind"] for it in items],
                          ["threat", "new_arrival"])
@@ -229,7 +241,8 @@ class TestBuildAttention(WikiFixtureMixin, unittest.TestCase):
             _arrival(5490, "visitor", "TROLL", (148, 65, 175),
                      dist=120, tick=200000),
         ])
-        items = at.build_attention(_state(), det, surface_z=175)
+        items = at.build_attention(
+            _state(citizens=_TWO_CITIZENS), det, surface_z=175)
         self.assertEqual([it["priority"] for it in items], [2, 3])
         self.assertEqual(items[0]["unit_id"], 5490)
 
@@ -244,7 +257,8 @@ class TestBuildAttention(WikiFixtureMixin, unittest.TestCase):
             _arrival(5490, "visitor", "TROLL", (148, 65, 123),
                      dist=120, tick=200000),
         ])
-        items = at.build_attention(_state(), det, surface_z=175)
+        items = at.build_attention(
+            _state(citizens=_TWO_CITIZENS), det, surface_z=175)
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["priority"], 3)
         self.assertIn("cavern creature", items[0]["text"])
@@ -254,15 +268,17 @@ class TestBuildAttention(WikiFixtureMixin, unittest.TestCase):
             _arrival(5490, "visitor", "TROLL", (148, 65, 123),
                      tick=198000)])
         # 200000 - 198000 = 2000 ticks > the 1200-tick window.
-        items = at.build_attention(_state(tick=200000), det,
-                                   surface_z=175)
+        items = at.build_attention(
+            _state(tick=200000, citizens=_TWO_CITIZENS), det,
+            surface_z=175)
         self.assertEqual(items, [])
         # Inside the window it is still there.
         det = StubDetector([
             _arrival(5490, "visitor", "TROLL", (148, 65, 123),
                      tick=199000)])
-        items = at.build_attention(_state(tick=200000), det,
-                                   surface_z=175)
+        items = at.build_attention(
+            _state(tick=200000, citizens=_TWO_CITIZENS), det,
+            surface_z=175)
         self.assertEqual(len(items), 1)
 
     def test_far_below_wildlife_demoted(self):
@@ -275,7 +291,8 @@ class TestBuildAttention(WikiFixtureMixin, unittest.TestCase):
         det = StubDetector([
             _arrival(7002, "wildlife", "DEMON", (50, 50, 1),
                      dist=10, tick=200000)])
-        items = at.build_attention(_state(), det, surface_z=175)
+        items = at.build_attention(
+            _state(citizens=_TWO_CITIZENS), det, surface_z=175)
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["priority"], 3)
         self.assertIn("174 levels below the fort",
@@ -293,8 +310,9 @@ class TestBuildAttention(WikiFixtureMixin, unittest.TestCase):
                              "building occupancy; building Bed #12 "
                              "overlaps site."),
                   "suggestion": "Do not retry this action."}]
-        items = at.build_attention(_state(), StubDetector([]),
-                                   loops=loops)
+        items = at.build_attention(
+            _state(citizens=_TWO_CITIZENS), StubDetector([]),
+            loops=loops)
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["priority"], 1)
         self.assertEqual(items[0]["kind"], "loop")
@@ -304,8 +322,9 @@ class TestBuildAttention(WikiFixtureMixin, unittest.TestCase):
         self.assertIn("Do not retry", items[0]["text"])
         self.assertEqual(items[0]["pos"], [94, 101, 175])
         # Malformed loop entries are skipped, never fatal.
-        items = at.build_attention(_state(), StubDetector([]),
-                                   loops=["not-a-dict", None])
+        items = at.build_attention(
+            _state(citizens=_TWO_CITIZENS), StubDetector([]),
+            loops=["not-a-dict", None])
         self.assertEqual(items, [])
 
 

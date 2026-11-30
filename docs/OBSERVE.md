@@ -96,13 +96,14 @@ missing sections are reported there, never silently dropped.
 | `focus` | `dfhack.gui.getCurFocus()`, e.g. `dwarfmode/Default` |
 | `fort_name` | Fort site name (the unique type-0 site in `world_data`), e.g. `Athelunol` |
 | `save_dir` | Save folder, e.g. `region1` |
-| `population` | `{citizens, jobless, animals, total_active_units, threats}`. `jobless` = citizens with no `current_job`. `threats` = active units that are `isOpposedToLife` or have `flags1.active_invader`. `animals` = active units where `isAnimal` (includes pets, livestock, and wild animals on the map). |
+| `population` | `{citizens, ghosts, jobless, animals, total_active_units, threats}`. `citizens` is the LIVING count (VG-14: ghosts are partitioned out with `dfhack.units.isGhost` — `isCitizen(u, true)` counts them, LP-23). `ghosts` is the ghost count. `jobless` = living citizens with no `current_job`. `threats` = active units that are `isOpposedToLife` or have `flags1.active_invader`. `animals` = active units where `isAnimal` (includes pets, livestock, and wild animals on the map). |
 
 ### `units`
 
 | Field | Meaning |
 |---|---|
-| `citizens` | One object per citizen (see below), in `world.units.active` order |
+| `citizens` | One object per LIVING citizen (see below), in `world.units.active` order. Ghosts are never here (VG-14) — see `ghosts`. |
+| `ghosts`, `ghost_count` | Ghosts (dead citizens still haunting), compact `{id, name, race, profession, pos}` records — the slab route names them from here. A ghost is `dfhack.units.isGhost`; the "Ghostly " profession prefix exists only in announcement text, never on a unit record. |
 | `citizen_count`, `hostiles`, `hostile_count` | Hostiles are active units matching the same threat test as `population.threats`, with `{id, name, race, pos}` |
 
 Per citizen:

@@ -2,9 +2,9 @@
 -- classes (wildlife, visitors, livestock) as compact records.
 -- World-model design §4. All classes come from the same iteration
 -- over df.global.world.units.active; the fix is additive (new
--- lists), not a new scan. The reconciliation invariant: citizens +
--- hostiles + wildlife + visitors + livestock = total_active_units
--- (no unit is dropped silently).
+-- lists), not a new scan. The reconciliation invariant: living
+-- citizens + ghosts + hostiles + wildlife + visitors + livestock
+-- = total_active_units (no unit is dropped silently).
 -- Prints one JSON object: {"ok": true, "section": "units", ...}
 local ok, err = pcall(function()
   local citizens = dfh_arr()
@@ -12,14 +12,23 @@ local ok, err = pcall(function()
   local wildlife = dfh_arr()
   local visitors = dfh_arr()
   local livestock = dfh_arr()
+  local ghosts = dfh_arr()
   local citizen_pos = dfh_arr()
   -- Compact record for a non-citizen unit (design §4.1): five
-  -- fields, ~15 tokens each. LP-13 (D1): the profession rides
-  -- along so find_ghosts can see a ghost — a ghost is not a
-  -- citizen (isCitizen is false for the dead), so without this
-  -- the compact record has no profession and the ghost is
-  -- invisible to the harness. Additive field, the reconciliation
-  -- invariant is untouched.
+  -- fields, ~15 tokens each. VG-14: ghosts get their own list
+  -- (see below) and the compact record carries the profession
+  -- so a ghost is nameable by the slab route. LP-13 (D1) added
+  -- the profession so find_ghosts could see a ghost; the comment
+  -- it replaced claimed "a ghost is not a citizen (isCitizen is
+  -- false for the dead)" — REFUTED by LP-23 live data:
+  -- isCitizen(u, true) counts ghosts (the 07-03 fort's "21
+  -- citizens" were 19 ghosts + 1 living insane dwarf + 1 ghost
+  -- baby). Ghosts are excluded here with dfhack.units.isGhost(u)
+  -- (r8 Lua API: "The unit is a ghost"; isDead is
+  -- isKilled-or-isGhost), never by the profession string — the
+  -- "Ghostly " prefix exists only in announcement text, never
+  -- on a unit record (slab.py). Additive field, the
+  -- reconciliation invariant is untouched.
   local function compact(u, kind, role)
     return {
       id = u.id,
@@ -61,8 +70,16 @@ local ok, err = pcall(function()
     end
   end
   for _, u in ipairs(df.global.world.units.active) do
-    if dfhack.units.isOpposedToLife(u)
-      or dfh_try(function() return u.flags1.active_invader end, false) then
+    -- VG-14: hostile first (unchanged), then the ghost /
+    -- living-citizen partition. A ghost is never a citizen and
+    -- never a visitor: it gets its own list, so the citizen
+    -- count is the LIVING count and the reconciliation still
+    -- sums to the game's total. The is_host local is hoisted
+    -- (it was computed below for the neither-branch) so a unit
+    -- opposed to life lands in hostiles only, never twice.
+    local is_host = dfhack.units.isOpposedToLife(u)
+      or dfh_try(function() return u.flags1.active_invader end, false)
+    if is_host then
       hostiles[#hostiles+1] = {
         id = u.id,
         name = dfhack.TranslateName(dfhack.units.getVisibleName(u)),
@@ -70,14 +87,22 @@ local ok, err = pcall(function()
         pos = dfh_arr({u.pos.x, u.pos.y, u.pos.z}),
       }
     end
-    if dfhack.units.isCitizen(u, true) then
+    if dfhack.units.isGhost(u) and not is_host then
+      -- VG-14 (LP-23): isCitizen(u, true) counts ghosts, so
+      -- the ghost check comes FIRST — a ghost is listed here
+      -- and never reaches the citizen block below.
+      ghosts[#ghosts+1] = compact(u, 'ghost', 'haunting')
+    elseif not is_host and dfhack.units.isCitizen(u, true) then
       -- LP-21: isCitizen(u) alone is sane-only (DFHack 0.47.05-r8:
       -- the second parameter is ignore_sanity, and passing true
       -- identifies citizens regardless of sanity). The bare call
       -- dropped the sole citizen the moment he went insane, and
-      -- every survival rule reads this list. The true flag drops
-      -- only the sanity check — visitors, animals and hostiles
-      -- are still excluded. The mood field below labels the insane
+      -- every survival rule reads this list. VG-14 (LP-23): the
+      -- true flag drops MORE than the sanity check — it also
+      -- lets ghosts in (the 07-03 fort's "21 citizens" were 19
+      -- ghosts + 1 living insane dwarf + 1 ghost baby), so the
+      -- isGhost branch above runs first and this block only ever
+      -- sees the living. The mood field below labels the insane
       -- dwarf (Melancholy/Raving/Berserk) so the planner can tell
       -- him from a sane citizen.
       citizen_pos[#citizen_pos+1] = {u.pos.x, u.pos.y, u.pos.z}
@@ -166,15 +191,17 @@ local ok, err = pcall(function()
         goal = goal,
       }
     end
-    -- Neither citizen nor hostile: wildlife, visitor, or livestock.
-    -- (isCitizen / isOpposedToLife are re-checked here; the calls
-    -- are cheap C predicates and the citizen block above is long
-    -- enough not to re-indent for the sake of hoisting them.)
-    local is_host = dfhack.units.isOpposedToLife(u)
-      or dfh_try(function() return u.flags1.active_invader end, false)
-    if not is_host and not dfhack.units.isCitizen(u, true) then
+    -- Neither ghost, citizen, nor hostile: wildlife, visitor,
+    -- or livestock. (isCitizen / isGhost are re-checked here;
+    -- the calls are cheap C predicates and the citizen block
+    -- above is long enough not to re-indent for the sake of
+    -- hoisting them.)
+    if not is_host and not dfhack.units.isGhost(u)
+        and not dfhack.units.isCitizen(u, true) then
       -- (LP-21: the re-check passes true too, so an insane citizen
-      -- is not misclassified as a visitor/wildlife.)
+      -- is not misclassified as a visitor/wildlife. VG-14: the
+      -- isGhost re-check keeps a ghost out of the visitor list
+      -- it used to land in.)
       local is_an = dfh_try(
         function() return dfhack.units.isAnimal(u) end, false)
       if is_an then
@@ -225,6 +252,8 @@ local ok, err = pcall(function()
     units = {
     citizens = citizens,
     citizen_count = #citizens,
+    ghosts = ghosts,
+    ghost_count = #ghosts,
     hostiles = hostiles,
     hostile_count = #hostiles,
     wildlife = wildlife,
@@ -238,7 +267,7 @@ local ok, err = pcall(function()
     total_active_units = total,
     -- Reconciliation: the class counts sum to the game's count.
     -- If this is false, a unit was dropped silently (a bug).
-    reconciled = (#citizens + #hostiles + #wildlife + #visitors
+    reconciled = (#citizens + #ghosts + #hostiles + #wildlife + #visitors
                   + #livestock) == total,
     },
   }

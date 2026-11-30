@@ -10,7 +10,12 @@ survival rule reads the citizen list. These tests pin the fix:
     statically — no Lua interpreter exists offline) with the mood
     labelled, and non-citizens still excluded;
 (b) the no-able-worker survival rule (1d) fires gather/brew/cook
-    with zero able workers — never dig, never a labor toggle;
+    with zero able workers — never dig, never a labor toggle.
+    VG-14 supersedes 1d for the SOLE-INSANE-citizen state: rule
+    1d2 (last dwarf insane) fires instead, and no gather/brew/
+    cook is queued for a dwarf who will not eat or drink. The
+    1d behaviour itself is unchanged for two or more citizens
+    and for a breaking-but-sane sole citizen;
 (c) the dig-held log fires with dig_site=None;
 (d) areas-warm failures are journaled, not swallowed, and the
     start-time warm populates the cache;
@@ -115,16 +120,36 @@ class LuaCollectTests(unittest.TestCase):
 
 
 class SurvivalRuleTests(unittest.TestCase):
-    """(b) The no-able-worker survival rule (1d) (LP-21)."""
+    """(b) The no-able-worker survival rule (1d) (LP-21).
 
-    def test_insane_sole_citizen_gathers(self):
+    VG-14 supersedes 1d for the SOLE-INSANE-citizen state: rule
+    1d2 (last dwarf insane) fires instead — no gather/brew/cook,
+    and the decision says plainly the fort is lost unless the
+    slab route is the lever. The tests below pin the new
+    behaviour; the 1d behaviour itself is unchanged for two or
+    more citizens (test_two_unable_citizens_still_no_dig_or_toggle)
+    and for a breaking-but-sane sole citizen
+    (test_breaking_sole_citizen_gathers_above_warn).
+    """
+
+    def test_insane_sole_citizen_last_dwarf_insane(self):
+        # VG-14: the sole citizen is insane, so 1d2 fires instead
+        # of 1d — no gather (food cannot save a dwarf who will
+        # not eat), and with no ghost name, no stone and no slab
+        # route the decision says plainly the fort is lost.
         state = _state([LOGEM_INSANE], 204216, 25, 0)
         decisions = decide(state, manager=True, dig_site=DEEP_SITE,
                            sites=SITES, gather_box=GATHER_BOX,
                            trends=TRENDS_0703)
         by_goal = {d.goal_key: d for d in decisions}
-        self.assertEqual(by_goal["food:gather"].action,
-                         "designate_gather")
+        self.assertIn("survival:last-dwarf-insane", by_goal)
+        self.assertEqual(
+            by_goal["survival:last-dwarf-insane"].action, "log")
+        self.assertIn("fort is lost",
+                      by_goal["survival:last-dwarf-insane"].reason)
+        self.assertNotIn("food:gather", by_goal)
+        self.assertFalse([d for d in decisions
+                          if d.action == "designate_gather"])
         self.assertFalse([d for d in decisions
                           if d.action == "dig_to_completion"])
         self.assertFalse([d for d in decisions
@@ -150,29 +175,31 @@ class SurvivalRuleTests(unittest.TestCase):
         self.assertFalse([d for d in decisions
                           if d.action == "labor_toggle"])
 
-    def test_survival_brew_drink_critical(self):
-        # Drink 3 (critical), food 19, no able worker: the brew
-        # comes from the survival rule (1d runs before rule 2, so
-        # its copy survives the dedup).
+    def test_survival_brew_blocked_last_dwarf_insane(self):
+        # VG-14: drink 3 (critical), sole citizen insane — rule
+        # 2's brew and 1d's brew are both gated by 1d2. The only
+        # survival decision is the last-dwarf-insane log; no brew
+        # (or gather) is queued for a dwarf who will not drink.
         state = _state([LOGEM_INSANE], 204216, 3, 19)
         decisions = decide(state, manager=True, dig_site=DEEP_SITE,
                            sites=SITES, gather_box=GATHER_BOX,
                            trends=TRENDS_QUIET)
         by_goal = {d.goal_key: d for d in decisions}
-        brew = by_goal["drink:brew"]
-        self.assertEqual(brew.action, "queue_job")
-        self.assertEqual(brew.kwargs["job"], "brew")
-        self.assertEqual(brew.kwargs["building_id"], 8)
-        self.assertIn("(no able worker)", brew.decision)
-        self.assertIn("no citizen able to work", brew.reason)
+        self.assertIn("survival:last-dwarf-insane", by_goal)
+        self.assertNotIn("drink:brew", by_goal)
+        self.assertNotIn("drink:gather", by_goal)
+        self.assertFalse([d for d in decisions
+                          if d.action == "queue_job"])
         self.assertFalse([d for d in decisions
                           if d.action == "dig_to_completion"])
         self.assertFalse([d for d in decisions
                           if d.action == "labor_toggle"])
 
-    def test_survival_cook_food_critical_with_kitchen(self):
-        # Food 0 (critical), kitchen present, no able worker: the
-        # meal comes from the survival rule.
+    def test_survival_cook_blocked_last_dwarf_insane(self):
+        # VG-14: food 0 (critical), kitchen present, sole citizen
+        # insane — rule 2b's cook and 1d's cook are both gated by
+        # 1d2. The only survival decision is the last-dwarf-insane
+        # log; no meal is queued for a dwarf who will not eat.
         state = _state([LOGEM_INSANE], 204216, 25, 0)
         state["buildings"]["list"].append(
             _workshop(11, "Kitchen", 104, 104))
@@ -180,12 +207,11 @@ class SurvivalRuleTests(unittest.TestCase):
                            sites=SITES, gather_box=GATHER_BOX,
                            trends=TRENDS_QUIET)
         by_goal = {d.goal_key: d for d in decisions}
-        cook = by_goal["food:cook"]
-        self.assertEqual(cook.action, "queue_job")
-        self.assertEqual(cook.kwargs["job"], "cook")
-        self.assertEqual(cook.kwargs["building_id"], 11)
-        self.assertIn("(no able worker)", cook.decision)
-        self.assertIn("no citizen able to work", cook.reason)
+        self.assertIn("survival:last-dwarf-insane", by_goal)
+        self.assertNotIn("food:cook", by_goal)
+        self.assertNotIn("food:gather", by_goal)
+        self.assertFalse([d for d in decisions
+                          if d.action == "queue_job"])
         self.assertFalse([d for d in decisions
                           if d.action == "dig_to_completion"])
         self.assertFalse([d for d in decisions
@@ -232,16 +258,20 @@ class SurvivalRuleTests(unittest.TestCase):
                            trends=TRENDS_0703)
         self.assertEqual(decisions, [])
 
-    def test_no_gather_box_logs_instead_of_silence(self):
-        # No able worker and nothing to queue (no kitchen, drink
-        # above critical, no gather box): the tick is a visible
-        # log, never silence — and the dig-held log fires too.
+    def test_no_gather_box_last_dwarf_insane(self):
+        # VG-14: no able worker and nothing to queue (no kitchen,
+        # drink above critical, no gather box) — the 1d log is
+        # gone; 1d2 logs instead (the fort is lost; no slab
+        # route), and the dig-held log still fires beside it.
         state = _state([LOGEM_INSANE], 204216, 25, 0)
         decisions = decide(state, manager=True, dig_site=None,
                            sites=None, gather_box=None,
                            trends=TRENDS_0703)
         by_goal = {d.goal_key: d for d in decisions}
-        self.assertEqual(by_goal["needs:no-able-worker"].action, "log")
+        self.assertIn("survival:last-dwarf-insane", by_goal)
+        self.assertEqual(
+            by_goal["survival:last-dwarf-insane"].action, "log")
+        self.assertNotIn("needs:no-able-worker", by_goal)
         self.assertEqual(by_goal["expansion:dig:held"].action, "log")
 
 

@@ -338,6 +338,15 @@ the trend attention item is the only new numbers the model sees
   text. So `find_ghosts` returns [] live by construction, and
   the detection path is D2 (reports / journal), not D1. The
   route keys on the announcement / the journal seed, never on [].
+- **VG-14 SUPERSEDES D1 (offline, 2026-11-30; live proof owed).**
+  D1's "no Lua change fixes it" is refuted: DFHack 0.47.05-r8
+  ships `dfhack.units.isGhost` ("The unit is a ghost"; Lua API
+  doc + symbol in the vendored build), and the VG-14 collect
+  partitions ghosts into their own `units.ghosts` list with it,
+  so `find_ghosts` reads the structural list first. The
+  profession-prefix route stays impossible (D1's probe stands
+  for that route). Live bar: on the restored fort the collect
+  reports living 1 + ghosts 20 named.
 - **UNVERIFIED-D2 — ghost detection via reports.** Bar: a live
   game report carrying "has risen and is haunting" is visible
   through `reports.lua` / the events poller, and

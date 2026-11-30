@@ -148,6 +148,7 @@ def prefetch_for_event(event_kind: str, detail: str = "") -> list[dict[str, Any]
         "low_drink": "brewing drink still alcohol",
         "low_food": "cooking food kitchen meal",
         "ghost": "ghost slab memorial engrave",
+        "last_living_citizen": "ghost slab memorial engrave",
         "distress": "stress dwarf unhappy health care",
         "citizen_new": "migrant wave",
         "unit_death": "dwarf death cause",

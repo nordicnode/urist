@@ -109,12 +109,11 @@ def advance(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str
         return
     if ctx.daemon is not None:
         for audit in res.get("cleared") or []:
+            # VG-14: as in daemon.py — the journal line carries
+            # the captured textviewer content when present.
             ctx.daemon.journal.log_event(
                 "dialog_dismissed",
-                f"{audit.get('focus')} -> "
-                f"{audit.get('focus_after')} "
-                f"(dismissed={audit.get('dismissed')}, "
-                f"removed={audit.get('removed')})")
+                dialogs.journal_detail(audit))
         if not res.get("ok") and res.get("blocked_by"):
             ctx.daemon.journal.log_event(
                 "dialog_blocked",

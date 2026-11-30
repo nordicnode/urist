@@ -981,11 +981,13 @@ class Daemon:
                       flush=True)
                 return
             for audit in res.get("cleared") or []:
+                # VG-14: the journal line carries the captured
+                # textviewer content (title/page/text) when the
+                # dismissed screen was one — journal_detail
+                # degrades to the plain dismiss line otherwise.
                 self.journal.log_event(
                     "dialog_dismissed",
-                    f"{audit.get('focus')} -> {audit.get('focus_after')} "
-                    f"(dismissed={audit.get('dismissed')}, "
-                    f"removed={audit.get('removed')})")
+                    dialogs.journal_detail(audit))
                 print(f"dfh planner: dismissed {audit.get('focus')} "
                       f"dialog programmatically",
                       flush=True)

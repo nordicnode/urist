@@ -237,6 +237,10 @@ def _status(state: dict[str, Any]) -> tuple[str, str]:
     units = state.get("units") or {}
     citizens = units.get("citizens") or []
     hostiles = units.get("hostiles") or []
+    # VG-14: the structural ghosts list (units.ghosts) — a
+    # non-list value reads as no ghosts, never a raise.
+    ghosts = units.get("ghosts")
+    ghosts = ghosts if isinstance(ghosts, list) else []
     pop = status.get("population") or {}
     idle = sum(1 for c in citizens if c.get("idle"))
     # The count uses wound_count — the same field describe_unit
@@ -250,10 +254,27 @@ def _status(state: dict[str, Any]) -> tuple[str, str]:
         if (c.get("wound_count") if isinstance(c.get("wound_count"), int)
             else len(c.get("wounds") or [])) > 0)
     total = (units.get("total_active_units")
-             or len(citizens) + len(hostiles)
+             or len(citizens) + len(ghosts) + len(hostiles)
              + len(units.get("wildlife") or [])
              + len(units.get("visitors") or [])
              + len(units.get("livestock") or []))
+    if ghosts:
+        # VG-14: the citizens number is living-only (the collect
+        # partitions ghosts out), and the ghosts are reported as
+        # a separate count — never a single blended number a
+        # ghost can inflate. The "living" qualifier appears
+        # exactly when ghosts exist (it is what disambiguates
+        # the count); with no ghosts the line is byte-identical
+        # to before.
+        text = (f"Population: {len(citizens)} living citizens "
+                f"({idle} idle, {wounded} wounded), "
+                f"{len(ghosts)} ghosts, "
+                f"{pop.get('animals', 0)} animals, "
+                f"{len(hostiles)} hostiles, {total} active units "
+                f"(reconciled).")
+        return text, (f"{len(citizens)} living citizens, "
+                      f"{len(ghosts)} ghosts, {len(hostiles)} "
+                      f"hostiles")
     text = (f"Population: {len(citizens)} citizens "
             f"({idle} idle, {wounded} wounded), "
             f"{pop.get('animals', 0)} animals, "
@@ -391,6 +412,29 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
     return "\n".join(lines), short
 
 
+def _ghost_line(ghosts: Any) -> str:
+    """The snapshot's ghost line: count + names (VG-14).
+
+    Ghosts are named in the snapshot itself — the attention list
+    caps at 8 items, so per-ghost attention items alone cannot
+    name twenty ghosts. Names are capped at 20 so a many-ghost
+    fort cannot grow the section without bound. A malformed or
+    empty list is "" (no line), never a raise.
+    """
+    if not isinstance(ghosts, list) or not ghosts:
+        return ""
+    names = [g.get("name") for g in ghosts
+             if isinstance(g, dict)
+             and isinstance(g.get("name"), str) and g["name"]]
+    shown = ", ".join(names[:20])
+    extra = len(names) - 20
+    if extra > 0:
+        shown += f", and {extra} more"
+    if shown:
+        return f"Ghosts ({len(ghosts)}): {shown}."
+    return f"Ghosts ({len(ghosts)})."
+
+
 def _units(state: dict[str, Any]) -> tuple[str, str]:
     from .attention import describe_unit
     if "units" not in state:
@@ -398,7 +442,13 @@ def _units(state: dict[str, Any]) -> tuple[str, str]:
                 "unavailable")
     units = state.get("units") or {}
     citizens = units.get("citizens") or []
+    ghosts = units.get("ghosts")
+    ghosts = ghosts if isinstance(ghosts, list) else []
     if not citizens:
+        ghost_line = _ghost_line(ghosts)
+        if ghost_line:
+            return (f"Units: no living citizens. {ghost_line}",
+                    f"0 citizens, {len(ghosts)} ghosts")
         return "Units: no citizens.", "0 citizens"
     # Exception list only: distressed, wounded, or idle with a
     # problem — max 8, compact. The full citizen list is NEVER
@@ -414,6 +464,9 @@ def _units(state: dict[str, Any]) -> tuple[str, str]:
                 or (counters.get("sleepiness", 0) or 0) >= 40000):
             exceptions.append(c)
     lines = [f"Units: {len(citizens)} citizens."]
+    ghost_line = _ghost_line(ghosts)
+    if ghost_line:
+        lines.append("  " + ghost_line)
     if exceptions:
         lines.append("  Exceptions (distressed / wounded / needy):")
         for c in exceptions[:MAX_EXCEPTION_ITEMS]:
@@ -1236,6 +1289,11 @@ def _units_compact(state: dict[str, Any]) -> str:
     """Units reduced to counts only (the cut-order compaction)."""
     units = state.get("units") or {}
     citizens = units.get("citizens") or []
+    ghosts = units.get("ghosts")
+    ghosts = ghosts if isinstance(ghosts, list) else []
+    if ghosts:
+        return (f"Units: {len(citizens)} living citizens, "
+                f"{len(ghosts)} ghosts (compacted to counts).")
     return f"Units: {len(citizens)} citizens (compacted to counts)."
 
 

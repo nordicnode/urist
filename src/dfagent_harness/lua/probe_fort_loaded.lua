@@ -10,14 +10,22 @@ local ok, err = pcall(function()
               error = "not in fortress mode (viewscreen_dwarfmodest)"}
     return
   end
-  local n_cit, n_units = 0, 0
+  local n_cit, n_ghost, n_units = 0, 0, 0
   for _, u in ipairs(df.global.world.units.all) do
     n_units = n_units + 1
     -- LP-21: isCitizen(u, true) counts insane citizens (DFHack
     -- 0.47.05-r8). A save with one living insane dwarf is
     -- loadable — game-over is the game's call (export_region),
     -- not this guard's — so ok must not go false on him.
-    if dfhack.units.isCitizen(u, true) then n_cit = n_cit + 1 end
+    -- VG-14 (LP-23): the true flag ALSO counts ghosts, so the
+    -- living count gates here: a fort of only ghosts must NOT
+    -- pass gate 2 (n_cit counts living citizens only; ghosts
+    -- are reported separately, never in n_cit).
+    if dfhack.units.isGhost(u) then
+      n_ghost = n_ghost + 1
+    elseif dfhack.units.isCitizen(u, true) then
+      n_cit = n_cit + 1
+    end
   end
   local n_bld, wagon = 0, 0
   for _, b in ipairs(df.global.world.buildings.all) do
@@ -36,6 +44,7 @@ local ok, err = pcall(function()
     ok = n_cit > 0 and wagon >= 1,
     screen = "viewscreen_dwarfmodest",
     citizens = n_cit,
+    ghosts = n_ghost,
     units_all = n_units,
     buildings = n_bld,
     wagon = wagon,

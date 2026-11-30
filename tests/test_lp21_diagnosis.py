@@ -218,15 +218,14 @@ class TestLp21Diagnosis(unittest.TestCase):
         citizen (LP-21 fix: isCitizen(u, true)) and the daemon
         derives a gather box from the fort centre (LP-21 fix:
         _derive_gather_box no longer returns None with no
-        citizens to anchor on). The survival decision appears: a
-        food gather (no kitchen, food 0) via the no-able-worker
-        survival rule (1d), with the dig-held log beside it (the
-        only MINE holder is category 0) and the distress log. No
-        dig, no labor toggle — the stress hold still stands, and
-        the survival rule never issues either. (The gather arrives
-        as food:gather rather than food:gather:trend: rule 1d runs
-        before the trend rule and proposes the same designation
-        on the same box, and the sort-then-dedup keeps its copy.)
+        citizens to anchor on). FLIPPED AGAIN (VG-14): the
+        survival decision is no longer a food gather — rule 1d2
+        (last dwarf insane) replaces rule 1d, because gathering
+        food cannot save a dwarf who will not eat (Logem cancels
+        Eat: "Went insane"), and with no ghost name, no stone
+        and no slab route the decision says plainly the fort is
+        lost. The dig-held log and the distress log remain; still
+        no dig, no labor toggle, and no gather/brew/cook at all.
         """
         state = _state([LOGEM_INSANE], 204216, 25, 0)
         decisions = decide(state, manager=True, dig_site=DEEP_SITE,
@@ -234,10 +233,17 @@ class TestLp21Diagnosis(unittest.TestCase):
                            trends=TRENDS_0703)
         by_goal = {d.goal_key: d for d in decisions}
         self.assertEqual(set(by_goal),
-                         {"food:gather", "needs:distress",
+                         {"survival:last-dwarf-insane",
+                          "needs:distress",
                           "expansion:dig:held"})
-        self.assertEqual(by_goal["food:gather"].action,
-                         "designate_gather")
+        self.assertEqual(
+            by_goal["survival:last-dwarf-insane"].action, "log")
+        self.assertIn("fort is lost",
+                      by_goal["survival:last-dwarf-insane"].reason)
+        self.assertFalse([d for d in decisions
+                          if d.action == "designate_gather"])
+        self.assertFalse([d for d in decisions
+                          if d.action == "queue_job"])
         self.assertFalse([d for d in decisions
                           if d.action == "dig_to_completion"])
         self.assertFalse([d for d in decisions

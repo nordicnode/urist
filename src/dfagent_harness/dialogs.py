@@ -102,7 +102,7 @@ from .trading import describe_liaison_meeting
 #   (Populated as screens are encountered live; anything not in this
 #   table is REFUSED by default — an unknown modal is never dismissed.)
 ALLOWLIST: dict[str, tuple[bool, str]] = {
-    "textviewer": (True, "announcement/help text; closing it commits nothing"),
+    "textviewer": (True, "announcement/help text; closing it commits nothing; advance() reads its content before dismissing it (VG-14, LP-17/LP-23)"),
     "topicmeeting": (False, "liaison meeting; plain screen.dismiss re-creates it every tick — use resolve_topicmeeting() (dipscript jump to the farewell step, proven live 2026-11-27); see DIALOGS.md"),
     "announcelist": (True, "announcements list; closing it commits nothing"),
     "export_region": (True, "game-over region-export prompt; the fort is already dead, dismissing skips the optional Legends export files and commits nothing about the fort; advance() also flags game_over so the daemon can stop the loop cleanly; see DIALOGS.md (LP-16)"),
@@ -188,6 +188,78 @@ def is_blocking(client: DFHackClient, *, wait_s: float = 2.0) -> dict[str, Any]:
             "tick_after": tick_after, "blocked": blocked}
 
 
+def read_textviewer(client: DFHackClient) -> dict[str, Any]:
+    """Read the current textviewer's content (VG-14, LP-17/LP-23).
+
+    Runs ``lua/read_textviewer.lua`` and validates the result:
+    only str/None title, page_filename, screen, focus, reason and
+    error survive, only str text, only int line_count — anything
+    else reads as absent, never a raise. Returns the capture dict
+    (ok False + reason when the current screen is not a
+    textviewer or the read fails). A static data/announcement
+    page is flagged, never read as an epitaph: its text cannot
+    name a cause of death (LP-23 correction).
+    """
+    from pathlib import Path
+
+    lua_dir = Path(__file__).resolve().parent / "lua"
+    prelude = (lua_dir / "json.lua").read_text()
+    helper = (lua_dir / "read_textviewer.lua").read_text()
+    raw = client.run_lua_json(prelude + "\n" + helper, timeout=15.0)
+    if not isinstance(raw, dict):
+        return {"ok": False,
+                "reason": "textviewer read returned non-dict"}
+    out: dict[str, Any] = {"ok": bool(raw.get("ok"))}
+    for key in ("screen", "focus", "title", "page_filename",
+                "reason", "error"):
+        val = raw.get(key)
+        out[key] = val if isinstance(val, str) else None
+    text = raw.get("text")
+    out["text"] = text if isinstance(text, str) else ""
+    count = raw.get("line_count")
+    out["line_count"] = (count if isinstance(count, int)
+                         and not isinstance(count, bool) else 0)
+    out["static_page"] = raw.get("static_page") is True
+    return out
+
+
+def journal_detail(audit: dict[str, Any]) -> str:
+    """The journal line for a dismissed dialog (VG-14).
+
+    One line for the dismiss, plus the captured textviewer
+    content when present: title, page filename, and the page
+    text (truncated at 2000 chars — the fall page is short stock
+    text, but a help textviewer can be long). A static
+    data/announcement page is labelled as such: it is generic
+    stock text, NOT a personalized epitaph, and it cannot name a
+    cause of death (LP-23 correction) — the detail never claims
+    otherwise. A malformed audit degrades to the dismiss line,
+    never a raise.
+    """
+    if not isinstance(audit, dict):
+        return "dialog dismissed (unreadable audit)"
+    base = (f"{audit.get('focus')} -> {audit.get('focus_after')} "
+            f"(dismissed={audit.get('dismissed')}, "
+            f"removed={audit.get('removed')})")
+    tv = audit.get("textviewer")
+    if not isinstance(tv, dict) or not tv.get("ok"):
+        return base
+    title = tv.get("title")
+    title = title if isinstance(title, str) else "?"
+    fn = tv.get("page_filename")
+    fn = fn if isinstance(fn, str) else "?"
+    text = tv.get("text") or ""
+    if not isinstance(text, str):
+        text = ""
+    if len(text) > 2000:
+        text = text[:2000] + "… (truncated)"
+    static = (" [static data/announcement page — generic stock "
+              "text, not an epitaph; names no cause of death]"
+              if tv.get("static_page") else "")
+    return (f"{base}; textviewer title={title!r} page={fn}{static}; "
+            f"text: {text!r}")
+
+
 def dismiss_current(client: DFHackClient) -> dict[str, Any]:
     """Dismiss the current viewscreen programmatically.
 
@@ -198,12 +270,29 @@ def dismiss_current(client: DFHackClient) -> dict[str, Any]:
     focus_after, dismissed (bool), and the screen that was cleared.
     Raises on a transport failure; returns dismissed False (not an
     exception) when the screen refuses the dismiss mark.
+
+    VG-14 (LP-17/LP-23): when the screen is a textviewer, its
+    content is read FIRST (read_textviewer) and attached as
+    ``textviewer`` on the audit — the journal call sites log it
+    from there, so the fall page's title, filename and text
+    survive the dismiss instead of being thrown away. A failed
+    capture never blocks the dismiss: it attaches as ok False
+    and the dismiss proceeds.
     """
     from pathlib import Path
 
     from .actions import get_paused, set_paused
 
     focus_before = current_focus(client)
+    # VG-14: capture before dismiss — after dismiss the screen
+    # (and its text) is gone.
+    textviewer = None
+    if isinstance(focus_before, str) \
+            and focus_before.startswith("textviewer"):
+        try:
+            textviewer = read_textviewer(client)
+        except Exception as exc:  # noqa: BLE001 - capture is best-effort
+            textviewer = {"ok": False, "reason": f"capture failed: {exc}"}
     lua_dir = Path(__file__).resolve().parent / "lua"
     prelude = (lua_dir / "json.lua").read_text()
     code = prelude + """
@@ -228,9 +317,13 @@ dfh_print(out)
         set_paused(client, True)
     time.sleep(0.5)
     focus_after = current_focus(client)
-    return {"focus_before": focus_before, "focus_after": focus_after,
-            "dismissed": dismissed, "screen": result.get("vs"),
-            "removed": focus_after != focus_before}
+    audit: dict[str, Any] = {
+        "focus_before": focus_before, "focus_after": focus_after,
+        "dismissed": dismissed, "screen": result.get("vs"),
+        "removed": focus_after != focus_before}
+    if textviewer is not None:
+        audit["textviewer"] = textviewer
+    return audit
 
 
 def resolve_topicmeeting(client: DFHackClient) -> dict[str, Any]:
@@ -301,8 +394,9 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
     there is an agreement to gain.
 
     Returns a dict: ok (bool), cleared (list of audit dicts, one per
-    screen dismissed), blocked_by (the focus string that could not be
-    cleared, or None), reason, and game_over (bool — True only when
+    screen dismissed — a dismissed textviewer carries its captured
+    content under "textviewer", read before the dismiss, VG-14),
+    blocked_by (the focus string that could not be cleared, or None), reason, and game_over (bool — True only when
     an export_region screen was cleared: the fort has fallen and the
     game-over flow was dismissed, so the caller should stop the loop
     cleanly instead of ticking on; LP-16 hook, dialogs.py side only —

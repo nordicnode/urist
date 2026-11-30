@@ -6,14 +6,21 @@ local ok, err = pcall(function()
   local day = math.floor((year_tick % 33600) / 1200) + 1
   local season_idx = df.global.cur_season
   local citizens, jobless, animals, threats = 0, 0, 0, 0
+  local ghosts = 0
   local total = #df.global.world.units.active
   for _, u in ipairs(df.global.world.units.active) do
     -- LP-21: isCitizen(u, true) counts insane citizens (DFHack
     -- 0.47.05-r8: the second parameter drops only the sanity
     -- check). The bare call reported population 0 while the sole
     -- citizen lived, insane — and the snapshot's population
-    -- fallback reads this count.
-    if dfhack.units.isCitizen(u, true) then
+    -- fallback reads this count. VG-14 (LP-23): the true flag
+    -- ALSO counts ghosts (the 07-03 fort's "21 citizens" were
+    -- 19 ghosts + 1 living insane dwarf + 1 ghost baby), so
+    -- ghosts are counted separately with isGhost and never in
+    -- ``citizens``: this population is the LIVING count.
+    if dfhack.units.isGhost(u) then
+      ghosts = ghosts + 1
+    elseif dfhack.units.isCitizen(u, true) then
       citizens = citizens + 1
       if u.job.current_job == nil then jobless = jobless + 1 end
     elseif dfhack.units.isAnimal(u) then
@@ -53,6 +60,7 @@ local ok, err = pcall(function()
     save_dir = save_dir,
     population = {
       citizens = citizens,
+      ghosts = ghosts,
       jobless = jobless,
       animals = animals,
       total_active_units = total,

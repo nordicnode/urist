@@ -417,6 +417,55 @@ def survival_attention_items(summary: Any, trends: Any,
     """
     trends = parse_trends(trends)
     items: list[dict[str, Any]] = []
+    # VG-14 (LP-23): "1 living citizen" is a P0 attention item.
+    # The citizen count is living-only since the VG-14 collect,
+    # so this fires on the true last dwarf, never on a ghost
+    # count — the LP-23 fort read "21 citizens" while only
+    # Logem lived. It goes FIRST so it survives the snapshot's
+    # 8-item attention cap even when twenty ghosts each carry
+    # their own item below. A malformed summary reads as no
+    # item, never a raise.
+    try:
+        _citizens = None
+        if isinstance(summary, dict):
+            _citizens = summary.get("citizens")
+        _citizen_list = (summary.get("citizen_list")
+                         if isinstance(summary, dict) else None)
+        if isinstance(_citizens, int) and not isinstance(_citizens, bool) \
+                and _citizens == 1:
+            _sole = None
+            if isinstance(_citizen_list, list):
+                _dicts = [c for c in _citizen_list
+                          if isinstance(c, dict)]
+                if len(_dicts) == 1:
+                    _sole = _dicts[0]
+            _name = None
+            _insane = False
+            if _sole is not None:
+                _name = _sole.get("name") \
+                    if isinstance(_sole.get("name"), str) else None
+                from .planner import _is_mood_insane as _mood_insane
+                _insane = _mood_insane(_sole)
+            _ghosts_n = len(ghosts) if isinstance(ghosts, list) else 0
+            _who = f": {_name}" if _name else ""
+            _state_txt = (" — insane, will not eat or drink"
+                          if _insane else "")
+            items.append({
+                "priority": 1, "kind": "last_living_citizen",
+                "text": (f"Only 1 living citizen left{_who}"
+                         f"{_state_txt}. {_ghosts_n} ghost(s) "
+                         f"haunt the fort. The fort falls when "
+                         f"the last dwarf dies — the only levers "
+                         f"are memorial slabs for the ghosts, or "
+                         f"new migrants."),
+                "unit_id": (_sole.get("id") if _sole is not None
+                            else None),
+                "pos": (_sole.get("pos") if _sole is not None
+                        else None),
+                "at_baseline": False,
+                "tick": None, "briefing_kind": "last_living_citizen"})
+    except Exception:  # noqa: BLE001 - no item, never a dead section
+        pass
     for metric, label, warn, crit, brief in (
             ("drink", "Drink", DRINK_DAYS_WARN,
              DRINK_DAYS_CRITICAL, "low_drink"),

@@ -101,6 +101,16 @@ Verified live 2026-11-26:
   returned to `dwarfmode/Default` with the clock advancing.
   Audit: `focus_before=textviewer, focus_after=dwarfmode/Default,
   dismissed=true, removed=true`.
+- **Capture (VG-14, offline; live proof owed):** `dismiss_current`
+  reads the textviewer BEFORE dismissing it
+  (`lua/read_textviewer.lua`: title, `page_filename`, and the
+  page text from `src_text` values) and attaches the capture to
+  the audit; both journal call sites log it via
+  `dialogs.journal_detail`. The fall page is a STATIC generic
+  extinction page (`data/announcement/end3`, title "  Withered  ")
+  — not a personalized epitaph, and its text cannot name a cause
+  of death (LP-23 correction), so the journal line labels it as
+  such and never claims otherwise.
 - **Refusal:** a trade screen (`tradegoods/NoTraders`, not in the
   allowlist) was shown; `advance` returned `ok=false`,
   `blocked_by="tradegoods/NoTraders"`, with the reason naming the

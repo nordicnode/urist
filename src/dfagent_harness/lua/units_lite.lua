@@ -9,6 +9,7 @@
 -- Prints one JSON object: {"ok": true, "section": "units", ...}
 local ok, err = pcall(function()
   local citizens = dfh_arr()
+  local ghosts = dfh_arr()
   local hostiles = dfh_arr()
   local wildlife = dfh_arr()
   local visitors = dfh_arr()
@@ -38,8 +39,15 @@ local ok, err = pcall(function()
     return 'visitor', 'visiting'
   end
   for _, u in ipairs(df.global.world.units.active) do
-    if dfhack.units.isOpposedToLife(u)
-      or dfh_try(function() return u.flags1.active_invader end, false) then
+    -- VG-14: same ghost / living-citizen partition as units.lua
+    -- (LP-23: isCitizen(u, true) counts ghosts). The is_host
+    -- local is hoisted so a unit opposed to life lands in
+    -- hostiles only, never twice. Ghost records carry the
+    -- profession (this file's compact() does not) so the slab
+    -- route can name them.
+    local is_host = dfhack.units.isOpposedToLife(u)
+      or dfh_try(function() return u.flags1.active_invader end, false)
+    if is_host then
       hostiles[#hostiles+1] = {
         id = u.id,
         name = dfhack.TranslateName(dfhack.units.getVisibleName(u)),
@@ -47,10 +55,19 @@ local ok, err = pcall(function()
         pos = dfh_arr({u.pos.x, u.pos.y, u.pos.z}),
       }
     end
-    if dfhack.units.isCitizen(u, true) then
+    if dfhack.units.isGhost(u) and not is_host then
+      ghosts[#ghosts+1] = {
+        id = u.id,
+        name = dfhack.TranslateName(dfhack.units.getVisibleName(u)),
+        race = dfhack.units.getRaceName(u),
+        profession = dfhack.units.getProfessionName(u),
+        pos = dfh_arr({u.pos.x, u.pos.y, u.pos.z}),
+      }
+    elseif not is_host and dfhack.units.isCitizen(u, true) then
       -- LP-21: the true flag counts insane citizens (see
       -- units.lua) — the poller's lite collect went blind on the
-      -- same tick as the full one.
+      -- same tick as the full one. VG-14: it also counts ghosts,
+      -- so the isGhost branch above runs first.
       local soul = u.status.current_soul
       local stress_level, stress_category = nil, nil
       if soul then
@@ -88,11 +105,12 @@ local ok, err = pcall(function()
         wound_count = wounds,
       }
     end
-    -- Neither citizen nor hostile: wildlife, visitor, or livestock.
-    local is_host = dfhack.units.isOpposedToLife(u)
-      or dfh_try(function() return u.flags1.active_invader end, false)
-    if not is_host and not dfhack.units.isCitizen(u, true) then
-      -- (LP-21: true, as above.)
+    -- Neither ghost, citizen, nor hostile: wildlife, visitor,
+    -- or livestock.
+    if not is_host and not dfhack.units.isGhost(u)
+        and not dfhack.units.isCitizen(u, true) then
+      -- (LP-21: true, as above. VG-14: the isGhost re-check keeps
+      -- a ghost out of the visitor list it used to land in.)
       local is_an = dfh_try(
         function() return dfhack.units.isAnimal(u) end, false)
       if is_an then
@@ -116,6 +134,8 @@ local ok, err = pcall(function()
     units = {
     citizens = citizens,
     citizen_count = #citizens,
+    ghosts = ghosts,
+    ghost_count = #ghosts,
     hostiles = hostiles,
     hostile_count = #hostiles,
     wildlife = wildlife,
@@ -125,7 +145,7 @@ local ok, err = pcall(function()
     livestock = livestock,
     livestock_count = #livestock,
     total_active_units = total,
-    reconciled = (#citizens + #hostiles + #wildlife + #visitors
+    reconciled = (#citizens + #ghosts + #hostiles + #wildlife + #visitors
                   + #livestock) == total,
     },
   }

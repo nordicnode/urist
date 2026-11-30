@@ -10,7 +10,7 @@ local ok, err = pcall(function()
     local refs = dfh_arr()
     for _, ref in ipairs(item.general_refs) do
       refs[#refs+1] = {
-        ref_type = tostring(ref._rtti_classname),
+        ref_type = tostring(df.general_ref_type[ref:getType()]),
         building_id = dfh_try(function() return ref.building_id end, nil),
       }
     end

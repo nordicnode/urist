@@ -748,6 +748,43 @@ class TestLinkLuaHelpers(unittest.TestCase):
         self.assertNotIn("moveToBuilding", src)
         self.assertNotIn("LinkBuildingToTrigger", src)
 
+    def test_act_link_lever_uses_getType_not_rtti(self):
+        # Regression (live probe, 2026-11-30): DFHack
+        # 0.47.05-r8 does NOT expose _rtti_classname on
+        # building_trapst — the link call failed live with
+        # "Cannot read field building_trapst._rtti_classname:
+        # not found". The guard must use getType(), which
+        # reads Trap/Lever live (lever building 10). The old
+        # form fails this test; the new form passes it.
+        src = (_LUA_DIR / "act_link_lever.lua").read_text()
+        self.assertNotIn("_rtti_classname", src)
+        self.assertIn("lever:getType() ~= df.building_type.Trap",
+                      src)
+        self.assertIn("is not a trap building", src)
+        self.assertIn("lever:getSubtype() ~= df.trap_type.Lever",
+                      src)
+
+    def test_probe_link_uses_general_ref_type_not_rtti(self):
+        # Same live failure, latent in the read-back: refs_of
+        # would fail the same way once refs exist. Live, item
+        # #6939 (the mechanism built into lever 10) has 1 ref
+        # reading BUILDING_HOLDER via
+        # df.general_ref_type[ref:getType()].
+        src = (_LUA_DIR / "probe_link.lua").read_text()
+        self.assertNotIn("_rtti_classname", src)
+        self.assertIn("df.general_ref_type[ref:getType()]", src)
+        self.assertIn(
+            "dfh_try(function() return ref.building_id end, nil)",
+            src)
+
+    def test_no_lua_helper_uses_rtti_classname(self):
+        # The same latent failure could hide in any helper:
+        # live DFHack 0.47.05-r8 does not expose
+        # _rtti_classname, so no helper may read it.
+        for path in sorted(_LUA_DIR.glob("*.lua")):
+            self.assertNotIn("_rtti_classname",
+                             path.read_text(), path.name)
+
 
 class TestMechanismNeeds(unittest.TestCase):
     def test_counts(self):

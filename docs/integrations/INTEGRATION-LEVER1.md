@@ -78,6 +78,18 @@ One route: the real in-game `LinkBuildingToTrigger` job.
   (0-based list; `PullLever` is 147). The Lua helper uses the
   enum name; `link_job_spec` pins the number so a fixture drift
   is caught by the tests, not by a live game.
+- **Fixture drift found live during this probe (2026-11-30,
+  same class of bug as the `_rtti_classname` failure below):
+  the fixture's job-type indices are stale.** Fixture says
+  `job_types[139] = ConstructMechanisms`; live, 139 =
+  FireCatapult and 141 = ConstructMechanisms. Fixture says
+  LinkBuildingToTrigger is 146; live it is 148. The Lua
+  helper is safe — it uses `df.job_type.LinkBuildingToTrigger`
+  BY NAME, which is live-correct — but `LINK_JOB_TYPE_ID` /
+  `link_job_spec`'s 146 is fixture-derived and therefore
+  wrong live. **The 146 constant is NOT changed in this
+  track** (out of scope); the coordinator handles the
+  fixture correction separately.
 - The shape is the commented-out `makeJob` call in
   `gui/advfort.lua` `LinkBuilding` (~1073–1081) with its two
   helpers: `assign_link_refs` (advfort.lua:1012–1019: holder ref
@@ -658,6 +670,64 @@ LEVER-1 changes:
   `verify_link_readback` (7 bad inputs + non-bool door flag),
   `mechanism_needs` (prior). Every function parsing untrusted
   input in this track has one.
+- **This track (lever-rtti-fix, 2026-11-30): live failure
+  found by the coordinator's probe, fixed offline.**
+  - *Live failure.* The probe reached the link step (lever
+    building 10, door building 11, mechanisms #6903/#6920
+    free) and the link call failed: `(lua command):456:
+    Cannot read field building_trapst._rtti_classname: not
+    found.` Cause: `act_link_lever.lua:41` read
+    `lever._rtti_classname`, which live DFHack 0.47.05-r8
+    does not expose on `building_trapst`. The same latent
+    failure was in `probe_link.lua:13` (`refs_of` would fail
+    the same way once refs exist). Grep confirms these were
+    the only two `_rtti_classname` reads in `src/` (Lua or
+    Python); `docs/LEVERS.md:15` mentions it only in the
+    `lever.rb` (Ruby) context, left unchanged.
+  - *Live-verified replacements.* Lever building 10 reads
+    Trap/Lever via `getType()` / `getSubtype()`; item #6939
+    (the mechanism built into lever 10) has 1 ref reading
+    `BUILDING_HOLDER` via
+    `df.general_ref_type[ref:getType()]`, building_id 10.
+  - *Fix.* `act_link_lever.lua`: the guard is now
+    `lever:getType() ~= df.building_type.Trap` (same error
+    message; the `getSubtype() ~= df.trap_type.Lever` check
+    below it is unchanged). `probe_link.lua`: `ref_type` is
+    now `tostring(df.general_ref_type[ref:getType()])`
+    (`building_id` keeps its `dfh_try`). The new form also
+    emits the label `verify_link_readback` matches on
+    (`BUILDING_TRIGGER` / `BUILDING_TRIGGERTARGET`); the old
+    form would have emitted RTTI class names, which never
+    match. No other change.
+  - *Same class of bug, noted not fixed:* the fixture's
+    job-type indices drifted (see §3) — fixture 146 vs live
+    148 for LinkBuildingToTrigger. The Lua uses the enum
+    name (live-correct); `LINK_JOB_TYPE_ID` = 146 stays
+    fixture-derived in this track.
+  - *Regression tests.* Three new tests in
+    `TestLinkLuaHelpers`: the two per-file guards (old form
+    fails, new form passes) plus a sweep asserting no Lua
+    helper anywhere reads `_rtti_classname`.
+    `test_levers.py` 88 → 91. No Lua runtime exists in the
+    offline env (no lupa, no `lua` binary; the mock DFHack
+    server does not execute Lua), so the Lua helpers are
+    guarded by source assertions — the repo's established
+    seam for Lua helpers (cf. `act_job.lua`'s holder-ref
+    guard in `test_actions.py`).
+  - *Fail-without-fix:* with the two old lines restored, all
+    3 new tests fail; with the fix restored, `test_levers.py`
+    is 91 passed.
+  - *Full offline suite (exact AGENTS.md invocation):*
+    **2903 passed, 2 skipped, 13 deselected, 394 subtests
+    passed** (141.90s). Baseline on this HEAD without this
+    track is 2900 passed — this track adds exactly 3 tests,
+    nothing else moved.
+  - *Ruff:* `ruff check src tests` — clean.
+  - *NOT verified live:* the fixed helpers have not been run
+    against the game in this track (offline-only). The
+    coordinator re-runs the probe link step (§5.5) to
+    live-prove the fix; until then the probe stays at FAIL
+    case 1 and LEVER-1 stays OPEN.
 
 ## 8. Pre-push self-review (gate, logged)
 

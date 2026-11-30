@@ -38,7 +38,7 @@ local ok, err = pcall(function()
   end
   local lever = df.building.find(lever_id)
   if lever == nil then error('no building #' .. tostring(lever_id)) end
-  if lever._rtti_classname ~= 'building_trapst' then
+  if lever:getType() ~= df.building_type.Trap then
     error('building #' .. tostring(lever_id) .. ' is not a trap building')
   end
   if lever:getSubtype() ~= df.trap_type.Lever then

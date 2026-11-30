@@ -17,10 +17,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.dialogs import (
     ALLOWLIST,
+    AdvanceStepError,
     advance,
     classify_focus,
+    dismiss_current,
+    is_blocking,
     resolve_topicmeeting,
 )
+from dfhack_rpc.errors import TransportError
 
 
 def test_classify_non_modal():
@@ -462,3 +466,244 @@ def test_advance_textviewer_dismiss_is_not_game_over(monkeypatch):
     assert out.get("ok") is True
     assert out.get("game_over") is False
     assert out["cleared"][0].get("focus") == "textviewer"
+
+# VG-36d (change A): every inner RPC call in is_blocking /
+# dismiss_current is step-named, so a TransportError names the exact
+# call that hit the dead connection. The stub client below raises
+# TransportError at each step in turn; the daemon journals the step
+# from the raised AdvanceStepError.
+
+_DEAD = TransportError("connection closed by server while reading "
+                       "8 bytes (0 received)")
+
+
+def _patch_is_blocking(monkeypatch, fail_step):
+    """Patch is_blocking's collaborators: everything succeeds except
+    ``fail_step`` (one of the is_blocking:* names, or None for the
+    happy path). The game is paused on entry except for the restore
+    step, which needs an unpaused entry (the restore only runs when
+    the game was not paused)."""
+    import time
+
+    import dfagent_harness.actions as actions
+    import dfagent_harness.dialogs as dialogs
+    import dfagent_harness.read_safety as read_safety
+
+    state = {"reads": 0, "sets": []}
+    was_paused = fail_step != "is_blocking:restore"
+
+    def fake_focus(client):
+        if fail_step == "is_blocking:focus":
+            raise _DEAD
+        return "textviewer"
+
+    def fake_get_paused(client):
+        if fail_step == "is_blocking:pause_state":
+            raise _DEAD
+        return was_paused
+
+    def fake_paused_read(client, read_fn, restore=True):
+        state["reads"] += 1
+        step = ("is_blocking:tick_before" if state["reads"] == 1
+                else "is_blocking:tick_after")
+        if fail_step == step:
+            raise _DEAD
+        return {"status": {"year_tick": 100}}
+
+    def fake_set_paused(client, paused):
+        state["sets"].append(paused)
+        if paused is False and len(state["sets"]) == 1:
+            step = "is_blocking:unpause"
+        elif paused is True:
+            step = "is_blocking:repause"
+        else:
+            step = "is_blocking:restore"
+        if fail_step == step:
+            raise _DEAD
+        return paused
+
+    monkeypatch.setattr(dialogs, "current_focus", fake_focus)
+    monkeypatch.setattr(actions, "get_paused", fake_get_paused)
+    monkeypatch.setattr(actions, "set_paused", fake_set_paused)
+    monkeypatch.setattr(read_safety, "paused_read", fake_paused_read)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    return state
+
+
+def test_is_blocking_names_each_failing_step(monkeypatch):
+    # A stub client raises TransportError at each step in turn;
+    # the raised error must name that step, and its message must
+    # still be the underlying transport error.
+    steps = ("is_blocking:focus", "is_blocking:pause_state",
+             "is_blocking:tick_before", "is_blocking:unpause",
+             "is_blocking:repause", "is_blocking:tick_after",
+             "is_blocking:restore")
+    for step in steps:
+        _patch_is_blocking(monkeypatch, step)
+        try:
+            is_blocking(None, wait_s=0)
+        except AdvanceStepError as exc:
+            assert exc.step == step, step
+            assert "connection closed" in str(exc)
+        else:
+            raise AssertionError(f"{step} did not raise")
+
+
+def test_is_blocking_happy_path_unaffected(monkeypatch):
+    # The wrapping changes nothing when nothing fails: a paused
+    # textviewer with a still clock is blocking, with both ticks
+    # read and the pause state restored.
+    state = _patch_is_blocking(monkeypatch, None)
+    out = is_blocking(None, wait_s=0)
+    assert out["blocked"] is True
+    assert out["focus"] == "textviewer"
+    assert out["tick_before"] == 100
+    assert out["tick_after"] == 100
+    assert state["sets"] == [False, True]
+
+
+class _DismissClient:
+    """Stub DFHackClient for dismiss_current: the dismiss Lua
+    succeeds (or raises TransportError when fail_lua)."""
+
+    def __init__(self, fail_lua=False):
+        self.fail_lua = fail_lua
+
+    def run_lua_json(self, code, timeout=None):
+        assert "dfhack.screen.dismiss" in code
+        if self.fail_lua:
+            raise _DEAD
+        return {"vs": "viewscreen_textviewerst", "is_dismissed": True}
+
+
+def _patch_dismiss(monkeypatch, fail_step):
+    """Patch dismiss_current's collaborators: everything succeeds
+    except ``fail_step`` (one of the dismiss:* names, or None for
+    the happy path). Focus reads return textviewer, then
+    dwarfmode/Default — except the focus steps, which raise."""
+    import time
+
+    import dfagent_harness.actions as actions
+    import dfagent_harness.dialogs as dialogs
+
+    state = {"focus_calls": 0, "sets": []}
+
+    def fake_focus(client):
+        state["focus_calls"] += 1
+        if fail_step == "dismiss:focus_before" \
+                and state["focus_calls"] == 1:
+            raise _DEAD
+        if fail_step == "dismiss:focus_after" \
+                and state["focus_calls"] == 2:
+            raise _DEAD
+        return ("textviewer" if state["focus_calls"] == 1
+                else "dwarfmode/Default")
+
+    def fake_read_textviewer(client):
+        if fail_step == "dismiss:read_textviewer":
+            raise _DEAD
+        return {"ok": True, "title": "t", "text": "x"}
+
+    def fake_get_paused(client):
+        if fail_step == "dismiss:pause_state":
+            raise _DEAD
+        return True
+
+    def fake_set_paused(client, paused):
+        state["sets"].append(paused)
+        step = ("dismiss:unpause" if paused is False
+                else "dismiss:repause")
+        if fail_step == step:
+            raise _DEAD
+        return paused
+
+    monkeypatch.setattr(dialogs, "current_focus", fake_focus)
+    monkeypatch.setattr(dialogs, "read_textviewer", fake_read_textviewer)
+    monkeypatch.setattr(actions, "get_paused", fake_get_paused)
+    monkeypatch.setattr(actions, "set_paused", fake_set_paused)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    return state
+
+
+def test_dismiss_current_names_each_failing_step(monkeypatch):
+    # Every dismiss step except the best-effort textviewer capture
+    # raises AdvanceStepError naming the step.
+    steps = ("dismiss:focus_before", "dismiss:dismiss_lua",
+             "dismiss:pause_state", "dismiss:unpause",
+             "dismiss:repause", "dismiss:focus_after")
+    for step in steps:
+        _patch_dismiss(monkeypatch, step)
+        client = _DismissClient(
+            fail_lua=(step == "dismiss:dismiss_lua"))
+        try:
+            dismiss_current(client)
+        except AdvanceStepError as exc:
+            assert exc.step == step, step
+            assert "connection closed" in str(exc)
+        else:
+            raise AssertionError(f"{step} did not raise")
+
+
+def test_dismiss_read_textviewer_failure_is_best_effort(monkeypatch):
+    # A dead connection on the textviewer capture does NOT kill the
+    # dismiss (VG-14 best-effort semantics are preserved) — but the
+    # step IS recorded in the capture-failure reason, and the
+    # dismiss still proceeds.
+    _patch_dismiss(monkeypatch, "dismiss:read_textviewer")
+    audit = dismiss_current(_DismissClient())
+    assert audit["dismissed"] is True
+    assert audit["removed"] is True
+    assert audit["textviewer"]["ok"] is False
+    assert "dismiss:read_textviewer" in audit["textviewer"]["reason"]
+    assert "connection closed" in audit["textviewer"]["reason"]
+
+
+def test_dismiss_current_happy_path_unaffected(monkeypatch):
+    # The wrapping changes nothing when nothing fails.
+    state = _patch_dismiss(monkeypatch, None)
+    audit = dismiss_current(_DismissClient())
+    assert audit["dismissed"] is True
+    assert audit["removed"] is True
+    assert audit["focus_before"] == "textviewer"
+    assert audit["focus_after"] == "dwarfmode/Default"
+    assert audit["textviewer"]["ok"] is True
+    assert state["sets"] == [False, True]
+
+
+def test_advance_propagates_step_error_unchanged(monkeypatch):
+    # advance() lets the step-named error through as-is (never
+    # double-wrapped): the daemon reads exc.step off the same
+    # object is_blocking raised.
+    import dfagent_harness.dialogs as dialogs
+
+    err = AdvanceStepError("is_blocking:tick_after", _DEAD)
+
+    def fake_is_blocking(client, wait_s=2.0):
+        raise err
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    try:
+        advance(None)
+    except AdvanceStepError as exc:
+        assert exc is err
+        assert exc.step == "is_blocking:tick_after"
+    else:
+        raise AssertionError("advance swallowed the step error")
+
+
+def test_guarded_passes_step_error_through(monkeypatch):
+    # _guarded never double-wraps an AdvanceStepError raised by a
+    # nested call (e.g. set_paused failing inside paused_read).
+    import dfagent_harness.dialogs as dialogs
+
+    inner = AdvanceStepError("is_blocking:tick_before", _DEAD)
+
+    def boom():
+        raise inner
+
+    try:
+        dialogs._guarded("is_blocking:tick_before", boom)
+    except AdvanceStepError as exc:
+        assert exc is inner
+    else:
+        raise AssertionError("_guarded swallowed the error")

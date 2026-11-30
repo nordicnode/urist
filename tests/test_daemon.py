@@ -25,10 +25,13 @@ from dfagent_harness.daemon import (  # noqa: E402
     DaemonConfig,
     _parse_autosave_request,
     _rss_mb,
+    format_dialog_advance_failure,
     load_config,
     load_or_create_token,
     save_config,
 )
+from dfagent_harness.dialogs import AdvanceStepError  # noqa: E402
+from dfhack_rpc.errors import TransportError  # noqa: E402
 from dfagent_harness.clock import absolute_tick  # noqa: E402
 from dfagent_harness.events import EventBus, WatcherDrainer  # noqa: E402
 from dfagent_harness.history import read_season_record  # noqa: E402
@@ -2650,15 +2653,24 @@ class TestDialogAdvanceFailureLogging(unittest.TestCase):
             daemon = self._daemon(tmp)
             printed = self._drive_failing_dialog_tick(
                 daemon, "dwarfmode/Trade")
+            # VG-36d: the print line carries the full failure
+            # detail (step + flag/mtime sample at the failure
+            # point); the client here is a bare object(), so the
+            # flag sample reads unknown and the save dir is absent.
             self.assertIn(
-                "dialog advance failed (focus 'dwarfmode/Trade')",
+                "dialog advance failed: focus 'dwarfmode/Trade': "
+                "connection closed by server",
                 printed)
-            self.assertIn("connection closed by server", printed)
+            self.assertIn("flag=unknown", printed)
+            self.assertIn("world.sav mtime=absent", printed)
             events = [e for e in daemon.journal.recent_events()
                       if e["kind"] == "dialog_advance_failed"]
             self.assertEqual(len(events), 1, events)
             self.assertIn("dwarfmode/Trade", events[0]["detail"])
             self.assertIn("connection closed by server",
+                          events[0]["detail"])
+            self.assertIn("flag=unknown", events[0]["detail"])
+            self.assertIn("world.sav mtime=absent",
                           events[0]["detail"])
             # Control flow unchanged: the tick is skipped, the
             # planner never runs, the loop is not stopped.
@@ -2990,3 +3002,243 @@ class TestVG36cFlagTrace(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestDialogAdvanceFailureDetail(unittest.TestCase):
+    """VG-36d change A (daemon side): the dialog_advance_failed
+    journal row names the failing inner step and carries the
+    autosave_request flag + save-dir sample taken AT the failure
+    point — not the per-tick trace value."""
+
+    def _daemon(self, tmp, client, df_dir):
+        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir)),
+                        state_dir=Path(tmp) / "state")
+        daemon.client = client
+        daemon.poller = mock.Mock()
+        daemon.poller.last_state = None
+        daemon.planner = mock.Mock()
+        daemon.planner.ticks = 3
+        daemon._at_depot_caravan = lambda: None
+        daemon._trading_cache = {}
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _failed(self, daemon, kind="dialog_advance_failed"):
+        return [e for e in daemon.journal.recent_events()
+                if e["kind"] == kind]
+
+    def _drive_failing_tick(self, daemon, focus, exc):
+        out = io.StringIO()
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True, "focus": focus}), \
+                mock.patch(
+                    "dfagent_harness.dialogs.advance",
+                    side_effect=exc), \
+                contextlib.redirect_stdout(out):
+            daemon._planner_tick()
+        return out.getvalue()
+
+    def test_failure_names_step_flag_and_mtime(self):
+        # The RPC server is still alive at the failure point: the
+        # flag sample reads false and world.sav exists, so the
+        # detail carries both — the discriminator the VG-36
+        # investigation needs (a false flag means DF died during
+        # the advance, not before it).
+        with tempfile.TemporaryDirectory() as tmp:
+            df_dir = Path(tmp) / "df"
+            save = df_dir / "data" / "save" / "region2"
+            save.mkdir(parents=True)
+            (save / "world.sav").write_bytes(b"x")
+            daemon = self._daemon(tmp, _FlagClient(flag=False), df_dir)
+            err = AdvanceStepError(
+                "is_blocking:tick_after",
+                TransportError("connection closed by server while "
+                               "reading 8 bytes (0 received)"))
+            printed = self._drive_failing_tick(
+                daemon, "textviewer", err)
+            events = self._failed(daemon)
+            self.assertEqual(len(events), 1, events)
+            detail = events[0]["detail"]
+            self.assertIn(
+                "focus 'textviewer': is_blocking:tick_after: "
+                "connection closed by server", detail)
+            self.assertIn("flag=false", detail)
+            self.assertIn("world.sav mtime=", detail)
+            self.assertNotIn("mtime=absent", detail)
+            self.assertIn("space_fallbacks=0", detail)
+            self.assertIn(
+                "dialog advance failed: focus 'textviewer': "
+                "is_blocking:tick_after:", printed)
+            daemon.planner.tick.assert_not_called()
+            self._close(daemon)
+
+    def test_failure_flag_unknown_when_df_dead(self):
+        # DF is already dead at the failure point: every RPC read
+        # fails, so the flag reads unknown and the save dir is
+        # absent — and a plain (step-less) exception prints with
+        # no step segment.
+        with tempfile.TemporaryDirectory() as tmp:
+            df_dir = Path(tmp) / "df"
+            daemon = self._daemon(
+                tmp, _FlagClient(fail_all=True), df_dir)
+            self._drive_failing_tick(
+                daemon, "textviewer", RuntimeError("boom"))
+            events = self._failed(daemon)
+            self.assertEqual(len(events), 1, events)
+            detail = events[0]["detail"]
+            self.assertIn("focus 'textviewer': boom", detail)
+            self.assertNotIn("is_blocking:", detail)
+            self.assertIn("flag=unknown", detail)
+            self.assertIn("world.sav mtime=absent", detail)
+            self._close(daemon)
+
+
+class TestFormatDialogAdvanceFailure(unittest.TestCase):
+    """Malformed-input table (repo rule, AGENTS.md) for the
+    VG-36d journal-detail builder: it formats untrusted inputs
+    (focus string, exception, flag sample, mtime), so every
+    malformed shape must degrade, never raise."""
+
+    def test_malformed_input_table(self):
+        step_err = AdvanceStepError(
+            "is_blocking:tick_after",
+            TransportError("connection closed"))
+        plain = RuntimeError("boom")
+        non_str_step = RuntimeError("boom")
+        non_str_step.step = 123
+        cases = [
+            # (focus, exc, flag, mtime, fallbacks, must-contain,
+            #  must-not-contain)
+            ("textviewer", step_err, False, 1764567890.0, 0,
+             ["focus 'textviewer': is_blocking:tick_after: "
+              "connection closed", "flag=false",
+              "world.sav mtime=1764567890.0", "space_fallbacks=0"],
+             []),
+            ("textviewer", step_err, True, 1764567890, None,
+             ["flag=true", "world.sav mtime=1764567890"],
+             ["space_fallbacks"]),
+            ("textviewer", plain, None, None, None,
+             ["focus 'textviewer': boom", "flag=unknown",
+              "world.sav mtime=absent"],
+             ["is_blocking:", "space_fallbacks"]),
+            (None, plain, "true", "yesterday", "3",
+             ["focus None: boom", "flag=unknown",
+              "world.sav mtime=absent"],
+             ["space_fallbacks"]),
+            (123, "not-an-exception", 1, True, 0,
+             ["focus 123: not-an-exception", "flag=unknown",
+              "world.sav mtime=absent", "space_fallbacks=0"],
+             []),
+            ("textviewer", None, False, 0.0, None,
+             ["focus 'textviewer': None", "flag=false",
+              "world.sav mtime=0.0"],
+             []),
+            ("textviewer", non_str_step, False, None, None,
+             ["focus 'textviewer': boom", "flag=false"],
+             ["123: boom"]),
+        ]
+        for focus, exc, flag, mtime, fb, yes, no in cases:
+            with self.subTest(focus=repr(focus), exc=repr(exc)):
+                detail = format_dialog_advance_failure(
+                    focus, exc, flag, mtime, space_fallbacks=fb)
+                for fragment in yes:
+                    self.assertIn(fragment, detail, detail)
+                for fragment in no:
+                    self.assertNotIn(fragment, detail, detail)
+
+
+class TestDialogAdvanceKillSwitch(unittest.TestCase):
+    """VG-36d change B: config dialog_advance=False skips
+    dialogs.advance entirely (one dialog_blocked journal row per
+    focus); True (the default) runs it."""
+
+    def _daemon(self, tmp, **cfg_kw):
+        cfg = DaemonConfig(**cfg_kw)
+        daemon = Daemon(config=cfg, state_dir=Path(tmp))
+        daemon.client = object()
+        daemon.poller = mock.Mock()
+        daemon.poller.last_state = None
+        daemon.planner = mock.Mock()
+        daemon._at_depot_caravan = lambda: None
+        daemon._trading_cache = {}
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _blocked(self, daemon):
+        return [e for e in daemon.journal.recent_events()
+                if e["kind"] == "dialog_blocked"]
+
+    def _drive_tick(self, daemon, focus, advance_mock):
+        out = io.StringIO()
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True, "focus": focus}), \
+                mock.patch(
+                    "dfagent_harness.dialogs.advance",
+                    advance_mock), \
+                contextlib.redirect_stdout(out):
+            daemon._planner_tick()
+        return out.getvalue()
+
+    def test_config_round_trip(self):
+        cfg = DaemonConfig.from_dict({"dialog_advance": False})
+        self.assertFalse(cfg.dialog_advance)
+        self.assertTrue(DaemonConfig().dialog_advance)
+        with tempfile.TemporaryDirectory() as tmp:
+            save_config(Path(tmp), cfg)
+            self.assertFalse(load_config(Path(tmp)).dialog_advance)
+
+    def test_flag_off_skips_advance_and_journals_once_per_focus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, dialog_advance=False)
+            advance_mock = mock.Mock(
+                side_effect=AssertionError(
+                    "advance must not run with the kill-switch off"))
+            printed = self._drive_tick(
+                daemon, "textviewer", advance_mock)
+            advance_mock.assert_not_called()
+            blocked = self._blocked(daemon)
+            self.assertEqual(len(blocked), 1, blocked)
+            self.assertIn("dialog advance disabled by config",
+                          blocked[0]["detail"])
+            self.assertIn("textviewer", blocked[0]["detail"])
+            self.assertIn("tick skipped", blocked[0]["detail"])
+            self.assertIn("dialog advance disabled by config",
+                          printed)
+            # Same focus again: no second row (once per focus).
+            self._drive_tick(daemon, "textviewer", advance_mock)
+            self.assertEqual(len(self._blocked(daemon)), 1)
+            # A new focus journals again.
+            self._drive_tick(daemon, "announcelist", advance_mock)
+            blocked = self._blocked(daemon)
+            self.assertEqual(len(blocked), 2, blocked)
+            self.assertIn("announcelist", blocked[0]["detail"])
+            # The tick is skipped: the planner never runs, the
+            # loop is not stopped.
+            daemon.planner.tick.assert_not_called()
+            self.assertFalse(daemon._loop_paused)
+            self._close(daemon)
+
+    def test_flag_on_runs_advance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self.assertTrue(daemon.config.dialog_advance)
+            advance_mock = mock.Mock(return_value={
+                "ok": False, "blocked_by": "textviewer",
+                "reason": "refused in test"})
+            self._drive_tick(daemon, "textviewer", advance_mock)
+            advance_mock.assert_called_once()
+            blocked = self._blocked(daemon)
+            self.assertEqual(len(blocked), 1, blocked)
+            # The normal refusal row, not the kill-switch row.
+            self.assertIn("refused in test", blocked[0]["detail"])
+            self.assertNotIn("disabled by config",
+                             blocked[0]["detail"])
+            daemon.planner.tick.assert_not_called()
+            self._close(daemon)

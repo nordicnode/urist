@@ -440,6 +440,20 @@ def _helper_or_fail(client: DFHackClient, name: str,
 
 # -- pause (RFR — the one non-Lua mechanism) -------------------------------
 
+# VG-36d: how many times the set_paused Space fallback has fired this
+# process. The fallback is the only keypress the harness ever sends
+# into the game, and the dialog advance must never inject one
+# silently (§1.3 of the VG-36 investigation) — so every firing is
+# logged (a print in set_paused, below) AND counted, and the daemon
+# reports the per-advance count on the dialog_advance_failed path.
+_SPACE_FALLBACK_COUNT = 0
+
+
+def space_fallback_count() -> int:
+    """Space-fallback firings so far this process (VG-36d)."""
+    return _SPACE_FALLBACK_COUNT
+
+
 def get_paused(client: DFHackClient) -> bool:
     """Read the pause flag via RFR GetPauseState."""
     state, _text = client.call("GetPauseState", core.EmptyMessage(),
@@ -465,6 +479,17 @@ def set_paused(client: DFHackClient, paused: bool) -> bool:
             return actual
     except Exception:
         pass
+    # VG-36d: the Space fallback is firing — log it (one line in the
+    # daemon log, with the running count) and count it. The daemon
+    # journals the per-advance count on the dialog_advance_failed
+    # path, so a keypress injected into a textviewer is visible
+    # instead of silent. This is logging only; the recovery itself
+    # is unchanged (VG-42 owns the Space-hole hardening).
+    global _SPACE_FALLBACK_COUNT
+    _SPACE_FALLBACK_COUNT += 1
+    print(f"dfh actions: set_paused Space fallback fired "
+          f"(wanted {paused}; count {_SPACE_FALLBACK_COUNT})",
+          flush=True)
     _send_space_key(client)
     client.call("SetPauseState", rfr.SingleBool(Value=paused),
                 core.EmptyMessage)

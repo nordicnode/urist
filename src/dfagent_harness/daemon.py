@@ -42,7 +42,7 @@ from typing import Any, Optional
 from dfhack_rpc import DFHackClient
 
 from . import observe
-from .actions import act, get_paused, set_paused
+from .actions import act, get_paused, set_paused, space_fallback_count
 from .death_backfill import (RefutedDeath, journal_refuted_death,
                              record_missing_deaths,
                              refuting_sample_tick)
@@ -125,6 +125,56 @@ def _parse_autosave_request(text: Any) -> Optional[bool]:
     return None
 
 
+def format_dialog_advance_failure(
+        focus: Any, exc: Any, flag: Any, mtime: Any,
+        space_fallbacks: Any = None) -> str:
+    """Journal detail for a failed dialogs.advance (VG-36d).
+
+    ``focus '<value>': <step>: <exc> flag=<true|false|unknown>
+    world.sav mtime=<mtime|absent> [space_fallbacks=<n>]``
+
+    The step comes from the AdvanceStepError the advance raises
+    (``exc.step``, e.g. "is_blocking:tick_after"); an exception
+    without one prints with no step segment. ``flag`` is the
+    autosave_request value sampled AT the failure point: true/false
+    means the RPC server was still alive then, unknown means DF was
+    already dead (or the sample itself failed). ``mtime`` is the
+    world.sav mtime from the same sample (absent when the save file
+    is missing). ``space_fallbacks`` is how many set_paused Space
+    fallbacks fired during the advance (None omits the segment).
+
+    Malformed inputs degrade, never raise: a non-string focus
+    prints as repr, a non-bool flag reads as unknown, a
+    non-numeric mtime reads as absent, an error whose str()
+    fails prints as repr.
+    """
+    head = f"focus {focus!r}"
+    step = getattr(exc, "step", None)
+    if isinstance(step, str) and step:
+        head += f": {step}"
+    try:
+        err = str(exc)
+    except Exception:  # noqa: BLE001 - repr fallback, never raise
+        err = repr(exc)
+    head += f": {err}"
+    if flag is True:
+        flag_s = "true"
+    elif flag is False:
+        flag_s = "false"
+    else:
+        flag_s = "unknown"
+    if isinstance(mtime, (int, float)) \
+            and not isinstance(mtime, bool):
+        mtime_s: Any = mtime
+    else:
+        mtime_s = "absent"
+    detail = f"{head} flag={flag_s} world.sav mtime={mtime_s}"
+    if isinstance(space_fallbacks, int) \
+            and not isinstance(space_fallbacks, bool):
+        detail += f" space_fallbacks={space_fallbacks}"
+    return detail
+
+
 @dataclass
 class DaemonConfig:
     """Daemon configuration (JSON file + CLI overrides)."""
@@ -156,6 +206,16 @@ class DaemonConfig:
     slow_interval: float = 60.0
     planner_interval: float = 30.0
     planner_max_actions: int = 2
+    # VG-36d kill-switch: when False, the planner tick never calls
+    # dialogs.advance — a blocking focus skips the tick instead
+    # (journaled once per focus as dialog_blocked). Default True:
+    # the advance runs as before. The flag exists for one
+    # diagnostic run (does the loop still crash with zero advance
+    # traffic?); it changes nothing else, and the fort stalls
+    # while a textviewer is up — that is the point of the run.
+    # Set in config.json as {"dialog_advance": false}; no CLI
+    # change required (from_dict passes known fields through).
+    dialog_advance: bool = True
     backoff_s: float = 180.0
     quicksave_interval: float = 3600.0
     drink_warn: int = 20
@@ -1052,7 +1112,34 @@ class Daemon:
         # fails or, worse, drives the wrong menu, so the tick is
         # skipped either way.
         if focus != "dwarfmode/Default":
+            # VG-36d kill-switch (diagnostic): with dialog_advance
+            # off, the tick never calls dialogs.advance — the
+            # blocking screen stays up, the clock stays blocked,
+            # and the tick is skipped. Journaled once per focus
+            # (the same _last_dialog_focus dedup as the refusal
+            # path below). The loop, poller, watcher, and
+            # quicksave path are untouched; the supervisor still
+            # restarts DF on a crash. A stalled fort that does not
+            # crash is the signal — re-enable afterwards.
+            if not self.config.dialog_advance:
+                if focus != getattr(self, "_last_dialog_focus", None):
+                    self._last_dialog_focus = focus
+                    self.journal.log_event(
+                        "dialog_blocked",
+                        "dialog advance disabled by config; game on "
+                        f"blocking focus {focus!r}; tick skipped")
+                    print(f"dfh planner: dialog advance disabled "
+                          f"by config; game on blocking focus "
+                          f"{focus!r}; tick skipped", flush=True)
+                return
             from . import dialogs
+            # VG-36d: snapshot the set_paused Space-fallback
+            # counter so the failure path can report how many
+            # fired during this advance.
+            try:
+                _fallback_before = space_fallback_count()
+            except Exception:  # noqa: BLE001 - omit the count
+                _fallback_before = None
             try:
                 # R2-5: pass the at-depot caravan (from the
                 # poller's last collect) so a refused trade screen
@@ -1073,14 +1160,33 @@ class Daemon:
                 # to which screen DF was on when the advance died
                 # (2026-11-30: DF died twice at the START of a
                 # planner tick, during this advance, and the
-                # unlogged focus left the crash unnamed). Log it
-                # in the print line AND journal it — the tick is
-                # still skipped and retried next tick.
-                print(f"dfh planner: dialog advance failed (focus "
-                      f"{focus!r}): {exc}", flush=True)
-                self.journal.log_event(
-                    "dialog_advance_failed",
-                    f"focus {focus!r}: {exc}")
+                # unlogged focus left the crash unnamed). VG-36d
+                # adds the failing inner step (the advance raises
+                # AdvanceStepError carrying it) and samples
+                # autosave_request + the save dir AT the failure
+                # point — best effort, never raising — so the next
+                # crash journals whether the save came through the
+                # flag at the moment of death. A false flag means
+                # the RPC server was still alive at the failure
+                # point; unknown means DF was already dead. The
+                # tick is still skipped and retried next tick.
+                try:
+                    _flag = self._vg36c_read_flag()
+                    _mtime, _backups = self._vg36c_snapshot_save_dir()
+                except Exception:  # noqa: BLE001 - unknown, not fatal
+                    _flag, _mtime = None, None
+                try:
+                    _fallbacks = (
+                        space_fallback_count() - _fallback_before
+                        if isinstance(_fallback_before, int) else None)
+                except Exception:  # noqa: BLE001 - omit the count
+                    _fallbacks = None
+                detail = format_dialog_advance_failure(
+                    focus, exc, _flag, _mtime,
+                    space_fallbacks=_fallbacks)
+                print(f"dfh planner: dialog advance failed: {detail}",
+                      flush=True)
+                self.journal.log_event("dialog_advance_failed", detail)
                 return
             for audit in res.get("cleared") or []:
                 # VG-14: the journal line carries the captured

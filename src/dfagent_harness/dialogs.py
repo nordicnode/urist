@@ -43,6 +43,38 @@ from .trade_screen import (describe_trade_screen, is_trade_screen,
                            route_for)
 from .trading import describe_liaison_meeting
 
+
+class AdvanceStepError(Exception):
+    """An RPC failure inside dialogs.advance, naming the step that died.
+
+    VG-36d: the dialog advance is a sequence of inner RPC calls
+    (focus probes, tick reads, pause sets, the dismiss Lua), and
+    when DF dies mid-advance the bare TransportError names none of
+    them — the daemon could only journal that the advance failed,
+    not where. Every inner call is wrapped (see _guarded) so the
+    raised error carries ``step`` (e.g. "is_blocking:tick_after");
+    the daemon journals ``focus '<value>': <step>: <exc>``. The
+    message itself is the underlying error's, so existing
+    str(exc) readers see the same text as before.
+    """
+
+    def __init__(self, step: str, exc: BaseException):
+        super().__init__(str(exc))
+        self.step = step
+
+
+def _guarded(step: str, fn, *args, **kwargs):
+    """Call ``fn``; on failure re-raise as an AdvanceStepError
+    naming ``step`` (VG-36d). An AdvanceStepError passes through
+    unchanged (never double-wrapped)."""
+    try:
+        return fn(*args, **kwargs)
+    except AdvanceStepError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - step-named re-raise
+        raise AdvanceStepError(step, exc) from exc
+
+
 # -- allowlist -----------------------------------------------------------
 # Focus string (prefix match) -> (dismissable, reason). A focus is
 # matched by prefix so sub-screens (e.g. topicmeeting_takerequests)
@@ -157,30 +189,38 @@ def is_blocking(client: DFHackClient, *, wait_s: float = 2.0) -> dict[str, Any]:
     advance. Returns a dict with focus, classification, tick_before,
     tick_after, and blocked (bool). The game is left in the pause
     state it was found in.
+
+    VG-36d: every inner RPC call is step-named (see AdvanceStepError)
+    so a failure names the exact call that hit the dead connection
+    instead of the advance as a whole.
     """
     from .actions import get_paused, set_paused
     from .observe import collect
     from .read_safety import paused_read
 
-    focus = current_focus(client)
+    focus = _guarded("is_blocking:focus", current_focus, client)
     kind, dismissable, reason = classify_focus(focus)
     if kind == "non_modal":
         return {"focus": focus, "kind": kind, "dismissable": False,
                 "reason": reason, "blocked": False}
-    was_paused = get_paused(client)
+    was_paused = _guarded("is_blocking:pause_state", get_paused, client)
     # Tick before: a paused collect is the ground truth.
-    before = paused_read(client, lambda: collect(client, sections=("status",)))
+    before = _guarded(
+        "is_blocking:tick_before", paused_read, client,
+        lambda: collect(client, sections=("status",)))
     tick_before = ((before.get("status") or {}).get("year_tick"))
     if was_paused:
-        set_paused(client, False)
+        _guarded("is_blocking:unpause", set_paused, client, False)
     time.sleep(wait_s)
     # Tick after: pause again first (a read while running is unsafe),
     # then collect. The pause also restores the entry state.
-    set_paused(client, True)
-    after = paused_read(client, lambda: collect(client, sections=("status",)))
+    _guarded("is_blocking:repause", set_paused, client, True)
+    after = _guarded(
+        "is_blocking:tick_after", paused_read, client,
+        lambda: collect(client, sections=("status",)))
     tick_after = ((after.get("status") or {}).get("year_tick"))
     if not was_paused:
-        set_paused(client, False)
+        _guarded("is_blocking:restore", set_paused, client, False)
     blocked = (tick_before is not None and tick_after is not None
                and tick_after <= tick_before)
     return {"focus": focus, "kind": kind, "dismissable": dismissable,
@@ -283,16 +323,25 @@ def dismiss_current(client: DFHackClient) -> dict[str, Any]:
 
     from .actions import get_paused, set_paused
 
-    focus_before = current_focus(client)
+    focus_before = _guarded("dismiss:focus_before", current_focus, client)
     # VG-14: capture before dismiss — after dismiss the screen
     # (and its text) is gone.
     textviewer = None
     if isinstance(focus_before, str) \
             and focus_before.startswith("textviewer"):
         try:
-            textviewer = read_textviewer(client)
+            # VG-36d: the capture is step-named, but it stays
+            # best-effort — a dead connection here records the step
+            # in the capture-failure reason and the dismiss still
+            # proceeds (its own step names the failure if DF is
+            # really dead).
+            textviewer = _guarded(
+                "dismiss:read_textviewer", read_textviewer, client)
         except Exception as exc:  # noqa: BLE001 - capture is best-effort
-            textviewer = {"ok": False, "reason": f"capture failed: {exc}"}
+            step = getattr(exc, "step", None)
+            why = (f"{step}: {exc}" if isinstance(step, str) and step
+                   else str(exc))
+            textviewer = {"ok": False, "reason": f"capture failed: {why}"}
     lua_dir = Path(__file__).resolve().parent / "lua"
     prelude = (lua_dir / "json.lua").read_text()
     code = prelude + """
@@ -307,16 +356,17 @@ else
 end
 dfh_print(out)
 """
-    result = client.run_lua_json(code, timeout=15.0)
+    result = _guarded("dismiss:dismiss_lua", client.run_lua_json,
+                      code, timeout=15.0)
     dismissed = bool(result.get("is_dismissed"))
     # The removal happens when the game enters its event loop.
-    was_paused = get_paused(client)
+    was_paused = _guarded("dismiss:pause_state", get_paused, client)
     if was_paused:
-        set_paused(client, False)
+        _guarded("dismiss:unpause", set_paused, client, False)
         time.sleep(1.0)
-        set_paused(client, True)
+        _guarded("dismiss:repause", set_paused, client, True)
     time.sleep(0.5)
-    focus_after = current_focus(client)
+    focus_after = _guarded("dismiss:focus_after", current_focus, client)
     audit: dict[str, Any] = {
         "focus_before": focus_before, "focus_after": focus_after,
         "dismissed": dismissed, "screen": result.get("vs"),
@@ -406,6 +456,11 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
     screen also carries ``trade_state`` (the named state) and
     ``trade_route`` (the route_for decision: action + reason). A
     surfaced liaison meeting also carries ``liaison``.
+
+    VG-36d: an RPC failure inside is_blocking or dismiss_current
+    raises AdvanceStepError naming the exact inner call that died
+    (``exc.step``, e.g. "is_blocking:tick_after") — the caller
+    journals the step instead of the advance as a whole.
     """
     cleared: list[dict[str, Any]] = []
     # LP-16 hook: set only when an export_region dismiss actually

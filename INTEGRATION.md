@@ -1,233 +1,402 @@
-# VG-36d — dialog-advance instrumentation + kill-switch — INTEGRATION.md
+# INTEGRATION.md — VG-36c: the no-unpause dialog advance
 
-Track: `track/vg36d-dialog-instrumentation`, from HEAD `a54a548`.
-Offline only: no live game, no daemon, no SSH to Mikey's machine.
-Implements §6.1 (change A) + §6.2 (change B) of
-`INVESTIGATION.md` (track `vg36-dialog-advance-investigation`,
-commit `f2758ca`) — exactly that, nothing more. No change C
-(no-unpause advance), no §6.5 Space-hole hardening (filed
-separately as VG-42 — the coordinator confirmed ZERO "pause flag
-did not stick" rows in the daemon logs 11:15–11:58 PST for
-crashes 3–5, so there is no evidence a Space keypress was
-injected in these crashes).
+Track: `track/vg36c-no-unpause-advance`, worktree
+`~/workspace/df-agent-harness-worktrees/vg36c-no-unpause-advance`,
+from `origin/main` @ `8ce5ff0` (already contains VG-36d: the
+AdvanceStepError instrumentation, the kill-switch, the flag/mtime
+sampling). Offline only: no live game, no daemon, no SSH. No push.
 
-Status: **code ready, NOT live-proved.** A claim without live
-proof stays open. The diagnostic run (§6.3, carried forward
-below) is what proves or refutes the candidates; the coordinator
-owns merging, gating the COMMIT alone, and all live proof.
+This file supersedes the VG-36d INTEGRATION.md that was in the
+worktree root (that track's doc is preserved in its own commit /
+worktree, `track/vg36d-dialog-instrumentation`).
 
-## What changed
+## Why (one paragraph)
 
-### Change A — instrumentation inside the advance (logging only, always on)
+Crash 6 (baseline, advance ON, VG-36d live) died at
+`dismiss:focus_after` — DF was alive through the dismiss Lua call
+and the re-pause, dead by the focus re-read. The kill-switch run
+(advance OFF) did NOT crash through the same berserk + textviewer
+phase; the run ended by a gameplay fall (fall 17), not a crash.
+That refutes the investigation §1.2 inference (most probable:
+`is_blocking`'s 2 s unpause) and implicates the advance itself.
+The hypothesis is NOT that the unpause RPC fails — crash 6's
+unpause call did not raise — but that the game does something
+fatal (e.g. a save, a map unload) during the advance's deliberate
+game-running windows while the daemon holds the connection.
+Change C removes those windows: no `set_paused(False)` anywhere
+in the advance path.
 
-`src/dfagent_harness/dialogs.py`
-- New `AdvanceStepError(Exception)` with a `.step` attribute. Its
-  message is the underlying error's text, so existing `str(exc)`
-  readers see the same text as before.
-- New `_guarded(step, fn, *args, **kwargs)`: calls `fn`, re-raises
-  any failure as `AdvanceStepError(step, exc)` (an `AdvanceStepError`
-  passes through unchanged — never double-wrapped).
-- `is_blocking`: every inner RPC call is step-named:
-  `is_blocking:focus`, `is_blocking:pause_state`,
-  `is_blocking:tick_before`, `is_blocking:unpause`,
-  `is_blocking:repause`, `is_blocking:tick_after`,
-  `is_blocking:restore`.
-- `dismiss_current`: every inner RPC call is step-named:
-  `dismiss:focus_before`, `dismiss:read_textviewer`,
-  `dismiss:dismiss_lua`, `dismiss:pause_state`, `dismiss:unpause`,
-  `dismiss:repause`, `dismiss:focus_after`.
-- The `read_textviewer` capture stays best-effort (VG-14): a dead
-  connection there records the step in the capture-failure reason
-  (`capture failed: dismiss:read_textviewer: <exc>`) and the
-  dismiss still proceeds — its own step names the failure if DF
-  is really dead.
-- `advance()` docstring notes the raise. No behaviour change on
-  any success path (the wrapping only annotates failures).
+## What changed (file / function level)
 
-Note on step names vs the §6.1 list: the spec's list omits three
-RPC calls that are genuinely inside the two functions — the
-`get_paused` reads (`is_blocking:pause_state`,
-`dismiss:pause_state`), the `dismiss_current` entry focus read
-(`dismiss:focus_before`), the `is_blocking` entry-state restore
-(`is_blocking:restore`), and the `dismiss_current` re-pause
-(`dismiss:repause`, the second half of the spec's single
-`dismiss:unpause`). All spec-listed names are present verbatim;
-the extras close the gaps so that *every* inner RPC call is
-named, as the spec's opening sentence requires. If the
-coordinator prefers the exact spec list, these five are the
-only names to drop — the daemon side needs no change.
+### `src/dfagent_harness/dialogs.py` — the advance itself
 
-`src/dfagent_harness/actions.py`
-- New module counter `_SPACE_FALLBACK_COUNT` + `space_fallback_count()`.
-- `set_paused` logs every Space-fallback firing (one daemon-log
-  line: `dfh actions: set_paused Space fallback fired (wanted
-  <bool>; count <n>)`) and increments the counter. Logging only;
-  the recovery itself is unchanged.
+- `is_blocking(client, *, prev_tick=None)` — rewritten. The
+  `wait_s` parameter is gone. It reads the focus and the game tick
+  ONCE (one paused collect) and compares that tick with
+  `prev_tick`, the tick the previous planner tick read for the same
+  focus. No `get_paused`, no `set_paused`, no `time.sleep` — the
+  pause state is untouched. New helper `_valid_prev_tick`
+  (malformed baseline → None, never a guessed tick).
+- `dismiss_current(client)` — the unpause-and-repause is gone
+  (plus the 1.0 s + 0.5 s sleeps). It still captures the textviewer
+  first (VG-14), runs the dismiss Lua, re-reads the focus. The
+  audit's `removed` is now tri-state: True (already gone at the
+  re-read), False (dismiss refused), None (marked dismissed but
+  still up — the expected case; removal verified next tick).
+- `journal_detail(audit)` — renders `removed=None` on a dismissed
+  screen as `pending (verified next tick)` instead of
+  `removed=None`. True / False render as before.
+- `advance(client, *, max_rounds=5, prev_tick=None, ...)` — the
+  `wait_s` parameter is gone; `prev_tick` is threaded to every
+  `is_blocking` call. Every return now carries `tick` (the
+  freshest tick read in this call, None when none was read), so
+  the caller can store it as the next tick's baseline. New return:
+  a dismiss (or a resolved meeting) whose removal is still pending
+  returns `ok` False with `dismiss_pending` True and
+  `blocked_by` = the focus — the caller must let the game run and
+  must not act through the dialog this tick. `game_over` is set
+  only when an export_region removal is verified synchronously
+  (`removed` True), never on a pending removal.
+- `import time` removed (no sleeps left in the module).
 
-`src/dfagent_harness/daemon.py` — failure path
-(`_planner_tick`, the `dialogs.advance` except block)
-- New module function `format_dialog_advance_failure(focus, exc,
-  flag, mtime, space_fallbacks=None)` — the journal-detail
-  builder. Format:
-  `focus '<value>': <step>: <exc> flag=<true|false|unknown>
-  world.sav mtime=<mtime|absent> [space_fallbacks=<n>]`
-  The step comes from `exc.step` (absent for a plain exception —
-  no step segment then). Malformed inputs degrade, never raise.
-- On an advance failure the daemon now samples `autosave_request`
-  once (`_vg36c_read_flag`) and the save-dir snapshot
-  (`_vg36c_snapshot_save_dir`) — best effort, never raising —
-  plus the Space-fallback delta for this advance
-  (`space_fallback_count()` snapshotted before the call), and
-  journals the built detail as `dialog_advance_failed` (and
-  prints it). A `false` flag means the RPC server was still alive
-  at the failure point; `unknown` means DF was already dead (or
-  the sample itself failed). The tick is still skipped and
-  retried next tick, as before.
+### `src/dfagent_harness/daemon.py` — the tick-comparison plumbing
 
-### Change B — dialog-advance kill-switch (config flag, default ON)
+- `_DIALOG_TICK_MAX_AGE_S = 90.0` (module constant): a baseline
+  older than 90 s cannot be from the immediately-previous planner
+  tick (interval 30 s) and is discarded. Discarding fails safe
+  (assume blocked).
+- `Daemon.__init__`: `_dialog_tick_focus` / `_dialog_tick_value` /
+  `_dialog_tick_at` (None / None / 0.0 until the first advance
+  that reads a tick).
+- `_dialog_prev_tick(focus)` — the stored baseline for this focus,
+  or None. Usable only for the SAME focus and only while fresh;
+  a malformed stored value degrades to None.
+- `_store_dialog_tick(focus, tick)` — stores the tick an advance
+  read; a malformed tick stores nothing, never raises.
+- `_clear_dialog_tick()` — drops the baseline.
+- `_unpause_at_tick_end()` — the old `_planner_tick` tail
+  extracted verbatim (loop-pause re-check, `get_paused` /
+  `set_paused(False)`, LP-17 popup handling). The tail now calls
+  it. The dismiss-pending path needs the same unpause.
+- `_planner_tick` modal branch: passes
+  `prev_tick=self._dialog_prev_tick(focus)` to `dialogs.advance`
+  (no `wait_s`), stores the returned tick via
+  `_store_dialog_tick` (a failure leaves the old baseline), and —
+  NEW — on `res.get("dismiss_pending")`: prints the pending
+  reason, calls `_unpause_at_tick_end()`, and returns (tick
+  skipped, game still unpaused so the removal lands). The pending
+  branch sits after the `game_over` check and before the generic
+  `not ok` / `dialog_blocked` path, so a pending dismiss journals
+  no `dialog_blocked` row. On a playable focus (`else` of the
+  modal branch) the baseline is cleared, so the next modal is a
+  first sighting even with the same focus string.
+- Kill-switch, flag/mtime sampling, Space-fallback logging: all
+  untouched.
 
-`src/dfagent_harness/daemon.py`
-- `DaemonConfig` gains `dialog_advance: bool = True`.
-  `DaemonConfig.from_dict` already passes known fields through,
-  so `config.json` `{"dialog_advance": false}` is enough; no CLI
-  change required. Round-trips through `save_config`/`load_config`.
-- In `_planner_tick`, when `focus != "dwarfmode/Default"` and the
-  flag is off: skip `dialogs.advance`, journal `dialog_blocked`
-  once per focus (`dialog advance disabled by config; game on
-  blocking focus '<value>'; tick skipped`, same
-  `_last_dialog_focus` dedup as the refusal path), and return
-  (skip the tick) — the same skip path the `not res.get("ok")`
-  branch already takes.
-- Safety: the flag changes nothing else. A textviewer stays up
-  and the clock stays blocked while it is up, so the fort stalls
-  during the diagnostic run — that is the point. The loop,
-  poller, watcher, and quicksave path are untouched. The
-  supervisor still restarts DF on a crash.
+### `src/dfagent_harness/server/routes_events.py` — the HTTP route
 
-### Tests
+- `POST /v1/control/advance` calls `dialogs.advance(client,
+  max_rounds=3)` (no `wait_s`, no baseline — a first sighting is
+  assumed blocked). A `dismiss_pending` result journals no
+  `dialog_blocked` row (it is not a refusal).
 
-- `tests/test_dialogs.py`: stub client raising `TransportError`
-  at each step in turn, asserting the step name (all 7
-  `is_blocking:*` + 6 `dismiss:*` steps); the read_textviewer
-  best-effort case (step recorded, dismiss proceeds); happy
-  paths unaffected; `advance()` propagates the step error
-  unchanged; `_guarded` never double-wraps.
-- `tests/test_actions.py` (`TestSetPausedSpaceFallback`): the
-  fallback fires exactly once (logged + counted) when
-  `SetPauseState` does not stick and Space recovers it; no log
-  line and no count move when the set sticks.
-- `tests/test_daemon.py`:
-  - `TestDialogAdvanceFailureDetail`: a step-named failure with
-    a live RPC server journals `flag=false`, a real
-    `world.sav mtime`, and `space_fallbacks=0`; a dead DF
-    journals `flag=unknown` + `mtime=absent` with no step
-    segment for a plain exception. (The pre-existing
-    `TestDialogAdvanceFailureLogging` test was updated to the new
-    print/detail format — same assertions, plus `flag=unknown` /
-    `mtime=absent`.)
-  - `TestFormatDialogAdvanceFailure`: malformed-input table for
-    the new journal-detail builder (non-str focus, non-Exception
-    error, non-bool flag, non-numeric mtime, non-int fallback
-    count, non-str step attribute, `exc=None`).
-  - `TestDialogAdvanceKillSwitch`: flag off skips the advance
-    (mock would raise if called), journals `dialog_blocked` once
-    per focus and again on a new focus; flag on (default) runs
-    the advance and journals the normal refusal row; config
-    round-trip through `save_config`/`load_config`.
+### `docs/DIALOGS.md`
 
-## Offline verification (this track)
+- Detection + advance sections rewritten for the no-unpause
+  behaviour (tick comparison, tri-state `removed`,
+  `dismiss_pending`, `tick` in the result, daemon pending path).
 
-- Offline suite (the AGENTS.md invocation — ignore every
-  `*_live.py`, deselect the six live classes by exact name):
-  `.venv/bin/python -m pytest tests/ -q --ignore-glob='tests/*_live.py' -k "not TestBriefingsLive and not TestCatalogLive and not TestDiagnoseLive and not TestSitesLive and not TestTasksLive and not TestWikiLive"`
-  Result: **3249 passed, 2 skipped, 13 deselected, 621 subtests
-  passed in 150.86s** (full offline invocation, this worktree,
-  2026-11-30).
-- Ruff on the six touched files: clean.
-- Pre-push self-review (repo gate, AGENTS.md): re-read the full
-  diff as a critic before the coordinator pushes. Findings:
-  - Every new function taking untrusted input
-    (`format_dialog_advance_failure`, `_parse_autosave_request`
-    unchanged) validates types and degrades, never raises —
-    covered by the malformed-input table.
-  - Every error path ends the right thing: the advance failure
-    still skips the tick (not the run); the kill-switch skip is
-    the same tick-skip path; the flag/mtime sampling can never
-    raise out of the except block.
-  - No duplicated blocks; no stale comments or docs (the VG-36b
-    comment in the except block was updated to VG-36b/VG-36d).
-  - No new public endpoint.
-  - No live proof yet — the diagnostic run below is the owed
-    proof; nothing here claims otherwise.
+## Exact new step sequences
 
-## Diagnostic run plan for the coordinator (§6.3, carried forward)
+### `is_blocking` — before (VG-36d) vs now (VG-36c)
 
-Preconditions (all must hold before starting):
-- Pinned save restored (07-16, tick 220636, md5 `a00521b9`).
-- Stack up, VG-36d deployed.
-- External mtime watch running, with its poll interval recorded
-  (the "2–6 s" offsets need the watch's resolution — see
-  INVESTIGATION.md §7.8).
-- Crash-5 `dfhack`/`stderr` logs preserved (the next reload
-  preserves them into `logs/df-crashes/` — do NOT start the run
-  before confirming they are saved).
+Before (7 steps, 2 tick reads, 2 s unpaused):
 
-### 1. Baseline (advance ON, ~30 min or until the next crash)
+1. `is_blocking:focus` — `current_focus`
+2. `is_blocking:pause_state` — `get_paused`
+3. `is_blocking:tick_before` — `paused_read(collect(status))`
+4. `is_blocking:unpause` — `set_paused(False)` if paused
+5. `sleep(2.0)` — game unpaused
+6. `is_blocking:repause` — `set_paused(True)`
+7. `is_blocking:tick_after` — `paused_read(collect(status))`
+8. `is_blocking:restore` — `set_paused(False)` if not paused on entry
 
-`dialog_advance` stays `true` (default). Expectation if
-candidate #1 (the unexplained save) is right: the next crash
-reproduces the signature (save 2–6 s before, advance fails) AND
-change A now names the failing step + the flag value at death.
-Read the `dialog_advance_failed` journal row:
-- `flag=true` → the transient flip is CONFIRMED; the hunt
-  narrows to the setter (INVESTIGATION.md §7 checks 5–7:
-  the running DF's `d_init.txt` vs the H8 file, his machine's
-  `dfhack.init` + DF copy audit, external-actor audit).
-- `flag=false` with an unmoved save dir → the save did NOT come
-  through the flag at death; candidate #1's mechanism is wrong
-  and the writer is external/DFHack (§2.2 rows (b)/(c)).
-- The step name replaces the §1.2 inference ("most probable
-  site is the re-pause / second tick read") with a logged fact.
-  Also check the daemon log for `set_paused Space fallback
-  fired` lines around the crash, and the row's
-  `space_fallbacks=<n>`.
+Now (2 steps, 1 tick read, game never unpaused):
 
-### 2. Kill-switch run (advance OFF, one full berserk cycle)
+1. `is_blocking:focus` — `current_focus` (unchanged)
+2. `is_blocking:tick_after` — `paused_read(collect(status))`,
+   converted to an ABSOLUTE tick via
+   `clock.absolute_tick_from_status` (a year boundary between the
+   two reads is a +1 advance, never a wrap to 0)
 
-Set `{"dialog_advance": false}` in the daemon `config.json`
-and restart the daemon only (DF stays up). Let the game play
-until a textviewer opens (a berserk is due days after every
-07-16 restore) and through at least one season boundary if it
-arrives. Expect `dialog_blocked` rows (`dialog advance disabled
-by config; ...`) once per focus, ticks skipped, the fort stalled
-with the textviewer up — that is the diagnostic state, not a
-play state.
+Verdict: `blocked = tick_after <= prev_tick`. `prev_tick` None
+(first sighting) → blocked True ("assumed blocked, no unpause
+probe"). Tick unreadable (malformed status) → blocked False (the
+pre-VG-36c behaviour for an unreadable tick: an unreadable tick
+cannot prove the clock blocked). Non-modal focus → blocked False,
+tick never read.
 
-| Outcome | Reading |
-|---|---|
-| DF crashes again with the same save-then-death signature and zero advance traffic | Candidate #2 (the advance) is EXONERATED. The trigger is the save (or the announcement) alone; the hunt moves entirely to the save's setter (§7 checks). Re-enable the advance afterwards (the fort needs it to play). |
-| DF survives indefinitely with textviewers piling up (clock blocked, ticks skipped, no crash across a berserk AND a season boundary) | Candidate #2 is IMPLICATED. The advance (or something it does — the unpause windows, §1.1 steps (e)/(d)) is necessary for the crash. Next step is change C (§6.4), not a blind re-enable. |
-| DF crashes WITHOUT the preceding save (mtime watch shows no save write) | Candidate #1 is REFUTED as the proximate trigger; the advance (or the announcement) kills DF directly and the earlier saves were coincidental or an effect of the advance's unpause. Re-rank with the new data; do not re-run the same run hoping for a different result. |
+Gone: `is_blocking:pause_state`, `is_blocking:tick_before`,
+`is_blocking:unpause`, `is_blocking:repause`,
+`is_blocking:restore` — each named a call that no longer exists.
+Kept: `is_blocking:focus`, `is_blocking:tick_after`.
 
-### 3. Re-enable
+### `dismiss_current` — before vs now
 
-Whatever the outcome, set `dialog_advance` back to `true`
-(or leave the run's conclusion in the gap register with the
-evidence) and record the run in the coordinator log + VG-36 row
-before resuming normal play. The loop must not be left on the
-kill-switch: a stalled fort is a diagnostic state, not a play
-state.
+Before (7 steps):
 
-## What this track did NOT do
+1. `dismiss:focus_before` — `current_focus`
+2. `dismiss:read_textviewer` — capture (best-effort)
+3. `dismiss:dismiss_lua` — `dfhack.screen.dismiss` +
+   `isDismissed`
+4. `dismiss:pause_state` — `get_paused`
+5. `dismiss:unpause` — `set_paused(False)` if paused
+6. `sleep(1.0)` — game in its event loop
+7. `dismiss:repause` — `set_paused(True)`
+8. `sleep(0.5)` — settle
+9. `dismiss:focus_after` — `current_focus` (expected
+   `dwarfmode/Default`; `removed = focus_after != focus_before`)
 
-- No live game, daemon, or SSH contact; no daemon started, no
-  pytest live tests run, no live process touched. `dfkit`
-  untouched. No push (the coordinator pushes after live proof).
-- No change C (no-unpause advance) — only if the kill-switch run
-  implicates the advance.
-- No VG-42 Space-hole hardening (`send_space=False` on the
-  dialog path) — filed separately.
-- No gap-register or coordinator-log edits (coordinator-owned
-  files).
-- The `AGENTS.md` stale "~7 FPS on this VM" figure (noted in
-  INVESTIGATION.md §4.1) is not fixed here.
+Now (4 steps, no unpause, no sleeps):
+
+1. `dismiss:focus_before` — `current_focus` (unchanged)
+2. `dismiss:read_textviewer` — capture, best-effort (unchanged)
+3. `dismiss:dismiss_lua` — `dfhack.screen.dismiss` +
+   `isDismissed` (unchanged)
+4. `dismiss:focus_after` — `current_focus` (unchanged). Expected
+   to still show the old screen: `removed` is None (pending) in
+   that case, True if the screen is already gone, False only when
+   the dismiss itself was refused (`dismissed` False).
+
+Gone: `dismiss:pause_state`, `dismiss:unpause`,
+`dismiss:repause` — each named a call that no longer exists.
+Kept: `dismiss:focus_before`, `dismiss:read_textviewer`,
+`dismiss:dismiss_lua`, `dismiss:focus_after`.
+
+### Step-name accounting (the "13" in the task brief)
+
+The code at HEAD had 14 step names (7 `is_blocking:*` + 7
+`dismiss:*`). The brief's "13" is the VG-36d test enumeration:
+7 `is_blocking:*` + 6 `dismiss:*` (the test tuple omits the
+best-effort `dismiss:read_textviewer`, which is covered
+separately — the VG-36d INTEGRATION.md says the same). Change C
+removes 8 names — every one of them named a pause / unpause
+call that no longer exists — and keeps all 6 that still have a
+call: `is_blocking:focus`, `is_blocking:tick_after`,
+`dismiss:focus_before`, `dismiss:read_textviewer`,
+`dismiss:dismiss_lua`, `dismiss:focus_after`. `AdvanceStepError`
+and the `_guarded` wrapping are unchanged; the next failure still
+names its step, e.g. `focus 'textviewer': dismiss:focus_after:
+connection closed by server ...`. Nothing that still makes an
+RPC call lost its step name.
+
+## The behaviour change, and why it is safe
+
+**Dismiss verification is one planner tick slower.** Before: a
+dismiss was verified inside the same advance call (unpause,
+re-read, `removed` True). Now: a dismiss returns
+`dismiss_pending`, the daemon skips the tick but still unpauses
+the game at the tick's end, the marked screen is removed by the
+game's event loop during the free run, and the next planner tick
+verifies it (focus back to `dwarfmode/Default`, or the same modal
+still up → re-dismiss, once per tick, until the removal lands).
+
+Why it is safe:
+
+- The removal mechanism is unchanged — `dfhack.screen.dismiss`
+  + the game's event loop, proven live 2026-11-26. Only the
+  *driver* of the event loop changed: the daemon's normal
+  tick-end unpause instead of a dedicated unpause inside the
+  advance. The game runs between ticks anyway.
+- The tick is still skipped while a modal is up (pending or
+  refused): the planner never decides or acts through a dialog.
+  The only thing that runs is the tick-end unpause, which is
+  what every normal tick does.
+- The pending branch cannot deadlock the fort: every pending
+  tick unpauses, so the removal gets an event-loop entry every
+  planner interval; a screen that stays up is re-dismissed
+  (already-dismissed is a no-op mark) and retried next tick.
+- A resolved liaison meeting returns pending the same way: its
+  bye textviewer appears only once the game runs, so looping
+  inside one advance call would re-resolve the same un-removed
+  meeting every round (up to `max_rounds`) and then fail the
+  tick without unpausing — the exact deadlock the pending
+  return avoids.
+- `game_over` still requires a verified removal, so the daemon
+  never stops the loop on an export_region screen that is still
+  up.
+- The one-tick delay costs at most one planner interval (~30 s)
+  per dismissed screen, against a run that already rewinds
+  whole in-game days on a crash.
+
+## What a caller observes differently
+
+- `advance()` callers: a successful dismiss now usually returns
+  `ok` False + `dismiss_pending` True instead of `ok` True.
+  Callers must treat `dismiss_pending` as "let the game run,
+  verify next tick" — NOT as a refusal (no `dialog_blocked`
+  journal) and NOT as "proceed with the tick". The daemon does
+  this; the HTTP route journals it as a dismiss, not a block.
+- `dismiss_current()` callers: `removed` is tri-state now
+  (True / False / None). `None` means pending, not failed — a
+  caller that treats falsy `removed` as failure will misread
+  every normal dismiss. `advance()` handles the tri-state; no
+  other in-repo caller reads `removed` directly.
+- `is_blocking()` callers: the signature is
+  `is_blocking(client, *, prev_tick=None)` — `wait_s` is gone,
+  and the call takes ~one paused collect instead of ~2 s plus
+  two collects. A caller that passes no baseline gets
+  "assumed blocked" for a modal focus.
+- Journal: a dismiss line now reads `removed=pending (verified
+  next tick)` until the next tick verifies it.
+
+## Offline test evidence
+
+- Full offline suite, the exact AGENTS.md invocation
+  (`.venv/bin/python -m pytest tests/ -q
+  --ignore-glob='tests/*_live.py' -k "not TestBriefingsLive and
+  not TestCatalogLive and not TestDiagnoseLive and not
+  TestSitesLive and not TestTasksLive and not TestWikiLive"`):
+  **3267 passed, 2 skipped, 13 deselected, 621 subtests passed**
+  (154.77 s). Run on the exact committed state.
+- `ruff check` on all five touched Python files: **clean**
+  (`All checks passed!`). (`ruff format --check` is not the
+  repo's bar: it also fails on the pristine HEAD file.)
+- New / rewritten tests:
+  - `tests/test_dialogs.py` — (a) `is_blocking` detects blocked
+    via a tick comparison across two planner ticks
+    (`test_is_blocking_blocked_via_tick_comparison`,
+    `test_is_blocking_clock_advanced_is_not_blocked`); the
+    patch helpers raise `AssertionError` on ANY `get_paused` /
+    `set_paused` / `time.sleep` call, so the tests prove the
+    pause state is untouched, not just that the verdict is
+    right. (b) `dismiss_current` verifies removal on the next
+    tick without unpausing (`test_dismiss_current_happy_path_unaffected`
+    — `removed` None, focus still `textviewer`, no pause call
+    or wait; `test_dismiss_current_removed_when_focus_already_changed`;
+    `test_dismiss_current_refused_is_not_pending`). (c) Step
+    names preserved: `test_is_blocking_names_each_failing_step`
+    (focus, tick_after) and
+    `test_dismiss_current_names_each_failing_step`
+    (focus_before, dismiss_lua, focus_after); the best-effort
+    capture test still records `dismiss:read_textviewer`.
+    (d) Malformed-input tables (repo rule): `prev_tick`
+    (string, bool, float, negative, list, dict, None) and the
+    status clock (no year, non-int tick, bool year, year < 1,
+    tick out of range, missing tick, missing/non-dict status).
+    Plus: year-boundary advance, non-modal short-circuit,
+    `journal_detail` pending rendering, advance pending
+    returns (textviewer + export_region, the latter proving
+    pending is not game over), topicmeeting resolve → pending,
+    and `tick` carried on every advance return.
+  - `tests/test_daemon.py` — new `TestDialogAdvanceNoUnpause`
+    (6 tests): baseline threaded across ticks (stored, passed
+    back, focus-mismatch → None), cleared on a playable screen,
+    stale (>90 s) baseline discarded, malformed stored baseline
+    / malformed result tick degrade, dismiss-pending skips the
+    tick BUT still unpauses (`set_paused(False)` called once,
+    `planner.tick` not called, no `dialog_blocked` row,
+    `dialog_dismissed` row renders pending), and the two-tick
+    pending-then-verified sequence.
+  - Existing tests updated to the new behaviour (not deleted):
+    the VG-36d step tests (new step sets), the topicmeeting
+    resolve tests (resolve → pending), the export_region /
+    textviewer advance tests (unchanged expectations where the
+    dismiss verifies synchronously). `test_vg14_ghost_exclusion.py`
+    needed no change (it mocks focus-after as already changed,
+    so `removed` stays True there).
+
+## Live-proof bar for the coordinator (NOT run here — offline track)
+
+The loop survives a berserk + textviewer dismiss cycle with the
+no-unpause advance and no crash:
+
+1. Restore the pinned save, deploy this track, loop resumed.
+2. Wait for a berserk announcement (textviewer) as in crashes
+   4–6. Expect, in order, across planner ticks: tick N —
+   `dialog_dismissed` with `removed=pending (verified next
+   tick)` and the captured textviewer content; tick N+1 — focus
+   back to `dwarfmode/Default`, normal tick, clock advancing.
+   No `dialog_advance_failed`, no crash, no re-dismiss loop
+   (at most one dismiss per textviewer).
+3. The counter-proof: if DF crashes again with the same
+   save-then-death signature and a VG-36d journal row naming an
+   advance step, the advance's unpause windows are exonerated
+   as the trigger (they no longer exist) and the hunt returns
+   to the save's setter (§7 of the investigation) — record the
+   row verbatim either way.
+4. Also verify once: a liaison meeting resolves across two
+   ticks (resolve → pending → bye textviewer dismissed next
+   tick), and an export_region dismiss still flags `game_over`
+   only after verified removal.
+
+## Deviations from investigation §6.4 (with reasons)
+
+§6.4 specifies only "`is_blocking` without step (e)" and
+"`dismiss_current` without step (d)". Two extensions were
+necessary consequences, not scope creep:
+
+1. **The daemon pending branch + extracted tick-end unpause.**
+   §6.4 does not say what the caller does with a dismiss whose
+   removal is unverified. Returning `ok` False without
+   unpausing would deadlock: the game stays paused, the marked
+   screen never enters its event loop, and every tick
+   re-dismisses it forever. So the daemon skips decide/act but
+   still runs the tick-end unpause (`_unpause_at_tick_end`,
+   extracted verbatim from the tail). The game still runs only
+   where it already ran — at tick end, never inside the advance.
+2. **A resolved topicmeeting returns pending too.** The bye
+   textviewer appears only once the game runs its event loop,
+   so without the pending return the advance would loop
+   re-resolving the same un-removed meeting and then fail
+   without unpausing — the same deadlock as (1).
+3. **Baseline guards not in §6.4**: the baseline is usable only
+   for the same focus and only while fresh (90 s), and a first
+   sighting assumes blocked. Without the focus match, a new
+   modal carrying an old focus string would compare against a
+   stale tick and the planner could act through it for a tick;
+   without the age cap, a baseline from before a skipped tick
+   or restart could do the same. Both fail safe (discard →
+   assume blocked).
+4. **Absolute ticks, not raw `year_tick`.** The old 2 s window
+   made a year-boundary wrap nearly impossible; a 30 s
+   cross-tick window makes it a real (if rare) false-positive
+   — a modal straddling New Year would read as blocked when
+   the clock actually advanced. The status already carries
+   `year`, so the comparison uses `absolute_tick_from_status`.
+   No new data is collected.
+5. **Step-name count**: 8 names removed, 6 kept (see accounting
+   above) — every removed name belonged to a deleted pause /
+   unpause call. The brief's "13" counts the VG-36d test
+   enumeration (which omits best-effort `read_textviewer`); the
+   code had 14. No surviving call lost its name.
+
+## Out of scope (not done here, per the task)
+
+- The VG-36d failure-path save-dir mtime fallback defect (bare
+  "region2" when DF is dead — separate follow-up, VG-36e).
+- The VG-42 Space hole (§6.5: `set_paused(send_space=False)`
+  on the dialog path) — separate track. Note: the tick-end
+  unpause in the pending path still goes through plain
+  `set_paused`, so the Space fallback can still fire there
+  exactly as the old in-dismiss unpause could; the advance
+  itself no longer calls `set_paused` at all. (The VG-36d
+  track recorded zero "pause flag did not stick" rows in the
+  daemon logs 11:15–11:58 PST for crashes 3–5, so there is no
+  evidence a Space keypress was injected in these crashes.)
+- The game-over screen capture/handling follow-up from the
+  kill-switch run (the held dialog's text was never captured;
+  the stop-time quicksave hung ~2 min against the menu-state
+  game) — queued separately, not this track.
+- The pending path unpauses without a fresh threat read (the
+  tick was skipped before the collect that would have read
+  one) — the same as the old in-dismiss unpause did. If a
+  threat-hold check is wanted before a pending unpause, that
+  is a separate design decision, not a silent change here.
+- No live game, daemon, or SSH contact; no push. The pre-push
+  self-review gate was run on this diff (no issues beyond the
+  two comment/print fixes applied before committing — the
+  threat-hold wording in the extracted helper, and the pending
+  print mislabelling a resolved meeting as "dismissed"); the
+  gate is logged here since there is no push and no
+  coordinator-log edit from this track.

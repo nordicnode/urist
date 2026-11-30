@@ -3249,3 +3249,229 @@ class TestDialogAdvanceKillSwitch(unittest.TestCase):
                              blocked[0]["detail"])
             daemon.planner.tick.assert_not_called()
             self._close(daemon)
+
+
+class TestDialogAdvanceNoUnpause(unittest.TestCase):
+    """VG-36c change C: the dialog advance never unpauses the game.
+
+    is_blocking detects "blocked" by comparing the game tick across
+    two planner ticks (the daemon stores the tick the advance read
+    and passes it back as prev_tick), and a dismiss whose removal
+    is still pending returns dismiss_pending — the tick is skipped
+    but the game IS unpaused at the tick's end, so the marked
+    screen's removal lands and the next tick verifies it. No live
+    game needed: dialogs.advance is mocked, only the daemon
+    plumbing is exercised."""
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(df_dir=str(Path(tmp) / "df")),
+                        state_dir=Path(tmp))
+        daemon.client = object()
+        daemon.poller = mock.Mock()
+        daemon.poller.last_state = None
+        daemon.planner = mock.Mock()
+        daemon._at_depot_caravan = lambda: None
+        daemon._trading_cache = {}
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _drive_tick(self, daemon, focus, advance_mock):
+        out = io.StringIO()
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True, "focus": focus}), \
+                mock.patch(
+                    "dfagent_harness.dialogs.advance",
+                    advance_mock), \
+                contextlib.redirect_stdout(out):
+            daemon._planner_tick()
+        return out.getvalue()
+
+    def _ok_advance(self, tick):
+        def _run(client, **kwargs):
+            _run.kwargs = kwargs
+            return {"ok": True, "cleared": [], "blocked_by": None,
+                    "reason": "clock advancing; no blocking modal",
+                    "game_over": False, "tick": tick}
+        _run.kwargs = None
+        return _run
+
+    def test_baseline_threaded_across_ticks(self):
+        # Tick 1 (no baseline): advance gets prev_tick=None, and
+        # the tick it read is stored under this focus.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            run = self._ok_advance(51609700)
+            self._drive_tick(daemon, "textviewer", run)
+            self.assertIsNone(run.kwargs["prev_tick"])
+            self.assertEqual(daemon._dialog_tick_focus, "textviewer")
+            self.assertEqual(daemon._dialog_tick_value, 51609700)
+            # Tick 2, same focus: the stored tick is passed back.
+            run2 = self._ok_advance(51609700)
+            self._drive_tick(daemon, "textviewer", run2)
+            self.assertEqual(run2.kwargs["prev_tick"], 51609700)
+            self.assertEqual(daemon._dialog_tick_value, 51609700)
+            # Tick 3, a different focus: focus mismatch reads as
+            # no baseline (a tick read under another screen says
+            # nothing about this one).
+            run3 = self._ok_advance(51609750)
+            self._drive_tick(daemon, "announcelist", run3)
+            self.assertIsNone(run3.kwargs["prev_tick"])
+            self.assertEqual(daemon._dialog_tick_focus, "announcelist")
+            self.assertEqual(daemon._dialog_tick_value, 51609750)
+            self._close(daemon)
+
+    def test_baseline_cleared_on_playable_screen(self):
+        # A dwarfmode/Default tick clears the baseline, so the next
+        # modal — even with the same focus string as an old one —
+        # is a first sighting.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._drive_tick(daemon, "textviewer",
+                             self._ok_advance(51609700))
+            self.assertEqual(daemon._dialog_tick_value, 51609700)
+            advance_mock = mock.Mock(
+                side_effect=AssertionError(
+                    "advance must not run on a playable screen"))
+            self._drive_tick(daemon, "dwarfmode/Default", advance_mock)
+            advance_mock.assert_not_called()
+            self.assertIsNone(daemon._dialog_tick_focus)
+            self.assertIsNone(daemon._dialog_tick_value)
+            run = self._ok_advance(51609800)
+            self._drive_tick(daemon, "textviewer", run)
+            self.assertIsNone(run.kwargs["prev_tick"])
+            self._close(daemon)
+
+    def test_stale_baseline_reads_as_no_baseline(self):
+        # A baseline older than the max age cannot be from the
+        # immediately-previous tick (skipped tick, restart, focus
+        # that changed and came back): it is discarded.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._dialog_tick_focus = "textviewer"
+            daemon._dialog_tick_value = 51609700
+            daemon._dialog_tick_at = time.monotonic() - 120.0
+            run = self._ok_advance(51609800)
+            self._drive_tick(daemon, "textviewer", run)
+            self.assertIsNone(run.kwargs["prev_tick"])
+            self._close(daemon)
+
+    def test_malformed_stored_baseline_and_tick_degrade(self):
+        # Malformed-input table for the baseline plumbing: a
+        # non-int stored value reads as no baseline, and a
+        # non-int tick in the advance result stores nothing —
+        # never a guessed tick, never a raise.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._dialog_tick_focus = "textviewer"
+            daemon._dialog_tick_value = "51609700"
+            daemon._dialog_tick_at = time.monotonic()
+            run = self._ok_advance(51609800)
+            self._drive_tick(daemon, "textviewer", run)
+            self.assertIsNone(run.kwargs["prev_tick"])
+            # A malformed tick in the result stores nothing.
+            daemon._dialog_tick_focus = None
+            daemon._dialog_tick_value = None
+            bad = self._ok_advance("not-a-tick")
+            self._drive_tick(daemon, "textviewer", bad)
+            self.assertIsNone(daemon._dialog_tick_value)
+            self.assertIsNone(daemon._dialog_tick_focus)
+            self._close(daemon)
+
+    def test_dismiss_pending_skips_tick_but_still_unpauses(self):
+        # The crux of change C: a pending dismiss skips decide/act
+        # (never act through a dialog) but STILL unpauses at the
+        # tick's end — without that unpause the marked screen
+        # would never be removed and every tick would re-dismiss
+        # it forever. The baseline is stored, so the next tick
+        # compares against this read.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            audit = {"focus": "textviewer",
+                     "focus_before": "textviewer",
+                     "focus_after": "textviewer",
+                     "dismissed": True, "removed": None,
+                     "screen": "viewscreen_textviewerst"}
+
+            def _pending(client, **kwargs):
+                _pending.kwargs = kwargs
+                return {"ok": False, "cleared": [audit],
+                        "blocked_by": "textviewer",
+                        "reason": "dismiss of 'textviewer' marked "
+                                  "for removal; verified next tick "
+                                  "(no unpause — VG-36c)",
+                        "game_over": False, "dismiss_pending": True,
+                        "tick": 51609700}
+
+            _pending.kwargs = None
+            sets = []
+            with mock.patch(
+                    "dfagent_harness.daemon.get_paused",
+                    return_value=True), \
+                    mock.patch(
+                        "dfagent_harness.daemon.set_paused",
+                        side_effect=lambda c, p: sets.append(p)):
+                printed = self._drive_tick(daemon, "textviewer",
+                                           _pending)
+            self.assertIsNone(_pending.kwargs["prev_tick"])
+            daemon.planner.tick.assert_not_called()
+            # The tick-end unpause ran: set_paused(False) once.
+            self.assertEqual(sets, [False])
+            self.assertIn("verified next tick", printed)
+            # The baseline was stored for the next tick.
+            self.assertEqual(daemon._dialog_tick_focus, "textviewer")
+            self.assertEqual(daemon._dialog_tick_value, 51609700)
+            # Journal: the dismiss is recorded, but no
+            # dialog_blocked row — a pending dismiss is not a
+            # refusal.
+            kinds = [e["kind"]
+                     for e in daemon.journal.recent_events()]
+            self.assertIn("dialog_dismissed", kinds)
+            self.assertNotIn("dialog_blocked", kinds)
+            detail = [e["detail"]
+                      for e in daemon.journal.recent_events()
+                      if e["kind"] == "dialog_dismissed"][0]
+            self.assertIn("pending (verified next tick)", detail)
+            self._close(daemon)
+
+    def test_pending_then_verified_next_tick(self):
+        # Two-tick sequence: tick 1 dismisses (pending, unpause);
+        # tick 2 the screen is gone, the focus is playable, the
+        # baseline is cleared, and the planner runs.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            audit = {"focus": "textviewer",
+                     "focus_before": "textviewer",
+                     "focus_after": "textviewer",
+                     "dismissed": True, "removed": None,
+                     "screen": "viewscreen_textviewerst"}
+
+            def _pending(client, **kwargs):
+                return {"ok": False, "cleared": [audit],
+                        "blocked_by": "textviewer",
+                        "reason": "dismiss marked; verified next tick",
+                        "game_over": False, "dismiss_pending": True,
+                        "tick": 51609700}
+
+            with mock.patch(
+                    "dfagent_harness.daemon.get_paused",
+                    return_value=True), \
+                    mock.patch(
+                        "dfagent_harness.daemon.set_paused"):
+                self._drive_tick(daemon, "textviewer", _pending)
+            daemon.planner.tick.assert_not_called()
+            self.assertEqual(daemon._dialog_tick_value, 51609700)
+            # Tick 2: playable screen — advance never runs, the
+            # baseline clears. (The planner would run the full
+            # tick here; asserting only the advance/baseline half
+            # keeps this test offline — the full tick needs a
+            # collect, covered by the existing planner tests.)
+            advance_mock = mock.Mock(
+                side_effect=AssertionError("advance must not run"))
+            self._drive_tick(daemon, "dwarfmode/Default", advance_mock)
+            advance_mock.assert_not_called()
+            self.assertIsNone(daemon._dialog_tick_value)
+            self._close(daemon)

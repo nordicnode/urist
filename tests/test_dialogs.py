@@ -22,6 +22,7 @@ from dfagent_harness.dialogs import (
     classify_focus,
     dismiss_current,
     is_blocking,
+    journal_detail,
     resolve_topicmeeting,
 )
 from dfhack_rpc.errors import TransportError
@@ -141,18 +142,20 @@ def test_resolve_meeting_lua_refuses_non_bye_last_step():
 
 def test_advance_routes_topicmeeting_to_resolve(monkeypatch):
     # advance() routes a blocking topicmeeting to resolve_topicmeeting
-    # (not to plain dismiss), then re-checks: the bye textviewer is
-    # cleared by the next round and the clock runs.
+    # (not to plain dismiss). VG-36c: the resolve returns
+    # dismiss_pending — the bye textviewer appears only once the
+    # game runs its event loop, i.e. next tick — so advance()
+    # returns after the resolve instead of looping to re-check a
+    # meeting that cannot have changed yet.
     import dfagent_harness.dialogs as dialogs
 
     calls = {"resolve": 0, "dismiss": 0, "checks": 0}
 
-    def fake_is_blocking(client, wait_s=2.0):
+    def fake_is_blocking(client, *, prev_tick=None):
         calls["checks"] += 1
-        if calls["checks"] == 1:
-            return {"blocked": True, "focus": "topicmeeting",
-                    "kind": "undismissable", "reason": "meeting"}
-        return {"blocked": False, "focus": "dwarfmode/Default"}
+        return {"blocked": True, "focus": "topicmeeting",
+                "kind": "undismissable", "reason": "meeting",
+                "tick_after": 403300}
 
     def fake_resolve(client):
         calls["resolve"] += 1
@@ -167,11 +170,14 @@ def test_advance_routes_topicmeeting_to_resolve(monkeypatch):
     monkeypatch.setattr(dialogs, "resolve_topicmeeting", fake_resolve)
     monkeypatch.setattr(dialogs, "dismiss_current", fake_dismiss)
     out = advance(None)
-    assert out.get("ok") is True
+    assert out.get("ok") is False
+    assert out.get("dismiss_pending") is True
     assert calls["resolve"] == 1
     assert calls["dismiss"] == 0
+    assert calls["checks"] == 1
     assert out["cleared"][0].get("focus") == "topicmeeting"
     assert out["cleared"][0].get("write_readback") == 4
+    assert out.get("tick") == 403300
 
 
 def test_advance_topicmeeting_refusal_is_a_failure(monkeypatch):
@@ -180,7 +186,7 @@ def test_advance_topicmeeting_refusal_is_a_failure(monkeypatch):
     # plain dismiss or a keypress.
     import dfagent_harness.dialogs as dialogs
 
-    def fake_is_blocking(client, wait_s=2.0):
+    def fake_is_blocking(client, *, prev_tick=None):
         return {"blocked": True, "focus": "topicmeeting",
                 "kind": "undismissable", "reason": "meeting"}
 
@@ -205,7 +211,7 @@ def test_advance_topicmeeting_surfaced_when_depot(monkeypatch):
 
     calls = {"resolve": 0}
 
-    def fake_is_blocking(client, wait_s=2.0):
+    def fake_is_blocking(client, *, prev_tick=None):
         return {"blocked": True, "focus": "topicmeeting",
                 "kind": "undismissable", "reason": "meeting"}
 
@@ -228,16 +234,17 @@ def test_advance_topicmeeting_surfaced_when_depot(monkeypatch):
 
 def test_advance_topicmeeting_resolved_without_depot(monkeypatch):
     # Without a depot there is nothing to gain from the meeting:
-    # it is ended with the proven dipscript jump, as before.
+    # it is ended with the proven dipscript jump, as before —
+    # VG-36c: the resolve returns dismiss_pending (the bye
+    # textviewer is verified next tick), not ok.
     import dfagent_harness.dialogs as dialogs
 
     calls = {"resolve": 0}
 
-    def fake_is_blocking(client, wait_s=2.0):
-        if calls["resolve"] == 0:
-            return {"blocked": True, "focus": "topicmeeting",
-                    "kind": "undismissable", "reason": "meeting"}
-        return {"blocked": False, "focus": "dwarfmode/Default"}
+    def fake_is_blocking(client, *, prev_tick=None):
+        return {"blocked": True, "focus": "topicmeeting",
+                "kind": "undismissable", "reason": "meeting",
+                "tick_after": 403300}
 
     def fake_resolve(client):
         calls["resolve"] += 1
@@ -247,7 +254,8 @@ def test_advance_topicmeeting_resolved_without_depot(monkeypatch):
     monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
     monkeypatch.setattr(dialogs, "resolve_topicmeeting", fake_resolve)
     out = advance(None, has_depot=False, leader_available=True)
-    assert out.get("ok") is True
+    assert out.get("ok") is False
+    assert out.get("dismiss_pending") is True
     assert calls["resolve"] == 1
     assert out.get("liaison") is None
 
@@ -255,15 +263,15 @@ def test_advance_topicmeeting_resolved_without_depot(monkeypatch):
 def test_advance_topicmeeting_resolved_without_leader(monkeypatch):
     # A depot with no leader available also ends the meeting: the
     # liaison may leave unhappy and no agreement is made.
+    # VG-36c: the resolve returns dismiss_pending, as above.
     import dfagent_harness.dialogs as dialogs
 
     calls = {"resolve": 0}
 
-    def fake_is_blocking(client, wait_s=2.0):
-        if calls["resolve"] == 0:
-            return {"blocked": True, "focus": "topicmeeting",
-                    "kind": "undismissable", "reason": "meeting"}
-        return {"blocked": False, "focus": "dwarfmode/Default"}
+    def fake_is_blocking(client, *, prev_tick=None):
+        return {"blocked": True, "focus": "topicmeeting",
+                "kind": "undismissable", "reason": "meeting",
+                "tick_after": 403300}
 
     def fake_resolve(client):
         calls["resolve"] += 1
@@ -273,7 +281,8 @@ def test_advance_topicmeeting_resolved_without_leader(monkeypatch):
     monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
     monkeypatch.setattr(dialogs, "resolve_topicmeeting", fake_resolve)
     out = advance(None, has_depot=True, leader_available=False)
-    assert out.get("ok") is True
+    assert out.get("ok") is False
+    assert out.get("dismiss_pending") is True
     assert calls["resolve"] == 1
     assert out.get("liaison") is None
 
@@ -293,7 +302,7 @@ def test_advance_trade_screen_refusal_names_state(monkeypatch):
                "summary": "Human caravan from The Kingdom of Men "
                           "at the depot, 20 day(s) remaining"}
 
-    def fake_is_blocking(client, wait_s=2.0):
+    def fake_is_blocking(client, *, prev_tick=None):
         return {"blocked": True, "focus": "tradegoods",
                 "kind": "unknown",
                 "reason": "focus 'tradegoods' is not in the "
@@ -317,7 +326,7 @@ def test_advance_trade_screen_refusal_without_caravan(monkeypatch):
     # the focus alone) and refuses it.
     import dfagent_harness.dialogs as dialogs
 
-    def fake_is_blocking(client, wait_s=2.0):
+    def fake_is_blocking(client, *, prev_tick=None):
         return {"blocked": True, "focus": "tradegoods",
                 "kind": "unknown",
                 "reason": "focus 'tradegoods' is not in the "
@@ -391,7 +400,7 @@ def test_advance_dismisses_export_region_and_flags_game_over(monkeypatch):
 
     calls = {"dismiss": 0, "checks": 0}
 
-    def fake_is_blocking(client, wait_s=2.0):
+    def fake_is_blocking(client, *, prev_tick=None):
         calls["checks"] += 1
         if calls["checks"] == 1:
             return {"blocked": True, "focus": "export_region",
@@ -422,7 +431,7 @@ def test_advance_export_region_dismiss_failure_is_not_game_over(monkeypatch):
     # that is still up.
     import dfagent_harness.dialogs as dialogs
 
-    def fake_is_blocking(client, wait_s=2.0):
+    def fake_is_blocking(client, *, prev_tick=None):
         return {"blocked": True, "focus": "export_region",
                 "kind": "dismissable",
                 "reason": "game-over region-export prompt"}
@@ -448,12 +457,14 @@ def test_advance_textviewer_dismiss_is_not_game_over(monkeypatch):
 
     calls = {"checks": 0}
 
-    def fake_is_blocking(client, wait_s=2.0):
+    def fake_is_blocking(client, *, prev_tick=None):
         calls["checks"] += 1
         if calls["checks"] == 1:
             return {"blocked": True, "focus": "textviewer",
-                    "kind": "dismissable", "reason": "announcement"}
-        return {"blocked": False, "focus": "dwarfmode/Default"}
+                    "kind": "dismissable", "reason": "announcement",
+                    "tick_after": 403300}
+        return {"blocked": False, "focus": "dwarfmode/Default",
+                "tick_after": 403300}
 
     def fake_dismiss(client):
         return {"focus_before": "textviewer",
@@ -467,6 +478,92 @@ def test_advance_textviewer_dismiss_is_not_game_over(monkeypatch):
     assert out.get("game_over") is False
     assert out["cleared"][0].get("focus") == "textviewer"
 
+
+def test_advance_dismiss_pending_verification(monkeypatch):
+    # VG-36c: a dismiss that marks the screen but leaves it still
+    # up (removed None — the expected case, the game never ran)
+    # returns ok False with dismiss_pending True, NOT a failure:
+    # the caller lets the game run and verifies next tick. The
+    # tick the check read rides along for the next baseline.
+    import dfagent_harness.dialogs as dialogs
+
+    def fake_is_blocking(client, *, prev_tick=None):
+        return {"blocked": True, "focus": "textviewer",
+                "kind": "dismissable", "reason": "announcement",
+                "tick_after": 403300}
+
+    def fake_dismiss(client):
+        return {"focus_before": "textviewer",
+                "focus_after": "textviewer",
+                "dismissed": True, "removed": None, "screen": "vs"}
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    monkeypatch.setattr(dialogs, "dismiss_current", fake_dismiss)
+    out = advance(None)
+    assert out.get("ok") is False
+    assert out.get("dismiss_pending") is True
+    assert out.get("blocked_by") == "textviewer"
+    assert out.get("game_over") is False
+    assert out.get("tick") == 403300
+    assert out["cleared"][0].get("removed") is None
+    assert "next tick" in out.get("reason", "")
+
+
+def test_advance_export_region_dismiss_pending_is_not_game_over(monkeypatch):
+    # A pending export_region removal is not a game over yet: the
+    # flag waits for the next tick's verification that the screen
+    # is actually gone — the daemon must not stop the loop on a
+    # screen that is still up.
+    import dfagent_harness.dialogs as dialogs
+
+    def fake_is_blocking(client, *, prev_tick=None):
+        return {"blocked": True, "focus": "export_region",
+                "kind": "dismissable",
+                "reason": "game-over region-export prompt",
+                "tick_after": 403300}
+
+    def fake_dismiss(client):
+        return {"focus_before": "export_region",
+                "focus_after": "export_region",
+                "dismissed": True, "removed": None, "screen": "vs"}
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    monkeypatch.setattr(dialogs, "dismiss_current", fake_dismiss)
+    out = advance(None)
+    assert out.get("ok") is False
+    assert out.get("dismiss_pending") is True
+    assert out.get("blocked_by") == "export_region"
+    assert out.get("game_over") is False
+
+
+def test_advance_carries_tick_on_every_return(monkeypatch):
+    # Every advance() return carries "tick" — the freshest tick
+    # is_blocking read — so the caller can store it as the next
+    # tick's prev_tick baseline. Clock-advancing and refusal
+    # paths included.
+    import dfagent_harness.dialogs as dialogs
+
+    def fake_is_blocking(client, *, prev_tick=None):
+        return {"blocked": False, "focus": "dwarfmode/Default",
+                "tick_after": 403301}
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    out = advance(None)
+    assert out.get("ok") is True
+    assert out.get("tick") == 403301
+
+    def fake_blocked(client, *, prev_tick=None):
+        return {"blocked": True, "focus": "tradegoods",
+                "kind": "unknown",
+                "reason": "focus 'tradegoods' is not in the "
+                          "dialog allowlist",
+                "tick_after": 403302}
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_blocked)
+    out = advance(None)
+    assert out.get("ok") is False
+    assert out.get("tick") == 403302
+
 # VG-36d (change A): every inner RPC call in is_blocking /
 # dismiss_current is step-named, so a TransportError names the exact
 # call that hit the dead connection. The stub client below raises
@@ -477,71 +574,61 @@ _DEAD = TransportError("connection closed by server while reading "
                        "8 bytes (0 received)")
 
 
-def _patch_is_blocking(monkeypatch, fail_step):
+def _patch_is_blocking(monkeypatch, fail_step, status=None, raw=None):
     """Patch is_blocking's collaborators: everything succeeds except
     ``fail_step`` (one of the is_blocking:* names, or None for the
-    happy path). The game is paused on entry except for the restore
-    step, which needs an unpaused entry (the restore only runs when
-    the game was not paused)."""
+    happy path). The tick read returns ``status`` (default year 1,
+    tick 100 -> absolute tick 403300) or ``raw`` verbatim. Any
+    pause-state call or wait raises: VG-36c, is_blocking must never
+    unpause, re-pause, or sleep."""
     import time
 
     import dfagent_harness.actions as actions
     import dfagent_harness.dialogs as dialogs
     import dfagent_harness.read_safety as read_safety
 
-    state = {"reads": 0, "sets": []}
-    was_paused = fail_step != "is_blocking:restore"
+    state = {"reads": 0}
 
     def fake_focus(client):
         if fail_step == "is_blocking:focus":
             raise _DEAD
         return "textviewer"
 
-    def fake_get_paused(client):
-        if fail_step == "is_blocking:pause_state":
-            raise _DEAD
-        return was_paused
-
     def fake_paused_read(client, read_fn, restore=True):
         state["reads"] += 1
-        step = ("is_blocking:tick_before" if state["reads"] == 1
-                else "is_blocking:tick_after")
-        if fail_step == step:
+        if fail_step == "is_blocking:tick_after":
             raise _DEAD
-        return {"status": {"year_tick": 100}}
+        if raw is not None:
+            return raw
+        return {"status": dict(status) if status is not None
+                else {"year": 1, "year_tick": 100}}
 
-    def fake_set_paused(client, paused):
-        state["sets"].append(paused)
-        if paused is False and len(state["sets"]) == 1:
-            step = "is_blocking:unpause"
-        elif paused is True:
-            step = "is_blocking:repause"
-        else:
-            step = "is_blocking:restore"
-        if fail_step == step:
-            raise _DEAD
-        return paused
+    def _no_pause(*args, **kwargs):
+        raise AssertionError(
+            "is_blocking must never touch the pause state")
+
+    def _no_sleep(seconds):
+        raise AssertionError("is_blocking must never wait")
 
     monkeypatch.setattr(dialogs, "current_focus", fake_focus)
-    monkeypatch.setattr(actions, "get_paused", fake_get_paused)
-    monkeypatch.setattr(actions, "set_paused", fake_set_paused)
     monkeypatch.setattr(read_safety, "paused_read", fake_paused_read)
-    monkeypatch.setattr(time, "sleep", lambda s: None)
+    monkeypatch.setattr(actions, "get_paused", _no_pause)
+    monkeypatch.setattr(actions, "set_paused", _no_pause)
+    monkeypatch.setattr(time, "sleep", _no_sleep)
     return state
 
 
 def test_is_blocking_names_each_failing_step(monkeypatch):
     # A stub client raises TransportError at each step in turn;
     # the raised error must name that step, and its message must
-    # still be the underlying transport error.
-    steps = ("is_blocking:focus", "is_blocking:pause_state",
-             "is_blocking:tick_before", "is_blocking:unpause",
-             "is_blocking:repause", "is_blocking:tick_after",
-             "is_blocking:restore")
+    # still be the underlying transport error. VG-36c step set:
+    # focus + the one tick read (the unpause / re-pause / restore
+    # steps are gone with the calls they named).
+    steps = ("is_blocking:focus", "is_blocking:tick_after")
     for step in steps:
         _patch_is_blocking(monkeypatch, step)
         try:
-            is_blocking(None, wait_s=0)
+            is_blocking(None, prev_tick=403300)
         except AdvanceStepError as exc:
             assert exc.step == step, step
             assert "connection closed" in str(exc)
@@ -549,44 +636,145 @@ def test_is_blocking_names_each_failing_step(monkeypatch):
             raise AssertionError(f"{step} did not raise")
 
 
-def test_is_blocking_happy_path_unaffected(monkeypatch):
-    # The wrapping changes nothing when nothing fails: a paused
-    # textviewer with a still clock is blocking, with both ticks
-    # read and the pause state restored.
+def test_is_blocking_blocked_via_tick_comparison(monkeypatch):
+    # VG-36c (a): the blocked verdict comes from comparing the
+    # tick across two planner ticks — ONE paused read, no unpause,
+    # no wait, no pause-state call (the _no_pause / _no_sleep
+    # patches above would raise if any were made).
     state = _patch_is_blocking(monkeypatch, None)
-    out = is_blocking(None, wait_s=0)
+    out = is_blocking(None, prev_tick=403300)
     assert out["blocked"] is True
     assert out["focus"] == "textviewer"
-    assert out["tick_before"] == 100
-    assert out["tick_after"] == 100
-    assert state["sets"] == [False, True]
+    assert out["tick_before"] == 403300
+    assert out["tick_after"] == 403300
+    assert state["reads"] == 1
+
+
+def test_is_blocking_clock_advanced_is_not_blocked(monkeypatch):
+    # The baseline is year 1 tick 0; the read is year 1 tick 100:
+    # the clock advanced, so the modal is not blocking it.
+    state = _patch_is_blocking(monkeypatch, None)
+    out = is_blocking(None, prev_tick=403200)
+    assert out["blocked"] is False
+    assert out["tick_before"] == 403200
+    assert out["tick_after"] == 403300
+    assert state["reads"] == 1
+
+
+def test_is_blocking_no_baseline_assumes_blocked(monkeypatch):
+    # First sighting (no baseline): a modal focus is assumed
+    # blocked — dismissing on first sighting is safe (content is
+    # captured first), acting through a possibly-blocking modal
+    # is not.
+    state = _patch_is_blocking(monkeypatch, None)
+    out = is_blocking(None)
+    assert out["blocked"] is True
+    assert out["tick_before"] is None
+    assert out["tick_after"] == 403300
+    assert "first sighting" in out["reason"]
+    assert state["reads"] == 1
+
+
+def test_is_blocking_malformed_prev_tick_table(monkeypatch):
+    # Malformed-input table (repo rule, AGENTS.md): prev_tick is
+    # a caller-supplied baseline, so every non-int / negative
+    # shape reads as "no baseline" (assumed blocked), never a
+    # guessed tick — a guessed baseline would fake the verdict.
+    bad = ["403300", True, 403300.0, -1, [403300], {"t": 403300},
+           None]
+    for value in bad:
+        _patch_is_blocking(monkeypatch, None)
+        out = is_blocking(None, prev_tick=value)
+        assert out["blocked"] is True, value
+        assert out["tick_before"] is None, value
+
+
+def test_is_blocking_malformed_status_table(monkeypatch):
+    # Malformed-input table: the tick read parses an untrusted Lua
+    # status section, so a malformed clock reads as "no tick" —
+    # and an unreadable tick cannot prove the clock blocked, so
+    # blocked is False (the pre-VG-36c behaviour for an
+    # unreadable tick).
+    cases = [
+        {"year_tick": 100},                 # no year
+        {"year": 128, "year_tick": "100"},  # non-int tick
+        {"year": True, "year_tick": 100},   # bool year
+        {"year": 0, "year_tick": 100},      # year < 1
+        {"year": 128, "year_tick": 403200},  # tick out of range
+        {"year": 128},                      # no tick
+    ]
+    for status in cases:
+        _patch_is_blocking(monkeypatch, None, status=status)
+        out = is_blocking(None, prev_tick=403300)
+        assert out["tick_after"] is None, status
+        assert out["blocked"] is False, status
+    # A missing status dict reads the same way.
+    _patch_is_blocking(monkeypatch, None, raw={"status": None})
+    out = is_blocking(None, prev_tick=403300)
+    assert out["tick_after"] is None
+    assert out["blocked"] is False
+    # A non-dict collect result reads the same way.
+    _patch_is_blocking(monkeypatch, None, raw="garbage")
+    out = is_blocking(None, prev_tick=403300)
+    assert out["tick_after"] is None
+    assert out["blocked"] is False
+
+
+def test_is_blocking_year_boundary_is_an_advance(monkeypatch):
+    # Absolute ticks: (127, 403199) -> 51609599, (128, 0) ->
+    # 51609600 — a boundary advance is +1, never a wrap to 0, so
+    # a modal straddling New Year is not misread as blocked.
+    _patch_is_blocking(monkeypatch, None,
+                       status={"year": 128, "year_tick": 0})
+    out = is_blocking(None, prev_tick=127 * 403200 + 403199)
+    assert out["tick_after"] == 128 * 403200
+    assert out["blocked"] is False
+
+
+def test_is_blocking_non_modal_needs_no_baseline(monkeypatch):
+    # A playable screen is not blocking regardless of the tick —
+    # and the tick is never read for one (the read is skipped).
+    import dfagent_harness.dialogs as dialogs
+
+    state = _patch_is_blocking(monkeypatch, None)
+    monkeypatch.setattr(dialogs, "current_focus",
+                        lambda client: "dwarfmode/Default")
+    out = is_blocking(None, prev_tick=403300)
+    assert out["blocked"] is False
+    assert state["reads"] == 0
 
 
 class _DismissClient:
     """Stub DFHackClient for dismiss_current: the dismiss Lua
-    succeeds (or raises TransportError when fail_lua)."""
+    succeeds (or raises TransportError when fail_lua), marking
+    the screen dismissed (or refusing it when dismissed=False)."""
 
-    def __init__(self, fail_lua=False):
+    def __init__(self, fail_lua=False, dismissed=True):
         self.fail_lua = fail_lua
+        self.dismissed = dismissed
 
     def run_lua_json(self, code, timeout=None):
         assert "dfhack.screen.dismiss" in code
         if self.fail_lua:
             raise _DEAD
-        return {"vs": "viewscreen_textviewerst", "is_dismissed": True}
+        return {"vs": "viewscreen_textviewerst",
+                "is_dismissed": self.dismissed}
 
 
-def _patch_dismiss(monkeypatch, fail_step):
+def _patch_dismiss(monkeypatch, fail_step, focus_after="textviewer"):
     """Patch dismiss_current's collaborators: everything succeeds
     except ``fail_step`` (one of the dismiss:* names, or None for
-    the happy path). Focus reads return textviewer, then
-    dwarfmode/Default — except the focus steps, which raise."""
+    the happy path). The focus re-read still shows the textviewer
+    by default — the game never ran, so the removal is pending —
+    unless ``focus_after`` says the screen is already gone. Any
+    pause-state call or wait raises: VG-36c, dismiss_current must
+    never unpause or sleep."""
     import time
 
     import dfagent_harness.actions as actions
     import dfagent_harness.dialogs as dialogs
 
-    state = {"focus_calls": 0, "sets": []}
+    state = {"focus_calls": 0}
 
     def fake_focus(client):
         state["focus_calls"] += 1
@@ -597,40 +785,35 @@ def _patch_dismiss(monkeypatch, fail_step):
                 and state["focus_calls"] == 2:
             raise _DEAD
         return ("textviewer" if state["focus_calls"] == 1
-                else "dwarfmode/Default")
+                else focus_after)
 
     def fake_read_textviewer(client):
         if fail_step == "dismiss:read_textviewer":
             raise _DEAD
         return {"ok": True, "title": "t", "text": "x"}
 
-    def fake_get_paused(client):
-        if fail_step == "dismiss:pause_state":
-            raise _DEAD
-        return True
+    def _no_pause(*args, **kwargs):
+        raise AssertionError(
+            "dismiss_current must never touch the pause state")
 
-    def fake_set_paused(client, paused):
-        state["sets"].append(paused)
-        step = ("dismiss:unpause" if paused is False
-                else "dismiss:repause")
-        if fail_step == step:
-            raise _DEAD
-        return paused
+    def _no_sleep(seconds):
+        raise AssertionError("dismiss_current must never wait")
 
     monkeypatch.setattr(dialogs, "current_focus", fake_focus)
     monkeypatch.setattr(dialogs, "read_textviewer", fake_read_textviewer)
-    monkeypatch.setattr(actions, "get_paused", fake_get_paused)
-    monkeypatch.setattr(actions, "set_paused", fake_set_paused)
-    monkeypatch.setattr(time, "sleep", lambda s: None)
+    monkeypatch.setattr(actions, "get_paused", _no_pause)
+    monkeypatch.setattr(actions, "set_paused", _no_pause)
+    monkeypatch.setattr(time, "sleep", _no_sleep)
     return state
 
 
 def test_dismiss_current_names_each_failing_step(monkeypatch):
     # Every dismiss step except the best-effort textviewer capture
-    # raises AdvanceStepError naming the step.
+    # raises AdvanceStepError naming the step. VG-36c step set:
+    # focus_before + dismiss_lua + focus_after (the pause_state /
+    # unpause / repause steps are gone with the calls they named).
     steps = ("dismiss:focus_before", "dismiss:dismiss_lua",
-             "dismiss:pause_state", "dismiss:unpause",
-             "dismiss:repause", "dismiss:focus_after")
+             "dismiss:focus_after")
     for step in steps:
         _patch_dismiss(monkeypatch, step)
         client = _DismissClient(
@@ -648,26 +831,69 @@ def test_dismiss_read_textviewer_failure_is_best_effort(monkeypatch):
     # A dead connection on the textviewer capture does NOT kill the
     # dismiss (VG-14 best-effort semantics are preserved) — but the
     # step IS recorded in the capture-failure reason, and the
-    # dismiss still proceeds.
+    # dismiss still proceeds. VG-36c: the screen is still up at
+    # the re-read (the game never ran), so removal is pending —
+    # not a failure, and not claimed as removed.
     _patch_dismiss(monkeypatch, "dismiss:read_textviewer")
     audit = dismiss_current(_DismissClient())
     assert audit["dismissed"] is True
-    assert audit["removed"] is True
+    assert audit["removed"] is None
+    assert audit["focus_after"] == "textviewer"
     assert audit["textviewer"]["ok"] is False
     assert "dismiss:read_textviewer" in audit["textviewer"]["reason"]
     assert "connection closed" in audit["textviewer"]["reason"]
 
 
 def test_dismiss_current_happy_path_unaffected(monkeypatch):
-    # The wrapping changes nothing when nothing fails.
+    # The wrapping changes nothing when nothing fails — except
+    # VG-36c: the removal is pending (the screen is still up at
+    # the re-read), and no pause call or wait happens (the
+    # _no_pause / _no_sleep patches above would raise).
     state = _patch_dismiss(monkeypatch, None)
     audit = dismiss_current(_DismissClient())
     assert audit["dismissed"] is True
-    assert audit["removed"] is True
+    assert audit["removed"] is None
     assert audit["focus_before"] == "textviewer"
-    assert audit["focus_after"] == "dwarfmode/Default"
+    assert audit["focus_after"] == "textviewer"
     assert audit["textviewer"]["ok"] is True
-    assert state["sets"] == [False, True]
+    assert state["focus_calls"] == 2
+
+
+def test_dismiss_current_removed_when_focus_already_changed(monkeypatch):
+    # When the re-read already shows another screen, the removal
+    # IS verified synchronously (removed True) — the pending
+    # state is only for a screen that is still up.
+    _patch_dismiss(monkeypatch, None, focus_after="dwarfmode/Default")
+    audit = dismiss_current(_DismissClient())
+    assert audit["dismissed"] is True
+    assert audit["removed"] is True
+    assert audit["focus_after"] == "dwarfmode/Default"
+
+
+def test_dismiss_current_refused_is_not_pending(monkeypatch):
+    # A dismiss the screen refuses (is_dismissed False) is a
+    # failure (removed False), not a pending verification.
+    _patch_dismiss(monkeypatch, None)
+    audit = dismiss_current(_DismissClient(dismissed=False))
+    assert audit["dismissed"] is False
+    assert audit["removed"] is False
+
+
+def test_journal_detail_renders_pending_removal():
+    # VG-36c: a dismissed screen whose removal is pending reads
+    # as pending in the journal line, not as removed=None.
+    detail = journal_detail({"focus": "textviewer",
+                             "focus_after": "textviewer",
+                             "dismissed": True, "removed": None})
+    assert "pending (verified next tick)" in detail
+    assert "removed=None" not in detail
+    # True / False still render as themselves.
+    assert "removed=True" in journal_detail(
+        {"focus": "textviewer", "focus_after": "dwarfmode/Default",
+         "dismissed": True, "removed": True})
+    assert "removed=False" in journal_detail(
+        {"focus": "textviewer", "focus_after": "textviewer",
+         "dismissed": False, "removed": False})
 
 
 def test_advance_propagates_step_error_unchanged(monkeypatch):
@@ -678,7 +904,7 @@ def test_advance_propagates_step_error_unchanged(monkeypatch):
 
     err = AdvanceStepError("is_blocking:tick_after", _DEAD)
 
-    def fake_is_blocking(client, wait_s=2.0):
+    def fake_is_blocking(client, *, prev_tick=None):
         raise err
 
     monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)

@@ -33,38 +33,61 @@ Proven live on a native `viewscreen_textviewerst`:
    textviewer in the parent chain.
 
 The removal happens when the game enters its event loop, so a
-dismiss is always followed by a short unpause-and-repause to let it
-take effect, then the focus is re-read to verify the screen is gone.
+dismiss is verified on the NEXT planner tick, after the tick-end
+unpause has let the game run — VG-36c: the advance itself never
+unpauses the game (crash 6 died in the dismiss's unpause window,
+2026-11-30, and the kill-switch run did not crash with the advance
+off). The `removed` field of the dismiss audit is tri-state: True
+(gone at the re-read), False (dismiss refused), None (marked for
+removal, verified next tick).
 
 ## Detection
 
-`dialogs.is_blocking(client)`: reads the focus string and the game
-tick, waits ~2 s with the game unpaused, reads the tick again. A
+`dialogs.is_blocking(client, prev_tick=None)`: reads the focus
+string and the game tick ONCE (a paused collect — the game is never
+unpaused) and compares that tick with `prev_tick`, the tick the
+previous planner tick read for the same focus (stored by the
+daemon; None on a first sighting, which is assumed blocked). A
 modal is blocking when the focus is not a playable screen AND the
-tick did not advance. The game is left in the pause state it was
-found in. The focus probe reads GUI state only (safe while running);
-the tick reads are paused collects (read safety).
+tick did not advance since the baseline. The tick comparison is on
+absolute ticks, so a year boundary between the two reads is a +1
+advance, never a wrap to 0. The pause state is untouched: no
+`set_paused` call is made. The focus probe reads GUI state only
+(safe while running); the tick read is a paused collect (read
+safety).
 
 ## The advance check
 
-`dialogs.advance(client, max_rounds=5, wait_s=2.0)` — the harness
+`dialogs.advance(client, max_rounds=5, prev_tick=None)` — the harness
 equivalent of dfkit's `advance`. While time is not moving, check the
 current viewscreen; if a blocking screen is present, dismiss it
 programmatically (per the allowlist) and re-check. Returns a dict:
 `ok`, `cleared` (one audit dict per screen dismissed, with
 focus_before / focus_after / dismissed / removed), `blocked_by`
-(the focus string that could not be cleared, or None), `reason`.
-A blocking screen that cannot be cleared is NAMED in a zero-tick
-failure instead of timing out quietly.
+(the focus string that could not be cleared, or None), `reason`,
+`tick` (the freshest game tick read in this call, for the next
+tick's baseline). A blocking screen that cannot be cleared is NAMED
+in a zero-tick failure instead of timing out quietly. A dismiss
+whose removal is still pending returns `ok` False with
+`dismiss_pending` True: the caller must still let the game run (the
+daemon's tick-end unpause) so the removal lands, and must not act
+through the dialog this tick. A resolved liaison meeting returns
+`dismiss_pending` the same way — its bye textviewer appears only
+once the game runs.
 
 Wired in:
 
 - **Daemon** (`daemon.py`, `_planner_tick`): when the focus is not
   `dwarfmode/Default`, the tick runs `dialogs.advance` instead of
-  the old keystroke `dismiss_dialog`. Cleared screens are journalled
+  the old keystroke `dismiss_dialog`, passing the stored tick
+  baseline for that focus (`prev_tick`) and storing the tick the
+  advance read for the next tick. Cleared screens are journalled
   as `dialog_dismissed` (with the audit); a refused screen is
   journalled as `dialog_blocked` and the tick is skipped. When
-  `advance()` returns `game_over=true` (an export_region screen was
+  `advance()` returns `dismiss_pending=true`, the tick is still
+  skipped but the game IS unpaused at the tick's end, so the
+  marked screen's removal lands and the next tick verifies it.
+  When `advance()` returns `game_over=true` (an export_region screen was
   cleared — LP-16), the daemon is to log a `game_over` event and
   stop the loop cleanly instead of ticking on; that wiring is still
   pending and is the coordinator's (see

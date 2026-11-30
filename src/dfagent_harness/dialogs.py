@@ -16,15 +16,25 @@ Proven on a native ``viewscreen_textviewerst``: shown, focus changed
 to ``textviewer``, dismissed (``isDismissed`` true), and the stack
 came back clean (``viewscreen_dwarfmodest`` on top, focus
 ``dwarfmode/Default``) after the game ticked. The removal happens
-when the game enters its event loop, so a dismiss is followed by a
-short unpause-and-repause to let it take effect.
+when the game enters its event loop, so a dismiss is verified on the
+NEXT planner tick, after the tick-end unpause has let the game run —
+VG-36c: the advance never unpauses the game itself (see below).
 
 Detection: ``dfhack.gui.getCurFocus()`` gives the current focus
 string; a modal is blocking when the focus is not the dwarfmode
-screen AND the game clock (``year_tick``) is not advancing while the
-game is unpaused. The daemon's focus probe already reads GUI state
-only (safe while running); the clock check needs two tick reads
-around a short wait.
+screen AND the game clock (``year_tick``) is not advancing across
+planner ticks. The daemon's focus probe already reads GUI state
+only (safe while running); the clock check compares the tick the
+advance read on the previous planner tick with the tick it reads
+now — no unpause, no wait. VG-36c: the 2 s unpause probe the old
+``is_blocking`` used is gone. Crash 6 (2026-11-30, VG-36d live)
+died at ``dismiss:focus_after`` and the kill-switch run (advance
+OFF) did not crash through the same berserk + textviewer phase,
+so the advance's deliberate game-running windows — the unpause in
+``is_blocking`` and the unpause in ``dismiss_current`` — are
+implicated; both are removed here. The game runs only at the
+planner tick's end (the daemon's normal tick-end unpause), never
+inside the advance.
 
 Safety: not every modal may be dismissed. A modal whose only option
 is game-committing must be NAMED and returned as a failure, never
@@ -34,8 +44,7 @@ evidence; anything outside it is refused.
 
 from __future__ import annotations
 
-import time
-from typing import Any
+from typing import Any, Optional
 
 from dfhack_rpc import DFHackClient
 
@@ -180,51 +189,87 @@ def current_focus(client: DFHackClient) -> str | None:
     return probe.get("focus") if probe.get("ok") else None
 
 
-def is_blocking(client: DFHackClient, *, wait_s: float = 2.0) -> dict[str, Any]:
-    """Is a modal blocking the clock?
+def _valid_prev_tick(prev_tick: Any) -> Optional[int]:
+    """A usable cross-tick baseline, or None.
 
-    Reads the focus and the game tick, waits ``wait_s`` seconds with
-    the game unpaused, and reads the tick again. A modal is blocking
-    when the focus is not a playable screen AND the tick did not
-    advance. Returns a dict with focus, classification, tick_before,
-    tick_after, and blocked (bool). The game is left in the pause
-    state it was found in.
-
-    VG-36d: every inner RPC call is step-named (see AdvanceStepError)
-    so a failure names the exact call that hit the dead connection
-    instead of the advance as a whole.
+    The baseline is a caller-supplied absolute game tick (the
+    daemon stores what is_blocking read on the previous planner
+    tick). Anything that is not a non-negative int — a string, a
+    bool, a float, a negative, a collection — is not a tick and
+    reads as "no baseline", never a guessed value: a guessed
+    baseline would fake a blocked / not-blocked verdict.
     """
-    from .actions import get_paused, set_paused
+    if isinstance(prev_tick, bool) or not isinstance(prev_tick, int):
+        return None
+    if prev_tick < 0:
+        return None
+    return prev_tick
+
+
+def is_blocking(client: DFHackClient, *,
+                prev_tick: Optional[int] = None) -> dict[str, Any]:
+    """Is a modal blocking the clock? (VG-36c: no unpause.)
+
+    Reads the focus and the game tick ONCE (a paused collect —
+    the game is never unpaused) and compares that tick with
+    ``prev_tick``, the tick the previous planner tick read for
+    the same focus. A modal is blocking when the focus is not a
+    playable screen AND the tick did not advance since the
+    baseline. Returns a dict with focus, classification,
+    tick_before (the baseline), tick_after (this read), and
+    blocked (bool). The pause state is untouched: no
+    set_paused call is made anywhere in this function.
+
+    ``prev_tick`` None means no baseline (first sighting of this
+    focus, or a stale one the caller discarded): a modal focus
+    is then assumed blocked — dismissing a dismissable modal on
+    first sighting is safe (its content is captured before the
+    dismiss, VG-14), while acting through a modal that might be
+    blocking is not. The tick comparison itself is absolute
+    (``clock.absolute_tick_from_status``), so a year boundary
+    between the two reads is a +1 advance, never a wrap to 0.
+    A tick that cannot be read (malformed status) cannot prove
+    the clock blocked, so blocked is False — the pre-VG-36c
+    behaviour for an unreadable tick.
+
+    VG-36d: every inner RPC call is step-named (see
+    AdvanceStepError) so a failure names the exact call that hit
+    the dead connection instead of the advance as a whole. The
+    VG-36c step set is smaller than VG-36d's — the unpause /
+    re-pause / restore steps are gone with the calls they named
+    (see INTEGRATION.md for the accounting).
+    """
+    from .clock import absolute_tick_from_status
     from .observe import collect
     from .read_safety import paused_read
 
+    baseline = _valid_prev_tick(prev_tick)
     focus = _guarded("is_blocking:focus", current_focus, client)
     kind, dismissable, reason = classify_focus(focus)
     if kind == "non_modal":
         return {"focus": focus, "kind": kind, "dismissable": False,
                 "reason": reason, "blocked": False}
-    was_paused = _guarded("is_blocking:pause_state", get_paused, client)
-    # Tick before: a paused collect is the ground truth.
-    before = _guarded(
-        "is_blocking:tick_before", paused_read, client,
-        lambda: collect(client, sections=("status",)))
-    tick_before = ((before.get("status") or {}).get("year_tick"))
-    if was_paused:
-        _guarded("is_blocking:unpause", set_paused, client, False)
-    time.sleep(wait_s)
-    # Tick after: pause again first (a read while running is unsafe),
-    # then collect. The pause also restores the entry state.
-    _guarded("is_blocking:repause", set_paused, client, True)
-    after = _guarded(
+    # The one tick read: paused (safe), no unpause before or
+    # after. The comparison is against the caller's baseline,
+    # read one planner tick ago — not against a second read
+    # after a wait.
+    now = _guarded(
         "is_blocking:tick_after", paused_read, client,
         lambda: collect(client, sections=("status",)))
-    tick_after = ((after.get("status") or {}).get("year_tick"))
-    if not was_paused:
-        _guarded("is_blocking:restore", set_paused, client, False)
-    blocked = (tick_before is not None and tick_after is not None
-               and tick_after <= tick_before)
+    tick_after = absolute_tick_from_status(
+        (now.get("status") if isinstance(now, dict) else None))
+    if baseline is None:
+        blocked = True
+        reason = (f"{reason}; no prior tick to compare (first "
+                  f"sighting — assumed blocked, no unpause probe)")
+    elif tick_after is None:
+        blocked = False
+        reason = (f"{reason}; game tick unreadable — cannot prove "
+                  f"the clock blocked")
+    else:
+        blocked = tick_after <= baseline
     return {"focus": focus, "kind": kind, "dismissable": dismissable,
-            "reason": reason, "tick_before": tick_before,
+            "reason": reason, "tick_before": baseline,
             "tick_after": tick_after, "blocked": blocked}
 
 
@@ -278,9 +323,17 @@ def journal_detail(audit: dict[str, Any]) -> str:
     """
     if not isinstance(audit, dict):
         return "dialog dismissed (unreadable audit)"
+    # VG-36c: removed is tri-state — True (gone), False (dismiss
+    # refused), None (marked, removal verified next tick). A None
+    # on a dismissed screen reads as pending, not as unknown.
+    removed = audit.get("removed")
+    if removed is None and audit.get("dismissed") is True:
+        removed_s: Any = "pending (verified next tick)"
+    else:
+        removed_s = removed
     base = (f"{audit.get('focus')} -> {audit.get('focus_after')} "
             f"(dismissed={audit.get('dismissed')}, "
-            f"removed={audit.get('removed')})")
+            f"removed={removed_s})")
     tv = audit.get("textviewer")
     if not isinstance(tv, dict) or not tv.get("ok"):
         return base
@@ -301,15 +354,21 @@ def journal_detail(audit: dict[str, Any]) -> str:
 
 
 def dismiss_current(client: DFHackClient) -> dict[str, Any]:
-    """Dismiss the current viewscreen programmatically.
+    """Dismiss the current viewscreen programmatically. (VG-36c:
+    no unpause.)
 
-    Uses ``dfhack.screen.dismiss`` on the topmost viewscreen, verifies
-    with ``isDismissed``, then lets the game enter its event loop
-    (a short unpause-and-repause) so the removal takes effect, and
-    re-reads the focus. Returns an audit dict: focus_before,
-    focus_after, dismissed (bool), and the screen that was cleared.
-    Raises on a transport failure; returns dismissed False (not an
-    exception) when the screen refuses the dismiss mark.
+    Uses ``dfhack.screen.dismiss`` on the topmost viewscreen,
+    verifies with ``isDismissed``, and re-reads the focus. It does
+    NOT unpause the game: the removal happens when the game enters
+    its event loop, which is the planner tick's end (the daemon's
+    normal tick-end unpause) — so the removal is verified on the
+    NEXT planner tick, not here. The audit's ``removed`` is
+    tri-state: True when the screen is already gone at the
+    re-read, False when the dismiss was refused, None when the
+    screen was marked dismissed but is still up at the re-read
+    (the expected case — removal pending, verified next tick).
+    ``dismissed`` False is the only failure (not an exception);
+    a transport failure raises.
 
     VG-14 (LP-17/LP-23): when the screen is a textviewer, its
     content is read FIRST (read_textviewer) and attached as
@@ -320,8 +379,6 @@ def dismiss_current(client: DFHackClient) -> dict[str, Any]:
     and the dismiss proceeds.
     """
     from pathlib import Path
-
-    from .actions import get_paused, set_paused
 
     focus_before = _guarded("dismiss:focus_before", current_focus, client)
     # VG-14: capture before dismiss — after dismiss the screen
@@ -359,18 +416,24 @@ dfh_print(out)
     result = _guarded("dismiss:dismiss_lua", client.run_lua_json,
                       code, timeout=15.0)
     dismissed = bool(result.get("is_dismissed"))
-    # The removal happens when the game enters its event loop.
-    was_paused = _guarded("dismiss:pause_state", get_paused, client)
-    if was_paused:
-        _guarded("dismiss:unpause", set_paused, client, False)
-        time.sleep(1.0)
-        _guarded("dismiss:repause", set_paused, client, True)
-    time.sleep(0.5)
+    # VG-36c: NO unpause-and-repause here — that window is what
+    # crash 6 died in (dismiss:focus_after, 2026-11-30). The
+    # removal lands when the game next enters its event loop
+    # (the tick-end unpause); the re-read below is expected to
+    # still show the old screen, and that is pending, not a
+    # failure. The pause state is untouched: no set_paused call
+    # is made anywhere in this function.
     focus_after = _guarded("dismiss:focus_after", current_focus, client)
+    if not dismissed:
+        removed: Optional[bool] = False
+    elif focus_after is not None and focus_after != focus_before:
+        removed = True
+    else:
+        removed = None
     audit: dict[str, Any] = {
         "focus_before": focus_before, "focus_after": focus_after,
         "dismissed": dismissed, "screen": result.get("vs"),
-        "removed": focus_after != focus_before}
+        "removed": removed}
     if textviewer is not None:
         audit["textviewer"] = textviewer
     return audit
@@ -415,7 +478,7 @@ def resolve_topicmeeting(client: DFHackClient) -> dict[str, Any]:
 
 
 def advance(client: DFHackClient, *, max_rounds: int = 5,
-            wait_s: float = 2.0,
+            prev_tick: Optional[int] = None,
             caravan: dict[str, Any] | None = None,
             has_depot: bool = False,
             leader_available: bool = False) -> dict[str, Any]:
@@ -425,6 +488,21 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
     blocking screen is present, dismiss it programmatically (per the
     allowlist) and re-check. Names the last blocking screen in a
     zero-tick failure instead of timing out quietly.
+
+    VG-36c (no unpause): ``is_blocking`` compares the game tick
+    across planner ticks (``prev_tick`` — the tick the previous
+    planner tick read, supplied by the caller; None on a first
+    sighting, which is assumed blocked) instead of unpausing for
+    2 s, and ``dismiss_current`` marks the screen for removal
+    WITHOUT unpausing to force the event loop. The removal is
+    therefore verified on the NEXT planner tick, not in this call:
+    a dismiss that marks the screen but leaves it still up
+    returns ``ok`` False with ``dismiss_pending`` True — the
+    caller must still let the game run (the daemon's tick-end
+    unpause) so the removal lands, and must NOT act through the
+    dialog this tick. A dismiss that is refused (dismissed False)
+    is a failure as before. ``prev_tick`` is threaded through to
+    every ``is_blocking`` call in this advance.
 
     ``caravan`` is the at-depot caravan (a
     ``trade_screen.describe_caravan`` result) from the most recent
@@ -441,7 +519,11 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
     ``liaison`` (the meeting summary + recommendation) and the tick
     is skipped — the meeting stays up until a human acts on it (or
     a future agreement action lands); it is never auto-ended when
-    there is an agreement to gain.
+    there is an agreement to gain. A resolved meeting also returns
+    ``dismiss_pending`` True: the bye textviewer it produces
+    appears only once the game runs its event loop, i.e. next
+    tick — the advance must not loop re-resolving the same
+    meeting inside this call.
 
     Returns a dict: ok (bool), cleared (list of audit dicts, one per
     screen dismissed — a dismissed textviewer carries its captured
@@ -455,7 +537,10 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
     when a dismiss did not remove the screen within ``max_rounds`` rounds. A refused trade
     screen also carries ``trade_state`` (the named state) and
     ``trade_route`` (the route_for decision: action + reason). A
-    surfaced liaison meeting also carries ``liaison``.
+    surfaced liaison meeting also carries ``liaison``. Every return
+    carries ``tick`` — the freshest game tick ``is_blocking`` read
+    in this call (None when no tick was read) — so the caller can
+    store it as the next tick's ``prev_tick`` baseline.
 
     VG-36d: an RPC failure inside is_blocking or dismiss_current
     raises AdvanceStepError naming the exact inner call that died
@@ -463,29 +548,40 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
     journals the step instead of the advance as a whole.
     """
     cleared: list[dict[str, Any]] = []
+    # The freshest tick is_blocking read in this call (None until
+    # the first check): threaded into every return as "tick" so
+    # the caller can store it as the next tick's prev_tick.
+    last_tick: Optional[int] = None
     # LP-16 hook: set only when an export_region dismiss actually
     # clears the screen (dismissed and removed). The daemon reads
     # this flag to stop the loop cleanly on game over; this module
     # never stops anything itself.
     game_over = False
     for _ in range(max_rounds):
-        check = is_blocking(client, wait_s=wait_s)
+        check = is_blocking(client, prev_tick=prev_tick)
+        tick = check.get("tick_after")
+        if isinstance(tick, int) and not isinstance(tick, bool):
+            last_tick = tick
         if not check.get("blocked"):
             return {"ok": True, "cleared": cleared, "blocked_by": None,
                     "reason": "clock advancing; no blocking modal",
-                    "game_over": game_over}
+                    "game_over": game_over, "tick": last_tick}
         focus = check.get("focus")
         kind = check.get("kind")
         # A topicmeeting is not dismissable by screen.dismiss, but
         # it IS resolvable: jump the dipscript to its farewell step
         # (resolve_topicmeeting, proven live 2026-11-27). The bye
         # textviewer that follows is an ordinary dismissable screen,
-        # cleared by the next round. BUT: when the fort has a depot
-        # and a leader, the meeting is SURFACED to the agent instead
-        # of auto-ended — the fort can use the trade agreement
-        # (TRADING.md §6). The meeting stays up until a human acts
-        # on it; it is never auto-ended when there is an agreement
-        # to gain.
+        # cleared by the next TICK (VG-36c: it appears only once the
+        # game runs its event loop, and the advance never unpauses
+        # — so a resolved meeting returns dismiss_pending and the
+        # caller lets the game run; looping here would re-resolve
+        # the same un-removed meeting every round). BUT: when the
+        # fort has a depot and a leader, the meeting is SURFACED
+        # to the agent instead of auto-ended — the fort can use
+        # the trade agreement (TRADING.md §6). The meeting stays
+        # up until a human acts on it; it is never auto-ended
+        # when there is an agreement to gain.
         if kind == "undismissable" and focus and focus.startswith("topicmeeting"):
             meeting = describe_liaison_meeting(
                 focus, has_depot=has_depot,
@@ -498,7 +594,7 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
                             f"{meeting.get('summary')}; the meeting "
                             f"stays up until a human acts on it"),
                         "game_over": game_over,
-                        "liaison": meeting}
+                        "liaison": meeting, "tick": last_tick}
             audit = resolve_topicmeeting(client)
             audit["focus"] = focus
             cleared.append(audit)
@@ -508,8 +604,14 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
                         "reason": (f"topicmeeting could not be resolved "
                                    f"programmatically: "
                                    f"{audit.get('reason') or audit.get('error')}"),
-                        "game_over": game_over}
-            continue
+                        "game_over": game_over, "tick": last_tick}
+            return {"ok": False, "cleared": cleared,
+                    "blocked_by": focus,
+                    "reason": ("liaison meeting resolved; the bye "
+                               "textviewer appears once the game "
+                               "runs — verified next tick"),
+                    "game_over": game_over, "dismiss_pending": True,
+                    "tick": last_tick}
         if kind != "dismissable":
             # R2-5: a refused trade screen is named, not just
             # refused by focus string. describe_trade_screen
@@ -523,7 +625,7 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
                 "reason": (f"blocking modal {focus!r} is {kind} "
                            f"({check.get('reason')}); refusing to "
                            f"dismiss — returning as a failure"),
-                "game_over": game_over}
+                "game_over": game_over, "tick": last_tick}
             if focus and is_trade_screen(focus):
                 route = route_for(focus, caravan=caravan)
                 result["trade_state"] = describe_trade_screen(
@@ -535,23 +637,43 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
         audit = dismiss_current(client)
         audit["focus"] = focus
         cleared.append(audit)
-        if not audit.get("dismissed") or not audit.get("removed"):
+        if not audit.get("dismissed") or audit.get("removed") is False:
             return {"ok": False, "cleared": cleared, "blocked_by": focus,
                     "reason": (f"dismiss of {focus!r} did not remove "
                                f"the screen (dismissed="
                                f"{audit.get('dismissed')}, removed="
                                f"{audit.get('removed')})"),
-                    "game_over": game_over}
+                    "game_over": game_over, "tick": last_tick}
+        if audit.get("removed") is None:
+            # VG-36c: the screen is marked for removal but still
+            # up — the removal lands only when the game enters
+            # its event loop (the tick-end unpause), so it is
+            # verified next tick, not here. Return now: looping
+            # would re-dismiss the same un-removed screen, and
+            # the caller must let the game run (dismiss_pending)
+            # instead of acting through the dialog this tick.
+            return {"ok": False, "cleared": cleared,
+                    "blocked_by": focus,
+                    "reason": (f"dismiss of {focus!r} marked for "
+                               f"removal; verified next tick "
+                               f"(no unpause — VG-36c)"),
+                    "game_over": game_over, "dismiss_pending": True,
+                    "tick": last_tick}
         # LP-16: a cleared export_region means the fort has fallen
         # and the game-over flow was dismissed. Flag it (only on a
         # successful clear — a failed dismiss is not a game over,
         # it is a stuck modal) so the caller can stop cleanly.
+        # (A pending removal is NOT a clear yet: game_over waits
+        # for the next tick's verification.)
         if focus and focus.startswith("export_region"):
             game_over = True
-    check = is_blocking(client, wait_s=wait_s)
+    check = is_blocking(client, prev_tick=prev_tick)
+    tick = check.get("tick_after")
+    if isinstance(tick, int) and not isinstance(tick, bool):
+        last_tick = tick
     return {"ok": not check.get("blocked"), "cleared": cleared,
             "blocked_by": check.get("focus") if check.get("blocked") else None,
-            "game_over": game_over,
+            "game_over": game_over, "tick": last_tick,
             "reason": ("clock still blocked after "
                        f"{max_rounds} dismiss rounds" if check.get("blocked")
                        else "clock advancing after dismiss rounds")}

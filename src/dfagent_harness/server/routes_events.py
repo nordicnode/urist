@@ -101,8 +101,11 @@ def advance(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str
     from .. import dialogs
     try:
         with ctx.rpc_lock:
-            res = dialogs.advance(ctx.client, max_rounds=3,
-                                 wait_s=2.0)
+            # VG-36c: no prev_tick baseline here (no stored tick
+            # across HTTP calls) — the advance assumes blocked on
+            # a first sighting, and a dismiss returns
+            # dismiss_pending (removal verified next tick).
+            res = dialogs.advance(ctx.client, max_rounds=3)
     except Exception as exc:  # noqa: BLE001
         _error(handler, 503, "RPC_ERROR",
                f"advance failed: {exc}")
@@ -114,7 +117,11 @@ def advance(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str
             ctx.daemon.journal.log_event(
                 "dialog_dismissed",
                 dialogs.journal_detail(audit))
-        if not res.get("ok") and res.get("blocked_by"):
+        # VG-36c: a pending dismiss is not a refusal — the screen
+        # is marked and its removal is verified next tick — so it
+        # journals no dialog_blocked row.
+        if (not res.get("ok") and res.get("blocked_by")
+                and not res.get("dismiss_pending")):
             ctx.daemon.journal.log_event(
                 "dialog_blocked",
                 f"advance refused {res.get('blocked_by')!r}: "

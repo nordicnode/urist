@@ -525,6 +525,13 @@ class Daemon:
         self.poller: Optional[EventPoller] = None
         self.planner: Optional[Planner] = None
         self.journal = Journal(self.state_dir / "journal.db")
+        # H8: read data/init/d_init.txt once at daemon start and
+        # journal AUTOSAVE/AUTOBACKUP, so a config mismatch is
+        # visible in the first minute of every daemon log instead
+        # of discovered after a crash (the 2026-11-30 migration
+        # left AUTOBACKUP:NO, so quicksave reported success while
+        # writing no dated backup). Warning only.
+        self._log_d_init_settings()
         # Milestone 5: the State Store (world.db) — the world
         # model's system of record, alongside journal.db. One
         # Store per daemon; the HTTP server reuses it (daemon.store).
@@ -986,8 +993,18 @@ class Daemon:
                     leader_available=bool(
                         trading_cache.get("leader_available")))
             except Exception as exc:  # noqa: BLE001 - retry next tick
-                print(f"dfh planner: dialog advance failed: {exc}",
-                      flush=True)
+                # VG-36b: the focus probe's value is the only clue
+                # to which screen DF was on when the advance died
+                # (2026-11-30: DF died twice at the START of a
+                # planner tick, during this advance, and the
+                # unlogged focus left the crash unnamed). Log it
+                # in the print line AND journal it — the tick is
+                # still skipped and retried next tick.
+                print(f"dfh planner: dialog advance failed (focus "
+                      f"{focus!r}): {exc}", flush=True)
+                self.journal.log_event(
+                    "dialog_advance_failed",
+                    f"focus {focus!r}: {exc}")
                 return
             for audit in res.get("cleared") or []:
                 # VG-14: the journal line carries the captured
@@ -2966,6 +2983,36 @@ class Daemon:
                         {"goal_id": goal["id"], "name": goal["name"]},
                         source="daemon"))
 
+    def _log_d_init_settings(self) -> None:
+        """H8: read ``data/init/d_init.txt`` once at daemon start
+        and journal the AUTOSAVE/AUTOBACKUP settings, so a config
+        mismatch is visible in the first minute of every daemon
+        log instead of discovered after a crash. Warning only:
+        the save itself is unchanged. A missing/unreadable file
+        or one with neither setting logs nothing."""
+        path = self.df_dir / "data" / "init" / "d_init.txt"
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        settings: dict[str, str] = {}
+        for line in text.splitlines():
+            m = re.match(r"\[(AUTOSAVE|AUTOBACKUP):([^\]]+)\]",
+                         line.strip())
+            if m:
+                settings[m.group(1)] = m.group(2).strip()
+        if not settings:
+            return
+        autosave = settings.get("AUTOSAVE", "unknown")
+        autobackup = settings.get("AUTOBACKUP", "unknown")
+        detail = (f"AUTOSAVE={autosave} AUTOBACKUP={autobackup} "
+                  f"({path})")
+        if autobackup != "YES":
+            detail += (" — WARNING: AUTOBACKUP is not YES, so "
+                       "quicksave writes no dated backup")
+        self.journal.log_event("d_init_settings", detail)
+        print(f"dfh daemon: d_init {detail}", flush=True)
+
     def _quicksave_if_due(self, force: bool = False) -> None:
         now = time.time()
         if not force and now - self._last_quicksave < \
@@ -3025,7 +3072,14 @@ class Daemon:
         # the reads-while-running pattern the repo documents as a
         # run-killer. `saved` is bound before the try so the publish
         # below can never read an unbound name.
+        # H8: the two success signals are tracked separately so
+        # the failure log can tell them apart — a save that
+        # advanced world.sav but wrote no dated backup (e.g.
+        # AUTOBACKUP:NO) is a different failure from a save that
+        # did not process at all.
         saved = False
+        new_backup = False
+        sav_advanced = False
         try:
             with self.lock:
                 set_paused(self.client, False)
@@ -3037,8 +3091,11 @@ class Daemon:
                                    and p.name.startswith(save_dir)}
                     after_mtime = (save_path.stat().st_mtime
                                    if save_path.exists() else 0.0)
-                    if (now_backups - before_backups) or \
-                            after_mtime > before_mtime:
+                    if now_backups - before_backups:
+                        new_backup = True
+                    if after_mtime > before_mtime:
+                        sav_advanced = True
+                    if new_backup or sav_advanced:
                         saved = True
                         break
         finally:
@@ -3052,11 +3109,22 @@ class Daemon:
                 "save", "info", {"saved": saved},
                 source="daemon"))
         if not saved:
+            # H8: loud failure — neither signal appeared, so the
+            # save did not process at all (the 2026-11-30
+            # AUTOBACKUP:NO config reported success here).
+            self.journal.log_event(
+                "daemon_error",
+                f"QUICKSAVE FAILED: no new {save_dir} backup "
+                "appeared and world.sav did not advance — the save "
+                "did not process; the game was re-paused. Check "
+                "AUTOBACKUP in data/init/d_init.txt (AUTOBACKUP:NO "
+                "means no dated backup is ever written)")
+        elif not new_backup:
             self.journal.log_event(
                 "daemon_error",
                 f"quicksave finished but no new {save_dir} backup "
-                "appeared and world.sav did not advance — the save "
-                "may not have processed; the game was re-paused")
+                "appeared (world.sav advanced) — dated backups "
+                "are off; check AUTOBACKUP in data/init/d_init.txt")
 
     # -- composed tasks --------------------------------------------------
     def _run_farm_task(self, state: dict[str, Any], started: float,

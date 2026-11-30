@@ -168,6 +168,9 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     # engraving is DETAIL (unit_labors, "stone detailing").
     ("ConstructSlab", None): "MASON",
     ("EngraveSlab", None): "DETAIL",
+    # LP-26: a stone craft. STONECRAFT (job_skills) -> STONE_CRAFT
+    # (unit_labors, "stone crafting").
+    ("MakeCrafts", None): "STONE_CRAFT",
     # LEVER-1 wiring: a PullLever job is worked by a dwarf with
     # the PULL_LEVER labor (a real unit_labor in the fixture).
     ("PullLever", None): "PULL_LEVER",
@@ -207,6 +210,8 @@ _REACTION_WORKSHOP: dict[str, str] = {
 _TYPE_WORKSHOP: dict[str, str] = {
     "PrepareMeal": "Kitchen",
     "MakeBarrel": "Carpenters",
+    # LP-26: a stone craft runs at the craftsdwarf's workshop.
+    "MakeCrafts": "Craftsdwarfs",
 }
 
 #: Job -> its material needs, as (stock key, per job, label).
@@ -245,6 +250,8 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     # engrave on items_by_type SLAB > 0 instead).
     ("ConstructSlab", None): [("stone_units", 1, "1 stone")],
     ("EngraveSlab", None): [("SLAB", 1, "1 slab in stock")],
+    # LP-26: a stone craft takes 1 stone (materials.make_craft).
+    ("MakeCrafts", None): [("stone_units", 1, "1 stone")],
     # LEVER-1 wiring: a pull needs no materials.
     ("PullLever", None): [],
 }

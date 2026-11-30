@@ -456,7 +456,8 @@ class TestTablesGrounded(unittest.TestCase):
 
         skill_to_labor = {"BREWING": "BREWER", "CARPENTRY": "CARPENTER",
                           "COOK": "COOK", "MASONRY": "MASON",
-                          "DETAILSTONE": "DETAIL"}
+                          "DETAILSTONE": "DETAIL",
+                          "STONECRAFT": "STONE_CRAFT"}
         for _name, spec in JOB_SPECS.items():
             reaction = spec.get("reaction_name")
             skill = spec.get("skill")
@@ -475,7 +476,8 @@ class TestTablesGrounded(unittest.TestCase):
             if reaction is None:
                 # Plain job (cook): keyed by type.
                 job_type = {115: "PrepareMeal", 209: "ConstructSlab",
-                            210: "EngraveSlab"}.get(spec["job_type"])
+                            210: "EngraveSlab",
+                            83: "MakeCrafts"}.get(spec["job_type"])
                 got = suspended_job._JOB_LABOR.get((job_type, None))
             else:
                 got = suspended_job._JOB_LABOR.get(
@@ -493,6 +495,7 @@ class TestTablesGrounded(unittest.TestCase):
             if reaction is None:
                 job_type = {115: "PrepareMeal", 209: "ConstructSlab",
                             210: "EngraveSlab",
+                            83: "MakeCrafts",
                             149: "PullLever"}.get(spec["job_type"])
                 mine = suspended_job._JOB_MATERIALS.get((job_type, None))
             else:

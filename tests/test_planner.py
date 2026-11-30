@@ -2541,6 +2541,116 @@ class DecideEatBoundaryTests(unittest.TestCase):
              if d.action == "resume_job"], [])
 
 
+class DecideStressReliefTests(unittest.TestCase):
+    """LP-26 rules 1f/1g through decide(): a citizen whose
+    CraftObject / EatGoodMeal need is deeply unmet gets the
+    relief — workshop build, relief-labor toggle, one craft /
+    one meal batch — at priority 4, needs domain."""
+
+    def _relief_state(self, craft_focus=-70330, meal_focus=-28132,
+                      category=0, labors=None, stone=0, jobs=None):
+        state = _eat_state(hunger=1019, job=None, jobs=jobs,
+                           sole=True)
+        citizen = state["units"]["citizens"][0]
+        citizen["stress"] = {"level": 100000, "category": category}
+        citizen["labors"] = list(labors) if labors is not None \
+            else ["BREWER", "HERBALIST", "MINE", "PLANT"]
+        for need in citizen["needs"]:
+            if need["need"] == "CraftObject":
+                need["focus"] = craft_focus
+            elif need["need"] == "EatGoodMeal":
+                need["focus"] = meal_focus
+        _set_stock(state, stone_units=stone)
+        return state
+
+    def _relief(self, state, **kw):
+        return [d for d in decide(state, manager=True,
+                                  sites=_sites(), **kw)
+                if d.goal_key.startswith("needs:craft")
+                or d.goal_key.startswith("needs:meal")
+                or d.goal_key.startswith("labor:STONE_CRAFT")
+                or d.goal_key.startswith("labor:COOK")
+                # The relief meal shares the survival cook's key.
+                or d.goal_key == "food:cook"]
+
+    def test_builds_craftsdwarf_workshop_from_wood(self):
+        # Live fort shape: stone 0, wood 3 (fixture) — the
+        # workshop builds from wood; the craft itself waits
+        # on stone.
+        state = self._relief_state()
+        got = self._relief(state)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].action, "build_workshop")
+        self.assertEqual(got[0].kwargs,
+                         {"kind": "craftsdwarf",
+                          "pos": [97, 96, 175]})
+        self.assertEqual(got[0].priority, 4)
+        self.assertEqual(got[0].domain, "needs")
+        self.assertEqual(got[0].goal_key, "needs:craft:workshop")
+
+    def test_enables_stone_craft_on_breaking_dwarf(self):
+        state = self._relief_state()
+        _add_building(state, "Workshop", "Craftsdwarfs", bid=21)
+        got = self._relief(state)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].action, "labor_toggle")
+        self.assertEqual(got[0].kwargs,
+                         {"unit": 15196, "labor": "STONE_CRAFT",
+                          "on": True})
+        self.assertEqual(got[0].goal_key, "labor:STONE_CRAFT:15196")
+
+    def test_queues_craft_when_workshop_and_labor(self):
+        state = self._relief_state(
+            stone=3, labors=["BREWER", "STONE_CRAFT"])
+        _add_building(state, "Workshop", "Craftsdwarfs", bid=21)
+        got = self._relief(state)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].action, "queue_job")
+        self.assertEqual(got[0].kwargs,
+                         {"building_id": 21, "job": "make_craft",
+                          "count": 1})
+        self.assertEqual(got[0].goal_key, "needs:craft")
+
+    def test_enables_cook_on_breaking_dwarf(self):
+        state = self._relief_state()
+        _add_building(state, "Workshop", "Kitchen", bid=12)
+        got = self._relief(state)
+        # The craft build also fires (no craftsdwarf workshop):
+        # the cook toggle is the second relief decision.
+        toggles = [d for d in got if d.action == "labor_toggle"]
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs,
+                         {"unit": 15196, "labor": "COOK",
+                          "on": True})
+        self.assertEqual(toggles[0].goal_key, "labor:COOK:15196")
+
+    def test_queues_meal_when_kitchen_and_cook(self):
+        state = self._relief_state(labors=["BREWER", "COOK"])
+        _add_building(state, "Workshop", "Kitchen", bid=12)
+        got = [d for d in self._relief(state)
+               if d.action == "queue_job"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].kwargs,
+                         {"building_id": 12, "job": "cook",
+                          "count": 2})
+        self.assertEqual(got[0].goal_key, "food:cook")
+
+    def test_silent_when_needs_not_deep(self):
+        # The unmodified fixture citizen (CraftObject -320,
+        # EatGoodMeal -64) gets no relief decision.
+        state = _eat_state(hunger=1019, job=None, sole=True)
+        self.assertEqual(self._relief(state), [])
+
+    def test_silent_when_last_dwarf_insane(self):
+        # An insane dwarf will not craft or eat — the slab route
+        # (4a) remains the lever, not relief.
+        state = self._relief_state()
+        citizen = state["units"]["citizens"][0]
+        citizen["mood"] = 7
+        citizen["mood_name"] = "Berserk"
+        self.assertEqual(self._relief(state), [])
+
+
 class PlannerEatSuspensionTests(unittest.TestCase):
     """VG-23 Planner state: the eat-suspended map (unit -> job)
     is recorded on a successful suspend, cleared on a successful

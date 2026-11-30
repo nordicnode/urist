@@ -14,6 +14,7 @@ every 30 s, max 2 actions, every decision journalled with its reason
 | 2 | threat | hostile 6–15 tiles: watch (log only) |
 | 2 | nobles | appoint a manager (required — manager orders are never worked without one) |
 | 3 | needs | drink/food low (warn level): brew / cook to top up |
+| 4 | needs | stress relief (LP-26): craft / cooked meal when a need is deeply unmet |
 | 4 | production | carpenter, kitchen, beds (make or place), barrels |
 | 5 | expansion | dig down for stone, food stockpile, farm plot |
 
@@ -88,6 +89,42 @@ that could unblock it.
   naming the dwarf and the kinds. There is no hospital yet, so the
   decision is a log + a pointer to drink/food (the usual cause).
 
+### Needs: stress relief (LP-26)
+- When a citizen's CraftObject or EatGoodMeal need is deeply unmet
+  (focus ≤ −20000 — live Logem: CraftObject −70330, EatGoodMeal
+  −28132), rules 1f/1g fire one relief step at a time, priority 4,
+  domain `needs` (`src/dfagent_harness/stress_relief.py`, pure):
+  build the craftsdwarf's workshop (stone or wood; first free
+  workshop site, same claim dance as the slab rule), enable the
+  relief labor (STONE_CRAFT / COOK) on the neediest dwarf lacking
+  it, then queue one stone craft (`make_craft`, job MakeCrafts) /
+  cook 2 meals. Guards: one job at a time (a queued MakeCrafts /
+  PrepareMeal suppresses the queue step), the craft gates on
+  stone ≥ 1, the meal gates on ≥ 2 distinct food stacks, and the
+  kitchen is NOT built here — the production rule owns kitchen
+  builds (stone-gated). The meal shares goal key `food:cook` with
+  the survival cook rules (same action, same cause on failure).
+  Gated on the last dwarf not being insane (an insane dwarf will
+  not craft or eat; the slab route remains the lever there).
+- The labor steps are the STRESS.md §2.5 relief exception: a
+  category-0 dwarf is normally excluded from ALL labor candidacy,
+  but STONE_CRAFT / COOK are relief labors — the labor IS the
+  relief, and the sole citizen could otherwise never work the job.
+  Scoped to exactly these two labors, only when the matching need
+  is deeply unmet. The dig gate and rules 1b/1c are unchanged.
+- Honest limit: this is breakdown prevention, not a cure. The DF
+  wiki Stress page says recovery takes in-game YEARS even under
+  ideal conditions, and lists "being unable to craft an item" /
+  "not having decent meals" under "Things that didn't matter" for
+  long-term memory — the relief targets short-term focus (live:
+  drinking/sleeping/eating each shaved a few points). The fastest
+  turnaround, the therapy squad, has no route (see below).
+  UNVERIFIED live: whether a bare MakeCrafts job (no material in
+  the job) is claimable by a dwarf — the cook precedent does not
+  transfer, because PrepareMeal self-selects ingredients while a
+  craft names its material in the UI; if the job sits unclaimed,
+  the follow-up is explicit material job_items in `act_job.lua`.
+
 ### Threats
 - Hostile distance is Chebyshev distance from the nearest hostile to
   the nearest citizen. ≤5 tiles: priority 1, pause the game, hold.
@@ -145,9 +182,9 @@ partial state.
 
 | Missing | Why / status |
 |---|---|
-| Military squads, training, stationing | Not implemented. Threat response is shelter-only (pause + hold). Creating a squad needs the `m` military screen via keystrokes; weapons/armor assignment needs a working equipment stock — both unprobed. Never send unarmed civilians at a threat. |
+| Military squads, training, stationing | Not implemented. Threat response is shelter-only (pause + hold). Creating a squad needs the `m` military screen via keystrokes; weapons/armor assignment needs a working equipment stock — both unprobed. Never send unarmed civilians at a threat. The "therapy squad" (LP-26: a squad scheduled to train with NO barracks, so the dwarf seeks to satisfy needs instead — the fastest stress turnaround per the DF wiki Stress page) has no route either: `military.py` ranks recruits and sizes squads only, orders are proposal-only, and no DFHack 0.47.05-r8 script creates a squad or writes a schedule. |
 | Hospital zone (beds, water, soap) | Not implemented. Hospital zones are UI-only (`i` menu); no verified path yet. Wounds heal on their own in the current fort (5 wounded → 0 over the window). |
-| Tavern / meeting area / temple | Not implemented. Zones are UI-only; stress is logged (distress) but not treated. |
+| Tavern / meeting area / temple | Not implemented. A meeting-area zone exists (`create_zone`, `meeting_area`) but it is only the footprint: a temple is a LOCATION created from a meeting-area zone via the locations menu, and no DFHack 0.47.05-r8 script creates a location (the `df.abstract_building_templest` struct is exposed in `symbols.xml`, but the zone→location link + deity dedication are unverified game internals — hand-building one is the same class of risk as the missing holder-ref crash). So PrayOrMeditate, the largest live deficit (−140660 ×2), has no route. Stress is logged (distress) and treated only by the LP-26 craft/meal relief rules. |
 | Farm-plot crop configuration | Placement only. Configuring crops needs the `q` menu on the plot; unprobed. A plot with no crop configured grows nothing. |
 | Fishing / hunting | Not implemented. Gathering covers the same need (raw plants) with a verified path. |
 | Bookkeeper / broker appointment | Not implemented. Manager first (it gates all manager orders); the other two use the same `n`-screen path and are a small follow-up. |

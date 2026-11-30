@@ -240,6 +240,11 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         # no empty_barrels key.
         "barrels": stocks.get("empty_barrels",
                               stocks.get("barrels")) or 0,
+        # LP-26: distinct food stacks (stocks.lua counts them) —
+        # the cooked-meal relief rule gates on the cook fail-fast
+        # floor (2 stacks per meal); a missing key reads as 0,
+        # never as "enough".
+        "food_stacks": stocks.get("food_stacks") or 0,
         "buildings": buildings.get("list") or [],
         "building_summary": {e.get("type"): e.get("count") or 0
                              for e in buildings.get("summary") or []},
@@ -1074,6 +1079,52 @@ def decide(state: dict[str, Any],
                 _eb["priority"], _eb["domain"], _eb["decision"],
                 _eb["reason"], _eb["action"], _eb["kwargs"],
                 goal_key=_eb["goal_key"]))
+
+    # -- 1f/1g. Stress relief: craft + cooked meal (LP-26) ---------
+    # A citizen whose CraftObject / EatGoodMeal need is deeply
+    # unmet (focus <= -20000 — live Logem: -70330 / -28132) gets
+    # the relief, one step at a time: build the craftsdwarf's
+    # workshop, enable the relief labor, queue one craft / one
+    # meal batch. Priority 4 (production urgency, needs domain):
+    # below the survival rules (1-3) and the slab make/engrave
+    # (3) — the battering ghost is the proximate trigger, the
+    # craft/meal is the slow relief — and the steps gate on the
+    # need, the workshop, the labor, the material, and an empty
+    # queue, so a tick with no deeply unmet need stays silent.
+    # The labor steps are the STRESS.md §2.5 relief exception:
+    # STONE_CRAFT / COOK on a category-0 dwarf, because the
+    # labor IS the relief and the sole citizen could otherwise
+    # never work the job. Gated on not-_last_dwarf_insane like
+    # rules 2/2b: an insane dwarf will not craft or eat, and the
+    # slab route (4a) remains the lever there.
+    if not _last_dwarf_insane:
+        from .stress_relief import cook_step as _cook_step_fn
+        from .stress_relief import craft_step as _craft_step_fn
+        for _relief in (_craft_step_fn(s, workshop_sites),
+                        _cook_step_fn(s)):
+            if _relief is None:
+                continue
+            _relief_kwargs = dict(_relief["kwargs"])
+            if _relief["action"] == "build_workshop":
+                # Same site claim as rule 4a: the first workshop
+                # site no earlier rule claimed this tick. No
+                # site, no build.
+                _claimed = {tuple(d.kwargs["pos"])
+                            for d in decisions
+                            if d.action == "build_workshop"
+                            and isinstance(d.kwargs.get("pos"),
+                                          (list, tuple))
+                            and len(d.kwargs["pos"]) == 3}
+                _free = [w for w in workshop_sites
+                         if tuple(w) not in _claimed]
+                if not _free:
+                    continue
+                _relief_kwargs["pos"] = list(_free[0])
+            decisions.append(Decision(
+                _relief["priority"], _relief["domain"],
+                _relief["decision"], _relief["reason"],
+                _relief["action"], _relief_kwargs,
+                goal_key=_relief["goal_key"]))
 
     # -- 2. Survival: drink --------------------------------------------
     # VG-14: gated on not-_last_dwarf_insane (1d2 above) — brewing

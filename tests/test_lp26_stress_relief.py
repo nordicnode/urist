@@ -1,0 +1,319 @@
+"""Offline tests for the LP-26 stress relief (stress_relief.py).
+
+No game needed. Live grounding: Logem Uzolònul, sole citizen,
+stress 100000 category 0, CraftObject focus -70330, EatGoodMeal
+focus -28132 (coordinator-verified 2026-11-30, tick 158427).
+Pinned enum facts: job_types[83] MakeCrafts, unit_labors has
+STONE_CRAFT, workshop_types has Craftsdwarfs (verified against
+tests/fixtures/runtime-enums-0.47.05-r8.json).
+"""
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from dfagent_harness import materials  # noqa: E402
+from dfagent_harness.actions import JOB_SPECS, WORKSHOP_CATALOG  # noqa: E402
+from dfagent_harness.stress_relief import (  # noqa: E402
+    CRAFT_JOB,
+    CRAFT_NEED,
+    CRAFT_WORKSHOP_SUBTYPE,
+    MEAL_NEED,
+    NEED_FOCUS_DEEP,
+    cook_step,
+    craft_step,
+    worst_need_focus,
+)
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+LOGEM = {
+    "id": 5073, "name": "Logem Uzolònul", "profession": "Farmer",
+    "stress": {"level": 100000, "category": 0},
+    "labors": ["BREWER", "HERBALIST", "MINE", "PLANT"],
+    "needs": [
+        {"need": "CraftObject", "level": 5, "focus": -70330},
+        {"need": "EatGoodMeal", "level": 5, "focus": -28132},
+        {"need": "PrayOrMeditate", "level": 10, "focus": -140660},
+        {"need": "Socialize", "level": 1, "focus": -6292},
+    ],
+}
+
+
+def _citizen(**over):
+    c = json.loads(json.dumps(LOGEM))
+    c.update(over)
+    return c
+
+
+def _summary(citizens, stone=0, wood=85, buildings=None, jobs=None,
+             food_stacks=9):
+    return {
+        "stone": stone, "wood": wood,
+        "buildings": buildings if buildings is not None else [],
+        "jobs": jobs if jobs is not None else [],
+        "citizen_list": citizens,
+        "food_stacks": food_stacks,
+    }
+
+
+def _workshop(bid, subtype):
+    return {"id": bid, "type": "Workshop", "subtype": subtype,
+            "x1": 90, "y1": 90, "x2": 92, "y2": 92, "z": 174}
+
+
+class TestPinnedEnums(unittest.TestCase):
+    def test_make_craft_indices(self):
+        enums = json.loads(
+            (FIXTURES / "runtime-enums-0.47.05-r8.json").read_text())
+        self.assertEqual(enums["job_types"][83], "MakeCrafts")
+        self.assertIn("STONE_CRAFT", enums["unit_labors"])
+        self.assertIn("Craftsdwarfs", enums["workshop_types"])
+        self.assertEqual(JOB_SPECS["make_craft"]["job_type"], 83)
+        self.assertIsNone(JOB_SPECS["make_craft"]["reaction_name"])
+        self.assertEqual(JOB_SPECS["make_craft"]["skill"], "STONECRAFT")
+        self.assertEqual(WORKSHOP_CATALOG["craftsdwarf"]["subtype"],
+                         "Craftsdwarfs")
+        self.assertEqual(WORKSHOP_CATALOG["craftsdwarf"]["materials"],
+                         ["BOULDER", "WOOD"])
+        self.assertEqual(CRAFT_JOB, "make_craft")
+        self.assertEqual(CRAFT_WORKSHOP_SUBTYPE, "Craftsdwarfs")
+
+    def test_make_craft_materials(self):
+        reqs = materials.JOB_MATERIALS["make_craft"]
+        self.assertEqual(len(reqs), 1)
+        self.assertEqual(reqs[0]["stock"], "stone_units")
+        self.assertEqual(reqs[0]["per_job"], 1)
+        # The craftsdwarf's workshop builds from stone OR wood
+        # (same shape as the still): covered by either.
+        self.assertEqual(
+            materials.check_workshop(
+                "craftsdwarf", {"stone_units": 1, "wood_units": 0}),
+            [])
+        self.assertEqual(
+            materials.check_workshop(
+                "craftsdwarf", {"stone_units": 0, "wood_units": 1}),
+            [])
+        self.assertNotEqual(
+            materials.check_workshop(
+                "craftsdwarf", {"stone_units": 0, "wood_units": 0}),
+            [])
+
+
+class TestWorstNeedFocus(unittest.TestCase):
+    def test_live_logem_shape(self):
+        focus, citizen = worst_need_focus([_citizen()], CRAFT_NEED)
+        self.assertEqual(focus, -70330)
+        self.assertEqual(citizen["id"], 5073)
+        focus, _ = worst_need_focus([_citizen()], MEAL_NEED)
+        self.assertEqual(focus, -28132)
+
+    def test_deepest_across_citizens(self):
+        mild = _citizen(id=1, needs=[
+            {"need": "CraftObject", "level": 1, "focus": -25000}])
+        deep = _citizen(id=2, needs=[
+            {"need": "CraftObject", "level": 1, "focus": -80000}])
+        focus, citizen = worst_need_focus([mild, deep], CRAFT_NEED)
+        self.assertEqual((focus, citizen["id"]), (-80000, 2))
+
+    def test_no_such_need_is_none(self):
+        self.assertEqual(
+            worst_need_focus([_citizen()], "BeWithFamily"), (None, None))
+        self.assertEqual(worst_need_focus([], CRAFT_NEED), (None, None))
+
+    def test_malformed_input_table(self):
+        cases = [
+            (None, CRAFT_NEED),
+            ("not a list", CRAFT_NEED),
+            ([None], CRAFT_NEED),
+            ([{"needs": "not a list"}], CRAFT_NEED),
+            ([{"needs": [{"need": "CraftObject"}]}], CRAFT_NEED),
+            ([{"needs": [{"need": "CraftObject", "focus": True}]}],
+             CRAFT_NEED),
+            ([{"needs": [{"need": "CraftObject", "focus": "low"}]}],
+             CRAFT_NEED),
+            ([{"needs": [{"need": 83, "focus": -99999}]}],
+             CRAFT_NEED),
+            ([_citizen()], None),
+            ([_citizen()], 83),
+            ([_citizen()], ""),
+        ]
+        for citizens, need in cases:
+            with self.subTest(citizens=citizens, need=need):
+                self.assertEqual(worst_need_focus(citizens, need),
+                                 (None, None))
+
+
+class TestCraftStep(unittest.TestCase):
+    def test_builds_workshop_from_wood_when_no_stone(self):
+        # Live fort: stone 0, wood 85 — the workshop itself can
+        # be wood, even though the craft needs stone.
+        step = craft_step(_summary([_citizen()]),
+                          [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "build_workshop")
+        self.assertEqual(step["kwargs"]["kind"], "craftsdwarf")
+        self.assertEqual(step["kwargs"]["pos"], [97, 96, 175])
+        self.assertEqual(step["goal_key"], "needs:craft:workshop")
+
+    def test_no_build_without_material_or_site(self):
+        self.assertIsNone(craft_step(
+            _summary([_citizen()], stone=0, wood=0), [(97, 96, 175)]))
+        self.assertIsNone(craft_step(_summary([_citizen()]), []))
+        self.assertIsNone(craft_step(_summary([_citizen()]), None))
+
+    def test_enables_relief_labor_on_breaking_dwarf(self):
+        # STRESS.md §2.5 exception: Logem is category 0 and the
+        # exclusion would make the rule dead code — the labor IS
+        # the relief, so he is the candidate.
+        step = craft_step(
+            _summary([_citizen()],
+                     buildings=[_workshop(21, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 5073, "labor": "STONE_CRAFT",
+                          "on": True})
+        self.assertEqual(step["goal_key"], "labor:STONE_CRAFT:5073")
+
+    def test_queues_craft_when_workshop_and_labor(self):
+        crafter = _citizen(labors=["BREWER", "STONE_CRAFT"])
+        step = craft_step(
+            _summary([crafter], stone=3,
+                     buildings=[_workshop(21, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "queue_job")
+        self.assertEqual(step["kwargs"],
+                         {"building_id": 21, "job": "make_craft",
+                          "count": 1})
+        self.assertEqual(step["goal_key"], "needs:craft")
+
+    def test_no_spam_while_craft_queued(self):
+        crafter = _citizen(labors=["BREWER", "STONE_CRAFT"])
+        jobs = [{"id": 99, "type": "MakeCrafts",
+                 "job_type": 83, "pos": [91, 91, 174]}]
+        self.assertIsNone(craft_step(
+            _summary([crafter], stone=3,
+                     buildings=[_workshop(21, "Craftsdwarfs")],
+                     jobs=jobs),
+            [(97, 96, 175)]))
+
+    def test_no_queue_without_stone(self):
+        crafter = _citizen(labors=["BREWER", "STONE_CRAFT"])
+        self.assertIsNone(craft_step(
+            _summary([crafter], stone=0,
+                     buildings=[_workshop(21, "Craftsdwarfs")]),
+            [(97, 96, 175)]))
+
+    def test_silent_when_need_not_deep(self):
+        mild = _citizen(needs=[
+            {"need": "CraftObject", "level": 1, "focus": -19999}])
+        self.assertIsNone(craft_step(_summary([mild]),
+                                     [(97, 96, 175)]))
+        content = _citizen(needs=[
+            {"need": "CraftObject", "level": 1, "focus": 100}])
+        self.assertIsNone(craft_step(_summary([content]),
+                                     [(97, 96, 175)]))
+
+    def test_threshold_is_inclusive(self):
+        edge = _citizen(needs=[
+            {"need": "CraftObject", "level": 1,
+             "focus": NEED_FOCUS_DEEP}])
+        step = craft_step(_summary([edge]), [(97, 96, 175)])
+        self.assertIsNotNone(step)
+
+    def test_neediest_lacking_labor_wins_toggle(self):
+        mild = _citizen(id=1, labors=["BREWER"], needs=[
+            {"need": "CraftObject", "level": 1, "focus": -25000}])
+        deep = _citizen(id=2, labors=["BREWER"], needs=[
+            {"need": "CraftObject", "level": 1, "focus": -80000}])
+        step = craft_step(
+            _summary([mild, deep],
+                     buildings=[_workshop(21, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"]["unit"], 2)
+
+    def test_holder_present_skips_toggle(self):
+        holder = _citizen(id=3, labors=["STONE_CRAFT"], needs=[
+            {"need": "CraftObject", "level": 1, "focus": -90000}])
+        step = craft_step(
+            _summary([holder], stone=3,
+                     buildings=[_workshop(21, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        # The holder exists, so no toggle: the queue step fires.
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "queue_job")
+
+    def test_malformed_summary_is_none(self):
+        for bad in (None, "state", [], {"citizen_list": "nope"}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(craft_step(bad, [(97, 96, 175)]))
+
+
+class TestCookStep(unittest.TestCase):
+    def test_enables_cook_on_breaking_dwarf(self):
+        step = cook_step(_summary(
+            [_citizen()], buildings=[_workshop(12, "Kitchen")]))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 5073, "labor": "COOK", "on": True})
+        self.assertEqual(step["goal_key"], "labor:COOK:5073")
+
+    def test_queues_meal_when_kitchen_and_cook(self):
+        cook = _citizen(labors=["BREWER", "COOK"])
+        step = cook_step(_summary(
+            [cook], buildings=[_workshop(12, "Kitchen")]))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "queue_job")
+        self.assertEqual(step["kwargs"],
+                         {"building_id": 12, "job": "cook",
+                          "count": 2})
+        # Shared with the survival cook rules: same action,
+        # same building, same cause on failure.
+        self.assertEqual(step["goal_key"], "food:cook")
+
+    def test_silent_without_kitchen(self):
+        # The production rule owns kitchen builds; the relief
+        # step does not duplicate the build.
+        self.assertIsNone(cook_step(_summary([_citizen()])))
+
+    def test_no_spam_while_meal_queued(self):
+        cook = _citizen(labors=["BREWER", "COOK"])
+        jobs = [{"id": 99, "type": "PrepareMeal",
+                 "job_type": 115, "pos": [91, 91, 174]}]
+        self.assertIsNone(cook_step(_summary(
+            [cook], buildings=[_workshop(12, "Kitchen")],
+            jobs=jobs)))
+
+    def test_needs_two_food_stacks(self):
+        cook = _citizen(labors=["BREWER", "COOK"])
+        self.assertIsNone(cook_step(_summary(
+            [cook], buildings=[_workshop(12, "Kitchen")],
+            food_stacks=1)))
+        step = cook_step(_summary(
+            [cook], buildings=[_workshop(12, "Kitchen")],
+            food_stacks=2))
+        self.assertIsNotNone(step)
+
+    def test_silent_when_need_not_deep(self):
+        mild = _citizen(needs=[
+            {"need": "EatGoodMeal", "level": 1, "focus": -19999}])
+        self.assertIsNone(cook_step(_summary(
+            [mild], buildings=[_workshop(12, "Kitchen")])))
+
+    def test_malformed_summary_is_none(self):
+        for bad in (None, "state", [], {"citizen_list": "nope"}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(cook_step(bad))
+
+
+if __name__ == "__main__":
+    unittest.main()

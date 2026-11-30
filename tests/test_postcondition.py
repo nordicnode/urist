@@ -489,6 +489,16 @@ class TestBuildFurniture(unittest.TestCase):
                      _state(), _state())
         self.assertEqual(out.outcome, UNVERIFIABLE)
 
+    def test_slab_that_appears_passes(self):
+        # LP-26 (c): the memorial placement is verifiable — Slab
+        # was missing from _FURNITURE_KINDS, so it read
+        # unverifiable.
+        slab = _building(13, "Slab", center=(100, 100, 175))
+        out = verify("build_furniture",
+                     {"kind": "Slab", "pos": [100, 100, 175]},
+                     _state(buildings=[]), _state(buildings=[slab]))
+        self.assertEqual(out.outcome, PASS)
+
 
 class TestCreateStockpile(unittest.TestCase):
     def test_stockpile_that_appears_passes(self):
@@ -786,6 +796,78 @@ class TestQueueJob(unittest.TestCase):
                      {"building_id": 8, "job": "smelt", "count": 1},
                      _state(), _state())
         self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_make_slab_passes_by_name(self):
+        # LP-13 / GLM T2f: the action-level spec these lacked.
+        before = _state(jobs=[])
+        after = _state(jobs=[_job(201, type="ConstructSlab",
+                                  job_type=209)])
+        out = verify("queue_job",
+                     {"building_id": 9, "job": "make_slab",
+                      "count": 1},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_engrave_slab_passes_by_name(self):
+        before = _state(jobs=[])
+        after = _state(jobs=[_job(202, type="EngraveSlab",
+                                  job_type=210)])
+        out = verify("queue_job",
+                     {"building_id": 9, "job": "engrave_slab",
+                      "count": 1},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_make_craft_passes_by_name(self):
+        # LP-26: the craft relief's queue step.
+        before = _state(jobs=[])
+        after = _state(jobs=[_job(203, type="MakeCrafts",
+                                  job_type=83)])
+        out = verify("queue_job",
+                     {"building_id": 21, "job": "make_craft",
+                      "count": 1},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_plain_job_wrong_name_fails_despite_number(self):
+        # The drift detector: a job carrying the fixture number
+        # (83) but the WRONG live name (MintCoins — what fixture
+        # 84 would be if the list shifted) is NOT a craft. A
+        # number-only match would pass this and hide the drift.
+        before = _state(jobs=[])
+        after = _state(jobs=[_job(203, type="MintCoins",
+                                  job_type=83)])
+        out = verify("queue_job",
+                     {"building_id": 21, "job": "make_craft",
+                      "count": 1},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("MakeCrafts", out.reason)
+
+    def test_cook_passes_by_name_despite_number(self):
+        # PrepareMeal is fixture 114 but live 115: a queued cook
+        # reading 115 must pass, and one reading the fixture
+        # number must pass too — the name is the match.
+        for number in (114, 115):
+            with self.subTest(number=number):
+                before = _state(jobs=[])
+                after = _state(jobs=[_job(204, type="PrepareMeal",
+                                          job_type=number)])
+                out = verify(
+                    "queue_job",
+                    {"building_id": 12, "job": "cook", "count": 1},
+                    before, after)
+                self.assertEqual(out.outcome, PASS)
+
+    def test_manager_order_names_plain_job(self):
+        # make_slab orders as ConstructSlab, not CustomReaction.
+        before = _state(manager_orders=[])
+        after = _state(manager_orders=[
+            _order("ConstructSlab", 1, 1)])
+        out = verify("manager_order_create",
+                     {"job_type": "make_slab", "amount": 1},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
 
 
 class TestTasks(unittest.TestCase):

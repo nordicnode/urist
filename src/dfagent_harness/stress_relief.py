@@ -32,24 +32,32 @@ eating each shaved a few points (100000 -> 99989 -> 99983 ->
 Relief-labor exception (read this before touching the toggle
 steps): stress.py / STRESS.md §2.1 EXCLUDES category-0 citizens
 from labor candidacy entirely — a breaking dwarf reads as idle
-and would otherwise sort first for every new labor. These two
-rules are the deliberate, narrow exception: STONE_CRAFT and
-COOK are RELIEF labors, not production labors. A craft / cooked
-meal can only satisfy its need when a dwarf works the job, and
-the job can only be worked by a dwarf holding the labor — with
-a sole citizen at category 0, the exclusion would make both
-rules dead code. The exception is scoped to exactly these two
-labors, only when the matching need is deeply unmet, one toggle
-per tick, and it does NOT re-enable general labor candidacy:
-rank_candidates is unchanged, the dig gate is unchanged, and
-rules 1b/1c still never toggle a production labor onto a
-category-0 dwarf. STRESS.md §2.5 records the amendment; the
-§4 live-proof bar ("no labor_toggle on Logem") is amended the
-same way. The risk is real and named: a breaking dwarf given a
-relief labor may spend lucid time crafting instead of eating or
-drinking — mitigations are the priority (4, below survival
-rules), one job at a time, and rule 1e, which still suspends
-his job when hunger crosses 30,000.
+and would otherwise sort first for every new labor. These rules
+are the deliberate, narrow exception: STONE_CRAFT and COOK are
+RELIEF labors, not production labors, and (VG-33) the
+CONSTRUCTION labor for the workshop's build material
+(CARPENTER for a wood build, MASON for a stone build) is a
+second, separate toggle, scoped to the workshop-build step
+only. A craft / cooked meal can only satisfy its need when a
+dwarf works the job, and the job can only be worked by a dwarf
+holding the labor — with a sole citizen at category 0, the
+exclusion would make both rules dead code; and the workshop
+itself can only be built by a dwarf holding the construction
+labor, so without the construction toggle the craft rule would
+stall at its first step (the build would fail fast under
+actions.build_workshop's VG-33 precondition). The exception is
+scoped to exactly these labors, only when the matching need is
+deeply unmet, one toggle per tick per rule, and it does NOT
+re-enable general labor candidacy: rank_candidates is
+unchanged, the dig gate is unchanged, and rules 1b/1c still
+never toggle a production labor onto a category-0 dwarf.
+STRESS.md §2.5 records the amendment; the §4 live-proof bar
+("no labor_toggle on Logem") is amended the same way. The risk
+is real and named: a breaking dwarf given a relief labor may
+spend lucid time crafting instead of eating or drinking —
+mitigations are the priority (4, below survival rules), one job
+at a time, and rule 1e, which still suspends his job when
+hunger crosses 30,000.
 
 Guards (no spam): each step fires at most one decision per
 tick, one job at a time (a MakeCrafts / PrepareMeal already
@@ -69,6 +77,7 @@ __all__ = [
     "NEED_FOCUS_DEEP",
     "CRAFT_LABOR",
     "COOK_LABOR",
+    "CONSTRUCTION_LABOR_BY_MATERIAL",
     "CRAFT_WORKSHOP_SUBTYPE",
     "CRAFT_JOB",
     "worst_need_focus",
@@ -93,6 +102,26 @@ NEED_FOCUS_DEEP = -20000
 #: docstring). Fixture unit_labors carries both tokens.
 CRAFT_LABOR = "STONE_CRAFT"
 COOK_LABOR = "COOK"
+
+#: Build material (the "stone" / "wood" name craft_step picks,
+#: stone first like the workshop catalog) -> the construction
+#: labor the workshop's ConstructBuilding job needs. The twin of
+#: actions.CONSTRUCTION_LABOR_BY_ITEM_TYPE (keyed there by
+#: df.item_type: BOULDER -> MASON, WOOD -> CARPENTER); the
+#: agreement test in tests/test_lp26_stress_relief.py pins the
+#: two maps together so they cannot drift apart silently.
+#: Grounding: DF wiki Building designer (mason for stone,
+#: carpenter for wood) + Workshop ("a dwarf with the appropriate
+#: labor enabled to build the workshop") + in-repo
+#: docs/CERAMICS.md §6.1 + live VG-33 (wood craftsdwarf's #22
+#: unworked 120 s, sole citizen holding neither labor). See
+#: INTEGRATION.md (VG-33) for the full grounding and the honest
+#: caveat (the live evidence is confounded by the dwarf's
+#: berserk state; the live-proof bar settles it).
+CONSTRUCTION_LABOR_BY_MATERIAL: dict[str, str] = {
+    "stone": "MASON",
+    "wood": "CARPENTER",
+}
 
 #: Workshop subtype for the craftsdwarf's workshop, as
 #: buildings.lua emits it (tostring(df.workshop_type[...]);
@@ -220,21 +249,28 @@ def craft_step(summary: Any, workshop_sites: Any
                ) -> Optional[dict[str, Any]]:
     """The single next craft-relief step, or None.
 
-    One step at a time: build the craftsdwarf's workshop ->
-    enable STONE_CRAFT on the neediest dwarf lacking it -> queue
-    one stone craft. ``summary`` is the planner _summary shape
-    (stone/wood levels, buildings, jobs, citizen_list);
+    One step at a time: enable the construction labor for the
+    build material (VG-33) -> build the craftsdwarf's workshop
+    -> enable STONE_CRAFT on the neediest dwarf lacking it ->
+    queue one stone craft. ``summary`` is the planner _summary
+    shape (stone/wood levels, buildings, jobs, citizen_list);
     ``workshop_sites`` is the area-derived site list — the
     build step carries sites[0] as a placeholder and the
     planner re-pins it to the first site no earlier rule
     claimed this tick (same convention as slab.next_slab_step).
-    The queue step gates on stone >= 1 (a stone craft needs a
-    stone; JOB_MATERIALS["make_craft"] fails fast on the same
-    line). A bare MakeCrafts job carries no material — whether
-    the game lets a dwarf claim it is UNVERIFIED (the cook
-    precedent does not transfer: PrepareMeal self-selects
-    ingredients, crafts name their material in the UI), so the
-    live-proof bar checks the claim, not just the queue.
+    The construction-labor toggle fires only when the build
+    itself would fire (material + site present) and no citizen
+    holds the labor for the material the build will use (stone
+    first, like the catalog): without it, build_workshop's
+    VG-33 precondition would refuse the build every tick and
+    the relief chain would stall at its first step. The queue
+    step gates on stone >= 1 (a stone craft needs a stone;
+    JOB_MATERIALS["make_craft"] fails fast on the same line). A
+    bare MakeCrafts job carries no material — whether the game
+    lets a dwarf claim it is UNVERIFIED (the cook precedent
+    does not transfer: PrepareMeal self-selects ingredients,
+    crafts name their material in the UI), so the live-proof
+    bar checks the claim, not just the queue.
     """
     if not isinstance(summary, dict):
         return None
@@ -254,6 +290,41 @@ def craft_step(summary: Any, workshop_sites: Any
             return None
         material, amount = ("stone", stone) if stone >= 1 \
             else ("wood", wood)
+        construction_labor = CONSTRUCTION_LABOR_BY_MATERIAL.get(
+            material)
+        if construction_labor is not None and not _has_labor(
+                citizens, construction_labor):
+            # VG-33: the workshop the build step orders can only
+            # be constructed by a dwarf holding this labor, and
+            # build_workshop fails fast without one — so the
+            # labor toggle is the build step for this tick, on
+            # the neediest dwarf lacking it (same selection as
+            # the STONE_CRAFT toggle below). A second, separate
+            # toggle, scoped to the workshop build (STRESS.md
+            # §2.5): it enables only this labor, never general
+            # candidacy.
+            neediest = _neediest_without_labor(
+                citizens, CRAFT_NEED, construction_labor)
+            if neediest is None:
+                return None
+            name = neediest.get("name") or f"#{neediest.get('id')}"
+            return {
+                "priority": 4, "domain": "needs",
+                "decision": f"enable {construction_labor} on "
+                            f"{name} (craft relief — workshop "
+                            f"build)",
+                "reason": (f"{name}'s CraftObject need is deeply "
+                           f"unmet (focus {focus}) and nobody "
+                           f"holds {construction_labor} — the "
+                           f"{material} workshop cannot be built "
+                           f"without it (STRESS.md §2.5 "
+                           f"exception: the construction labor "
+                           f"is part of the relief build)"),
+                "action": "labor_toggle",
+                "kwargs": {"unit": neediest.get("id"),
+                           "labor": construction_labor, "on": True},
+                "goal_key": (f"labor:{construction_labor}:"
+                             f"{neediest.get('id')}")}
         return {
             "priority": 4, "domain": "needs",
             "decision": "build a craftsdwarf's workshop "

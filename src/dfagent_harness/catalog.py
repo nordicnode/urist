@@ -147,10 +147,14 @@ NOTES: dict[str, dict[str, Any]] = {
             "The workshop needs its material — 1 unit of one of "
             "its materials (Carpenter: 1 wood; Mason: 1 stone; "
             "Still: 1 stone or 1 wood; Kitchen: 1 stone; "
-            "Craftsdwarf: 1 stone or 1 wood) — and a dwarf with the matching labor. The build fails fast "
-            "on a missing material rather than queuing a job that "
+            "Craftsdwarf: 1 stone or 1 wood) — and a dwarf with the matching labor "
+            "(wood build: carpentry, stone build: masonry — the "
+            "construction labor is material-determined, VG-33). "
+            "The build fails fast on a missing material or a "
+            "missing construction labor rather than queuing a job that "
             "can never be worked, and the error names what to "
-            "gather (chop trees for wood, dig stone for stone).",
+            "gather (chop trees for wood, dig stone for stone) or "
+            "which labor to enable.",
             "On a site-not-free failure the error names a verified "
             "alternative site — use it, do not retry the blocked "
             "one, and do not gather the blocker and retry the same "

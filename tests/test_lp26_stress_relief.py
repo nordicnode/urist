@@ -16,8 +16,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import materials  # noqa: E402
-from dfagent_harness.actions import JOB_SPECS, WORKSHOP_CATALOG  # noqa: E402
+from dfagent_harness.actions import (  # noqa: E402
+    CONSTRUCTION_LABOR_BY_ITEM_TYPE,
+    JOB_SPECS,
+    WORKSHOP_CATALOG,
+)
 from dfagent_harness.stress_relief import (  # noqa: E402
+    CONSTRUCTION_LABOR_BY_MATERIAL,
     CRAFT_JOB,
     CRAFT_NEED,
     CRAFT_WORKSHOP_SUBTYPE,
@@ -148,16 +153,73 @@ class TestWorstNeedFocus(unittest.TestCase):
 
 
 class TestCraftStep(unittest.TestCase):
-    def test_builds_workshop_from_wood_when_no_stone(self):
-        # Live fort: stone 0, wood 85 — the workshop itself can
-        # be wood, even though the craft needs stone.
+    def test_enables_carpenter_before_wood_build(self):
+        # VG-33: live fort shape — stone 0, wood 85, Logem holding
+        # neither CARPENTER nor MASON. The workshop itself can be
+        # wood, but only a carpenter can construct it, and
+        # build_workshop fails fast without one — so the
+        # construction-labor toggle is the build step for this
+        # tick, not the build. Only the construction labor is
+        # toggled (not STONE_CRAFT, not general candidacy).
         step = craft_step(_summary([_citizen()]),
+                          [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 5073, "labor": "CARPENTER",
+                          "on": True})
+        self.assertEqual(step["goal_key"], "labor:CARPENTER:5073")
+
+    def test_builds_workshop_from_wood_when_carpenter_held(self):
+        carpenter = _citizen(labors=["BREWER", "CARPENTER"])
+        step = craft_step(_summary([carpenter]),
                           [(97, 96, 175)])
         self.assertIsNotNone(step)
         self.assertEqual(step["action"], "build_workshop")
         self.assertEqual(step["kwargs"]["kind"], "craftsdwarf")
         self.assertEqual(step["kwargs"]["pos"], [97, 96, 175])
         self.assertEqual(step["goal_key"], "needs:craft:workshop")
+
+    def test_enables_mason_before_stone_build(self):
+        # Stone-first, like the catalog: stone on hand means the
+        # build uses stone, so the construction labor is MASON.
+        step = craft_step(_summary([_citizen()], stone=3),
+                          [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 5073, "labor": "MASON",
+                          "on": True})
+        self.assertEqual(step["goal_key"], "labor:MASON:5073")
+
+    def test_builds_workshop_from_stone_when_mason_held(self):
+        mason = _citizen(labors=["BREWER", "MASON"])
+        step = craft_step(_summary([mason], stone=3),
+                          [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "build_workshop")
+        self.assertEqual(step["kwargs"]["kind"], "craftsdwarf")
+        self.assertEqual(step["goal_key"], "needs:craft:workshop")
+
+    def test_construction_labor_map_agrees_with_actions(self):
+        # The planner-side map (keyed by the material name the
+        # step picks) and the action-side map (keyed by
+        # df.item_type) must say the same thing, or the relief
+        # rule would enable a labor the build then refuses.
+        self.assertEqual(CONSTRUCTION_LABOR_BY_MATERIAL,
+                         {"stone": "MASON", "wood": "CARPENTER"})
+        self.assertEqual(CONSTRUCTION_LABOR_BY_ITEM_TYPE,
+                         {"BOULDER": "MASON", "WOOD": "CARPENTER"})
+        self.assertEqual(
+            CONSTRUCTION_LABOR_BY_MATERIAL["stone"],
+            CONSTRUCTION_LABOR_BY_ITEM_TYPE["BOULDER"])
+        self.assertEqual(
+            CONSTRUCTION_LABOR_BY_MATERIAL["wood"],
+            CONSTRUCTION_LABOR_BY_ITEM_TYPE["WOOD"])
+        enums = json.loads(
+            (FIXTURES / "runtime-enums-0.47.05-r8.json").read_text())
+        for labor in CONSTRUCTION_LABOR_BY_MATERIAL.values():
+            self.assertIn(labor, enums["unit_labors"])
 
     def test_no_build_without_material_or_site(self):
         self.assertIsNone(craft_step(

@@ -146,7 +146,17 @@ echo "RECOVER-OK: DF 0.47.05 + DFHack up, RPC on port 5000"
 #    only — never fails the recovery. --install-only: the manual stack
 #    above keeps running until the next boot, when the units take over
 #    cleanly. After a VM replacement, re-run install-supervisor.sh
-#    (without --install-only) to hand the stack to systemd.
+#    (without --install-only) to hand the stack to systemd: the
+#    target is inactive there, so the script takes the handover path
+#    (stops the manual stack, starts the target). Never start
+#    urist-stack.target directly while manual processes are alive —
+#    that launches a second DF and leaves a mixed state the old
+#    script could not repair (VG-9, 2026-11-29: df-main failed on
+#    start-limit-hit while the target still read active). If the
+#    target is already active but a unit has failed, re-running
+#    install-supervisor.sh now repairs just that unit in place
+#    instead of handing over — that is the recovery path for a
+#    partially-failed supervised stack, not the handover path.
 if [[ -f "$HARNESS/scripts/install-supervisor.sh" ]]; then
   bash "$HARNESS/scripts/install-supervisor.sh" --install-only || true
 fi

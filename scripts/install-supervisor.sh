@@ -16,6 +16,15 @@
 # started keeps running until the next boot, when the units take
 # over cleanly).
 #
+# Step 2 (target already active) is NOT just a no-op (VG-9,
+# 2026-11-29): the target can read active while a member unit is
+# failed (df-main hit its start limit after a second manual DF was
+# launched, and the old target-only check exited 0 repairing
+# nothing). So step 2 checks all six units: a healthy stack is a
+# no-op, a partially-failed stack is repaired in place (reset-failed
+# + start just the non-active units), and only a fully inactive
+# target takes the handover path (steps 3-5).
+#
 # Usage: bash scripts/install-supervisor.sh [--install-only]
 # Must run as root (the runtime user; the whole manual stack runs
 # as root too). Safe to re-run: install is idempotent, and if the
@@ -23,6 +32,23 @@
 set -euo pipefail
 
 HARNESS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The six supervised services (same list as urist-stack.target's
+# Wants= and step 5's final check). Keep in sync.
+STACK_UNITS=(
+  urist-xvfb-main.service
+  urist-xvfb-scratch.service
+  urist-df-main.service
+  urist-df-scratch.service
+  urist-daemon.service
+  urist-fort-watch.service
+)
+# Test seams (VG-9): the unit dir and the systemd runtime dir are
+# overridable so the offline tests can drive this script with a
+# stubbed systemctl/id without touching /etc or the real system.
+# Production defaults are unchanged; the root and systemd-is-PID-1
+# guards below still run, against these paths.
+UNIT_DIR="${URIST_SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
+SYSTEMD_RUN_DIR="${URIST_SYSTEMD_RUN_DIR:-/run/systemd/system}"
 INSTALL_ONLY=0
 if [[ "${1:-}" == "--install-only" ]]; then
   INSTALL_ONLY=1
@@ -32,7 +58,7 @@ if [[ "$(id -u)" != "0" ]]; then
   echo "install-supervisor: must run as root" >&2
   exit 2
 fi
-if [[ ! -d /run/systemd/system ]]; then
+if [[ ! -d "$SYSTEMD_RUN_DIR" ]]; then
   echo "install-supervisor: systemd is not PID 1 here; cannot install" >&2
   exit 2
 fi
@@ -40,8 +66,8 @@ fi
 # 1. Install the units.
 for unit in urist-xvfb-main urist-xvfb-scratch urist-df-main \
             urist-df-scratch urist-daemon urist-fort-watch urist-stack; do
-  cp "$HARNESS/systemd/$unit.service" /etc/systemd/system/ 2>/dev/null \
-    || cp "$HARNESS/systemd/$unit.target" /etc/systemd/system/
+  cp "$HARNESS/systemd/$unit.service" "$UNIT_DIR/" 2>/dev/null \
+    || cp "$HARNESS/systemd/$unit.target" "$UNIT_DIR/"
 done
 systemctl daemon-reload
 systemctl enable urist-stack.target >/dev/null
@@ -52,11 +78,56 @@ if [[ "$INSTALL_ONLY" == "1" ]]; then
   exit 0
 fi
 
-# 2. If the units already own the stack, there is nothing to hand over.
+# 2. If the target is active, the stack is supervised — but the
+# target being active does NOT mean every unit is (VG-9,
+# 2026-11-29: df-main went failed on start-limit-hit while the
+# target still read active, so the old target-only check exited 0
+# and repaired nothing). Check all six units:
+#   - all six active -> no-op, exit 0 (the old correct behavior);
+#   - one or more not active (failed / inactive / activating) ->
+#     repair just those units in place: reset-failed for the failed
+#     ones, then start the non-active ones, then verify all six.
+#     Do NOT take the handover path here: step 4 kills DFs by
+#     PID+cwd and stops the daemon, which would kill supervised
+#     processes that are currently healthy.
+#     `start` (not `restart`) is deliberate: on an activating unit
+#     it waits for the in-progress start instead of killing it
+#     (df-main takes minutes to load), and after reset-failed a
+#     failed unit starts cleanly. A start that fails is recorded
+#     and the final verify below decides the exit code, so one bad
+#     unit does not abort repair of the others.
+#   - target NOT active -> fall through to the handover (steps 3-5).
 if systemctl is-active --quiet urist-stack.target; then
-  echo "install-supervisor: stack already supervised; nothing to hand over"
-  systemctl status urist-stack.target --no-pager | head -5
-  exit 0
+  non_active=()
+  for unit in "${STACK_UNITS[@]}"; do
+    if ! systemctl is-active --quiet "$unit"; then
+      non_active+=("$unit")
+    fi
+  done
+  if [[ "${#non_active[@]}" == "0" ]]; then
+    echo "install-supervisor: stack already supervised; nothing to hand over"
+    systemctl status urist-stack.target --no-pager | head -5
+    exit 0
+  fi
+  echo "install-supervisor: target active but ${#non_active[@]} unit(s) not active: ${non_active[*]} — repairing in place"
+  repair_ok=1
+  for unit in "${non_active[@]}"; do
+    if systemctl is-failed --quiet "$unit"; then
+      echo "install-supervisor: resetting failed $unit"
+      systemctl reset-failed "$unit" || repair_ok=0
+    fi
+    echo "install-supervisor: starting $unit"
+    systemctl start "$unit" || repair_ok=0
+  done
+  if [[ "$repair_ok" == "1" ]] \
+      && systemctl is-active --quiet "${STACK_UNITS[@]}"; then
+    echo "install-supervisor: REPAIR-OK — all six units active"
+    exit 0
+  fi
+  echo "install-supervisor: repair failed — stack still not fully active:" >&2
+  systemctl is-active "${STACK_UNITS[@]}" >&2 || true
+  systemctl status "${non_active[@]}" --no-pager >&2 | tail -30 || true
+  exit 6
 fi
 
 # 3. Refuse the handover while a live run is in progress.
@@ -110,7 +181,5 @@ for i in $(seq 1 150); do
     exit 5
   fi
 done
-systemctl is-active urist-xvfb-main.service urist-xvfb-scratch.service \
-  urist-df-main.service urist-df-scratch.service urist-daemon.service \
-  urist-fort-watch.service
+systemctl is-active "${STACK_UNITS[@]}"
 echo "install-supervisor: HANDOVER-OK — stack is supervised"

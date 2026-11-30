@@ -102,6 +102,27 @@ def _rss_mb(status_path: str = "/proc/self/status") -> Optional[int]:
     return None
 
 
+def _parse_autosave_request(text: Any) -> Optional[bool]:
+    """Parse the ``print(df.global.ui.main.autosave_request)``
+    output (VG-36c flag trace).
+
+    The parser for untrusted input (a Lua print): Lua prints
+    exactly ``true`` or ``false``. Anything else — empty output,
+    a non-string, extra tokens, ``nil``, ``1``/``0``, a
+    differently-cased word — is unparseable and returns None
+    (unknown), never a guessed value: a guessed False would hide
+    a flip, a guessed True would fake one.
+    """
+    if not isinstance(text, str):
+        return None
+    token = text.strip()
+    if token == "true":
+        return True
+    if token == "false":
+        return False
+    return None
+
+
 @dataclass
 class DaemonConfig:
     """Daemon configuration (JSON file + CLI overrides)."""
@@ -635,6 +656,17 @@ class Daemon:
         # surfaced meeting is journaled once, not every tick it
         # stays up (it blocks the clock until a human acts).
         self._last_liaison_focus: Optional[str] = None
+        # VG-36c: per-tick autosave_request flag trace + save-dir
+        # mtime watch (logging only). _vg36c_last_flag is None
+        # until the first successful flag read (unknown, not
+        # False — a guessed False would hide a flip to True);
+        # _vg36c_save_baseline is None until the first save-dir
+        # snapshot. Both live in __init__ next to the other
+        # per-daemon state, not in start(), which the offline
+        # tests never call.
+        self._vg36c_last_flag: Optional[bool] = None
+        self._vg36c_save_baseline: Optional[
+            tuple[Optional[float], frozenset[str]]] = None
         # LP-17: in-dwarfmode announcement popup detector — the
         # stuck-unpause counter plus the last captured announcement
         # key (one daemon run; see announcement_popup.py).
@@ -679,6 +711,11 @@ class Daemon:
         except Exception as exc:  # noqa: BLE001 - watcher is best-effort
             self.journal.log_event(
                 "daemon_error", f"watcher install failed: {exc}")
+        # VG-36c: baseline the flag + save dir once at start, so a
+        # later flip/change has a 'from'. Best-effort (see
+        # _vg36c_baseline_at_start): an unreachable DF leaves the
+        # baseline to the first planner tick.
+        self._vg36c_baseline_at_start()
         self.bus = EventBus(
             maxlen=1000,
             journal_path=self.state_dir / "events.jsonl")
@@ -963,6 +1000,21 @@ class Daemon:
         except Exception as exc:  # noqa: BLE001 - retry next tick
             print(f"dfh planner: focus probe failed: {exc}", flush=True)
             return
+        # VG-36c: flag-per-tick trace, BEFORE any dialog handling
+        # or collect — the 2026-11-30 crashes hit at the start of
+        # a tick, during dialogs.advance, so a trace that ran
+        # after the collect would miss the flag value at the
+        # crash. Logging-only: a failed read never fails the tick.
+        # The game tick comes from the poller's last state (one
+        # tick stale at most); None when the poller has none yet.
+        try:
+            from .clock import absolute_tick_from_state
+            _last = (self.poller.last_state
+                     if self.poller is not None else None)
+            _game_tick = absolute_tick_from_state(_last)
+        except Exception:  # noqa: BLE001 - tick unknown, trace anyway
+            _game_tick = None
+        self._vg36c_trace_tick(_game_tick)
         if not fort_loaded(focus):
             print(f"dfh planner: tick skipped (no fort loaded; "
                   f"focus {focus!r})", flush=True)
@@ -2986,6 +3038,148 @@ class Daemon:
                         "goal_satisfied", "notice",
                         {"goal_id": goal["id"], "name": goal["name"]},
                         source="daemon"))
+
+    # -- VG-36c flag-per-tick trace ----------------------------------
+    def _vg36c_read_flag(self) -> Optional[bool]:
+        """One cheap Lua read of ``ui.main.autosave_request``, or
+        None when DF is unreachable or the output is unparseable.
+        Never raises: a failed read is 'unknown', never a dead
+        tick — the next tick retries."""
+        if self.client is None:
+            return None
+        try:
+            out = self.client.run_lua(
+                "print(df.global.ui.main.autosave_request)",
+                timeout=10.0)
+        except Exception:  # noqa: BLE001 - unknown, retry next tick
+            return None
+        return _parse_autosave_request(out)
+
+    def _vg36c_resolve_save_dir(self) -> str:
+        """Loaded region dir (e.g. ``"region2"``) from
+        ``cur_savegame.save_dir``, or ``"region2"`` when the read
+        fails. Probed fresh each call (same pattern as
+        _quicksave_if_due): a reload can move the fort to another
+        region mid-run, so a cached name would watch the wrong
+        dir. Never raises."""
+        if self.client is None:
+            return "region2"
+        try:
+            out = self.client.run_lua(
+                "print(df.global.world.cur_savegame.save_dir)")
+            name = (out or "").strip().split()[-1] if out else ""
+            if name.startswith("region"):
+                return name
+        except Exception:  # noqa: BLE001 - fall back to region2
+            pass
+        return "region2"
+
+    def _vg36c_snapshot_save_dir(
+            self) -> tuple[Optional[float], frozenset[str]]:
+        """``(world.sav mtime, dated backup dir names)`` for the
+        loaded region. The mtime is None when world.sav is absent.
+        Stat calls only, no walks beyond the save_root.iterdir()
+        pattern _quicksave_if_due already uses. Never raises: an
+        unreadable save dir is an unknown snapshot."""
+        try:
+            save_dir = self._vg36c_resolve_save_dir()
+            save_root = self.df_dir / "data" / "save"
+            save_path = save_root / save_dir / "world.sav"
+            mtime = (save_path.stat().st_mtime
+                     if save_path.exists() else None)
+            backups = frozenset(
+                p.name for p in save_root.iterdir()
+                if p.is_dir() and p.name.startswith(save_dir))
+            return mtime, backups
+        except Exception:  # noqa: BLE001 - unknown snapshot
+            return None, frozenset()
+
+    def _vg36c_baseline_at_start(self) -> None:
+        """VG-36c start-time baseline: journal the initial
+        autosave_request value (``autosave_request_initial``) and
+        the save-dir snapshot (``save_dir_baseline``) once, so a
+        later flip/change has a 'from' to compare against.
+        Best-effort: an unreachable DF journals nothing and the
+        first planner tick baselines instead. Never raises, so
+        start() can never fail on it."""
+        try:
+            flag = self._vg36c_read_flag()
+            if flag is not None:
+                # Journal BEFORE updating state (same reason as in
+                # _vg36c_trace_tick): a failed write must not mark
+                # the value as known without a journal row.
+                self.journal.log_event(
+                    "autosave_request_initial",
+                    "autosave_request initial value: "
+                    f"{str(flag).lower()}")
+                self._vg36c_last_flag = flag
+            mtime, backups = self._vg36c_snapshot_save_dir()
+            self._vg36c_save_baseline = (mtime, backups)
+            self.journal.log_event(
+                "save_dir_baseline",
+                "save dir baseline: world.sav mtime "
+                f"{mtime if mtime is not None else 'absent'}; "
+                f"backups: {', '.join(sorted(backups)) or 'none'}")
+        except Exception as exc:  # noqa: BLE001 - never kill start
+            print(f"dfh vg36c: baseline failed: {exc}", flush=True)
+
+    def _vg36c_trace_tick(
+            self, game_tick: Optional[int] = None) -> None:
+        """VG-36c per-tick trace: read autosave_request once and
+        snapshot the save dir; journal ONLY on change. A flip
+        journals ``autosave_request_flipped`` (old -> new, with
+        the game tick and the planner tick number, so a flip to
+        true is unmissable); a moved world.sav mtime or a changed
+        backup set journals ``save_dir_changed`` (before/after
+        mtimes, added/removed backups). The first successful flag
+        read journals as ``autosave_request_initial`` when start()
+        never got one; the first snapshot baselines silently.
+        Never raises: an RPC failure or a journal failure
+        degrades to silence and the tick goes on."""
+        try:
+            planner_tick = (self.planner.ticks
+                            if self.planner is not None else 0)
+            flag = self._vg36c_read_flag()
+            if flag is not None:
+                if self._vg36c_last_flag is None:
+                    # Journal BEFORE updating state: if the journal
+                    # write fails, the next tick retries the event
+                    # instead of silently dropping it.
+                    self.journal.log_event(
+                        "autosave_request_initial",
+                        "autosave_request initial value: "
+                        f"{str(flag).lower()}; "
+                        f"planner tick {planner_tick}",
+                        tick=game_tick)
+                    self._vg36c_last_flag = flag
+                elif flag != self._vg36c_last_flag:
+                    old = self._vg36c_last_flag
+                    self.journal.log_event(
+                        "autosave_request_flipped",
+                        "autosave_request flipped "
+                        f"{str(old).lower()} -> {str(flag).lower()}; "
+                        f"planner tick {planner_tick}",
+                        tick=game_tick)
+                    self._vg36c_last_flag = flag
+            mtime, backups = self._vg36c_snapshot_save_dir()
+            if self._vg36c_save_baseline is None:
+                self._vg36c_save_baseline = (mtime, backups)
+            elif (mtime, backups) != self._vg36c_save_baseline:
+                old_mtime, old_backups = self._vg36c_save_baseline
+                added = sorted(backups - old_backups)
+                removed = sorted(old_backups - backups)
+                self.journal.log_event(
+                    "save_dir_changed",
+                    "save dir changed: world.sav mtime "
+                    f"{old_mtime if old_mtime is not None else 'absent'} "
+                    f"-> {mtime if mtime is not None else 'absent'}; "
+                    f"backups added: {', '.join(added) or 'none'}; "
+                    f"backups removed: {', '.join(removed) or 'none'}; "
+                    f"planner tick {planner_tick}",
+                    tick=game_tick)
+                self._vg36c_save_baseline = (mtime, backups)
+        except Exception as exc:  # noqa: BLE001 - never kill the tick
+            print(f"dfh vg36c: trace failed: {exc}", flush=True)
 
     def _log_d_init_settings(self) -> None:
         """H8: read ``data/init/d_init.txt`` once at daemon start

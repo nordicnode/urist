@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from dfagent_harness.daemon import (  # noqa: E402
     Daemon,
     DaemonConfig,
+    _parse_autosave_request,
     _rss_mb,
     load_config,
     load_or_create_token,
@@ -2693,6 +2694,298 @@ class TestDialogAdvanceFailureLogging(unittest.TestCase):
             self.assertEqual(events, [])
             daemon.planner.tick.assert_not_called()
             self._close(daemon)
+
+
+class _FlagClient:
+    """Fake DFHack client for VG-36c trace tests: run_lua answers
+    the flag probe from ``flag`` and the save-dir probe with a
+    fixed region. ``fail_flag`` / ``fail_all`` make the matching
+    reads raise, as a dead RPC would."""
+
+    def __init__(self, flag=False, fail_flag=False, fail_all=False):
+        self.flag = flag
+        self.fail_flag = fail_flag
+        self.fail_all = fail_all
+
+    def run_lua(self, code, timeout=None):
+        if self.fail_all:
+            raise RuntimeError("RPC down")
+        if "autosave_request" in code:
+            if self.fail_flag:
+                raise RuntimeError("RPC down")
+            return "true" if self.flag else "false"
+        if "cur_savegame" in code:
+            return "region2"
+        return ""
+
+    def close(self):
+        pass
+
+
+class TestVG36cFlagTrace(unittest.TestCase):
+    """VG-36c flag-per-tick instrumentation: the autosave_request
+    flag is read once per planner tick and journaled only when it
+    changes (plus once at start), and the save dir is watched the
+    same way. Logging-only: an RPC failure in either read must
+    never fail the tick. No live game needed."""
+
+    def _daemon(self, tmp, client):
+        df_dir = Path(tmp) / "df"
+        save = df_dir / "data" / "save" / "region2"
+        save.mkdir(parents=True)
+        (save / "world.sav").write_bytes(b"x")
+        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir)),
+                        state_dir=Path(tmp) / "state")
+        daemon.client = client
+        daemon.planner = mock.Mock()
+        daemon.planner.ticks = 3
+        return daemon, df_dir
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _events(self, daemon, kind=None):
+        # recent_events is newest-first; reverse to chronological.
+        events = list(reversed(daemon.journal.recent_events()))
+        if kind is not None:
+            return [e for e in events if e["kind"] == kind]
+        return events
+
+    def test_parse_autosave_request_malformed_table(self):
+        # Malformed-input rule: the flag parser takes untrusted
+        # Lua output, so every malformed shape degrades to None
+        # (unknown) instead of a guessed value.
+        cases = [
+            ("true", True), ("false", False),
+            (" true\n", True), ("false\r\n", False),
+            ("", None), ("   ", None), ("true false", None),
+            ("True", None), ("TRUE", None), ("1", None),
+            ("0", None), ("nil", None), ("yes", None),
+            ("region2", None), (None, None), (123, None),
+            (["true"], None),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=repr(text)):
+                self.assertIs(
+                    _parse_autosave_request(text), expected, text)
+
+    def test_flag_journals_once_at_start_then_only_on_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = _FlagClient(flag=False)
+            daemon, _ = self._daemon(tmp, client)
+            daemon._vg36c_baseline_at_start()
+            initial = self._events(daemon, "autosave_request_initial")
+            self.assertEqual(len(initial), 1)
+            self.assertIn("initial value: false", initial[0]["detail"])
+            self.assertIn("save_dir_baseline",
+                          [e["kind"] for e in self._events(daemon)])
+            # Same value, three ticks: silence.
+            for _ in range(3):
+                daemon._vg36c_trace_tick(214190)
+            self.assertEqual(
+                len(self._events(daemon, "autosave_request_initial")),
+                1)
+            self.assertEqual(
+                self._events(daemon, "autosave_request_flipped"), [])
+            # Flip to true: exactly one flipped event, unmissable.
+            client.flag = True
+            daemon._vg36c_trace_tick(214191)
+            flipped = self._events(daemon, "autosave_request_flipped")
+            self.assertEqual(len(flipped), 1)
+            self.assertIn("false -> true", flipped[0]["detail"])
+            self.assertIn("planner tick 3", flipped[0]["detail"])
+            self.assertEqual(flipped[0]["tick"], 214191)
+            # Still true: silence again.
+            daemon._vg36c_trace_tick(214192)
+            self.assertEqual(
+                len(self._events(daemon, "autosave_request_flipped")),
+                1)
+            # Flip back: a second flipped event, the other way.
+            client.flag = False
+            daemon._vg36c_trace_tick(214193)
+            flipped = self._events(daemon, "autosave_request_flipped")
+            self.assertEqual(len(flipped), 2)
+            self.assertIn("true -> false", flipped[1]["detail"])
+            self._close(daemon)
+
+    def test_flag_read_failure_leaves_unknown_then_initial_on_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = _FlagClient(flag=True, fail_flag=True)
+            daemon, _ = self._daemon(tmp, client)
+            # A failed start-time read journals no flag event, and
+            # the save-dir baseline still lands.
+            daemon._vg36c_baseline_at_start()
+            self.assertEqual(
+                self._events(daemon, "autosave_request_initial"), [])
+            self.assertEqual(len(self._events(daemon,
+                                              "save_dir_baseline")),
+                             1)
+            # A failed tick read is silent, not a flip.
+            daemon._vg36c_trace_tick(214190)
+            self.assertEqual(
+                self._events(daemon, "autosave_request_initial"), [])
+            self.assertEqual(
+                self._events(daemon, "autosave_request_flipped"), [])
+            # RPC recovers: the first successful read journals as
+            # the initial value, not a flip (there was no 'from').
+            client.fail_flag = False
+            daemon._vg36c_trace_tick(214191)
+            initial = self._events(daemon, "autosave_request_initial")
+            self.assertEqual(len(initial), 1)
+            self.assertIn("initial value: true", initial[0]["detail"])
+            self.assertEqual(
+                self._events(daemon, "autosave_request_flipped"), [])
+            self._close(daemon)
+
+    def test_save_dir_journals_only_on_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = _FlagClient(flag=False)
+            daemon, df_dir = self._daemon(tmp, client)
+            daemon._vg36c_baseline_at_start()
+            save_path = (df_dir / "data" / "save" / "region2"
+                         / "world.sav")
+            # Unchanged: silence.
+            daemon._vg36c_trace_tick(214190)
+            self.assertEqual(
+                self._events(daemon, "save_dir_changed"), [])
+            # world.sav mtime moves: one event, before -> after.
+            before = save_path.stat().st_mtime
+            new_ns = int((before + 60.0) * 1e9)
+            os.utime(save_path, ns=(new_ns, new_ns))
+            daemon._vg36c_trace_tick(214191)
+            changed = self._events(daemon, "save_dir_changed")
+            self.assertEqual(len(changed), 1)
+            self.assertIn("world.sav mtime", changed[0]["detail"])
+            self.assertIn(str(before), changed[0]["detail"])
+            self.assertIn("backups added: none", changed[0]["detail"])
+            self.assertEqual(changed[0]["tick"], 214191)
+            # No further move: silence.
+            daemon._vg36c_trace_tick(214192)
+            self.assertEqual(
+                len(self._events(daemon, "save_dir_changed")), 1)
+            # A new dated backup appears: one event naming it.
+            backup = df_dir / "data" / "save" / "region2-00125-04-12"
+            backup.mkdir()
+            daemon._vg36c_trace_tick(214193)
+            changed = self._events(daemon, "save_dir_changed")
+            self.assertEqual(len(changed), 2)
+            self.assertIn("region2-00125-04-12", changed[1]["detail"])
+            self.assertIn("backups added: region2-00125-04-12",
+                          changed[1]["detail"])
+            # It disappears again: one event naming the removal.
+            backup.rmdir()
+            daemon._vg36c_trace_tick(214194)
+            changed = self._events(daemon, "save_dir_changed")
+            self.assertEqual(len(changed), 3)
+            self.assertIn("backups removed: region2-00125-04-12",
+                          changed[2]["detail"])
+            self._close(daemon)
+
+    def test_rpc_failure_in_either_read_does_not_fail_tick(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = _FlagClient(flag=False, fail_all=True)
+            daemon, _ = self._daemon(tmp, client)
+            # Baseline and trace both survive a dead RPC: no raise,
+            # no flag event (unknown, not a guessed value).
+            daemon._vg36c_baseline_at_start()
+            daemon._vg36c_trace_tick(214190)
+            self.assertEqual(
+                self._events(daemon, "autosave_request_initial"), [])
+            self.assertEqual(
+                self._events(daemon, "autosave_request_flipped"), [])
+            # And a missing client degrades the same way.
+            daemon.client = None
+            daemon._vg36c_trace_tick(214191)
+            daemon._vg36c_baseline_at_start()
+            self.assertEqual(
+                self._events(daemon, "autosave_request_initial"), [])
+            self._close(daemon)
+
+    def _drive_tick(self, daemon, calls):
+        """Run one full _planner_tick with every external touch
+        stubbed (same shape as TickTimingTests._drive_tick), so
+        the trace wiring inside _planner_tick is exercised with
+        no game and no RPC beyond the fake client."""
+        import dfagent_harness.daemon as daemon_mod
+
+        class _FakePlanner:
+            ticks = 3
+
+            def tick(self, *args, **kwargs):
+                calls.append(1)
+                return [{"ok": True}]
+
+        daemon.planner = _FakePlanner()
+        daemon._compute_trading = lambda state: {}
+        daemon._record_snapshot = lambda state: None
+        daemon._manager_present = lambda: True
+        daemon._derive_sites = lambda state: []
+        daemon._derive_dig_site = lambda state: None
+        daemon._derive_gather_box = lambda state: None
+        daemon._diagnose_suspended_jobs = lambda state: None
+        daemon._sweep_traps = lambda state: None
+        daemon._check_goals = lambda state: None
+        daemon._quicksave_if_due = lambda: None
+        state = {"status": {"year_tick": 214190}}
+
+        def fake_paused_read(client, fn, restore=False):
+            return state
+
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True,
+                              "focus": "dwarfmode/Default"}), \
+                mock.patch("dfagent_harness.ui.fort_loaded",
+                           return_value=True), \
+                mock.patch(
+                    "dfagent_harness.read_safety.paused_read",
+                    side_effect=fake_paused_read), \
+                mock.patch.object(daemon_mod, "get_paused",
+                                  return_value=False):
+            daemon._planner_tick()
+
+    def test_planner_tick_runs_trace_before_collect(self):
+        # The trace runs inside _planner_tick (before the collect
+        # and any dialog handling): a full driven tick with the
+        # flag true journals the initial value exactly once.
+        with tempfile.TemporaryDirectory() as tmp:
+            client = _FlagClient(flag=True)
+            daemon, _ = self._daemon(tmp, client)
+            daemon.poller = mock.Mock()
+            daemon.poller.last_state = {
+                "status": {"year": 125, "year_tick": 214190}}
+            calls = []
+            self._drive_tick(daemon, calls)
+            self.assertEqual(len(calls), 1)
+            initial = self._events(daemon, "autosave_request_initial")
+            self.assertEqual(len(initial), 1)
+            self.assertIn("initial value: true", initial[0]["detail"])
+            # The game tick rides the journal row: it comes from
+            # the poller's last state (a property, not a method),
+            # so a wrong access here would land tick=None.
+            self.assertEqual(initial[0]["tick"],
+                             absolute_tick(125, 214190))
+            self._close(daemon)
+
+    def test_planner_tick_survives_dead_rpc_in_trace(self):
+        # A dead RPC inside the trace must not fail the tick: the
+        # planner still runs once and the tick still completes.
+        with tempfile.TemporaryDirectory() as tmp:
+            client = _FlagClient(flag=False, fail_all=True)
+            daemon, _ = self._daemon(tmp, client)
+            daemon.poller = mock.Mock()
+            daemon.poller.last_state = None
+            calls = []
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self._drive_tick(daemon, calls)
+            self.assertEqual(len(calls), 1)
+            self.assertRegex(out.getvalue(), r"tick 3 done")
+            self.assertEqual(
+                self._events(daemon, "autosave_request_initial"), [])
+            self._close(daemon)
+
 
 
 if __name__ == "__main__":

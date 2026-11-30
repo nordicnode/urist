@@ -26,6 +26,7 @@ from dfagent_harness.daemon import (  # noqa: E402
     _parse_autosave_request,
     _rss_mb,
     format_dialog_advance_failure,
+    format_fort_ended_detail,
     load_config,
     load_or_create_token,
     save_config,
@@ -2405,6 +2406,10 @@ class GameOverWiringTests(unittest.TestCase):
                 "reason": "clock advancing after dismiss rounds",
                 "game_over": True})
             self.assertIn("game_over", self._events(daemon))
+            # VG-43: the same fall is also the deduped fort_ended
+            # event (the game_over row is kept: fort_reload /
+            # fort_watch key the resurrection off it).
+            self.assertIn("fort_ended", self._events(daemon))
             self.assertTrue(daemon._loop_paused)
             daemon.planner.tick.assert_not_called()
             self._close(daemon)
@@ -2424,7 +2429,15 @@ class GameOverWiringTests(unittest.TestCase):
             self.assertFalse(daemon._loop_paused)
             self._close(daemon)
 
-    def test_failed_export_region_dismiss_is_not_game_over(self):
+    def test_failed_export_region_dismiss_is_fort_ended_not_game_over(self):
+        # VG-43 change to the LP-16 rule: a failed dismiss is still
+        # not a game_over (that row means an export_region screen
+        # was actually cleared, and the resurrection watcher keys
+        # off it — a stuck screen needs a human, not a restart),
+        # but the fort HAS fallen — the export_region modal only
+        # appears after a fall — so the daemon journals fort_ended
+        # and stops the loop instead of retrying the dismiss on a
+        # dead fort forever.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             self._drive_dialog_tick(daemon, {
@@ -2435,7 +2448,9 @@ class GameOverWiringTests(unittest.TestCase):
                           "remove the screen",
                 "game_over": False})
             self.assertNotIn("game_over", self._events(daemon))
-            self.assertFalse(daemon._loop_paused)
+            self.assertIn("fort_ended", self._events(daemon))
+            self.assertTrue(daemon._loop_paused)
+            daemon.planner.tick.assert_not_called()
             self._close(daemon)
 
 
@@ -3475,3 +3490,401 @@ class TestDialogAdvanceNoUnpause(unittest.TestCase):
             advance_mock.assert_not_called()
             self.assertIsNone(daemon._dialog_tick_value)
             self._close(daemon)
+
+
+class TestFortEnded(unittest.TestCase):
+    """VG-43 (capture) + LP-16 (handling): the kill-switch path
+    captures a held textviewer's text, and any fort-ended signal
+    journals ONE fort_ended event and stops the loop cleanly.
+
+    No death is involved anywhere here: no unit_death event is
+    published and the Store deaths table stays empty — the
+    detector must not depend on a death (fall 17: Logem went
+    insane, not dead)."""
+
+    _CAPTURE = {"ok": True, "title": "  Withered  ",
+                "page_filename": "data/announcement/end3",
+                "text": "The fortress has fallen.",
+                "line_count": 1, "static_page": True}
+
+    def _daemon(self, tmp, **cfg_kw):
+        cfg = DaemonConfig(**cfg_kw)
+        daemon = Daemon(config=cfg, state_dir=Path(tmp))
+        daemon.client = object()
+        daemon.poller = mock.Mock()
+        daemon.poller.last_state = None
+        daemon.planner = mock.Mock()
+        daemon._at_depot_caravan = lambda: None
+        daemon._trading_cache = {}
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _kinds(self, daemon):
+        return [e["kind"] for e in daemon.journal.recent_events()]
+
+    def _of_kind(self, daemon, kind):
+        return [e for e in daemon.journal.recent_events()
+                if e["kind"] == kind]
+
+    def _drive_tick(self, daemon, focus, advance_result="no-call",
+                    capture="no-call",
+                    save_snapshot=(1234.0, frozenset({"region2"}))):
+        """One _planner_tick with a canned focus, advance result,
+        textviewer capture, and VG-36c save-dir snapshot. The
+        advance mock raises unless a result is given (these
+        paths must not call dialogs.advance); the capture mock
+        raises unless a capture is given (a non-textviewer focus
+        must not call read_textviewer)."""
+        if advance_result == "no-call":
+            advance_mock = mock.Mock(side_effect=AssertionError(
+                "advance must not run on this tick"))
+        else:
+            advance_mock = mock.Mock(return_value=advance_result)
+        if capture == "no-call":
+            capture_mock = mock.Mock(side_effect=AssertionError(
+                "read_textviewer must not run on this tick"))
+        else:
+            capture_mock = mock.Mock(return_value=capture)
+        out = io.StringIO()
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True, "focus": focus}), \
+                mock.patch("dfagent_harness.dialogs.advance",
+                           advance_mock), \
+                mock.patch("dfagent_harness.dialogs.read_textviewer",
+                           capture_mock), \
+                mock.patch.object(
+                    daemon, "_vg36c_snapshot_save_dir",
+                    return_value=save_snapshot), \
+                contextlib.redirect_stdout(out):
+            daemon._planner_tick()
+        return out.getvalue(), advance_mock, capture_mock
+
+    def test_kill_switch_captures_held_textviewer_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, dialog_advance=False)
+            _out, _adv, capture_mock = self._drive_tick(
+                daemon, "textviewer", capture=self._CAPTURE)
+            capture_mock.assert_called_once()
+            captured = self._of_kind(daemon, "dialog_text_captured")
+            self.assertEqual(len(captured), 1, captured)
+            self.assertIn("Withered", captured[0]["detail"])
+            self.assertIn("data/announcement/end3",
+                          captured[0]["detail"])
+            self.assertIn("The fortress has fallen.",
+                          captured[0]["detail"])
+            # A textviewer is not a fall: no fort_ended, the
+            # loop is not stopped, the planner never runs.
+            self.assertNotIn("fort_ended", self._kinds(daemon))
+            self.assertFalse(daemon._loop_paused)
+            daemon.planner.tick.assert_not_called()
+            # Same focus again: no second capture (once per
+            # focus, the _last_dialog_focus dedup) and no
+            # second dialog_blocked row either.
+            self._drive_tick(daemon, "textviewer",
+                             capture=self._CAPTURE)
+            capture_mock.assert_called_once()
+            self.assertEqual(
+                len(self._of_kind(daemon, "dialog_text_captured")),
+                1)
+            self.assertEqual(
+                len(self._of_kind(daemon, "dialog_blocked")), 1)
+            self._close(daemon)
+
+    def test_kill_switch_non_textviewer_captures_reason_not_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, dialog_advance=False)
+            _out, _adv, capture_mock = self._drive_tick(
+                daemon, "announcelist")
+            # read_textviewer never runs for a non-textviewer.
+            capture_mock.assert_not_called()
+            captured = self._of_kind(daemon, "dialog_text_captured")
+            self.assertEqual(len(captured), 1, captured)
+            self.assertIn("not a textviewer", captured[0]["detail"])
+            self.assertIn("announcelist", captured[0]["detail"])
+            self.assertNotIn("The fortress has fallen.",
+                             captured[0]["detail"])
+            self.assertNotIn("fort_ended", self._kinds(daemon))
+            self._close(daemon)
+
+    def test_kill_switch_capture_failure_journals_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, dialog_advance=False)
+            out = io.StringIO()
+            with mock.patch(
+                    "dfagent_harness.ui.get_focus",
+                    return_value={"ok": True,
+                                  "focus": "textviewer"}), \
+                    mock.patch("dfagent_harness.dialogs.advance",
+                               mock.Mock(side_effect=AssertionError(
+                                   "advance must not run"))), \
+                    mock.patch(
+                        "dfagent_harness.dialogs.read_textviewer",
+                        side_effect=TransportError("DF died")), \
+                    mock.patch.object(
+                        daemon, "_vg36c_snapshot_save_dir",
+                        return_value=(1234.0,
+                                      frozenset({"region2"}))), \
+                    contextlib.redirect_stdout(out):
+                daemon._planner_tick()  # must not raise
+            captured = self._of_kind(daemon, "dialog_text_captured")
+            self.assertEqual(len(captured), 1, captured)
+            self.assertIn("capture failed", captured[0]["detail"])
+            self.assertIn("tick skipped", out.getvalue())
+            self.assertNotIn("fort_ended", self._kinds(daemon))
+            daemon.planner.tick.assert_not_called()
+            self._close(daemon)
+
+    def test_export_region_held_ends_fort_once_no_death_needed(self):
+        # Fall 17, kill-switch shape: export_region held, no
+        # dismiss, no unit_death, empty deaths table — the fort
+        # still ends, once, and the loop stops.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, dialog_advance=False)
+            self.assertEqual(daemon.store.deaths(), [])
+            self._drive_tick(
+                daemon, "export_region",
+                save_snapshot=(None, frozenset({"region2"})))
+            ended = self._of_kind(daemon, "fort_ended")
+            self.assertEqual(len(ended), 1, ended)
+            self.assertIn("signal=export_region", ended[0]["detail"])
+            self.assertIn("world.sav=absent", ended[0]["detail"])
+            self.assertIn("no death required", ended[0]["detail"])
+            self.assertTrue(daemon._loop_paused)
+            self.assertTrue(daemon._fort_ended)
+            daemon.planner.tick.assert_not_called()
+            self.assertEqual(daemon.store.deaths(), [])
+            self.assertNotIn("unit_death", self._kinds(daemon))
+            # A second tick with the same focus journals no
+            # second fort_ended row (dedup) and runs no tick.
+            self._drive_tick(
+                daemon, "export_region",
+                save_snapshot=(None, frozenset({"region2"})))
+            self.assertEqual(
+                len(self._of_kind(daemon, "fort_ended")), 1)
+            self._close(daemon)
+
+    def test_title_after_loaded_fort_ends_fort(self):
+        # Fall 17, end state: textviewer tick first (a fort is
+        # loaded), then the title screen with world.sav gone.
+        # No game_over row: the title signal is a daemon-local
+        # stop, not the resurrection watcher's signal (which
+        # needs an actually-cleared export_region).
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, dialog_advance=False)
+            # The save is already gone on the first tick (the
+            # transition was witnessed before this run, or on an
+            # earlier tick): the baseline absorbs it silently, so
+            # the title tick fires via title_no_fort, not via a
+            # fresh present -> absent transition.
+            absent = (None, frozenset({"region2-00125-04-12"}))
+            self._drive_tick(daemon, "textviewer",
+                             capture=self._CAPTURE,
+                             save_snapshot=absent)
+            self.assertTrue(daemon._fort_seen_loaded)
+            self._drive_tick(daemon, "title", save_snapshot=absent)
+            ended = self._of_kind(daemon, "fort_ended")
+            self.assertEqual(len(ended), 1, ended)
+            self.assertIn("signal=title_no_fort",
+                          ended[0]["detail"])
+            self.assertIn("focus='title'", ended[0]["detail"])
+            self.assertNotIn("game_over", self._kinds(daemon))
+            self.assertTrue(daemon._loop_paused)
+            daemon.planner.tick.assert_not_called()
+            self._close(daemon)
+
+    def test_title_before_any_fort_is_a_skip_not_a_fall(self):
+        # A title screen before any fort (daemon started while
+        # DF loads, fresh title) with the save present is just
+        # a skip — the loop is not stopped.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, dialog_advance=False)
+            self._drive_tick(daemon, "title")
+            self.assertNotIn("fort_ended", self._kinds(daemon))
+            self.assertFalse(daemon._loop_paused)
+            self.assertFalse(daemon._fort_seen_loaded)
+            self._close(daemon)
+
+    def test_title_with_absent_save_and_no_backups_is_a_skip(self):
+        # Title + world.sav absent but no fort seen and no dated
+        # backups: no evidence a fort ever existed (fresh
+        # install), so still just a skip.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, dialog_advance=False)
+            self._drive_tick(daemon, "title",
+                             save_snapshot=(None, frozenset()))
+            self.assertNotIn("fort_ended", self._kinds(daemon))
+            self.assertFalse(daemon._loop_paused)
+            self._close(daemon)
+
+    def test_title_with_absent_save_and_backups_ends_fort(self):
+        # Restart-after-a-fall: the daemon never saw the fort
+        # loaded, but world.sav is absent while dated backups
+        # remain — evidence a fort existed and is gone.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, dialog_advance=False)
+            self._drive_tick(
+                daemon, "title",
+                save_snapshot=(None, frozenset(
+                    {"region2-00125-04-12"})))
+            ended = self._of_kind(daemon, "fort_ended")
+            self.assertEqual(len(ended), 1, ended)
+            self.assertIn("signal=title_no_fort",
+                          ended[0]["detail"])
+            self.assertTrue(daemon._loop_paused)
+            self._close(daemon)
+
+    def test_world_sav_vanishing_mid_run_ends_fort(self):
+        # The VG-36c watch's own signal, reused: the baseline
+        # had world.sav, this tick's snapshot does not — the
+        # save is gone, so the fort is gone, on any focus.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, dialog_advance=False)
+            daemon._vg36c_save_baseline = (
+                1796073297.0, frozenset({"region2"}))
+            self._drive_tick(
+                daemon, "dwarfmode/Default",
+                save_snapshot=(None, frozenset({"region2"})))
+            ended = self._of_kind(daemon, "fort_ended")
+            self.assertEqual(len(ended), 1, ended)
+            self.assertIn("signal=world_sav_absent",
+                          ended[0]["detail"])
+            changed = self._of_kind(daemon, "save_dir_changed")
+            self.assertEqual(len(changed), 1, changed)
+            self.assertIn("absent", changed[0]["detail"])
+            self.assertTrue(daemon._loop_paused)
+            daemon.planner.tick.assert_not_called()
+            self._close(daemon)
+
+    def test_planner_loop_exits_after_fort_ended(self):
+        # The loop must not keep waking to skip ticks forever:
+        # after the fort-ended tick the planner thread exits.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(
+                tmp, dialog_advance=False, planner_interval=0.01)
+            with mock.patch(
+                    "dfagent_harness.ui.get_focus",
+                    return_value={"ok": True,
+                                  "focus": "export_region"}), \
+                    mock.patch("dfagent_harness.dialogs.advance",
+                               mock.Mock(side_effect=AssertionError(
+                                   "advance must not run"))), \
+                    mock.patch(
+                        "dfagent_harness.dialogs.read_textviewer",
+                        mock.Mock(side_effect=AssertionError(
+                            "read_textviewer must not run"))), \
+                    mock.patch.object(
+                        daemon, "_vg36c_snapshot_save_dir",
+                        return_value=(None,
+                                      frozenset({"region2"}))):
+                thread = threading.Thread(
+                    target=daemon._planner_loop, daemon=True)
+                thread.start()
+                thread.join(timeout=5)
+                self.assertFalse(
+                    thread.is_alive(),
+                    "planner loop kept running after fort_ended")
+            self.assertIn("fort_ended", self._kinds(daemon))
+            daemon.planner.tick.assert_not_called()
+            self._close(daemon)
+
+    def test_stop_skips_quicksave_when_no_fort_loaded(self):
+        # Fall 17's stop hung ~2 min on the stop-time quicksave
+        # against the menu-state game. stop() now probes the
+        # focus and skips the save entirely on a menu screen.
+        import sqlite3
+
+        class _FocusClient:
+            def __init__(self, focus):
+                self.focus = focus
+
+            def run_lua_json(self, code, timeout=None):
+                return {"ok": True, "focus": self.focus}
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = Daemon(config=DaemonConfig(),
+                            state_dir=Path(tmp))
+            daemon.client = _FocusClient("title")
+            daemon.planner = object()
+            quicksave = mock.Mock(side_effect=AssertionError(
+                "quicksave must not run with no fort loaded"))
+            daemon._quicksave_if_due = quicksave
+            daemon.stop()
+            quicksave.assert_not_called()
+            kinds = [row[0] for row in sqlite3.connect(
+                str(Path(tmp) / "journal.db")).execute(
+                    "SELECT kind FROM daemon_events")]
+            self.assertIn("quicksave_skipped", kinds)
+            self.assertIn("daemon_stopped", kinds)
+
+    def test_stop_quicksaves_when_fort_loaded_and_when_unknown(self):
+        # A loaded fort still gets its stop-time quicksave, and
+        # a failed focus probe (unknown, not "no fort") still
+        # attempts the save — _quicksave_if_due fails fast
+        # against a dead game.
+        import sqlite3
+
+        class _FocusClient:
+            def __init__(self, focus=None, fail=False):
+                self.focus = focus
+                self.fail = fail
+
+            def run_lua_json(self, code, timeout=None):
+                if self.fail:
+                    raise TransportError("DF dead")
+                return {"ok": True, "focus": self.focus}
+
+            def close(self):
+                pass
+
+        for focus, fail in (("dwarfmode/Default", False),
+                            (None, True)):
+            with tempfile.TemporaryDirectory() as tmp:
+                daemon = Daemon(config=DaemonConfig(),
+                                state_dir=Path(tmp))
+                daemon.client = _FocusClient(focus, fail)
+                daemon.planner = object()
+                quicksave = mock.Mock()
+                daemon._quicksave_if_due = quicksave
+                daemon.stop()
+                quicksave.assert_called_once_with(force=True)
+                kinds = [row[0] for row in sqlite3.connect(
+                    str(Path(tmp) / "journal.db")).execute(
+                        "SELECT kind FROM daemon_events")]
+                self.assertNotIn("quicksave_skipped", kinds)
+
+    def test_format_fort_ended_detail_malformed_inputs(self):
+        # Malformed-input table for the fort_ended detail
+        # builder: every row degrades to a string, never raises.
+        cases = [
+            (("export_region", "export_region", None, 228886),
+             ["signal=export_region", "focus='export_region'",
+              "world.sav=absent", "last game tick=228886",
+              "no death required"]),
+            (("title_no_fort", "title", 1796073297.0, None),
+             ["signal=title_no_fort",
+              "world.sav=present (mtime 1796073297.0)",
+              "last game tick=unknown"]),
+            ((None, None, None, None),
+             ["signal=None", "focus=None", "world.sav=absent",
+              "last game tick=unknown"]),
+            ((123, {"weird": True}, True, True),
+             ["signal=123", "focus={'weird': True}",
+              "world.sav=absent", "last game tick=unknown"]),
+            (("", "title", "123", "x"),
+             ["signal=''", "world.sav=absent",
+              "last game tick=unknown"]),
+            (("world_sav_absent", "title", 0, 0),
+             ["world.sav=present (mtime 0)", "last game tick=0"]),
+        ]
+        for args, musts in cases:
+            detail = format_fort_ended_detail(*args)
+            assert isinstance(detail, str), args
+            for must in musts:
+                assert must in detail, (args, detail)

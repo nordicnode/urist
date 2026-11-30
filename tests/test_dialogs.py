@@ -19,11 +19,13 @@ from dfagent_harness.dialogs import (
     ALLOWLIST,
     AdvanceStepError,
     advance,
+    capture_held_textviewer,
     classify_focus,
     dismiss_current,
     is_blocking,
     journal_detail,
     resolve_topicmeeting,
+    textviewer_capture_detail,
 )
 from dfhack_rpc.errors import TransportError
 
@@ -933,3 +935,125 @@ def test_guarded_passes_step_error_through(monkeypatch):
         assert exc is inner
     else:
         raise AssertionError("_guarded swallowed the error")
+
+
+# -- VG-43: held-textviewer capture --------------------------------------
+# The kill-switch path never dismisses, so the LP-17 capture in
+# dismiss_current never runs. capture_held_textviewer is the
+# read-only half, and textviewer_capture_detail is the journal
+# line for it. The capture text is untrusted input (Lua JSON):
+# the malformed-input table below is the repo rule for any
+# function parsing it.
+
+def test_capture_held_textviewer_reads_textviewer(monkeypatch):
+    import dfagent_harness.dialogs as dialogs
+
+    seen = {}
+
+    def fake_read(client):
+        seen["client"] = client
+        return {"ok": True, "title": "  Withered  ",
+                "page_filename": "data/announcement/end3",
+                "text": "The fortress has fallen.",
+                "line_count": 1, "static_page": True}
+
+    monkeypatch.setattr(dialogs, "read_textviewer", fake_read)
+    capture = capture_held_textviewer("client", "textviewer")
+    assert capture["ok"] is True
+    assert seen["client"] == "client"
+    detail = textviewer_capture_detail(capture)
+    assert "Withered" in detail
+    assert "data/announcement/end3" in detail
+    assert "The fortress has fallen." in detail
+    assert "static data/announcement page" in detail
+
+
+def test_capture_held_textviewer_non_textviewer_reads_reason():
+    # A non-textviewer focus never touches the game: the capture
+    # is ok False + reason, and the detail carries the reason.
+    capture = capture_held_textviewer("client", "export_region")
+    assert capture["ok"] is False
+    assert "not a textviewer" in capture["reason"]
+    assert "export_region" in capture["reason"]
+    detail = textviewer_capture_detail(capture)
+    assert "capture failed" in detail
+    assert "not a textviewer" in detail
+    # A malformed focus degrades the same way, never raises.
+    capture = capture_held_textviewer("client", None)
+    assert capture["ok"] is False
+    assert "not a textviewer" in capture["reason"]
+
+
+def test_capture_held_textviewer_failure_is_best_effort(monkeypatch):
+    import dfagent_harness.dialogs as dialogs
+
+    def boom(client):
+        raise TransportError("DF died mid-read")
+
+    monkeypatch.setattr(dialogs, "read_textviewer", boom)
+    capture = capture_held_textviewer("client", "textviewer")
+    assert capture["ok"] is False
+    assert "capture failed" in capture["reason"]
+    detail = textviewer_capture_detail(capture)
+    assert "capture failed" in detail
+
+
+def test_textviewer_capture_detail_malformed_inputs():
+    # Malformed-input table: every row must degrade to a string,
+    # never raise, and never echo an absurd length unbounded.
+    cases = [
+        # (capture, must-contain, must-not-contain)
+        (None, "unreadable", None),
+        ("not a dict", "unreadable", None),
+        (42, "unreadable", None),
+        ({"ok": False}, "capture failed", None),
+        ({"ok": False, "reason": 123}, "capture failed", None),
+        ({"ok": False, "reason": None, "error": None},
+         "unknown reason", None),
+        ({"ok": False, "reason": "x" * 600},
+         "… (truncated)", "x" * 600),
+        ({"ok": True}, "title='?'", None),
+        ({"ok": True, "title": 7, "page_filename": ["end3"],
+          "text": 99}, "title='?'", None),
+        ({"ok": True, "title": "T", "page_filename": "p",
+          "text": "y" * 2500}, "… (truncated)", "y" * 2500),
+        ({"ok": True, "title": "T", "page_filename": "p",
+          "text": "short", "static_page": "yes"},
+         "text: 'short'", "static data/announcement page"),
+        ({"ok": True, "title": "T", "page_filename": "p",
+          "text": "short", "static_page": True},
+         "static data/announcement page", None),
+    ]
+    for capture, must, must_not in cases:
+        detail = textviewer_capture_detail(capture)
+        assert isinstance(detail, str), capture
+        assert must in detail, (capture, detail)
+        if must_not is not None:
+            assert must_not not in detail, (capture, detail)
+
+
+def test_journal_detail_reuses_capture_detail():
+    # The refactor keeps journal_detail byte-identical for a good
+    # capture (title/page/text/static) and for a failed one
+    # (plain dismiss line, no capture half).
+    audit = {"focus": "textviewer",
+             "focus_after": "dwarfmode/Default",
+             "dismissed": True, "removed": True,
+             "textviewer": {"ok": True, "title": "  Withered  ",
+                            "page_filename": "data/announcement/end3",
+                            "text": "The fortress has fallen.",
+                            "line_count": 1, "static_page": True}}
+    detail = journal_detail(audit)
+    assert detail.startswith(
+        "textviewer -> dwarfmode/Default (dismissed=True, "
+        "removed=True); ")
+    assert "textviewer title='  Withered  '" in detail
+    assert "page=data/announcement/end3" in detail
+    assert "The fortress has fallen." in detail
+    assert "static data/announcement page" in detail
+    audit["textviewer"] = {"ok": False, "reason": "no screen"}
+    assert journal_detail(audit) == (
+        "textviewer -> dwarfmode/Default (dismissed=True, "
+        "removed=True)")
+    assert journal_detail("not a dict") == (
+        "dialog dismissed (unreadable audit)")

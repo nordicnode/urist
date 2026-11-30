@@ -43,17 +43,22 @@ AUTOSAVE:NONE + AUTOBACKUP:NO, so quicksave reported success while
 writing no dated backup; H1 has since set AUTOBACKUP:YES there.
 
 **H8 — d_init settings logged once at start** (new `_log_d_init_settings`,
-called from `Daemon.__init__` right after the journal is created,
-~line 528). Reads `<df_dir>/data/init/d_init.txt` and journals one
+called from `Daemon.start()` at its top, before the RPC connect).
+Reads `<df_dir>/data/init/d_init.txt` and journals one
 `d_init_settings` event plus one stdout line:
 `AUTOSAVE=<v> AUTOBACKUP=<v> (<path>)`, with a `WARNING: AUTOBACKUP is
 not YES, so quicksave writes no dated backup` suffix when AUTOBACKUP
 is anything other than YES. A missing/unreadable file, or one with
-neither setting, logs nothing. Note: the hook is in `__init__`, not
-`start()` — `scripts/dfh.py` constructs the Daemon and immediately
+neither setting, logs nothing. Note: the hook is in `start()`, not
+`__init__` — `scripts/dfh.py` constructs the Daemon and immediately
 starts it, so the event still lands in the first minute of every
-daemon log, and putting it in `__init__` keeps it offline-testable
-(`start()` connects RPC and is never called offline).
+daemon log. It was first placed in `__init__` and moved by the
+coordinator at merge time: construction must stay journal-clean
+(existing tests assert a freshly constructed Daemon has an empty
+journal), and the merged-tree suite caught the regression (2 failures:
+test_warm_areas_already_warm_is_noop, test_start_check_no_client_is_noop).
+The method itself stays directly offline-testable; the hook in start()
+is wiring.
 
 ## How to merge
 

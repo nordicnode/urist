@@ -2540,9 +2540,10 @@ class TestQuicksaveVerification(unittest.TestCase):
 
 
 class TestDInitSettingsLogging(unittest.TestCase):
-    """H8: Daemon construction reads data/init/d_init.txt once
+    """H8: _log_d_init_settings reads data/init/d_init.txt once
     and journals AUTOSAVE/AUTOBACKUP; a missing file or one
-    with neither setting logs nothing."""
+    with neither setting logs nothing. The hook lives in start();
+    these tests call the method directly after construction."""
 
     def _daemon(self, tmp, d_init_text=None):
         df_dir = Path(tmp) / "df"
@@ -2555,6 +2556,7 @@ class TestDInitSettingsLogging(unittest.TestCase):
             daemon = Daemon(
                 config=DaemonConfig(df_dir=str(df_dir)),
                 state_dir=Path(tmp) / "state")
+            daemon._log_d_init_settings()
         return daemon, out.getvalue()
 
     def _close(self, daemon):

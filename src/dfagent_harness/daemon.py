@@ -525,13 +525,6 @@ class Daemon:
         self.poller: Optional[EventPoller] = None
         self.planner: Optional[Planner] = None
         self.journal = Journal(self.state_dir / "journal.db")
-        # H8: read data/init/d_init.txt once at daemon start and
-        # journal AUTOSAVE/AUTOBACKUP, so a config mismatch is
-        # visible in the first minute of every daemon log instead
-        # of discovered after a crash (the 2026-11-30 migration
-        # left AUTOBACKUP:NO, so quicksave reported success while
-        # writing no dated backup). Warning only.
-        self._log_d_init_settings()
         # Milestone 5: the State Store (world.db) — the world
         # model's system of record, alongside journal.db. One
         # Store per daemon; the HTTP server reuses it (daemon.store).
@@ -667,6 +660,17 @@ class Daemon:
             faulthandler.register(signal.SIGUSR1)
         except Exception:  # noqa: BLE001 - best-effort diagnostics
             pass
+        # H8: read data/init/d_init.txt once at daemon start and
+        # journal AUTOSAVE/AUTOBACKUP, so a config mismatch is
+        # visible in the first minute of every daemon log instead
+        # of discovered after a crash (the 2026-11-30 migration
+        # left AUTOBACKUP:NO, so quicksave reported success while
+        # writing no dated backup). Warning only. This lives in
+        # start(), not __init__: construction must stay journal-clean
+        # (existing tests assert a freshly constructed Daemon has an
+        # empty journal), and start() is where the other start-time
+        # journal events already live.
+        self._log_d_init_settings()
         self.client = DFHackClient(self.config.df_host,
                                    self.config.df_port, timeout=30.0)
         self.client.connect()

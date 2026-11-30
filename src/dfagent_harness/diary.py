@@ -32,7 +32,8 @@ from typing import Any, Optional
 
 from .clock import year_tick_of
 from .day_events import read_day_events, read_workshop_map
-from .death_backfill import RefutedDeath, journal_refuted_death
+from .death_backfill import (RefutedDeath, journal_refuted_death,
+                             journal_refuted_deaths)
 from .dwarves import (FEATURE_THRESHOLD, JOB_VERBS,
                       diff_unit_samples, dwarf_record, is_minor,
                       job_words, recent_emotions, salient_traits,
@@ -1897,9 +1898,20 @@ def build_diary_feed(store: Any, journal: Any,
                  and year_tick_of(s["tick"]) <= last]
         if _full and _full[-1].get("name"):
             store_names[_uid] = _full[-1]["name"]
+    # VG-41: the journal's durable refutations, read BEFORE
+    # the day's events — the rewind-clear wipes the Store
+    # samples the VG-40 gate relied on, but journal.db is
+    # append-only and is never rewound, so a refutation
+    # established when the evidence existed (Logem 5073
+    # @52243087, journal rows 8792/8793) survives. The map is
+    # passed to the reader (which refutes on either source)
+    # and reused below to dedupe the journaling: a refutation
+    # the journal already holds is never written again.
+    journal_refuted = journal_refuted_deaths(journal)
     events = read_day_events(events_path, year, first, store_names,
                              watch_log_path=resolved_watch,
-                             store=store)
+                             store=store,
+                             journal_refuted=journal_refuted)
     # The workshop map (run logs, not the journal — the journal
     # mixes forts and lacks the main fort's 04-01 still build):
     # pos -> {id, kind}, so a completion's position becomes a
@@ -2081,12 +2093,16 @@ def build_diary_feed(store: Any, journal: Any,
     # LP-25 false death reached the writer through this events
     # section as "Died: ... died today (the record does not give
     # the cause)" while the Store deaths table was already gated).
-    # The refusals are journaled as death_refuted events and
-    # recorded on the feed — never silently dropped — and the
-    # false deaths never reach the prompt. A rebuild of the same
-    # day re-journals the refusal (one row per feed build, as the
-    # backfill does per call); a refuted unit is NOT marked dead
-    # anywhere, so a later genuine death still lands.
+    # VG-41: the gate also refutes on the journal's durable
+    # death_refuted records, since the rewind-clear wipes the
+    # Store samples. The refusals are journaled as death_refuted
+    # events and recorded on the feed — never silently dropped —
+    # and the false deaths never reach the prompt. DEDUPED: a
+    # refutation the journal already holds for (unit_id,
+    # death_tick) is NOT written again — a rebuild of the same
+    # day must not grow journal.db by one row per build. A
+    # refuted unit is NOT marked dead anywhere, so a later
+    # genuine death still lands.
     refuted = events.get("deaths_refuted") or []
     if refuted:
         feed["deaths_refuted"] = refuted
@@ -2097,7 +2113,8 @@ def build_diary_feed(store: Any, journal: Any,
             dtick = r.get("death_tick")
             stick = r.get("sample_tick")
             if (type(uid) is int and type(dtick) is int
-                    and type(stick) is int):
+                    and type(stick) is int
+                    and (uid, dtick) not in journal_refuted):
                 journal_refuted_death(
                     journal, RefutedDeath(uid, dtick, stick))
     # LP-8: reconcile the stock alerts against the ledger before

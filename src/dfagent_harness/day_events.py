@@ -56,6 +56,16 @@ and noise-filtered:
   e.g. Logem 5073 @230287 on 129-07-24, seq 13101) — and lands in
   deaths_refuted instead of deaths, never reaching the writer.
   Without a Store the reader stays ungated (old behaviour).
+  VG-41: the rewind-clear wipes the Store samples the VG-40
+  gate relied on, so the caller may also pass ``journal_refuted``
+  — the journal's durable ``death_refuted`` records, as
+  ``(unit_id, death_tick) -> sample_tick`` — and a unit_death
+  matching one is refuted even when the Store holds no later
+  sample. The journal is append-only and is never rewound, so
+  a refutation established when the evidence existed survives
+  the clear. Either source refutes; a refutation is scoped to
+  its exact (unit_id, death_tick), so a later genuine death
+  for the same unit at a different tick still lands.
 - distress: dwarf_distress events (named dwarf + kind).
 
 A missing or unreadable file yields an empty result
@@ -211,26 +221,64 @@ def _is_weather(text: str) -> bool:
     return any(s in lowered for s in _WEATHER_SUBSTRINGS)
 
 
+def _normalize_journal_refuted(
+        journal_refuted: Any) -> dict[tuple[int, int], int]:
+    """The caller's ``journal_refuted`` mapping, validated:
+    ``(unit_id, death_tick) -> sample_tick`` with strict ints
+    only. Anything else — None, a non-dict, a bad key or a bad
+    value (bools included) — is dropped entry by entry, never
+    a crash: the mapping is caller-supplied data, and a bad
+    entry must fail OPEN (the death lands) rather than refute
+    on a misread or kill the feed."""
+    if not isinstance(journal_refuted, dict):
+        return {}
+    out: dict[tuple[int, int], int] = {}
+    for key, value in journal_refuted.items():
+        if (not isinstance(key, tuple) or len(key) != 2
+                or type(key[0]) is not int or type(key[1]) is not int
+                or type(value) is not int):
+            continue
+        out.setdefault(key, value)
+    return out
+
+
 def _refuted_death(store: Any, year: int, tick: int,
-                   uid: int) -> RefutedDeath | None:
+                   uid: int,
+                   journal_refuted: dict[tuple[int, int], int]
+                   | None = None) -> RefutedDeath | None:
     """The RefutedDeath for a bus ``unit_death`` at year-local
     ``tick``, or None when the death is NOT refuted (or cannot be
-    checked). The same shared helper as the Store gate
+    checked). Two sources, either refutes. The Store source is
+    the same shared helper as the Store gate
     (death_backfill.refuting_sample_tick): refuted iff the unit
     has a Store sample strictly AFTER the death tick (absolute —
-    the bus tick is converted with the calendar year). Fail-open
-    on an unusable year/tick: absolute_tick raising means the
-    death stands — a bad clock value must never eat a genuine
-    death. A Store without unit_history also fails open (the
-    helper returns None), same as the Store gate."""
+    the bus tick is converted with the calendar year). The
+    journal source is VG-41: ``journal_refuted`` holds the
+    journal's durable ``death_refuted`` records, and a
+    (unit_id, death_tick) pair present there refutes with the
+    sample tick the journal recorded — the refutation was
+    established when the evidence existed, and the journal is
+    never rewound, so it survives the rewind-clear that wipes
+    the Store's refuting sample. Fail-open on an unusable
+    year/tick: absolute_tick raising means the death stands —
+    a bad clock value must never eat a genuine death. A Store
+    without unit_history also fails open (the helper returns
+    None), same as the Store gate. A refutation is scoped to
+    its exact (unit_id, death_tick): a later genuine death for
+    the same unit at a different tick is not in the map and
+    still lands."""
     try:
         abs_tick = absolute_tick(year, tick)
     except (TypeError, ValueError):
         return None
     sample_tick = refuting_sample_tick(store, uid, abs_tick)
-    if sample_tick is None:
-        return None
-    return RefutedDeath(uid, abs_tick, sample_tick)
+    if sample_tick is not None:
+        return RefutedDeath(uid, abs_tick, sample_tick)
+    if journal_refuted:
+        journal_sample = journal_refuted.get((uid, abs_tick))
+        if type(journal_sample) is int:
+            return RefutedDeath(uid, abs_tick, journal_sample)
+    return None
 
 
 def _tick_range(path: str | Path, year: int, day_start_tick: int
@@ -448,6 +496,7 @@ def read_day_events(events_path: str | Path | None,
                     names: dict[int, str] | None = None,
                     watch_log_path: str | Path | None = None,
                     store: Any = None,
+                    journal_refuted: Any = None,
                     ) -> dict[str, Any]:
     """The day's events from the daemon's bus event log.
 
@@ -466,7 +515,14 @@ def read_day_events(events_path: str | Path | None,
     unit with a Store sample after the death tick is refuted and
     reported in ``deaths_refuted``, never in ``deaths``. None
     means ungated (the old behaviour — the offline callers
-    without a Store keep it). Returns a dict with reports,
+    without a Store keep it). ``journal_refuted`` is the VG-41
+    durable source: the journal's ``death_refuted`` records as
+    ``(unit_id, death_tick) -> sample_tick`` (absolute ticks,
+    as death_backfill.journal_refuted_deaths returns them) — a
+    unit_death matching one is refuted even when the Store
+    holds no later sample, because the rewind-clear wiped it.
+    Either source refutes; a bad entry in the mapping is
+    dropped, never a refutation. Returns a dict with reports,
     weather, completions, cancellations, arrivals, departures,
     deaths, deaths_refuted, distress, wildlife counts, and
     has_events. Every list is chronological; every count is exact.
@@ -478,6 +534,7 @@ def read_day_events(events_path: str | Path | None,
     the result, so the feed can journal them without importing
     the gate's dataclass."""
     day_end = day_start_tick + 1200 - 1
+    journal_refuted = _normalize_journal_refuted(journal_refuted)
     result: dict[str, Any] = {
         "reports": [], "weather": [], "completions": [],
         "cancellations": [], "arrivals": [], "departures": [],
@@ -677,23 +734,28 @@ def read_day_events(events_path: str | Path | None,
                 gone.append({"name": nm, "unit_id": uid,
                              "tick": tick})
         elif etype == "unit_death":
-            # VG-40: the corroboration gate, same shared helper
-            # as the Store gate (death_backfill). A unit_death
-            # for a unit with a Store sample AFTER the death tick
-            # is a rewound-timeline / crash-day false death: it
-            # is refuted here, recorded in deaths_refuted, and
-            # never reaches deaths — the writer never sees it.
-            # The old code took every bus death at face value, so
-            # the LP-25 false death (Logem 5073 @230287, bus seq
-            # 13101) reached the 129-07-24 entry as "Logem
-            # Uzolònul died today. The record does not give the
-            # cause." while the Store deaths table was already
-            # gated. A refuted death is NOT a wildlife death
-            # either — it is not a death at all. Fail-open: no
-            # Store (store None) means ungated, and a unit the
-            # Store never sampled is not refuted — a genuine
-            # death still lands. A refuted unit is not marked
-            # anywhere, so a LATER genuine death still lands.
+            # VG-40 + VG-41: the corroboration gate, same shared
+            # helper as the Store gate (death_backfill). A
+            # unit_death for a unit with a Store sample AFTER the
+            # death tick is a rewound-timeline / crash-day false
+            # death — and VG-41 adds the journal's durable
+            # death_refuted records, because the rewind-clear
+            # wipes the Store samples the VG-40 gate relied on
+            # (Logem 5073 @230287, seq 13101: the refuting
+            # sample at 52257168 was wiped by the crash-5
+            # restart, leaving a max sample of 52236608 —
+            # before the death tick — so the Store rule alone
+            # no longer refutes, and the journal rows 8792/8793
+            # are the only surviving proof). Either source
+            # refutes: the refusal is recorded in
+            # deaths_refuted and never reaches deaths — the
+            # writer never sees it. A refuted death is NOT a
+            # wildlife death either — it is not a death at all.
+            # Fail-open: no Store (store None) and no journal
+            # record means ungated, and a unit neither source
+            # covers is not refuted — a genuine death still
+            # lands. A refuted unit is not marked anywhere, so
+            # a LATER genuine death still lands.
             udata = data if isinstance(data, dict) else {}
             uid = udata.get("unit_id")
             if type(uid) is not int:
@@ -704,18 +766,18 @@ def read_day_events(events_path: str | Path | None,
                 # always was; never a citizen death.
                 result["wildlife_deaths"] += 1
                 continue
-            if store is not None:
-                refuted = _refuted_death(store, year, tick, uid)
-                if refuted is not None:
-                    entry = {
-                        "unit_id": refuted.unit_id,
-                        "name": resolve(uid, tick),
-                        "death_tick": refuted.death_tick,
-                        "sample_tick": refuted.sample_tick,
-                    }
-                    if entry not in result["deaths_refuted"]:
-                        result["deaths_refuted"].append(entry)
-                    continue
+            refuted = _refuted_death(store, year, tick, uid,
+                                     journal_refuted)
+            if refuted is not None:
+                entry = {
+                    "unit_id": refuted.unit_id,
+                    "name": resolve(uid, tick),
+                    "death_tick": refuted.death_tick,
+                    "sample_tick": refuted.sample_tick,
+                }
+                if entry not in result["deaths_refuted"]:
+                    result["deaths_refuted"].append(entry)
+                continue
             nm = resolve(uid, tick)
             if nm:
                 result["deaths"].append({"name": nm})

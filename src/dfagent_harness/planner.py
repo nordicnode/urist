@@ -40,6 +40,7 @@ from typing import Any, Callable, Optional
 from dfhack_rpc import DFHackClient
 
 from .actions import act
+from .death_backfill import parse_refuted_death_detail
 from .loop_detector import LoopDetector
 from .military import assess_threat, select_response
 
@@ -1965,6 +1966,40 @@ class Journal:
             (time.time(), tick, kind, detail))
         self._db.commit()
         return cur.lastrowid
+
+    def refuted_deaths(self) -> dict[tuple[int, int], int]:
+        """The durable death refutations this journal holds:
+        ``(unit_id, death_tick) -> sample_tick`` for every
+        ``death_refuted`` daemon_event whose detail parses
+        (see death_backfill.parse_refuted_death_detail).
+
+        VG-41: the rewind-clear wipes the Store samples the
+        VG-40 feed gate relied on, but journal.db is
+        append-only and is never rewound — so a refutation
+        established when the evidence existed survives, and
+        the feed gate consults this map in addition to the
+        Store. A row whose detail does not parse is skipped
+        (fail-open, never a guessed refutation); a SQLite
+        error yields {} rather than failing the feed. First
+        occurrence wins for a duplicated pair. The detail's
+        death tick is the key — it is the record the backfill
+        wrote, and it agrees with the row's tick column.
+        """
+        try:
+            rows = self._db.execute(
+                "SELECT detail FROM daemon_events "
+                "WHERE kind = 'death_refuted' ORDER BY id ASC"
+                ).fetchall()
+        except sqlite3.Error:
+            return {}
+        out: dict[tuple[int, int], int] = {}
+        for (detail,) in rows:
+            refuted = parse_refuted_death_detail(detail)
+            if refuted is None:
+                continue
+            out.setdefault((refuted.unit_id, refuted.death_tick),
+                           refuted.sample_tick)
+        return out
 
     def recent_decisions(self, limit: int = 100) -> list[dict[str, Any]]:
         rows = self._db.execute(

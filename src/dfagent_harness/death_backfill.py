@@ -33,9 +33,10 @@ KEY is ``(unit_id, tick)``) and is skipped.
 """
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from .store import diagnose_death
 
@@ -43,8 +44,10 @@ if TYPE_CHECKING:
     from .store import Store
 
 __all__ = ["JournalDeath", "RefutedDeath", "collect_journal_deaths",
-           "journal_refuted_death", "latest_sample_tick",
-           "missing_deaths", "record_missing_deaths",
+           "journal_refuted_death", "journal_refuted_deaths",
+           "latest_sample_tick",
+           "missing_deaths", "parse_refuted_death_detail",
+           "record_missing_deaths",
            "refuted_death_detail", "refuting_sample_tick"]
 
 
@@ -139,6 +142,81 @@ def refuted_death_detail(refuted: RefutedDeath) -> str:
     return (f"unit {refuted.unit_id} death at tick "
             f"{refuted.death_tick} refuted by Store sample at "
             f"tick {refuted.sample_tick} — not recorded")
+
+
+# The detail line above, parsed back: the journal's
+# ``death_refuted`` rows are the DURABLE refutation record
+# (VG-41). The Store's unit_history is rewound by the
+# crash-restart rewind-clear, but journal.db is append-only
+# and is never rewound — so a refutation established when the
+# evidence existed (e.g. Logem 5073 @52243087, refuted by the
+# sample at 52257168, journal rows 8792/8793) survives the
+# clear that wipes the refuting sample itself. The feed gate
+# reads these rows back through this parser.
+_REFUTED_DETAIL_RE = re.compile(
+    r"unit (\d+) death at tick (\d+) refuted by Store sample "
+    r"at tick (\d+)")
+
+
+def parse_refuted_death_detail(detail: Any) -> Optional[RefutedDeath]:
+    """The RefutedDeath a journal ``death_refuted`` detail line
+    records, or None when the line does not parse.
+
+    Only the exact format :func:`refuted_death_detail` writes
+    parses: a hand-edited or truncated detail, a detail from
+    another kind, or a non-string detail is skipped, never
+    guessed at — an unparseable row fails OPEN (the Store rule
+    still applies), it never refutes a death on a misread.
+    The numbers are ``\\d+`` so int() cannot raise; the
+    (unit_id, death_tick) pair is the refutation's scope."""
+    if not isinstance(detail, str):
+        return None
+    m = _REFUTED_DETAIL_RE.search(detail)
+    if m is None:
+        return None
+    return RefutedDeath(unit_id=int(m.group(1)),
+                        death_tick=int(m.group(2)),
+                        sample_tick=int(m.group(3)))
+
+
+def journal_refuted_deaths(
+        journal: object) -> dict[tuple[int, int], int]:
+    """The durable refutations a journal holds: ``(unit_id,
+    death_tick) -> sample_tick`` for every ``death_refuted``
+    row it can read.
+
+    VG-41: the feed gate consults this in addition to the
+    Store, because the rewind-clear wipes the Store samples
+    the VG-40 gate relied on. A journal without a
+    ``refuted_deaths`` reader (None, or an older test fake)
+    yields {} — fail-open, the Store rule still applies — and
+    a reader that raises, or returns a malformed mapping,
+    also yields {} rather than failing the feed: a death the
+    gate cannot check must LAND, never be silently dropped.
+    Malformed entries inside an otherwise good mapping are
+    skipped individually (strict-int keys and values only —
+    bools are not ints). First occurrence wins for a
+    duplicated (unit_id, death_tick) pair.
+    """
+    if journal is None:
+        return {}
+    reader = getattr(journal, "refuted_deaths", None)
+    if not callable(reader):
+        return {}
+    try:
+        raw = reader()
+    except Exception:  # noqa: BLE001 - fail-open, Store rule applies
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[tuple[int, int], int] = {}
+    for key, value in raw.items():
+        if (not isinstance(key, tuple) or len(key) != 2
+                or type(key[0]) is not int or type(key[1]) is not int
+                or type(value) is not int):
+            continue
+        out.setdefault(key, value)
+    return out
 
 
 def journal_refuted_death(journal: object,

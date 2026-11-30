@@ -1,276 +1,247 @@
-# INTEGRATION.md — VG-40: diary-feed death gate (track/vg40-diary-feed-death-gate)
+# INTEGRATION — VG-41: durable death refutation (journal-backed feed gate)
 
-Offline track. HEAD 41be6cc. No live game, daemon, or Mikey's machine
-was touched. The coordinator owns merging, gating the COMMIT alone,
-and all live proof below.
+Branch: `track/vg41-durable-death-refutation`, from HEAD `21fbfc4`
+(VG-40 merge). Worktree:
+`~/workspace/df-agent-harness-worktrees/vg41-durable-death-refutation/`
+
+## The defect (VG-41, OPEN in the gap register — blocks VG-40's live proof)
+
+VG-40 put a corroboration gate on the diary-feed death path:
+`read_day_events(..., store=...)` refutes a `unit_death` for a unit
+with a Store sample strictly AFTER the death tick (shared helper
+`death_backfill.refuting_sample_tick`). It works when the Store holds
+post-death samples. But the rewind-clear wipes them.
+
+PROVEN LIVE 2026-11-30 ~20:00 UTC: the coordinator ran the live
+07-24 feed check on Mikey's machine (`build_diary_feed` with the live
+Store + journal, code `21fbfc4`, md5-verified). Result:
+`events["deaths"] == [{'name': 'Logem Uzolònul'}]` — the false death
+STILL in the feed; `deaths_refuted` None; the prompt still says
+Logem died. Cause: `unit_history` for 5073 has only 4 rows, max tick
+52236608 — the refuting sample at 52257168 (from the crash-4 run,
+cited by the daemon-start backfill's journal rows 8792/8793) was
+wiped by the crash-5 restart's rewind-clear. The death tick is
+52243087 > 52236608, so the VG-40 gate correctly (by its rule) does
+not refute — its evidence is gone. The daemon-start backfill refutes
+correctly because it runs BEFORE the rewind-clear; the feed gate runs
+after, when the evidence is gone.
+
+The false event is bus seq 13101, tick 230287 (year-local, year 129),
+unit 5073, absolute death tick 52243087 (the LP-25 false death from
+the 2026-11-30 15:10 UTC DF crash). The 07-24 entry currently does
+NOT exist in `diary.md` (it was voided by the rewind at the 19:53
+restart; the diary ends at 129-07-18) — the rebuild will RECREATE it,
+so **the rebuild must not run until this fix lands**, or it would
+write the false death again.
 
 ## What changed
 
-### The defect (VG-40, OPEN in the gap register)
+### Mechanism chosen: the JOURNAL is the durable refutation record
 
-The 41be6cc corroboration gate fixed the Store deaths table, but the
-same false `unit_death` bus event reached the diary writer through a
-second path — the feed's per-day events list. The 129-07-24 entry
-(diary.md line 4191, on Mikey's machine) says "Logem Uzolònul died
-today. The record does not give the cause." FALSE — Logem finished
-constructing a building on 07-25 and felt ghost fright on 07-26.
+The feed gate now consults the journal's `death_refuted` records in
+addition to the Store. The journal (`journal.db`) is append-only and
+is NOT rewound — the backfill's refutations (e.g. rows 8792/8793,
+"unit 5073 death at tick 52243087 refuted by Store sample at tick
+52257168") are the durable proof, established when the evidence
+existed. A `unit_death` is refuted if EITHER the Store has a later
+sample (VG-40 rule, unchanged) OR the journal holds a
+`death_refuted` record for the exact `(unit_id, death_tick)` pair.
 
-### The exact path traced (no guessing)
-
-1. `diary.build_diary_feed` (`src/dfagent_harness/diary.py:1899`)
-   calls `day_events.read_day_events(events_path, year, first, ...)`
-   on the daemon state dir's `events.jsonl` (the bus journal).
-2. `read_day_events`, pass 2 (`src/dfagent_harness/day_events.py`,
-   `unit_death` branch) took **every** bus death at face value:
-   resolve the unit id to a name, append `{"name": ...}` to
-   `result["deaths"]`. No corroboration of any kind.
-3. `build_diary_feed` puts that in `feed["events"]["deaths"]`.
-4. `diary.diary_prompt` renders each events death the summary does
-   not already name as: `Died: {name} died today (the record does
-   not give the cause).` — the exact sentence in the false 07-24
-   entry. The Store-gated summary path (`build_daily_summary` →
-   `store.deaths()`) correctly omits Logem, so the summary-death
-   dedup (`d.get("name") not in summary_death_names`) did NOT save
-   it — it is what let the false line through unopposed.
-
-The false event: bus seq 13101, tick 230287 (year-local, year 129),
-unit 5073 — the LP-25 false death from the 2026-11-30 15:10 UTC DF
-crash. 129-07-24 spans year_ticks 229200..230399 (07-16 restore point
-is tick 220636), so 230287 lands on 07-24. Absolute death tick
-52,243,087; Logem has Store samples to 52,285,428.
-
-The open-threads section was checked and is NOT a leak path:
-`open_threads` derives from Store samples, never bus events.
-`_dead_uids` / the per-dwarf feed read the (already gated) Store
-deaths table only.
-
-### The fix
-
-Same shared helper as the Store gate, applied in the feed path:
-
-- `day_events.read_day_events(..., store=None)` — new optional
-  keyword. When a Store is passed, each `unit_death` is checked
-  with `death_backfill.refuting_sample_tick` (via the new local
-  `_refuted_death`, which converts the year-local bus tick to an
-  absolute tick with `clock.absolute_tick`): a death is refuted
-  iff the unit has a Store sample **strictly after** the death
-  tick. A refuted death goes to `result["deaths_refuted"]` (plain
-  dicts: `unit_id`, `name`, `death_tick` absolute, `sample_tick`
-  absolute) and **never** to `deaths` — and is NOT counted as a
-  wildlife death either. Duplicate publications of one false death
-  collapse to one refuted entry. `has_events` is False when a
-  refuted death was the day's only event. Fail-open, exactly like
-  the Store gate: `store=None` keeps the old ungated behaviour
-  (offline callers without a Store are unchanged); a Store without
-  `unit_history`, or a unit with no samples, or a sample at/before
-  the death tick, means not refuted — a genuine death still lands.
-  A bad year/tick (absolute conversion raising) fails open too.
-  A refuted unit is marked nowhere, so a LATER genuine death for
-  the same unit still lands.
-- `diary.build_diary_feed` passes `store=store` to
-  `read_day_events`, journals each refuted death as a
-  `death_refuted` event via the existing
-  `death_backfill.journal_refuted_death` (the `journal` argument —
-  the planner Journal in the daemon, `Journal` in the rebuild
-  script; both have `log_event(kind, detail, tick)`), and records
-  them on the feed as `feed["deaths_refuted"]` — the same
-  record-don't-hide pattern as `dropped_stock_alerts`. The prompt
-  never mentions a refuted death: the writer must not see it.
-- Strict-int typing in the branch (the backfill's rule): a
-  `unit_id` that is missing, a bool, a string, or a float is
-  unattributable and counts as wildlife, as an unnamed death
-  always did — `True` must not resolve as unit 1 (`isinstance`
-  alone would let it). A non-dict `data` is treated as `{}` instead
-  of crashing the feed on `.get` (the old code would raise
-  AttributeError on a `"data": "junk"` line).
+Why the journal, not a Store `refuted_deaths` table the rewind-clear
+preserves (the alternative): the rewind-clear's whole job is to
+delete Store rows past the rewind point, so any Store-side record is
+one clear-rule change away from being wiped again; the journal is
+already the durable, append-only record, already holds the
+refutations, and needs no schema or clear-rule change. The Store
+stays the source of fresh evidence; the journal is the source of
+durable evidence.
 
 ### Files
 
-- `src/dfagent_harness/day_events.py` — `store` param, `_refuted_death`
-  helper, gated `unit_death` branch, `deaths_refuted` in the result.
-- `src/dfagent_harness/diary.py` — pass `store`, journal + record
-  refuted deaths on the feed.
-- `tests/test_feed_death_gate.py` — 13 tests, 12 subtests (new).
+- `src/dfagent_harness/death_backfill.py`
+  - `parse_refuted_death_detail(detail) -> RefutedDeath | None` — parses
+    back exactly the detail line `refuted_death_detail` writes
+    (`unit <id> death at tick <death> refuted by Store sample at tick
+    <sample>`). Only that exact format parses; a truncated,
+    hand-edited, or non-string detail returns None — never guessed
+    at. This is the single source of truth for the format; the
+    Journal reader below uses it, so the writer and the reader
+    cannot drift.
+  - `journal_refuted_deaths(journal) -> dict[(unit_id, death_tick),
+    sample_tick]` — duck-typed reader for the feed path. A journal
+    without a `refuted_deaths` method (None, or an older test fake)
+    yields `{}`; a reader that raises, or returns a non-dict, also
+    yields `{}`; malformed entries inside an otherwise good mapping
+    are skipped individually (strict-int keys and values only —
+    bools are not ints). First occurrence wins for a duplicated
+    pair. Every failure mode fails OPEN: the Store rule still
+    applies, and a death the gate cannot check LANDS, never
+    silently drops.
+- `src/dfagent_harness/planner.py` — `Journal.refuted_deaths()`:
+  reads `daemon_events WHERE kind = 'death_refuted'` in id order
+  and parses each detail with `parse_refuted_death_detail`;
+  unparseable rows are skipped, a SQLite error yields `{}`.
+  The detail's death tick is the key (it is the record the
+  backfill wrote, and it agrees with the row's tick column).
+- `src/dfagent_harness/day_events.py`
+  - `read_day_events(..., journal_refuted=None)` — new optional
+    parameter: the journal's map as `journal_refuted_deaths`
+    returns it. Validated once by `_normalize_journal_refuted`
+    (bad entries dropped, never a refutation, never a crash).
+  - `_refuted_death(...)` now checks both sources: Store first
+    (the entry then carries the Store's fresher sample tick),
+    journal second (the entry carries the journal's recorded
+    sample tick — the wiped evidence, still on record). A
+    refutation is scoped to its exact `(unit_id, death_tick)`: a
+    later genuine death for the same unit at a different tick is
+    not in the map and still lands. `store=None` with no journal
+    record keeps the old ungated behaviour.
+- `src/dfagent_harness/diary.py` — `build_diary_feed` reads the
+  durable map once (`journal_refuted_deaths(journal)`) BEFORE
+  `read_day_events`, passes it in, and DEDUPES the journaling: a
+  refutation the journal already holds for `(unit_id, death_tick)`
+  is NOT written again. This replaces the VG-40 behaviour ("a
+  rebuild of the same day re-journals the refusal, one row per feed
+  build"). A Store-refuted death whose key is already journaled is
+  likewise not re-journaled. Nothing else in the feed path changed;
+  the daemon's `_record_recent_deaths` sweep and the daemon-start
+  backfill are untouched — both run with the live Store before any
+  rewind-clear, so they do not need the durable source (see "Out of
+  scope" below).
+- `tests/test_feed_death_gate_durable.py` — 20 tests, 18 subtests
+  (see "Offline proof" below).
 
-### Tests (offline suite, AGENTS.md invocation)
+No `dfkit` changes. No schema changes. No daemon/startup changes.
+No live game, daemon, or Mikey's machine was touched by this track.
 
-```
-.venv/bin/python -m pytest tests/ -q --ignore-glob='tests/*_live.py' \
-  -k "not TestBriefingsLive and not TestCatalogLive and not TestDiagnoseLive \
-  and not TestSitesLive and not TestTasksLive and not TestWikiLive"
-```
-Result: **3214 passed, 2 skipped, 13 deselected, 596 subtests passed.**
-`ruff check` on the three touched files: clean. (`ruff format` is not
-enforced by this repo — `ruff.toml` runs `ruff check` with F rules
-only, and pre-existing files fail `format --check` too.)
+## Offline proof (run in this worktree, main repo's venv — the worktree has no `.venv` of its own)
 
-New tests (`tests/test_feed_death_gate.py`):
+- New file only:
+  `.venv/bin/python -m pytest tests/test_feed_death_gate_durable.py -q`
+  → **20 passed, 18 subtests passed**.
+- Targeted files (new + VG-40 + Store gate + day-events):
+  `... tests/test_feed_death_gate_durable.py
+  tests/test_feed_death_gate.py tests/test_death_corroboration.py
+  tests/test_day_events.py -q` → **88 passed, 37 subtests passed**
+  (the two failures seen on the first run were test bugs, not code:
+  one expected a name the day-bounded Store names cannot resolve
+  without an in-day sample; the other used tick 230500, which is
+  past the 07-24 day end 230399, so the event was not in the day.
+  Both fixed in the tests; the code was unchanged).
+- Full offline suite (exact AGENTS.md invocation):
+  `.venv/bin/python -m pytest tests/ -q
+  --ignore-glob='tests/*_live.py' -k "not TestBriefingsLive and not
+  TestCatalogLive and not TestDiagnoseLive and not TestSitesLive and
+  not TestTasksLive and not TestWikiLive"` →
+  **3234 passed, 2 skipped, 13 deselected, 614 subtests passed**
+  (VG-40's baseline was 3214 passed; +20 is exactly this track's
+  new tests — no regressions).
+- Ruff: `.venv/bin/python -m ruff check` on all five touched files
+  → **All checks passed**. Note: `ruff format --check` fails on
+  unmodified HEAD files too (`diary.py`,
+  `tests/test_feed_death_gate.py` — verified by stashing), so the
+  repo's "ruff clean" bar is `ruff check`, not format; no
+  reformatting was applied.
 
-- **The offline feed proof** — with the real seq-13101 event present
-  (5073, tick 230287, Store samples to 52,285,428), the 129-07-24
-  feed has `events["deaths"] == []`, `deaths_refuted == [{5073,
-  "Logem Testdwarf", 52243087, 52285428}]`, one `death_refuted`
-  journal event at tick 52243087, the prompt contains no "died
-  today", and Logem is still the day's living citizen (feed
-  writable). A genuine death (Shorast, no later sample) still lands
-  in the feed and renders as the "Died: … died today (the record
-  does not give the cause)." line.
-- Strictly-after rule: a sample at exactly the death tick, and a
-  sample before it, both do NOT refute.
-- Fail-open: `store=None` (ungated), a Store without `unit_history`,
-  and a unit with no samples all let the death land.
-- A refuted unit can still die genuinely later (false 07-24 death
-  refuted; genuine 09-18 death at tick 290000, after the latest
-  sample 52,290,000, lands).
-- Mixed day: false Logem death dropped, genuine Shorast death kept.
-- Duplicate false event published twice → one refuted entry.
-- **Malformed-input table** for the `unit_death` branch (12 rows +
-  a garbage-lines control): data missing / non-dict (string, list),
-  unit_id missing / bool True / bool False / string / float / None,
-  tick missing / string, wrong year. None crashes the feed, none
-  invents a citizen death.
+### What the new tests cover
 
-Regression sensitivity was verified: with HEAD's ungated
-`day_events.py`/`diary.py` restored, 21 of the new tests fail; with
-the fix, all pass.
+- **The offline proof** (`test_rewound_store_plus_journal_refutes_false_death`):
+  a rewound Store (latest Logem sample 52236608 — the live
+  post-clear max — plus a full in-day sample at absolute 52242600,
+  before the death tick; NO sample after it) + a real `Journal`
+  holding the refutation seeded via `journal_refuted_death`
+  (the exact detail format the backfill writes) → the 07-24 feed
+  has `events["deaths"] == []`, exactly one refuted entry
+  (`unit_id` 5073, `death_tick` 52243087, `sample_tick` 52257168 —
+  the journal's tick), no "died today" in the prompt, Logem the
+  living citizen (`feed["dwarves"] == ["Logem Testdwarf"]`,
+  `feed_is_writable` True), and no new journal row.
+- `test_exact_live_rewound_max_tick`: the exact live numbers only
+  (max sample 52236608, no in-day sample) → deaths `[]`, one
+  refuted entry, no "died today".
+- **No double-journaling on rebuild**: one seeded row + two feed
+  builds → still 1 row. Store-refuted with an empty journal: first
+  build journals once, second build adds none.
+- **Store-only refutation still works** (no journal rows): VG-40
+  rule unchanged, entry carries the Store's sample tick.
+- **A genuine death still lands** (no Store sample after, no
+  journal refutation) — in the feed and in the prompt.
+- **A later genuine death for a refuted unit at a different tick
+  still lands** (09-18, tick 290000) — and only the false death
+  was ever journaled as refuted.
+- **Scoping**: a journal refutation for (5073, 52243087) does not
+  refute a death for 5073 at a different in-day tick (230387).
+- **The durable record itself**: real-Journal round-trip
+  (write via `journal_refuted_death`, read via
+  `Journal.refuted_deaths()` and `journal_refuted_deaths()`);
+  duplicate rows collapse, first sample tick wins (live rows
+  8792/8793); malformed detail rows skipped; other-kind rows
+  carrying a parseable detail are not refutations; the
+  `parse_refuted_death_detail` table; `journal_refuted_deaths`
+  fail-open (None, no method, raising reader, non-dict return,
+  bad entries dropped one by one); a duck-typed fake journal
+  drives the gate end to end with no re-journaling.
+- **Reader level**: journal-only refutation with `store=None`;
+  journal + rewound Store; Store sample tick wins when both
+  refute; wrong-tick mapping does not refute; malformed
+  `journal_refuted` mapping table (11 bad shapes — non-dict,
+  string/float/bool/None sample tick, bool/string unit id, string
+  death tick, non-pair key) — every one fails OPEN, the death
+  lands; mixed mapping keeps the good entry, drops the bad ones.
 
-## What the coordinator must do live
+## Live-proof bar for the coordinator (do NOT merge on offline proof alone)
 
-### 1. Merge + gate the COMMIT alone (do not gate the dirty tree)
+Run on Mikey's machine, code at this branch's commit, md5-verified
+as the VG-40 live check was. The 07-24 entry still does not exist
+in `diary.md` — do NOT run the rebuild until this fix lands.
 
-Standard track handover: merge this branch, verify the commit alone
-passes the offline suite + `ruff check`, then push.
+1. **Live 07-24 feed drops seq 13101 with a rewound Store.**
+   `build_diary_feed` with the live Store + journal for 129-07-24
+   (same invocation as the 2026-11-30 ~20:00 UTC check):
+   `events["deaths"] == []`, exactly one entry in
+   `deaths_refuted` for unit 5073 with `death_tick` 52243087 and
+   `sample_tick` 52257168, no "died today" / "Logem … died" in the
+   rendered prompt, and Logem present as a living citizen.
+   Confirm the journal's `death_refuted` row count for
+   (5073, 52243087) is UNCHANGED by the feed build (no
+   double-journaling — the live journal already holds rows
+   8792/8793).
+2. **Rebuilt 07-24 entry has no false death.** Rebuild (recreate)
+   the 07-24 entry from the fixed feed: the entry names no Logem
+   death, passes the diary validator, and passes the two-bar
+   re-check (writability + validator, as the rebuild route does).
+3. **A genuine-death day still renders its deaths.** Build a feed
+   for a day with a known genuine death (e.g. a Shorast/Mûthkat
+   day from the deaths table) and confirm the death lands in
+   `events["deaths"]` and in the prompt — the durable gate must
+   not have become a blanket suppressor.
+4. **The 07-24 entry is created/corrected with a visible note in
+   `diary.md` + regenerated `diary.html`.** The entry (or a
+   correction note on it) must say the 07-24 Logem death was a
+   false crash-day report, refuted by the journal record — the
+   refusal stays visible, never silent. Regenerate `diary.html`
+   from the corrected `diary.md` and verify the note renders.
+5. **Close VG-41 in the gap register** only after 1–4 pass, citing
+   the live feed output and the journal row counts. If (1) fails,
+   the gate is still not durable — do not rebuild 07-24, and send
+   the live feed output back to this track.
 
-### 2. Live-proof bar (VG-40 closes only when ALL of these hold)
+## Out of scope / considered and not done
 
-1. **Feed drops seq 13101 before the writer.** On Mikey's machine,
-   with the live Store (`~/.config/df-agent-harness/world.db`) and
-   live bus journal (`events.jsonl`), build the feed for 129-07-24
-   (e.g. a small script calling `diary.build_diary_feed(store,
-   journal, 229200, "Erushtathtat", 129, state_dir=...)`) and show:
-   `feed["events"]["deaths"] == []`,
-   `feed["deaths_refuted"]` contains unit 5073 with death_tick
-   52243087 and a sample_tick > 52243087, `diary_prompt(feed)`
-   contains no "Logem … died today", and `journal.db` gains a
-   `death_refuted` event (kind `death_refuted`, tick 52243087).
-   Also confirm Logem is in `feed["dwarves"]` (alive).
-2. **A re-reached / rebuilt day's entry contains no false death.**
-   Rebuild 129-07-24 (step 3) and confirm the new entry has no
-   Logem death claim, passes the diary validator, and passes the
-   two-bar re-check (dwarf-focus, events-not-stats).
-3. **Genuine deaths still flow.** Rebuild a day with a genuine
-   death (129-07-22 — the VG-38/LP-24 closure rests on it; its
-   deaths are real) and confirm its deaths still render in the
-   entry. Do NOT rewrite 07-22's entry permanently unless it needs
-   it — a `--dry-run` rebuild, or a feed-only check, is enough.
-4. **The 07-24 entry is corrected with a note** (step 3), visible
-   in `diary.md` and the regenerated `diary.html`.
-
-### 3. Repairing the 129-07-24 entry (coordinator does this live)
-
-Do NOT use `diary.void_entries_after` for this. That voids a
-**suffix**: it keeps the entry FOR the given date and deletes
-everything after it. The false entry sits mid-diary with valid
-entries after it (07-25, 07-26, …) — voiding after 07-23 would
-delete 07-24 AND every valid entry after it; voiding after 07-24
-keeps the false entry. Wrong tool.
-
-The repair is a **re-write of the one day**, then a **visible
-correction note**. Steps, in order:
-
-1. Back up the diary first: copy
-   `~/.config/df-agent-harness/diary.md` (and `diary.html`) to a
-   dated backup. If the rewrite goes wrong, restore from this.
-2. Merge this track and confirm the daemon (or at least the
-   rebuild path) is running the fixed code — a rebuild with the
-   old code would rewrite the same false death.
-3. Rebuild just that day with the AI writer:
-   ```
-   .venv/bin/python scripts/rebuild_diary.py --dates 129-07-24 --ai
-   ```
-   (`--dates` rebuilds only the named dates; `--ai` rewrites with
-   the model from the corrected feed.) The rebuilt feed drops the
-   seq-13101 event, so the new entry has no Logem death. `_store_entry`
-   replaces the entry for a date already present — no duplication.
-   Verify: the new 07-24 entry contains no "Logem … died" claim;
-   the validator passes; the two-bar re-check passes. (A
-   `--dry-run` first is fine, but a dry run writes nothing — the
-   live bar needs the real rebuild.)
-4. Add the correction note **inside the 07-24 entry** (not a silent
-   edit — the diary is the record). Append to the rebuilt entry,
-   e.g.:
-   > Correction (2026-11-30): an earlier version of this entry said
-   > Logem Uzolònul died on this day. That came from a false death
-   > report (bus seq 13101, the 15:10 UTC DF crash); the fort's own
-   > record shows Logem alive — he finished constructing a building
-   > on 07-25. The feed now corroborates death reports against the
-   > State Store before they reach the writer (VG-40).
-   Regenerate `diary.html` after editing (the diary module's
-   `render_html`, or re-run the rebuild's store path — do not hand
-   -edit the HTML and leave the .md stale; the .md is the source of
-   truth). A one-line note in the coordinator log as well.
-5. Fallback if the rebuild route cannot target the day (e.g. the
-   rebuild's run-log/ledger inputs for 07-24 are unusable): direct
-   edit of the 07-24 entry — delete only the false death sentence,
-   add the same correction note inside the entry, regenerate the
-   HTML the same way. Do not rewrite the rest of the entry's prose
-   by hand; the point is a minimal, attributed correction.
-6. Confirm `journal.db` holds the `death_refuted` row from the
-   rebuild (step 3 journals it once per feed build — a second
-   rebuild of the same day re-journals it; that is accepted
-   behaviour, same as the backfill's per-call journaling, not a
-   bug to chase).
-
-### 4. Notes / caveats for the coordinator
-
-- **Rebuild re-journals.** Each feed build journals each refuted
-  death once. Rebuilding 07-24 twice = two `death_refuted` rows
-  for seq 13101. Harmless (a journal log, not Store state), but do
-  not treat a duplicate row as a regression.
-- **No daemon behaviour change.** The daemon's diary write path
-  calls `build_diary_feed` with the same arguments; the gate rides
-  along. No config, no new service, no flag.
-- **The 07-22 entry (VG-38/LP-24) is untouched** by this change and
-  must stay closed: its deaths are genuine and still render. Only
-  07-24 is false.
-- **Known adjacent hole, out of scope:** the other `read_day_events`
-  branches (`report`, `job_completed`, `citizen_new`, …) do
-  `data.get(...)` without an isinstance check, so a non-dict `data`
-  on those types would still raise. Only the `unit_death` branch
-  was hardened (it is the branch this track touches). Worth a
-  follow-up gap item, not this track.
-
-## The broader family (noted, not fixed)
-
-The feed carries stale / rewound-timeline bus events with no
-timeline discrimination for EVERY event type, not just deaths.
-The 08-14 entry's caravan-departure claim traces to the same
-family: a `report` bus event from a rewound timeline, rendered
-as the day's news. This track fixes deaths only, because deaths
-are the one type with a Store-side ground truth
-(`unit_history`) that refutes a single event. Departures already
-have a narrow version of this (a "gone" with a later
-`citizen_new` is filtered as a reload artifact).
-
-A general fix would need timeline identity, not per-event
-corroboration: the bus/event source would have to stamp each
-event with the load/run it belongs to (a run id set at every
-restore/reload), and the feed would accept only events from the
-run live at the day's end (plus events predating the earliest
-rewind). Tick alone cannot do it — an abandoned timeline replays
-the same tick range as the real one, so a rewound report is
-indistinguishable from a real one by tick. Reports have no unit
-to corroborate against, so no helper like this one covers them.
-That is a larger design change; it belongs as its own gap item
-(VG-40 covers deaths only), not smuggled into this track.
-
-## Live-proof bar (summary for the gap register)
-
-VG-40 closes when, on the live machine: (1) the 129-07-24 feed
-built from the live Store + live journal has no Logem death in
-`events["deaths"]`, one refuted entry for (5073, 52243087), and a
-`death_refuted` row in journal.db; (2) the rebuilt 07-24 entry
-contains no false death and passes validator + two-bar re-check;
-(3) a genuine-death day (07-22) still renders its deaths;
-(4) the 07-24 entry carries the correction note in diary.md +
-diary.html. Until then VG-40 stays OPEN.
+- **Daemon sweep (`_record_recent_deaths`) and daemon-start backfill
+  (`record_missing_deaths`)**: untouched. Both run with the live
+  Store before any rewind-clear, so their Store evidence exists
+  when they run; the durable source is only needed by the feed
+  gate, which runs after the clear. If a future defect shows the
+  sweep running post-clear, it should consult
+  `journal_refuted_deaths` the same way — that is a separate gap.
+- **Store-side `refuted_deaths` table**: rejected (see "Mechanism
+  chosen") — the journal already is the durable record.
+- **Backfilling `death_refuted` rows for refutations that predate
+  the journaling**: not needed — the rows that matter (8792/8793)
+  already exist; any older false death without a journal row is
+  still handled by the Store rule while its samples survive.
+- **Journal rows whose detail was written by an older format**:
+  none exist — `refuted_death_detail` has been the only writer
+  since the Store gate landed, and unparseable rows fail open
+  rather than refuting on a misread.

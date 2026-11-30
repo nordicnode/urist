@@ -89,14 +89,18 @@ that could unblock it.
   naming the dwarf and the kinds. There is no hospital yet, so the
   decision is a log + a pointer to drink/food (the usual cause).
 
-### Needs: stress relief (LP-26)
+### Needs: stress relief (LP-26; VG-33 construction labor)
 - When a citizen's CraftObject or EatGoodMeal need is deeply unmet
   (focus ≤ −20000 — live Logem: CraftObject −70330, EatGoodMeal
   −28132), rules 1f/1g fire one relief step at a time, priority 4,
   domain `needs` (`src/dfagent_harness/stress_relief.py`, pure):
-  build the craftsdwarf's workshop (stone or wood; first free
-  workshop site, same claim dance as the slab rule), enable the
-  relief labor (STONE_CRAFT / COOK) on the neediest dwarf lacking
+  enable the construction labor for the build material (VG-33:
+  CARPENTER for a wood build, MASON for a stone build — the
+  workshop can only be constructed by a dwarf holding it, and
+  `build_workshop` fails fast without one), build the
+  craftsdwarf's workshop (stone or wood; first free workshop
+  site, same claim dance as the slab rule), enable the relief
+  labor (STONE_CRAFT / COOK) on the neediest dwarf lacking
   it, then queue one stone craft (`make_craft`, job MakeCrafts) /
   cook 2 meals. Guards: one job at a time (a queued MakeCrafts /
   PrepareMeal suppresses the queue step), the craft gates on
@@ -110,8 +114,12 @@ that could unblock it.
   category-0 dwarf is normally excluded from ALL labor candidacy,
   but STONE_CRAFT / COOK are relief labors — the labor IS the
   relief, and the sole citizen could otherwise never work the job.
-  Scoped to exactly these two labors, only when the matching need
-  is deeply unmet. The dig gate and rules 1b/1c are unchanged.
+  VG-33 adds the construction labor as a second, separate toggle,
+  scoped to the workshop-build step only (without it the craft
+  rule stalls at the build: `build_workshop`'s fail-fast
+  precondition refuses a build no dwarf can construct). Scoped to
+  exactly these labors, only when the matching need is deeply
+  unmet. The dig gate and rules 1b/1c are unchanged.
 - Honest limit: this is breakdown prevention, not a cure. The DF
   wiki Stress page says recovery takes in-game YEARS even under
   ideal conditions, and lists "being unable to craft an item" /

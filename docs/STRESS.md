@@ -161,8 +161,18 @@ cooked meal can only satisfy its need when a dwarf works the
 job, and the job can only be worked by a dwarf holding the
 labor — with a sole citizen at category 0, the §2.1 exclusion
 would make the LP-26 relief rules (planner 1f/1g,
-`stress_relief.py`) dead code. The exception is scoped to
-exactly these two labors, one toggle per tick, and does NOT
+`stress_relief.py`) dead code. VG-33 extends the exception by
+one more toggle, scoped to the workshop-build step only: the
+CONSTRUCTION labor for the build material (CARPENTER for a
+wood build, MASON for a stone build). The workshop itself can
+only be constructed by a dwarf holding that labor
+(`actions.CONSTRUCTION_LABOR_BY_ITEM_TYPE`), and
+`build_workshop` fails fast without one — so without the
+construction toggle the craft rule would stall at its first
+step, the build, and the relief chain would never advance. The
+exception is scoped to exactly these labors (STONE_CRAFT, COOK,
+plus the construction labor for the one workshop build the
+craft rule orders), one toggle per tick per rule, and does NOT
 re-enable general candidacy: `rank_candidates` is unchanged,
 the dig gate (§2.2) is unchanged, and rules 1b/1c still never
 toggle a production labor onto a category-0 dwarf. The risk is
@@ -172,10 +182,15 @@ mitigations are the priority (4, below survival), one job at a
 time, and rule 1e, which still suspends his job at hunger
 30,000. This amendment is a policy call the coordinator
 confirms at merge: it deliberately overrides the §4 bar item 2
-below for these two labors only.
+below for these labors only.
 - UNVERIFIED: a labor_toggle STONE_CRAFT / COOK on Logem fires
   only while the matching need is deeply unmet, and no other
   labor_toggle on him fires in the same window (live).
+- UNVERIFIED (VG-33): a labor_toggle CARPENTER / MASON on
+  Logem fires only as the craft rule's workshop-build step
+  (goal key `labor:CARPENTER:<id>` / `labor:MASON:<id>`), and
+  the wood craftsdwarf's workshop then completes
+  (construction_stage 1+).
 
 ## 3. Honest limits (what this does NOT do)
 
@@ -206,7 +221,9 @@ restarts on the merged + wired code:
    (>= 5 ticks), while gather decisions continue. UNVERIFIED.
 2. No labor_toggle on Logem in the same window — EXCEPT a
    relief labor (STONE_CRAFT / COOK) while the matching need is
-   deeply unmet (LP-26, §2.5 exception). UNVERIFIED.
+   deeply unmet (LP-26, §2.5 exception), or the construction
+   labor (CARPENTER / MASON) as the craft rule's workshop-build
+   step (VG-33, §2.5 extension). UNVERIFIED.
 3. loop_warnings / journal loop_blocked carries a stress cause
    for the dig site. UNVERIFIED.
 4. The snapshot carries the breaking-dwarf P1 item. UNVERIFIED.

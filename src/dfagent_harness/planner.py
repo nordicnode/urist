@@ -1083,20 +1083,26 @@ def decide(state: dict[str, Any],
     # -- 1f/1g. Stress relief: craft + cooked meal (LP-26) ---------
     # A citizen whose CraftObject / EatGoodMeal need is deeply
     # unmet (focus <= -20000 — live Logem: -70330 / -28132) gets
-    # the relief, one step at a time: build the craftsdwarf's
-    # workshop, enable the relief labor, queue one craft / one
-    # meal batch. Priority 4 (production urgency, needs domain):
-    # below the survival rules (1-3) and the slab make/engrave
-    # (3) — the battering ghost is the proximate trigger, the
-    # craft/meal is the slow relief — and the steps gate on the
-    # need, the workshop, the labor, the material, and an empty
-    # queue, so a tick with no deeply unmet need stays silent.
-    # The labor steps are the STRESS.md §2.5 relief exception:
-    # STONE_CRAFT / COOK on a category-0 dwarf, because the
-    # labor IS the relief and the sole citizen could otherwise
-    # never work the job. Gated on not-_last_dwarf_insane like
-    # rules 2/2b: an insane dwarf will not craft or eat, and the
-    # slab route (4a) remains the lever there.
+    # the relief, one step at a time: enable the construction
+    # labor for the build material (VG-33), build the
+    # craftsdwarf's workshop, enable the relief labor, queue one
+    # craft / one meal batch. Priority 4 (production urgency,
+    # needs domain): below the survival rules (1-3) and the slab
+    # make/engrave (3) — the battering ghost is the proximate
+    # trigger, the craft/meal is the slow relief — and the steps
+    # gate on the need, the workshop, the labor, the material,
+    # and an empty queue, so a tick with no deeply unmet need
+    # stays silent. The labor steps are the STRESS.md §2.5 relief
+    # exception: STONE_CRAFT / COOK on a category-0 dwarf,
+    # because the labor IS the relief and the sole citizen could
+    # otherwise never work the job — plus the construction labor
+    # (CARPENTER / MASON) as a second, separate toggle scoped to
+    # the workshop build, because build_workshop fails fast
+    # without a dwarf who can construct it and the craft rule
+    # would otherwise stall at its first step. Gated on
+    # not-_last_dwarf_insane like rules 2/2b: an insane dwarf
+    # will not craft or eat, and the slab route (4a) remains the
+    # lever there.
     if not _last_dwarf_insane:
         from .stress_relief import cook_step as _cook_step_fn
         from .stress_relief import craft_step as _craft_step_fn

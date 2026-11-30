@@ -945,6 +945,47 @@ class TestBuild(unittest.TestCase):
         self.assertEqual(r.error_kind, "timeout")
         self.assertTrue(self.game.paused)
 
+    def test_build_no_construction_labor_fails_fast(self):
+        # VG-33: a wood build with no dwarf holding CARPENTRY is
+        # refused BEFORE placement — the ConstructBuilding job
+        # could never be worked, and the old code burned the
+        # whole 120 s timeout on it (live: wood craftsdwarf's
+        # #22, sole citizen holding neither CARPENTER nor MASON).
+        self.game.citizens[1]["labors"] = []
+        r = actions.act(self.client, "build_workshop", kind="carpenter",
+                        pos=(85, 85, 42), build_timeout=2.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("CARPENTER", r.reason)
+        self.assertIn("labor_toggle", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+        self.assertNotIn("act_build.lua",
+                         [c[0] for c in self.game.calls])
+
+    def test_build_stone_no_mason_fails_fast(self):
+        # Same gate, stone side: a still builds from stone first,
+        # so it needs a MASON.
+        self.game.material["BOULDER"] = {"total": 5, "accessible": 3,
+                                         "mat_type": 0, "mat_index": 0}
+        r = actions.act(self.client, "build_workshop", kind="still",
+                        pos=(85, 85, 42), build_timeout=2.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("MASON", r.reason)
+        self.assertIn("stone", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+        self.assertNotIn("act_build.lua",
+                         [c[0] for c in self.game.calls])
+
+    def test_build_stone_with_mason_completes(self):
+        self.game.material["BOULDER"] = {"total": 5, "accessible": 3,
+                                         "mat_type": 0, "mat_index": 0}
+        self.game.citizens[0]["labors"] = ["MINE", "MASON"]
+        r = actions.act(self.client, "build_workshop", kind="still",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["building"]["construction_stage"], 2)
+
     def test_failed_material_probe_is_transport_not_mat_none(self):
         # Table 5 row 2: when the material read-back probe itself
         # fails, the read never happened — that is transport, not a
@@ -966,6 +1007,30 @@ class TestBuild(unittest.TestCase):
         self.assertEqual(r.error_kind, "transport")
         self.assertIn("read-back failed", r.reason)
         self.assertNotIn("mat NONE", r.reason)
+
+
+class TestAnyCitizenHoldsLabor(unittest.TestCase):
+    """VG-33: the construction-labor gate's reader never raises
+    on malformed units sections — it fails closed (False)."""
+
+    def test_holder_found(self):
+        section = {"citizens": [
+            {"id": 1, "labors": ["MINE"]},
+            {"id": 2, "labors": ["CARPENTER"]}]}
+        self.assertTrue(
+            actions._any_citizen_holds_labor(section, "CARPENTER"))
+        self.assertFalse(
+            actions._any_citizen_holds_labor(section, "MASON"))
+
+    def test_malformed_input_is_false(self):
+        for bad in (None, "state", [], {},
+                    {"citizens": "nope"},
+                    {"citizens": [None, "nope", {"id": 1}]},
+                    {"citizens": [{"id": 1, "labors": "MINE"}]},
+                    {"citizens": [{"id": 1}]}):
+            with self.subTest(bad=bad):
+                self.assertFalse(
+                    actions._any_citizen_holds_labor(bad, "MASON"))
 
 
 class TestBuildDepot(unittest.TestCase):

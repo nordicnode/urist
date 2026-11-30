@@ -152,9 +152,15 @@ STUCK_AFTER_TICKS = 2400
 #: labor"); PlantSeeds -> PLANT (docs/LABOR.md: PLANT is farming);
 #: the CustomReaction rows come from actions.JOB_SPECS (skill
 #: BREWING -> labor BREWER, CARPENTRY -> CARPENTER, COOK -> COOK).
-#: ConstructBuilding has no labor gate in DF (any dwarf builds),
-#: so it is deliberately absent: the no-worker check never fires
-#: for it. Every labor here is in the live runtime fixture
+#: ConstructBuilding is deliberately absent, but NOT because it
+#: has no labor gate — VG-33 corrected that: a ConstructBuilding
+#: job needs the labor for its MATERIAL (wood -> CARPENTER,
+#: stone -> MASON; actions.CONSTRUCTION_LABOR_BY_ITEM_TYPE).
+#: It is absent because the job record carries no material, so
+#: this table cannot attribute the labor from the job alone —
+#: the guard for an unworkable construction is build_workshop's
+#: fail-fast precondition (VG-33), not the no-worker diagnosis
+#: here. Every labor here is in the live runtime fixture
 #: (tests/fixtures/runtime-enums-0.47.05-r8.json, unit_labors).
 _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     ("Dig", None): "MINE",
@@ -271,8 +277,10 @@ def _job_key(job: dict[str, Any]) -> tuple[str, Optional[str]]:
 
 def _labor_for(job: dict[str, Any]) -> Optional[str]:
     """The labor a dwarf needs to take this job, or None when the
-    job has no labor gate (ConstructBuilding) or the mapping does
-    not cover it."""
+    job has no labor gate in this table (ConstructBuilding: its
+    labor is material-determined — VG-33 — and the job record
+    carries no material, so it cannot be attributed here) or
+    the mapping does not cover it."""
     key = _job_key(job)
     if key in _JOB_LABOR:
         return _JOB_LABOR[key]
@@ -567,9 +575,13 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
         # not stuck. No diagnosis.
         return None
 
-    # No labor gate and nothing else matched: unknown, with the
-    # audit trail of what was checked.
-    checks.append("labor: no labor gate for this job type")
+    # No labor attributable from this job and nothing else
+    # matched: unknown, with the audit trail of what was checked.
+    # (VG-33: ConstructBuilding DOES have a labor gate, but it is
+    # material-determined and the job record carries no material,
+    # so no labor is attributable here — the string says that,
+    # not "no gate".)
+    checks.append("labor: no labor attributable from this job")
     return verdict(
         "unknown",
         f"Job {job_id} ({job_type}"

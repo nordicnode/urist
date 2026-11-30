@@ -167,7 +167,17 @@ wood (LP-26: the CraftObject relief needs the workshop; subtype
   a building does not count: all 3 embark logs sit inside the wagon
   (`flags.in_building=true`), and jobs cannot use them — the live test
   deconstructs the wagon first as setup when no accessible wood
-  exists.
+  exists. And (VG-33) at least one living citizen holds the
+  construction labor for the material that will be used
+  (CARPENTER for a wood build, MASON for a stone build — the
+  labor is material-determined: DF wiki Building designer /
+  Workshop, in-repo CERAMICS.md §6.1). A workshop placed
+  without its construction labor can never be built — the
+  ConstructBuilding job sits unworked until the timeout (live:
+  wood craftsdwarf's #22, 120 s, sole citizen holding neither
+  labor) — so the build fails fast on the missing labor before
+  anything is placed, naming the labor and the fix
+  (`labor_toggle` it on first).
 * **Postcondition:** the building appears in the `buildings` list
   immediately with a ConstructBuilding job; the game is then unpaused
   (if it was paused) and the action waits, bounded, for that job to

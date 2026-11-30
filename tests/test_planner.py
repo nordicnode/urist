@@ -2570,14 +2570,36 @@ class DecideStressReliefTests(unittest.TestCase):
                 or d.goal_key.startswith("needs:meal")
                 or d.goal_key.startswith("labor:STONE_CRAFT")
                 or d.goal_key.startswith("labor:COOK")
+                # VG-33: the construction-labor toggle is a relief
+                # decision too (goal key labor:CARPENTER:<id> /
+                # labor:MASON:<id>).
+                or d.goal_key.startswith("labor:CARPENTER")
+                or d.goal_key.startswith("labor:MASON")
                 # The relief meal shares the survival cook's key.
                 or d.goal_key == "food:cook"]
 
-    def test_builds_craftsdwarf_workshop_from_wood(self):
-        # Live fort shape: stone 0, wood 3 (fixture) — the
-        # workshop builds from wood; the craft itself waits
-        # on stone.
+    def test_enables_carpenter_before_wood_workshop_build(self):
+        # VG-33: live fort shape — stone 0, wood 3 (fixture),
+        # Logem holding neither CARPENTER nor MASON. The craft
+        # rule's first step is the construction-labor toggle,
+        # not the build: build_workshop would fail fast without
+        # a dwarf who can construct the wood workshop.
         state = self._relief_state()
+        got = self._relief(state)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].action, "labor_toggle")
+        self.assertEqual(got[0].kwargs,
+                         {"unit": 15196, "labor": "CARPENTER",
+                          "on": True})
+        self.assertEqual(got[0].goal_key, "labor:CARPENTER:15196")
+        self.assertEqual(got[0].priority, 4)
+        self.assertEqual(got[0].domain, "needs")
+
+    def test_builds_craftsdwarf_workshop_from_wood(self):
+        # Once a carpenter holds the labor, the build fires.
+        state = self._relief_state(
+            labors=["BREWER", "HERBALIST", "MINE", "PLANT",
+                    "CARPENTER"])
         got = self._relief(state)
         self.assertEqual(len(got), 1)
         self.assertEqual(got[0].action, "build_workshop")
@@ -2615,14 +2637,23 @@ class DecideStressReliefTests(unittest.TestCase):
         state = self._relief_state()
         _add_building(state, "Workshop", "Kitchen", bid=12)
         got = self._relief(state)
-        # The craft build also fires (no craftsdwarf workshop):
-        # the cook toggle is the second relief decision.
+        # The craft build also fires (no craftsdwarf workshop) —
+        # as the VG-33 construction-labor toggle, since nobody
+        # holds CARPENTER — and the cook toggle is the second
+        # relief decision. One toggle per rule per tick.
         toggles = [d for d in got if d.action == "labor_toggle"]
-        self.assertEqual(len(toggles), 1)
-        self.assertEqual(toggles[0].kwargs,
+        self.assertEqual(len(toggles), 2)
+        by_labor = {d.kwargs["labor"]: d for d in toggles}
+        self.assertEqual(by_labor["CARPENTER"].kwargs,
+                         {"unit": 15196, "labor": "CARPENTER",
+                          "on": True})
+        self.assertEqual(by_labor["CARPENTER"].goal_key,
+                         "labor:CARPENTER:15196")
+        self.assertEqual(by_labor["COOK"].kwargs,
                          {"unit": 15196, "labor": "COOK",
                           "on": True})
-        self.assertEqual(toggles[0].goal_key, "labor:COOK:15196")
+        self.assertEqual(by_labor["COOK"].goal_key,
+                         "labor:COOK:15196")
 
     def test_queues_meal_when_kitchen_and_cook(self):
         state = self._relief_state(labors=["BREWER", "COOK"])

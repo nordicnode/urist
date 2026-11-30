@@ -1,9 +1,13 @@
 -- probe_bldg_mat.lua — construction material of one building.
 -- PARAMS: building_id. Prints one JSON object.
--- A building placed with mat NONE (-1/-1) can never be constructed:
+-- A WORKSHOP placed with mat NONE (-1/-1) can never be constructed:
 -- its ConstructBuilding job waits on an item that does not exist
 -- (carpenter #22, 2026-11-26). build_workshop fails fast on this
--- instead of burning the whole construction timeout.
+-- instead of burning the whole construction timeout. That rule
+-- does NOT hold for traps: a trap is placed with mat NONE and the
+-- material is assigned during construction (VG-30, live
+-- 2026-11-30, trap #10) — so build_trap verifies the material
+-- only after the construction wait, never at placement.
 local ok, err = pcall(function()
   local target = nil
   for _, b in ipairs(df.global.world.buildings.all) do

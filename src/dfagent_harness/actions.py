@@ -2351,8 +2351,15 @@ def build_trap(client: DFHackClient, trap_type: str,
     1x1 site, probe the construction material, place via
     act_build.lua (type Trap — the subtype lookup is type-aware
     since the R2-13 wiring, df.trap_type for Trap), verify the
-    placement and the material, then wait for the
-    ConstructBuilding job to finish.
+    placement, then wait for the ConstructBuilding job to finish,
+    then verify the material. The material is assigned DURING
+    construction, not at placement (VG-30, live 2026-11-30:
+    trap #10 read stage 0 / mat NONE right after placement and
+    stage 1 with INORGANIC:SILTSTONE once the construction job
+    completed, mechanism #6915 consumed) — so a mat-NONE reading
+    at placement is expected and must not fail the build; only a
+    build whose construction finishes and STILL has no material
+    fails, with that true reason.
 
     The construction material is a MECHANISM (item type
     TRAPPARTS): every trap needs exactly one. A mechanism is
@@ -2469,31 +2476,30 @@ def build_trap(client: DFHackClient, trap_type: str,
         raise _Fail("verification",
                     f"lever #{building_id} placed as trap_type "
                     f"{placed.get('trap_type')!r}, not Lever")
+    # VG-30: the material is NOT assigned at placement for a trap
+    # — constructBuilding places it with mat NONE and the material
+    # arrives during construction (live 2026-11-30, trap #10:
+    # stage 0 mat NONE at placement, stage 1 with
+    # INORGANIC:SILTSTONE after one construction window, mechanism
+    # #6915 consumed). So the placement-time probe is recorded,
+    # never failed on: mat NONE here is expected, not a broken
+    # build. The material is verified AFTER _wait_construction.
     placed_mat = _run_helper(client, "probe_bldg_mat.lua",
                              {"building_id": building_id}, timeout=timeout)
     if not placed_mat.get("ok", False):
         raise _Fail("transport",
                     f"material read-back failed: "
                     f"{placed_mat.get('error')}")
-    if placed_mat.get("mat_type", -1) in (None, -1):
-        return ActionResult(
-            ok=False, action="build_trap",
-            before={"building_count": before.get("count")},
-            after={"building_count": after_place.get("count"),
-                   "building": placed},
-            reason=(f"trap #{building_id} placed with no material "
-                    f"(mat NONE) — the game assigned no construction "
-                    f"item; deconstruct it and retry"),
-            error_kind="verification",
-            took_ms=round((time.monotonic() - started) * 1000),
-            detail={"trap_type": trap_type, "pos": list(pos),
-                    "building_id": building_id})
+    mat_at_placement = {"mat_type": placed_mat.get("mat_type"),
+                        "mat_index": placed_mat.get("mat_index"),
+                        "mat_name": placed_mat.get("mat_name")}
     done = _wait_construction(client, building_id, build_timeout,
                               timeout=timeout)
     took_ms = round((time.monotonic() - started) * 1000)
     base = {"trap_type": trap_type, "pos": list(pos),
             "building_id": building_id,
-            "stage_at_placement": out.get("construction_stage")}
+            "stage_at_placement": out.get("construction_stage"),
+            "mat_at_placement": mat_at_placement}
     if done is None:
         return ActionResult(
             ok=False, action="build_trap",
@@ -2512,6 +2518,33 @@ def build_trap(client: DFHackClient, trap_type: str,
                     f"cancelled its construction"
                     f"{_cancel_reason(client, timeout=timeout)}"),
             error_kind="verification", took_ms=took_ms, detail=base)
+    # VG-30: verify the material NOW, once construction has run.
+    # A build whose construction genuinely brought no material
+    # still fails — but with the true reason (construction
+    # finished and still no material), not the placement-time
+    # "placed with no material" that condemned good builds.
+    final_mat = _run_helper(client, "probe_bldg_mat.lua",
+                            {"building_id": building_id}, timeout=timeout)
+    if not final_mat.get("ok", False):
+        raise _Fail("transport",
+                    f"material read-back failed: "
+                    f"{final_mat.get('error')}")
+    final_mat_detail = {"mat_type": final_mat.get("mat_type"),
+                        "mat_index": final_mat.get("mat_index"),
+                        "mat_name": final_mat.get("mat_name")}
+    if final_mat.get("mat_type", -1) in (None, -1):
+        return ActionResult(
+            ok=False, action="build_trap",
+            before={"building_count": before.get("count")},
+            after={"building_count": after_place.get("count"),
+                   "building": done["building"]},
+            reason=(f"trap #{building_id} finished construction with "
+                    f"no material (mat NONE) — construction completed "
+                    f"without assigning a mechanism; the trap is "
+                    f"unusable, remove it and build a fresh one"),
+            error_kind="verification",
+            took_ms=took_ms,
+            detail={**base, **final_mat_detail})
     return ActionResult(
         ok=True, action="build_trap",
         before={"building_count": before.get("count")},
@@ -2522,7 +2555,7 @@ def build_trap(client: DFHackClient, trap_type: str,
                 + ("" if trap_type == "lever" else
                    " (payload not loaded by this action — see the "
                    "live proof)")),
-        took_ms=took_ms, detail=base)
+        took_ms=took_ms, detail={**base, **final_mat_detail})
 
 
 def build_lever(client: DFHackClient, pos: tuple[int, int, int],

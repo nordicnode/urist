@@ -28,7 +28,7 @@ import html
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from .clock import year_tick_of
 from .day_events import read_day_events, read_workshop_map
@@ -1651,6 +1651,40 @@ def write_gap_marker(state_dir: str | Path,
             f"was invented. A later entry for this date replaces "
             f"this marker.")
     return write_ai_body(state_dir, summary, body)
+
+
+def last_entry_date(state_dir: str | Path) -> Optional[str]:
+    """The latest diary entry date, canonical ``YYYY-MM-DD``, or
+    None when diary.md is missing, unreadable, or holds no entry
+    with a real DF calendar date. LP-24: the rewind check compares
+    this against the fort's current date — a diary whose latest
+    entry is past the fort date means the fort was rewound. Only
+    calendar-valid dates count (year >= 1, month 1..12, day
+    1..28): a hand-written or corrupt heading with a month 13 or
+    a day 29 must not trigger a void on a forward run. A
+    non-zero-padded heading (``129-4-2``) counts, normalised to
+    ``129-04-02``, so the caller's string comparison holds.
+    Fail-safe by design: anything unreadable returns None and the
+    caller voids nothing.
+    """
+    md_path = diary_md_path(state_dir)
+    if not md_path.exists():
+        return None
+    try:
+        text = md_path.read_text()
+    except OSError:
+        return None
+    best: Optional[tuple[int, int, int]] = None
+    for entry in parse_entries(text):
+        year, month, day = _date_key(entry["date"])
+        if year < 1 or not 1 <= month <= 12 or not 1 <= day <= 28:
+            continue
+        key = (year, month, day)
+        if best is None or key > best:
+            best = key
+    if best is None:
+        return None
+    return f"{best[0]}-{best[1]:02d}-{best[2]:02d}"
 
 
 def void_entries_after(state_dir: str | Path, date: str,

@@ -689,6 +689,15 @@ class Daemon:
             f"seen={resume['seen_count']}"
             + (f" state_error={resume['state_error']}"
                if resume["state_error"] else ""))
+        # LP-24: rewind check, before the season tracker seeds —
+        # a rewind leaves diary entries and season records past
+        # the fort's date (live 2026-11-29: diary entries to
+        # 129-07-02 and a complete Autumn 129 record while the
+        # fort sat at 129-04-22), and seeding the tracker from
+        # the stale records would close the wrong season.
+        # Best-effort: a failed status read defers to the first
+        # planner tick, which re-checks from its full collect.
+        self._check_rewind_at_start()
         # Fortress history (LP-8): seed the season tracker from
         # the latest partial record, so a restart across a season
         # boundary still closes the ended season on the first
@@ -1087,6 +1096,20 @@ class Daemon:
                   f"errors={state.get('errors')}",
                   flush=True)
             return
+        # LP-24: rewind check, tick half — the same check the
+        # start half runs, from this tick's full collect. It runs
+        # on every tick (idempotent, a no-op on a forward run)
+        # so a reload the daemon survived without a restart is
+        # still caught, and so a start-time deferral (DF still
+        # loading at daemon start) resolves on the first tick
+        # with a valid clock. It runs before any snapshot, diary,
+        # or season write below, so no write in this tick can
+        # land on the void future. Never kills the tick.
+        try:
+            self._check_rewind_from_status(state.get("status"))
+        except Exception as exc:  # noqa: BLE001 - never kill the tick
+            self.journal.log_event(
+                "rewind_error", f"rewind check failed: {exc}")
         # Trading (TRADING.md phases 1-3): the buy list, depot
         # state, caravan, broker, and liaison agreement plan, from
         # this tick's full paused collect. Computed before the
@@ -1606,6 +1629,121 @@ class Daemon:
             self.journal.log_event(
                 "history_error", f"season record failed: {exc}")
             return None
+
+    def _check_rewind_from_status(
+            self, status: Any) -> Optional[dict[str, Any]]:
+        """LP-24: void the old run's future when the fort's clock
+        sits behind the diary / history. Called at daemon start
+        (from a status-only collect) and on every planner tick
+        (from the full collect) — both are the same check, and
+        both are idempotent: a forward run (fort date >= diary's
+        last entry, no season record past the fort's season)
+        voids nothing, and a second call after a void finds
+        nothing left to void.
+
+        The diary and season checks are independent: a rewind
+        can leave stale season records even when the diary's
+        last entry predates the fort date (diary writes skipped
+        while the seasons completed), and vice versa. Each side
+        fails safe on its own — a bad clock voids nothing, a
+        corrupt history file blocks only the season side, and
+        no failure here ever raises to the caller: the tick and
+        start paths must never die on a rewind check.
+
+        When season records were voided the tracker is reset and
+        re-seeded from the surviving records, so it never holds
+        a season the fort has not reached (a stale seed would
+        make the first observe close — and rewrite — the wrong
+        season). Returns the report (fort date/season, voided
+        diary dates, voided season keys), or None when the
+        status clock is missing or malformed (deferred: void
+        nothing, the next tick re-checks).
+        """
+        from .clock import parse_clock
+        from .diary import (date_str as _diary_date_str,
+                            last_entry_date, void_entries_after)
+        from .history import (season_key as _season_key,
+                              void_season_records_after)
+        parsed = parse_clock(status)
+        if parsed is None:
+            return None
+        year, year_tick = parsed
+        fort_date = _diary_date_str(year_tick, year)
+        fort_season = _season_key(year, year_tick)[1]
+        report: dict[str, Any] = {
+            "fort_date": fort_date, "fort_season": fort_season,
+            "voided_diary": [], "voided_seasons": []}
+        try:
+            last = last_entry_date(self.state_dir)
+            if last is not None and last > fort_date:
+                report["voided_diary"] = void_entries_after(
+                    self.state_dir, fort_date,
+                    f"fort rewound to the {fort_date} save")
+        except Exception as exc:  # noqa: BLE001 - season side still runs
+            self.journal.log_event(
+                "rewind_error", f"diary voiding failed: {exc}")
+        try:
+            report["voided_seasons"] = void_season_records_after(
+                self.state_dir, year, fort_season)
+        except Exception as exc:  # noqa: BLE001 - diary side already ran
+            self.journal.log_event(
+                "rewind_error", f"season voiding failed: {exc}")
+        if report["voided_seasons"]:
+            try:
+                self._season_tracker.reset()
+                self._seed_season_tracker()
+            except Exception as exc:  # noqa: BLE001 - tracker re-seeds
+                self.journal.log_event(
+                    "rewind_error",
+                    f"season tracker re-seed failed: {exc}")
+        if report["voided_diary"] or report["voided_seasons"]:
+            seasons = ", ".join(
+                f"{s} {y}" for y, s in report["voided_seasons"]) \
+                or "none"
+            self.journal.log_event(
+                "rewind_void",
+                f"fort rewound to {fort_date} "
+                f"({fort_season} {year}): voided diary entries "
+                f"{report['voided_diary'] or 'none'}; voided "
+                f"season records {seasons}")
+        return report
+
+    def _check_rewind_at_start(self) -> None:
+        """LP-24, start-time half: read the fort's clock with one
+        status-only collect and run the rewind check before the
+        season tracker seeds. This is the half that covers the
+        paused-loop case — the planner tick returns early while
+        the loop is paused, so the tick half would not run until
+        the loop resumes, while the start half runs on every
+        daemon restart. Best-effort throughout: a missing client,
+        a failed collect, or an unreadable clock only logs
+        ``rewind_deferred`` and the first planner tick re-checks.
+        Never raises.
+        """
+        if self.client is None:
+            return
+        try:
+            from . import observe
+            state = observe.collect(self.client,
+                                    sections=("status",))
+        except Exception as exc:  # noqa: BLE001 - defer to first tick
+            self.journal.log_event(
+                "rewind_deferred",
+                f"status read failed at daemon start: {exc}")
+            return
+        try:
+            report = self._check_rewind_from_status(
+                state.get("status") or {})
+        except Exception as exc:  # noqa: BLE001 - belt and braces
+            self.journal.log_event(
+                "rewind_deferred",
+                f"rewind check failed at daemon start: {exc}")
+            return
+        if report is None:
+            self.journal.log_event(
+                "rewind_deferred",
+                "no valid fort clock at daemon start; "
+                "first planner tick re-checks")
 
     def _seed_season_tracker(self) -> None:
         """Seed the season tracker from the EARLIEST partial history

@@ -160,12 +160,37 @@ sees why the diary ends at the rewind date. When the daemon reaches
 a voided date again it overwrites the old entry — `write_entry`
 replaces by date, never appends alongside — and the prompt never
 shows the model the void future: recent entries are only those
-dated strictly before the day being written. The season tracker
-needs the same treatment on a rewind (it seeded "Autumn 129
-(complete)" from the old run while the fort sat at 04-22 Spring)
-and the daemon must call the voiding on its rewind path: both are
-LP-24, filed with its proof bar in INTEGRATION-LP8.md, not silently
-left double-booked.
+dated strictly before the day being written.
+
+The wiring is LP-24 (`Daemon._check_rewind_from_status` in
+daemon.py, proof bar in INTEGRATION-LP24.md). It runs in two
+places, both idempotent: at daemon start, from a status-only
+collect, before the season tracker seeds — this is the half that
+covers a paused planner loop, which the tick half cannot reach —
+and on every planner tick, from the full collect, before any
+snapshot, diary, or season write, so a reload the daemon survived
+without a restart is still caught. The check compares the fort's
+clock (validated by `clock.parse_clock`; a bad or missing clock
+voids nothing and defers to the next tick) against the diary's
+last entry (`diary.last_entry_date`, which counts only real DF
+calendar dates) and against the season records. A forward run
+voids nothing. The voiding reason names the rewind ("fort rewound
+to the 129-04-22 save").
+
+The season tracker gets the same treatment on the same path
+(`history.void_season_records_after`): records past the fort's
+season are deleted, and so is a COMPLETE record for the fort's
+current season — a complete record is written only when the fort
+leaves a season, so one for the current season is always stale,
+and keeping it would block the real complete write forever (a
+complete record is never overwritten). A partial record for the
+current season is kept: it self-heals on the next write. After
+voiding, the tracker is reset and re-seeded from the surviving
+records. Note the calendar: 129-04-22 is 22nd of Hematite, i.e.
+SUMMER, not Spring as the LP-24 gap row first said — so the
+rewind to 129-04-22 voids the Summer 129 complete record as well
+as Autumn 129, and keeps Spring 129 (months the rewound fort
+already lived through).
 
 ## Stocks: intervals, never same-day events
 
@@ -229,7 +254,7 @@ the ledger line already says it.
 (`build_diary_feed`, `diary_prompt`, `write_ai_entry`,
 `_stock_crisis_lines`, `_coverage_lines`,
 `_reconcile_stock_alerts`, `write_gap_marker`,
-`void_entries_after`); events:
+`void_entries_after`, `last_entry_date`); events:
 `src/dfagent_harness/day_events.py` (`read_day_events`).
 - Rebuild: `scripts/rebuild_diary.py` (`--ai` rewrites from the
 same feed construction; `--dry-run` previews the feed).

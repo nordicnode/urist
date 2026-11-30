@@ -124,6 +124,33 @@ tick: a failed history write is logged in the journal and the tick
 goes on. A failed write never blocks the diary, the planner, or the
 game.
 
+## Rewinds: records past the fort's season are void
+
+When the fort is rewound to an earlier save, season records past
+the fort's season describe a timeline that no longer exists, and
+the daemon deletes them on its rewind path (LP-24,
+`history.void_season_records_after`, called from
+`Daemon._check_rewind_from_status` in daemon.py — at daemon start
+and on every planner tick, before any season write; proof bar in
+INTEGRATION-LP24.md). A record is void when its season is strictly
+after the fort's current season, or when it IS the current season
+and is complete: a complete record is written only when the fort
+leaves a season, so one for the current season is always stale,
+and keeping it would block the real complete write forever (a
+complete record is never overwritten). A partial record for the
+current season is kept — it is overwritten by the next run-end
+partial or the season-end complete write, so it self-heals — and
+earlier seasons are kept whole. After voiding, the season tracker
+is reset and re-seeded from the surviving records, so it never
+holds a season the fort has not reached. The voiding is journaled
+as `rewind_void`; a corrupt history file blocks only the season
+side (the void fails safe and voids nothing) while the diary side
+still runs. The history route reads the records from disk, so a
+voided record disappears from `GET /v1/history` at once. Note the
+calendar: 129-04-22 is 22nd of Hematite, i.e. SUMMER — a rewind
+there voids the Summer 129 complete record as well as Autumn 129,
+and keeps Spring 129.
+
 ## What counts as an event
 
 An event is a thing the record actually shows: a death the store

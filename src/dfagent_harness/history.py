@@ -652,6 +652,57 @@ def list_season_records(state_dir: str | Path
     return records
 
 
+def void_season_records_after(state_dir: str | Path, year: int,
+                              season: str) -> list[tuple[int, str]]:
+    """Delete every season record the fort has not reached yet
+    (LP-24: the fort was rewound to ``(year, season)`` and the
+    records past it describe a timeline that no longer exists).
+    Returns the voided (year, season) keys, chronologically.
+
+    A record is void when its season is strictly after the fort's
+    current season — or when it IS the current season and is
+    complete. A complete record for the current season is always
+    stale: a complete record is written only when the fort LEAVES
+    a season (the boundary write, the ended-partials sweep), so a
+    fort still in that season cannot have completed it in this
+    timeline — and keeping it would block the real complete write
+    forever, since write_season_record refuses to overwrite a
+    complete record. A PARTIAL record for the current season is
+    kept: it describes the season in progress and is overwritten
+    by the next run-end partial or the season-end complete write,
+    so it self-heals. Earlier seasons are kept whole: Spring
+    129's complete record still describes months the rewound fort
+    already lived through.
+
+    Both files go (.json and .md): the history route reads the
+    JSON, the markdown is its render. A missing history dir voids
+    nothing. Raises TypeError/ValueError on a bad (year, season)
+    or ValueError on a corrupt history file — the caller fails
+    safe (voids nothing) instead of deleting on a half-read
+    listing: a corrupt file is an error, never a silent skip
+    (module rule), and deleting from a listing that failed to
+    validate could drop the wrong seasons.
+    """
+    _require_int("year", year, 1, None)
+    if season not in SEASONS:
+        raise ValueError(f"unknown season: {season!r}")
+    fort_key = (year, season_index(season))
+    records = list_season_records(state_dir)
+    voided: list[tuple[int, str]] = []
+    for rec in records:
+        rec_key = (rec["year"], season_index(rec["season"]))
+        stale = rec_key > fort_key or (
+            rec_key == fort_key and not rec["partial"])
+        if not stale:
+            continue
+        md_path, json_path = season_paths(
+            state_dir, rec["year"], rec["season"])
+        json_path.unlink(missing_ok=True)
+        md_path.unlink(missing_ok=True)
+        voided.append((rec["year"], rec["season"]))
+    return voided
+
+
 # ----------------------------------------------------------------------
 # Querying (the GET /v1/history filters)
 # ----------------------------------------------------------------------

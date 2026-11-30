@@ -384,7 +384,7 @@ with a commented-out `assign_link_roles` above it (lines 1020
 to 1027) that sets the two job items' roles to
 `LinkToTarget` and `LinkToTrigger`. The advfort author got as far
 as naming the job and its roles, then fell back to `fake_linking`
-instead. The harness's phase 4 tries the real job first: create a
+instead. The harness's phase 4 tries the real job: create a
 `LinkBuildingToTrigger` job on the lever, with the target
 building as `triggertarget` and two mechanism items as job items
 with roles `LinkToTarget` (device end) and `LinkToTrigger`
@@ -392,12 +392,15 @@ with roles `LinkToTarget` (device end) and `LinkToTrigger`
 accepts a directly created link job, validates it, and dispatches
 a mechanic to it is UNVERIFIED. It is the first thing phase 4
 probes, because a working link job is a typed, verifiable route
-and fake linking is not.
+and fake linking is not. There is no second route: if the job
+fails, phase 4 reports that specific failure with the evidence
+and the link stays blocked (Mikey, 2026-11-29: "It's important
+that it gets properly implemented").
 
-**The fallback: `fake_linking`, understood, not trusted.**
-`advfort.lua` lines 1028 to 1044 show the end state a real link
-produces, and that is the specification for verifying any link,
-however it was made:
+**The read-back spec: `fake_linking`'s end state, understood,
+never constructed.** `advfort.lua` lines 1028 to 1044 show the
+end state a real link produces, and that is the specification
+for verifying any link, however it was made:
 
 1. Move one mechanism item into the lever building and one into
    the target building (`dfhack.items.moveToBuilding`, mode 2).
@@ -412,12 +415,11 @@ however it was made:
 
 `fake_linking` does all four directly, with no job and no dwarf,
 which is why it is self-described "fake". It is a valid read-back
-specification and a last-resort construction route, not the route
-of first choice: a link made without a job has no mechanic, no
-travel time, and no failure mode the game understands, and the
-harness must prove live that a fake-linked device actually
-responds to a pull before it relies on one. The proving bar is a
-live pull that moves the device (phase 4).
+specification and NEVER a construction route: a link made
+without a job has no mechanic, no travel time, and no failure
+mode the game understands, and the harness never constructs a
+link this way (Mikey, 2026-11-29). The proving bar is a live
+pull that moves the device (phase 4).
 
 **What a link is, in the observation.** A linked lever carries
 `linked_mechanisms` (a vector of mechanism items). A linked
@@ -1550,17 +1552,14 @@ tasks are composed tasks.
   it. Read back the link with the phase 3 observation. If the
   game accepts, validates, and dispatches the job, that is the
   route.
-- If the job route fails, fall back to the `fake_linking` end
-  state (section 6.4): move the mechanisms into the buildings,
-  insert the general refs, insert into `linked_mechanisms`, set
-  `door_flags.operated_by_mechanisms` for doors and hatches. Then
-  prove live that a fake-linked device responds to a pull.
-  If neither route produces a device that moves on a pull, the
-  phase reports that specific failure with the evidence, and no
-  drawbridge is promised.
-- Add a `link_lever` action on whichever route works, with the
-  magma-safe mechanism placed at the device end when the device
-  is hot, and the choice recorded.
+- If the job route fails, report that specific failure with the
+  evidence (the job record as created, the mechanic's state, any
+  cancellation reason the game gives) and stop: there is no
+  fallback to `fake_linking`, and no drawbridge is promised.
+  The link stays blocked until a real route is proven.
+- Add a `link_lever` action on the job route once the probe
+  passes, with the magma-safe mechanism placed at the device
+  end when the device is hot, and the choice recorded.
 - Live bar: on the scratch fort, a lever is linked to a door; a
   pull opens the door and a second pull closes it; the link is
   read back in the observation (`linked_mechanisms` populated,

@@ -63,9 +63,12 @@ intervention, over in-game years. That is the goal.
 Not yet proven live: trading, military, traps, fortress history, and the
 self-checks (loop detector, postcondition verifier, suspended-job
 diagnoser, watcher continuity) are written, but each still owes its live
-proof. Hospital and wells are written and waiting to merge. Lever linking
-has no DFHack route in 0.47.05, so linking a lever to a device is blocked
-until a real route is found.
+proof. Hospital and wells are written and waiting to merge.
+Lever linking has a real route in 0.47.05 — the
+`LinkBuildingToTrigger` job, worked by a mechanic with two
+mechanisms — built and waiting on its live probe on the scratch
+fort; until that probe passes, linking a lever to a device stays
+blocked.
 
 ## How it works
 

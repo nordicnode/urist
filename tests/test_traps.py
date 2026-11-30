@@ -356,14 +356,21 @@ class TestPlanLink(unittest.TestCase):
         self.assertIn("trap_type", plan["reason"])
         self.assertIn("buildings.lua", plan["fix"])
 
-    def test_link_blocked_no_api(self):
+    def test_link_blocked_job_route_unproven(self):
+        # LEVER-1 (Mikey, 2026-11-29): ONE route — the real
+        # LinkBuildingToTrigger job, built but UNVERIFIED until
+        # the scratch-fort probe. fake_linking is named only as
+        # the read-back spec, never as a route or a fallback.
         lever = _building(trap_type="Lever")
         target = _building(id=2, type="Floodgate")
         plan = plan_link(lever, [target])
         self.assertFalse(plan["ok"])
         self.assertTrue(plan["steps"][0]["blocked"])
-        self.assertIn("no DFHack", plan["steps"][0]["reason"])
-        self.assertIn("fake_linking", plan["steps"][0]["reason"])
+        self.assertIn("LinkBuildingToTrigger",
+                      plan["steps"][0]["reason"])
+        self.assertIn("never a construction route",
+                      plan["steps"][0]["reason"])
+        self.assertIn("no fallback", plan["fix"])
 
     def test_self_triggered_target_needs_no_link(self):
         lever = _building(trap_type="Lever")

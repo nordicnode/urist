@@ -94,12 +94,15 @@ trusted as fact):
   not in the doc. ``build_params`` refuses to emit it until
   the live proof reads it from DFHack's ``buildings.lua``
   ``trap_inputs`` table.
-* There is NO DFHack "link lever" API (ADVANCED_MECHANICS §6).
-  ``plan_link`` names the two partial precedents
-  (``advfort.lua`` ``fake_linking`` — self-described fake;
-  ``lever.rb`` ``PullLever`` — pulls, does not link) and marks
-  the link step blocked. Lever linking cannot be executed by
-  the harness today.
+* The link route is the real ``LinkBuildingToTrigger`` job
+  (``levers.link_job_spec`` + ``act_link_lever.lua``), UNVERIFIED
+  until the scratch-fort probe in
+  ``docs/integrations/INTEGRATION-LEVER1.md`` passes.
+  ``advfort.lua`` ``fake_linking`` is only the read-back
+  specification for verifying a link, never a construction
+  route (Mikey, 2026-11-29). ``plan_link`` marks the link step
+  blocked. Lever linking cannot be executed by the harness
+  yet.
 * No harness job spec exists for making mechanisms
   (``JOB_SPECS`` has no mechanism job). The construction plan
   names the missing step ("make mechanism at a Mechanic's
@@ -850,16 +853,27 @@ def plan_link(lever: Any, targets: Any,
     ``BUILDING_TRIGGER`` (lever) and ``BUILDING_TRIGGERTARGET``
     (target).
 
-    The honest answer today: there is NO DFHack "link lever"
-    API (ADVANCED_MECHANICS §6). The two precedents are partial
-    — ``advfort.lua`` ``fake_linking`` (self-described fake,
-    with a TODO for real linking) and ``lever.rb`` ``PullLever``
-    (pulls a lever, does not link one). So the link step in the
-    returned plan is marked blocked and the plan's ``ok`` is
-    False: the harness cannot link a lever today, and the model
-    must not be told it can. Self-triggered traps need no link
-    at all; an upright spear trap with no link never fires, and
-    the plan refuses that combination outright.
+    The honest answer today: the harness cannot link a lever
+    YET. The route is the real ``LinkBuildingToTrigger`` job
+    (``df.job_type.LinkBuildingToTrigger``, id 146 in the
+    runtime fixture): the job on the lever, the target as
+    ``triggertarget``, two TRAPPARTS job items with roles
+    ``LinkToTarget`` / ``LinkToTrigger``, worked by a mechanic
+    — built by ``levers.link_job_spec`` and
+    ``act_link_lever.lua`` (LEVER-1). It is UNVERIFIED until
+    the scratch-fort probe in
+    ``docs/integrations/INTEGRATION-LEVER1.md`` passes, so the
+    link step in the returned plan is marked blocked and the
+    plan's ``ok`` is False: the model must not be told it can
+    link a lever. ``advfort.lua`` ``fake_linking`` is only the
+    read-back specification for verifying a link, never a
+    construction route (Mikey, 2026-11-29); if the job route
+    fails, the failure is reported with evidence and the link
+    stays blocked — there is no fallback. ``lever.rb``
+    ``PullLever`` pulls a lever, it does not link one.
+    Self-triggered traps need no link at all; an upright spear
+    trap with no link never fires, and the plan refuses that
+    combination outright.
 
     ``lever`` is a buildings-list record (``type`` == ``"Trap"``,
     ``trap_type`` == ``"Lever"``). ``targets`` is a list of
@@ -953,11 +967,20 @@ def plan_link(lever: Any, targets: Any,
             "target_ids": [t.get("id") for t in target_list],
         },
         "blocked": True,
-        "reason": ("no DFHack link-lever API exists "
-                   "(ADVANCED_MECHANICS §6); precedents are "
-                   "advfort.lua fake_linking (self-described "
-                   "fake) and lever.rb PullLever (pulls, does "
-                   "not link)"),
+        "reason": ("no live-proven link route exists yet. The "
+                   "route is the real LinkBuildingToTrigger job "
+                   "(df.job_type.LinkBuildingToTrigger, id 146: "
+                   "job on the lever, target as triggertarget, "
+                   "two TRAPPARTS job items with roles "
+                   "LinkToTarget / LinkToTrigger, worked by a "
+                   "mechanic) — built by levers.link_job_spec "
+                   "and act_link_lever.lua, UNVERIFIED until "
+                   "the scratch-fort probe in "
+                   "docs/integrations/INTEGRATION-LEVER1.md "
+                   "passes. advfort.lua fake_linking is only "
+                   "the read-back specification for verifying "
+                   "a link, never a construction route; "
+                   "lever.rb PullLever pulls, does not link"),
         "note": ("self-triggered traps (stone-fall, weapon, "
                  "cage) need no link at all — they fire on their "
                  "own. Only upright spear traps and flood "
@@ -970,11 +993,15 @@ def plan_link(lever: Any, targets: Any,
         "refused": refused,
         "notes": notes,
         "reason": ("lever linking cannot be executed by the "
-                   "harness today — no DFHack link API"),
-        "fix": ("resolve the link route live (a real link, not "
-                "fake_linking) before any lever is linked; until "
-                "then, use self-triggered traps, which need no "
-                "link"),
+                   "harness yet — the LinkBuildingToTrigger "
+                   "job route is built but unproven live"),
+        "fix": ("run the LEVER-1 live probe "
+                "(docs/integrations/INTEGRATION-LEVER1.md) on "
+                "the scratch fort; until it passes, use "
+                "self-triggered traps, which need no link. If "
+                "the job route fails, report that failure with "
+                "evidence — there is no fallback to "
+                "fake_linking"),
     }
 
 

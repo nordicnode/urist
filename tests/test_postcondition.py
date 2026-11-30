@@ -886,6 +886,72 @@ class TestPause(unittest.TestCase):
         self.assertEqual(out.outcome, FAIL)
 
 
+class TestSuspendResume(unittest.TestCase):
+    """VG-23: the suspend/resume postcondition reads the job's
+    suspend flag in state_after."""
+
+    def test_suspend_passes_when_flag_set(self):
+        out = verify("suspend_job", {"job_id": 5754},
+                     _state(jobs=[{"id": 5754,
+                                   "type": "PickupEquipment",
+                                   "suspend": False}]),
+                     _state(jobs=[{"id": 5754,
+                                   "type": "PickupEquipment",
+                                   "suspend": True}]))
+        self.assertEqual(out.outcome, PASS)
+
+    def test_suspend_fails_when_flag_clear(self):
+        out = verify("suspend_job", {"job_id": 5754},
+                     _state(jobs=[{"id": 5754,
+                                   "type": "PickupEquipment",
+                                   "suspend": False}]),
+                     _state(jobs=[{"id": 5754,
+                                   "type": "PickupEquipment",
+                                   "suspend": False}]))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_resume_passes_when_flag_clear(self):
+        out = verify("resume_job", {"job_id": 5754},
+                     _state(jobs=[{"id": 5754,
+                                   "type": "PickupEquipment",
+                                   "suspend": True}]),
+                     _state(jobs=[{"id": 5754,
+                                   "type": "PickupEquipment",
+                                   "suspend": False}]))
+        self.assertEqual(out.outcome, PASS)
+
+    def test_resume_fails_when_flag_set(self):
+        out = verify("resume_job", {"job_id": 5754},
+                     _state(jobs=[{"id": 5754,
+                                   "type": "PickupEquipment",
+                                   "suspend": True}]),
+                     _state(jobs=[{"id": 5754,
+                                   "type": "PickupEquipment",
+                                   "suspend": True}]))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_job_gone_is_unverifiable(self):
+        out = verify("suspend_job", {"job_id": 5754},
+                     _state(jobs=[{"id": 5754,
+                                   "type": "PickupEquipment",
+                                   "suspend": False}]),
+                     _state(jobs=[]))
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_no_jobs_section_is_unverifiable(self):
+        out = verify("suspend_job", {"job_id": 5754},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_malformed_job_id_raises(self):
+        with self.assertRaises(ValueError):
+            verify("suspend_job", {"job_id": "5754"},
+                   _state(), _state())
+        with self.assertRaises(ValueError):
+            verify("resume_job", {"job_id": True},
+                   _state(), _state())
+
+
 class TestCoverage(unittest.TestCase):
     """Every action the harness can run has a postcondition check.
 
@@ -915,6 +981,8 @@ class TestCoverage(unittest.TestCase):
         "labor_toggle": {"unit": "Mestthos", "labor": "BREWING",
                          "on": True},
         "queue_job": {"building_id": 8, "job": "brew", "count": 1},
+        "suspend_job": {"job_id": 1},
+        "resume_job": {"job_id": 1},
         "build_farm_plot": {"x": 99, "y": 99, "z": 175},
         "set_farm_crop": {"building_id": 9,
                           "plant": "PLUMP_HELMET"},

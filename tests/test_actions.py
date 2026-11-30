@@ -161,6 +161,8 @@ class FakeGame:
                             "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
                             "brewable": True, "units": 33}]}
         self.spawn_jobs = True       # tier-2: game spawns FellTree/etc.
+        self.suspend_noop = False  # True: act_job_suspend reports ok
+        # without flipping the flag (read-back verification test).
         self.complete_builds = True  # buildings finish construction
         self.build_polls = 0
         self.process_dig_requested = False
@@ -387,6 +389,25 @@ class FakeGame:
                     "x1": params["x"], "y1": params["y"],
                     "x2": params["x"], "y2": params["y"],
                     "z": params["z"], "construction_stage": 0}
+        if name == "act_job_suspend.lua":
+            # Mirrors the real helper: find the job by id in the
+            # world jobs list and set job.flags.suspend. A missing
+            # job is a precondition (it finished or was cancelled
+            # between the action's before-read and the write).
+            target = next((j for j in self.jobs
+                           if j.get("id") == params["job_id"]), None)
+            if target is None:
+                return {"ok": False, "action": "job-suspend",
+                        "kind": "precondition",
+                        "error": "no job #"
+                        f"{params['job_id']}"}
+            was = target.get("suspend") is True
+            if not self.suspend_noop:
+                target["suspend"] = params["suspend"]
+            return {"ok": True, "action": "job-suspend",
+                    "job_id": target["id"],
+                    "job_type": target["type"],
+                    "suspend": params["suspend"], "was": was}
         if name == "act_job.lua":
             # The real helper (fixed 2026-11-27) calls
             # linkIntoWorld(job, true), which assigns the next id
@@ -494,7 +515,7 @@ class FakeClient:
                      "probe_bldg_mat.lua",
                      "act_order.lua", "act_build.lua", "act_labor.lua",
                      "act_furniture.lua", "act_job.lua",
-                     "act_link_lever.lua"):
+                     "act_job_suspend.lua", "act_link_lever.lua"):
             if header.startswith(f"-- {name}"):
                 return self.game.run_helper(name, params)
         raise AssertionError("no helper marker found in Lua code")
@@ -1593,6 +1614,120 @@ class TestWaitForPausedTransport(unittest.TestCase):
         with self.assertRaises(RemoteError):
             self._run(1, [None, "done"],
                       error=RemoteError(-1, "refused"))
+
+
+class TestSuspendResumeJob(unittest.TestCase):
+    """VG-23: suspend_job / resume_job set and clear a job's
+    suspend flag with a jobs-section read-back (the harness's
+    established suspend pattern; never removeJob — VG-21)."""
+
+    def setUp(self):
+        self.game = FakeGame()
+        self.game.jobs = [
+            {"id": 5754, "type": "PickupEquipment",
+             "pos": [29, 22, 180], "suspend": False}]
+        self.client = _run_with_fake(self, self.game)
+
+    def _job(self, job_id=5754):
+        return next(j for j in self.game.jobs
+                    if j["id"] == job_id)
+
+    def test_suspend_sets_flag_and_verifies(self):
+        r = actions.suspend_job(self.client, 5754)
+        self.assertTrue(r.ok, r.reason)
+        self.assertTrue(self._job()["suspend"])
+        self.assertEqual(r.before, {"suspend": False})
+        self.assertEqual(r.after, {"suspend": True})
+        self.assertEqual(r.detail["job_id"], 5754)
+        self.assertEqual(r.detail["job_type"], "PickupEquipment")
+
+    def test_resume_clears_flag(self):
+        self.game.jobs[0]["suspend"] = True
+        r = actions.resume_job(self.client, 5754)
+        self.assertTrue(r.ok, r.reason)
+        self.assertFalse(self._job()["suspend"])
+        self.assertEqual(r.before, {"suspend": True})
+        self.assertEqual(r.after, {"suspend": False})
+
+    def test_suspend_is_idempotent(self):
+        self.game.jobs[0]["suspend"] = True
+        r = actions.suspend_job(self.client, 5754)
+        self.assertTrue(r.ok, r.reason)
+        self.assertTrue(self._job()["suspend"])
+
+    def test_resume_is_idempotent(self):
+        r = actions.resume_job(self.client, 5754)
+        self.assertTrue(r.ok, r.reason)
+        self.assertFalse(self._job()["suspend"])
+
+    def test_suspend_missing_job_is_precondition(self):
+        r = actions.act(self.client, "suspend_job", job_id=9999)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("9999", r.reason)
+
+    def test_resume_missing_job_is_precondition(self):
+        r = actions.act(self.client, "resume_job", job_id=9999)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+
+    def test_helper_ok_but_flag_unset_is_verification(self):
+        # The helper claimed ok but the re-read shows the flag
+        # did not move: the action's own read-back must fail it,
+        # never report a suspend that did not happen.
+        self.game.suspend_noop = True
+        r = actions.suspend_job(self.client, 5754)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "verification")
+
+    def test_job_vanishing_between_write_and_reread_is_verification(self):
+        # The helper ran, then the job left the list before the
+        # re-read: outcome unknown-to-absent, reported as a
+        # verification failure (the job is gone either way).
+        orig = self.game.run_helper
+
+        def _vanishing(name, params):
+            out = orig(name, params)
+            if name == "act_job_suspend.lua":
+                self.game.jobs = []
+            return out
+
+        with mock.patch.object(self.game, "run_helper",
+                               side_effect=_vanishing):
+            r = actions.suspend_job(self.client, 5754)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "verification")
+
+    # Malformed-input table: every row must fail closed as a
+    # precondition through act(), never raise, never touch the game.
+    def test_malformed_job_ids(self):
+        for bad in ("5754", True, False, -1, 0, 1.5, None, [5754]):
+            with self.subTest(bad=bad):
+                r = actions.act(self.client, "suspend_job", job_id=bad)
+                self.assertFalse(r.ok)
+                self.assertEqual(r.error_kind, "precondition")
+                self.assertFalse(self._job()["suspend"])
+                r2 = actions.act(self.client, "resume_job", job_id=bad)
+                self.assertFalse(r2.ok)
+                self.assertEqual(r2.error_kind, "precondition")
+
+    def test_malformed_unit_ids(self):
+        for bad in ("Logem", True, 1.5, [1]):
+            with self.subTest(bad=bad):
+                r = actions.act(self.client, "suspend_job",
+                                job_id=5754, unit=bad)
+                self.assertFalse(r.ok)
+                self.assertEqual(r.error_kind, "precondition")
+                self.assertFalse(self._job()["suspend"])
+
+    def test_unit_id_is_recorded(self):
+        r = actions.suspend_job(self.client, 5754, unit=15196)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.detail["unit"], 15196)
+
+    def test_unknown_action_still_raises(self):
+        self.assertIn("suspend_job", actions.ACTIONS)
+        self.assertIn("resume_job", actions.ACTIONS)
 
 
 if __name__ == "__main__":

@@ -54,6 +54,7 @@ Lua path already handles with a precise read-back.
 | `manager_order_create`, `manager_order_remove` | Lua (`act_order.lua`) + observe `jobs` section |
 | `build_workshop` | Lua (`act_build.lua`, `probe_site.lua`, `probe_material.lua`) + observe `buildings`/`jobs` sections + RFR pause for the construction wait |
 | `labor_toggle` | Lua (`act_labor.lua`) + observe `units` section |
+| `suspend_job`, `resume_job` | Lua (`act_job_suspend.lua`) + observe `jobs` section |
 
 ## Error model
 
@@ -192,6 +193,31 @@ or unit id. Labors are indexed by enum name (`u.status.labors.MINE`,
   section contains (or lacks) the labor.
 * **Live evidence:** toggling CARPENTER on Deduk Stâkudunib off and
   back on; toggling MINE on a citizen by id.
+
+### `suspend_job(job_id, unit=None)` / `resume_job(job_id, unit=None)`
+
+Set / clear a job's suspend flag (`job.flags.suspend`) by job id
+(VG-23). Suspending is the harness's established way to stop a job:
+the dwarf abandons it and goes idle, and the job itself is
+untouched, so it can be resumed later. It is NOT a removal:
+`dfhack.job.removeJob` leaves a zombie listing that poisons
+workshop dispatch (VG-21, proven live 2026-11-30), and a manual
+unlink+delete of a job struct crashed the game once — neither is
+ever used here. `unit` is planner bookkeeping (the citizen the job
+was suspended for); it is validated and carried in the result, never
+used to find the job.
+
+* **Preconditions:** `job_id` is a non-negative int; the job is in
+  the world jobs list (a missing job — finished or cancelled between
+  the before-read and the write — is a precondition failure).
+* **Postcondition:** the flag reads as set (suspend) / clear
+  (resume) in the observe `jobs` section on re-read; a flag that
+  did not move, or a job that vanished on re-read, is a
+  verification failure.
+* **Live evidence:** none yet — offline only (FakeGame). Live proof
+  is the coordinator's VG-23 gate: suspend Logem's PickupEquipment
+  job at hunger ≥30000, watch him eat, resume the job after the
+  meal (see INTEGRATION-VG23.md).
 
 ## Findings that shaped this layer
 

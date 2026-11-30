@@ -61,6 +61,11 @@ __all__ = [
     "FOOD_DAYS_CRITICAL",
     "DRINK_DAYS_WARN",
     "DRINK_DAYS_CRITICAL",
+    "HUNGER_EAT_SUSPEND",
+    "HUNGER_EAT_RESUME",
+    "EAT_THRESHOLD",
+    "EAT_SUSPENDABLE_JOBS",
+    "NEED_JOB_TYPES",
     "TREND_METRICS",
     "parse_trends",
     "days_left",
@@ -68,6 +73,7 @@ __all__ = [
     "distress_signature",
     "should_log_distress",
     "trend_survival_actions",
+    "eat_boundary_actions",
     "survival_attention_items",
     "wounded_citizens",
     "hospital_next_step",
@@ -87,6 +93,69 @@ FOOD_DAYS_WARN = 20.0
 FOOD_DAYS_CRITICAL = 7.0
 DRINK_DAYS_WARN = 20.0
 DRINK_DAYS_CRITICAL = 7.0
+
+#: Hunger (counters2.hunger_timer) at which a dwarf's long job is
+#: suspended so he can eat (VG-23), and the hunger below which the
+#: suspended job is resumed after the meal. Live numbers (VG-18
+#: characterization, 2026-11-30 — do not re-probe):
+#:
+#: * The game fires Eat at hunger ~39.7k: run B ate at 39726,
+#:   the VG-18 watch ate at ~40069 (hunger 41074 -> 1019 after
+#:   the meal). EAT_THRESHOLD below is the lower of the two, the
+#:   conservative reference — a rule input is never taken from
+#:   it: the harness must not change when the game decides a
+#:   dwarf is hungry.
+#: * Hunger rises ~1/tick, so the margin is in ticks.
+#: * A PickupEquipment job takes ~5000 ticks (job 5754, a long
+#:   walk to scattered gear), and the chain (5754 -> 5756 ->
+#:   CleanSelf -> Sleep -> Eat) held Logem mid-job from hunger
+#:   40264 past 43265 to berserk at 50885 — Eat never preempts
+#:   mid-job, it fires only at a boundary while idle.
+#: * The daemon plans every 30 s wall (planner_interval), ~210
+#:   game ticks at ~7 FPS, so the observation gap is ~210 ticks;
+#:   a failed suspend backs off 180 s wall, ~1260 ticks, before
+#:   its retry.
+#:
+#: HUNGER_EAT_SUSPEND = 30000 leaves 9726 ticks of margin to the
+#: eat boundary: a full ~5000-tick PickupEquipment job remainder
+#: plus a ~1000-tick walk to food plus planner latency plus one
+#: backoff retry (~1260), with ~2400 ticks to spare. Even with
+#: the mechanism wholly failing, a dwarf at 30000 finishing a
+#: full 5000-tick job reaches a boundary at ~35000 — still below
+#: the eat threshold — and a job would need to run 20000 ticks
+#: past 30000 to reach the 50000 starving line (no observed job
+#: is that long; berserk was observed at 50885). The walk to
+#: food after Eat fires still lands hunger at ~41000, ~9000
+#: below starving.
+#:
+#: The idle cost is bounded by the job scope below: the rule
+#: fires only while the dwarf is mid-PickupEquipment (rare
+#: episodes — embark, migrants, re-equip), not for every job, so
+#: the ~8-day idle (30000 -> 39726) happens only in the exact
+#: configuration that killed Logem in run A.
+#:
+#: HUNGER_EAT_RESUME = 10000: after eating hunger is ~1019, so
+#: the resume fires on the next planner tick after the meal. The
+#: 20000-tick dead band (30000 suspend / 10000 resume) means no
+#: flapping — a resumed dwarf needs 20000 more ticks of hunger
+#: to re-trigger, by which time the job is done or he has eaten
+#: again.
+HUNGER_EAT_SUSPEND = 30_000
+HUNGER_EAT_RESUME = 10_000
+EAT_THRESHOLD = 39_726
+
+#: Job types the eat-boundary rule may suspend: long jobs proven
+#: live to hold a dwarf mid-job past the eat threshold. Only
+#: PickupEquipment is proven (VG-18). Other types are NOT
+#: suspended: short jobs reach a boundary on their own, and the
+#: need jobs below preempt or serve already.
+EAT_SUSPENDABLE_JOBS = frozenset({"PickupEquipment"})
+
+#: Need jobs that must never be suspended: Eat is the goal itself,
+#: and Sleep DOES preempt mid-job (VG-18 V11, CleanSelf -> Sleep
+#: at sleepiness 57611) and Drink serves readily (V15, drank at
+#: thirst ~26k) — suspending one would block the need it serves.
+NEED_JOB_TYPES = frozenset({"Eat", "Drink", "Sleep"})
 
 #: Metrics the trend plumbing carries. Anything else is dropped by
 #: parse_trends (fail closed: an unknown metric never drives a rule).
@@ -394,6 +463,147 @@ def trend_survival_actions(summary: Any, trends: Any,
                 "action": "queue_job",
                 "kwargs": {"job": "brew", "count": 3},
                 "goal_key": "drink:brew:trend"})
+    return out
+
+
+def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
+                         eat_suspended: Any = None
+                         ) -> list[dict[str, Any]]:
+    """Eat-boundary decisions for hungry dwarves stuck mid-long-job
+    (VG-23, planner rule 1e). Returns plain decision dicts (the
+    trend_survival_actions shape: priority, domain, decision,
+    reason, action, kwargs, goal_key) so decide() lifts them
+    verbatim into Decision() calls.
+
+    ``citizens`` is the living citizen list (units.lua records:
+    ``id``, ``name``, ``counters.hunger``, ``job`` {type, id, pos}
+    or None, ``mood``/``mood_name``). ``jobs`` is the world jobs
+    list (jobs.lua records: ``id``, ``type``, ``suspend``).
+    ``eat_now`` is the eat-now stock (edible raw + prepared meals,
+    planner._summary's number — never the legacy food total).
+    ``eat_suspended`` is the Planner's resume map (unit id ->
+    job id, the jobs this rule suspended and has not resumed yet);
+    a non-dict value reads as no map, and a malformed entry is
+    dropped, never raised over.
+
+    Suspend (priority 1): a sane citizen whose hunger is at or
+    above HUNGER_EAT_SUSPEND, whose current job is a suspendable
+    long job (PickupEquipment — the only type proven live to hold
+    a dwarf past the eat threshold), and with food in stock to
+    eat. Suspending drops him to idle, and the game's Eat check
+    fires at the next boundary (~39.7k hunger). One decision per
+    citizen per tick; a citizen already in ``eat_suspended`` gets
+    no second suspension (one unit, one record — the chain's next
+    link waits until the first job resumes).
+
+    Resume (priority 2): a citizen in ``eat_suspended`` whose
+    hunger is back below HUNGER_EAT_RESUME (he ate) and whose
+    suspended job still exists in the jobs list. The job's flag
+    is cleared; the game re-dispatches it at the next boundary.
+    No decision while he is still hungry, when the job is gone
+    (the Planner prunes the record instead), or when the citizen
+    is gone or insane (an insane dwarf will not eat — VG-14).
+
+    Never fires: an idle citizen (the Eat check fires on its own),
+    a citizen on a need job (Eat/Drink/Sleep — suspending one
+    would block the need it serves), a citizen on any other job
+    type (short jobs reach a boundary on their own), a citizen
+    with no food in stock (suspending gains no meal), or a
+    malformed record (unknown is never read as hungry — a
+    non-int hunger, a missing counters dict, or a job without an
+    int id all abstain).
+    """
+    if not isinstance(citizens, list):
+        return []
+    job_by_id: dict[int, dict[str, Any]] = {}
+    if isinstance(jobs, list):
+        for job in jobs:
+            if not isinstance(job, dict):
+                continue
+            jid = job.get("id")
+            if isinstance(jid, int) and not isinstance(jid, bool):
+                job_by_id[jid] = job
+    suspended: dict[int, int] = {}
+    if isinstance(eat_suspended, dict):
+        for uid, jid in eat_suspended.items():
+            if (isinstance(uid, int) and not isinstance(uid, bool)
+                    and isinstance(jid, int)
+                    and not isinstance(jid, bool)):
+                suspended[uid] = jid
+    food = (eat_now if isinstance(eat_now, int)
+            and not isinstance(eat_now, bool) else 0)
+    # Deferred import (the survival_attention_items precedent):
+    # planner imports this module, so a top-level import would be
+    # circular. _is_mood_insane is the one canonical check.
+    from .planner import _is_mood_insane
+    out: list[dict[str, Any]] = []
+    for citizen in citizens:
+        if not isinstance(citizen, dict):
+            continue
+        uid = citizen.get("id")
+        if not isinstance(uid, int) or isinstance(uid, bool):
+            continue
+        if _is_mood_insane(citizen):
+            continue
+        counters = citizen.get("counters")
+        hunger = (counters.get("hunger")
+                  if isinstance(counters, dict) else None)
+        if not isinstance(hunger, int) or isinstance(hunger, bool):
+            continue
+        name = citizen.get("name")
+        name = name if isinstance(name, str) and name else f"#{uid}"
+        if uid in suspended:
+            # Resume path: a job of ours is pending for this dwarf.
+            job = job_by_id.get(suspended[uid])
+            if job is None:
+                continue  # job gone: the Planner prunes the record
+            if hunger < HUNGER_EAT_RESUME:
+                job_type = job.get("type")
+                job_type = (job_type if isinstance(job_type, str)
+                            else "job")
+                out.append({
+                    "priority": 2, "domain": "needs",
+                    "decision": (f"resume {job_type} for {name} "
+                                 "(fed)"),
+                    "reason": (f"{name} ate (hunger {hunger}, below "
+                               f"the {HUNGER_EAT_RESUME} resume line) "
+                               f"— resume {job_type} job "
+                               f"{suspended[uid]} so he picks up "
+                               f"where he left off"),
+                    "action": "resume_job",
+                    "kwargs": {"job_id": suspended[uid], "unit": uid},
+                    "goal_key": f"needs:eat-resume:{uid}"})
+            continue  # still hungry: stay suspended, no new suspend
+        if hunger < HUNGER_EAT_SUSPEND:
+            continue
+        if food <= 0:
+            continue
+        current = citizen.get("job")
+        if not isinstance(current, dict):
+            continue  # idle: the Eat check fires on its own
+        job_type = current.get("type")
+        if job_type in NEED_JOB_TYPES:
+            continue  # a need job is never suspended, even if a
+            # future edit adds its type to EAT_SUSPENDABLE_JOBS
+        if job_type not in EAT_SUSPENDABLE_JOBS:
+            continue
+        job_id = current.get("id")
+        if not isinstance(job_id, int) or isinstance(job_id, bool):
+            continue
+        out.append({
+            "priority": 1, "domain": "needs",
+            "decision": (f"suspend {job_type} so {name} can eat"),
+            "reason": (f"{name} is hungry (hunger {hunger}, at or "
+                       f"above the {HUNGER_EAT_SUSPEND} suspend "
+                       f"line — Eat fires at ~{EAT_THRESHOLD}) and "
+                       f"is mid-{job_type} job {job_id}, a long job "
+                       f"Eat never preempts (VG-18: starved to "
+                       f"berserk at hunger 50885 across the chain) "
+                       f"— suspend it so he goes idle and eats "
+                       f"({food} edible units in stock)"),
+            "action": "suspend_job",
+            "kwargs": {"job_id": job_id, "unit": uid},
+            "goal_key": f"needs:eat-suspend:{uid}"})
     return out
 
 

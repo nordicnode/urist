@@ -13,8 +13,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.survival import (  # noqa: E402
+    HUNGER_EAT_RESUME,
+    HUNGER_EAT_SUSPEND,
     days_left,
     distress_signature,
+    eat_boundary_actions,
     hospital_next_step,
     parse_trends,
     should_log_distress,
@@ -332,6 +335,230 @@ class TestHospitalHookup(unittest.TestCase):
                     {"id": 4}]
         self.assertEqual(
             [c["id"] for c in wounded_citizens(citizens)], [2])
+
+
+def _eat_citizen(uid=1, name="Logem", hunger=0, job=None,
+                 mood=-1, mood_name="none"):
+    return {"id": uid, "name": name, "profession": "Peasant",
+            "counters": {"hunger": hunger, "thirst": 0,
+                         "sleepiness": 0},
+            "job": job, "mood": mood, "mood_name": mood_name,
+            "stress": {"category": 3, "level": 0}}
+
+
+def _pickup(job_id=5754):
+    return {"type": "PickupEquipment", "id": job_id,
+            "pos": [29, 22, 180]}
+
+
+def _pickup_job(job_id=5754, suspend=False):
+    return {"id": job_id, "type": "PickupEquipment",
+            "pos": [29, 22, 180], "suspend": suspend}
+
+
+class TestEatBoundary(unittest.TestCase):
+    """VG-23: create an eat boundary for a hungry dwarf stuck
+    mid-long-job. Live shape (VG-18 watch): Logem, sole citizen,
+    hunger crossed ~39.7k while idle and he ate at once (hunger
+    41074 -> 1019), but mid-PickupEquipment he starved to berserk
+    at 50885 — Eat fires only at job boundaries."""
+
+    def test_live_shape_suspends_pickup_equipment(self):
+        got = eat_boundary_actions(
+            [_eat_citizen(hunger=35000, job=_pickup())],
+            [_pickup_job()], eat_now=329)
+        self.assertEqual(len(got), 1)
+        d = got[0]
+        self.assertEqual(d["action"], "suspend_job")
+        self.assertEqual(d["kwargs"],
+                         {"job_id": 5754, "unit": 1})
+        self.assertEqual(d["priority"], 1)
+        self.assertEqual(d["domain"], "needs")
+        self.assertEqual(d["goal_key"], "needs:eat-suspend:1")
+        self.assertIn("35000", d["reason"])
+        self.assertIn("5754", d["reason"])
+
+    def test_suspend_threshold_is_30000(self):
+        self.assertEqual(HUNGER_EAT_SUSPEND, 30000)
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=29999, job=_pickup())],
+            [_pickup_job()], eat_now=329), [])
+        self.assertEqual(len(eat_boundary_actions(
+            [_eat_citizen(hunger=30000, job=_pickup())],
+            [_pickup_job()], eat_now=329)), 1)
+
+    def test_fed_citizen_unaffected(self):
+        # Hunger 1019 is the live post-meal value (VG-18 V25).
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=1019, job=_pickup())],
+            [_pickup_job()], eat_now=329), [])
+
+    def test_need_jobs_never_suspended(self):
+        # Eat/Drink/Sleep preempt or serve already (Sleep preempts
+        # mid-job, Drink serves at ~26k thirst — VG-18 V11/V15),
+        # and short jobs reach a boundary on their own: only the
+        # proven long job is suspended.
+        for job_type in ("Eat", "Drink", "Sleep", "CleanSelf",
+                         "GatherPlants", "Dig"):
+            with self.subTest(job_type=job_type):
+                job = {"type": job_type, "id": 99, "pos": [1, 2, 3]}
+                self.assertEqual(eat_boundary_actions(
+                    [_eat_citizen(hunger=35000, job=job)],
+                    [_pickup_job()], eat_now=329), [])
+
+    def test_idle_citizen_needs_no_suspension(self):
+        # Idle at 35000: the Eat check fires on its own at ~39.7k.
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=35000, job=None)],
+            [_pickup_job()], eat_now=329), [])
+
+    def test_no_food_no_suspend(self):
+        # Nothing to eat: suspending gains no meal, and the dwarf
+        # may as well finish the job or gather instead.
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=35000, job=_pickup())],
+            [_pickup_job()], eat_now=0), [])
+
+    def test_insane_citizen_skipped(self):
+        # An insane dwarf will not eat (VG-14 rule 1d2) — suspending
+        # his job cannot create a meal.
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=35000, job=_pickup(),
+                          mood=7, mood_name="Berserk")],
+            [_pickup_job()], eat_now=329), [])
+
+    def test_no_second_suspend_while_one_pending(self):
+        # Unit 1 already has job 5754 suspended and pending resume;
+        # a second PickupEquipment job (5756, the next chain link)
+        # is not suspended on top of it — one unit, one record.
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=35000, job=_pickup(5756))],
+            [_pickup_job(), _pickup_job(5756, suspend=True)],
+            eat_now=329, eat_suspended={1: 5754}), [])
+
+    def test_resume_after_meal(self):
+        got = eat_boundary_actions(
+            [_eat_citizen(hunger=1019, job=None)],
+            [_pickup_job(suspend=True)], eat_now=329,
+            eat_suspended={1: 5754})
+        self.assertEqual(len(got), 1)
+        d = got[0]
+        self.assertEqual(d["action"], "resume_job")
+        self.assertEqual(d["kwargs"],
+                         {"job_id": 5754, "unit": 1})
+        self.assertEqual(d["priority"], 2)
+        self.assertEqual(d["domain"], "needs")
+        self.assertEqual(d["goal_key"], "needs:eat-resume:1")
+
+    def test_resume_threshold_is_10000(self):
+        self.assertEqual(HUNGER_EAT_RESUME, 10000)
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=10000, job=None)],
+            [_pickup_job(suspend=True)], eat_now=329,
+            eat_suspended={1: 5754}), [])
+        self.assertEqual(len(eat_boundary_actions(
+            [_eat_citizen(hunger=9999, job=None)],
+            [_pickup_job(suspend=True)], eat_now=329,
+            eat_suspended={1: 5754})), 1)
+
+    def test_no_resume_while_still_hungry(self):
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=35000, job=None)],
+            [_pickup_job(suspend=True)], eat_now=329,
+            eat_suspended={1: 5754}), [])
+
+    def test_no_resume_when_job_gone(self):
+        # The job completed or was cancelled while suspended: no
+        # resume decision — the Planner prunes the record instead.
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=1019, job=None)],
+            [], eat_now=329, eat_suspended={1: 5754}), [])
+
+    def test_no_resume_when_citizen_gone_or_insane(self):
+        self.assertEqual(eat_boundary_actions(
+            [], [_pickup_job(suspend=True)], eat_now=329,
+            eat_suspended={1: 5754}), [])
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=1019, job=None,
+                          mood=7, mood_name="Berserk")],
+            [_pickup_job(suspend=True)], eat_now=329,
+            eat_suspended={1: 5754}), [])
+
+    def test_suspend_and_resume_are_per_citizen(self):
+        # Two hungry dwarves mid-PickupEquipment: one decision each.
+        got = eat_boundary_actions(
+            [_eat_citizen(uid=1, hunger=35000, job=_pickup(5754)),
+             _eat_citizen(uid=2, name="Udil", hunger=32000,
+                          job=_pickup(5756))],
+            [_pickup_job(5754), _pickup_job(5756)],
+            eat_now=329)
+        self.assertEqual(
+            sorted(d["goal_key"] for d in got),
+            ["needs:eat-suspend:1", "needs:eat-suspend:2"])
+
+    # Malformed-input table: every row must degrade to "no
+    # decision", never raise, never drive a rule.
+    def test_malformed_inputs(self):
+        cases = [
+            # (citizens, jobs, eat_now, eat_suspended)
+            (None, [], 329, None),
+            ("x", [], 329, None),
+            ([None, "x", 42], [], 329, None),
+            ([{"id": "1", "counters": {"hunger": 35000},
+               "job": _pickup()}], [_pickup_job()], 329, None),
+            ([{"id": True, "counters": {"hunger": 35000},
+               "job": _pickup()}], [_pickup_job()], 329, None),
+            ([{"id": 1}], [_pickup_job()], 329, None),
+            ([{"id": 1, "counters": "x", "job": _pickup()}],
+             [_pickup_job()], 329, None),
+            ([{"id": 1, "counters": {"hunger": "35000"},
+               "job": _pickup()}], [_pickup_job()], 329, None),
+            ([{"id": 1, "counters": {"hunger": True},
+               "job": _pickup()}], [_pickup_job()], 329, None),
+            ([{"id": 1, "counters": {"hunger": 35000},
+               "job": "pickup"}], [_pickup_job()], 329, None),
+            ([{"id": 1, "counters": {"hunger": 35000},
+               "job": {"type": "PickupEquipment"}}],
+             [_pickup_job()], 329, None),
+            ([{"id": 1, "counters": {"hunger": 35000},
+               "job": {"type": "PickupEquipment", "id": True}}],
+             [_pickup_job()], 329, None),
+            ([_eat_citizen(hunger=35000, job=_pickup())],
+             [_pickup_job()], "329", None),
+            ([_eat_citizen(hunger=35000, job=_pickup())],
+             [_pickup_job()], None, None),
+            ([_eat_citizen(hunger=35000, job=_pickup())],
+             [_pickup_job()], -5, None),
+            ([_eat_citizen(hunger=1019, job=None)],
+             [_pickup_job(suspend=True)], 329, "x"),
+            ([_eat_citizen(hunger=1019, job=None)],
+             [_pickup_job(suspend=True)], 329, {1: "5754"}),
+            ([_eat_citizen(hunger=1019, job=None)],
+             [_pickup_job(suspend=True)], 329, {"1": 5754}),
+            ([_eat_citizen(hunger=1019, job=None)],
+             [_pickup_job(suspend=True)], 329, {1: True}),
+        ]
+        for citizens, jobs, eat_now, suspended in cases:
+            with self.subTest(citizens=citizens, jobs=jobs,
+                              eat_now=eat_now, suspended=suspended):
+                self.assertEqual(
+                    eat_boundary_actions(citizens, jobs, eat_now,
+                                         eat_suspended=suspended), [])
+
+    def test_malformed_jobs_list_blocks_resume_not_suspend(self):
+        # The jobs list only gates the resume path (it confirms the
+        # suspended job still exists). The suspend path reads only
+        # the citizen's current job — the action itself verifies
+        # the job against the live jobs list before writing, so a
+        # malformed list must not block a suspend.
+        for jobs in (None, "jobs", 42):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(len(eat_boundary_actions(
+                    [_eat_citizen(hunger=35000, job=_pickup())],
+                    jobs, 329)), 1)
+                self.assertEqual(eat_boundary_actions(
+                    [_eat_citizen(hunger=1019, job=None)],
+                    jobs, 329, eat_suspended={1: 5754}), [])
 
 
 if __name__ == "__main__":

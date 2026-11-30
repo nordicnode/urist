@@ -2423,5 +2423,202 @@ class DecideDepotTests(unittest.TestCase):
             self._depot_decisions(state, self._plan()), [])
 
 
+def _eat_state(hunger=35000, job=None, jobs=None, food=45,
+               sole=False):
+    """Athelunol fixture with citizen 0 hungry mid-job (VG-23).
+
+    The fixture's stocks predate edible_raw, so eat_now falls back
+    to the legacy food total (45) — food is in stock. ``sole``
+    keeps only citizen 0 (the live Logem shape)."""
+    state = load_state()
+    _set_stock(state, food_units=food)
+    if sole:
+        state["units"]["citizens"] = state["units"]["citizens"][:1]
+    citizen = state["units"]["citizens"][0]
+    citizen["counters"]["hunger"] = hunger
+    citizen["job"] = job
+    citizen["idle"] = job is None
+    state["jobs"]["list"] = list(jobs or [])
+    state["jobs"]["count"] = len(state["jobs"]["list"])
+    return state
+
+
+def _pickup_job_state(job_id=5754, suspend=False):
+    return {"id": job_id, "type": "PickupEquipment",
+            "pos": [29, 22, 180], "suspend": suspend}
+
+
+class DecideEatBoundaryTests(unittest.TestCase):
+    """VG-23 rule 1e through decide(): a hungry dwarf mid-
+    PickupEquipment gets his job suspended so the Eat check can
+    fire at the next boundary; a fed dwarf gets his job resumed."""
+
+    def test_suspends_hungry_sole_citizen_mid_pickup(self):
+        state = _eat_state(
+            job={"type": "PickupEquipment", "id": 5754,
+                 "pos": [29, 22, 180]},
+            jobs=[_pickup_job_state()], sole=True)
+        got = [d for d in decide(state, manager=True, sites=_sites())
+               if d.action == "suspend_job"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].kwargs,
+                         {"job_id": 5754, "unit": 15196})
+        self.assertEqual(got[0].priority, 1)
+        self.assertEqual(got[0].goal_key, "needs:eat-suspend:15196")
+
+    def test_no_suspend_when_fed(self):
+        state = _eat_state(
+            hunger=1019,
+            job={"type": "PickupEquipment", "id": 5754,
+                 "pos": [29, 22, 180]},
+            jobs=[_pickup_job_state()], sole=True)
+        self.assertEqual(
+            [d for d in decide(state, manager=True, sites=_sites())
+             if d.action == "suspend_job"], [])
+
+    def test_no_suspend_when_last_dwarf_insane(self):
+        # Rule 1d2 replaces every survival rule for the last dwarf
+        # insane: food cannot save a dwarf who will not eat.
+        state = _eat_state(
+            job={"type": "PickupEquipment", "id": 5754,
+                 "pos": [29, 22, 180]},
+            jobs=[_pickup_job_state()], sole=True)
+        citizen = state["units"]["citizens"][0]
+        citizen["mood"] = 7
+        citizen["mood_name"] = "Berserk"
+        self.assertEqual(
+            [d for d in decide(state, manager=True, sites=_sites())
+             if d.action == "suspend_job"], [])
+
+    def test_no_suspend_without_food(self):
+        state = _eat_state(
+            job={"type": "PickupEquipment", "id": 5754,
+                 "pos": [29, 22, 180]},
+            jobs=[_pickup_job_state()], sole=True, food=0)
+        self.assertEqual(
+            [d for d in decide(state, manager=True, sites=_sites())
+             if d.action == "suspend_job"], [])
+
+    def test_resume_through_decide(self):
+        state = _eat_state(
+            hunger=1019, job=None,
+            jobs=[_pickup_job_state(suspend=True)], sole=True)
+        got = [d for d in decide(
+            state, manager=True, sites=_sites(),
+            eat_suspended={15196: 5754})
+            if d.action == "resume_job"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].kwargs,
+                         {"job_id": 5754, "unit": 15196})
+        self.assertEqual(got[0].goal_key, "needs:eat-resume:15196")
+
+    def test_no_resume_without_map(self):
+        # Without the Planner's record, decide() cannot tell our
+        # suspension from the game's — no resume decision.
+        state = _eat_state(
+            hunger=1019, job=None,
+            jobs=[_pickup_job_state(suspend=True)], sole=True)
+        self.assertEqual(
+            [d for d in decide(state, manager=True, sites=_sites())
+             if d.action == "resume_job"], [])
+
+
+class PlannerEatSuspensionTests(unittest.TestCase):
+    """VG-23 Planner state: the eat-suspended map (unit -> job)
+    is recorded on a successful suspend, cleared on a successful
+    resume, pruned when the job vanishes, and untouched by a
+    failed suspend."""
+
+    def _planner(self, tmp):
+        journal = Journal(Path(tmp) / "j.db")
+        return Planner(client=object(), journal=journal,
+                       backoff_s=60.0, max_actions_per_tick=2)
+
+    def test_tick_records_suspend_and_clears_on_resume(self):
+        hungry = _eat_state(
+            job={"type": "PickupEquipment", "id": 5754,
+                 "pos": [29, 22, 180]},
+            jobs=[_pickup_job_state()], sole=True)
+        fed = _eat_state(
+            hunger=1019, job=None,
+            jobs=[_pickup_job_state(suspend=True)], sole=True)
+        ok_result = mock.Mock()
+        ok_result.ok = True
+        ok_result.reason = "suspended"
+        ok_result.error_kind = None
+        ok_result.fix = None
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=ok_result) as mock_act:
+                planner.tick(hungry, manager=True, sites=_sites())
+                self.assertEqual(planner._eat_suspended, {15196: 5754})
+                self.assertTrue(any(
+                    c.args[1] == "suspend_job"
+                    for c in mock_act.call_args_list))
+                planner.tick(fed, manager=True, sites=_sites())
+                self.assertEqual(planner._eat_suspended, {})
+                self.assertTrue(any(
+                    c.args[1] == "resume_job"
+                    for c in mock_act.call_args_list))
+            planner.journal.close()
+
+    def test_tick_prunes_vanished_suspended_job(self):
+        fed = _eat_state(hunger=1019, job=None, jobs=[], sole=True)
+        ok_result = mock.Mock()
+        ok_result.ok = True
+        ok_result.reason = "ok"
+        ok_result.error_kind = None
+        ok_result.fix = None
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._eat_suspended = {15196: 5754}
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=ok_result) as mock_act:
+                planner.tick(fed, manager=True, sites=_sites())
+                self.assertEqual(planner._eat_suspended, {})
+                self.assertFalse(any(
+                    c.args[1] == "resume_job"
+                    for c in mock_act.call_args_list))
+            planner.journal.close()
+
+    def test_missing_jobs_section_prunes_nothing(self):
+        # A failed jobs collect must not read as "the job is gone":
+        # the record survives a tick whose jobs section is absent.
+        fed = _eat_state(hunger=1019, job=None, jobs=[], sole=True)
+        del fed["jobs"]
+        ok_result = mock.Mock()
+        ok_result.ok = True
+        ok_result.reason = "ok"
+        ok_result.error_kind = None
+        ok_result.fix = None
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._eat_suspended = {15196: 5754}
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=ok_result):
+                planner.tick(fed, manager=True, sites=_sites())
+                self.assertEqual(planner._eat_suspended, {15196: 5754})
+            planner.journal.close()
+
+    def test_failed_suspend_does_not_record(self):
+        hungry = _eat_state(
+            job={"type": "PickupEquipment", "id": 5754,
+                 "pos": [29, 22, 180]},
+            jobs=[_pickup_job_state()], sole=True)
+        fail_result = mock.Mock()
+        fail_result.ok = False
+        fail_result.reason = "read refused"
+        fail_result.error_kind = "transport"
+        fail_result.fix = None
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=fail_result):
+                planner.tick(hungry, manager=True, sites=_sites())
+                self.assertEqual(planner._eat_suspended, {})
+            planner.journal.close()
+
+
 if __name__ == "__main__":
     unittest.main()

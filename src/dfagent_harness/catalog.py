@@ -318,6 +318,42 @@ NOTES: dict[str, dict[str, Any]] = {
         },
         "example": {"building_id": 12, "job": "make_barrel"},
     },
+    "suspend_job": {
+        "params": {
+            "job_id": "The job's id (from the snapshot's jobs "
+                      "list, or the dwarf's current job).",
+            "unit": "The citizen the job is suspended for "
+                    "(planner bookkeeping); optional.",
+        },
+        "constraints": [
+            "Suspending sets job.flags.suspend: the dwarf "
+            "abandons the job and goes idle, and the job stays "
+            "listed so resume_job can clear it later. It is NOT "
+            "a removal — never remove a job (VG-21: removeJob "
+            "zombies poison workshop dispatch). The VG-23 use is "
+            "a hungry dwarf mid-PickupEquipment: suspend at hunger "
+            "30000 so he goes idle and Eat fires, resume below "
+            "hunger 10000 after the meal.",
+        ],
+        "example": {"job_id": 5754, "unit": 15196},
+    },
+    "resume_job": {
+        "params": {
+            "job_id": "The job's id (from the snapshot's jobs "
+                      "list).",
+            "unit": "The citizen the job was suspended for "
+                    "(planner bookkeeping); optional.",
+        },
+        "constraints": [
+            "Resuming clears job.flags.suspend: the game "
+            "re-dispatches the job at the next boundary. Only "
+            "resume a job this harness suspended (the Planner's "
+            "eat-suspended map) — a game-suspended construction "
+            "is usually 'Could not find path', and resuming it "
+            "without a path changes nothing.",
+        ],
+        "example": {"job_id": 5754, "unit": 15196},
+    },
     "build_farm_plot": {
         "params": {
             "x": "The plot's left edge.",

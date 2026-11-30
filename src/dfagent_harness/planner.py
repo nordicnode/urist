@@ -582,7 +582,8 @@ def decide(state: dict[str, Any],
            slab_site: Optional[tuple[int, int, int]] = None,
            distress_sig: Optional[tuple] = None,
            distress_tick: Optional[int] = None,
-           depot_plan: Optional[dict[str, Any]] = None
+           depot_plan: Optional[dict[str, Any]] = None,
+           eat_suspended: Optional[dict[int, int]] = None
            ) -> list[Decision]:
     """Decide what to do next from one snapshot (+ recent events).
 
@@ -1040,6 +1041,36 @@ def decide(state: dict[str, Any],
                 f"migrants arrive",
                 "log", {"message": _why},
                 goal_key="needs:no-able-worker"))
+
+    # -- 1e. Survival: eat boundary (VG-23) -------------------------
+    # Eat fires ONLY at job boundaries (VG-18: Logem starved to
+    # berserk at hunger 50885 across a PickupEquipment chain, but
+    # ate at once when idle at ~39.7k) — so a hungry dwarf stuck
+    # mid-long-job never gets a boundary in time. This rule
+    # CREATES one: it suspends his current PickupEquipment job
+    # once hunger crosses the safety line (survival
+    # .HUNGER_EAT_SUSPEND, 30000 — well below the ~39.7k eat
+    # threshold and the 50885 berserk point), so he goes idle and
+    # Eat fires; after the meal it resumes the job (the Planner
+    # holds the unit -> job map and threads it in as
+    # ``eat_suspended`` — decide() cannot tell our suspension
+    # from the game's from state alone, so without the map there
+    # is no resume decision). Only PickupEquipment is suspended:
+    # it is the one job type proven live to hold a dwarf past the
+    # threshold (~5000 ticks per job, chained); need jobs
+    # (Eat/Drink/Sleep) and short jobs are never suspended, and
+    # the rule does not fire without food in stock, for an insane
+    # citizen, or when the last dwarf is insane (1d2 above —
+    # food cannot save a dwarf who will not eat).
+    if not _last_dwarf_insane:
+        from .survival import eat_boundary_actions
+        for _eb in eat_boundary_actions(
+                _citizens_present, s["jobs"], eat_now,
+                eat_suspended=eat_suspended):
+            decisions.append(Decision(
+                _eb["priority"], _eb["domain"], _eb["decision"],
+                _eb["reason"], _eb["action"], _eb["kwargs"],
+                goal_key=_eb["goal_key"]))
 
     # -- 2. Survival: drink --------------------------------------------
     # VG-14: gated on not-_last_dwarf_insane (1d2 above) — brewing
@@ -1932,6 +1963,17 @@ class Planner:
         # once per in-game day, not every tick.
         self._distress_sig: Optional[tuple] = None
         self._distress_tick: Optional[int] = None
+        # VG-23 eat boundary: the resume map (unit id -> job id)
+        # for jobs rule 1e suspended and not yet resumed. decide()
+        # cannot tell our suspension from the game's from state
+        # alone, so the map lives here, is threaded into decide()
+        # each tick, and is updated from the suspend/resume
+        # outcomes in tick() below. It is per daemon run: a
+        # restart loses it, and a job suspended by us then stays
+        # suspended until the R2-3 diagnosis (which names the
+        # resume_job action) lets the model resume it — see
+        # INTEGRATION-VG23.md.
+        self._eat_suspended: dict[int, int] = {}
         self.ticks = 0
         self.decisions_made = 0
         self.actions_ok = 0
@@ -1967,6 +2009,10 @@ class Planner:
         site for the memorial — all forwarded to decide().
         ``depot_plan`` is the trading cache's plan_depot result
         (or None) — forwarded to decide() for the depot rule.
+        ``eat_suspended`` is not a tick() parameter: the VG-23
+        resume map lives on the Planner (``self._eat_suspended``)
+        and tick() threads it into decide() itself, updating it
+        from the suspend/resume outcomes.
         """
         self.ticks += 1
         s = _summary(state)
@@ -1987,6 +2033,15 @@ class Planner:
             self.journal.log_event(
                 "planner_error", f"prune_failures failed: {exc}",
                 tick=tick)
+        # VG-23: drop eat-suspension records whose job or citizen
+        # is gone, so a vanished job never blocks a resume that
+        # cannot happen (same advisory shape as _prune_failures).
+        try:
+            self._prune_eat_suspended(state)
+        except Exception as exc:  # noqa: BLE001 - prune is advisory
+            self.journal.log_event(
+                "planner_error", f"prune_eat_suspended failed: {exc}",
+                tick=tick)
         try:
             decisions = decide(state, events, manager=manager,
                                blocked=blocked, dig_site=dig_site,
@@ -1996,7 +2051,8 @@ class Planner:
                                slab_site=slab_site,
                                distress_sig=self._distress_sig,
                                distress_tick=self._distress_tick,
-                               depot_plan=depot_plan)
+                               depot_plan=depot_plan,
+                               eat_suspended=self._eat_suspended)
         except Exception as exc:  # noqa: BLE001 - planner must not die
             self.journal.log_event(
                 "planner_error", f"decide() failed: {exc}", tick=tick)
@@ -2097,6 +2153,23 @@ class Planner:
                 fail_reason=recorded if not effective_ok else None,
                 citizens=s["citizen_list"])
             self._last_attempt[d.goal_key] = now
+            # VG-23: track the eat-suspension map from outcomes. A
+            # suspend that landed records (unit -> job) so the
+            # resume rule can fire after the meal; a resume that
+            # landed clears it. A failed suspend/resume leaves the
+            # map untouched — the rule re-fires next tick (after
+            # backoff for a non-transport failure).
+            if d.action in ("suspend_job", "resume_job") and effective_ok:
+                _unit = d.kwargs.get("unit")
+                _job = d.kwargs.get("job_id")
+                if (isinstance(_unit, int)
+                        and not isinstance(_unit, bool)
+                        and isinstance(_job, int)
+                        and not isinstance(_job, bool)):
+                    if d.action == "suspend_job":
+                        self._eat_suspended[_unit] = _job
+                    else:
+                        self._eat_suspended.pop(_unit, None)
             if effective_ok:
                 self.actions_ok += 1
                 executed += 1
@@ -2403,6 +2476,46 @@ class Planner:
                 str(record.get("reason")), s["citizen_list"])
         return True
 
+    def _prune_eat_suspended(self, state: dict[str, Any]) -> None:
+        """Drop eat-suspension records whose job or citizen is gone
+        (VG-23). A record survives only while its job is still in
+        the world jobs list and its citizen is still among the
+        living citizens and sane — an insane citizen will never
+        eat, so his suspended job is never resumed by this rule
+        (rule 1d2 owns that state instead). Each drop is
+        journalled (never silent), like the failure-memory
+        unblocks. A state missing the jobs or units section prunes
+        nothing: a failed collect must not read as "gone" — the
+        section gates (see _summary) are the same rule the rest of
+        decide() follows."""
+        s = _summary(state)
+        if not s["has_jobs"] or not s["has_units"]:
+            return
+        job_ids = {j.get("id") for j in s["jobs"]
+                   if isinstance(j, dict)}
+        citizens = {c.get("id"): c for c in s["citizen_list"]
+                    if isinstance(c, dict)
+                    and isinstance(c.get("id"), int)
+                    and not isinstance(c.get("id"), bool)}
+        for unit_id, job_id in list(self._eat_suspended.items()):
+            citizen = citizens.get(unit_id)
+            if job_id not in job_ids:
+                reason = (f"eat-suspended job #{job_id} for unit "
+                          f"#{unit_id} is gone from the jobs list")
+            elif citizen is None:
+                reason = (f"eat-suspended unit #{unit_id} (job "
+                          f"#{job_id}) is gone from the citizens")
+            elif _is_mood_insane(citizen):
+                reason = (f"eat-suspended unit #{unit_id} (job "
+                          f"#{job_id}) is insane and will not eat")
+            else:
+                continue
+            del self._eat_suspended[unit_id]
+            self.journal.log_event(
+                "eat_suspended_pruned",
+                f"{reason} — dropped from the resume map",
+                tick=s["tick"])
+
     def _prune_failures(self, state: dict[str, Any],
                         dig_site: Optional[dict[str, Any]]) -> None:
         """Drop failure records whose cause no longer holds
@@ -2498,4 +2611,8 @@ class Planner:
                 "decisions_made": self.decisions_made,
                 "actions_ok": self.actions_ok,
                 "actions_failed": self.actions_failed,
-                "goals_in_backoff": len(self._last_failure)}
+                "goals_in_backoff": len(self._last_failure),
+                # VG-23: jobs suspended for a meal and awaiting
+                # resume (unit -> job); a stuck count here names a
+                # dwarf who ate but whose job never resumed.
+                "eat_suspended_jobs": len(self._eat_suspended)}

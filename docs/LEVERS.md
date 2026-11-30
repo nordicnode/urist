@@ -152,9 +152,10 @@ The general ref types are attested in the shipped
 
 The earlier record said "no DFHack link-lever API was found".
 That is true of shipped commands, but it understates what the
-shipped code contains. There is ONE link route, and it is not
-live-proven. The harness links no lever until the coordinator
-proves it live.
+shipped code contains. There is ONE link route, and it is
+live-proven (2026-11-30, scratch fort: job 1301 linked lever 8
+to door 9, link read back complete, two pulls moved the door).
+The harness links levers on that route.
 
 Route 1: the real LinkBuildingToTrigger job. `df.job_type.
 LinkBuildingToTrigger` IS in the harness runtime fixture
@@ -169,9 +170,11 @@ mechanic: a mechanic dwarf walks over and does the linking.
 The harness builds this job with `levers.link_job_spec` and
 `src/dfagent_harness/lua/act_link_lever.lua`, and reads the
 result back with `probe_link.lua` +
-`levers.verify_link_readback`. UNVERIFIED: the harness has
-never created this job, and the commented code is not proof
-it works.
+`levers.verify_link_readback`. PROVEN live 2026-11-30: the
+harness created the job on the scratch fort (job 1301, lever 8,
+door 9, mechanisms #6624/#6632), a mechanic worked it, and the
+link read back complete — the commented code was the shape, the
+probe is the proof.
 
 The read-back spec: the `fake_linking` end state. The data
 manipulation in `gui/advfort.lua:1028-1049` writes exactly

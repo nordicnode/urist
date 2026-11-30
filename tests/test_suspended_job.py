@@ -460,6 +460,17 @@ class TestTablesGrounded(unittest.TestCase):
         for _name, spec in JOB_SPECS.items():
             reaction = spec.get("reaction_name")
             skill = spec.get("skill")
+            if skill is None:
+                # A job with no df.job_skill (PullLever,
+                # live-verified: the fixture's job_skills has no
+                # LEVER/PULL entry): the labor is the unit_labor
+                # itself, keyed by the live job-type name.
+                job_type = {149: "PullLever"}.get(spec["job_type"])
+                got = suspended_job._JOB_LABOR.get((job_type, None))
+                self.assertEqual(got, "PULL_LEVER",
+                                 f"{spec['job_type']}: labor {got} "
+                                 f"!= PULL_LEVER")
+                continue
             expected = skill_to_labor[skill]
             if reaction is None:
                 # Plain job (cook): keyed by type.
@@ -481,7 +492,8 @@ class TestTablesGrounded(unittest.TestCase):
             reaction = spec.get("reaction_name")
             if reaction is None:
                 job_type = {115: "PrepareMeal", 209: "ConstructSlab",
-                            210: "EngraveSlab"}.get(spec["job_type"])
+                            210: "EngraveSlab",
+                            149: "PullLever"}.get(spec["job_type"])
                 mine = suspended_job._JOB_MATERIALS.get((job_type, None))
             else:
                 mine = suspended_job._JOB_MATERIALS.get(

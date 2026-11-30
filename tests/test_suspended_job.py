@@ -283,6 +283,31 @@ class TestDiagnoseUnknown(unittest.TestCase):
         self.assertIn("worker", joined)
         self.assertIn("labor", joined)
 
+    def test_vg34_construction_starved_by_busy_holder_is_unknown(self):
+        # VG-34: a pending ConstructBuilding job whose holder is
+        # busy on PickupEquipment (never idle) is NOT silent —
+        # the diagnoser's "busy worker is normal queueing" model
+        # does not cover a self-replenishing chain, so the stall
+        # surfaces here as "unknown" (no labor attributable from
+        # the job, no idle holder to blame) with the audit trail,
+        # and the planner's rule 1e2 is what acts on it.
+        job = _job(id=6001, type="ConstructBuilding",
+                   pos=[106, 106, 175])
+        citizen = _citizen(id=5073, name="Logem Uzolònul",
+                           idle=False,
+                           job={"type": "PickupEquipment",
+                                "id": 5754, "pos": [29, 22, 180]},
+                           labors=["CARPENTER"])
+        building = _building(id=22, subtype="Craftsdwarfs",
+                             x1=105, y1=105, x2=107, y2=107, z=175,
+                             center=[106, 106, 175], jobs=1)
+        out = diagnose_job(job, _state(jobs=[job], citizens=[citizen],
+                                       buildings=[building]), _old())
+        self.assertIsNotNone(out)
+        self.assertEqual(out["cause"], "unknown")
+        joined = " | ".join(out["checks"])
+        self.assertIn("no labor attributable from this job", joined)
+
 
 class TestDiagnoseMalformed(unittest.TestCase):
     def test_non_dict_job(self):

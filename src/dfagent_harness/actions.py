@@ -1221,6 +1221,70 @@ def _site_fix_hint(problems: list[str]) -> str:
     return "Fix: pick a different free 3x3 site on open ground."
 
 
+def _pending_workshop_construction(buildings_section: Any,
+                                   jobs_section: Any,
+                                   subtype: str
+                                   ) -> Optional[dict[str, Any]]:
+    """The standing workshop of ``subtype`` still under
+    construction, or None (VG-34).
+
+    A workshop is "still under construction" when an unsuspended
+    ConstructBuilding job sits at its center — the same match
+    build_workshop's own completion check uses (the job
+    disappearing while the building remains is completion). The
+    job's ``suspend`` flag and the building's
+    ``construction_stage`` are read as evidence, not the gate:
+    a suspended construction never runs until resumed, so it is
+    not a build this guard should wait on. Malformed input fails
+    open (None): a non-dict section, a non-list entry list, a
+    non-dict entry, a non-int building id, or a non-3-int
+    center/pos never reads as "pending" — the guard only fires
+    on a positively identified pending construction, so a bad
+    read places (the old behaviour) instead of waiting on a
+    ghost.
+    """
+    if not isinstance(buildings_section, dict):
+        return None
+    buildings = buildings_section.get("list")
+    if not isinstance(buildings, list):
+        return None
+    jobs = (jobs_section.get("list")
+            if isinstance(jobs_section, dict) else None)
+    if not isinstance(jobs, list):
+        return None
+    pending_centers: set[tuple[int, int, int]] = set()
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        if job.get("type") != "ConstructBuilding":
+            continue
+        if job.get("suspend") is True:
+            continue
+        pos = job.get("pos")
+        if (isinstance(pos, (list, tuple)) and len(pos) == 3
+                and all(isinstance(v, int)
+                        and not isinstance(v, bool) for v in pos)):
+            pending_centers.add((pos[0], pos[1], pos[2]))
+    for building in buildings:
+        if not isinstance(building, dict):
+            continue
+        if building.get("type") != "Workshop":
+            continue
+        if building.get("subtype") != subtype:
+            continue
+        bid = building.get("id")
+        if not isinstance(bid, int) or isinstance(bid, bool):
+            continue
+        center = building.get("center")
+        if (isinstance(center, (list, tuple)) and len(center) == 3
+                and all(isinstance(v, int)
+                        and not isinstance(v, bool) for v in center)
+                and (center[0], center[1], center[2])
+                in pending_centers):
+            return building
+    return None
+
+
 def build_workshop(client: DFHackClient, kind: str,
                    pos: tuple[int, int, int],
                    build_timeout: float = DEFAULT_BUILD_TIMEOUT,
@@ -1249,6 +1313,21 @@ def build_workshop(client: DFHackClient, kind: str,
     recorded as evidence, not assumed. If the building vanishes
     instead, the game cancelled the job; the reason is taken from
     the newest announcement when one matches.
+
+    VG-34: when a workshop of this kind is ALREADY under
+    construction (an unsuspended ConstructBuilding job at a
+    standing workshop's center), no second workshop is placed:
+    the action waits on the pending one instead and returns its
+    outcome (ok with the finished stage, timeout, or the
+    cancellation), with ``already_under_construction`` in the
+    detail. The planner keys its build rules on workshop
+    existence, so it never re-orders a build for a workshop that
+    stands — but a build can still be re-ordered on a tick whose
+    buildings collect failed (the state reads as "no workshop"),
+    and the model can retry the build after an ok=0 timeout
+    (live: decision 1686 placed #22, still unbuilt ~16,000 ticks
+    later). A retry that places a second workshop burns a site
+    and a second construction job the fort cannot work yet.
     """
     started = time.monotonic()
     # Normalize the kind: the model reads "Still" from the catalog's
@@ -1264,6 +1343,70 @@ def build_workshop(client: DFHackClient, kind: str,
     if len(pos) != 3 or not all(isinstance(v, int) for v in pos):
         raise _Fail("precondition", f"bad pos: {pos!r} (want 3 ints)")
     width, height = spec["width"], spec["height"]
+    # VG-34: wait on a pending workshop of this kind instead of
+    # placing a second one (see the docstring). A suspended pending
+    # job does NOT trigger the guard: a suspended construction
+    # never runs until resumed, so waiting on it would burn the
+    # timeout — the caller places (the old behaviour) and the R2-3
+    # diagnosis names the resume. A failed buildings/jobs read is
+    # a transport failure, like every other section read here.
+    before = _read_section(client, "buildings", timeout=timeout)
+    jobs_now = _read_section(client, "jobs", timeout=timeout)
+    pending_building = _pending_workshop_construction(
+        before, jobs_now, spec["subtype"])
+    if pending_building is not None:
+        building_id = pending_building.get("id")
+        stage_at_guard = pending_building.get("construction_stage")
+        done = _wait_construction(client, building_id, build_timeout,
+                                  timeout=timeout)
+        took_ms = round((time.monotonic() - started) * 1000)
+        after_guard = _read_section(client, "buildings",
+                                    timeout=timeout)
+        base = {"kind": kind, "pos": list(pos),
+                "building_id": building_id,
+                "already_under_construction": True,
+                "stage_at_guard": stage_at_guard}
+        if done is None:
+            return ActionResult(
+                ok=False, action="build_workshop",
+                before={"building_count": before.get("count")},
+                after={"building_count": after_guard.get("count"),
+                       "building": pending_building},
+                reason=(f"{kind} workshop #{building_id} already "
+                        f"under construction (construction_stage "
+                        f"{stage_at_guard}) but did not finish "
+                        f"within {build_timeout}s — no second "
+                        f"workshop placed"),
+                error_kind="timeout", took_ms=took_ms, detail=base)
+        if done.get("cancelled"):
+            return ActionResult(
+                ok=False, action="build_workshop",
+                before={"building_count": before.get("count")},
+                after={"building_count": after_guard.get("count"),
+                       "building": pending_building},
+                reason=(f"{kind} workshop #{building_id} already "
+                        f"under construction (construction_stage "
+                        f"{stage_at_guard}) but the game cancelled "
+                        f"its construction"
+                        f"{_cancel_reason(client, timeout)} — no "
+                        f"second workshop placed"),
+                error_kind="verification", took_ms=took_ms,
+                detail=base)
+        final = done["building"]
+        return ActionResult(
+            ok=True, action="build_workshop",
+            before={"building_count": before.get("count")},
+            after={"building_count": after_guard.get("count"),
+                   "building": final},
+            reason=(f"{kind} workshop #{building_id} already under "
+                    f"construction (construction_stage "
+                    f"{stage_at_guard}); construction finished "
+                    f"(construction_stage "
+                    f"{final.get('construction_stage')}) — no "
+                    f"second workshop placed"),
+            took_ms=took_ms,
+            detail={**base,
+                    "stage_final": final.get("construction_stage")})
     site = _run_helper(client, "probe_site.lua",
                        {"x": pos[0], "y": pos[1], "z": pos[2],
                         "width": width, "height": height,

@@ -219,6 +219,36 @@ class TestBuildWorkshop(unittest.TestCase):
         self.assertEqual(out.outcome, FAIL)
         self.assertIn("Still", out.reason)
 
+    def test_waited_on_pending_workshop_passes(self):
+        # VG-34: the build waited on an already-under-construction
+        # workshop instead of placing a second one — no new
+        # workshop appears at the requested pos, but the standing
+        # one advanced from stage 0 to stage 2 under the same id.
+        # That is the guard's claimed effect, and it passes.
+        before_b = _still(id=8, center=(95, 106, 175))
+        before_b["construction_stage"] = 0
+        after_b = _still(id=8, center=(95, 106, 175))
+        after_b["construction_stage"] = 2
+        out = verify("build_workshop",
+                     {"kind": "still", "pos": [80, 80, 175]},
+                     _state(buildings=[before_b]),
+                     _state(buildings=[after_b]))
+        self.assertEqual(out.outcome, PASS)
+        self.assertIn("completed construction", out.reason)
+
+    def test_pending_workshop_that_never_advances_fails(self):
+        # Stage 0 in both states: the guard waited but nothing
+        # completed — still a failure, not a pass.
+        before_b = _still(id=8, center=(95, 106, 175))
+        before_b["construction_stage"] = 0
+        after_b = _still(id=8, center=(95, 106, 175))
+        after_b["construction_stage"] = 0
+        out = verify("build_workshop",
+                     {"kind": "still", "pos": [80, 80, 175]},
+                     _state(buildings=[before_b]),
+                     _state(buildings=[after_b]))
+        self.assertEqual(out.outcome, FAIL)
+
     def test_pre_existing_building_does_not_count(self):
         # The same Still stood there before the action: the build
         # added nothing, so the check must fail, not pass on the

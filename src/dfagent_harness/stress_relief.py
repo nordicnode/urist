@@ -63,7 +63,12 @@ Guards (no spam): each step fires at most one decision per
 tick, one job at a time (a MakeCrafts / PrepareMeal already
 queued suppresses the queue step), and the queue steps gate on
 material (stone for a stone craft; 2 distinct food stacks for
-a meal — the cook fail-fast floor, materials.py). A failed
+a meal — the cook fail-fast floor, materials.py). VG-34: the
+craft queue step also gates on the workshop being built
+(construction_stage 0 waits, it does not queue), and the build
+step gates on the buildings section being present
+(has_buildings False waits, it does not order a second
+placement on unknown state). A failed
 step backs off under its goal key like every other rule.
 """
 
@@ -270,7 +275,18 @@ def craft_step(summary: Any, workshop_sites: Any
     lets a dwarf claim it is UNVERIFIED (the cook precedent
     does not transfer: PrepareMeal self-selects ingredients,
     crafts name their material in the UI), so the live-proof
-    bar checks the claim, not just the queue.
+    bar checks the claim, not just the queue. VG-34: the build
+    step does not fire when the buildings section failed
+    (``has_buildings`` False — a failed collect reads as "no
+    workshop" and would order a second placement while one is
+    pending; a missing key reads as True, the old behaviour),
+    and the queue step does not fire on a workshop still under
+    construction (``construction_stage`` exactly 0 — a craft
+    queued on an unbuilt workshop sits unworked and its queued
+    presence then silences the rule; a missing / non-int stage
+    reads as built, the old behaviour). The workshop stands
+    before either step fires — the rule waits on the
+    construction instead of re-ordering or queueing past it.
     """
     if not isinstance(summary, dict):
         return None
@@ -284,6 +300,15 @@ def craft_step(summary: Any, workshop_sites: Any
     sites = workshop_sites if isinstance(workshop_sites, list) \
         else []
     if workshop is None:
+        # VG-34: a failed buildings collect reads as "no
+        # workshop" — ordering a build on unknown state would
+        # place a second workshop while one is pending. The
+        # planner's other build rules already gate on
+        # has_buildings; this rule does now too. A summary
+        # without the key (older callers, tests) keeps the old
+        # behaviour.
+        if summary.get("has_buildings") is False:
+            return None
         if stone < 1 and wood < 1:
             return None
         if not sites:
@@ -357,6 +382,16 @@ def craft_step(summary: Any, workshop_sites: Any
     if _queued_jobs(summary, "MakeCrafts") > 0:
         return None
     if stone < 1:
+        return None
+    # VG-34: do not queue a craft on a workshop still under
+    # construction (construction_stage exactly 0 — the
+    # ConstructBuilding job is still pending). The job would sit
+    # unworked, and its queued presence would then silence this
+    # rule while the workshop is still unbuilt. A missing or
+    # non-int stage reads as built (the old behaviour): the
+    # stage read is best-effort in buildings.lua.
+    stage = workshop.get("construction_stage")
+    if _is_int(stage) and stage == 0:
         return None
     return {
         "priority": 4, "domain": "needs",

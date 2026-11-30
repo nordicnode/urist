@@ -408,6 +408,41 @@ def _check_build_workshop(kwargs: dict[str, Any],
         found = _describe_building(matched[0])
         return _pass(f"{subtype} workshop built at {pos}: {found}"
                      f"{_new_note(before_list)}")
+    # VG-34: the build waited on an already-under-construction
+    # workshop instead of placing a second one (actions
+    # build_workshop's pending-construction guard). No new
+    # workshop appears at the requested pos — but a same-subtype
+    # workshop that was under construction (stage 0) in the
+    # before-state stands built (stage 1+) in the after-state
+    # under the SAME id. That is the guard's claimed effect, and
+    # it passes here. The same-id stage advance is the evidence,
+    # so a workshop that merely exists elsewhere (a new id, no
+    # stage advance — the test_build_elsewhere_fails shape) still
+    # fails below, and a stage-0 workshop that never advanced
+    # fails too.
+    if before_list is not None:
+        before_by_id = {e.get("id"): e for e in before_list}
+        for after_b in after_list:
+            if after_b.get("type") != btype \
+                    or after_b.get("subtype") != subtype:
+                continue
+            before_b = before_by_id.get(after_b.get("id"))
+            if before_b is None:
+                continue
+            stage_before = before_b.get("construction_stage")
+            stage_after = after_b.get("construction_stage")
+            if (isinstance(stage_before, int)
+                    and not isinstance(stage_before, bool)
+                    and stage_before == 0
+                    and isinstance(stage_after, int)
+                    and not isinstance(stage_after, bool)
+                    and stage_after >= 1):
+                return _pass(
+                    f"{subtype} workshop "
+                    f"{_describe_building(after_b)} completed "
+                    f"construction (stage 0 -> {stage_after}); no "
+                    f"new workshop was placed at {pos} (VG-34 "
+                    f"pending-construction guard)")
     same_subtype = [b for b in after_list
                     if b.get("type") == btype
                     and b.get("subtype") == subtype]

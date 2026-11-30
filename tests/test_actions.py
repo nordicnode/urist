@@ -986,6 +986,88 @@ class TestBuild(unittest.TestCase):
         self.assertTrue(r.ok, r.reason)
         self.assertEqual(r.after["building"]["construction_stage"], 2)
 
+    def test_build_waits_on_pending_workshop_instead_of_placing(self):
+        # VG-34: a craftsdwarf's workshop is already under
+        # construction (stage 0, ConstructBuilding job at its
+        # center). A second build call waits on it instead of
+        # placing a second workshop: act_build.lua is never
+        # called, the call succeeds when the pending construction
+        # finishes, and the detail says so.
+        self._seed_pending()
+        r = actions.act(self.client, "build_workshop",
+                        kind="craftsdwarf", pos=(85, 85, 42),
+                        build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertNotIn("act_build.lua",
+                         [c[0] for c in self.game.calls])
+        self.assertEqual(len(self.game.buildings), 2)  # nothing placed
+        self.assertEqual(r.after["building"]["id"], 22)
+        self.assertEqual(r.after["building"]["construction_stage"], 2)
+        self.assertTrue(r.detail["already_under_construction"])
+        self.assertEqual(r.detail["building_id"], 22)
+        self.assertEqual(r.detail["stage_at_guard"], 0)
+        self.assertIn("already under construction", r.reason)
+        self.assertIn("no second workshop placed", r.reason)
+
+    def test_build_pending_workshop_timeout_places_nothing(self):
+        # VG-34: the pending construction never finishes (the
+        # fake never completes builds): the wait times out and no
+        # second workshop is placed.
+        self.game.complete_builds = False
+        self._seed_pending()
+        r = actions.act(self.client, "build_workshop",
+                        kind="craftsdwarf", pos=(85, 85, 42),
+                        build_timeout=2.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "timeout")
+        self.assertNotIn("act_build.lua",
+                         [c[0] for c in self.game.calls])
+        self.assertEqual(len(self.game.buildings), 2)  # nothing placed
+        self.assertTrue(r.detail["already_under_construction"])
+        self.assertIn("no second workshop placed", r.reason)
+
+    def test_build_places_when_pending_job_suspended(self):
+        # A suspended construction never runs until resumed, so
+        # the guard does not wait on it: the build places
+        # normally (the old behaviour) and the R2-3 diagnosis
+        # names the resume for the suspended one.
+        self._seed_pending(suspend=True)
+        r = actions.act(self.client, "build_workshop",
+                        kind="craftsdwarf", pos=(85, 85, 42),
+                        build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertIn("act_build.lua",
+                      [c[0] for c in self.game.calls])
+        self.assertEqual(len(self.game.buildings), 3)
+
+    def test_build_places_when_other_kind_pending(self):
+        # A pending Still does not block a carpenter build: the
+        # guard is per-kind (subtype).
+        self._seed_pending(subtype="Still", bid=23,
+                           center=(50, 50, 42))
+        r = actions.act(self.client, "build_workshop",
+                        kind="carpenter", pos=(85, 85, 42),
+                        build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertIn("act_build.lua",
+                      [c[0] for c in self.game.calls])
+
+    def _seed_pending(self, subtype="Craftsdwarfs", bid=22,
+                      center=(106, 106, 175), stage=0, suspend=False,
+                      job_id=6001):
+        """A standing workshop under construction + its
+        ConstructBuilding job, the VG-34 live shape (#22)."""
+        self.game.buildings.append(
+            {"id": bid, "type": "Workshop", "type_id": 13,
+             "x1": center[0] - 1, "y1": center[1] - 1,
+             "x2": center[0] + 1, "y2": center[1] + 1, "z": center[2],
+             "center": list(center), "construction_stage": stage,
+             "jobs": 1, "contained_items": 0, "subtype": subtype,
+             "mat_type": 0, "mat_index": 0})
+        self.game.jobs.append(
+            {"id": job_id, "type": "ConstructBuilding",
+             "pos": list(center), "suspend": suspend})
+
     def test_failed_material_probe_is_transport_not_mat_none(self):
         # Table 5 row 2: when the material read-back probe itself
         # fails, the read never happened — that is transport, not a
@@ -1007,6 +1089,71 @@ class TestBuild(unittest.TestCase):
         self.assertEqual(r.error_kind, "transport")
         self.assertIn("read-back failed", r.reason)
         self.assertNotIn("mat NONE", r.reason)
+
+
+class TestPendingWorkshopConstruction(unittest.TestCase):
+    """VG-34: the pending-construction reader never raises on
+    malformed sections — it fails open (None), so a bad read
+    places (the old behaviour) instead of waiting on a ghost."""
+
+    def _sections(self, suspend=False, subtype="Craftsdwarfs",
+                  center=(106, 106, 175), bid=22):
+        buildings = {"list": [
+            {"id": bid, "type": "Workshop", "subtype": subtype,
+             "center": list(center), "construction_stage": 0,
+             "jobs": 1}]}
+        jobs = {"list": [
+            {"id": 6001, "type": "ConstructBuilding",
+             "pos": list(center), "suspend": suspend}]}
+        return buildings, jobs
+
+    def test_finds_pending_workshop(self):
+        buildings, jobs = self._sections()
+        found = actions._pending_workshop_construction(
+            buildings, jobs, "Craftsdwarfs")
+        self.assertIsNotNone(found)
+        self.assertEqual(found["id"], 22)
+
+    def test_malformed_input_is_none(self):
+        buildings, jobs = self._sections()
+        cases = [
+            (None, jobs), ("state", jobs), ({}, jobs),
+            ({"list": "nope"}, jobs),
+            ({"list": [None, "nope", {"id": 1}]}, jobs),
+            ({"list": [{"id": "x", "type": "Workshop",
+                        "subtype": "Craftsdwarfs",
+                        "center": [106, 106, 175]}]}, jobs),
+            ({"list": [{"id": 22, "type": "Workshop",
+                        "subtype": "Craftsdwarfs",
+                        "center": "nope"}]}, jobs),
+            (buildings, None), (buildings, "jobs"),
+            (buildings, {}), (buildings, {"list": "nope"}),
+            (buildings, {"list": [None, "nope"]}),
+            (buildings, {"list": [
+                {"id": 6001, "type": "ConstructBuilding",
+                 "pos": "nope", "suspend": False}]}),
+        ]
+        for bad_b, bad_j in cases:
+            with self.subTest(bad_b=bad_b, bad_j=bad_j):
+                self.assertIsNone(
+                    actions._pending_workshop_construction(
+                        bad_b, bad_j, "Craftsdwarfs"))
+
+    def test_wrong_subtype_is_none(self):
+        buildings, jobs = self._sections()
+        self.assertIsNone(actions._pending_workshop_construction(
+            buildings, jobs, "Still"))
+
+    def test_suspended_job_is_none(self):
+        buildings, jobs = self._sections(suspend=True)
+        self.assertIsNone(actions._pending_workshop_construction(
+            buildings, jobs, "Craftsdwarfs"))
+
+    def test_job_away_from_center_is_none(self):
+        buildings, jobs = self._sections()
+        jobs["list"][0]["pos"] = [50, 50, 175]
+        self.assertIsNone(actions._pending_workshop_construction(
+            buildings, jobs, "Craftsdwarfs"))
 
 
 class TestAnyCitizenHoldsLabor(unittest.TestCase):

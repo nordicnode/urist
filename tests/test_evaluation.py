@@ -527,12 +527,24 @@ class TestEvalRunCLI(unittest.TestCase):
             log1 = _synthetic_log(tmp, name="m1-a.jsonl")
             log2 = _synthetic_log(tmp, name="m1-b.jsonl")
             db = tmp / "scores.db"
+            # --store/--events point at files that do not exist:
+            # without them replay resolves the daemon state dir's
+            # live world.db/events.jsonl, and the live fort's real
+            # deaths in this window (year 125, ticks 101323-102523)
+            # leak into the synthetic score — lives 100 -> 60, so
+            # the median drops 93.7 -> 81.7 whenever the live store
+            # happens to hold such rows. The 93.7 expectation is
+            # the no-store figure (log fallback), so the test must
+            # pin that premise instead of depending on ambient
+            # state on the machine running it.
             buf = io.StringIO()
             with redirect_stdout(buf):
                 rc = eval_run.main([
                     "replay", "--tier", "day",
                     "--scenario", "S0", "--logs", str(log1),
-                    str(log2), "--record", "--db", str(db)])
+                    str(log2), "--record", "--db", str(db),
+                    "--store", str(tmp / "no-such-world.db"),
+                    "--events", str(tmp / "no-such-events.jsonl")])
             self.assertEqual(rc, 0)
             out = buf.getvalue()
             self.assertIn("median composite: 93.7", out)

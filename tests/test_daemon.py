@@ -6,6 +6,7 @@ exercised in-process with a fake client where required.
 import contextlib
 import io
 import json
+import os
 import re
 import sys
 import tempfile
@@ -2431,6 +2432,264 @@ class GameOverWiringTests(unittest.TestCase):
                 "game_over": False})
             self.assertNotIn("game_over", self._events(daemon))
             self.assertFalse(daemon._loop_paused)
+            self._close(daemon)
+
+
+class _FastClock:
+    """Fake ``time`` module for quicksave tests: sleep advances
+    the clock, so the 90 s poll loop finishes in milliseconds
+    offline. ``on_sleep`` runs on every sleep (used to fake a
+    world.sav advance mid-poll)."""
+
+    def __init__(self, on_sleep=None):
+        self.now = 1_000_000.0
+        self.on_sleep = on_sleep
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        if self.on_sleep:
+            self.on_sleep()
+
+
+class TestQuicksaveVerification(unittest.TestCase):
+    """H8: _quicksave_if_due distinguishes the two success
+    signals — no new dated backup AND no world.sav advance is
+    a loud QUICKSAVE FAILED; world.sav advanced but no new
+    backup is the softer dated-backups-off warning."""
+
+    def _daemon(self, tmp):
+        df_dir = tmp / "df"
+        (df_dir / "data" / "save" / "region2").mkdir(parents=True)
+        (df_dir / "data" / "save" / "region2" / "world.sav") \
+            .write_bytes(b"x")
+        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir)),
+                        state_dir=tmp / "state")
+        daemon.client = _SaveClient()
+        return daemon, df_dir
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _events(self, daemon, kind):
+        return [e["detail"] for e in daemon.journal.recent_events()
+                if e["kind"] == kind]
+
+    def _run_quicksave(self, daemon, clock):
+        import dfagent_harness.daemon as daemon_mod
+        with mock.patch.object(daemon_mod, "set_paused",
+                               lambda client, paused: None), \
+                mock.patch.object(daemon_mod, "time", clock):
+            daemon._quicksave_if_due(force=True)
+
+    def test_no_backup_no_sav_advance_is_loud_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon, _df_dir = self._daemon(Path(tmp))
+            self._run_quicksave(daemon, _FastClock())
+            errors = self._events(daemon, "daemon_error")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("QUICKSAVE FAILED", errors[0])
+            self.assertIn("world.sav did not advance", errors[0])
+            self.assertIn("AUTOBACKUP", errors[0])
+            self._close(daemon)
+
+    def test_sav_advanced_without_backup_is_soft_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, df_dir = self._daemon(tmp)
+            save_path = (df_dir / "data" / "save" / "region2"
+                         / "world.sav")
+            bumped = []
+
+            def _bump_once():
+                if not bumped:
+                    bumped.append(True)
+                    # Push the mtime past the pre-poll reading so
+                    # the poll sees world.sav advance, with no new
+                    # backup folder appearing.
+                    future = time.time() + 3600
+                    os.utime(save_path, (future, future))
+
+            self._run_quicksave(daemon, _FastClock(_bump_once))
+            errors = self._events(daemon, "daemon_error")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertNotIn("QUICKSAVE FAILED", errors[0])
+            self.assertIn("world.sav advanced", errors[0])
+            self.assertIn("AUTOBACKUP", errors[0])
+            self._close(daemon)
+
+    def test_new_backup_is_silent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, df_dir = self._daemon(tmp)
+            created = []
+
+            def _drop_backup():
+                if not created:
+                    created.append(True)
+                    (df_dir / "data" / "save"
+                     / "region2-00125-04-13").mkdir()
+
+            self._run_quicksave(daemon, _FastClock(_drop_backup))
+            self.assertEqual(self._events(daemon, "daemon_error"),
+                             [])
+            self._close(daemon)
+
+
+class TestDInitSettingsLogging(unittest.TestCase):
+    """H8: Daemon construction reads data/init/d_init.txt once
+    and journals AUTOSAVE/AUTOBACKUP; a missing file or one
+    with neither setting logs nothing."""
+
+    def _daemon(self, tmp, d_init_text=None):
+        df_dir = Path(tmp) / "df"
+        if d_init_text is not None:
+            init_dir = df_dir / "data" / "init"
+            init_dir.mkdir(parents=True)
+            (init_dir / "d_init.txt").write_text(d_init_text)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            daemon = Daemon(
+                config=DaemonConfig(df_dir=str(df_dir)),
+                state_dir=Path(tmp) / "state")
+        return daemon, out.getvalue()
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _settings_events(self, daemon):
+        return [e for e in daemon.journal.recent_events()
+                if e["kind"] == "d_init_settings"]
+
+    def test_autobackup_no_logs_warning_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon, printed = self._daemon(
+                tmp, "[AUTOSAVE:SEASONAL]\n[AUTOBACKUP:NO]\n")
+            events = self._settings_events(daemon)
+            self.assertEqual(len(events), 1, events)
+            self.assertIn("AUTOSAVE=SEASONAL", events[0]["detail"])
+            self.assertIn("AUTOBACKUP=NO", events[0]["detail"])
+            self.assertIn("WARNING", events[0]["detail"])
+            self.assertIn("d_init", printed)
+            self.assertIn("AUTOBACKUP=NO", printed)
+            self._close(daemon)
+
+    def test_autobackup_yes_logs_without_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon, _printed = self._daemon(
+                tmp, "[AUTOSAVE:NONE]\n[AUTOBACKUP:YES]\n")
+            events = self._settings_events(daemon)
+            self.assertEqual(len(events), 1, events)
+            self.assertIn("AUTOSAVE=NONE", events[0]["detail"])
+            self.assertIn("AUTOBACKUP=YES", events[0]["detail"])
+            self.assertNotIn("WARNING", events[0]["detail"])
+            self._close(daemon)
+
+    def test_missing_d_init_logs_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon, _printed = self._daemon(tmp)
+            self.assertEqual(self._settings_events(daemon), [])
+            self._close(daemon)
+
+    def test_d_init_without_either_setting_logs_nothing(self):
+        # Malformed-input rule: comment-only / garbage content
+        # degrades to silence, never a crash or a bogus event.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon, _printed = self._daemon(
+                tmp, "Use these to control saving.\n"
+                     "[AUTOSAVE_PAUSE:NO]\n[NOT_A_SETTING]\n")
+            self.assertEqual(self._settings_events(daemon), [])
+            self._close(daemon)
+
+
+class TestDialogAdvanceFailureLogging(unittest.TestCase):
+    """VG-36b: a dialog-advance exception must name the probed
+    focus in the print line AND journal a dialog_advance_failed
+    event carrying it — the tick is still skipped and retried
+    next tick."""
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+        daemon.client = object()
+        daemon.poller = mock.Mock()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _drive_failing_dialog_tick(self, daemon, focus):
+        """Run one _planner_tick with a non-Default focus and a
+        dialogs.advance that raises like the 2026-11-30 crash
+        (connection closed mid-read). No game, no RPC."""
+        daemon.planner = mock.Mock()
+        daemon._at_depot_caravan = lambda: None
+        daemon._trading_cache = {}
+        out = io.StringIO()
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True, "focus": focus}), \
+                mock.patch(
+                    "dfagent_harness.dialogs.advance",
+                    side_effect=ConnectionError(
+                        "connection closed by server while reading "
+                        "8 bytes (0 received)")), \
+                contextlib.redirect_stdout(out):
+            daemon._planner_tick()
+        return out.getvalue()
+
+    def test_advance_failure_names_focus_in_print_and_journal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            printed = self._drive_failing_dialog_tick(
+                daemon, "dwarfmode/Trade")
+            self.assertIn(
+                "dialog advance failed (focus 'dwarfmode/Trade')",
+                printed)
+            self.assertIn("connection closed by server", printed)
+            events = [e for e in daemon.journal.recent_events()
+                      if e["kind"] == "dialog_advance_failed"]
+            self.assertEqual(len(events), 1, events)
+            self.assertIn("dwarfmode/Trade", events[0]["detail"])
+            self.assertIn("connection closed by server",
+                          events[0]["detail"])
+            # Control flow unchanged: the tick is skipped, the
+            # planner never runs, the loop is not stopped.
+            daemon.planner.tick.assert_not_called()
+            self.assertFalse(daemon._loop_paused)
+            self._close(daemon)
+
+    def test_no_event_when_tick_skips_before_advance(self):
+        # A failed focus probe yields focus None, fort_loaded is
+        # False, and the tick skips before dialogs.advance is
+        # even reached: no dialog_advance_failed event. (This
+        # pins the reachability: the event only fires when
+        # advance itself was attempted.)
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.planner = mock.Mock()
+            daemon._at_depot_caravan = lambda: None
+            daemon._trading_cache = {}
+            out = io.StringIO()
+            with mock.patch(
+                    "dfagent_harness.ui.get_focus",
+                    return_value={"ok": False, "focus": None}), \
+                    mock.patch(
+                        "dfagent_harness.dialogs.advance",
+                        side_effect=RuntimeError("boom")), \
+                    contextlib.redirect_stdout(out):
+                daemon._planner_tick()
+            # get_focus ok=False -> focus None -> fort_loaded(None)
+            # is False, so the tick skips before dialogs.advance
+            # is even reached: no dialog_advance_failed event.
+            events = [e for e in daemon.journal.recent_events()
+                      if e["kind"] == "dialog_advance_failed"]
+            self.assertEqual(events, [])
+            daemon.planner.tick.assert_not_called()
             self._close(daemon)
 
 

@@ -106,18 +106,42 @@ that could unblock it.
   hospital jobs are never suspended; a suspended construction
   (game-side) or one that already has a worker never triggers
   it; a missing buildings section reads as no corroborated
-  construction. The Planner holds the unit → job resume map
-  (`_construction_suspended`), separate from the eat map
-  because the resume triggers differ (construction cleared vs.
-  fed); a same-tick double suspend of one job dedups to the eat
-  copy (same action + kwargs, higher priority), and each rule
-  skips units the other suspended. Gated on the last dwarf not
-  being insane. Honest limit: the suspend creates ONE idle
-  boundary — if the dwarf takes a different long job at it
-  instead of the construction job, the rule stays silent until
-  that job ends (one unit, one record, so the suspended job is
-  never lost). The still precedent says the boundary is
-  normally enough.
+  construction. The Planner holds the unit → SET of jobs resume
+  map (`_construction_suspended`, VG-35 — one entry per
+  re-suspension), separate from the eat map because the resume
+  triggers differ (construction cleared vs. fed); a same-tick
+  double suspend of one job dedups to the eat copy (same action
+  + kwargs, higher priority), and each rule skips units the
+  other suspended. Gated on the last dwarf not being insane.
+  VG-35 re-suspension: if the dwarf takes a different long job
+  at the boundary the first suspend creates (live 2026-11-30:
+  PickupEquipment #5830 suspended, #5846 taken instead of the
+  construction #5828), the rule suspends the new job too, and
+  resumes ALL suspended jobs once no construction is pending —
+  no suspended job is ever lost. VG-35 gather gate: while a
+  workshop construction is pending and the able dwarf is the
+  only sane worker, decide() drops every `designate_gather`
+  decision (rules 2/2b/2b2) — the daemon re-derives the gather
+  box every tick from unmarked shrubs, so each designation is
+  fresh supply (live decision 1701 designated 15 more shrubs
+  while the construction was pending). The gate is scoped to
+  the sole-sane-worker case and never touches brew/cook
+  queueing (bounded supply: one decision per idle Still/
+  Kitchen). Honest limit (VG-35): re-suspension converges only
+  while the competing-job pool does not refill faster than the
+  rule drains it — the gate stops the planner refilling it, but
+  the game still creates jobs the planner cannot refuse (the
+  PickupEquipment ground-gear chain), and the live evidence
+  cannot tell whether #5846 was the next chain link (finite
+  gear — the pool drains) or a re-creation for the same gear
+  (the pool never drains). If the game re-creates
+  PickupEquipment for the same gear indefinitely, the rule
+  suspends one new job per tick and the construction still
+  waits — that is the live-proof watch item. (2026-11-30 ~14:40
+  UTC: the VG-34 replay closed VG-33/VG-34 via the prune path —
+  both suspended jobs vanished, freeing the one-record map — so
+  the persistent-job case this rule is built for is VG-35's
+  reframed bar, not yet observed live.)
 - The action side matches: `build_workshop` waits on a workshop
   of the requested kind that is already under construction
   instead of placing a second one (see ACTIONS.md), and the

@@ -27,6 +27,7 @@ from dfagent_harness.survival import (  # noqa: E402
     eat_boundary_actions,
     hospital_next_step,
     parse_trends,
+    pending_workshop_constructions,
     should_log_distress,
     survival_attention_items,
     trend_survival_actions,
@@ -830,11 +831,13 @@ class TestConstructionBoundary(unittest.TestCase):
             job=_pickup(), mood=7, mood_name="Berserk"))
         self.assertEqual(got, [])
 
-    def test_no_second_suspend_while_one_pending(self):
+    def test_no_re_suspend_of_already_suspended_job(self):
         # Unit 5073 already has job 5754 suspended for the
-        # construction; a second PickupEquipment job (5756, the
-        # next chain link) is not suspended on top of it — one
-        # unit, one record, so the suspended job is never lost.
+        # construction, and his current job record (5756, the
+        # next chain link) is ALREADY suspended — suspending
+        # again is a no-op that would double-record. (VG-35: a
+        # NEW unsuspended job IS re-suspended — see
+        # test_vg35_live_shape_re_suspends_new_job below.)
         got = construction_boundary_actions(
             [_construction_citizen(job=_pickup(5756))],
             [_pickup_job(), _pickup_job(5756, suspend=True),
@@ -842,6 +845,162 @@ class TestConstructionBoundary(unittest.TestCase):
             [_craftsdwarf_workshop()],
             construction_suspended={5073: 5754})
         self.assertEqual(got, [])
+
+    def test_vg35_live_shape_re_suspends_new_job(self):
+        # VG-35 live shape (2026-11-30 ~14:20 UTC): rule 1e2
+        # suspended PickupEquipment #5830 (decision 1700, tick
+        # 185032) and at the created boundary Logem took a NEW
+        # PickupEquipment job #5846 instead of the construction
+        # (#5828, suspend False). The old one-record map stayed
+        # silent while #5846 ran; the fix suspends the new job
+        # too. Both map shapes read: the legacy int and the
+        # VG-35 set.
+        for cmap in ({5073: 5830}, {5073: {5830}}):
+            with self.subTest(cmap=cmap):
+                got = construction_boundary_actions(
+                    [_construction_citizen(job=_pickup(5846))],
+                    [_pickup_job(5830, suspend=True),
+                     _pickup_job(5846),
+                     _construction_job(job_id=5828)],
+                    [_craftsdwarf_workshop()],
+                    construction_suspended=cmap)
+                self.assertEqual(len(got), 1)
+                self.assertEqual(got[0]["action"], "suspend_job")
+                self.assertEqual(got[0]["kwargs"],
+                                 {"job_id": 5846, "unit": 5073})
+                self.assertEqual(got[0]["goal_key"],
+                                 "needs:construction-suspend:5073")
+
+    def test_re_suspension_accumulates_across_job_types(self):
+        # The third boundary: two jobs already suspended, the
+        # dwarf took a GatherPlants job next — it is suspended
+        # too, and the set grows to three.
+        got = construction_boundary_actions(
+            [_construction_citizen(
+                job={"type": "GatherPlants", "id": 5901,
+                     "pos": [1, 2, 3]})],
+            [_pickup_job(5830, suspend=True),
+             _pickup_job(5846, suspend=True),
+             {"id": 5901, "type": "GatherPlants",
+              "pos": [1, 2, 3], "suspend": False},
+             _construction_job(job_id=5828)],
+            [_craftsdwarf_workshop()],
+            construction_suspended={5073: {5830, 5846}})
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["action"], "suspend_job")
+        self.assertEqual(got[0]["kwargs"],
+                         {"job_id": 5901, "unit": 5073})
+
+    def test_resume_all_suspended_jobs_when_construction_clears(
+            self):
+        # VG-35: no suspended job may be lost — when the
+        # construction clears, EVERY suspended job gets its own
+        # resume decision (one per job id, same goal key).
+        got = construction_boundary_actions(
+            [_construction_citizen(job=None)],
+            [_pickup_job(5830, suspend=True),
+             _pickup_job(5846, suspend=True)],
+            [_craftsdwarf_workshop(stage=2)],
+            construction_suspended={5073: {5830, 5846}})
+        self.assertEqual(len(got), 2)
+        self.assertTrue(all(d["action"] == "resume_job"
+                            for d in got))
+        self.assertEqual({d["kwargs"]["job_id"] for d in got},
+                         {5830, 5846})
+        self.assertTrue(all(d["kwargs"]["unit"] == 5073
+                            for d in got))
+        self.assertTrue(all(d["goal_key"]
+                            == "needs:construction-resume:5073"
+                            for d in got))
+
+    def test_resume_skips_vanished_job_but_resumes_survivor(self):
+        # One suspended job vanished (the Planner prunes it);
+        # the survivor still gets its resume.
+        got = construction_boundary_actions(
+            [_construction_citizen(job=None)],
+            [_pickup_job(5846, suspend=True)],
+            [_craftsdwarf_workshop(stage=2)],
+            construction_suspended={5073: {5830, 5846}})
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["action"], "resume_job")
+        self.assertEqual(got[0]["kwargs"],
+                         {"job_id": 5846, "unit": 5073})
+
+    def test_malformed_construction_map_values(self):
+        # VG-35 malformed-input table for the multi-job map: a
+        # set with a bad member keeps the valid ids; an empty
+        # set, None, or a non-dict value reads as no map, so the
+        # rule fires normally on the live shape (fail open on
+        # unknown MAP state — the map only ever suppresses a
+        # suspend, never enables one the good state would not
+        # fire); a list reads like a set.
+        good_citizen = [_construction_citizen(job=_pickup())]
+        good_jobs = [_pickup_job(), _construction_job()]
+        good_buildings = [_craftsdwarf_workshop()]
+        cleared_citizen = [_construction_citizen(job=None)]
+        cleared_jobs = [_pickup_job(suspend=True)]
+        cleared_buildings = [_craftsdwarf_workshop(stage=2)]
+        # Valid ids survive a bad member: resume fires for 5754.
+        got = construction_boundary_actions(
+            cleared_citizen, cleared_jobs, cleared_buildings,
+            construction_suspended={5073: {5754, "x"}})
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["kwargs"],
+                         {"job_id": 5754, "unit": 5073})
+        # A list value reads like a set.
+        got = construction_boundary_actions(
+            cleared_citizen, cleared_jobs, cleared_buildings,
+            construction_suspended={5073: [5754]})
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["action"], "resume_job")
+        # Empty set / None / non-dict value: no map, so the live
+        # shape suspends normally.
+        for cmap in ({5073: set()}, {5073: None}, {5073: {"x"}},
+                     {"x": {5754}}):
+            with self.subTest(cmap=cmap):
+                got = construction_boundary_actions(
+                    good_citizen, good_jobs, good_buildings,
+                    construction_suspended=cmap)
+                self.assertEqual(len(got), 1)
+                self.assertEqual(got[0]["action"], "suspend_job")
+
+    def test_pending_workshop_constructions(self):
+        # The shared pending list rule 1e2 and the VG-35 gather
+        # gate both read: unsuspended, unworked, at a Workshop
+        # center. Worked / game-suspended / orphaned / malformed
+        # jobs are out; a missing section reads as none.
+        citizen = _construction_citizen(job=_pickup())
+        workshop = _craftsdwarf_workshop()
+        pending = pending_workshop_constructions(
+            [citizen], [_pickup_job(), _construction_job()],
+            [workshop])
+        self.assertEqual([j["id"] for j in pending], [6001])
+        worker = _construction_citizen(
+            uid=5074, name="Builder", labors=("MASON",),
+            job={"type": "ConstructBuilding", "id": 6001,
+                 "pos": [106, 106, 175]})
+        self.assertEqual(pending_workshop_constructions(
+            [citizen, worker],
+            [_pickup_job(), _construction_job()], [workshop]), [])
+        self.assertEqual(pending_workshop_constructions(
+            [citizen],
+            [_pickup_job(), _construction_job(suspend=True)],
+            [workshop]), [])
+        self.assertEqual(pending_workshop_constructions(
+            [citizen],
+            [_pickup_job(),
+             _construction_job(pos=(50, 50, 175))],
+            [workshop]), [])
+        for citizens, jobs, buildings in (
+                (None, [_construction_job()], [workshop]),
+                ([citizen], "jobs", [workshop]),
+                ([citizen], [_construction_job()], None),
+                ([citizen], [_construction_job()], "buildings"),
+                ([citizen], [None, "nope"], [workshop])):
+            with self.subTest(citizens=citizens, jobs=jobs,
+                              buildings=buildings):
+                self.assertEqual(pending_workshop_constructions(
+                    citizens, jobs, buildings), [])
 
     def test_skips_eat_suspended_unit(self):
         # Rule 1e already suspended this dwarf's job for a meal:
@@ -948,10 +1107,21 @@ class TestConstructionBoundary(unittest.TestCase):
         # VG-34 cross-rule: a dwarf suspended for a construction
         # is not re-suspended by the eat rule, and the eat rule
         # never resumes him (the construction rule owns it).
-        self.assertEqual(eat_boundary_actions(
+        # VG-35: the construction map's value is a set (or a
+        # list) of job ids now — the skip reads any non-empty
+        # set, not just the legacy int.
+        for other in ({1: 5754}, {1: {5754}}, {1: [5754]},
+                      {1: {5754, 5846}}):
+            with self.subTest(other=other):
+                self.assertEqual(eat_boundary_actions(
+                    [_eat_citizen(hunger=35000, job=_pickup())],
+                    [_pickup_job()], eat_now=329,
+                    other_suspended=other), [])
+        # An empty set reads as no map: the eat rule fires.
+        self.assertEqual(len(eat_boundary_actions(
             [_eat_citizen(hunger=35000, job=_pickup())],
             [_pickup_job()], eat_now=329,
-            other_suspended={1: 5754}), [])
+            other_suspended={1: set()})), 1)
 
 
 if __name__ == "__main__":

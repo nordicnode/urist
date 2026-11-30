@@ -49,6 +49,11 @@ from dfhack_rpc.proto import CoreProtocol_pb2 as core  # noqa: E402
 DF_DIR = HARNESS / "third_party" / "df_47_05"
 SAVE_DIR = DF_DIR / "data" / "save"
 
+# H3: exit code for a missing save. Reserved — no other reload path
+# uses 2 (GUARD 2 is 3, GUARD 1 is 4) — so systemd's
+# RestartPreventExitStatus=2 on the DF units means exactly this.
+EXIT_MISSING_SAVE = 2
+
 # Deblibs: the SDL/GTK/GL .debs extracted under scratch/deblibs
 # (apt is locked by the system replay; see scripts/recover.sh).
 # DF dies on missing libSDL without them — a hand-listed path once
@@ -199,6 +204,22 @@ def list_saves() -> list[dict]:
     return out
 
 
+def exact_save_ok(region: str) -> bool:
+    """True when the named save folder has a non-empty world.sav.
+
+    The H3 pre-flight check for --exact loads. Reuses list_saves()'s
+    existence test — a folder only appears there when world.sav is
+    a file — and adds the non-zero size test on top, because
+    list_saves() records size but does not filter on it. A zero-byte
+    world.sav is a destroyed save (2026-11-30: DF died twice and
+    destroyed world.sav both times), not a loadable one.
+    """
+    for s in list_saves():
+        if s["folder"] == region:
+            return s["size"] > 0
+    return False
+
+
 def resolve_save(region: str, exact: bool = False) -> str:
     """Resolve a region argument to the save folder to load.
 
@@ -334,6 +355,22 @@ def main() -> int:
         return 0
 
     region = resolve_save(args.region, exact=args.exact)
+
+    # H3 pre-flight (--exact only): refuse to launch DF against a
+    # save folder with no usable world.sav. This runs BEFORE killing
+    # DF or launching anything — a missing save must fail at once,
+    # not after the running fort has been killed. On 2026-11-30 the
+    # reload churned 22 times in 10 minutes against a save that did
+    # not exist, until the unit hit start-limit-hit; exit 2 plus
+    # RestartPreventExitStatus=2 on the DF units makes the unit fail
+    # fast instead.
+    if args.exact and not exact_save_ok(region):
+        print(f"reload: PRE-FLIGHT FAILED — save {region} has no "
+              f"world.sav: {SAVE_DIR / region / 'world.sav'} is "
+              f"missing or empty. Refusing to launch DF; the save "
+              f"does not exist. Check the save dir, do not restart "
+              f"blindly.", flush=True)
+        return EXIT_MISSING_SAVE
 
     # Preserve the current launch's crash evidence BEFORE the
     # pkill — the DF-dir stderr.log is truncated on relaunch.

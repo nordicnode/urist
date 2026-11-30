@@ -17,6 +17,11 @@ Environment=HOME=/home/hatch
 WorkingDirectory=/home/hatch/workspace/df-agent-harness
 ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/supervisor/run_df.py --df-dir /home/hatch/workspace/df-agent-harness/scratch/m2-embark/df --display :98 --reload-cmd "/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scratch/reload_scratch.py" --name scratch
 Restart=on-failure
+# H3: same as urist-df-main.service — a missing-save exit 2 must
+# fail the unit at once, not burn the restart burst. (The scratch
+# reload never exits 2 today; the directive is harmless there and
+# keeps both DF units under the same rule.)
+RestartPreventExitStatus=2
 RestartSec=15
 TimeoutStartSec=600
 TimeoutStopSec=30

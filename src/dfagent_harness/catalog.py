@@ -136,7 +136,7 @@ NOTES: dict[str, dict[str, Any]] = {
     "build_workshop": {
         "params": {
             "kind": "The workshop type, e.g. Still, Carpenter, "
-                    "Mason, Kitchen, FarmPlot (use build_farm_plot "
+                    "Mason, Kitchen, Craftsdwarf, FarmPlot (use build_farm_plot "
                     "for farm plots).",
             "pos": "A 3-element (x, y, z) position on the ground — "
                    "use a VERIFIED site from the snapshot's placement "
@@ -146,8 +146,8 @@ NOTES: dict[str, dict[str, Any]] = {
         "constraints": [
             "The workshop needs its material — 1 unit of one of "
             "its materials (Carpenter: 1 wood; Mason: 1 stone; "
-            "Still: 1 stone or 1 wood; Kitchen: 1 stone) — and a "
-            "dwarf with the matching labor. The build fails fast "
+            "Still: 1 stone or 1 wood; Kitchen: 1 stone; "
+            "Craftsdwarf: 1 stone or 1 wood) — and a dwarf with the matching labor. The build fails fast "
             "on a missing material rather than queuing a job that "
             "can never be worked, and the error names what to "
             "gather (chop trees for wood, dig stone for stone).",

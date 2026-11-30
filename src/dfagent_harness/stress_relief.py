@@ -1,0 +1,360 @@
+"""LP-26 stress relief: craft orders + cooked meals from unmet needs.
+
+Pure functions only — no harness imports, no RPC, no live game.
+The planner calls :func:`craft_step` / :func:`cook_step` from
+decide() (rules 1f/1g) and lifts the returned decision dict
+verbatim, the same shape as ``slab.next_slab_step``.
+
+Live grounding (coordinator-verified, 2026-11-30, tick 158427):
+Logem Uzolònul, sole citizen, stress level 100000, category 0
+("at breaking point"). His unmet needs, by focus (focus below
+zero reads as unmet — dwarves.NEED_UNMET_FOCUS):
+
+* PrayOrMeditate -140660 x2 + -28132 — no temple; no DFHack
+  route (see INTEGRATION.md §(d)).
+* CraftObject -70330 — no crafting has ever happened.
+* EatGoodMeal -28132 — no cooked meals have ever happened.
+* BeWithFamily -12584, Socialize -6292 — UNFIXABLE (family dead,
+  sole citizen). MakeMerry/BeCreative/AcquireObject/BeExtravagant
+  -13622..-14066 — no tavern/performances; no route.
+
+The goal is NOT to cure the stress outright — the DF wiki Stress
+page says recovery takes in-game YEARS even under ideal
+conditions (long-term stress decreases <= 43,564/year), and its
+own testing lists "being unable to craft an item" and "not
+having decent meals" under "Things that didn't matter" for
+long-term memory. The goal is to prevent the BREAKDOWN: keep
+short-term stress from spiking by satisfying needs regularly.
+Live evidence that small reliefs help: drinking / sleeping /
+eating each shaved a few points (100000 -> 99989 -> 99983 ->
+99980) when they happened.
+
+Relief-labor exception (read this before touching the toggle
+steps): stress.py / STRESS.md §2.1 EXCLUDES category-0 citizens
+from labor candidacy entirely — a breaking dwarf reads as idle
+and would otherwise sort first for every new labor. These two
+rules are the deliberate, narrow exception: STONE_CRAFT and
+COOK are RELIEF labors, not production labors. A craft / cooked
+meal can only satisfy its need when a dwarf works the job, and
+the job can only be worked by a dwarf holding the labor — with
+a sole citizen at category 0, the exclusion would make both
+rules dead code. The exception is scoped to exactly these two
+labors, only when the matching need is deeply unmet, one toggle
+per tick, and it does NOT re-enable general labor candidacy:
+rank_candidates is unchanged, the dig gate is unchanged, and
+rules 1b/1c still never toggle a production labor onto a
+category-0 dwarf. STRESS.md §2.5 records the amendment; the
+§4 live-proof bar ("no labor_toggle on Logem") is amended the
+same way. The risk is real and named: a breaking dwarf given a
+relief labor may spend lucid time crafting instead of eating or
+drinking — mitigations are the priority (4, below survival
+rules), one job at a time, and rule 1e, which still suspends
+his job when hunger crosses 30,000.
+
+Guards (no spam): each step fires at most one decision per
+tick, one job at a time (a MakeCrafts / PrepareMeal already
+queued suppresses the queue step), and the queue steps gate on
+material (stone for a stone craft; 2 distinct food stacks for
+a meal — the cook fail-fast floor, materials.py). A failed
+step backs off under its goal key like every other rule.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+__all__ = [
+    "CRAFT_NEED",
+    "MEAL_NEED",
+    "NEED_FOCUS_DEEP",
+    "CRAFT_LABOR",
+    "COOK_LABOR",
+    "CRAFT_WORKSHOP_SUBTYPE",
+    "CRAFT_JOB",
+    "worst_need_focus",
+    "craft_step",
+    "cook_step",
+]
+
+#: df.need_type names, as units.lua emits them (tostring of the
+#: enum). CraftObject is satisfied by making a craft; EatGoodMeal
+#: by eating a cooked meal.
+CRAFT_NEED = "CraftObject"
+MEAL_NEED = "EatGoodMeal"
+
+#: "Deeply unmet": focus at or below this fires a relief step.
+#: Focus below zero is unmet (dwarves.NEED_UNMET_FOCUS); -20000
+#: is twice the stress big move (dwarves.STRESS_BIG_MOVE is
+#: 10000), well past noise, and both live LP-26 values clear it
+#: (CraftObject -70330, EatGoodMeal -28132).
+NEED_FOCUS_DEEP = -20000
+
+#: Relief labors (the STRESS.md §2.5 exception — see the module
+#: docstring). Fixture unit_labors carries both tokens.
+CRAFT_LABOR = "STONE_CRAFT"
+COOK_LABOR = "COOK"
+
+#: Workshop subtype for the craftsdwarf's workshop, as
+#: buildings.lua emits it (tostring(df.workshop_type[...]);
+#: runtime-enums-0.47.05-r8.json workshop_types).
+CRAFT_WORKSHOP_SUBTYPE = "Craftsdwarfs"
+
+#: JOB_SPECS key for a stone craft (plain job MakeCrafts,
+#: fixture job_types[83] — fixture-derived, drifts: PrepareMeal
+#: is fixture 114 but live 115, PullLever fixture 147 but live
+#: 149, so live-proof must read the queued job's TYPE NAME back
+#: from the jobs list; postcondition matches plain jobs by name
+#: for exactly this reason).
+CRAFT_JOB = "make_craft"
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _count(value: Any) -> int:
+    return value if _is_int(value) else 0
+
+
+def _workshop(summary: dict[str, Any], subtype: str
+              ) -> Optional[dict[str, Any]]:
+    buildings = summary.get("buildings")
+    if not isinstance(buildings, list):
+        return None
+    for b in buildings:
+        if isinstance(b, dict) and b.get("type") == "Workshop" \
+                and b.get("subtype") == subtype:
+            return b
+    return None
+
+
+def _queued_jobs(summary: dict[str, Any], job_type: str) -> int:
+    jobs = summary.get("jobs")
+    if not isinstance(jobs, list):
+        return 0
+    return sum(1 for j in jobs
+               if isinstance(j, dict) and j.get("type") == job_type)
+
+
+def worst_need_focus(citizens: Any, need: Any
+                     ) -> tuple[Optional[int], Optional[dict[str, Any]]]:
+    """Deepest focus for one need across citizens, + its citizen.
+
+    Returns (focus, citizen) for the lowest focus found, or
+    (None, None) when no citizen carries the need. Malformed
+    input never raises: a non-list citizens, a non-dict citizen,
+    a missing/non-list needs list, a non-str need name, or a
+    non-int focus is skipped, never counted. A non-str ``need``
+    matches nothing.
+    """
+    if not isinstance(need, str) or not need:
+        return None, None
+    if not isinstance(citizens, (list, tuple)):
+        return None, None
+    worst: Optional[int] = None
+    worst_citizen: Optional[dict[str, Any]] = None
+    for citizen in citizens:
+        if not isinstance(citizen, dict):
+            continue
+        needs = citizen.get("needs")
+        if not isinstance(needs, list):
+            continue
+        for entry in needs:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("need") != need:
+                continue
+            focus = entry.get("focus")
+            if not _is_int(focus):
+                continue
+            if worst is None or focus < worst:
+                worst = focus
+                worst_citizen = citizen
+    return worst, worst_citizen
+
+
+def _neediest_without_labor(citizens: Any, need: str, labor: str
+                            ) -> Optional[dict[str, Any]]:
+    """The citizen with the deepest focus for ``need`` among
+    those lacking ``labor`` (deepest focus first, lowest id
+    breaks ties). Citizens without a labors list are skipped
+    (fail closed: unknown labors are never read as "lacks it").
+    Returns None when nobody qualifies.
+    """
+    if not isinstance(citizens, (list, tuple)):
+        return None
+    best: Optional[dict[str, Any]] = None
+    best_focus: Optional[int] = None
+    for citizen in citizens:
+        if not isinstance(citizen, dict):
+            continue
+        labors = citizen.get("labors")
+        if not isinstance(labors, list) or labor in labors:
+            continue
+        focus, _ = worst_need_focus([citizen], need)
+        if focus is None:
+            continue
+        cid = citizen.get("id")
+        if best is None or focus < best_focus or (
+                focus == best_focus and _is_int(cid)
+                and _is_int(best.get("id"))
+                and cid < best["id"]):
+            best = citizen
+            best_focus = focus
+    return best
+
+
+def _has_labor(citizens: Any, labor: str) -> bool:
+    if not isinstance(citizens, (list, tuple)):
+        return False
+    for citizen in citizens:
+        if not isinstance(citizen, dict):
+            continue
+        labors = citizen.get("labors")
+        if isinstance(labors, list) and labor in labors:
+            return True
+    return False
+
+
+def craft_step(summary: Any, workshop_sites: Any
+               ) -> Optional[dict[str, Any]]:
+    """The single next craft-relief step, or None.
+
+    One step at a time: build the craftsdwarf's workshop ->
+    enable STONE_CRAFT on the neediest dwarf lacking it -> queue
+    one stone craft. ``summary`` is the planner _summary shape
+    (stone/wood levels, buildings, jobs, citizen_list);
+    ``workshop_sites`` is the area-derived site list — the
+    build step carries sites[0] as a placeholder and the
+    planner re-pins it to the first site no earlier rule
+    claimed this tick (same convention as slab.next_slab_step).
+    The queue step gates on stone >= 1 (a stone craft needs a
+    stone; JOB_MATERIALS["make_craft"] fails fast on the same
+    line). A bare MakeCrafts job carries no material — whether
+    the game lets a dwarf claim it is UNVERIFIED (the cook
+    precedent does not transfer: PrepareMeal self-selects
+    ingredients, crafts name their material in the UI), so the
+    live-proof bar checks the claim, not just the queue.
+    """
+    if not isinstance(summary, dict):
+        return None
+    citizens = summary.get("citizen_list")
+    focus, _ = worst_need_focus(citizens, CRAFT_NEED)
+    if focus is None or focus > NEED_FOCUS_DEEP:
+        return None
+    stone = _count(summary.get("stone"))
+    wood = _count(summary.get("wood"))
+    workshop = _workshop(summary, CRAFT_WORKSHOP_SUBTYPE)
+    sites = workshop_sites if isinstance(workshop_sites, list) \
+        else []
+    if workshop is None:
+        if stone < 1 and wood < 1:
+            return None
+        if not sites:
+            return None
+        material, amount = ("stone", stone) if stone >= 1 \
+            else ("wood", wood)
+        return {
+            "priority": 4, "domain": "needs",
+            "decision": "build a craftsdwarf's workshop "
+                        "(craft relief)",
+            "reason": (f"a citizen's CraftObject need is deeply "
+                       f"unmet (focus {focus}) and no craftsdwarf's "
+                       f"workshop exists — {material} {amount}u "
+                       f"on hand"),
+            "action": "build_workshop",
+            "kwargs": {"kind": "craftsdwarf", "pos": list(sites[0])},
+            "goal_key": "needs:craft:workshop"}
+    if not _has_labor(citizens, CRAFT_LABOR):
+        neediest = _neediest_without_labor(
+            citizens, CRAFT_NEED, CRAFT_LABOR)
+        if neediest is None:
+            return None
+        name = neediest.get("name") or f"#{neediest.get('id')}"
+        return {
+            "priority": 4, "domain": "needs",
+            "decision": f"enable {CRAFT_LABOR} on {name} "
+                        "(craft relief)",
+            "reason": (f"{name}'s CraftObject need is deeply "
+                       f"unmet (focus {focus}) and nobody holds "
+                       f"{CRAFT_LABOR} — relief labor (STRESS.md "
+                       f"§2.5 exception: the labor IS the relief)"),
+            "action": "labor_toggle",
+            "kwargs": {"unit": neediest.get("id"),
+                       "labor": CRAFT_LABOR, "on": True},
+            "goal_key": f"labor:{CRAFT_LABOR}:{neediest.get('id')}"}
+    if _queued_jobs(summary, "MakeCrafts") > 0:
+        return None
+    if stone < 1:
+        return None
+    return {
+        "priority": 4, "domain": "needs",
+        "decision": "make a stone craft (craft relief)",
+        "reason": (f"a citizen's CraftObject need is deeply "
+                   f"unmet (focus {focus}); craftsdwarf's "
+                   f"#{workshop.get('id')} idle, no craft queued — "
+                   f"one stone makes one craft"),
+        "action": "queue_job",
+        "kwargs": {"building_id": workshop.get("id"),
+                   "job": CRAFT_JOB, "count": 1},
+        "goal_key": "needs:craft"}
+
+
+def cook_step(summary: Any) -> Optional[dict[str, Any]]:
+    """The single next cooked-meal relief step, or None.
+
+    One step at a time: enable COOK on the neediest dwarf
+    lacking it -> queue meals. The kitchen itself is NOT built
+    here: the production rule owns kitchen builds (stone-gated),
+    and duplicating the build would double-build. With no
+    kitchen the step stays silent. The queue step gates on
+    food_stacks >= 2 (the cook fail-fast floor: an easy meal
+    needs 2 distinct food stacks) and on no PrepareMeal already
+    queued. Goal key "food:cook" is shared with the survival
+    cook rules — a failed relief cook backs off the survival
+    cook too, correctly: same action, same building, same cause.
+    """
+    if not isinstance(summary, dict):
+        return None
+    citizens = summary.get("citizen_list")
+    focus, _ = worst_need_focus(citizens, MEAL_NEED)
+    if focus is None or focus > NEED_FOCUS_DEEP:
+        return None
+    kitchen = _workshop(summary, "Kitchen")
+    if kitchen is None:
+        return None
+    if not _has_labor(citizens, COOK_LABOR):
+        neediest = _neediest_without_labor(
+            citizens, MEAL_NEED, COOK_LABOR)
+        if neediest is None:
+            return None
+        name = neediest.get("name") or f"#{neediest.get('id')}"
+        return {
+            "priority": 4, "domain": "needs",
+            "decision": f"enable {COOK_LABOR} on {name} "
+                        "(meal relief)",
+            "reason": (f"{name}'s EatGoodMeal need is deeply "
+                       f"unmet (focus {focus}) and nobody holds "
+                       f"{COOK_LABOR} — relief labor (STRESS.md "
+                       f"§2.5 exception: the labor IS the relief)"),
+            "action": "labor_toggle",
+            "kwargs": {"unit": neediest.get("id"),
+                       "labor": COOK_LABOR, "on": True},
+            "goal_key": f"labor:{COOK_LABOR}:{neediest.get('id')}"}
+    if _queued_jobs(summary, "PrepareMeal") > 0:
+        return None
+    stacks = _count(summary.get("food_stacks"))
+    if stacks < 2:
+        return None
+    return {
+        "priority": 4, "domain": "needs",
+        "decision": "cook a meal (meal relief)",
+        "reason": (f"a citizen's EatGoodMeal need is deeply "
+                   f"unmet (focus {focus}); kitchen "
+                   f"#{kitchen.get('id')} idle, no meal queued, "
+                   f"{stacks} food stacks — a cooked meal "
+                   f"satisfies the need when eaten"),
+        "action": "queue_job",
+        "kwargs": {"building_id": kitchen["id"], "job": "cook",
+                   "count": 2},
+        "goal_key": "food:cook"}

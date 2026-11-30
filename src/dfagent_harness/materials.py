@@ -133,6 +133,15 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     # LP-13: memorial slabs at the mason's.
     "make_slab": [_STONE_1],
     "engrave_slab": [_SLAB_1],
+    # LP-26: a stone craft at the craftsdwarf's workshop — 1
+    # stone, same shape as a slab. The craft COULD be wood (the
+    # UI's "Make wood crafts" shares job_type MakeCrafts), but
+    # check_job is AND over requirements, so a stone-or-wood row
+    # cannot be expressed here; the planner gates the queue step
+    # on stone >= 1, so the fail-fast and the rule agree. If
+    # live-proof shows a bare MakeCrafts job lets the dwarf
+    # choose wood, the gate widens and this row gains an OR.
+    "make_craft": [_STONE_1],
     # LEVER-1 wiring: a lever pull needs no items — the dwarf
     # walks over and pulls. The empty list keeps queue_job's
     # material fail-fast a pass (and the drift test requires
@@ -170,6 +179,18 @@ WORKSHOP_MATERIALS: dict[str, list[dict[str, Any]]] = {
         "gather": "dig stone first (designate_dig — needs a dwarf "
                   "with the MINER labor and a pick)",
     }],
+    # LP-26: craftsdwarf's workshop — stone or wood, same shape
+    # as the still (either alternative covers the build).
+    "craftsdwarf": [
+        {
+            "stock": "stone_units",
+            "per_job": 1,
+            "label": "1 stone (boulder)",
+            "gather": "dig stone first (designate_dig — needs a "
+                      "dwarf with the MINER labor and a pick)",
+        },
+        _WOOD_1,
+    ],
 }
 
 

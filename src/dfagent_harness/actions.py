@@ -145,6 +145,14 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
     "kitchen": {"type": "Workshop", "subtype": "Kitchen",
                 "width": 3, "height": 3, "material": "BOULDER",
                 "materials": ["BOULDER"]},
+    # LP-26: craft relief — a CraftObject need is satisfied by
+    # making a craft, which needs this workshop. Stone or wood
+    # (same shape as the still, proven live 2026-11-26 for
+    # wood); the workshop subtype is "Craftsdwarfs"
+    # (tostring(df.workshop_type[...]), runtime enums).
+    "craftsdwarf": {"type": "Workshop", "subtype": "Craftsdwarfs",
+                    "width": 3, "height": 3, "material": "BOULDER",
+                    "materials": ["BOULDER", "WOOD"]},
 }
 
 #: Queueable workshop jobs (phase 4). Workshop item jobs are REACTIONS
@@ -183,6 +191,18 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                   "skill": "MASONRY"},
     "engrave_slab": {"job_type": 210, "reaction_name": None,
                      "skill": "DETAILSTONE"},
+    # LP-26: a stone craft at the craftsdwarf's workshop (plain
+    # job MakeCrafts, fixture job_types[83] — fixture-derived and
+    # DRIFT-PRONE: PrepareMeal is fixture 114 but live 115,
+    # PullLever fixture 147 but live 149, so the live-proof bar
+    # reads the queued job's TYPE NAME back from the jobs list
+    # (jobs.lua emits the live name); postcondition matches plain
+    # jobs by name for exactly this reason. Skill STONECRAFT
+    # (enums job_skills); labor STONE_CRAFT. A bare MakeCrafts
+    # job carries no material — whether the game lets a dwarf
+    # claim it is UNVERIFIED (see stress_relief.craft_step).
+    "make_craft": {"job_type": 83, "reaction_name": None,
+                   "skill": "STONECRAFT"},
     "make_bin": {"job_type": 211, "reaction_name": "MAKE WOODEN BIN",
                  "skill": "CARPENTRY"},
     "make_chest": {"job_type": 211, "reaction_name": "MAKE WOODEN CHEST",

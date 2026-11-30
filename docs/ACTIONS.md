@@ -154,8 +154,11 @@ Remove a manager order by id (erase from `world.manager_orders` +
 
 ### `build_workshop(kind, pos, build_timeout=120.0)`
 
-Place a workshop (`carpenter`, `mason`, `still`, `kitchen` — all 3×3)
-at a corner position and wait for construction to complete.
+Place a workshop (`carpenter`, `mason`, `still`, `kitchen`,
+`craftsdwarf` — all 3×3) at a corner position and wait for
+construction to complete. `craftsdwarf` builds from stone or
+wood (LP-26: the CraftObject relief needs the workshop; subtype
+`Craftsdwarfs`).
 
 * **Preconditions:** the kind is known; the site is free (see
   "Stale building occupancy" — the probe now checks the occupancy
@@ -179,6 +182,41 @@ at a corner position and wait for construction to complete.
   "Needs building material non-economic item" because the wood was
   still in the wagon — that failure is what the material precondition
   now guards against.
+
+### `queue_job(building_id, job, count=1)`
+
+Queue `count` copies of a `JOB_SPECS` job on a workshop
+(`brew`, `cook`, `make_bed`, `make_slab`, `engrave_slab`,
+`make_craft`, … — plain jobs carry no reaction; reaction jobs
+carry a `reaction_name`). The material fail-fast (`JOB_MATERIALS`)
+refuses a queue whose materials are short, counting already-queued
+copies against the same stock.
+
+* **Plain-job numbers drift — verify by name.** The numeric
+  `job_type` for a plain job comes from the runtime-enums fixture,
+  and the fixture drifts against the live game (PrepareMeal:
+  fixture 114, live 115; PullLever: fixture 147, live 149). The
+  postcondition verifier therefore matches plain jobs
+  (`cook`, `make_slab`, `engrave_slab`, `make_craft`) by the live
+  job-type NAME from the `jobs` list, not by the number — a queue
+  that lands under the wrong number fails loudly instead of
+  passing. `make_slab` (ConstructSlab 209) / `engrave_slab`
+  (EngraveSlab 210) are the LP-13 memorial specs (GLM T2f); the
+  memorial placement itself verifies via `build_furniture`
+  kind `Slab`.
+* **`make_craft` (LP-26): UNVERIFIED claim.** A stone craft is the
+  plain job MakeCrafts (fixture 83) at the craftsdwarf's workshop,
+  1 stone, labor STONE_CRAFT. A bare MakeCrafts job carries no
+  material — "Make rock crafts" vs "Make wood crafts" are
+  material-specific UI entries sharing the job type — so whether
+  the game lets a dwarf claim it is unproven (the cook precedent
+  does not transfer: PrepareMeal self-selects ingredients). Live
+  proof must show the job claimed and a craft in stock; if it
+  sits unclaimed, the follow-up is explicit material job_items
+  in `act_job.lua`.
+* **Postcondition:** the returned job ids appear in the world
+  jobs list on re-read (an id < 0 is corrupt, never a pass —
+  see the holder-ref note in `act_job.lua`).
 
 ### `labor_toggle(unit, labor, on)`
 

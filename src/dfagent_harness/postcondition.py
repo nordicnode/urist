@@ -93,7 +93,7 @@ _WORKSHOP_KINDS: dict[str, tuple[str, str, int, int]] = {
 _FURNITURE_KINDS: frozenset[str] = frozenset({
     "Bed", "Table", "Chair", "Door", "Coffin", "Chest", "Cabinet",
     "ArmorStand", "WeaponRack", "Statue", "Floodgate", "Hatch",
-    "Grate",
+    "Grate", "Slab",
 })
 
 #: Queueable job name -> (numeric job_type, reaction_name or None).
@@ -113,11 +113,31 @@ _JOB_SPECS: dict[str, tuple[int, str | None]] = {
     "make_bin": (211, "MAKE WOODEN BIN"),
     "make_chest": (211, "MAKE WOODEN CHEST"),
     "make_cabinet": (211, "MAKE WOODEN CABINET"),
+    # LP-13 (GLM T2f — the action-level specs these lacked):
+    # memorial slabs are plain jobs, ConstructSlab 209 /
+    # EngraveSlab 210 (runtime enums). LP-26: a stone craft is
+    # the plain job MakeCrafts, fixture 83. The numbers are
+    # fixture-derived and drift (PrepareMeal fixture 114 vs
+    # live 115; PullLever fixture 147 vs live 149), so
+    # _check_queue_job matches plain jobs by NAME (below), not
+    # by these numbers — the numbers only gate the unknown-job
+    # check and the manager-order naming.
+    "make_slab": (209, None),
+    "engrave_slab": (210, None),
+    "make_craft": (83, None),
 }
 
 #: Job-type name for a plain (non-reaction) job, by numeric job_type.
-#: Used to name the expected manager order.
-_PLAIN_JOB_TYPE_NAMES: dict[int, str] = {115: "PrepareMeal"}
+#: Used to name the expected manager order — and by
+#: :func:`_check_queue_job`, which matches plain jobs by this NAME
+#: (the jobs list carries the live name; the numeric id is
+#: fixture-derived and drifts — the 114/115 and 147/149 gaps).
+_PLAIN_JOB_TYPE_NAMES: dict[int, str] = {
+    115: "PrepareMeal",
+    209: "ConstructSlab",
+    210: "EngraveSlab",
+    83: "MakeCrafts",
+}
 
 #: Reaction name -> the CustomReaction job-type name it appears under.
 _REACTION_JOB_TYPE_NAME = "CustomReaction"
@@ -510,7 +530,8 @@ def _count_jobs_named(state: dict[str, Any],
     if entries is None:
         return None
     return sum(1 for j in entries
-               if j.get("type") == job_type_name)
+               if isinstance(j, dict)
+               and j.get("type") == job_type_name)
 
 
 def _check_lever_job(kwargs: dict[str, Any],
@@ -1053,6 +1074,34 @@ def _check_queue_job(kwargs: dict[str, Any],
             f"{', '.join(sorted(_JOB_SPECS))}); the verifier cannot "
             f"name what to look for")
     job_type, reaction = spec
+    if reaction is None:
+        # Plain job (cook, slab, craft): match by NAME, not by
+        # the fixture-derived number — the number drifts
+        # (PrepareMeal fixture 114 vs live 115; PullLever
+        # fixture 147 vs live 149), while jobs.lua emits the
+        # live name. A queue that landed under the wrong number
+        # (a drifted MakeCrafts index queuing MintCoins, say)
+        # FAILS here instead of passing on a number match — the
+        # name is the drift detector. No name on file falls
+        # back to the numeric match (never a silent pass).
+        plain_name = _PLAIN_JOB_TYPE_NAMES.get(job_type)
+        if plain_name is not None:
+            n_before = _count_jobs_named(before, plain_name)
+            n_after = _count_jobs_named(after, plain_name)
+            if n_before is None or n_after is None:
+                return _cannot(
+                    "one of the states has no jobs section")
+            delta = n_after - n_before
+            if delta >= count:
+                return _pass(
+                    f"queued {job} x{count} on building "
+                    f"#{kwargs['building_id']}: {plain_name} jobs "
+                    f"{n_before} -> {n_after} (delta {delta})")
+            return _fail(
+                f"expected {count} new {job} job(s) "
+                f"({plain_name}) on building "
+                f"#{kwargs['building_id']}, but {plain_name} jobs "
+                f"went {n_before} -> {n_after} (delta {delta})")
     n_before = _count_jobs(before, job_type, reaction)
     n_after = _count_jobs(after, job_type, reaction)
     if n_before is None or n_after is None:

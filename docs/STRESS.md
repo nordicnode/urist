@@ -150,6 +150,33 @@ at merge time.
 - UNVERIFIED: the item appears in GET /v1/snapshot while
   Logem is category 0 (live).
 
+### 2.5 Relief-labor exception (LP-26 — amends §2.1)
+
+§2.1 excludes category-0 citizens from labor candidacy
+entirely. LP-26 adds the deliberate, narrow exception:
+STONE_CRAFT and COOK are RELIEF labors, not production labors,
+and only the matching deeply-unmet need (CraftObject /
+EatGoodMeal focus ≤ −20000) opens the exception. A craft or a
+cooked meal can only satisfy its need when a dwarf works the
+job, and the job can only be worked by a dwarf holding the
+labor — with a sole citizen at category 0, the §2.1 exclusion
+would make the LP-26 relief rules (planner 1f/1g,
+`stress_relief.py`) dead code. The exception is scoped to
+exactly these two labors, one toggle per tick, and does NOT
+re-enable general candidacy: `rank_candidates` is unchanged,
+the dig gate (§2.2) is unchanged, and rules 1b/1c still never
+toggle a production labor onto a category-0 dwarf. The risk is
+named, not hidden: a breaking dwarf given a relief labor may
+spend lucid time crafting instead of eating or drinking —
+mitigations are the priority (4, below survival), one job at a
+time, and rule 1e, which still suspends his job at hunger
+30,000. This amendment is a policy call the coordinator
+confirms at merge: it deliberately overrides the §4 bar item 2
+below for these two labors only.
+- UNVERIFIED: a labor_toggle STONE_CRAFT / COOK on Logem fires
+  only while the matching need is deeply unmet, and no other
+  labor_toggle on him fires in the same window (live).
+
 ## 3. Honest limits (what this does NOT do)
 
 - No cure for a 1-dwarf fort at max stress. The protocol keeps
@@ -177,7 +204,9 @@ restarts on the merged + wired code:
 
 1. No dig_to_completion decision for a full planner cycle
    (>= 5 ticks), while gather decisions continue. UNVERIFIED.
-2. No labor_toggle on Logem in the same window. UNVERIFIED.
+2. No labor_toggle on Logem in the same window — EXCEPT a
+   relief labor (STONE_CRAFT / COOK) while the matching need is
+   deeply unmet (LP-26, §2.5 exception). UNVERIFIED.
 3. loop_warnings / journal loop_blocked carries a stress cause
    for the dig site. UNVERIFIED.
 4. The snapshot carries the breaking-dwarf P1 item. UNVERIFIED.

@@ -8,13 +8,51 @@ from .context import ServerContext
 from .helpers import _cursor_array, _error, _json, _needs_still_site
 
 
+def _route_ghosts(state: Any, daemon: Any) -> list[dict[str, Any]]:
+    """Ghosts for an on-demand route: live first, cache fallback.
+
+    VG-16: the snapshot route used to pass only the daemon's
+    ``_ghosts_cache``, which starts empty at daemon init and is
+    only warmed inside the daemon's tick-snapshot path — so with
+    the loop paused and no tick yet run since the restart, the
+    on-demand snapshot reported "0 ghost(s)" while its own Units
+    section listed 11 ghosts (found live 2026-11-30). The
+    just-collected state already carries the structural
+    ``units.ghosts`` list, so ``find_ghosts(state)`` reads it
+    live with no extra RPC. When live observation sees nothing,
+    fall back to the daemon's cache (the journal-seeded names the
+    tick path warms — the fallback chain for states without a
+    structural ghosts list). Never a union: a ghost laid to rest
+    stays in the journal forever, so unioning the seeded names
+    would keep targeting the dead after they are at rest (same
+    rule as the daemon's tick path). Malformed input degrades to
+    no ghosts, never a raise.
+    """
+    try:
+        from ..slab import find_ghosts
+        live = find_ghosts(state)
+    except Exception:  # noqa: BLE001 - no ghosts is "no item"
+        live = []
+    if live:
+        return live
+    if daemon is not None:
+        cache = getattr(daemon, "_ghosts_cache", None)
+        if isinstance(cache, list) and cache:
+            return cache
+    return []
+
+
 def attention(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
     # The attention section (world-model design §6.1): what is
     # wrong, what changed, what needs acting on — built live
     # from the poller's detector (its arrival record) and last
     # state. Needs the daemon's poller; without it there is no
     # diff record to build from. The surface level comes from
-    # the CACHED areas only (never triggers a scan).
+    # the CACHED areas only (never triggers a scan). The ghosts
+    # ride the same live-first rule as the snapshot route
+    # (VG-16): find_ghosts on the poller's last state, daemon
+    # cache as fallback — this route used to pass no ghosts at
+    # all, so its P0 item always read "0 ghost(s)".
     from .. import attention as attention_mod
     from ..spatial import estimate_tokens
     if ctx.poller is None:
@@ -31,7 +69,8 @@ def attention(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[s
     cached_areas = ctx.spatial_cache.get("areas")
     surface_z = (cached_areas or {}).get("surface_z")
     items = attention_mod.build_attention(
-        state, ctx.poller.detector, surface_z=surface_z)
+        state, ctx.poller.detector, surface_z=surface_z,
+        ghosts=_route_ghosts(state, ctx.daemon))
     text = "\n".join(it["text"] for it in items)
     _json(handler, 200, {
         "attention": items,
@@ -146,18 +185,24 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
                     loops = planner.loop_warnings()
                 except Exception:  # noqa: BLE001 - no loops
                     loops = None  # is "no block", not fatal
-        # LP-13: the ghost list rides the snapshot the same way
-        # the loop blocks do — the daemon's _record_snapshot
-        # passes its _ghosts_cache, and this route assembles
-        # fresh (it does not read the Store's snapshot), so it
-        # must pass it too, or the model — which reads via this
-        # route — never sees the ghost item. Without it the
-        # attention names the trend and the distress but not the
-        # ghost (found live 2026-11-29: the daemon's per-tick
-        # snapshot had the ghosts, GET /v1/snapshot did not).
-        ghosts = None
-        if ctx.daemon is not None:
-            ghosts = getattr(ctx.daemon, "_ghosts_cache", None)
+        # LP-13 (VG-16): the ghost list rides the snapshot the
+        # same way the loop blocks do — the daemon's
+        # _record_snapshot passes its _ghosts_cache, and this
+        # route assembles fresh (it does not read the Store's
+        # snapshot), so it must pass it too, or the model —
+        # which reads via this route — never sees the ghost
+        # item. But the cache alone is NOT enough: it starts
+        # empty at daemon init and is only warmed inside the
+        # tick-snapshot path, so with the loop paused and no
+        # tick yet run since the restart, the cache is cold and
+        # the P0 item reads "0 ghost(s)" while Units lists 11
+        # ghosts (found live 2026-11-30). The just-collected
+        # state carries the structural units.ghosts list, so
+        # the ghosts are derived LIVE from it first, with the
+        # cache only as the fallback when live observation sees
+        # nothing — never a union (a ghost laid to rest stays
+        # in the journal forever). See _route_ghosts.
+        ghosts = _route_ghosts(state, ctx.daemon)
         # Depot plan: the same fresh-assembly gap, found live
         # 2026-11-29 with the depot wiring — the daemon's
         # _record_snapshot passes its trading cache, this route

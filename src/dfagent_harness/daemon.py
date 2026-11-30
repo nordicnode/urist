@@ -77,6 +77,15 @@ DEFAULT_DF_PORT = 5000
 DEFAULT_DF_HOST = "127.0.0.1"
 DEFAULT_DISPLAY = ":99"
 
+# VG-36c: a dialog-tick baseline is usable only while fresh. The
+# baseline is the tick the previous planner tick read; a planner
+# interval is 30 s, so a baseline older than 90 s cannot be from
+# the immediately-previous tick (the tick was skipped, the daemon
+# restarted, or the focus changed and came back) and is discarded
+# — the next modal sighting is a first sighting instead. Fails
+# safe: discarding means "assume blocked", never "proceed".
+_DIALOG_TICK_MAX_AGE_S = 90.0
+
 
 def default_state_dir() -> Path:
     """``~/.config/df-agent-harness`` (or ``$XDG_CONFIG_HOME/...``)."""
@@ -737,6 +746,17 @@ class Daemon:
         self._vg36c_last_flag: Optional[bool] = None
         self._vg36c_save_baseline: Optional[
             tuple[Optional[float], frozenset[str]]] = None
+        # VG-36c: no-unpause dialog advance — the game tick the
+        # last advance read, for the next tick's blocked
+        # comparison, + the focus it was read under + when
+        # (monotonic). A baseline is usable only for the same
+        # focus and only while fresh (<= _DIALOG_TICK_MAX_AGE_S);
+        # anything else is a first sighting (no baseline — the
+        # advance assumes blocked). None / 0.0 until the first
+        # advance that reads a tick.
+        self._dialog_tick_focus: Optional[str] = None
+        self._dialog_tick_value: Optional[int] = None
+        self._dialog_tick_at: float = 0.0
         # LP-17: in-dwarfmode announcement popup detector — the
         # stuck-unpause counter plus the last captured announcement
         # key (one daemon run; see announcement_popup.py).
@@ -1063,6 +1083,99 @@ class Daemon:
                     f"{traceback.format_exc()}")
             self._stop.wait(self.config.planner_interval)
 
+    def _dialog_prev_tick(self, focus: Any) -> Optional[int]:
+        """The stored dialog-tick baseline for this focus, or None.
+
+        VG-36c: the baseline is usable only when it was read for
+        the SAME focus (a tick read under another screen says
+        nothing about this one — a new modal is a first sighting)
+        and only while fresh (<= _DIALOG_TICK_MAX_AGE_S — the
+        immediately-previous planner tick). Anything else reads
+        as no baseline, and the advance then assumes blocked.
+        A malformed stored value (never written by this code, but
+        the attribute is plain state) degrades to None, never a
+        guessed tick.
+        """
+        if not isinstance(focus, str) or not focus:
+            return None
+        if self._dialog_tick_focus != focus:
+            return None
+        value = self._dialog_tick_value
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+        if value < 0:
+            return None
+        if (time.monotonic() - self._dialog_tick_at
+                > _DIALOG_TICK_MAX_AGE_S):
+            return None
+        return value
+
+    def _store_dialog_tick(self, focus: Any, tick: Any) -> None:
+        """Store the tick an advance read, as the next tick's
+        baseline (VG-36c). A malformed tick (None, a non-int, a
+        negative) stores nothing — the baseline keeps its previous
+        value, and the next sighting is a first sighting when
+        there is none. Never raises.
+        """
+        if not isinstance(focus, str) or not focus:
+            return
+        if isinstance(tick, bool) or not isinstance(tick, int):
+            return
+        if tick < 0:
+            return
+        self._dialog_tick_focus = focus
+        self._dialog_tick_value = tick
+        self._dialog_tick_at = time.monotonic()
+
+    def _clear_dialog_tick(self) -> None:
+        """Drop the dialog-tick baseline (VG-36c): the game is on
+        a playable screen, so the next modal is a first sighting
+        even if it carries the same focus string as an old one."""
+        self._dialog_tick_focus = None
+        self._dialog_tick_value = None
+        self._dialog_tick_at = 0.0
+
+    def _unpause_at_tick_end(self) -> None:
+        """Leave the game running between planner ticks.
+
+        Extracted verbatim from the _planner_tick tail (VG-36c —
+        the dismiss-pending path needs the same unpause): actions
+        re-pause the game after their waits, so without this the
+        fort would sit paused for the whole planner interval. A
+        tick that started before the loop was paused must NOT
+        unpause the game at the end. A refused unpause may be an
+        in-dwarfmode announcement popup (LP-17): at threshold it
+        is captured then dismissed; unless the resolve clears it
+        the exception still propagates to the loop's daemon_error
+        log, exactly as the inline tail did.
+
+        Callers own the safety decision: the normal tail runs
+        after the threat hold, so reaching it there means it is
+        safe to run; the dismiss-pending caller unpauses without
+        a fresh threat read — as the old in-dismiss unpause did —
+        because the tick was skipped before the collect that
+        would have read one.
+        """
+        if self._loop_paused:
+            return
+        with self.lock:
+            if get_paused(self.client):
+                try:
+                    set_paused(self.client, False)
+                except Exception:
+                    # LP-17: a refused unpause may be an
+                    # in-dwarfmode announcement popup (force-pause;
+                    # focus stays dwarfmode/Default, so
+                    # dialogs.advance never sees it). Count it; at
+                    # threshold, capture then dismiss. Unless the
+                    # resolve clears the popup the exception still
+                    # propagates to the loop's daemon_error log.
+                    if self._popup_detector.note_unpause_failure():
+                        if self._resolve_announcement_popup():
+                            return
+                    raise
+                self._popup_detector.note_unpause_success()
+
     def _planner_tick(self) -> None:
         if self._loop_paused or self.poller is None \
                 or self.planner is None or self.client is None:
@@ -1148,13 +1261,22 @@ class Daemon:
                 # trading cache (one tick stale at most) so a
                 # liaison meeting is surfaced to the agent when the
                 # fort has a depot, instead of auto-ended.
+                # VG-36c: pass the tick baseline for this focus
+                # (None on a first sighting — the advance then
+                # assumes blocked). The advance never unpauses.
                 trading_cache = self._trading_cache or {}
                 res = dialogs.advance(
-                    self.client, max_rounds=3, wait_s=2.0,
+                    self.client, max_rounds=3,
+                    prev_tick=self._dialog_prev_tick(focus),
                     caravan=self._at_depot_caravan(),
                     has_depot=bool(trading_cache.get("depot")),
                     leader_available=bool(
                         trading_cache.get("leader_available")))
+                # VG-36c: store the tick this advance read as the
+                # next tick's baseline (same focus only — the
+                # helper enforces that on read). A failure above
+                # leaves the old baseline in place.
+                self._store_dialog_tick(focus, res.get("tick"))
             except Exception as exc:  # noqa: BLE001 - retry next tick
                 # VG-36b: the focus probe's value is the only clue
                 # to which screen DF was on when the advance died
@@ -1218,6 +1340,21 @@ class Daemon:
                       flush=True)
                 self.set_loop_paused(True)
                 return
+            # VG-36c: a dismiss (or a resolved meeting) whose
+            # removal is still pending. The screen is marked but
+            # the game has not entered its event loop yet, so the
+            # tick is still skipped (never act through a dialog)
+            # — BUT the game must still be unpaused at the end of
+            # this tick, or the marked screen would never be
+            # removed and every tick would re-dismiss it forever.
+            # The tick-end unpause is what lets the removal land;
+            # the next tick verifies it.
+            if res.get("dismiss_pending"):
+                print(f"dfh planner: dialog advance pending: "
+                      f"{res.get('reason')}; tick skipped",
+                      flush=True)
+                self._unpause_at_tick_end()
+                return
             if not res.get("ok"):
                 blocked = res.get("blocked_by")
                 # A surfaced liaison meeting is journaled once per
@@ -1253,6 +1390,11 @@ class Daemon:
                     print(f"dfh planner: blocking focus {blocked!r}; "
                           f"{res.get('reason')}", flush=True)
             return
+        else:
+            # VG-36c: playable screen — drop the tick baseline so
+            # the next modal is a first sighting even if it
+            # carries the same focus string as an old one.
+            self._clear_dialog_tick()
         # No blocking screen: a surfaced liaison meeting is gone
         # (resolved by a human), so the next one journals again.
         self._last_liaison_focus = None
@@ -1450,37 +1592,10 @@ class Daemon:
               f"game tick {state_summary(state)['tick']}, "
               f"{tick_ms}ms, rss {rss_text}",
               flush=True)
-        # Leave the game running between ticks. Actions re-pause the
-        # game after their waits; without this the fort sits paused
-        # for the whole planner interval (observed live: two ticks
-        # 30s apart with zero ticks advanced). The threat hold above
-        # already returned early for a critical threat, so reaching
-        # here means it is safe to run.
-        # BUT: re-check the loop-pause flag first. A tick that
-        # started before the loop was paused must NOT unpause the
-        # game at the end — the next tick is skipped while paused,
-        # so nothing would re-pause it and the fort would run
-        # unattended (observed 2026-11-26: 1530 ticks, drink 39
-        # -> 35, during a mock run whose loop was paused).
-        if self._loop_paused:
-            return
-        with self.lock:
-            if get_paused(self.client):
-                try:
-                    set_paused(self.client, False)
-                except Exception:
-                    # LP-17: a refused unpause may be an
-                    # in-dwarfmode announcement popup (force-pause;
-                    # focus stays dwarfmode/Default, so
-                    # dialogs.advance never sees it). Count it; at
-                    # threshold, capture then dismiss. Unless the
-                    # resolve clears the popup the exception still
-                    # propagates to the loop's daemon_error log.
-                    if self._popup_detector.note_unpause_failure():
-                        if self._resolve_announcement_popup():
-                            return
-                    raise
-                self._popup_detector.note_unpause_success()
+        # Leave the game running between ticks (VG-36c: extracted
+        # to _unpause_at_tick_end — the dismiss-pending path needs
+        # the same unpause so a marked screen's removal lands).
+        self._unpause_at_tick_end()
 
     def _resolve_announcement_popup(self) -> bool:
         """LP-17: capture-then-dismiss a suspected announcement popup.

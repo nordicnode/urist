@@ -169,6 +169,16 @@ class FakeGame:
         # without flipping the flag (read-back verification test).
         self.complete_builds = True  # buildings finish construction
         self.build_polls = 0
+        # When a trap's material is assigned (VG-30: the live game
+        # places a trap with mat NONE even though act_build passed
+        # an explicit material filter — the mechanism is assigned
+        # during construction): "placement" (default, the filter
+        # lands on the building at once), "construction" (placed
+        # mat NONE, assigned when construction completes), "never"
+        # (construction completes and still no material). Trap
+        # builds only; workshops keep placement assignment.
+        self.mat_assign = "placement"
+        self.pending_mat = {}  # building id -> (mat_type, mat_index)
         self.process_dig_requested = False
         self.calls = []              # (helper, params) for call counting
 
@@ -340,6 +350,16 @@ class FakeGame:
         if name == "act_build.lua":
             bid = self.next_building_id
             self.next_building_id += 1
+            # VG-30: the live game places a trap with mat NONE even
+            # though act_build passed an explicit material filter —
+            # the mechanism is assigned during construction.
+            place_mat = (params.get("mat_type"),
+                         params.get("mat_index"))
+            if (params.get("type") == "Trap"
+                    and self.mat_assign in ("construction", "never")):
+                if self.mat_assign == "construction":
+                    self.pending_mat[bid] = place_mat
+                place_mat = (-1, -1)
             self.buildings.append(
                 {"id": bid, "type": params.get("type", "Workshop"),
                  "type_id": 13,
@@ -358,10 +378,10 @@ class FakeGame:
                  # No material filter in the params means the real
                  # game sometimes creates a mat-NONE building; the
                  # mock stores -1 so the fail-fast path is exercised.
-                 "mat_type": params.get("mat_type")
-                 if params.get("mat_type") is not None else -1,
-                 "mat_index": params.get("mat_index")
-                 if params.get("mat_index") is not None else -1})
+                 "mat_type": place_mat[0]
+                 if place_mat[0] is not None else -1,
+                 "mat_index": place_mat[1]
+                 if place_mat[1] is not None else -1})
             self.jobs.append({"id": self.next_job_id,
                               "type": "ConstructBuilding",
                               "pos": [params["x"] + 1, params["y"] + 1,
@@ -566,6 +586,12 @@ def _run_with_fake(testcase, game):
                         b["construction_stage"] = 2
                         game.jobs = [j for j in game.jobs
                                      if j["type"] != "ConstructBuilding"]
+                        # VG-30: the material is assigned during
+                        # construction — a trap placed mat NONE
+                        # gains its mechanism here.
+                        pending = game.pending_mat.pop(b["id"], None)
+                        if pending is not None:
+                            b["mat_type"], b["mat_index"] = pending
         return orig_section(name)
 
     game.section = section
@@ -1084,6 +1110,50 @@ class TestBuildTrap(unittest.TestCase):
                   if name == "probe_material.lua"]
         self.assertEqual(probed, ["TRAPPARTS"])
 
+    def test_trap_mat_none_at_placement_succeeds_once_built(self):
+        # VG-30, the live failure: build_lever at (96,90,50) placed
+        # trap #10 with mat NONE and failed, but one construction
+        # window later the trap stood at stage 1 with
+        # INORGANIC:SILTSTONE (mechanism #6915 consumed). The
+        # material is assigned during construction, so mat NONE at
+        # placement must not fail the build.
+        self.game.mat_assign = "construction"
+        self.game.material["TRAPPARTS"] = {
+            "total": 3, "accessible": 3,
+            "mat_type": 0, "mat_index": 162}
+        r = actions.act(self.client, "build_trap",
+                        trap_type="stonefall", pos=(85, 85, 42),
+                        build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["building"]["type"], "Trap")
+        self.assertEqual(r.after["building"]["construction_stage"], 2)
+        # The placement-time probe saw mat NONE; the material only
+        # arrived with construction.
+        self.assertEqual(r.detail["mat_at_placement"]["mat_type"], -1)
+        self.assertEqual(r.detail["mat_type"], 0)
+        self.assertEqual(r.detail["mat_index"], 162)
+        self.assertNotIn("mat NONE", r.reason)
+        self.assertNotIn("deconstruct it and retry", r.reason)
+        self.assertTrue(self.game.paused)
+
+    def test_trap_mat_none_after_construction_still_fails(self):
+        # VG-30 keeps the failure case: a build whose construction
+        # genuinely brings no material still fails — but with the
+        # true reason (construction finished, still no material),
+        # not the placement-time "placed with no material" that
+        # condemned good builds.
+        self.game.mat_assign = "never"
+        r = actions.act(self.client, "build_trap",
+                        trap_type="stonefall", pos=(85, 85, 42),
+                        build_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "verification")
+        self.assertIn("finished construction with no material",
+                      r.reason)
+        self.assertNotIn("placed with no material", r.reason)
+        self.assertNotIn("deconstruct it and retry", r.reason)
+        self.assertTrue(self.game.paused)
+
     def test_trap_no_mechanism_names_verified_job_type(self):
         # VG-25: the failure names the true state — the job
         # type is settled (ConstructMechanisms 141, verified
@@ -1154,6 +1224,24 @@ class TestBuildLever(unittest.TestCase):
                         pos=(85, 85, 42), build_timeout=2.0)
         self.assertFalse(r.ok)
         self.assertEqual(r.error_kind, "timeout")
+        self.assertTrue(self.game.paused)
+
+    def test_lever_mat_none_at_placement_succeeds_once_built(self):
+        # VG-30, the live failure itself: build_lever at (96,90,50)
+        # placed trap #10 with mat NONE and failed, but the lever
+        # stood built after one construction window.
+        self.game.mat_assign = "construction"
+        self.game.material["TRAPPARTS"] = {
+            "total": 3, "accessible": 3,
+            "mat_type": 0, "mat_index": 162}
+        r = actions.act(self.client, "build_lever",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.action, "build_lever")
+        self.assertEqual(r.after["building"]["trap_type"], "Lever")
+        self.assertEqual(r.detail["mat_at_placement"]["mat_type"], -1)
+        self.assertEqual(r.detail["mat_index"], 162)
+        self.assertNotIn("deconstruct it and retry", r.reason)
         self.assertTrue(self.game.paused)
 
     def test_lever_probes_trapparts_not_trapcomp(self):

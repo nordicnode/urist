@@ -64,11 +64,12 @@ Not yet proven live: trading, military, traps, fortress history, and the
 self-checks (loop detector, postcondition verifier, suspended-job
 diagnoser, watcher continuity) are written, but each still owes its live
 proof. Hospital and wells are written and waiting to merge.
-Lever linking has a real route in 0.47.05 — the
-`LinkBuildingToTrigger` job, worked by a mechanic with two
-mechanisms — built and waiting on its live probe on the scratch
-fort; until that probe passes, linking a lever to a device stays
-blocked.
+Lever linking works live in 0.47.05 — the `LinkBuildingToTrigger`
+job, worked by a mechanic with two mechanisms, linked a lever to
+a door on the scratch fort (2026-11-30) and two pulls moved the
+door closed → open → closed. The planner wiring (plan_link, pull
+action, snapshot read-back) is the follow-up; linking through the
+planner stays blocked until it lands.
 
 ## How it works
 

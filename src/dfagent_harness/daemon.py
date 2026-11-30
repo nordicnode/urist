@@ -43,7 +43,9 @@ from dfhack_rpc import DFHackClient
 
 from . import observe
 from .actions import act, get_paused, set_paused
-from .death_backfill import record_missing_deaths
+from .death_backfill import (RefutedDeath, journal_refuted_death,
+                             record_missing_deaths,
+                             refuting_sample_tick)
 from .events import (
     EventBus,
     EventPoller,
@@ -551,6 +553,14 @@ class Daemon:
         # Store per daemon; the HTTP server reuses it (daemon.store).
         self.store = Store(self.state_dir / "world.db")
         self._deaths_recorded: set[int] = set()
+        # Corroboration gate (diary GAP fix, 2026-11-30): false
+        # deaths already refused once this run, keyed by the
+        # (unit_id, death_tick) pair — so a refuted event still
+        # sitting in the 200-event window is journaled once, not
+        # once per snapshot, while a LATER genuine death for the
+        # same unit (a different tick) is still recordable. Never
+        # keyed by unit alone: that would hide a real death.
+        self._deaths_refuted: set[tuple[int, int]] = set()
         # LP-13: ghost names seeded from the bus journal at start
         # (report events naming a risen ghost); the live observe
         # state refreshes them each tick. Empty until start().
@@ -771,8 +781,10 @@ class Daemon:
         # kill daemon start — the per-snapshot sweep still covers
         # new deaths.
         try:
+            refuted: list = []
             backfilled = record_missing_deaths(
-                self.store, self.state_dir / "events.jsonl")
+                self.store, self.state_dir / "events.jsonl",
+                journal=self.journal, refuted=refuted)
         except Exception as exc:  # noqa: BLE001 - best-effort backfill
             self.journal.log_event(
                 "daemon_error", f"death backfill failed: {exc}")
@@ -781,6 +793,14 @@ class Daemon:
             self.journal.log_event(
                 "deaths_backfilled",
                 f"{len(backfilled)} deaths backfilled from journal")
+            if refuted:
+                self.journal.log_event(
+                    "deaths_refuted",
+                    f"{len(refuted)} journal death(s) refuted by "
+                    f"later Store sample(s) — not recorded: "
+                    + ", ".join(
+                        f"unit {r.unit_id}@{r.death_tick}"
+                        for r in refuted))
             # Keep the per-snapshot sweep (_record_recent_deaths)
             # from redundantly re-diagnosing these: _deaths_recorded
             # is per unit id.
@@ -1938,7 +1958,6 @@ class Daemon:
             if not isinstance(uid, int) \
                     or uid in self._deaths_recorded:
                 continue
-            self._deaths_recorded.add(uid)
             ev_tick = ev.get("tick")
             ev_year = ev.get("year")
             if isinstance(ev_tick, int) and isinstance(ev_year, int):
@@ -1951,6 +1970,23 @@ class Daemon:
                 dtick = ev_tick
             else:
                 dtick = tick or 0
+            # Corroboration gate (diary GAP fix, 2026-11-30): the
+            # same shared helper as the backfill — a death for a
+            # unit with a Store sample AFTER the death tick is
+            # refuted, never recorded. The unit is deliberately
+            # NOT added to _deaths_recorded here: a later genuine
+            # death for the same unit must still record. The
+            # refusal is journaled once per (unit, tick) per run
+            # (see _deaths_refuted), never silently dropped.
+            sample_tick = refuting_sample_tick(self.store, uid, dtick)
+            if sample_tick is not None:
+                if (uid, dtick) not in self._deaths_refuted:
+                    self._deaths_refuted.add((uid, dtick))
+                    journal_refuted_death(
+                        self.journal,
+                        RefutedDeath(uid, dtick, sample_tick))
+                continue
+            self._deaths_recorded.add(uid)
             history = self.store.unit_history(uid)
             cause, ref = diagnose_death(uid, history, reports)
             self.store.record_death(dtick, uid, cause, ref)

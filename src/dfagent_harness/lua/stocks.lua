@@ -91,12 +91,32 @@ local ok, err = pcall(function()
       e.units = e.units + it:getStackSize()
     end
   end
+  -- VG-17: the game's ANY_EDIBLE_RAW category is the ground truth
+  -- for "can eat now" — it holds raw edibles only (fruit, edible
+  -- plants) and excludes rotten/forbidden items (live 2026-11-30:
+  -- all 177 stacks unforbidden/unrotten; the old food counter
+  -- read 19u of which only 2 were edible raw). Build the set
+  -- BEFORE the IN_PLAY loop so the trader filter below applies
+  -- to edible_raw exactly as to food. Prepared meals (FOOD) are
+  -- NOT in ANY_EDIBLE_RAW — the game classifies cooked food
+  -- under ANY_GOOD_FOOD — so they are counted in food below but
+  -- not here; the Python eat-now helper adds them from
+  -- items.by_type instead (see materials.eat_now_units).
+  local edible_raw_set = {}
+  for _, it in ipairs(df.global.world.items.other[df.items_other_id.ANY_EDIBLE_RAW]) do
+    edible_raw_set[it.id] = true
+  end
+  local edible_raw_units, edible_raw_stacks = 0, 0
   for _, it in ipairs(df.global.world.items.other.IN_PLAY) do
     if is_trader_held(it) then
       goto continue
     end
     local t = it:getType()
     local qty = it:getStackSize()
+    if edible_raw_set[it.id] then
+      edible_raw_units = edible_raw_units + qty
+      edible_raw_stacks = edible_raw_stacks + 1
+    end
     if t == df.item_type.BARREL and is_empty_barrel(it) then
       empty_barrels = empty_barrels + 1
     end
@@ -121,14 +141,22 @@ local ok, err = pcall(function()
     return {stacks = 0, units = 0}
   end
   local drink = get(df.item_type.DRINK)
+  -- VG-17: PLANT_GROWTH (fruit) and FOOD (prepared meals) are
+  -- food — the old sum missed 327 fruit units on the live fort
+  -- (04-22, tick 126939) while counting 17 inedible units as
+  -- food. PLANT stays in the sum (legacy: rotten/forbidden/
+  -- process-only plants still count as food_units; only
+  -- edible_raw tells the truth about what a dwarf can eat now).
   local food_units = get(df.item_type.MEAT).units
     + get(df.item_type.FISH).units + get(df.item_type.FISH_RAW).units
-    + get(df.item_type.PLANT).units + get(df.item_type.CHEESE).units
-    + get(df.item_type.EGG).units
+    + get(df.item_type.PLANT).units + get(df.item_type.PLANT_GROWTH).units
+    + get(df.item_type.CHEESE).units
+    + get(df.item_type.EGG).units + get(df.item_type.FOOD).units
   local food_stacks = get(df.item_type.MEAT).stacks
     + get(df.item_type.FISH).stacks + get(df.item_type.FISH_RAW).stacks
-    + get(df.item_type.PLANT).stacks + get(df.item_type.CHEESE).stacks
-    + get(df.item_type.EGG).stacks
+    + get(df.item_type.PLANT).stacks + get(df.item_type.PLANT_GROWTH).stacks
+    + get(df.item_type.CHEESE).stacks
+    + get(df.item_type.EGG).stacks + get(df.item_type.FOOD).stacks
   local stone_units = get(df.item_type.BOULDER).units
     + get(df.item_type.ROUGH).units + get(df.item_type.BLOCKS).units
   local items = dfh_arr()
@@ -164,6 +192,8 @@ local ok, err = pcall(function()
     stocks = {
       drink_stacks = drink.stacks, drink_units = drink.units,
       food_stacks = food_stacks, food_units = food_units,
+      edible_raw_stacks = edible_raw_stacks,
+      edible_raw_units = edible_raw_units,
       seeds_stacks = get(df.item_type.SEEDS).stacks,
       seeds_units = get(df.item_type.SEEDS).units,
       wood_stacks = get(df.item_type.WOOD).stacks,

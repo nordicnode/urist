@@ -228,26 +228,31 @@ read from the code, not remembered.
   reaction, in actions.py JOB_SPECS. The fail-fast floor is 2 distinct
   food stacks per meal (`food_stacks` in the stocks section).
 * **Cook task:** daemon.py TASK_DEFS `cook` (needs a kitchen, waits on
-  PrepareMeal). The planner queues cook x2 when food is at or below the
-  warn threshold (FOOD_WARN 15) or the critical threshold (FOOD_CRITICAL
-  5), and falls back to gathering when there is no kitchen. It also
-  suggests building a kitchen when the fort has stone and no kitchen.
+  PrepareMeal). The planner queues cook x2 when edible food (edible raw
+  + prepared meals — VG-17) is at or below the warn threshold (FOOD_WARN
+  15) or the critical threshold (FOOD_CRITICAL 5), and falls back to
+  gathering when there is no kitchen. It also suggests building a kitchen
+  when the fort has stone and no kitchen.
 * **Brew job and task:** `brew`, job type 211 CustomReaction with
   BREW_DRINK_FROM_PLANT (and the GROWTH variant), 1 brewable plant + 1
   empty barrel per job, 5 drink + 1 seed back. The planner queues brew x3
   when drink is at or below the warn threshold.
 * **Stocks collect:** stocks.lua counts drink_units, drink_stacks,
-  food_units, food_stacks, seeds, wood, stone, cloth, thread, metal bars,
-  barrels, empty barrels, bins, buckets, plus `by_material` (type and
-  material, units) and `category_stacks` (ANY_GOOD_FOOD, ANY_COOKABLE,
-  ANY_EDIBLE_RAW, ANY_DRINK, WOOD, BAR, CLOTH, SEEDS). PLANT entries in
-  by_material carry a `brewable` flag computed from the plant raw (DRINK
-  material present).
+  food_units, food_stacks, edible_raw_units, edible_raw_stacks, seeds,
+  wood, stone, cloth, thread, metal bars, barrels, empty barrels, bins,
+  buckets, plus `by_material` (type and material, units) and
+  `category_stacks` (ANY_GOOD_FOOD, ANY_COOKABLE, ANY_EDIBLE_RAW,
+  ANY_DRINK, WOOD, BAR, CLOTH, SEEDS). PLANT entries in by_material
+  carry a `brewable` flag computed from the plant raw (DRINK material
+  present). `food_*` sums MEAT + FISH + FISH_RAW + PLANT + PLANT_GROWTH
+  + CHEESE + EGG + FOOD; `edible_raw_*` counts IN_PLAY items in the
+  game's ANY_EDIBLE_RAW category (VG-17: the "can eat now" number —
+  fruit and edible plants, rotten/forbidden excluded by the game).
 * **Snapshot text:** the assembler renders "Stocks: drink 97, food 23,
-  wood 117, stone 0. brewable plants 1. empty barrels 3. food stacks N."
-  plus burn rates and days-remaining for drink, food, wood, and stone
-  from the Store's trends. The agent never computes a burn rate from a
-  single snapshot.
+  wood 117, stone 0. brewable plants 1. empty barrels 3. food stacks N.
+  edible raw N." plus burn rates and days-remaining for drink, food,
+  wood, and stone from the Store's trends. The agent never computes a
+  burn rate from a single snapshot.
 * **Catalog entries:** `brew` and `cook` both have plain-words `about`
   and `needs` text in catalog.py, built by introspection from the action
   table so they cannot drift.
@@ -255,13 +260,18 @@ read from the code, not remembered.
 ### 4.2 What is missing (verified gaps)
 
 * **The snapshot never says how many prepared meals the fort has.**
-  `food_units` and `food_stacks` count only MEAT, FISH, FISH_RAW,
+  ~~`food_units` and `food_stacks` count only MEAT, FISH, FISH_RAW,
   PLANT, CHEESE, and EGG (stocks.lua). Prepared meals (item type FOOD)
   are counted in the collect's `by_type` table and appear in its `items`
   list, and FOOD entries appear in `by_material`, but the snapshot text
   never renders them. A fort with 200 meals and 0 raw food reads as
   "food 0". The planner's cook decision is therefore blind to cooked
-  food. This is the first gap the kitchen work closes.
+  food. This is the first gap the kitchen work closes.~~ CLOSED by
+  VG-17 (2026-11-30): `food_units`/`food_stacks` now include FOOD
+  (prepared meals) and PLANT_GROWTH (fruit), the snapshot renders
+  "edible raw N", and the planner's eat-now signal is edible raw +
+  prepared meals — a fort with 200 meals and 0 raw food now reads
+  as food 200 / edible raw 0, and no cook/gather fires for it.
 * **Processed ingredients are invisible.** Flour, sugar, dye (powder),
   and milk, syrup, honey, oil (liquid) are not in `by_material` at all:
   the material breakdown only covers DRINK, FOOD, MEAT, FISH, PLANT,
@@ -896,8 +906,9 @@ Harness state verified against the repo:
   citizens), DRINK_CRITICAL 5, cook x2, brew x3),
   daemon.py TASK_DEFS (`cook`, `brew`),
   stocks.lua (food_units and food_stacks count MEAT, FISH, FISH_RAW,
-  PLANT, CHEESE, EGG only; `by_material` covers DRINK, FOOD, MEAT,
-  FISH, PLANT, SEEDS, BAR, WOOD, CLOTH, THREAD),
+  PLANT, PLANT_GROWTH, CHEESE, EGG, FOOD; edible_raw_units/stacks
+  count IN_PLAY ∩ ANY_EDIBLE_RAW — VG-17; `by_material` covers
+  DRINK, FOOD, MEAT, FISH, PLANT, SEEDS, BAR, WOOD, CLOTH, THREAD),
   assembler.py (snapshot Stocks line, burn rates, days-remaining),
   catalog.py (`brew` and `cook` entries),
   tests/fixtures/runtime-enums-0.47.05-r8.json (exactly one

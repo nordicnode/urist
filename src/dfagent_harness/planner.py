@@ -219,6 +219,18 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         "hostiles": units.get("hostiles") or [],
         "drink": stocks.get("drink_units") or 0,
         "food": stocks.get("food_units") or 0,
+        # VG-17: "food" is the legacy total — it counts inedible
+        # stock (rotten/forbidden/process-only plants) and, before
+        # the fix, missed fruit and meals entirely. No "will the
+        # dwarves go hungry" rule may key on it. "edible_raw" is
+        # stocks.lua's IN_PLAY ∩ ANY_EDIBLE_RAW count and
+        # "eat_now" is that plus prepared meals (see
+        # materials.eat_now_units); the survival rules below read
+        # eat_now. A collect predating edible_raw falls back to
+        # the legacy total, so old snapshots keep their old
+        # behavior instead of reading as starving.
+        "edible_raw": stocks.get("edible_raw_units") or 0,
+        "eat_now": _eat_now_units(stocks, items),
         "wood": stocks.get("wood_units") or 0,
         "stone": stocks.get("stone_units") or 0,
         "seeds": stocks.get("seeds_units") or 0,
@@ -310,6 +322,16 @@ def _queued_at(summary: dict[str, Any], building: dict[str, Any],
 
 def _count_jobs(summary: dict[str, Any], job_type: str) -> int:
     return sum(1 for j in summary["jobs"] if j.get("type") == job_type)
+
+
+def _eat_now_units(stocks: dict[str, Any], items: dict[str, Any]) -> int:
+    """Eat-now units for the summary: materials.eat_now_units,
+    or the legacy food total when the helper has nothing to work
+    with (no stocks section — the rules gate on has_stocks
+    anyway, so this is 0 there, never a phantom shortage)."""
+    from . import materials as _materials
+    n = _materials.eat_now_units(stocks, items)
+    return n if isinstance(n, int) else (stocks.get("food_units") or 0)
 
 
 def _brewable_plants(summary: dict[str, Any]) -> int:
@@ -657,6 +679,12 @@ def decide(state: dict[str, Any],
     has_u = s["has_units"]
     has_j = s["has_jobs"]
     has_i = s["has_items"]
+    # VG-17: the eat-now number (edible raw + prepared meals) is
+    # what the survival food rules read — never the legacy food
+    # total (see _summary). The trend rules still read the
+    # food_units burn rate; that is deliberate (see
+    # INTEGRATION-VG17.md).
+    eat_now = s["eat_now"]
 
     # -- 1. Threats (safety) -------------------------------------------
     # Military assessment (military.py): the tier and the response
@@ -735,7 +763,7 @@ def decide(state: dict[str, Any],
     _food_days = (_trends.get("food") or {}).get("days_left")
     _drink_days = (_trends.get("drink") or {}).get("days_left")
     if has_u and (s["drink"] <= DRINK_CRITICAL
-                  or s["food"] <= FOOD_CRITICAL
+                  or eat_now <= FOOD_CRITICAL
                   or (_food_days is not None and _food_days <= 7)
                   or (_drink_days is not None and _drink_days <= 7)):
         # LP-11: one brewer per Still (capped at 2) — a second
@@ -777,7 +805,7 @@ def decide(state: dict[str, Any],
             decisions.append(Decision(
                 2, "needs",
                 f"enable {_labor} on {_name}",
-                f"drink {s['drink']}u / food {s['food']}u (critical) "
+                f"drink {s['drink']}u / edible food {eat_now}u (critical) "
                 f"and only {len(_holders)} citizen(s) hold {_labor} "
                 f"(want {_want}) — {_name} lacks it",
                 "labor_toggle",
@@ -956,11 +984,11 @@ def decide(state: dict[str, Any],
             _names += f" (+{len(_citizens_present) - 3} more)"
         _why = (f"no citizen able to work ({_names} — stress "
                 f"category <= 1 or mood-insane); drink {drink}u, "
-                f"food {food}u")
+                f"edible food {eat_now}u")
         _idle_stills = [b for b in stills
                         if _queued_at(s, b, "CustomReaction") == 0]
         if (has_j and kitchen is not None
-                and food <= FOOD_CRITICAL
+                and eat_now <= FOOD_CRITICAL
                 and _count_jobs(s, "PrepareMeal") == 0):
             decisions.append(Decision(
                 1, "needs", "cook a meal (no able worker)",
@@ -986,7 +1014,7 @@ def decide(state: dict[str, Any],
         elif gather is not None:
             if (drink <= DRINK_CRITICAL
                     and _brewable_plants(s) == 0
-                    and food > FOOD_CRITICAL
+                    and eat_now > FOOD_CRITICAL
                     and kitchen is not None):
                 decisions.append(Decision(
                     1, "needs",
@@ -1118,13 +1146,17 @@ def decide(state: dict[str, Any],
 
     # -- 2b. Survival: food --------------------------------------------
     # VG-14: gated on not-_last_dwarf_insane (1d2 above), as rule 2.
-    if has_s and has_b and food <= FOOD_CRITICAL \
+    # VG-17: the level is the eat-now number (edible raw +
+    # prepared meals), not the legacy food total — a fort sitting
+    # on 300 inedible plants and 2 edible units IS in a food
+    # crisis, and a fort sitting on 329 fruit is NOT.
+    if has_s and has_b and eat_now <= FOOD_CRITICAL \
             and not _last_dwarf_insane:
         if has_j and kitchen is not None \
                 and _count_jobs(s, "PrepareMeal") == 0:
             decisions.append(Decision(
                 1, "needs", "cook a meal (food critical)",
-                f"food {food}u (critical <= {FOOD_CRITICAL}); kitchen "
+                f"edible food {eat_now}u (critical <= {FOOD_CRITICAL}); kitchen "
                 f"#{kitchen['id']} idle",
                 "queue_job",
                 {"building_id": kitchen["id"], "job": "cook",
@@ -1133,17 +1165,17 @@ def decide(state: dict[str, Any],
         elif kitchen is None and gather is not None:
             decisions.append(Decision(
                 2, "needs", "gather plants for food",
-                f"food {food}u (critical) and no kitchen — gather "
+                f"edible food {eat_now}u (critical) and no kitchen — gather "
                 f"surface shrubs for raw food now",
                 "designate_gather", {"box": list(gather)},
                 goal_key="food:gather"))
-    elif has_s and has_b and food <= food_warn \
+    elif has_s and has_b and eat_now <= food_warn \
             and not _last_dwarf_insane:
         if has_j and kitchen is not None \
                 and _count_jobs(s, "PrepareMeal") == 0:
             decisions.append(Decision(
                 3, "needs", "cook a meal (food low)",
-                f"food {food}u (warn <= {food_warn}) — top up",
+                f"edible food {eat_now}u (warn <= {food_warn}) — top up",
                 "queue_job",
                 {"building_id": kitchen["id"], "job": "cook",
                  "count": 2},

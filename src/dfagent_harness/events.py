@@ -825,9 +825,19 @@ class DiffDetector:
 
     # -- stocks -----------------------------------------------------------
     @staticmethod
-    def _stock_levels(stocks: dict[str, Any]) -> dict[str, str]:
+    def _stock_levels(stocks: dict[str, Any],
+                      items: Any = None) -> dict[str, str]:
+        # VG-17: the food level is the eat-now number (edible raw +
+        # prepared meals), not the legacy food total — a fort on
+        # 300 inedible plants is starving, a fort on 329 fruit is
+        # not. items is the state's items section (for the meals);
+        # callers without it get edible_raw alone, and a collect
+        # predating edible_raw falls back to food_units (see
+        # materials.eat_now_units).
+        from .materials import eat_now_units
         drink = stocks.get("drink_units") or 0
-        food = stocks.get("food_units") or 0
+        food = eat_now_units(stocks, items)
+        food = food if isinstance(food, int) else 0
         return {
             "drink": ("critical" if drink <= DRINK_LOW_CRITICAL
                       else "warning" if drink <= DRINK_LOW_WARN else "ok"),
@@ -840,12 +850,17 @@ class DiffDetector:
         stocks = state.get("stocks")
         if stocks is None:
             return events
-        levels = self._stock_levels(stocks)
+        from .materials import eat_now_units
+        levels = self._stock_levels(stocks, state.get("items"))
         for kind, level in levels.items():
             prev_level = self._stock_state.get(kind, "ok")
             if level != "ok" and level != prev_level:
-                units = stocks.get("drink_units" if kind == "drink"
-                                   else "food_units")
+                if kind == "drink":
+                    units = stocks.get("drink_units")
+                else:
+                    # VG-17: the event carries the eat-now number,
+                    # matching the level above.
+                    units = eat_now_units(stocks, state.get("items"))
                 act_n = self._stock_activations.get(kind, 0) + 1
                 self._stock_activations[kind] = act_n
                 events.append(make_event(

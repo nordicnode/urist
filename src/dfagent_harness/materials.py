@@ -238,6 +238,41 @@ def item_count(items: dict[str, Any], item_type: str) -> Optional[int]:
     return 0
 
 
+def eat_now_units(stocks: Any, items: Any = None) -> Optional[int]:
+    """Units a dwarf can eat right now, or None when the stocks
+    section is missing (unknown, never zero).
+
+    VG-17: the legacy ``food_units`` total counts inedible stock
+    as food (live 2026-11-30: 19u read, only 2 edible raw — 5
+    rotten, 4 forbidden, 8 process-only — while 327 units of
+    fruit sat uncounted), so no "will the dwarves go hungry"
+    decision may key on it. The eat-now number is
+    ``edible_raw_units`` — IN_PLAY items in the game's own
+    ANY_EDIBLE_RAW category, trader-filtered by stocks.lua —
+    PLUS prepared meals (FOOD items from the items section):
+    the game's category holds raw edibles only, never cooked
+    meals, but a dwarf with a meal in stock can eat now.
+    A collect predating ``edible_raw_units`` falls back to the
+    legacy ``food_units`` total (the best old data has — it
+    overcounts inedibles, but inventing a shortage from a
+    missing key would be worse); a malformed new key falls
+    back the same way. Bools are never ints here."""
+    if not isinstance(stocks, dict):
+        return None
+    raw = stocks.get("edible_raw_units")
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        try:
+            meals = item_count(items, "FOOD") \
+                if isinstance(items, dict) else 0
+        except Exception:  # noqa: BLE001 - malformed items = no meals
+            meals = 0
+        return raw + (meals or 0)
+    food = stocks.get("food_units")
+    if isinstance(food, int) and not isinstance(food, bool):
+        return food
+    return None
+
+
 def workshop_id(buildings: dict[str, Any], subtype: str) -> Optional[int]:
     """Building id of a workshop subtype (e.g. "Carpenters"), or None
     when there is none / the section is missing."""

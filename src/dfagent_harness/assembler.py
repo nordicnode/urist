@@ -379,6 +379,13 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
     food_stacks = stocks.get("food_stacks")
     if isinstance(food_stacks, int):
         head.append(f"food stacks {food_stacks}")
+    # VG-17: the eat-now number, in the head line so it survives
+    # compaction — food_units counts inedible stock (rotten /
+    # forbidden / process-only plants) and is NOT what a dwarf
+    # can eat. Only present on collects new enough to carry it.
+    edible_raw = stocks.get("edible_raw_units")
+    if isinstance(edible_raw, int) and not isinstance(edible_raw, bool):
+        head.append(f"edible raw {edible_raw}")
     lines.append("Stocks: " + (", ".join(head) if head else "none")
                  + ".")
     # Burn rates + days-remaining from the Store's trends. The

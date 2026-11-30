@@ -414,16 +414,27 @@ def build_attention(state: dict[str, Any],
     # CRITICAL 5). These need no detector — they come straight
     # from the state.
     stocks = state.get("stocks") or {}
+    # VG-17: the food number is the eat-now count (edible raw +
+    # prepared meals), not the legacy food total — a fort on 300
+    # inedible plants is starving, a fort on 329 fruit is not.
+    # A collect predating edible_raw falls back to food_units
+    # (see materials.eat_now_units).
+    from .materials import eat_now_units
     for key, label, warn, crit in (
             ("drink_units", "Drink", 20, 5),
             ("food_units", "Food", 15, 5)):
-        n = stocks.get(key)
+        if key == "food_units":
+            n = eat_now_units(stocks, state.get("items"))
+            unit_word = "edible units"
+        else:
+            n = stocks.get(key)
+            unit_word = "units"
         if not isinstance(n, int):
             continue
         if n <= crit:
             items.append({
                 "priority": 1, "kind": f"low_{label.lower()}",
-                "text": f"{label} is CRITICAL: {n} units left. "
+                "text": f"{label} is CRITICAL: {n} {unit_word} left. "
                         f"The fort will run out in days.",
                 "unit_id": None, "pos": None,
                 "at_baseline": False,
@@ -432,7 +443,7 @@ def build_attention(state: dict[str, Any],
         elif n <= warn:
             items.append({
                 "priority": 2, "kind": f"low_{label.lower()}",
-                "text": f"{label} is low: {n} units left.",
+                "text": f"{label} is low: {n} {unit_word} left.",
                 "unit_id": None, "pos": None,
                 "at_baseline": False,
                 "briefing": _briefing_for(f"low_{label.lower()}"),

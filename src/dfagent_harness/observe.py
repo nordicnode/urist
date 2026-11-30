@@ -360,11 +360,19 @@ def render_text(state: dict[str, Any]) -> str:
 
     stocks = state.get("stocks")
     if stocks:
+        # VG-17: the eat-now number rides on the Stocks line so a
+        # reader sees it without a second look — food_units counts
+        # inedible stock. Only on collects new enough to carry it.
+        edible_raw = stocks.get("edible_raw_units")
+        edible_txt = (
+            f", edible raw {edible_raw}u"
+            if isinstance(edible_raw, int)
+            and not isinstance(edible_raw, bool) else "")
         lines.append(
             f"Stocks: drink {stocks.get('drink_units')}u "
             f"({stocks.get('drink_stacks')} stacks), "
             f"food {stocks.get('food_units')}u "
-            f"({stocks.get('food_stacks')} stacks), "
+            f"({stocks.get('food_stacks')} stacks){edible_txt}, "
             f"seeds {stocks.get('seeds_units')}, "
             f"wood {stocks.get('wood_units')}, "
             f"stone {stocks.get('stone_units')}u, "

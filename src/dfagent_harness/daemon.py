@@ -335,6 +335,18 @@ class DaemonConfig:
     # Set in config.json as {"dialog_advance": false}; no CLI
     # change required (from_dict passes known fields through).
     dialog_advance: bool = True
+    # Diary kill-switch (Mikey 2026-11-30): when False, the
+    # live-loop diary write in _record_snapshot is skipped
+    # entirely — no feed build, no model call, no gap marker,
+    # no diary_error rows from the diary path. diary.md is
+    # left as-is and the read paths (diary.html serving,
+    # rebuild_diary.py) are untouched. Temporary and
+    # reversible: flipping the flag back to True (or removing
+    # it) and restarting re-enables diary writing. Default
+    # True preserves current behaviour.
+    # Set in config.json as {"diary_enabled": false}; no CLI
+    # change required (from_dict passes known fields through).
+    diary_enabled: bool = True
     backoff_s: float = 180.0
     quicksave_interval: float = 3600.0
     drink_warn: int = 20
@@ -2558,7 +2570,12 @@ class Daemon:
         # recorded Store/Journal row via the feed. On model failure
         # the day is skipped (logged, never fatal to the tick); a
         # template list is never written instead.
-        if days and isinstance(tick, int) and tick >= TICKS_PER_DAY:
+        # skipped entirely while the flag is off: no feed build,
+        # no model call, no gap marker, no diary_error rows from
+        # the diary path. The snapshot/history/events wiring
+        # above is untouched.
+        if (self.config.diary_enabled and days
+                and isinstance(tick, int) and tick >= TICKS_PER_DAY):
             try:
                 from .diary import (TICKS_PER_DAY as _TPD,
                                     build_diary_feed,

@@ -1873,8 +1873,8 @@ class GatherBoxTests(unittest.TestCase):
     min-citizen-z, and None when nothing brewable is left unmarked
     (so the planner skips gather instead of re-designating the
     same marked box). The ground level comes from
-    placement_anchor (modal building z) first and the areas'
-    surface_z second; both levels are probed and the richest box
+    placement_anchor (the ground building z) first and the areas'
+    surface_z second; all levels are probed and the richest box
     wins — the areas' surface_z alone is not trusted (live
     2026-11-29 it pinned z170 while the fort lives at z175)."""
 
@@ -2149,10 +2149,145 @@ class GatherBoxDiagTests(unittest.TestCase):
             self.assertEqual(box, (95, 95, 175, 105, 105, 175))
             self._close(daemon)
 
+    def test_dug_in_fort_probes_surface_and_returns_box(self):
+        # VG-53 (Udibendok, live 2026-12-01): the live diag row
+        # read levels=[49] with 0 shrubs and box=None while 2236
+        # shrubs stood at z50. The z49 probe is empty here and
+        # the z50 probe holds the cluster — the box must come back
+        # at z50.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(49)
+            buildings = ([{"center": [40 + i, 40, 49]}
+                          for i in range(7)]
+                         + [{"center": [40 + i, 50, 50]}
+                            for i in range(5)])
+            state = {"buildings": {"list": buildings},
+                     "units": {"citizens": [{"pos": [87, 87, 49]},
+                                            {"pos": [40, 40, 49]}]}}
+            shrubs50 = [self._shrub(50, 50, z=50), self._shrub(51, 50, z=50),
+                        self._shrub(50, 51, z=50),
+                        self._shrub(100, 100, z=50),
+                        self._shrub(101, 100, z=50),
+                        self._shrub(100, 101, z=50),
+                        self._shrub(101, 101, z=50),
+                        self._shrub(102, 100, z=50),
+                        self._shrub(100, 102, z=50),
+                        self._shrub(100, 100, z=50, marked=True),
+                        self._shrub(101, 101, z=50, marked=True)]
+
+            def _probe(client, name, params):
+                if params["z0"] == 50:
+                    return {"ok": True, "plants": shrubs50}
+                return {"ok": True, "plants": []}
+
+            with mock.patch("dfagent_harness.actions._run_helper",
+                            side_effect=_probe):
+                box = daemon._derive_gather_box(state)
+            self.assertEqual(box, (95, 95, 50, 105, 105, 50))
+            rows = self._diag_rows(tmp)
+            self.assertEqual(len(rows), 1)
+            detail = rows[0][1]
+            self.assertIn("levels=[50, 49]", detail)
+            self.assertIn("z50: ok=True total=11 unmarked=9 "
+                          "brewable_unmarked=9", detail)
+            self.assertIn("z49: ok=True total=0 unmarked=0 "
+                          "brewable_unmarked=0", detail)
+            self.assertIn("box=(95, 95, 50, 105, 105, 50)", detail)
+            self._close(daemon)
+
+
+class GroundLevelsTests(unittest.TestCase):
+    """_ground_levels (VG-53): candidate ground levels, best first.
+
+    The anchor is the ground building z (highest corroborated),
+    then the areas' surface_z, then the modal building z (the
+    dug-in level — kept so the gather probe still covers it),
+    then the max building z (a lone surface building's level).
+    """
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _dug_in_state(self):
+        # Udibendok (VG-53, live 2026-12-01): 7 buildings dug in
+        # at z49, 5 on the surface at z50.
+        buildings = ([{"center": [40 + i, 40, 49]} for i in range(7)]
+                     + [{"center": [40 + i, 50, 50]} for i in range(5)])
+        return {"buildings": {"list": buildings},
+                "units": {"citizens": [{"pos": [87, 87, 49]},
+                                       {"pos": [40, 40, 49]}]}}
+
+    def _areas(self, surface_z=49):
+        return {"surface_z": surface_z,
+                "areas": [{"kind": "surface",
+                           "bbox": {"x0": 0, "y0": 0,
+                                    "x1": 192, "y1": 192}}]}
+
+    def test_dug_in_fort_levels_start_at_surface(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            centre, levels = daemon._ground_levels(
+                self._dug_in_state(), self._areas(49))
+            # The centroid of all 12 building centres.
+            self.assertEqual(centre, (42, 44))
+            # 50 first (the surface), 49 second (the dug-in
+            # level); the areas' 49 and the max 50 dedupe.
+            self.assertEqual(levels, [50, 49])
+            self._close(daemon)
+
+    def test_surface_fort_levels_collapse_to_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = {"buildings": {"list": [
+                {"center": [97, 97, 175]},
+                {"center": [98, 98, 175]},
+                {"center": [96, 96, 175]}]},
+                     "units": {"citizens": [{"pos": [97, 97, 175]}]}}
+            centre, levels = daemon._ground_levels(
+                state, self._areas(175))
+            self.assertEqual(centre, (97, 97))
+            self.assertEqual(levels, [175])
+            self._close(daemon)
+
+    def test_no_buildings_no_citizens_falls_back_to_areas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            centre, levels = daemon._ground_levels(
+                {"units": {"citizens": []}}, self._areas(170))
+            # The areas fallback centres on the Surface bbox
+            # (0..192 -> 96, 96); the level is the areas' 170.
+            self.assertEqual(centre, (96, 96))
+            self.assertEqual(levels, [170])
+            self._close(daemon)
+
+    def test_lone_surface_building_still_listed(self):
+        # Known limitation (VG-53): one surface building cannot
+        # corroborate its level, so the anchor stays the modal
+        # (49) — but the max building z rides as a later
+        # candidate, so the gather probe still covers z50.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            buildings = ([{"center": [40 + i, 40, 49]}
+                          for i in range(7)]
+                         + [{"center": [40, 50, 50]}])
+            state = {"buildings": {"list": buildings},
+                     "units": {"citizens": [{"pos": [40, 40, 49]}]}}
+            centre, levels = daemon._ground_levels(
+                state, self._areas(49))
+            self.assertEqual(levels, [49, 50])
+            self._close(daemon)
+
 
 class DigSiteTests(unittest.TestCase):
     """_derive_dig_site (LP-10): the stair goes at the
-    placement_anchor level (modal building z), not the areas'
+    placement_anchor level (the ground building z), not the areas'
     surface_z — live 2026-11-29 the areas pinned z170 while the
     fort lives at z175, and the gate refused every dig there
     ("tile at z170 is stone, not a floor")."""
@@ -2190,6 +2325,29 @@ class DigSiteTests(unittest.TestCase):
             self.assertEqual(site["stairs"][2], 175)
             self.assertEqual(site["room"][2], 174)
             self.assertEqual(site["surface_z"], 175)
+            self._close(daemon)
+
+    def test_dug_in_fort_stair_goes_at_surface(self):
+        # VG-53 (Udibendok, live 2026-12-01): 7 buildings dug in
+        # at z49, 5 on the surface at z50, areas pinned at 49.
+        # The stair goes at the surface (50) with the room one
+        # level below (49, the dug room) — never at the modal 49
+        # with the room at 48.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(49)
+            buildings = ([{"center": [40 + i, 40, 49]}
+                          for i in range(7)]
+                         + [{"center": [40 + i, 50, 50]}
+                            for i in range(5)])
+            state = {"buildings": {"list": buildings},
+                     "units": {"citizens": [{"pos": [87, 87, 49]}]}}
+            site = daemon._derive_dig_site(state)
+            self.assertIsNotNone(site)
+            self.assertEqual(site["stairs"][2], 50)
+            self.assertEqual(site["room"][2], 49)
+            self.assertEqual(site["surface_z"], 50)
             self._close(daemon)
 
     def test_falls_back_to_areas_when_no_anchor(self):

@@ -85,8 +85,8 @@ class ServerContext:
             holder["scan"] = scan
             # The embark level from the store (2026-11-27, external
             # review Table 5 row 8) is the fallback for the surface
-            # level — since LP-10 (2026-11-29) the modal building z
-            # wins inside _surface_z, so a clear_timeline wipe
+            # level — since LP-10 (2026-11-29) the live building
+            # level wins inside _surface_z, so a clear_timeline wipe
             # cannot re-pin the surface below the fort. The
             # citizen-minimum heuristic drifts down as miners dig,
             # but the embark level never moves. A store read failure

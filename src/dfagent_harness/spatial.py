@@ -24,6 +24,7 @@ __all__ = [
     "estimate_tokens", "render_slice", "scan_blocks",
     "derive_areas", "find_path", "resolve_area", "area_summary",
     "describe_area", "area_descriptions", "render_overview",
+    "modal_building_z", "ground_building_z", "max_building_z",
 ]
 
 # -- slice ---------------------------------------------------------------
@@ -405,7 +406,7 @@ def derive_areas(state: dict[str, Any],
     ``state`` is an observe snapshot (needs the buildings, units and
     map sections; status for the tick). ``scan`` is scan_blocks().
     ``embark_z`` is the store's earliest-unit-z pin (see
-    _surface_z); it is only the fallback — the modal building z
+    _surface_z); it is only the fallback — the ground building z
     from the live state wins, so a clear_timeline wipe cannot
     re-pin the surface below the fort. Returns {"areas":
     [...], "graph": {...}, "derived_at_tick", ...}. Areas are
@@ -834,26 +835,81 @@ def render_overview(scan: dict[str, Any],
     }
 
 
-def _modal_building_z(state: dict[str, Any]) -> Optional[int]:
-    """Most common z among the buildings' centres, or None.
+def _building_z_counts(buildings: list[Any]) -> dict[int, int]:
+    """Buildings per z, from validated centres only.
 
-    The same definition placement_anchor uses (buildings sit on
-    the ground, so their modal z is the ground level) — kept as a
-    local helper because placement imports spatial (render_slice),
-    so spatial cannot import placement. Malformed centres (not a
-    3-int list) are skipped, as in placement_anchor; a bool z is
-    not a level (daemon._ground_levels validates the same way).
+    A centre counts when it is a 3-int list (a bool z is not a
+    level); anything else — a non-dict entry, a short centre, a
+    string coordinate — is skipped, never trusted. The building
+    list comes from the observe state (Lua JSON), so it is
+    untrusted input.
     """
-    buildings = ((state.get("buildings") or {}).get("list")) or []
     counts: dict[int, int] = {}
-    for b in buildings:
+    for b in buildings or []:
+        if not isinstance(b, dict):
+            continue
         c = b.get("center") or []
         if len(c) == 3 and all(isinstance(v, int)
                               and not isinstance(v, bool)
                               for v in c):
             counts[c[2]] = counts.get(c[2], 0) + 1
+    return counts
+
+
+def modal_building_z(buildings: list[Any]) -> Optional[int]:
+    """Most common z among the buildings' centres, or None.
+
+    The fort's MAIN level (where most buildings sit) — which is
+    the dug-in level on a dug-in fort, not the surface. Kept
+    because the gather probe still wants it as a candidate level
+    (daemon._ground_levels); ScoreContext.main_z is the same
+    definition computed inline in build_score_context. Never the
+    surface on its own (VG-53).
+    """
+    counts = _building_z_counts(buildings)
     if not counts:
         return None
+    return max(counts.items(), key=lambda kv: kv[1])[0]
+
+
+def max_building_z(buildings: list[Any]) -> Optional[int]:
+    """Highest z among the buildings' centres, or None.
+
+    The highest level any building sits on — the gather probe's
+    last candidate (daemon._ground_levels): a lone surface
+    building cannot corroborate its level, but its shrubs are
+    still worth probing. Never the surface on its own: a tower
+    or a hill-slope workshop sits above it.
+    """
+    counts = _building_z_counts(buildings)
+    if not counts:
+        return None
+    return max(counts)
+
+
+def ground_building_z(buildings: list[Any]) -> Optional[int]:
+    """The ground level from the buildings: the highest z with
+    corroboration, or None.
+
+    Buildings sit on the ground OR in dug rooms below it, so the
+    most common building z is the dug-in level on a dug-in fort
+    (VG-53, live on Udibendok: 7 buildings at z49 below ground,
+    5 at z50 on the surface — the modal said 49 and the gather
+    box, the farm rule and the dig site all read the wrong
+    level). The surface is the HIGHEST level the buildings
+    corroborate: a level counts when at least two buildings sit
+    on it — a lone building above the fort is a tower, a wall, or
+    one hill-slope workshop (find_sites searches surface_z + 1),
+    not a ground floor. With no corroborated level the modal is
+    the fallback (a one- or two-building fort has nothing better
+    to say); with no valid centres at all, None.
+    """
+    counts = _building_z_counts(buildings)
+    if not counts:
+        return None
+    corroborated = [z for z, n in counts.items() if n >= 2]
+    if corroborated:
+        return max(corroborated)
     return max(counts.items(), key=lambda kv: kv[1])[0]
 
 
@@ -862,15 +918,18 @@ def _surface_z(state: dict[str, Any],
                embark_z: Optional[int] = None) -> int:
     """The embark ground level.
 
-    Priority (LP-10, 2026-11-29): the modal building z first —
-    buildings sit on the ground, and the building list comes from
+    Priority (LP-10, 2026-11-29; VG-53, 2026-12-01): the ground
+    building z first — the highest corroborated building z, from
     the live observe state, so this survives a clear_timeline
-    wipe of the store's unit_history. Then ``embark_z`` (the
-    lowest citizen z at the fort's earliest sampled tick, from
-    the store — see ``Store.earliest_unit_z``): it IS the answer
-    when sampling started at embark, but after a wipe the window
-    starts mid-game and it pins whatever level a citizen happened
-    to stand on (live on Erushtathtat: 170, a miner below ground,
+    wipe of the store's unit_history. (LP-10's first draft used
+    the modal building z; VG-53 killed that definition live on
+    Udibendok, where the modal is the dug-in level z49 and the
+    surface is z50.) Then ``embark_z`` (the lowest citizen z at
+    the fort's earliest sampled tick, from the store — see
+    ``Store.earliest_unit_z``): it IS the answer when sampling
+    started at embark, but after a wipe the window starts
+    mid-game and it pins whatever level a citizen happened to
+    stand on (live on Erushtathtat: 170, a miner below ground,
     while the fort lives at 175). The modal citizen z is no
     substitute — verified live, the modal z is 180 (the hilltop
     three citizens stand on) while the embark level is 175.
@@ -884,7 +943,8 @@ def _surface_z(state: dict[str, Any],
     underground. Falls back to that heuristic when there are no
     citizen positions.
     """
-    building_z = _modal_building_z(state)
+    buildings = ((state.get("buildings") or {}).get("list")) or []
+    building_z = ground_building_z(buildings)
     if building_z is not None:
         return building_z
     if isinstance(embark_z, int) and not isinstance(embark_z, bool):

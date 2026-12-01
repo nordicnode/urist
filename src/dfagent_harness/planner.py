@@ -633,6 +633,72 @@ def _bed_sites(raw: Any) -> list[tuple[int, int, int]]:
 
 
 # ----------------------------------------------------------------------
+# Throughput step B: per-domain budgets + aging + domain tiebreak
+# (action-throughput-design.md §3 Option B).
+# ----------------------------------------------------------------------
+
+#: Explicit domain order for the decide() tiebreak. The old sort key
+#: (priority, domain) compared domains alphabetically, which ranked
+#: expansion above threat at equal priority — a P1 dig outranked a
+#: P1 threat hold. An unknown domain sorts after every known one.
+DOMAIN_RANK = {"threat": 0, "needs": 1, "production": 2,
+               "nobles": 3, "expansion": 4}
+
+#: Game ticks of deferral per effective-priority step: a decision
+#: deferred 5 ticks runs one priority step hotter, floored at 1.
+AGING_STEP_TICKS = 5
+
+
+def domain_rank(domain: Any) -> int:
+    """Rank of a decision domain for the decide() tiebreak (lower
+    runs first). Unknown or malformed domains sort last, never
+    raise — decide() must never die on a bad domain string."""
+    if not isinstance(domain, str):
+        return len(DOMAIN_RANK)
+    return DOMAIN_RANK.get(domain, len(DOMAIN_RANK))
+
+
+def effective_priority(priority: Any, ticks_deferred: Any) -> int:
+    """Priority after aging: ``priority - ticks_deferred // 5``,
+    floored at 1. Non-int inputs raise TypeError (the caller
+    passes rule priorities and journaled tick counts, both ints);
+    a negative deferral reads as 0, never as a promotion."""
+    if isinstance(priority, bool) or not isinstance(priority, int):
+        raise TypeError(
+            f"priority must be int, got {priority!r}")
+    if isinstance(ticks_deferred, bool) \
+            or not isinstance(ticks_deferred, int):
+        raise TypeError(
+            f"ticks_deferred must be int, got {ticks_deferred!r}")
+    return max(1, priority - max(0, ticks_deferred)
+               // AGING_STEP_TICKS)
+
+
+def _is_survival_decision(d: "Decision") -> bool:
+    """True when a decision spends a survival-budget slot:
+    threat P1 or needs P1/P2 (the design's survival set). Static
+    priority, not effective: aging promotes a decision inside its
+    own budget, it never moves it into the survival budget."""
+    return ((d.domain == "threat" and d.priority == 1)
+            or (d.domain == "needs"
+                and d.priority in (1, 2)))
+
+
+def _coerce_budget(value: Any, name: str) -> int:
+    """A per-tick slot budget from config: an int (or an integral
+    float, e.g. ``2.0`` from JSON), clamped at 0. Anything else —
+    a string, a bool, a fractional float, None — raises TypeError
+    instead of silently capping the tick at a nonsense number."""
+    if isinstance(value, bool):
+        raise TypeError(f"{name} must be int, got {value!r}")
+    if isinstance(value, int):
+        return max(0, value)
+    if isinstance(value, float) and value.is_integer():
+        return max(0, int(value))
+    raise TypeError(f"{name} must be int, got {value!r}")
+
+
+# ----------------------------------------------------------------------
 # Rules: decide(state, events) -> ordered decisions (pure)
 # ----------------------------------------------------------------------
 
@@ -654,7 +720,9 @@ def decide(state: dict[str, Any],
            eat_suspended: Optional[dict[int, int]] = None,
            construction_suspended: Optional[dict[int, Any]] = None,
            logged_suspended_constructions: Optional[Any] = None,
-           suspended_reachable: Optional[Any] = None
+           suspended_reachable: Optional[Any] = None,
+           deferred_first_seen: Optional[dict[str, int]] = None,
+           now_tick: Optional[int] = None
            ) -> list[Decision]:
     """Decide what to do next from one snapshot (+ recent events).
 
@@ -696,7 +764,15 @@ def decide(state: dict[str, Any],
     construction job ids a reachability probe says a path
     exists to again (VG-35b rule 1e3's resume gate) — None
     means unknown, so no resume fires.
-    Returns decisions sorted by priority.
+    ``deferred_first_seen`` is the Planner's first-seen map
+    (throughput step E: goal_key -> absolute game tick first
+    seen deferred) and ``now_tick`` the current absolute game
+    tick — together they age deferred decisions in the sort
+    (throughput step B): a decision deferred N game ticks
+    runs N // 5 priority steps hotter, floored at 1. Both
+    None means no aging — the sort is by static priority.
+    Returns decisions sorted by (effective priority, domain
+    rank), threat first at equal priority.
     """
     s = _summary(state)
     # VG-14: the ghost name for the slab route comes from the
@@ -2112,7 +2188,33 @@ def decide(state: dict[str, Any],
             decisions = [d for d in decisions
                          if d.action != "designate_gather"]
 
-    decisions.sort(key=lambda d: (d.priority, d.domain))
+    # Throughput step B: sort by (effective priority, domain
+    # rank). Aging reads the Planner's first-seen map (step E's
+    # _deferred_first_seen, keyed by goal_key): a decision
+    # deferred N game ticks runs N // 5 priority steps hotter,
+    # floored at 1 — but only inside its own domain budget
+    # (tick() spends survival and non-survival slots
+    # separately), so a stale farm plot can outrank a fresh
+    # bed, never a burning fort. The domain rank is explicit
+    # (threat first), replacing the alphabetical tiebreak that
+    # ranked expansion above threat. Malformed aging input
+    # degrades to no aging: a non-dict map, a non-int clock, or
+    # a non-int first-seen entry all read as "never deferred"
+    # for that decision — decide() never dies on the aging
+    # input.
+    _ages: dict[str, int] = {}
+    if isinstance(deferred_first_seen, dict) \
+            and isinstance(now_tick, int) \
+            and not isinstance(now_tick, bool):
+        for _key, _first in deferred_first_seen.items():
+            if not isinstance(_key, str):
+                continue
+            if isinstance(_first, int) \
+                    and not isinstance(_first, bool):
+                _ages[_key] = max(0, now_tick - _first)
+    decisions.sort(key=lambda d: (
+        effective_priority(d.priority, _ages.get(d.goal_key, 0)),
+        domain_rank(d.domain)))
     # Dedup identical actions (same act + kwargs): the drink-gather
     # and food-gather rules can both fire on the same box in one
     # tick — running designate_gather twice is a no-op re-mark, so
@@ -2656,11 +2758,18 @@ class Planner:
     """Runs :func:`decide` against live state and executes the top
     decisions through the verified action layer.
 
-    ``execute`` takes at most ``max_actions_per_tick`` decisions per
-    tick (default 2), skipping goals in backoff (a failure waits
-    ``backoff_s`` before retry) and decisions whose action is "log"
-    (recorded, not executed). The game is left paused by the action
-    layer after every action; the daemon owns unpausing.
+    Throughput step B: ``execute`` spends slots from two budgets
+    per tick — ``max_actions_per_tick`` (default 2) for survival
+    decisions (threat P1 + needs P1/P2) and
+    ``max_other_actions_per_tick`` (default 1) for everything
+    else (production, nobles, expansion, and lower-priority
+    needs/threat) — so the non-survival slot fires every tick
+    even when survival items run constantly. Effective cap is
+    the sum (3/tick). Goals in backoff are skipped (a failure
+    waits ``backoff_s`` before retry) and decisions whose action
+    is "log" are recorded, not executed. The game is left paused
+    by the action layer after every action; the daemon owns
+    unpausing.
     """
 
     def __init__(self, client: DFHackClient, journal: Journal,
@@ -2670,11 +2779,18 @@ class Planner:
                  ui_appoint: Optional[Callable[..., dict]] = None,
                  ui_stockpile: Optional[Callable[..., dict]] = None,
                  lock: Optional[threading.RLock] = None,
+                 # Throughput step B: appended last so no existing
+                 # positional arg shifts — the non-survival budget.
+                 max_other_actions_per_tick: int = 1,
                  ) -> None:
         self.client = client
         self.journal = journal
         self.backoff_s = backoff_s
-        self.max_actions_per_tick = max_actions_per_tick
+        self.max_actions_per_tick = _coerce_budget(
+            max_actions_per_tick, "max_actions_per_tick")
+        self.max_other_actions_per_tick = _coerce_budget(
+            max_other_actions_per_tick,
+            "max_other_actions_per_tick")
         self.display = display
         self._ui_appoint = ui_appoint
         self._ui_stockpile = ui_stockpile
@@ -2813,6 +2929,18 @@ class Planner:
         year = s["year"]
         records: list[dict[str, Any]] = []
         now = time.time()
+        # Throughput step B: the absolute game tick is the aging
+        # clock — computed here, before decide(), so the sort can
+        # age deferred decisions (step E already records
+        # first-seen ticks on this clock; an unparseable clock
+        # falls back to the planner tick count, best-effort ages
+        # in a degraded state — the snapshot's other tick
+        # sections degrade the same way). A reload re-bases a
+        # first-seen tick forward instead of reporting a negative
+        # age (the max(0, ...) in the sort's age map).
+        now_tick = absolute_tick_from_state(state)
+        if not isinstance(now_tick, int):
+            now_tick = self.ticks
         blocked = frozenset(
             k for k, t in self._last_failure.items()
             if now - t < self.backoff_s)
@@ -2904,7 +3032,10 @@ class Planner:
                                logged_suspended_constructions=
                                self._suspended_construction_logged,
                                suspended_reachable=
-                               suspended_reachable)
+                               suspended_reachable,
+                               deferred_first_seen=
+                               self._deferred_first_seen,
+                               now_tick=now_tick)
         except Exception as exc:  # noqa: BLE001 - planner must not die
             self.journal.log_event(
                 "planner_error", f"decide() failed: {exc}", tick=tick)
@@ -2930,7 +3061,20 @@ class Planner:
             from .survival import distress_signature
             self._distress_sig = distress_signature(_distressed(s))
             self._distress_tick = s["tick"]
-        executed = 0
+        # Throughput step B: slots are spent per budget, not from
+        # one global counter — survival (threat P1 + needs P1/P2)
+        # and everything else draw from separate budgets, so the
+        # non-survival slot fires every tick even when survival
+        # items run constantly. A failed action frees its own
+        # budget's slot exactly as before; step A pinned that a
+        # batch-verification failure does NOT free it — the
+        # provisional spend below stands.
+        spent = {"survival": 0, "other": 0}
+
+        def _spend(d: Decision) -> None:
+            spent["survival" if _is_survival_decision(d)
+                  else "other"] += 1
+
         # Throughput step A: which of this tick's act() decisions
         # share a target with another one. An interfering decision
         # verifies per-action, immediately after it runs (the old
@@ -2945,17 +3089,17 @@ class Planner:
         # Throughput step E: the deferred queue for this tick.
         # The clock is the ABSOLUTE game tick (LP-14) so ages
         # are in game ticks, the same unit as the jobs section's
-        # job ages; an unparseable clock falls back to the
-        # planner tick count (best-effort ages in a degraded
-        # state — the snapshot's other tick sections degrade
-        # the same way). A reload re-bases a first-seen tick
-        # forward instead of reporting a negative age.
-        now_tick = absolute_tick_from_state(state)
-        if not isinstance(now_tick, int):
-            now_tick = self.ticks
+        # job ages. now_tick was computed before decide()
+        # (throughput step B: the sort ages on it); a reload
+        # re-bases a first-seen tick forward instead of
+        # reporting a negative age.
         deferred_now: list[dict[str, Any]] = []
         for _idx, d in enumerate(decisions):
-            if executed >= self.max_actions_per_tick:
+            _survival = _is_survival_decision(d)
+            _bucket = "survival" if _survival else "other"
+            _budget = (self.max_actions_per_tick if _survival
+                       else self.max_other_actions_per_tick)
+            if spent[_bucket] >= _budget:
                 # Decision-log step 1: a deferred decision is a
                 # journal row, not just a return value — the
                 # pending queue the throughput design wants
@@ -2963,8 +3107,10 @@ class Planner:
                 # recorded it exists only in daemon stdout.
                 self.journal.log_decision(
                     d, tick, year, ok=None, status="deferred",
-                    result=(f"deferred: action cap reached "
-                            f"({self.max_actions_per_tick} per tick)"))
+                    result=(f"deferred: "
+                            f"{'survival' if _survival
+                              else 'non-survival'} budget cap "
+                            f"reached ({_budget} per tick)"))
                 first_seen = self._deferred_first_seen.get(d.goal_key)
                 if first_seen is None or now_tick < first_seen:
                     first_seen = now_tick
@@ -3018,7 +3164,7 @@ class Planner:
                                               status="executed")
                     records.append({**d.to_dict(), "status": "executed",
                                     "ok": True})
-                    executed += 1
+                    _spend(d)
                 except Exception as exc:  # noqa: BLE001
                     self._last_failure[d.goal_key] = now
                     self.journal.log_decision(d, tick, year, ok=False,
@@ -3035,7 +3181,7 @@ class Planner:
                     fail_reason=result if not ok else None,
                     citizens=s["citizen_list"])
                 if ok:
-                    executed += 1
+                    _spend(d)
                 continue
             started = time.monotonic()
             result = act(self.client, d.action, state=state,
@@ -3077,7 +3223,7 @@ class Planner:
                 pending_batch.append(
                     (d, result, recorded, took_ms, now,
                      len(records)))
-                executed += 1
+                _spend(d)
                 continue
             verdict = (self._verify_postcondition(d, state)
                        if result.ok else None)
@@ -3086,7 +3232,7 @@ class Planner:
                 took_ms, s["citizen_list"])
             records.append(_record)
             if effective_ok:
-                executed += 1
+                _spend(d)
         # Throughput step A: the batch collect. One paused full
         # collect for every independent ok action this tick, each
         # verified against the (tick-start state, batch-end state)

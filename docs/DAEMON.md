@@ -63,7 +63,8 @@ cd ~/workspace/df-agent-harness
 | `paused_interval` | 10.0 s | poller lite collect while paused |
 | `slow_interval` | 60.0 s | stocks + mandates cadence |
 | `planner_interval` | 30.0 s | planner tick cadence |
-| `planner_max_actions` | 2 | actions executed per tick |
+| `planner_max_actions` | 2 | survival actions executed per tick (threat P1 + needs P1/P2; throughput step B) |
+| `planner_other_actions` | 1 | non-survival actions executed per tick (all other domains; throughput step B) — effective cap is the sum, 3/tick |
 | `backoff_s` | 180.0 s | per-goal backoff after a failed action |
 | `quicksave_interval` | 3600.0 s | first quicksave 1 h after daemon start (not on tick 1) |
 | `drink_warn` / `drink_critical` | 20 / 5 | drink units |

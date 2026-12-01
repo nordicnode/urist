@@ -1537,8 +1537,9 @@ def decide(state: dict[str, Any],
             elif not brewed and brewable == 0 and gather is None:
                 # VG-53: named, not silent — drink is critical,
                 # nothing brewable is in stock, and the shrub probe
-                # found no box (late-autumn Udibendok: no unmarked
-                # brewable shrubs left to anchor one on), so no
+                # found no box (why the box is None on Udibendok in
+                # November is unpinned — no shrubs, no brewable
+                # shrubs, or a probe failure — see VG-53 §6), so no
                 # gather can run either. A log decision (journaled,
                 # never executed, never a slot — the dig-HELD shape)
                 # names the block instead of leaving the tick empty

@@ -86,17 +86,30 @@ live data:
   plot at stage 2; if one ever appears, the `(None, 3)` gate would
   skip it — flagged as a live read-back item below, not changed
   on a guess.
-- The silence on Udibendok is explained by seeds: with food 0 /
-  edible raw 0 / nothing gathered, there are no seeds of any
-  in-season crop in stock, so `best` stays None and the rule
-  correctly emits nothing. That is correct silence, not a bug —
-  and it is already test-locked (`test_no_seeds_sets_nothing` in
-  `tests/test_planner.py`). Gathering is the only supply route
-  until seeds exist, which is exactly what this track's gather
-  fallback restores. The `surface_z` fallback (dig site, else
-  farm site) works in the live shape; the only silent case left
-  is a degraded collect with neither, which is fail-closed by
-  design.
+- The silence on Udibendok is NOT explained by seeds (gate
+  correction, coordinator live verification 2026-12-01 ~20:00
+  UTC): the live snapshot still shows
+  `PLANT:MUSHROOM_HELMET_PLUMP:SEED 50` in `by_material`, and a
+  read-only dfhack-run probe of the four plots shows plot 5 at
+  z49 (underground), `construction_stage: 3`, `crop_index: -1`
+  (fallow) — a clean match for plump helmet (underground, all
+  seasons, 50 seeds on hand). The coordinator's offline
+  reconstruction of the live state fires the rule on plot 2/5
+  whenever `dig_site` is present, and it dies only when
+  `dig_site` is None. Yet the scratch journal holds ZERO farm
+  decisions in 902 rows and ZERO farm events — the rule has
+  never fired, and no backoff explains it (backoff needs a
+  failure first; there is none on record). The live blocker is
+  UNPINNED: candidates are a missing `surface_z` at
+  farm-rule evaluation time despite dig decisions forming, or
+  a live-state input the reconstruction missed. This track
+  changes nothing in the farm rule; the silence is filed as
+  open follow-up VG-54, not claimed as correct. (The
+  `test_no_seeds_sets_nothing` lock still stands for the
+  genuine no-seeds case.) The `surface_z` fallback (dig site,
+  else farm site) is correct in code; whether `surface_z` is
+  present live is part of the VG-54 follow-up, not verified
+  here.
 
 ### 4. Rule 1d2 has the same deadlock shape
 

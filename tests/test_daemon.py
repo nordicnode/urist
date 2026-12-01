@@ -5186,7 +5186,7 @@ class MenuStallTests(unittest.TestCase):
         daemon._derive_sites = lambda state: []
         daemon._derive_dig_site = lambda state: None
         daemon._derive_gather_box = lambda state: None
-        daemon._diagnose_suspended_jobs = lambda state: None
+        daemon._diagnose_suspended_jobs = lambda state, recent_events=None: None
         daemon._sweep_traps = lambda state: None
         daemon._check_goals = lambda state: None
         daemon._quicksave_if_due = lambda: None

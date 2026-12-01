@@ -107,7 +107,11 @@ YEAR_DAYS = 336
 YEAR_TICKS = YEAR_DAYS * TICKS_PER_DAY  # 403200
 DECISION_TICKS_PER_DAY = 8
 TICKS_PER_DECISION_TICK = 150
-MAX_ACTIONS_PER_TICK = 2
+# The M1 driver's per-turn action cap, recorded in the year-tier
+# run manifest for provenance. It is metadata only — the driver
+# enforces the cap (scripts/m1_driver.py MAX_ACTIONS_PER_TICK).
+# Keep the two in step: throughput D raised both 2 -> 6.
+MAX_ACTIONS_PER_TICK = 6
 YEAR_DECISION_TICKS = YEAR_DAYS * DECISION_TICKS_PER_DAY  # 2688
 
 # Measured wall clock: 97 s per in-game day on the verified 1-day

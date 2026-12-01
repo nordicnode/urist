@@ -81,7 +81,15 @@ FREEINFERENCE_DEFAULT_MODEL = "qwen3.6-35b"
 
 TICKS_PER_DAY = 1200
 DEFAULT_WINDOW = 150  # game ticks advanced per driver tick
-MAX_ACTIONS_PER_TICK = 2
+# Throughput D (2026-12-01): the driver cap is 6, not 2. The
+# driver path has no postcondition full collect (~1 s per action
+# via HTTP -> act()), so 6 actions cost ~6 s inside a tick already
+# dominated by model latency + the 3 s snapshot collect. The
+# system prompt's "At most N actions per turn" line MUST name the
+# same number — the test pins them together. The live planner's
+# cap is a separate constant (planner_max_actions) and is
+# untouched by this change.
+MAX_ACTIONS_PER_TICK = 6
 STALL_ESCALATE_TICKS = 3   # no actions -> sharper prompt
 STALL_FALLBACK_TICKS = 6   # still stalled -> run the suggestion
 MODEL_PARSE_RETRIES = 2  # bad JSON -> re-prompt in-tick, then fail
@@ -105,8 +113,9 @@ SYSTEM_PROMPT = """You are the overseer of a Dwarf Fortress fort. You know NOTHI
 HOW THIS WORKS
 - Each turn you receive an observation: the fort's state in plain words, what needs attention, and one suggested action for the single most urgent problem.
 - You reply with JSON only: {"reasoning": "<one or two sentences>", "actions": [{"action": "<name>", "kwargs": {...}, "reason": "<why, in game terms>"}]}.
-- At most 2 actions per turn. You may also reply with zero actions if nothing needs doing — but a fort always has something to do; an empty turn is suspicious.
-- You may also use a "query" action to pull detail the observation only indexes: {"action": "query", "kwargs": {"route": "/v1/column?x=97&y=97"}}. Valid query routes: /v1/slice, /v1/column, /v1/overview, /v1/areas, /v1/area/<id|name>, /v1/path, /v1/survey, /v1/sites?kind=workshop, /v1/unit/<id>, /v1/units, /v1/wiki. The result comes back in your next observation. A query does not count toward the 2-action limit, but do not query when the observation already answers the question. To find a place to build, query /v1/sites?kind=<workshop|stockpile|zone|farm_plot|furniture|trap|room>&w=N&h=N — it returns verified-free sites with their coordinates, and a failed build names a verified alternative to use instead of the blocked site. When you do not know how something works or what to do about an event, look it up in the wiki instead of guessing: {"action": "query", "kwargs": {"route": "/v1/wiki?q=how does brewing work"}}. The briefing lines in the observation already name the wiki pages for the event you are facing — read the full page with /v1/wiki/<slug> when the briefing is not enough.
+- At most 6 actions per turn. You may also reply with zero actions if nothing needs doing — but a fort always has something to do; an empty turn is suspicious.
+- Prefer bulk forms over repeated calls: one `queue_job` with `count=N` instead of N `queue_job` calls, one large `designate_dig` box instead of many small ones. The cap counts actions, not work done — a bulk call does more per slot.
+- You may also use a "query" action to pull detail the observation only indexes: {"action": "query", "kwargs": {"route": "/v1/column?x=97&y=97"}}. Valid query routes: /v1/slice, /v1/column, /v1/overview, /v1/areas, /v1/area/<id|name>, /v1/path, /v1/survey, /v1/sites?kind=workshop, /v1/unit/<id>, /v1/units, /v1/wiki. The result comes back in your next observation. A query does not count toward the 6-action limit, but do not query when the observation already answers the question. To find a place to build, query /v1/sites?kind=<workshop|stockpile|zone|farm_plot|furniture|trap|room>&w=N&h=N — it returns verified-free sites with their coordinates, and a failed build names a verified alternative to use instead of the blocked site. When you do not know how something works or what to do about an event, look it up in the wiki instead of guessing: {"action": "query", "kwargs": {"route": "/v1/wiki?q=how does brewing work"}}. The briefing lines in the observation already name the wiki pages for the event you are facing — read the full page with /v1/wiki/<slug> when the briefing is not enough.
 - The harness executes your actions through the real game and reports what happened (ok or failed, with the cause and the fix). A failed action is information, not a reason to stop: change approach next turn.
 - NEVER invent coordinates, ids, or values. Use only what the observation and the catalog give you. If a coordinate is not in the observation, ask for it with a query or use the suggested action's parameters.
 - NEVER decide the run is over. The run continues until the harness says so. You decide actions, not whether to keep playing.
@@ -182,6 +191,22 @@ def system_prompt_for(group: str | None) -> str:
     if isinstance(group, str) and group.lower() in ("c", "d"):
         return SYSTEM_PROMPT_KNOWLEDGE
     return SYSTEM_PROMPT
+
+
+def dropped_actions_note(count: int) -> str:
+    """One-line note for the next prompt's outcomes section when
+    the model proposed more actions than the per-turn cap. Names
+    the dropped count and the cap (from MAX_ACTIONS_PER_TICK, so
+    the note can never disagree with the enforced limit) and
+    tells the model to re-propose the most important ones. The
+    caller only calls this with count >= 1 (dropped non-empty)."""
+    if count == 1:
+        return ("1 action was not executed (limit "
+                f"{MAX_ACTIONS_PER_TICK} per turn); re-propose the "
+                "most important one next turn.")
+    return (f"{count} actions were not executed (limit "
+            f"{MAX_ACTIONS_PER_TICK} per turn); re-propose the "
+            "most important ones next turn.")
 
 
 def observation_text(snap: dict | None, strip: frozenset = frozenset()
@@ -812,6 +837,13 @@ class M1Driver:
         # wrong action name, a missing parameter, a verification
         # failure) instead of repeating them blind.
         self.last_action_results: list[str] = []
+        # Throughput D: when the model proposes more than the cap,
+        # the dropped tail is logged per action and this note is
+        # appended to the next prompt's outcomes section (rendered
+        # by _prompt, cleared there). Empty when nothing was
+        # dropped — the model is never told about a drop that did
+        # not happen.
+        self.dropped_action_note: str = ""
         # Run-start re-grounding text (R3-P0-3): rendered once in
         # run() from the journal/store, shown to the model only on
         # tick 1. None until _reground() runs.
@@ -1081,10 +1113,27 @@ class M1Driver:
                     "--- QUERY RESULTS (from your last turn) ---\n"
                     + "\n".join(self.query_results[-3:]))
                 self.query_results = []
-            if self.last_action_results:
+            # getattr: offline tests build the driver with __new__
+            # and never run __init__, so the note may not exist
+            # yet — it is "" (no drop) until run() sets it.
+            note = getattr(self, "dropped_action_note", "")
+            if self.last_action_results or note:
+                # Throughput D: the outcome feedback matches the
+                # cap (the last MAX_ACTIONS_PER_TICK lines, one per
+                # executed action), and the dropped-actions note
+                # rides along as an extra line so the model hears
+                # about the drop it cannot see in the outcomes.
+                # Group D strips this whole section (see the guard
+                # above), so the note never smuggles guidance into
+                # the ablated group.
+                lines = list(self.last_action_results[
+                    -MAX_ACTIONS_PER_TICK:])
+                if note:
+                    lines.append(note)
+                    self.dropped_action_note = ""
                 user_parts.append(
                     "--- LAST TURN'S ACTION OUTCOMES ---\n"
-                    + "\n".join(self.last_action_results[-4:]))
+                    + "\n".join(lines))
                 self.last_action_results = []
         if (self.stall_ticks >= STALL_ESCALATE_TICKS
                 and self._suggestion_available()):
@@ -1620,10 +1669,27 @@ class M1Driver:
             # tick_no comes from _log (the 1-based turn counter,
             # the same key the snapshot / action / model_call
             # records of this turn carry).
+            # Throughput D: the cap slices the model's list. The
+            # dropped tail is never silent: each dropped action
+            # gets its own action_dropped record (name, reason,
+            # params — the same fields the executed actions log),
+            # and the count goes into the next prompt's outcomes
+            # section as a one-line note, so the model can adapt
+            # instead of wondering why nothing happened. The
+            # model_turn record below names the executed actions
+            # only (post-cap), as before.
+            executed = real[:MAX_ACTIONS_PER_TICK]
+            dropped = real[MAX_ACTIONS_PER_TICK:]
+            for a in dropped:
+                self._log("action_dropped", name=a["action"],
+                          reason=a.get("reason", "")[:200],
+                          params=a.get("kwargs") or {})
+            if dropped:
+                self.dropped_action_note = dropped_actions_note(
+                    len(dropped))
             self._log("model_turn",
                       reasoning=reasoning[:200],
-                      actions=[a["action"]
-                               for a in real[:MAX_ACTIONS_PER_TICK]])
+                      actions=[a["action"] for a in executed])
             if not real:
                 self.stall_ticks += 1
                 self.idle_ticks += 1
@@ -1662,7 +1728,7 @@ class M1Driver:
                         self.stall_ticks = 0
             else:
                 self.stall_ticks = 0
-                for a in real[:MAX_ACTIONS_PER_TICK]:
+                for a in executed:
                     try:
                         if a["action"].startswith("task:"):
                             res = self.daemon.run_task(

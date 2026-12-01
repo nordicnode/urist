@@ -919,30 +919,121 @@ def _areas(areas: Optional[list[dict[str, Any]]],
     return "\n".join(lines), f"{len(areas)} areas"
 
 
+# Bus-event severity -> snapshot Events priority (P0 first).
+# The renderers below accept both the display shape
+# ({priority, type, text}) and the raw shapes the producers
+# emit: bus events ({severity, urgency, type, data}) and
+# journal decision rows ({decision, reason, action, ok,
+# result}). The design doc's P1 said the _history/_events
+# renderers "already exist — they are just never fed": true for
+# the section plumbing, not for the row shapes. Passing raw
+# journal/bus rows to the old renderers printed "None: <result>"
+# history lines and "[P?] <type>: " event lines with no text,
+# so the renderers normalize both shapes here instead of
+# requiring every caller to adapt.
+_SEVERITY_PRIORITY = {"critical": 0, "warning": 1,
+                      "notice": 2, "info": 3}
+_URGENCY_PRIORITY = {"immediate": 0, "soon": 1,
+                     "routine": 2, "low": 3}
+
+
+def _event_priority(event: dict[str, Any]) -> int:
+    """P0-first priority for one event row: an explicit
+    ``priority`` wins, else the bus severity, else urgency."""
+    priority = event.get("priority")
+    if isinstance(priority, int) and not isinstance(priority, bool):
+        return priority
+    severity = event.get("severity")
+    if isinstance(severity, str) and severity in _SEVERITY_PRIORITY:
+        return _SEVERITY_PRIORITY[severity]
+    urgency = event.get("urgency")
+    if isinstance(urgency, str) and urgency in _URGENCY_PRIORITY:
+        return _URGENCY_PRIORITY[urgency]
+    return 99
+
+
+def _event_text(event: dict[str, Any]) -> str:
+    """One-line text for one event row. Display rows carry
+    ``text`` directly; bus rows carry it in ``data`` (report /
+    job_cancelled events) or as structured fields (job_completed,
+    stock_low, new_arrival, mandate), which render as compact
+    ``k=v`` pairs. Nested values are skipped, not stringified —
+    a mandate's full dict lives behind /v1/journal."""
+    text = event.get("text")
+    if isinstance(text, str) and text.strip():
+        return text.strip()[:200]
+    data = event.get("data")
+    if isinstance(data, dict):
+        for key in ("text", "summary", "detail"):
+            val = data.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()[:200]
+        parts = []
+        for key, val in data.items():
+            if isinstance(val, (str, int, float, bool)) \
+                    and val is not None:
+                parts.append(f"{key}={val}")
+        if parts:
+            return ", ".join(parts)[:200]
+    return ""
+
+
 def _events(events: Optional[list[dict[str, Any]]]
             ) -> tuple[str, str]:
     if not events:
         return "Events: nothing new.", "0 events"
+    rows = [e for e in events if isinstance(e, dict)]
+    if not rows:
+        return "Events: nothing new.", "0 events"
     # P0 first (priority ascending), most recent first.
     ordered = sorted(
-        events, key=lambda e: (e.get("priority", 99),
-                               -(e.get("tick") or 0)))[:MAX_EVENTS]
+        rows, key=lambda e: (_event_priority(e),
+                             -(e.get("tick") or 0)))[:MAX_EVENTS]
     lines = ["Events (most urgent first):"]
     for e in ordered:
-        lines.append(f"  [P{e.get('priority', '?')}] "
-                     f"{e.get('type')}: {e.get('text', '')}")
+        lines.append(f"  [P{_event_priority(e)}] "
+                     f"{e.get('type')}: {_event_text(e)}")
     return "\n".join(lines), f"{len(events)} events"
+
+
+def _decision_summary(decision: dict[str, Any]) -> str:
+    """One-line name for one decision row: the display shape
+    carries ``summary``/``name``; a journal row carries the
+    short imperative in ``decision`` (and the action name as
+    the last resort)."""
+    for key in ("summary", "name", "decision", "action"):
+        val = decision.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return "?"
+
+
+def _decision_outcome(decision: dict[str, Any]) -> str:
+    """One-line outcome for one decision row: the display shape
+    carries ``outcome``; a journal row carries ``result`` (or
+    just the ok flag when no result text was recorded)."""
+    outcome = decision.get("outcome") or decision.get("result")
+    if isinstance(outcome, str) and outcome.strip():
+        return outcome.strip()
+    ok = decision.get("ok")
+    if ok is True:
+        return "ok"
+    if ok is False:
+        return "failed"
+    return "unknown"
 
 
 def _history(decisions: Optional[list[dict[str, Any]]]
              ) -> tuple[str, str]:
     if not decisions:
         return "Recent history: no decisions recorded yet.", "0"
+    rows = [d for d in decisions if isinstance(d, dict)]
+    if not rows:
+        return "Recent history: no decisions recorded yet.", "0"
     lines = ["Recent decisions (did they work?):"]
-    for d in decisions[-MAX_HISTORY:]:
-        outcome = d.get("outcome") or d.get("result") or "unknown"
-        lines.append(f"  - {d.get('summary') or d.get('name')}: "
-                     f"{outcome}")
+    for d in rows[-MAX_HISTORY:]:
+        lines.append(f"  - {_decision_summary(d)}: "
+                     f"{_decision_outcome(d)}")
     return "\n".join(lines), f"{len(decisions)} decisions"
 
 

@@ -2028,6 +2028,101 @@ class RecordSnapshotSurfaceZTests(unittest.TestCase):
             self._close(daemon)
 
 
+class RecordSnapshotHistoryEventsTests(unittest.TestCase):
+    """P1 (LLM live play): _record_snapshot passes the journal's
+    recent decisions and the bus's recent events into assemble()
+    — the History/Events sections were dead in production
+    because no caller passed them (info-delivery review L1).
+    recent_decisions() returns newest-first; the snapshot must
+    receive chronological order, because _history renders the
+    LAST two. A journal failure degrades to the old empty
+    sections, never to a dead tick."""
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def _state(self):
+        return {"status": {"year_tick": 1000, "year": 127,
+                           "season": 0, "fort_name": "Test",
+                           "population": 13},
+                "units": {"citizens": []},
+                "buildings": {"list": []}}
+
+    def _snap(self):
+        return {"text": "", "sections": {}, "tokens": 0,
+                "wire_tokens": 0, "tick": 1000, "cuts": [],
+                "suggestion": "", "cost": {}}
+
+    def test_tick_snapshot_passes_decisions_and_events(self):
+        # Newest-first, as Journal.recent_decisions returns them.
+        newest_first = [
+            {"decision": "build a farm plot", "ok": 0,
+             "result": "failed: site not free"},
+            {"decision": "queue brew x5", "ok": 1, "result": "ok"},
+            {"decision": "build a Still", "ok": 1, "result": "ok"},
+        ]
+        bus_events = [{"type": "report", "severity": "notice",
+                       "tick": 100,
+                       "data": {"text": "It has started raining."}}]
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            real_journal = daemon.journal
+            daemon.journal = mock.Mock()
+            daemon.journal.recent_decisions.return_value = \
+                list(newest_first)
+            daemon._recent_events = list(bus_events)
+            daemon.server = None
+            daemon.poller = None
+            daemon.planner = None
+            try:
+                with mock.patch(
+                        "dfagent_harness.assembler.assemble",
+                        return_value=self._snap()) as asm, \
+                        mock.patch(
+                            "dfagent_harness.assembler."
+                            "sample_daily_days",
+                            return_value=[]):
+                    daemon._record_snapshot(self._state())
+            finally:
+                daemon.journal = real_journal
+                real_journal.close()
+                daemon.store.close()
+            kwargs = asm.call_args.kwargs
+            # Chronological: oldest first, so _history's LAST-two
+            # slice shows the two most recent decisions.
+            self.assertEqual(kwargs["decisions"],
+                             list(reversed(newest_first)))
+            self.assertEqual(kwargs["events"], bus_events)
+
+    def test_journal_failure_leaves_empty_sections(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            real_journal = daemon.journal
+            daemon.journal = mock.Mock()
+            daemon.journal.recent_decisions.side_effect = \
+                Exception("journal down")
+            daemon._recent_events = []
+            daemon.server = None
+            daemon.poller = None
+            daemon.planner = None
+            try:
+                with mock.patch(
+                        "dfagent_harness.assembler.assemble",
+                        return_value=self._snap()) as asm, \
+                        mock.patch(
+                            "dfagent_harness.assembler."
+                            "sample_daily_days",
+                            return_value=[]):
+                    daemon._record_snapshot(self._state())
+            finally:
+                daemon.journal = real_journal
+                real_journal.close()
+                daemon.store.close()
+            self.assertIsNone(asm.call_args.kwargs["decisions"])
+            self.assertIsNone(asm.call_args.kwargs["events"])
+
+
 class DiaryCatchUpWiringTests(unittest.TestCase):
     """LP-8 wiring: _record_snapshot loops over every ended day
     from sample_daily_days (oldest first), deriving each day's

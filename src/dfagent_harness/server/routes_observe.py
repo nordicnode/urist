@@ -210,15 +210,38 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
         # "Trade: uncomputed" and the model never saw the buy
         # list, the depot plan, or its refusals.
         trading_cache = None
+        decisions = None
+        events = None
         if ctx.daemon is not None:
             trading_cache = getattr(ctx.daemon, "_trading_cache",
                                     None)
+            # P1 (LLM live play, info-delivery review L1): the
+            # route assembles fresh (it does not read the Store's
+            # snapshot), so like the trading cache it must pass
+            # the journal's recent decisions and the bus's recent
+            # events itself, or the model — which reads via this
+            # route — never sees the History/Events sections.
+            # Same shape as the daemon's _record_snapshot: journal
+            # rows are newest-first, _history renders the LAST
+            # two, so reverse to chronological first. A missing
+            # journal (before start) leaves the old empty
+            # sections, never a failed route.
+            journal = getattr(ctx.daemon, "journal", None)
+            if journal is not None:
+                try:
+                    decisions = list(reversed(
+                        journal.recent_decisions(limit=3)))
+                except Exception:  # noqa: BLE001 - empty history
+                    decisions = None
+            recent = getattr(ctx.daemon, "_recent_events", None)
+            events = list(recent) if recent else None
         snap = assembler.assemble(
             state, store=store, detector=detector,
             areas=(ctx.spatial_cache.get("areas") or {}).get("areas"),
             survey=ctx.spatial_cache.get("survey"),
             sites=sites, placement=placement, loops=loops,
             ghosts=ghosts, trading=trading_cache,
+            decisions=decisions, events=events,
             # The attention's vertical-distance text ("174
             # levels below the fort") needs the fort's
             # surface z — without it _where returns "" and

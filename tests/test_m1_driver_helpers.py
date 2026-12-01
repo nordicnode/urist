@@ -10,6 +10,7 @@ scripts/m1_driver.py directly.
 
 import importlib.util
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,6 +22,9 @@ _SPEC = importlib.util.spec_from_file_location(
     Path(__file__).resolve().parent.parent / "scripts" / "m1_driver.py")
 m1_driver = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(m1_driver)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+from dfagent_harness.catalog import catalog as build_catalog  # noqa: E402
 
 
 class TestDiaryDecisionText(unittest.TestCase):
@@ -1014,6 +1018,47 @@ class TestTickLoopFailureAccounting(unittest.TestCase):
         drv._advance_clock = lambda target, current: target
         self.assertEqual(self._run(drv), 0)
         self.assertEqual(daemon.tasks_run, ["brew"])
+
+
+class TestCatalogCompleteness(unittest.TestCase):
+    """P3 (LLM live play): the driver's compact catalog must
+    contain every action in ACTIONS. The old CATALOG_MAX_CHARS
+    = 20000 silently dropped eight actions from the end of the
+    alphabetically sorted list (suspend_job, set_farm_crop,
+    resume_job, queue_job, pull_lever, manager_order_remove,
+    manager_order_create, link_lever) while the prompt claimed
+    the catalog was complete (info-delivery review L3). The
+    completeness test FAILS on the old cap — under 20000 the
+    emitted catalog lacks queue_job and set_farm_crop — and the
+    measurement test pins why: the compact catalog is larger
+    than 20000. The driver is built without __init__ (which
+    reads the daemon token file); _catalog only needs
+    .catalog_text and .daemon.catalog()."""
+
+    def _driver(self):
+        drv = object.__new__(m1_driver.M1Driver)
+        drv.catalog_text = None
+        drv.daemon = SimpleNamespace(catalog=lambda: build_catalog())
+        return drv
+
+    def test_compact_catalog_contains_every_action(self):
+        drv = self._driver()
+        payload = json.loads(drv._catalog())
+        names = {a["name"] for a in payload["actions"]}
+        expected = {a["name"] for a in build_catalog()["actions"]}
+        self.assertEqual(names, expected)
+        self.assertNotIn("omitted_actions", payload)
+        self.assertIn("queue_job", names)
+        self.assertIn("set_farm_crop", names)
+
+    def test_compact_catalog_exceeds_old_cap(self):
+        # The old 20000 cap was below the compact catalog's size
+        # (27,707 chars at base f2375ba), which is why it dropped
+        # actions. If the catalog ever shrinks below 20000 this
+        # test fails and the 32000 cap choice (~4.3K headroom over
+        # today's size) must be re-measured, not silently kept.
+        drv = self._driver()
+        self.assertGreater(len(drv._catalog()), 20000)
 
 
 if __name__ == "__main__":

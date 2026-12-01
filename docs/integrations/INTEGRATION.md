@@ -319,7 +319,8 @@ Diagnosis shape:
 ```python
 {"job_id": int, "job_type": str, "reaction": str | None,
  "cause": "suspended" | "worker_gone" | "workshop_missing"
-          | "no_material" | "no_worker" | "not_taken" | "unknown",
+          | "no_material" | "no_worker" | "breaking_point"
+          | "not_taken" | "unknown",
  "detail": str,            # plain words, with the evidence
  "suggestion": str,        # what to do (catalog action named
                            # where one exists)

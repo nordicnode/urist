@@ -294,6 +294,188 @@ class TestDiagnoseMaterialAlternatives(unittest.TestCase):
         self.assertTrue(any("not in stocks" in c for c in out["checks"]))
 
 
+class TestDiagnoseBreakingPoint(unittest.TestCase):
+    """VG-49: a breaking/insane holder is a dwarf-side stall, not
+    a no-path one — the diagnoser must not blame the site."""
+
+    def _logem_state(self, **citizen_over):
+        # The live fort's shape (journal 15751): sole citizen
+        # Logem, idle, holding STONE_CRAFT, stress 100000 /
+        # category 0, wood 85 / stone 0, craftsdwarf's #22 built.
+        citizen = _citizen(id=5073, name="Logem Uzolònul",
+                           labors=["STONE_CRAFT"],
+                           stress={"level": 100000, "category": 0})
+        citizen.update(citizen_over)
+        return _state(
+            buildings=[_building(id=22, subtype="Craftsdwarfs")],
+            stocks={"stone_units": 0, "wood_units": 85},
+            citizens=[citizen])
+
+    def test_live_row_15751_is_breaking_point(self):
+        # Journal 15751 verbatim: job #5982 MakeCrafts sat
+        # unassigned 12,541 ticks, Logem idle holding STONE_CRAFT
+        # — diagnosed "most likely unreachable (no path)" while
+        # canWalkBetween to the workshop returned TRUE.
+        out = diagnose_job(_job(id=5982, type="MakeCrafts"),
+                           self._logem_state(), 12541)
+        self.assertEqual(out["cause"], "breaking_point")
+        self.assertIn("breaking point", out["detail"])
+        self.assertIn("Logem Uzolònul", out["detail"])
+        self.assertNotIn("no path", out["detail"])
+        self.assertNotIn("unreachable", out["detail"])
+        self.assertIn("Leave the job where it is", out["suggestion"])
+
+    def test_insane_mood_is_breaking_point(self):
+        # Raving (mood 6) on the 12-20 save; mood alone decides,
+        # even when the stress record reads calmer.
+        state = self._logem_state(
+            mood=6, mood_name="Raving",
+            stress={"level": 50000, "category": 2})
+        out = diagnose_job(_job(id=5982, type="MakeCrafts"),
+                           state, _old())
+        self.assertEqual(out["cause"], "breaking_point")
+        self.assertIn("insane (Raving)", out["detail"])
+
+    def test_melancholy_name_without_int_is_breaking_point(self):
+        # The mood name alone names it (no mood int on the record).
+        state = self._logem_state(mood_name="Melancholy")
+        out = diagnose_job(_job(id=5982, type="MakeCrafts"),
+                           state, _old())
+        self.assertEqual(out["cause"], "breaking_point")
+        self.assertIn("insane (Melancholy)", out["detail"])
+
+    def test_able_holder_still_not_taken(self):
+        # Category 3, sane, idle: the old verdict stands — the
+        # dwarf could take it and has not, so the site is the
+        # prime suspect.
+        state = self._logem_state(
+            stress={"level": 0, "category": 3})
+        out = diagnose_job(_job(id=5982, type="MakeCrafts"),
+                           state, _old())
+        self.assertEqual(out["cause"], "not_taken")
+        self.assertIn("unreachable", out["detail"])
+
+    def test_mixed_holders_able_one_rules(self):
+        # One breaking holder and one able idle holder: the able
+        # one should have taken it, so breaking-point does not
+        # explain the stall.
+        breaking = _citizen(id=5073, name="Logem Uzolònul",
+                            labors=["MINE"],
+                            stress={"level": 100000, "category": 0})
+        able = _citizen(id=5074, name="Able Dwarf", labors=["MINE"],
+                        stress={"level": 0, "category": 3})
+        out = diagnose_job(_job(), _state(citizens=[breaking, able]),
+                           _old())
+        self.assertEqual(out["cause"], "not_taken")
+
+    def test_unknown_stress_holder_stays_not_taken(self):
+        # No stress record at all: the diagnoser cannot attribute
+        # the stall to the dwarf — it must not invent a
+        # breaking-point verdict (this is the pre-VG-49 test shape).
+        state = _state(citizens=[_citizen(labors=["MINE"])])
+        out = diagnose_job(_job(), state, _old())
+        self.assertEqual(out["cause"], "not_taken")
+
+    def test_highly_stressed_holder_is_named_not_blamed(self):
+        # Category 1 can still work, so the verdict stays
+        # not_taken — but the stress is named as a competing
+        # hypothesis instead of being silently folded into the
+        # path claim.
+        citizen = _citizen(labors=["MINE"],
+                           stress={"level": 50000, "category": 1})
+        out = diagnose_job(_job(), _state(citizens=[citizen]), _old())
+        self.assertEqual(out["cause"], "not_taken")
+        self.assertIn("highly stressed", out["detail"])
+        self.assertIn("category 1", out["detail"])
+
+    def test_reachable_blocks_no_path(self):
+        # An able idle holder and a probed path: the cause is not
+        # in the state, so unknown — never not_taken.
+        citizen = _citizen(labors=["MINE"],
+                           stress={"level": 0, "category": 3})
+        out = diagnose_job(_job(), _state(citizens=[citizen]), _old(),
+                           reachable={1})
+        self.assertEqual(out["cause"], "unknown")
+        self.assertNotIn("unreachable", out["detail"])
+        self.assertTrue(any("probed reachable" in c
+                            for c in out["checks"]))
+
+    def test_reachable_breaking_holder_still_breaking_point(self):
+        # A probed path plus a breaking holder: the dwarf-side
+        # cause is still determined — the probe rules out the
+        # site, it does not rule out the dwarf.
+        out = diagnose_job(_job(id=5982, type="MakeCrafts"),
+                           self._logem_state(), _old(),
+                           reachable={5982})
+        self.assertEqual(out["cause"], "breaking_point")
+
+    def test_reachable_suspended_construction_notes_path(self):
+        job = _job(id=5953, type="ConstructBuilding",
+                   pos=[97, 101, 175], suspend=True)
+        state = _state(jobs=[job], buildings=[_building(
+            subtype="Craftsdwarfs", center=[97, 101, 175])])
+        out = diagnose_job(job, state, 0, reachable={5953})
+        self.assertEqual(out["cause"], "suspended")
+        self.assertIn("probed reachable", out["detail"])
+        self.assertIn("resume_job", out["suggestion"])
+
+    def test_construction_all_breaking_is_breaking_point(self):
+        # The #5953/#5977/#5983 shape: a labor-less construction
+        # on the 1-dwarf breaking fort was "unknown" — the sole
+        # citizen's state explains it.
+        job = _job(id=5953, type="ConstructBuilding",
+                   pos=[97, 101, 175])
+        citizen = _citizen(id=5073, name="Logem Uzolònul",
+                           labors=["CARPENTER"],
+                           stress={"level": 100000, "category": 0})
+        out = diagnose_job(job, _state(citizens=[citizen]), _old())
+        self.assertEqual(out["cause"], "breaking_point")
+        self.assertNotIn("unreachable", out["detail"])
+
+    def test_construction_busy_breaking_holder_stays_unknown(self):
+        # The VG-34 shape, breaking variant: the holder is BUSY
+        # on another job, so his queue is the explanation, not
+        # his stress.
+        job = _job(id=6001, type="ConstructBuilding",
+                   pos=[106, 106, 175])
+        citizen = _citizen(id=5073, name="Logem Uzolònul",
+                           idle=False,
+                           job={"type": "PickupEquipment",
+                                "id": 5754, "pos": [29, 22, 180]},
+                           labors=["CARPENTER"],
+                           stress={"level": 100000, "category": 0})
+        out = diagnose_job(job, _state(citizens=[citizen]), _old())
+        self.assertEqual(out["cause"], "unknown")
+
+    def test_cause_change_to_breaking_point_re_reports(self):
+        d = SuspendedJobDiagnoser()
+        miner = _citizen(labors=["MINE"])  # no stress: not_taken
+        d.observe(_state(tick=100, jobs=[_job()], citizens=[miner]))
+        first = d.observe(_state(tick=100 + _old(), jobs=[_job()],
+                                 citizens=[miner]))
+        self.assertEqual(first[0]["cause"], "not_taken")
+        # The same dwarf's stress record arrives (category 0):
+        # same job, new cause — re-reported.
+        breaking = _citizen(labors=["MINE"],
+                            stress={"level": 100000, "category": 0})
+        second = d.observe(_state(tick=100 + _old() + 10,
+                                  jobs=[_job()],
+                                  citizens=[breaking]))
+        self.assertEqual(len(second), 1)
+        self.assertEqual(second[0]["cause"], "breaking_point")
+
+    def test_observe_passes_reachable_through(self):
+        d = SuspendedJobDiagnoser()
+        citizen = _citizen(labors=["MINE"],
+                           stress={"level": 0, "category": 3})
+        d.observe(_state(tick=100, jobs=[_job()], citizens=[citizen]))
+        found = d.observe(_state(tick=100 + _old(), jobs=[_job()],
+                                 citizens=[citizen]),
+                          reachable={1})
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["cause"], "unknown")
+
+
 class TestDiagnoseWorkerGone(unittest.TestCase):
     def test_worker_gone(self):
         state = _state(citizens=[_citizen(id=1)])
@@ -388,6 +570,23 @@ class TestDiagnoseMalformed(unittest.TestCase):
     def test_non_str_reaction(self):
         with self.assertRaises(ValueError):
             diagnose_job(_job(reaction=7), _state(), 0)
+
+    def test_non_collection_reachable(self):
+        # A string is iterable but not a job-id collection; a
+        # dict is a mapping, not a set of ids — both raise.
+        with self.assertRaises(TypeError):
+            diagnose_job(_job(), _state(), 0, reachable="1")
+        with self.assertRaises(TypeError):
+            diagnose_job(_job(), _state(), 0, reachable={1: True})
+
+    def test_reachable_non_int_entries_skipped(self):
+        # "x" and None inside the set are not job ids — dropped,
+        # never counted (same coercion as survival's reachable).
+        citizen = _citizen(labors=["MINE"],
+                           stress={"level": 0, "category": 3})
+        out = diagnose_job(_job(), _state(citizens=[citizen]), _old(),
+                           reachable=[1, "x", None])
+        self.assertEqual(out["cause"], "unknown")
 
 
 class TestDiagnoser(unittest.TestCase):
@@ -708,6 +907,20 @@ class TestTablesGrounded(unittest.TestCase):
             want_keys = [row["stock"] for row in JOB_MATERIALS[name]]
             self.assertEqual(mine_keys, want_keys,
                              f"{name}: stocks {mine_keys} != {want_keys}")
+
+    def test_insane_moods_agree_with_planner(self):
+        """VG-49: the local insane-mood copy tracks planner's —
+        a drift here misdiagnoses an insane dwarf's stall as a
+        path problem (or vice versa)."""
+        from dfagent_harness.planner import (
+            _INSANE_MOOD_IDS,
+            _INSANE_MOOD_NAMES,
+        )
+
+        self.assertEqual(suspended_job._INSANE_MOOD_IDS,
+                         _INSANE_MOOD_IDS)
+        self.assertEqual(suspended_job._INSANE_MOOD_NAMES,
+                         _INSANE_MOOD_NAMES)
 
     def test_material_alternatives_agree_with_job_alternatives(self):
         """LP-26: _JOB_MATERIAL_ALTERNATIVES tracks

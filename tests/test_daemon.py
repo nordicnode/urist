@@ -3049,14 +3049,17 @@ class TestDialogAdvanceFailureLogging(unittest.TestCase):
 
 class _FlagClient:
     """Fake DFHack client for VG-36c trace tests: run_lua answers
-    the flag probe from ``flag`` and the save-dir probe with a
-    fixed region. ``fail_flag`` / ``fail_all`` make the matching
-    reads raise, as a dead RPC would."""
+    the flag probe from ``flag`` and the save-dir probe with
+    ``save_dir`` (a raw Lua-print string; None answers None).
+    ``fail_flag`` / ``fail_all`` make the matching reads raise,
+    as a dead RPC would."""
 
-    def __init__(self, flag=False, fail_flag=False, fail_all=False):
+    def __init__(self, flag=False, fail_flag=False, fail_all=False,
+                 save_dir="region2"):
         self.flag = flag
         self.fail_flag = fail_flag
         self.fail_all = fail_all
+        self.save_dir = save_dir
 
     def run_lua(self, code, timeout=None):
         if self.fail_all:
@@ -3066,7 +3069,7 @@ class _FlagClient:
                 raise RuntimeError("RPC down")
             return "true" if self.flag else "false"
         if "cur_savegame" in code:
-            return "region2"
+            return self.save_dir
         return ""
 
     def close(self):
@@ -3337,6 +3340,280 @@ class TestVG36cFlagTrace(unittest.TestCase):
                 self._events(daemon, "autosave_request_initial"), [])
             self._close(daemon)
 
+
+class TestVG36eSaveDirFallback(unittest.TestCase):
+    """VG-36e: the failure-path save-dir resolver falls back to
+    the last-known save dir when DF is dead, never to the bare
+    "region2". Crash-6 row 8848 carried the mtime of the stale
+    migrated region2/world.sav (1795807341.0744312), not the
+    pinned region2-00125-04-12/world.sav; the same stale mtime
+    reappeared in fall-19 row 10354 and fall-20 row 11123.
+    Offline proof bar: a failure-path sample taken while DF is
+    dead reports the pinned save's mtime (or absent if the
+    pinned save is gone), never the stale region2 mtime."""
+
+    _PINNED = "region2-00125-04-12"
+    _STALE_MTIME_NS = 1795807341074431200  # crash-6 row 8848
+    _PINNED_MTIME_NS = 1796073297000000000
+
+    def _daemon_with_saves(self, tmp, client):
+        """Daemon over a fake df dir holding BOTH saves: the
+        stale bare region2/world.sav (migrated, crash-6 mtime)
+        and the pinned region2-00125-04-12/world.sav."""
+        df_dir = Path(tmp) / "df"
+        stale = df_dir / "data" / "save" / "region2" / "world.sav"
+        stale.parent.mkdir(parents=True)
+        stale.write_bytes(b"stale")
+        os.utime(stale, ns=(self._STALE_MTIME_NS,
+                            self._STALE_MTIME_NS))
+        pinned = (df_dir / "data" / "save" / self._PINNED
+                  / "world.sav")
+        pinned.parent.mkdir(parents=True)
+        pinned.write_bytes(b"pinned")
+        os.utime(pinned, ns=(self._PINNED_MTIME_NS,
+                             self._PINNED_MTIME_NS))
+        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir)),
+                        state_dir=Path(tmp) / "state")
+        daemon.client = client
+        daemon.planner = mock.Mock()
+        daemon.planner.ticks = 3
+        return daemon, df_dir, stale, pinned
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _events(self, daemon, kind=None):
+        events = list(reversed(daemon.journal.recent_events()))
+        if kind is not None:
+            return [e for e in events if e["kind"] == kind]
+        return events
+
+    def test_alive_reports_pinned_save_not_stale_region2(self):
+        # DF alive, fort loaded from the pinned save: the
+        # snapshot stats the pinned world.sav, and the live
+        # read refreshes the last-known dir.
+        with tempfile.TemporaryDirectory() as tmp:
+            client = _FlagClient(flag=False,
+                                 save_dir=self._PINNED)
+            daemon, _df, stale, pinned = \
+                self._daemon_with_saves(tmp, client)
+            daemon._vg36c_baseline_at_start()
+            mtime, backups = daemon._vg36c_snapshot_save_dir()
+            self.assertEqual(mtime, pinned.stat().st_mtime)
+            self.assertNotEqual(mtime, stale.stat().st_mtime)
+            self.assertIn(self._PINNED, backups)
+            self.assertEqual(daemon._vg36c_save_dir, self._PINNED)
+            self._close(daemon)
+
+    def test_dead_with_baseline_reports_pinned_save(self):
+        # DF dies after the baseline: the snapshot keeps
+        # reporting the pinned save's mtime (no spurious
+        # save_dir_changed either — the dir did not move).
+        with tempfile.TemporaryDirectory() as tmp:
+            client = _FlagClient(flag=False,
+                                 save_dir=self._PINNED)
+            daemon, _df, stale, pinned = \
+                self._daemon_with_saves(tmp, client)
+            daemon._vg36c_baseline_at_start()
+            client.fail_all = True
+            mtime, backups = daemon._vg36c_snapshot_save_dir()
+            self.assertEqual(mtime, pinned.stat().st_mtime)
+            self.assertNotEqual(mtime, stale.stat().st_mtime)
+            daemon._vg36c_trace_tick(214190)
+            self.assertEqual(
+                self._events(daemon, "save_dir_changed"), [])
+            self._close(daemon)
+
+    def test_dead_with_baseline_and_pinned_save_gone_is_absent(self):
+        # DF dead and the pinned save itself destroyed (the
+        # crash-6 shape): the snapshot reports absent, not the
+        # stale region2 mtime — and the trace journals the move
+        # to absent honestly.
+        with tempfile.TemporaryDirectory() as tmp:
+            client = _FlagClient(flag=False,
+                                 save_dir=self._PINNED)
+            daemon, _df, _stale, pinned = \
+                self._daemon_with_saves(tmp, client)
+            daemon._vg36c_baseline_at_start()
+            client.fail_all = True
+            pinned.unlink()
+            mtime, _backups = daemon._vg36c_snapshot_save_dir()
+            self.assertIsNone(mtime)
+            daemon._vg36c_trace_tick(214190)
+            changed = self._events(daemon, "save_dir_changed")
+            self.assertEqual(len(changed), 1)
+            self.assertIn("absent", changed[0]["detail"])
+            self._close(daemon)
+
+    def test_dead_with_no_baseline_reports_absent_not_stale(self):
+        # The crash-6 regression, bare: DF dead before any
+        # baseline, a stale region2/world.sav on disk — the
+        # resolver has no dir to fall back to, so the snapshot
+        # is absent, never the stale mtime.
+        with tempfile.TemporaryDirectory() as tmp:
+            client = _FlagClient(fail_all=True)
+            daemon, _df, stale, _pinned = \
+                self._daemon_with_saves(tmp, client)
+            self.assertIsNone(daemon._vg36c_resolve_save_dir())
+            self.assertEqual(daemon._vg36c_snapshot_save_dir(),
+                             (None, frozenset()))
+            self.assertNotEqual(stale.stat().st_mtime, None)
+            daemon._vg36c_baseline_at_start()
+            baseline = self._events(daemon, "save_dir_baseline")
+            self.assertEqual(len(baseline), 1)
+            self.assertIn("mtime absent", baseline[0]["detail"])
+            self._close(daemon)
+
+    def test_resolve_malformed_input_table(self):
+        # Malformed-input rule: the resolver parses untrusted
+        # Lua output, so every malformed shape degrades to the
+        # last-known dir (or None), never raises, never guesses
+        # a dir the game did not name.
+        cases = [
+            # (raw Lua output, last-known, expected)
+            ("region2-00125-04-12", None, "region2-00125-04-12"),
+            ("  region2-00125-04-12  \n", None,
+             "region2-00125-04-12"),
+            ("foo\nregion2-00125-04-12", None,
+             "region2-00125-04-12"),
+            ("region2", "region2-00125-04-12", "region2"),
+            ("", "region2-00125-04-12", "region2-00125-04-12"),
+            ("   ", "region2-00125-04-12", "region2-00125-04-12"),
+            (None, "region2-00125-04-12", "region2-00125-04-12"),
+            ("notaregion", "region2-00125-04-12",
+             "region2-00125-04-12"),
+            ("REGION2", "region2-00125-04-12",
+             "region2-00125-04-12"),
+            ("region2 extra", "region2-00125-04-12",
+             "region2-00125-04-12"),
+            ("", None, None),
+            (None, None, None),
+            ("notaregion", None, None),
+        ]
+        for raw, last_known, expected in cases:
+            with self.subTest(raw=repr(raw),
+                              last_known=last_known):
+                with tempfile.TemporaryDirectory() as tmp:
+                    daemon = Daemon(
+                        config=DaemonConfig(
+                            df_dir=str(Path(tmp) / "df")),
+                        state_dir=Path(tmp) / "state")
+                    daemon.client = _FlagClient(save_dir=raw)
+                    daemon._vg36c_save_dir = last_known
+                    self.assertEqual(
+                        daemon._vg36c_resolve_save_dir(), expected)
+                    self._close(daemon)
+
+    def test_resolve_rpc_failure_falls_back_to_last_known(self):
+        # run_lua raising (dead RPC) is the crash-6 shape: the
+        # last-known dir survives, and with none known the
+        # answer is None, not "region2".
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = Daemon(
+                config=DaemonConfig(df_dir=str(Path(tmp) / "df")),
+                state_dir=Path(tmp) / "state")
+            daemon.client = _FlagClient(fail_all=True)
+            self.assertIsNone(daemon._vg36c_resolve_save_dir())
+            daemon._vg36c_save_dir = self._PINNED
+            self.assertEqual(daemon._vg36c_resolve_save_dir(),
+                             self._PINNED)
+            daemon.client = None
+            self.assertEqual(daemon._vg36c_resolve_save_dir(),
+                             self._PINNED)
+            self._close(daemon)
+
+    def _drive_failing_tick(self, daemon, focus, exc):
+        out = io.StringIO()
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True, "focus": focus}), \
+                mock.patch(
+                    "dfagent_harness.dialogs.advance",
+                    side_effect=exc), \
+                contextlib.redirect_stdout(out):
+            daemon._planner_tick()
+        return out.getvalue()
+
+    def test_failure_row_carries_pinned_mtime_when_df_dead(self):
+        # The crash-6 row 8848 shape, end to end: baseline
+        # while DF is alive, DF dies, the advance fails — the
+        # dialog_advance_failed row carries the pinned save's
+        # mtime and the flag reads unknown, never the stale
+        # region2 mtime.
+        with tempfile.TemporaryDirectory() as tmp:
+            client = _FlagClient(flag=False,
+                                 save_dir=self._PINNED)
+            daemon, _df, stale, pinned = \
+                self._daemon_with_saves(tmp, client)
+            daemon.poller = mock.Mock()
+            daemon.poller.last_state = None
+            daemon._at_depot_caravan = lambda: None
+            daemon._trading_cache = {}
+            daemon._vg36c_baseline_at_start()
+            client.fail_all = True
+            err = AdvanceStepError(
+                "is_blocking:tick_after",
+                TransportError("connection closed by server"))
+            self._drive_failing_tick(daemon, "textviewer", err)
+            events = [e for e in daemon.journal.recent_events()
+                      if e["kind"] == "dialog_advance_failed"]
+            self.assertEqual(len(events), 1, events)
+            detail = events[0]["detail"]
+            self.assertIn("flag=unknown", detail)
+            self.assertIn(
+                f"world.sav mtime={pinned.stat().st_mtime}",
+                detail)
+            self.assertNotIn(str(stale.stat().st_mtime), detail)
+            daemon.planner.tick.assert_not_called()
+            self._close(daemon)
+
+    def test_failure_row_absent_when_df_dead_with_no_baseline(self):
+        # Same failure, no baseline ever taken: the row reports
+        # the save absent even though the stale region2/world.sav
+        # sits on disk — the stale mtime must not leak in.
+        with tempfile.TemporaryDirectory() as tmp:
+            client = _FlagClient(fail_all=True)
+            daemon, _df, stale, _pinned = \
+                self._daemon_with_saves(tmp, client)
+            daemon.poller = mock.Mock()
+            daemon.poller.last_state = None
+            daemon._at_depot_caravan = lambda: None
+            daemon._trading_cache = {}
+            self._drive_failing_tick(
+                daemon, "textviewer", RuntimeError("boom"))
+            events = [e for e in daemon.journal.recent_events()
+                      if e["kind"] == "dialog_advance_failed"]
+            self.assertEqual(len(events), 1, events)
+            detail = events[0]["detail"]
+            self.assertIn("flag=unknown", detail)
+            self.assertIn("world.sav mtime=absent", detail)
+            self.assertNotIn(str(stale.stat().st_mtime), detail)
+            self._close(daemon)
+
+    def test_fort_ended_row_carries_pinned_mtime_when_df_dead(self):
+        # The fall-19/20 shape: DF dead at fort_ended time, the
+        # pinned save still on disk — the fort_ended row carries
+        # the pinned mtime, not the stale region2 one.
+        with tempfile.TemporaryDirectory() as tmp:
+            client = _FlagClient(flag=False,
+                                 save_dir=self._PINNED)
+            daemon, _df, stale, pinned = \
+                self._daemon_with_saves(tmp, client)
+            daemon._vg36c_baseline_at_start()
+            client.fail_all = True
+            fired = daemon._handle_fort_ended(
+                "export_region", "export_region", 214190)
+            self.assertTrue(fired)
+            ended = [e for e in daemon.journal.recent_events()
+                     if e["kind"] == "fort_ended"]
+            self.assertEqual(len(ended), 1, ended)
+            detail = ended[0]["detail"]
+            self.assertIn(
+                f"world.sav=present (mtime "
+                f"{pinned.stat().st_mtime})", detail)
+            self.assertNotIn(str(stale.stat().st_mtime), detail)
+            self._close(daemon)
 
 
 if __name__ == "__main__":

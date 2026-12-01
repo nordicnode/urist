@@ -850,12 +850,17 @@ class Daemon:
         # until the first successful flag read (unknown, not
         # False — a guessed False would hide a flip to True);
         # _vg36c_save_baseline is None until the first save-dir
-        # snapshot. Both live in __init__ next to the other
+        # snapshot. _vg36c_save_dir is the last-known live save
+        # dir (VG-36e): the failure-path resolver falls back to
+        # it when DF is dead, never to the bare "region2" — on a
+        # migrated install that is a stale save, not the pinned
+        # one. All three live in __init__ next to the other
         # per-daemon state, not in start(), which the offline
         # tests never call.
         self._vg36c_last_flag: Optional[bool] = None
         self._vg36c_save_baseline: Optional[
             tuple[Optional[float], frozenset[str]]] = None
+        self._vg36c_save_dir: Optional[str] = None
         # VG-36c: no-unpause dialog advance — the game tick the
         # last advance read, for the next tick's blocked
         # comparison, + the focus it was read under + when
@@ -3540,34 +3545,51 @@ class Daemon:
             return None
         return _parse_autosave_request(out)
 
-    def _vg36c_resolve_save_dir(self) -> str:
-        """Loaded region dir (e.g. ``"region2"``) from
-        ``cur_savegame.save_dir``, or ``"region2"`` when the read
-        fails. Probed fresh each call (same pattern as
-        _quicksave_if_due): a reload can move the fort to another
-        region mid-run, so a cached name would watch the wrong
-        dir. Never raises."""
-        if self.client is None:
-            return "region2"
-        try:
-            out = self.client.run_lua(
-                "print(df.global.world.cur_savegame.save_dir)")
-            name = (out or "").strip().split()[-1] if out else ""
-            if name.startswith("region"):
-                return name
-        except Exception:  # noqa: BLE001 - fall back to region2
-            pass
-        return "region2"
+    def _vg36c_resolve_save_dir(self) -> Optional[str]:
+        """Loaded region dir (e.g. ``"region2-00125-04-12"``)
+        from ``cur_savegame.save_dir``; when the read fails (DF
+        dead) the last-known dir from when DF was alive, or
+        None when no dir was ever read. VG-36e: NEVER the bare
+        ``"region2"`` — crash-6 journal row 8848 carried the
+        mtime of the stale migrated ``region2/world.sav``
+        (1795807341.0744312), not the pinned save's, because
+        this resolver fell back to "region2" when run_lua
+        raised; the same stale mtime reappeared in fall-19 row
+        10354 and fall-20 row 11123. On a migrated install
+        "region2" is that stale save; on a fresh install it is
+        nothing. Either way a guessed dir makes the failure-row
+        mtime describe the wrong save, so an unknown dir reads
+        as None and the snapshot reports absent. Probed fresh
+        each call (same pattern as _quicksave_if_due): a reload
+        can move the fort to another region mid-run, so a
+        cached name would watch the wrong dir. A successful
+        live read refreshes the last-known dir. Never raises."""
+        if self.client is not None:
+            try:
+                out = self.client.run_lua(
+                    "print(df.global.world.cur_savegame.save_dir)")
+                tokens = (out or "").strip().split()
+                name = tokens[-1] if tokens else ""
+                if name.startswith("region"):
+                    self._vg36c_save_dir = name
+                    return name
+            except Exception:  # noqa: BLE001 - fall to last-known
+                pass
+        return self._vg36c_save_dir
 
     def _vg36c_snapshot_save_dir(
             self) -> tuple[Optional[float], frozenset[str]]:
         """``(world.sav mtime, dated backup dir names)`` for the
-        loaded region. The mtime is None when world.sav is absent.
+        loaded region. The mtime is None when world.sav is absent
+        — or when no save dir is known at all (DF dead and no
+        baseline: VG-36e, never the stale bare-region2 mtime).
         Stat calls only, no walks beyond the save_root.iterdir()
         pattern _quicksave_if_due already uses. Never raises: an
         unreadable save dir is an unknown snapshot."""
         try:
             save_dir = self._vg36c_resolve_save_dir()
+            if save_dir is None:
+                return None, frozenset()
             save_root = self.df_dir / "data" / "save"
             save_path = save_root / save_dir / "world.sav"
             mtime = (save_path.stat().st_mtime

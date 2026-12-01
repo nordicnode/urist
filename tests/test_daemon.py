@@ -2327,6 +2327,167 @@ class DiaryCatchUpWiringTests(unittest.TestCase):
             self._close(daemon)
 
 
+class TestDiaryEnabledKillSwitch(unittest.TestCase):
+    """Diary kill-switch (Mikey 2026-11-30): config
+    diary_enabled=False skips the whole _record_snapshot diary
+    block — no feed build, no model call, no gap marker, no
+    diary_error rows from the diary path — while the rest of
+    the tick (snapshot/history/events wiring) runs on. True
+    (the default) writes as before."""
+
+    def _daemon(self, tmp, **cfg_kw):
+        cfg = DaemonConfig(**cfg_kw)
+        daemon = Daemon(config=cfg, state_dir=Path(tmp))
+        daemon.server = None
+        daemon.poller = None
+        daemon.planner = None
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _state(self, year_tick=2400):
+        return {"status": {"year_tick": year_tick, "year": 1,
+                           "season": 0, "fort_name": "Test",
+                           "population": 1},
+                "units": {"citizens": []},
+                "buildings": {"list": []},
+                "stocks": {"drink_units": 26, "food_units": 19,
+                           "wood_units": 85, "stone_units": 0}}
+
+    def _snap(self):
+        return {"text": "", "sections": {}, "tokens": 0,
+                "wire_tokens": 0, "tick": 405600, "cuts": [],
+                "suggestion": "", "cost": {}}
+
+    def _diary_mocks(self):
+        """Every diary touch as a tripwire: if the block runs
+        at all with the flag off, the AssertionError is caught
+        by the per-day handler and journaled as diary_error —
+        so both the call assertion and the diary_error
+        assertion below fail, with the raising site named."""
+        def _tripwire(*args, **kwargs):
+            raise AssertionError(
+                "diary path must not run with diary_enabled=False")
+        names = ("build_diary_feed", "feed_is_writable",
+                 "merge_driver_record", "write_ai_entry",
+                 "write_gap_marker", "feed_gap_detail")
+        patches = [mock.patch(
+            f"dfagent_harness.diary.{name}",
+            side_effect=_tripwire) for name in names]
+        patches.append(mock.patch(
+            "dfagent_harness.freeinference.FreeInferenceClient",
+            side_effect=_tripwire))
+        return patches
+
+    def _events(self, daemon):
+        return [(e["kind"], e["detail"])
+                for e in daemon.journal.recent_events()]
+
+    def test_config_round_trip(self):
+        cfg = DaemonConfig.from_dict({"diary_enabled": False})
+        self.assertFalse(cfg.diary_enabled)
+        self.assertTrue(DaemonConfig().diary_enabled)
+        self.assertFalse(
+            DaemonConfig(diary_enabled=False).to_dict()
+            ["diary_enabled"])
+        self.assertTrue(DaemonConfig().to_dict()["diary_enabled"])
+        # Unknown fields are still ignored, not an error.
+        cfg = DaemonConfig.from_dict(
+            {"diary_enabled": False, "bogus_field": 1})
+        self.assertFalse(cfg.diary_enabled)
+        self.assertFalse(hasattr(cfg, "bogus_field"))
+        with tempfile.TemporaryDirectory() as tmp:
+            save_config(Path(tmp), cfg)
+            self.assertFalse(
+                load_config(Path(tmp)).diary_enabled)
+
+    def test_flag_off_skips_whole_diary_block(self):
+        # Steady state: one new day sampled, so the day that
+        # just ended is due a write — with the flag on.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, diary_enabled=False)
+            patches = self._diary_mocks()
+            with mock.patch("dfagent_harness.assembler.assemble",
+                            return_value=self._snap()), \
+                    mock.patch(
+                        "dfagent_harness.assembler."
+                        "sample_daily_days",
+                        return_value=[403200]), \
+                    contextlib.ExitStack() as stack:
+                mocks = [stack.enter_context(p)
+                         for p in patches]
+                daemon._record_snapshot(self._state())
+            for m in mocks:
+                m.assert_not_called()
+            diary_errors = [d for k, d in self._events(daemon)
+                            if k == "diary_error"]
+            self.assertEqual(diary_errors, [])
+            # No diary.md was created in the state dir.
+            self.assertFalse((Path(tmp) / "diary.md").exists())
+            # The rest of the tick still ran: the snapshot
+            # event is journaled.
+            kinds = [k for k, _ in self._events(daemon)]
+            self.assertIn("snapshot", kinds)
+            self._close(daemon)
+
+    def test_flag_off_skips_catch_up_days_too(self):
+        # A catch-up crossing several boundaries must skip
+        # every ended day, not just the first.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, diary_enabled=False)
+            patches = self._diary_mocks()
+            with mock.patch("dfagent_harness.assembler.assemble",
+                            return_value=self._snap()), \
+                    mock.patch(
+                        "dfagent_harness.assembler."
+                        "sample_daily_days",
+                        return_value=[402000, 403200, 404400,
+                                      405600]), \
+                    contextlib.ExitStack() as stack:
+                mocks = [stack.enter_context(p)
+                         for p in patches]
+                daemon._record_snapshot(self._state())
+            for m in mocks:
+                m.assert_not_called()
+            diary_errors = [d for k, d in self._events(daemon)
+                            if k == "diary_error"]
+            self.assertEqual(diary_errors, [])
+            self.assertFalse((Path(tmp) / "diary.md").exists())
+            self._close(daemon)
+
+    def test_flag_on_writes_as_before(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, diary_enabled=True)
+            with mock.patch("dfagent_harness.assembler.assemble",
+                            return_value=self._snap()), \
+                    mock.patch(
+                        "dfagent_harness.assembler."
+                        "sample_daily_days",
+                        return_value=[403200]), \
+                    mock.patch(
+                        "dfagent_harness.diary.build_diary_feed",
+                        return_value={"summary": {}}), \
+                    mock.patch(
+                        "dfagent_harness.diary.feed_is_writable",
+                        return_value=(True, "ok")), \
+                    mock.patch(
+                        "dfagent_harness.diary."
+                        "merge_driver_record"), \
+                    mock.patch(
+                        "dfagent_harness.diary.write_ai_entry"
+                        ) as write, \
+                    mock.patch(
+                        "dfagent_harness.freeinference."
+                        "FreeInferenceClient",
+                        return_value=mock.Mock()) as client:
+                daemon._record_snapshot(self._state())
+            self.assertEqual(write.call_count, 1)
+            self.assertEqual(client.call_count, 1)
+            self._close(daemon)
+
+
 class TickTimingTests(unittest.TestCase):
     """R2-8 tick timing: the "tick done" line carries the
     end-to-end tick time and the daemon RSS, and an unreadable

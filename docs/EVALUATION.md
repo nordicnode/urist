@@ -103,7 +103,9 @@ The manifest fields that are null for legacy logs need the driver
 (m1_driver.py, track 4) to emit them. This spec is the handoff;
 do not implement it in evaluation files:
 - A `model_call` record per model call attempt: `prompt_tokens`,
-  `completion_tokens`, `latency_s`, `model`, `temperature`. The
+  `completion_tokens`, `latency_s`, `model`, `temperature`, and
+  `tick_no` (the 1-based turn counter `_log` stamps on every
+  record — the call joins to the tick that made it). The
   Free Pi client currently discards the response `usage` field;
   either keep it (if the API returns it, UNVERIFIED at the API
   level) or count tokens locally from prompt/reply text.
@@ -146,6 +148,16 @@ do not implement it in evaluation files:
   `eval_run.py baselines --kind noop|scripted --allow-live`
   now runs one baseline (S0, day tier) and records it, instead
   of failing with BLOCKED.
+- A `model_turn` record per model turn (decision-log design §4.2,
+  step 4): `reasoning` (the model's overall reasoning for the
+  turn, truncated to 200 chars, `""` when the model gave none)
+  and `actions` (the names of the actions the turn attempted,
+  post-cap). Its `tick_no` is the same turn counter the turn's
+  snapshot / `model_call` / action records carry, so
+  `parse_run_log` joins each call's tokens to its tick
+  (`model_calls_by_tick`) and each turn's reasoning to its
+  actions (`model_turn_by_tick`). Offline tests only so far;
+  live proof is the coordinator's M1 run after merge.
 
 ## Why this is a benchmark worth building
 
@@ -184,8 +196,11 @@ must not be presented as benchmark results.
 
 **What a run log records (logs/m1-*.jsonl).** run_start (days,
 window, model, mock), start_tick, snapshot (tick_no, suggestion,
-text), action (name, ok, params, reason, model_reason, phrase),
-model_failure, clock_advance, diary_citizens, wealth, diary,
+text), model_call (tick_no, model, prompt_tokens,
+completion_tokens, cached_tokens, latency_s, temperature),
+model_turn (tick_no, reasoning, actions), action (name, ok, params,
+reason, model_reason, phrase), model_failure, clock_advance,
+diary_citizens, wealth, diary,
 run_end (reason, tick, actions_taken, idle_ticks).
 
 **What a run log does NOT record.** Token counts (prompt or

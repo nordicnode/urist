@@ -1606,6 +1606,24 @@ class M1Driver:
                         f"{route} -> ERROR {exc}"[:500])
                     self._log("query", route=route,
                               error=str(exc)[:300])
+            # The decision-log window's per-turn record (decision-log
+            # design §4.2, step 4): one row per model turn carrying
+            # the model's overall reasoning plus the names of the
+            # actions this turn attempted (post-cap — what was
+            # actually executed, not what was proposed). The
+            # per-action model_reason survives on the action
+            # records; the top-level reasoning was discarded on
+            # action ticks before this. A turn with no reasoning
+            # logs "" — never an invented one. Idle turns get the
+            # same record with no actions, so the log has a
+            # reasoning value on EVERY model turn. The record's
+            # tick_no comes from _log (the 1-based turn counter,
+            # the same key the snapshot / action / model_call
+            # records of this turn carry).
+            self._log("model_turn",
+                      reasoning=reasoning[:200],
+                      actions=[a["action"]
+                               for a in real[:MAX_ACTIONS_PER_TICK]])
             if not real:
                 self.stall_ticks += 1
                 self.idle_ticks += 1

@@ -1750,8 +1750,13 @@ class Daemon:
         self._sites_cache_at = time.monotonic()
         # R2-3: diagnose suspended/stuck jobs from this tick's full
         # paused collect, before the planner decides (see
-        # _diagnose_suspended_jobs).
-        self._diagnose_suspended_jobs(state)
+        # _diagnose_suspended_jobs). The bus-event window goes
+        # with it (VG-35b): a job_cancelled naming a Construct
+        # Building job is the signal that a vanished suspended
+        # construction was cancelled, and it may have arrived on
+        # an earlier tick than the job's disappearance.
+        self._diagnose_suspended_jobs(state,
+                                      list(self._recent_events))
         # R2-13: trap maintenance sweep from the same collect (see
         # _sweep_traps). buildings.lua now emits trap_type, but
         # not loaded / jammed / contents / prisoner, so
@@ -4538,7 +4543,10 @@ class Daemon:
             self.journal.log_event(
                 "watcher_gap", report.get("detail", ""))
 
-    def _diagnose_suspended_jobs(self, state: dict[str, Any]) -> None:
+    def _diagnose_suspended_jobs(self, state: dict[str, Any],
+                                 recent_events: Optional[
+                                     list[dict[str, Any]]] = None
+                                 ) -> None:
         """Diagnose suspended/stuck jobs from a full state (R2-3).
 
         observe() returns only new or changed diagnoses, so a stuck
@@ -4547,16 +4555,179 @@ class Daemon:
         auto-cancel): it names the cause and the fix, and the model
         decides. A diagnosis failure must not skip the tick — log
         it and let the planner decide from the state as collected.
+
+        VG-35b: a suspended ConstructBuilding job is journaled
+        under its own kind, ``construction_suspended`` (job id,
+        building id, position, cause in the detail — not only as
+        a one-off ``job_stuck`` diagnosis), and its ending is
+        journaled too: ``construction_suspended_cleared`` when
+        the flag clears or the job completes, and
+        ``construction_suspended_aborted`` when the job is
+        cancelled. The abort signal is the bus ``job_cancelled``
+        text naming the Construct Building job (audit §4.2: the
+        game-side cancel reads "Logem cancels Construct
+        Building"); without a cancel text, a vanished job with
+        the building still standing reads as completed (the
+        ``_wait_construction`` convention: job gone + building
+        remains = done), and a vanished job with no building at
+        its position reads as cancelled/deconstructed.
+        ``recent_events`` is the daemon's bus-event window (the
+        last 200, as passed to planner.tick) — the cancel
+        announcement and the job's disappearance may land on
+        different ticks, so the window, not one tick, is the
+        signal source.
         """
         try:
             for diagnosis in self._suspended_jobs.observe(state):
-                self.journal.log_event(
-                    "job_stuck", diagnosis["detail"],
-                    tick=state["status"]["year_tick"])
+                if (diagnosis.get("job_type") == "ConstructBuilding"
+                        and diagnosis.get("cause") == "suspended"):
+                    self.journal.log_event(
+                        "construction_suspended",
+                        diagnosis["detail"],
+                        tick=state["status"]["year_tick"])
+                else:
+                    self.journal.log_event(
+                        "job_stuck", diagnosis["detail"],
+                        tick=state["status"]["year_tick"])
+            for clearance in self._suspended_jobs \
+                    .suspended_construction_clearances():
+                self._journal_construction_clearance(
+                    state, clearance, recent_events)
         except Exception as exc:  # noqa: BLE001 - diagnosis is
             # advisory; a bad state must not end the tick.
             print(f"dfh planner: suspended-job diagnosis failed: "
                   f"{exc}", flush=True)
+
+    def _journal_construction_clearance(
+            self, state: dict[str, Any], clearance: dict[str, Any],
+            recent_events: Optional[list[dict[str, Any]]] = None
+            ) -> None:
+        """Journal one suspended-construction clearance (VG-35b).
+
+        ``clearance`` is a SuspendedJobDiagnoser record
+        (``suspended_construction_clearances``): job id, building
+        id, pos, first tick seen suspended, outcome ``resumed``
+        (flag cleared, job still listed) or ``gone`` (job left
+        the list). A ``gone`` clearance is disambiguated here:
+        a bus ``job_cancelled`` naming the Construct Building
+        job is an abort (the #5953 shape — the dwarf cancelled
+        it, so the workshop needs a NEW construction job); a
+        building still standing at the job's position with no
+        cancel text is a completion; no building at the position
+        is a cancel/deconstruct. Never raises: a clearance the
+        journal cannot write is a lost row, not a dead tick.
+        """
+        try:
+            job_id = clearance.get("job_id")
+            building_id = clearance.get("building_id")
+            pos = clearance.get("pos")
+            first_tick = clearance.get("first_tick")
+            tick = clearance.get("tick")
+            outcome = clearance.get("outcome")
+            building_txt = (f"workshop building {building_id}"
+                            if isinstance(building_id, int)
+                            and not isinstance(building_id, bool)
+                            else "workshop building unknown")
+            if outcome == "resumed":
+                worker_id = clearance.get("worker_id")
+                worker_txt = (f"worker unit {worker_id} on it"
+                              if isinstance(worker_id, int)
+                              and not isinstance(worker_id, bool)
+                              else "no worker on it yet")
+                self.journal.log_event(
+                    "construction_suspended_cleared",
+                    f"Construction job {job_id} at {pos} "
+                    f"({building_txt}): suspension cleared at tick "
+                    f"{tick} (first seen suspended tick "
+                    f"{first_tick}) — the flag is clear, "
+                    f"{worker_txt}; the construction can be worked "
+                    f"again.", tick=tick)
+                return
+            # Outcome "gone": the job left the jobs list.
+            cancel_text = self._construction_cancel_text(
+                recent_events)
+            if cancel_text is not None:
+                self.journal.log_event(
+                    "construction_suspended_aborted",
+                    f"Construction job {job_id} at {pos} "
+                    f"({building_txt}): job gone — cancelled: "
+                    f"{cancel_text!r} (first seen suspended tick "
+                    f"{first_tick}). The workshop needs a NEW "
+                    f"construction job; nothing in the loop "
+                    f"re-queues it.", tick=tick)
+                return
+            if self._workshop_at_pos(state, pos) is not None:
+                self.journal.log_event(
+                    "construction_suspended_cleared",
+                    f"Construction job {job_id} at {pos} "
+                    f"({building_txt}): job gone, building stands "
+                    f"— completed (no cancel announcement seen; "
+                    f"treated as completed per _wait_construction: "
+                    f"job gone + building remains = done). First "
+                    f"seen suspended tick {first_tick}.", tick=tick)
+                return
+            self.journal.log_event(
+                "construction_suspended_aborted",
+                f"Construction job {job_id} at {pos} "
+                f"({building_txt}): job gone and no building "
+                f"stands at its position — cancelled or "
+                f"deconstructed (no cancel announcement seen). "
+                f"First seen suspended tick {first_tick}.",
+                tick=tick)
+        except Exception as exc:  # noqa: BLE001 - a clearance
+            # the journal cannot write is a lost row, not a dead
+            # tick.
+            print(f"dfh planner: construction clearance journal "
+                  f"failed: {exc}", flush=True)
+
+    @staticmethod
+    def _construction_cancel_text(
+            recent_events: Optional[list[dict[str, Any]]]
+            ) -> Optional[str]:
+        """The most recent bus job_cancelled text naming a
+        Construct Building job, or None.
+
+        The game-side cancel reads "Logem cancels Construct
+        Building" (audit §4.2, events.jsonl seq 13326) — the
+        text names the job type, so "construct building" (not
+        bare "cancels") is the match: a "cancels Construct
+        Slab" must not abort a workshop's clearance. The bus
+        event's text lives in ``data.text`` (make_event)."""
+        if not isinstance(recent_events, list):
+            return None
+        for event in reversed(recent_events):
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") != "job_cancelled":
+                continue
+            data = event.get("data")
+            text = data.get("text") \
+                if isinstance(data, dict) else None
+            if isinstance(text, str) \
+                    and "construct building" in text.lower():
+                return text
+        return None
+
+    @staticmethod
+    def _workshop_at_pos(state: dict[str, Any],
+                         pos: Any) -> Optional[dict[str, Any]]:
+        """The Workshop building whose center is pos, or None.
+
+        The same center match survival.pending_workshop_
+        constructions uses (delegated to survival's one
+        implementation, not re-implemented here): a building
+        standing at the job's position means the job's
+        disappearance was a completion, not a cancellation."""
+        buildings = state.get("buildings") or {}
+        records = buildings.get("list") \
+            if isinstance(buildings, dict) else None
+        if not isinstance(records, list):
+            return None
+        # Deferred import (the survival module is imported
+        # lazily elsewhere in this file for the same reason):
+        # the center match lives in exactly one place.
+        from .survival import _workshop_at_center
+        return _workshop_at_center(records, pos)
 
     def _sweep_traps(self, state: dict[str, Any]) -> None:
         """Trap maintenance sweep from a full state (R2-13).

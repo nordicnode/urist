@@ -747,6 +747,59 @@ def _as_job_id_set(value: Any) -> set[int]:
     return set()
 
 
+def _workshop_centers(buildings: Any) -> set[tuple[int, int, int]]:
+    """The centers of the Workshop buildings in the list.
+
+    A malformed buildings section reads as no workshops: the
+    callers stay silent on unknown state, never suspend or gate
+    on it."""
+    centers: set[tuple[int, int, int]] = set()
+    if isinstance(buildings, list):
+        for building in buildings:
+            if not isinstance(building, dict):
+                continue
+            if building.get("type") != "Workshop":
+                continue
+            center = building.get("center")
+            if (isinstance(center, (list, tuple))
+                    and len(center) == 3
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool)
+                            for v in center)):
+                centers.add((center[0], center[1], center[2]))
+    return centers
+
+
+def _workshop_at_center(buildings: Any,
+                        pos: Any) -> Optional[dict[str, Any]]:
+    """The Workshop building whose center is pos, or None.
+
+    The building a construction job belongs to, for the
+    journal row and the blocked decision to name. A job at no
+    workshop center is an orphan: None, never a guessed
+    building."""
+    if (not isinstance(pos, (list, tuple)) or len(pos) != 3
+            or not all(isinstance(v, int)
+                       and not isinstance(v, bool) for v in pos)):
+        return None
+    if not isinstance(buildings, list):
+        return None
+    for building in buildings:
+        if not isinstance(building, dict):
+            continue
+        if building.get("type") != "Workshop":
+            continue
+        center = building.get("center")
+        if (isinstance(center, (list, tuple))
+                and len(center) == 3
+                and all(isinstance(v, int)
+                        and not isinstance(v, bool) for v in center)
+                and (center[0], center[1], center[2])
+                == (pos[0], pos[1], pos[2])):
+            return building
+    return None
+
+
 def pending_workshop_constructions(
         citizens: Any, jobs: Any, buildings: Any
         ) -> list[dict[str, Any]]:
@@ -764,21 +817,7 @@ def pending_workshop_constructions(
     """
     if not isinstance(citizens, list):
         return []
-    workshop_centers: set[tuple[int, int, int]] = set()
-    if isinstance(buildings, list):
-        for building in buildings:
-            if not isinstance(building, dict):
-                continue
-            if building.get("type") != "Workshop":
-                continue
-            center = building.get("center")
-            if (isinstance(center, (list, tuple))
-                    and len(center) == 3
-                    and all(isinstance(v, int)
-                            and not isinstance(v, bool)
-                            for v in center)):
-                workshop_centers.add(
-                    (center[0], center[1], center[2]))
+    workshop_centers = _workshop_centers(buildings)
     working: set[int] = set()
     for citizen in citizens:
         if not isinstance(citizen, dict):
@@ -814,6 +853,180 @@ def pending_workshop_constructions(
                 continue
             pending.append(job)
     return pending
+
+
+def suspended_workshop_constructions(
+        citizens: Any, jobs: Any, buildings: Any
+        ) -> list[dict[str, Any]]:
+    """Game-suspended workshop constructions (VG-35b).
+
+    The mirror of :func:`pending_workshop_constructions` for the
+    jobs the game suspended itself: ConstructBuilding jobs whose
+    ``suspend`` flag is set and whose pos is a Workshop
+    building's center — the jobs rule 1e3 exists to speak for
+    (rule 1e2 is blind to them by design: ``pending`` skips
+    suspended jobs, so the rule, the resume map and the gather
+    gate all stay silent while one is suspended). Unlike
+    ``pending`` there is no worker exclusion: a suspended job is
+    never in progress, and a stale citizen record naming it
+    must not hide the block. A missing or malformed section
+    reads as no suspended construction, like ``pending``.
+    """
+    if not isinstance(citizens, list):
+        return []
+    workshop_centers = _workshop_centers(buildings)
+    suspended: list[dict[str, Any]] = []
+    if isinstance(jobs, list):
+        for job in jobs:
+            if not isinstance(job, dict):
+                continue
+            if job.get("type") != "ConstructBuilding":
+                continue
+            if job.get("suspend") is not True:
+                continue
+            job_id = job.get("id")
+            if not isinstance(job_id, int) or isinstance(job_id, bool):
+                continue
+            pos = job.get("pos")
+            if (not isinstance(pos, (list, tuple))
+                    or len(pos) != 3
+                    or not all(isinstance(v, int)
+                               and not isinstance(v, bool)
+                               for v in pos)):
+                continue
+            if (pos[0], pos[1], pos[2]) not in workshop_centers:
+                continue
+            suspended.append(job)
+    return suspended
+
+
+def suspended_construction_actions(
+        citizens: Any, jobs: Any, buildings: Any,
+        already_logged: Any = None, reachable: Any = None
+        ) -> list[dict[str, Any]]:
+    """Decisions for a game-suspended workshop construction
+    (VG-35b, planner rule 1e3). Same shape as
+    :func:`construction_boundary_actions` (plain decision dicts
+    decide() lifts verbatim).
+
+    One decision per suspended construction job, and never a
+    blind resume. The game suspends a construction for no path
+    ("Could not find path" — the diagnoser's cause for a
+    suspended construction), and resuming without a path changes
+    nothing (the catalog's resume_job constraint), so the resume
+    fires only for a job id in ``reachable`` — the set the
+    caller fills from a reachability probe (probe_site's
+    canWalkBetween, from the able dwarf to the site centre:
+    the live signal that the cause has cleared). Unknown state
+    is never read as reachable: a missing or malformed
+    ``reachable`` means no resume fires at all. Every other
+    suspended construction gets a visible blocked decision
+    (action ``log``: journaled as a decisions row, never
+    executed as a game action, never consuming an action slot)
+    naming the job, its building, its position and the cause,
+    so the loop is never silent about the block the way attempt
+    3 was. ``already_logged`` is the set of job ids whose
+    blocked decision is already journaled (the Planner holds
+    it, pruned each tick to jobs still suspended) — a logged
+    suspension is not re-logged every tick, and a suspension
+    that clears and re-appears logs again. Non-dict maps and
+    malformed entries read as empty, never raise over.
+
+    The resume is deliberately NOT recorded in the Planner's
+    construction map: that map is jobs rule 1e2 suspended, and
+    a game-suspended job was never ours — tick() routes
+    suspend/resume outcomes by the 1e2 goal keys only, so a
+    1e3 resume never lands there. The model may also resume a
+    game-suspended construction itself (the diagnoser's
+    suggestion names resume_job) once it has verified a path;
+    this rule is the rule-loop half: log the block, resume
+    only on a probed path.
+    """
+    if not isinstance(citizens, list):
+        return []
+    logged: set[int] = set()
+    if isinstance(already_logged, (set, frozenset, list, tuple)):
+        logged = {j for j in already_logged
+                  if isinstance(j, int) and not isinstance(j, bool)}
+    can_resume: set[int] = set()
+    if isinstance(reachable, (set, frozenset, list, tuple)):
+        can_resume = {j for j in reachable
+                      if isinstance(j, int)
+                      and not isinstance(j, bool)}
+    # Deferred import (the eat_boundary_actions precedent):
+    # planner imports this module, so a top-level import would be
+    # circular. _is_mood_insane is the one canonical check.
+    from .planner import _is_mood_insane
+    able = False
+    for citizen in citizens:
+        if not isinstance(citizen, dict):
+            continue
+        if _is_mood_insane(citizen):
+            continue
+        labors = citizen.get("labors")
+        if not isinstance(labors, list):
+            continue
+        if any(labor in CONSTRUCTION_LABORS for labor in labors):
+            able = True
+            break
+    able_txt = ("an able dwarf holds a construction labor"
+                if able else
+                "no sane citizen holds a construction labor")
+    out: list[dict[str, Any]] = []
+    for job in suspended_workshop_constructions(citizens, jobs,
+                                                buildings):
+        job_id = job.get("id")
+        if job_id in logged:
+            continue
+        pos = job.get("pos")
+        building = _workshop_at_center(buildings, pos)
+        building_id = building.get("id") \
+            if building is not None else None
+        building_txt = (f"workshop building {building_id}"
+                        if isinstance(building_id, int)
+                        and not isinstance(building_id, bool)
+                        else "workshop building unknown")
+        if job_id in can_resume:
+            out.append({
+                "priority": 2, "domain": "needs",
+                "decision": (f"resume construction job {job_id} "
+                             f"(path exists again)"),
+                "reason": (f"construction job {job_id} at "
+                           f"{list(pos)} ({building_txt}) was "
+                           f"suspended by the game ('Could not find "
+                           f"path'), but a path exists again — the "
+                           f"reachability probe reaches the site "
+                           f"from the able dwarf, so resuming "
+                           f"changes something (VG-35b: never "
+                           f"resume blind — without a path the "
+                           f"game re-suspends at once) — resume it "
+                           f"so the construction can be worked"),
+                "action": "resume_job",
+                "kwargs": {"job_id": job_id},
+                "goal_key":
+                    f"needs:construction-suspended-resume:{job_id}"})
+            continue
+        message = (f"construction job {job_id} at {list(pos)} "
+                   f"({building_txt}) is suspended by the game — "
+                   f"cause: suspended ('Could not find path'); "
+                   f"{able_txt}, but no dwarf can work a suspended "
+                   f"job until it is resumed, and resuming without "
+                   f"a path changes nothing — resume once a path "
+                   f"exists (reachability probe), or cancel it and "
+                   f"rebuild where a dwarf can reach it")
+        out.append({
+            "priority": 2, "domain": "needs",
+            "decision": (f"construction job {job_id} suspended — "
+                         f"blocked, no resume (no path)"),
+            "reason": message,
+            "action": "log",
+            "kwargs": {"job_id": job_id,
+                       "building_id": building_id,
+                       "pos": list(pos),
+                       "message": message},
+            "goal_key":
+                f"needs:construction-suspended-blocked:{job_id}"})
+    return out
 
 
 def construction_boundary_actions(citizens: Any, jobs: Any,

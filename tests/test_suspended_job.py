@@ -492,6 +492,136 @@ class TestDiagnoser(unittest.TestCase):
         self.assertEqual(d.stuck_now(), [])
 
 
+class TestSuspendedConstructionClearance(unittest.TestCase):
+    """VG-35b: a suspended ConstructBuilding job is tracked until
+    it ends — the diagnoser reports the clearance (flag cleared
+    vs. job gone), not just the appearance."""
+
+    def _cb_job(self, job_id=5953, suspend=True):
+        return _job(id=job_id, type="ConstructBuilding",
+                    pos=[97, 101, 175], suspend=suspend)
+
+    def _cb_state(self, tick, jobs, buildings=None):
+        if buildings is None:
+            buildings = [_building(subtype="Craftsdwarfs",
+                                   center=[97, 101, 175])]
+        return _state(tick=tick, jobs=jobs, buildings=buildings)
+
+    def test_verdict_carries_building_id_and_pos(self):
+        out = diagnose_job(
+            self._cb_job(),
+            self._cb_state(tick=100, jobs=[self._cb_job()]), 0)
+        self.assertEqual(out["cause"], "suspended")
+        self.assertEqual(out["building_id"], 1)
+        self.assertEqual(out["pos"], [97, 101, 175])
+        self.assertIn("workshop building 1", out["detail"])
+
+    def test_verdict_building_unknown_without_workshop(self):
+        out = diagnose_job(
+            self._cb_job(),
+            self._cb_state(tick=100, jobs=[self._cb_job()],
+                           buildings=[]), 0)
+        self.assertIsNone(out["building_id"])
+        self.assertIn("workshop building unknown", out["detail"])
+
+    def test_flag_clear_is_a_resumed_clearance(self):
+        d = SuspendedJobDiagnoser()
+        d.observe(self._cb_state(tick=100,
+                                 jobs=[self._cb_job()]))
+        self.assertEqual(d.suspended_construction_clearances(), [])
+        # Same job, flag now clear, still listed: resumed.
+        d.observe(self._cb_state(
+            tick=200, jobs=[self._cb_job(suspend=False)]))
+        cleared = d.suspended_construction_clearances()
+        self.assertEqual(len(cleared), 1)
+        self.assertEqual(cleared[0]["outcome"], "resumed")
+        self.assertEqual(cleared[0]["job_id"], 5953)
+        self.assertEqual(cleared[0]["building_id"], 1)
+        self.assertEqual(cleared[0]["pos"], [97, 101, 175])
+        self.assertEqual(cleared[0]["first_tick"], 100)
+        self.assertEqual(cleared[0]["tick"], 200)
+        # The drain empties: a second drain reports nothing.
+        self.assertEqual(d.suspended_construction_clearances(), [])
+        # And a later observe does not re-report it.
+        d.observe(self._cb_state(
+            tick=300, jobs=[self._cb_job(suspend=False)]))
+        self.assertEqual(d.suspended_construction_clearances(), [])
+
+    def test_job_gone_is_a_gone_clearance(self):
+        d = SuspendedJobDiagnoser()
+        d.observe(self._cb_state(tick=100,
+                                 jobs=[self._cb_job()]))
+        # The job leaves the jobs list: gone (cancelled or
+        # completed — the daemon disambiguates).
+        d.observe(self._cb_state(tick=200, jobs=[]))
+        cleared = d.suspended_construction_clearances()
+        self.assertEqual(len(cleared), 1)
+        self.assertEqual(cleared[0]["outcome"], "gone")
+        self.assertEqual(cleared[0]["job_id"], 5953)
+        self.assertEqual(cleared[0]["first_tick"], 100)
+        self.assertEqual(cleared[0]["tick"], 200)
+        self.assertIsNone(cleared[0]["worker_id"])
+
+    def test_still_suspended_reports_no_clearance(self):
+        d = SuspendedJobDiagnoser()
+        d.observe(self._cb_state(tick=100,
+                                 jobs=[self._cb_job()]))
+        # Still suspended a tick later: no clearance, and the
+        # diagnosis is not re-reported either.
+        found = d.observe(self._cb_state(
+            tick=200, jobs=[self._cb_job()]))
+        self.assertEqual(found, [])
+        self.assertEqual(d.suspended_construction_clearances(), [])
+
+    def test_non_construction_suspension_has_no_clearance(self):
+        # A suspended Dig clears the same way, but only
+        # ConstructBuilding jobs are tracked for clearance —
+        # the daemon's construction kinds are workshop-only.
+        d = SuspendedJobDiagnoser()
+        d.observe(_state(tick=100, jobs=[_job(suspend=True)]))
+        d.observe(_state(tick=200, jobs=[_job(suspend=False)]))
+        self.assertEqual(d.suspended_construction_clearances(), [])
+        d.observe(_state(tick=300, jobs=[]))
+        self.assertEqual(d.suspended_construction_clearances(), [])
+
+    def test_never_suspended_job_gone_has_no_clearance(self):
+        d = SuspendedJobDiagnoser()
+        d.observe(self._cb_state(
+            tick=100, jobs=[self._cb_job(suspend=False)]))
+        d.observe(self._cb_state(tick=200, jobs=[]))
+        self.assertEqual(d.suspended_construction_clearances(), [])
+
+    def test_resumed_then_suspended_again_tracks_again(self):
+        d = SuspendedJobDiagnoser()
+        d.observe(self._cb_state(tick=100,
+                                 jobs=[self._cb_job()]))
+        d.observe(self._cb_state(
+            tick=200, jobs=[self._cb_job(suspend=False)]))
+        self.assertEqual(
+            len(d.suspended_construction_clearances()), 1)
+        # A NEW suspension of the same job id tracks from the
+        # new first tick (a re-suspension, not a continuation).
+        found = d.observe(self._cb_state(
+            tick=300, jobs=[self._cb_job()]))
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["cause"], "suspended")
+        d.observe(self._cb_state(
+            tick=400, jobs=[self._cb_job(suspend=False)]))
+        cleared = d.suspended_construction_clearances()
+        self.assertEqual(len(cleared), 1)
+        self.assertEqual(cleared[0]["first_tick"], 300)
+
+    def test_reset_clears_tracking(self):
+        d = SuspendedJobDiagnoser()
+        d.observe(self._cb_state(tick=100,
+                                 jobs=[self._cb_job()]))
+        d.reset()
+        # No clearance can follow a reset: the record is gone.
+        d.observe(self._cb_state(
+            tick=200, jobs=[self._cb_job(suspend=False)]))
+        self.assertEqual(d.suspended_construction_clearances(), [])
+
+
 class TestTablesGrounded(unittest.TestCase):
     """The module's tables are grounded in the live runtime fixture
     and in the harness's own JOB_SPECS / JOB_MATERIALS. If the

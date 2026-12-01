@@ -27,10 +27,126 @@ _SPEC.loader.exec_module(dfh)
 
 
 def _args(**kwargs):
-    base = {"port": None, "df_port": None,
+    base = {"port": None, "df_port": None, "state_dir": None,
             "no_auth": False, "allow_raw": False}
     base.update(kwargs)
     return argparse.Namespace(**base)
+
+
+class TestResolveStateDir(unittest.TestCase):
+    def test_malformed_values_raise(self):
+        # Malformed-input table (repo rule): a state dir built
+        # from garbage would silently read/write the wrong
+        # config, token, and journal.
+        for bad in (None, "", "   ", 123, 1.5, True, b"/tmp/x",
+                    ["~/x"], {"dir": "x"}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    dfh._resolve_state_dir(bad)
+
+    def test_tilde_expands(self):
+        got = dfh._resolve_state_dir("~/.config/df-agent-harness")
+        self.assertEqual(
+            got, Path.home() / ".config" / "df-agent-harness")
+
+    def test_relative_resolves_absolute(self):
+        got = dfh._resolve_state_dir("rel/state")
+        self.assertTrue(got.is_absolute())
+        self.assertEqual(got, (Path.cwd() / "rel" / "state"))
+
+    def test_state_dir_arg_wins_over_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(dfh._state_dir(_args(state_dir=tmp)),
+                             Path(tmp).resolve())
+
+    def test_no_state_dir_arg_uses_default(self):
+        self.assertEqual(dfh._state_dir(_args()),
+                         dfh.default_state_dir())
+        self.assertEqual(dfh._state_dir(), dfh.default_state_dir())
+
+
+class TestStateDirSpawn(unittest.TestCase):
+    """_cmd_start must pass --state-dir to the daemon it spawns:
+    without it the child falls back to the default state dir and
+    overwrites the LIVE config.json with the scratch ports."""
+
+    def test_start_spawns_child_with_state_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            spawned = {}
+
+            class _Proc:
+                pid = 1234
+
+            def _popen(cmd, **kwargs):
+                spawned["cmd"] = cmd
+                return _Proc()
+
+            with mock.patch.object(dfh.subprocess, "Popen",
+                                   side_effect=_popen), \
+                 mock.patch.object(dfh, "_wait_healthy",
+                                   return_value=True), \
+                 mock.patch.object(dfh, "load_or_create_token",
+                                   return_value="tok"):
+                rc = dfh._cmd_start(_args(
+                    port=8766, df_port=5001,
+                    state_dir=str(state_dir)))
+            self.assertEqual(rc, 0)
+            cmd = spawned["cmd"]
+            self.assertIn("--state-dir", cmd)
+            self.assertEqual(
+                cmd[cmd.index("--state-dir") + 1],
+                str(state_dir.resolve()))
+            saved = json.loads(
+                (state_dir / "config.json").read_text())
+            self.assertEqual(saved["http_port"], 8766)
+            self.assertEqual(saved["df_port"], 5001)
+
+    def test_daemon_uses_given_state_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            seen = {}
+
+            class _Daemon:
+                def __init__(self, config, state_dir):
+                    seen["state_dir"] = state_dir
+                    self.token = None
+                    self.server = None
+                    self._stop = mock.Mock()
+
+                def start(self):
+                    pass
+
+                def serve_forever(self):
+                    pass
+
+                def stop(self):
+                    pass
+
+            old_out, old_err = sys.stdout, sys.stderr
+            try:
+                with mock.patch.object(dfh, "Daemon", _Daemon), \
+                     mock.patch.object(dfh.signal, "signal"):
+                    rc = dfh._cmd_daemon(_args(
+                        port=8766, df_port=5001,
+                        state_dir=str(state_dir)))
+            finally:
+                sys.stdout, sys.stderr = old_out, old_err
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen["state_dir"], state_dir.resolve())
+            saved = json.loads(
+                (state_dir / "config.json").read_text())
+            self.assertEqual(saved["http_port"], 8766)
+
+    def test_status_and_stop_accept_state_dir(self):
+        # End-to-end argv parse: no daemon in the tmp dir, so
+        # both report "not running" (exit 1) without side
+        # effects — the point is the flag parses and routes.
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(
+                dfh.main(["status", "--state-dir", tmp]), 1)
+            self.assertEqual(
+                dfh.main(["stop", "--state-dir", tmp]), 1)
 
 
 class TestFlagSplit(unittest.TestCase):

@@ -1,19 +1,30 @@
 #!/usr/bin/env python3
 """dfh — the DF Agent Harness daemon CLI (phase 4).
 
-    dfh start [--port N] [--df-port N] [--no-auth] [--allow-raw]
-    dfh stop
-    dfh status
-    dfh daemon [--port N] [--df-port N] [--no-auth] [--allow-raw]
+    dfh start [--port N] [--df-port N] [--state-dir DIR] [--no-auth] [--allow-raw]
+    dfh stop [--state-dir DIR]
+    dfh status [--state-dir DIR]
+    dfh daemon [--port N] [--df-port N] [--state-dir DIR] [--no-auth] [--allow-raw]
         (foreground; for debugging, tmux, or systemd --user)
 
 ``dfh start`` launches the daemon in the background (logs to
-``~/.config/df-agent-harness/daemon.log``), writes a PID file, and
-waits for ``/v1/health`` to answer. ``dfh stop`` sends SIGTERM; the
+``<state-dir>/daemon.log``), writes a PID file, and waits for
+``/v1/health`` to answer. ``dfh stop`` sends SIGTERM; the
 daemon shuts down gracefully (drain + flush journal first). The
 daemon binds 127.0.0.1 only and requires the bearer token from
-``~/.config/df-agent-harness/token`` (or ``DFH_AGENT_TOKEN``) unless
+``<state-dir>/token`` (or ``DFH_AGENT_TOKEN``) unless
 ``--no-auth`` was given at start.
+
+``--state-dir`` selects the state dir (config.json, token,
+journal.db, pid file, log). Default is
+``~/.config/df-agent-harness`` (or ``$XDG_CONFIG_HOME/...``).
+A second daemon instance — e.g. the scratch fort's daemon for
+the LP-26 Udibendok proof (see scripts/scratch_daemon.py) —
+runs with its own state dir, its own HTTP/DFHack ports, and
+``df_dir`` pointed at the scratch DF tree. ``dfh start`` passes
+its state dir to the daemon it spawns, so the child never falls
+back to the default dir (and never overwrites the live
+config.json with the scratch ports).
 
 Exit 0 on success, 1 on failure (daemon not running, port in use,
 health check timeout), 2 for bad flags.
@@ -49,7 +60,26 @@ from dfagent_harness.daemon import (  # noqa: E402
 DEFAULT_DF_DIR = Path(__file__).resolve().parent.parent / "third_party" / "df_47_05"
 
 
-def _state_dir() -> Path:
+def _resolve_state_dir(raw) -> Path:
+    """Resolve a ``--state-dir`` value to an absolute path.
+
+    Raises ValueError on a non-str or empty value: a state dir
+    built from garbage would silently read/write the wrong
+    config, token, and journal. ``~`` is expanded; a relative
+    path resolves against the cwd.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(
+            f"state dir must be a non-empty str, got {raw!r}")
+    return Path(raw).expanduser().resolve()
+
+
+def _state_dir(args: argparse.Namespace | None = None) -> Path:
+    """The state dir for this invocation: ``--state-dir`` when
+    given, else the default (``~/.config/df-agent-harness`` or
+    ``$XDG_CONFIG_HOME/df-agent-harness``)."""
+    if args is not None and getattr(args, "state_dir", None):
+        return _resolve_state_dir(args.state_dir)
     return default_state_dir()
 
 
@@ -131,7 +161,7 @@ def _apply_runtime_flags(args: argparse.Namespace,
 
 
 def _cmd_start(args: argparse.Namespace) -> int:
-    state_dir = _state_dir()
+    state_dir = _state_dir(args)
     config = _apply_persisted_flags(args, load_config(state_dir))
     pid = _read_pid(state_dir)
     if pid is not None:
@@ -144,7 +174,8 @@ def _cmd_start(args: argparse.Namespace) -> int:
     log_fh = open(log_path, "ab")
     cmd = [sys.executable, str(Path(__file__).resolve()), "daemon",
            "--port", str(config.http_port),
-           "--df-port", str(config.df_port)]
+           "--df-port", str(config.df_port),
+           "--state-dir", str(state_dir)]
     if config.no_auth:
         cmd.append("--no-auth")
     if config.allow_raw_actions:
@@ -167,7 +198,7 @@ def _cmd_start(args: argparse.Namespace) -> int:
 
 
 def _cmd_stop(args: argparse.Namespace) -> int:
-    state_dir = _state_dir()
+    state_dir = _state_dir(args)
     pid = _read_pid(state_dir)
     if pid is None:
         print("dfh: no daemon running")
@@ -190,7 +221,7 @@ def _cmd_stop(args: argparse.Namespace) -> int:
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
-    state_dir = _state_dir()
+    state_dir = _state_dir(args)
     config = load_config(state_dir)
     pid = _read_pid(state_dir)
     token = None
@@ -254,7 +285,7 @@ class _TimestampedWriter:
 
 
 def _cmd_daemon(args: argparse.Namespace) -> int:
-    state_dir = _state_dir()
+    state_dir = _state_dir(args)
     config = _apply_persisted_flags(args, load_config(state_dir))
     save_config(state_dir, config)
     config = _apply_runtime_flags(args, config)
@@ -299,11 +330,18 @@ def main(argv: list[str] | None = None) -> int:
         description="DF Agent Harness daemon (dfh).")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    def _add_state_dir(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--state-dir", type=str, default=None,
+                       help="state dir: config.json, token, "
+                            "journal.db, pid file, log "
+                            "(default ~/.config/df-agent-harness)")
+
     def _add_common(p: argparse.ArgumentParser) -> None:
         p.add_argument("--port", type=int, default=None,
                        help="agent HTTP port (default 8765)")
         p.add_argument("--df-port", type=int, default=None,
                        help="DFHack RPC port (default 5000)")
+        _add_state_dir(p)
         p.add_argument("--no-auth", action="store_true",
                        help="disable the bearer token (localhost "
                             "only; this run only, never saved)")
@@ -316,9 +354,11 @@ def main(argv: list[str] | None = None) -> int:
     p_start.set_defaults(fn=_cmd_start)
 
     p_stop = sub.add_parser("stop", help="stop the daemon")
+    _add_state_dir(p_stop)
     p_stop.set_defaults(fn=_cmd_stop)
 
     p_status = sub.add_parser("status", help="daemon status as JSON")
+    _add_state_dir(p_status)
     p_status.set_defaults(fn=_cmd_status)
 
     p_daemon = sub.add_parser("daemon", help="run in the foreground")

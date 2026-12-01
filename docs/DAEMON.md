@@ -14,10 +14,12 @@ cd ~/workspace/df-agent-harness
 .venv/bin/python scripts/dfh.py status   # health + poller/planner counters
 ```
 
-- `dfh start` refuses to start a second daemon (pid file). The daemon
-  does NOT launch DF itself — launch DF first (`bash scripts/recover.sh`
-  after a VM reboot, or `DISPLAY=:99 ./dfhack` from
-  `third_party/df_47_05/`).
+- `dfh start` refuses to start a second daemon in the SAME state
+  dir (pid file). A second instance for another fort is a
+  different state dir: see "Second daemon (scratch fort)" below.
+  The daemon does NOT launch DF itself — launch DF first
+  (`bash scripts/recover.sh` after a VM reboot, or
+  `DISPLAY=:99 ./dfhack` from `third_party/df_47_05/`).
 - `dfh stop` is graceful: it quicksaves, stops the poller, publishes
   `daemon_stopped`, and shuts down the HTTP server. (A SIGTERM handler
   that called `stop()` synchronously deadlocked against
@@ -49,6 +51,44 @@ cd ~/workspace/df-agent-harness
 | `events.jsonl` | watcher event log (append-only, drained with a persistent offset) |
 | `drain-offset.json` | watcher drain offset (no full-log replay on restart) |
 | `daemon.pid`, `daemon.log` | pid file, stdout log |
+
+## Second daemon (scratch fort)
+
+The scratch fort (Udibendok, region5) runs on its own DF
+(Xvfb `:98`, DFHack RPC 5001) beside the live fort, and the
+LP-26 proof runs need the planner loop pointed at it — a second
+daemon instance. It is a different state dir, not a different
+binary:
+
+```sh
+.venv/bin/python scripts/scratch_daemon.py init    # writes the scratch config.json
+.venv/bin/python scripts/scratch_daemon.py start   # HTTP :8766, DFHack :5001, display :98
+.venv/bin/python scripts/scratch_daemon.py status
+.venv/bin/python scripts/scratch_daemon.py stop
+```
+
+The scratch state dir is `~/.config/df-agent-harness-scratch/`
+(own config.json, token, journal.db, pid, log); the scratch
+`config.json` sets `df_dir` to `scratch/m2-embark/df` (its
+quicksave/backup guardrails then read the scratch saves, not
+the live ones), `diary_enabled` false, and `loop_paused` true
+(the loop starts paused — resume it deliberately after the
+preflight). The wrapper refuses a setup that would touch the
+live state dir, the live ports (8765/5000), or the main DF
+tree, and refuses to start when the scratch DF's RPC does not
+answer or `DFH_AGENT_TOKEN` is set (it would shadow the
+scratch token file). The underlying flag is
+`dfh.py --state-dir DIR` (all four subcommands); `dfh start`
+passes its state dir to the daemon it spawns, so the child
+never falls back to the default dir. Full design + run plan:
+`docs/integrations/INTEGRATION-LP26-UDIBENDOK.md`.
+
+Do NOT point an M1 driver, eval run, or score run at the
+scratch daemon: `m1_driver.py` hardcodes the live URL
+(`http://127.0.0.1:8765`), the live token path, and the live
+world.db path, so a model/eval run against scratch is not
+supported until those get flags. The LP-26 proof runs are
+planner-loop runs and do not need a driver.
 
 ## Config (`config.json`)
 

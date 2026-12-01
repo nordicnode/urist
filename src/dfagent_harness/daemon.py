@@ -858,6 +858,14 @@ class Daemon:
         # surfaced meeting is journaled once, not every tick it
         # stays up (it blocks the clock until a human acts).
         self._last_liaison_focus: Optional[str] = None
+        # VG-50: the last DFHack-menu stall journaled as
+        # menu_stalled (focus string): a stall is journaled once
+        # per menu focus, not every tick it stays up — the same
+        # dedup shape as _last_dialog_focus, but a separate
+        # attribute so a menu stall and a dialog refusal do not
+        # suppress each other. Reset when the game is back on a
+        # playable screen (see _planner_tick).
+        self._last_menu_stalled_focus: Optional[str] = None
         # VG-36c: per-tick autosave_request flag trace + save-dir
         # mtime watch (logging only). _vg36c_last_flag is None
         # until the first successful flag read (unknown, not
@@ -1353,7 +1361,7 @@ class Daemon:
         # during map load crashed DF twice (2026-11-26, double-free
         # abort at "Resetting textures"). The probe reads GUI state
         # only; the collect below runs only once a fort is loaded.
-        from .ui import fort_loaded, get_focus
+        from .ui import fort_loaded, fort_loaded_world, get_focus
         try:
             probe = get_focus(self.client, timeout=10.0)
             focus = probe.get("focus") if probe.get("ok") else None
@@ -1399,7 +1407,30 @@ class Daemon:
             print("dfh planner: tick skipped (fort ended; "
                   "world.sav absent)", flush=True)
             return
-        if not fort_loaded(focus):
+        # VG-50: a DFHack menu focus is not evidence of no fort —
+        # the focus lies (live 2026-12-01: dfhack/lua/hotkeys/menu
+        # read as "no fort" for ~8 min while the world was loaded,
+        # GAMETYPE=0, 95 units). Probe the world: a loaded world
+        # in dwarf mode IS a loaded fort, whatever the focus says.
+        # Only for dfhack/lua/* foci: title/loadgame/movieplayer
+        # genuinely mean no fort, and world-state reads during map
+        # load crashed DF twice (2026-11-26). A failed probe
+        # (None) is unknown, not "loaded" — the tick still skips
+        # below, with the stall journaled.
+        loaded = fort_loaded(focus)
+        if not loaded and isinstance(focus, str) \
+                and focus.startswith("dfhack/lua/"):
+            world = fort_loaded_world(self.client)
+            if world is True:
+                loaded = True
+            else:
+                self._journal_menu_stalled(
+                    focus,
+                    f"menu focus {focus!r} with no fort by focus; "
+                    f"world probe: "
+                    f"{'not loaded' if world is False else 'failed'}; "
+                    f"tick skipped")
+        if not loaded:
             # VG-43/LP-16 signal 3 — title_no_fort: the title
             # screen with world.sav absent. A title screen
             # alone is NOT a fall — a reload passes through
@@ -1454,6 +1485,15 @@ class Daemon:
                     print(f"dfh planner: dialog advance disabled "
                           f"by config; game on blocking focus "
                           f"{focus!r}; tick skipped", flush=True)
+                    # VG-50: a held menu is a stall too — the
+                    # kill-switch journals dialog_blocked, and
+                    # the menu gets its own distinct row.
+                    if isinstance(focus, str) and focus.startswith(
+                            "dfhack/lua/"):
+                        self._journal_menu_stalled(
+                            focus,
+                            f"menu focus {focus!r}; dialog advance "
+                            f"disabled by config; tick skipped")
                     # VG-43: the held dialog's text is captured
                     # here — the LP-17 capture in dismiss_current
                     # never runs while the kill-switch holds the
@@ -1586,6 +1626,15 @@ class Daemon:
                 print(f"dfh planner: dialog advance pending: "
                       f"{res.get('reason')}; tick skipped",
                       flush=True)
+                # VG-50: the tick was skipped on a menu focus —
+                # journal the stall distinctly (once per focus),
+                # not just the dialog_dismissed row above.
+                if isinstance(focus, str) and focus.startswith(
+                        "dfhack/lua/"):
+                    self._journal_menu_stalled(
+                        focus,
+                        f"menu focus {focus!r}; dismiss pending "
+                        f"({res.get('reason')}); tick skipped")
                 self._unpause_at_tick_end()
                 return
             if not res.get("ok"):
@@ -1622,6 +1671,14 @@ class Daemon:
                     self.journal.log_event("dialog_blocked", detail)
                     print(f"dfh planner: blocking focus {blocked!r}; "
                           f"{res.get('reason')}", flush=True)
+                    # VG-50: a refused/failed menu dismiss is a
+                    # stall too — the distinct row names the menu.
+                    if isinstance(blocked, str) and blocked.startswith(
+                            "dfhack/lua/"):
+                        self._journal_menu_stalled(
+                            blocked,
+                            f"menu focus {blocked!r}; "
+                            f"{res.get('reason')}; tick skipped")
                 # VG-43/LP-16 signal 2 — export_region, dismiss
                 # failed: the fort has fallen whether or not the
                 # dismiss took (a failed dismiss is a stuck modal,
@@ -1641,6 +1698,9 @@ class Daemon:
             # the next modal is a first sighting even if it
             # carries the same focus string as an old one.
             self._clear_dialog_tick()
+            # VG-50: back on a playable screen — a later menu
+            # stall journals again (the dedup resets here).
+            self._last_menu_stalled_focus = None
         # No blocking screen: a surfaced liaison meeting is gone
         # (resolved by a human), so the next one journals again.
         self._last_liaison_focus = None
@@ -3813,6 +3873,31 @@ class Daemon:
         self.set_loop_paused(True)
         return True
 
+    def _journal_menu_stalled(self, focus: Any, detail: str) -> None:
+        """Journal a menu stall once per focus (VG-50).
+
+        The VG-50 stall (2026-12-01, ~8 min) was invisible: the
+        loop printed "tick skipped (no fort loaded...)" with no
+        journal row. A tick skipped on a DFHack menu focus gets a
+        distinct ``menu_stalled`` row naming the focus, once per
+        focus value — later ticks on the same menu stay silent
+        until the game is back on a playable screen (which resets
+        the dedup; see _planner_tick). Never raises: a failed
+        journal write must not kill the tick.
+        """
+        if not isinstance(focus, str) or not focus:
+            return
+        if focus == self._last_menu_stalled_focus:
+            return
+        try:
+            self.journal.log_event("menu_stalled", detail)
+        except Exception:  # noqa: BLE001 - never kill the tick
+            # Journal BEFORE updating state: a failed write leaves
+            # the dedup unset, so the next tick retries the event
+            # instead of silently dropping it.
+            return
+        self._last_menu_stalled_focus = focus
+
     def _capture_held_dialog(self, focus: Any) -> None:
         """Capture a held dialog's text (VG-43, kill-switch path).
 
@@ -3847,20 +3932,33 @@ class Daemon:
         failed probe must NOT read as "no fort": stop() attempts
         the quicksave as before in that case, and
         _quicksave_if_due itself fails fast against a dead game.
+
+        VG-50: a DFHack menu focus is not evidence of no fort —
+        the focus lies (live 2026-12-01). Only a CONFIRMED loaded
+        world flips a menu focus to True. A failed world probe or
+        an unloaded world keeps False: the focus probe itself
+        succeeded, so this is not the "unknown" case above — and
+        a menu-state game never processes a save, so the stop-time
+        quicksave stays skipped rather than burning its 90 s poll.
         """
         if self._fort_ended:
             return False, None
         if self.client is None:
             return None, None
         try:
-            from .ui import fort_loaded, get_focus
+            from .ui import fort_loaded, fort_loaded_world, get_focus
             probe = get_focus(self.client, timeout=10.0)
         except Exception:  # noqa: BLE001 - unknown, not "no fort"
             return None, None
         focus = probe.get("focus") if probe.get("ok") else None
         if focus is None:
             return None, None
-        return fort_loaded(focus), focus
+        loaded = fort_loaded(focus)
+        if loaded is False and isinstance(focus, str) \
+                and focus.startswith("dfhack/lua/"):
+            if fort_loaded_world(self.client) is True:
+                return True, focus
+        return loaded, focus
 
     def _expected_backup_name(self, save_dir: str) -> Optional[str]:
         """Dated-backup name the next autosave would write, or

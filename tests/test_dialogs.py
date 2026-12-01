@@ -576,7 +576,8 @@ _DEAD = TransportError("connection closed by server while reading "
                        "8 bytes (0 received)")
 
 
-def _patch_is_blocking(monkeypatch, fail_step, status=None, raw=None):
+def _patch_is_blocking(monkeypatch, fail_step, status=None, raw=None,
+                       focus="textviewer"):
     """Patch is_blocking's collaborators: everything succeeds except
     ``fail_step`` (one of the is_blocking:* names, or None for the
     happy path). The tick read returns ``status`` (default year 1,
@@ -595,7 +596,7 @@ def _patch_is_blocking(monkeypatch, fail_step, status=None, raw=None):
     def fake_focus(client):
         if fail_step == "is_blocking:focus":
             raise _DEAD
-        return "textviewer"
+        return focus
 
     def fake_paused_read(client, read_fn, restore=True, send_space=True):
         state["reads"] += 1
@@ -1171,3 +1172,168 @@ def test_journal_detail_reuses_capture_detail():
         "removed=True)")
     assert journal_detail("not a dict") == (
         "dialog dismissed (unreadable audit)")
+
+# VG-50: a DFHack menu focus (dfhack/lua/hotkeys/menu, live
+# 2026-12-01) stranded the loop — the focus read as "no fort" while
+# the world was loaded. The menu classifies as its own kind, is
+# blocked regardless of tick movement (it throttles the sim without
+# freezing it), and is dismissed via the proven screen.dismiss path
+# with no text capture. textviewer/export_region keep their VG-43
+# capture-then-dismiss handling.
+
+def test_classify_dfhack_menu():
+    kind, dismissable, reason = classify_focus(
+        "dfhack/lua/hotkeys/menu")
+    assert kind == "dfhack_menu"
+    assert dismissable is True
+    assert "no text" in reason or "no game text" in reason
+    # Sub-screens inherit the parent's classification (prefix match).
+    kind, dismissable, _ = classify_focus("dfhack/lua/hotkeys/menu/x")
+    assert kind == "dfhack_menu"
+    assert dismissable is True
+    # The load_screen overlay is NOT a menu — it stays refused.
+    kind, dismissable, _ = classify_focus("dfhack/lua/load_screen")
+    assert kind == "unknown"
+    assert dismissable is False
+    # The bare dfhack/lua focus (no trailing slash) is not a menu.
+    kind, dismissable, _ = classify_focus("dfhack/lua")
+    assert kind == "unknown"
+    assert dismissable is False
+    # Focus strings are lowercase; case matters.
+    kind, dismissable, _ = classify_focus("DFHACK/LUA/HOTKEYS/MENU")
+    assert kind == "unknown"
+    assert dismissable is False
+
+
+def test_is_blocking_dfhack_menu_blocked_despite_advancing_tick(
+        monkeypatch):
+    # VG-50: the menu throttles the sim (~244 ticks/min live vs
+    # ~1900-3000 normal) but does not freeze it, so the tick
+    # comparison can read "advancing" while the menu is still up.
+    # The planner must never act through a menu: a dfhack_menu
+    # focus is blocked regardless of tick movement. Baseline
+    # 403300 (year 1, tick 100); this read is year 1, tick 200
+    # (absolute 403400) — an advance, and still blocked.
+    _patch_is_blocking(monkeypatch, None,
+                       status={"year": 1, "year_tick": 200},
+                       focus="dfhack/lua/hotkeys/menu")
+    out = is_blocking(None, prev_tick=403300)
+    assert out["kind"] == "dfhack_menu"
+    assert out["dismissable"] is True
+    assert out["tick_after"] == 403400
+    assert out["blocked"] is True
+
+
+def test_advance_dismisses_dfhack_menu(monkeypatch):
+    # VG-50: advance() dismisses a blocking DFHack menu via the
+    # proven screen.dismiss path (dismiss_current), and the next
+    # round sees the map view — ok True, game_over False (a menu
+    # is not a fall).
+    import dfagent_harness.dialogs as dialogs
+
+    calls = {"dismiss": 0, "checks": 0}
+
+    def fake_is_blocking(client, *, prev_tick=None):
+        calls["checks"] += 1
+        if calls["checks"] == 1:
+            return {"blocked": True,
+                    "focus": "dfhack/lua/hotkeys/menu",
+                    "kind": "dfhack_menu",
+                    "reason": "DFHack menu", "tick_after": 403300}
+        return {"blocked": False, "focus": "dwarfmode/Default",
+                "tick_after": 403300}
+
+    def fake_dismiss(client):
+        calls["dismiss"] += 1
+        return {"focus_before": "dfhack/lua/hotkeys/menu",
+                "focus_after": "dwarfmode/Default",
+                "dismissed": True, "removed": True, "screen": "vs"}
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    monkeypatch.setattr(dialogs, "dismiss_current", fake_dismiss)
+    out = advance(None)
+    assert out.get("ok") is True
+    assert calls["dismiss"] == 1
+    assert out.get("game_over") is False
+    assert out["cleared"][0].get("focus") == "dfhack/lua/hotkeys/menu"
+    assert out["cleared"][0].get("focus_after") == "dwarfmode/Default"
+    assert out.get("blocked_by") is None
+
+
+def test_advance_dfhack_menu_dismiss_pending(monkeypatch):
+    # VG-50: the expected case — the menu is marked dismissed but
+    # still up at the re-read (the game never ran), so advance()
+    # returns dismiss_pending, not a failure and not a game over.
+    import dfagent_harness.dialogs as dialogs
+
+    def fake_is_blocking(client, *, prev_tick=None):
+        return {"blocked": True, "focus": "dfhack/lua/hotkeys/menu",
+                "kind": "dfhack_menu", "reason": "DFHack menu",
+                "tick_after": 403300}
+
+    def fake_dismiss(client):
+        return {"focus_before": "dfhack/lua/hotkeys/menu",
+                "focus_after": "dfhack/lua/hotkeys/menu",
+                "dismissed": True, "removed": None, "screen": "vs"}
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    monkeypatch.setattr(dialogs, "dismiss_current", fake_dismiss)
+    out = advance(None)
+    assert out.get("ok") is False
+    assert out.get("dismiss_pending") is True
+    assert out.get("blocked_by") == "dfhack/lua/hotkeys/menu"
+    assert out.get("game_over") is False
+    assert out.get("tick") == 403300
+
+
+class _MenuDismissClient:
+    """Stub DFHackClient for dismiss_current on a menu focus:
+    routes the focus probe and the dismiss Lua, and FAILS if any
+    other Lua runs — read_textviewer must never run on a menu."""
+
+    def __init__(self):
+        self.codes = []
+
+    def run_lua_json(self, code, timeout=None):
+        self.codes.append(code)
+        if "dfhack.screen.dismiss" in code:
+            return {"vs": "viewscreen_hotkeys_menu",
+                    "is_dismissed": True}
+        if "getCurFocus" in code:
+            return {"ok": True, "focus": "dfhack/lua/hotkeys/menu"}
+        raise AssertionError(
+            f"unexpected Lua call on a menu dismiss: {code[:80]!r}")
+
+
+def test_dismiss_current_menu_sends_no_capture():
+    # VG-50: the real dismiss_current on a DFHack menu sends only
+    # the dismiss Lua — no textviewer capture runs (there is no
+    # game text to preserve). The audit carries no "textviewer"
+    # key, and the removal is pending (the screen is still up at
+    # the re-read — the game never ran).
+    client = _MenuDismissClient()
+    audit = dismiss_current(client)
+    assert audit["dismissed"] is True
+    assert audit["removed"] is None
+    assert audit["focus_before"] == "dfhack/lua/hotkeys/menu"
+    assert audit["focus_after"] == "dfhack/lua/hotkeys/menu"
+    assert "textviewer" not in audit
+    assert all("read_textviewer" not in code for code in client.codes)
+    assert any("dfhack.screen.dismiss" in code
+               for code in client.codes)
+
+
+def test_advance_vg43_screens_keep_capture_path():
+    # (c) textviewer/export_region still take the VG-43 path: they
+    # classify as dismissable dialogs, never dfhack_menu, so
+    # advance() routes them through dismiss_current with the
+    # textviewer capture (VG-14) — and export_region still flags
+    # game_over. The dismiss itself is pinned by the existing
+    # export_region/textviewer advance tests; this pins the
+    # routing that keeps them out of the menu path.
+    assert classify_focus("textviewer")[0] == "dismissable"
+    assert classify_focus("textviewer")[1] is True
+    assert classify_focus("export_region")[0] == "dismissable"
+    assert classify_focus("export_region")[1] is True
+    assert classify_focus("textviewer")[0] != "dfhack_menu"
+    assert classify_focus("export_region")[0] != "dfhack_menu"

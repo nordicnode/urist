@@ -33,7 +33,7 @@ from .actions import NOBLES_SCREEN_ORDER, nobles as probe_nobles
 
 __all__ = ["appoint_noble", "create_stockpile", "set_cursor", "get_cursor",
            "ensure_map_view", "get_focus", "df_window_id", "dismiss_dialog",
-           "DIALOG_KEYS", "NO_FORT_FOCI", "fort_loaded"]
+           "DIALOG_KEYS", "NO_FORT_FOCI", "fort_loaded", "fort_loaded_world"]
 
 #: xdotool key names for the nobles/stockpile menus.
 _KEY_DELAY = 0.35
@@ -80,6 +80,40 @@ def fort_loaded(focus: Optional[str]) -> bool:
     if focus.startswith("dfhack/lua/"):
         return False
     return True
+
+
+def fort_loaded_world(client: DFHackClient,
+                      timeout: float = 10.0) -> Optional[bool]:
+    """Is a dwarf-mode world loaded, whatever the focus says? (VG-50)
+
+    Runs ``probe_world_state.lua``: ``dfhack.isWorldLoaded()`` plus
+    the gametype. True only when the world is loaded AND the
+    gametype is DWARF (fortress mode); False when the probe ran and
+    says otherwise (no world, or adventure/legends mode); None when
+    the probe failed or the reply is malformed — unknown, never a
+    guessed value. Never raises: a failed probe is the caller's
+    "unknown", not a crash.
+
+    Only two globals are read (no world walk): the 2026-11-26
+    map-load crashes came from full collects, and this probe is
+    deliberately not one. Callers still only run it on dfhack/lua/*
+    foci, never on title/loadgame/movieplayer — those genuinely mean
+    no fort.
+    """
+    from .actions import _run_helper
+
+    try:
+        out = _run_helper(client, "probe_world_state.lua", {},
+                          timeout=timeout)
+    except Exception:  # noqa: BLE001 - unknown, not "no fort"
+        return None
+    if not isinstance(out, dict) or not out.get("ok"):
+        return None
+    loaded = out.get("world_loaded")
+    gametype = out.get("gametype")
+    if not isinstance(loaded, bool) or not isinstance(gametype, str):
+        return None
+    return loaded and gametype == "DWARF"
 
 
 def dismiss_dialog(client: DFHackClient, display: str = ":99",

@@ -12,7 +12,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.ui import (DIALOG_KEYS, df_window_id,
-                                dismiss_dialog, fort_loaded)
+                                dismiss_dialog, fort_loaded,
+                                fort_loaded_world)
 
 
 class TestFortLoaded(unittest.TestCase):
@@ -34,6 +35,78 @@ class TestFortLoaded(unittest.TestCase):
     def test_none_is_not_loaded(self):
         self.assertFalse(fort_loaded(None))
         self.assertFalse(fort_loaded(""))
+
+
+class TestFortLoadedWorld(unittest.TestCase):
+    """VG-50: fort_loaded_world asks the world, not the focus — a
+    DFHack menu focus must not read as "no fort" while the world
+    is loaded in dwarf mode."""
+
+    def _client(self, result):
+        class _FakeClient:
+            def __init__(self):
+                self.codes = []
+
+            def run_lua_json(self, code, timeout=None):
+                self.codes.append(code)
+                if isinstance(result, BaseException):
+                    raise result
+                return dict(result)
+
+        return _FakeClient()
+
+    def test_loaded_dwarf_world_is_true(self):
+        client = self._client({"ok": True, "world_loaded": True,
+                               "gametype": "DWARF"})
+        self.assertIs(fort_loaded_world(client), True)
+        # The probe reads the world, not the focus: isWorldLoaded
+        # + gametype, and no world walk (no units/buildings/items).
+        self.assertIn("isWorldLoaded", client.codes[0])
+        self.assertIn("gametype", client.codes[0])
+        self.assertNotIn("world.units", client.codes[0])
+        self.assertNotIn("world.buildings", client.codes[0])
+
+    def test_adventure_mode_is_false(self):
+        # A loaded world in the wrong mode is not a loaded fort.
+        client = self._client({"ok": True, "world_loaded": True,
+                               "gametype": "ADVENTURE"})
+        self.assertIs(fort_loaded_world(client), False)
+
+    def test_unloaded_world_is_false(self):
+        client = self._client({"ok": True, "world_loaded": False,
+                               "gametype": "DWARF"})
+        self.assertIs(fort_loaded_world(client), False)
+
+    def test_failed_probe_is_none(self):
+        # The helper ran and refused (ok False): unknown, never
+        # a guessed value.
+        client = self._client({"ok": False, "error": "boom"})
+        self.assertIsNone(fort_loaded_world(client))
+
+    def test_malformed_reply_is_none(self):
+        # Malformed-input table (repo rule, AGENTS.md): the reply
+        # is untrusted Lua JSON, so every wrong-typed / missing
+        # field degrades to None, never a raise or a guess.
+        cases = [
+            "not a dict",
+            {"ok": True},  # missing both fields
+            {"ok": True, "world_loaded": True},  # no gametype
+            {"ok": True, "gametype": "DWARF"},  # no world_loaded
+            {"ok": True, "world_loaded": "yes",  # not a bool
+             "gametype": "DWARF"},
+            {"ok": True, "world_loaded": True,
+             "gametype": 0},  # not a str
+            {"ok": True, "world_loaded": 1,  # 1 is not True
+             "gametype": "DWARF"},
+        ]
+        for bad in cases:
+            client = self._client(bad)
+            self.assertIsNone(fort_loaded_world(client), bad)
+
+    def test_transport_failure_is_none(self):
+        # A dead connection is unknown, not "no fort".
+        client = self._client(RuntimeError("RPC down"))
+        self.assertIsNone(fort_loaded_world(client))
 
 
 class TestDialogKeys(unittest.TestCase):

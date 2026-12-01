@@ -4996,3 +4996,293 @@ class TestFortEnded(unittest.TestCase):
             assert isinstance(detail, str), args
             for must in musts:
                 assert must in detail, (args, detail)
+
+class MenuStallTests(unittest.TestCase):
+    """VG-50: a DFHack menu focus must not read as "no fort".
+
+    Live 2026-12-01: the focus became dfhack/lua/hotkeys/menu and
+    the daemon skipped every planner tick as "no fort loaded" for
+    ~8 min while the world was loaded (GAMETYPE=0, 95 units). No
+    journal row marked the stall. These tests prove the daemon
+    side: a menu focus with a loaded world reaches dialogs.advance
+    (not the no-fort skip), the stall journals a distinct
+    menu_stalled row, and the next map-view tick resumes.
+    """
+
+    MENU = "dfhack/lua/hotkeys/menu"
+
+    def _daemon(self, tmp, **config_kw):
+        daemon = Daemon(config=DaemonConfig(**config_kw),
+                        state_dir=Path(tmp))
+        daemon.client = object()
+        daemon.poller = mock.Mock()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _kinds(self, daemon):
+        return [e["kind"] for e in daemon.journal.recent_events()]
+
+    def _detail(self, daemon, kind):
+        for e in daemon.journal.recent_events():
+            if e["kind"] == kind:
+                return e["detail"]
+        return None
+
+    def _drive_menu_tick(self, daemon, world, advance_result):
+        """One _planner_tick with the menu focus and a canned world
+        probe. ``advance_result`` is the canned dialogs.advance
+        return (None = advance must not run — patched to raise).
+        Returns the advance mock."""
+        import dfagent_harness.daemon as daemon_mod
+
+        daemon.planner = mock.Mock()
+        daemon._at_depot_caravan = lambda: None
+        daemon._trading_cache = {}
+        if advance_result is None:
+            advance = mock.Mock(
+                side_effect=AssertionError("advance must not run"))
+        else:
+            advance = mock.Mock(return_value=advance_result)
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True, "focus": self.MENU}), \
+                mock.patch("dfagent_harness.ui.fort_loaded_world",
+                           return_value=world), \
+                mock.patch("dfagent_harness.dialogs.advance", advance), \
+                mock.patch.object(daemon_mod, "get_paused",
+                                  return_value=False):
+            daemon._planner_tick()
+        return advance
+
+    def _dismiss_pending(self):
+        return {
+            "ok": False,
+            "cleared": [{"focus": self.MENU,
+                         "focus_after": self.MENU,
+                         "dismissed": True, "removed": None}],
+            "blocked_by": self.MENU,
+            "reason": "dismiss of 'dfhack/lua/hotkeys/menu' marked "
+                      "for removal; verified next tick "
+                      "(no unpause — VG-36c)",
+            "game_over": False,
+            "dismiss_pending": True,
+            "tick": 394274}
+
+    def test_menu_focus_with_loaded_world_reaches_advance(self):
+        # (a) a hotkeys-menu focus with a loaded world reads as
+        # fort loaded: the tick reaches dialogs.advance (not the
+        # no-fort skip), the dismiss is journaled, and the stall
+        # gets its own distinct menu_stalled row naming the focus.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                advance = self._drive_menu_tick(
+                    daemon, True, self._dismiss_pending())
+            self.assertEqual(advance.call_count, 1)
+            self.assertNotIn("no fort loaded", out.getvalue())
+            self.assertIn("dialog_dismissed", self._kinds(daemon))
+            self.assertIn("menu_stalled", self._kinds(daemon))
+            self.assertIn(self.MENU,
+                          self._detail(daemon, "menu_stalled"))
+            self.assertTrue(daemon._fort_seen_loaded)
+            self.assertFalse(daemon.planner.tick.called)
+            self._close(daemon)
+
+    def test_menu_stall_journals_once_per_focus(self):
+        # A second tick on the same menu journals no second
+        # menu_stalled row — once per focus, not every tick.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._drive_menu_tick(daemon, True,
+                                  self._dismiss_pending())
+            self._drive_menu_tick(daemon, True,
+                                  self._dismiss_pending())
+            self.assertEqual(self._kinds(daemon).count("menu_stalled"),
+                             1)
+            self._close(daemon)
+
+    def test_menu_focus_with_unloaded_world_skips(self):
+        # The world probe says no world: the tick still skips via
+        # the no-fort branch (advance never runs), but the stall
+        # is journaled distinctly instead of a silent skip.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                advance = self._drive_menu_tick(daemon, False, None)
+            self.assertEqual(advance.call_count, 0)
+            self.assertIn("no fort loaded", out.getvalue())
+            self.assertIn("menu_stalled", self._kinds(daemon))
+            self.assertIn("not loaded",
+                          self._detail(daemon, "menu_stalled"))
+            self.assertFalse(daemon._fort_seen_loaded)
+            self._close(daemon)
+
+    def test_menu_focus_with_failed_world_probe_skips(self):
+        # A failed probe is unknown, not "loaded": the tick skips
+        # (advance never runs), and the stall row names the probe
+        # failure.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            advance = self._drive_menu_tick(daemon, None, None)
+            self.assertEqual(advance.call_count, 0)
+            self.assertIn("menu_stalled", self._kinds(daemon))
+            self.assertIn("failed",
+                          self._detail(daemon, "menu_stalled"))
+            self._close(daemon)
+
+    def test_menu_focus_kill_switch_journals_stall(self):
+        # With dialog_advance off, a menu focus with a loaded
+        # world is held (advance never runs) and journals both
+        # dialog_blocked and the distinct menu_stalled row.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, dialog_advance=False)
+            advance = self._drive_menu_tick(daemon, True, None)
+            self.assertEqual(advance.call_count, 0)
+            kinds = self._kinds(daemon)
+            self.assertIn("dialog_blocked", kinds)
+            self.assertIn("menu_stalled", kinds)
+            self._close(daemon)
+
+    def test_menu_focus_refused_advance_journals_stall(self):
+        # Advance ran but the menu dismiss failed: the
+        # dialog_blocked row fires and so does the distinct
+        # menu_stalled row.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            advance = self._drive_menu_tick(daemon, True, {
+                "ok": False, "cleared": [],
+                "blocked_by": self.MENU,
+                "reason": "dismiss of 'dfhack/lua/hotkeys/menu' did "
+                          "not remove the screen (dismissed=False, "
+                          "removed=False)",
+                "game_over": False, "tick": 394274})
+            self.assertEqual(advance.call_count, 1)
+            kinds = self._kinds(daemon)
+            self.assertIn("dialog_blocked", kinds)
+            self.assertIn("menu_stalled", kinds)
+            self._close(daemon)
+
+    def _drive_map_tick(self, daemon, calls):
+        """One full _planner_tick on dwarfmode/Default with every
+        external touch stubbed (mirrors TickTimingTests)."""
+        import dfagent_harness.daemon as daemon_mod
+
+        class _FakePlanner:
+            ticks = 3
+
+            def tick(self, *args, **kwargs):
+                calls.append(1)
+                return [{"ok": True}, {"ok": False}]
+
+        daemon.planner = _FakePlanner()
+        daemon._compute_trading = lambda state: {}
+        daemon._record_snapshot = lambda state: None
+        daemon._manager_present = lambda: True
+        daemon._derive_sites = lambda state: []
+        daemon._derive_dig_site = lambda state: None
+        daemon._derive_gather_box = lambda state: None
+        daemon._diagnose_suspended_jobs = lambda state: None
+        daemon._sweep_traps = lambda state: None
+        daemon._check_goals = lambda state: None
+        daemon._quicksave_if_due = lambda: None
+        state = {"status": {"year_tick": 214190}}
+
+        def fake_paused_read(client, fn, restore=False):
+            return state
+
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True,
+                              "focus": "dwarfmode/Default"}), \
+                mock.patch("dfagent_harness.ui.fort_loaded",
+                           return_value=True), \
+                mock.patch(
+                    "dfagent_harness.read_safety.paused_read",
+                    side_effect=fake_paused_read), \
+                mock.patch.object(daemon_mod, "get_paused",
+                                  return_value=False):
+            daemon._planner_tick()
+
+    def test_next_tick_on_map_view_resumes_and_resets_dedup(self):
+        # (b) the next tick sees dwarfmode: the planner runs, and
+        # the stall dedup resets so a later menu journals again.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._last_menu_stalled_focus = self.MENU
+            calls = []
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self._drive_map_tick(daemon, calls)
+            self.assertEqual(len(calls), 1)
+            self.assertIsNone(daemon._last_menu_stalled_focus)
+            self._close(daemon)
+
+
+class FortLoadedNowTests(unittest.TestCase):
+    """VG-50: _fort_loaded_now is world-based for menu foci."""
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+        daemon.client = object()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _check(self, daemon, focus, world):
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True, "focus": focus}), \
+                mock.patch("dfagent_harness.ui.fort_loaded_world",
+                           return_value=world):
+            return daemon._fort_loaded_now()
+
+    def test_menu_focus_with_loaded_world_is_loaded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self.assertEqual(
+                self._check(daemon, "dfhack/lua/hotkeys/menu", True),
+                (True, "dfhack/lua/hotkeys/menu"))
+            self._close(daemon)
+
+    def test_menu_focus_with_unloaded_world_is_not_loaded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self.assertEqual(
+                self._check(daemon, "dfhack/lua/hotkeys/menu", False),
+                (False, "dfhack/lua/hotkeys/menu"))
+            self._close(daemon)
+
+    def test_menu_focus_with_failed_probe_is_not_loaded(self):
+        # A failed world probe keeps the old (False) answer: the
+        # focus probe itself succeeded, so this is not the
+        # "unknown" case — and a menu-state game never processes
+        # a save, so the stop-time quicksave stays skipped.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self.assertEqual(
+                self._check(daemon, "dfhack/lua/hotkeys/menu", None),
+                (False, "dfhack/lua/hotkeys/menu"))
+            self._close(daemon)
+
+    def test_title_never_probes_the_world(self):
+        # Title genuinely means no fort: the world probe must not
+        # even run (world-state reads during load are unsafe).
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            with mock.patch(
+                    "dfagent_harness.ui.get_focus",
+                    return_value={"ok": True, "focus": "title"}), \
+                    mock.patch(
+                        "dfagent_harness.ui.fort_loaded_world",
+                        side_effect=AssertionError(
+                            "world probe must not run on title")):
+                self.assertEqual(daemon._fort_loaded_now(),
+                                 (False, "title"))
+            self._close(daemon)

@@ -3233,6 +3233,38 @@ class DecideSuspendedConstructionTests(unittest.TestCase):
         self.assertEqual(self._blocked(
             state, suspended_reachable={6001}), [])
 
+    def test_resumes_when_logged_and_reachable(self):
+        # Gate fix: the suspension was logged on tick N and the
+        # path clears on tick N+1 — the resume still fires. The
+        # already-logged skip must not swallow a job the probe
+        # says is reachable again, or a logged suspension could
+        # never resume. No re-log alongside the resume.
+        state = self._suspended_state()
+        got = [d for d in decide(
+            state, manager=True, sites=_sites(),
+            logged_suspended_constructions={6001},
+            suspended_reachable={6001})
+            if d.action == "resume_job"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].kwargs, {"job_id": 6001})
+        self.assertEqual(got[0].goal_key,
+                         "needs:construction-suspended-resume:6001")
+        self.assertEqual(self._blocked(
+            state, logged_suspended_constructions={6001},
+            suspended_reachable={6001}), [])
+
+    def test_no_decision_when_logged_and_not_reachable(self):
+        # Logged and still no path: neither a resume nor a
+        # re-log — rule 1e3 stays silent this tick.
+        state = self._suspended_state()
+        got = [d for d in decide(
+            state, manager=True, sites=_sites(),
+            logged_suspended_constructions={6001})
+            if d.action == "resume_job"]
+        self.assertEqual(got, [])
+        self.assertEqual(self._blocked(
+            state, logged_suspended_constructions={6001}), [])
+
     def test_no_resume_when_reachable_names_another_job(self):
         state = self._suspended_state()
         got = [d for d in decide(

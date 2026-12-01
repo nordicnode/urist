@@ -929,7 +929,12 @@ def suspended_construction_actions(
     blocked decision is already journaled (the Planner holds
     it, pruned each tick to jobs still suspended) — a logged
     suspension is not re-logged every tick, and a suspension
-    that clears and re-appears logs again. Non-dict maps and
+    that clears and re-appears logs again. The resume check
+    outranks the logged skip: a job in both sets still resumes
+    once the probe reads reachable — the common case is a
+    suspension logged on tick N whose path clears on tick N+1,
+    and checking ``logged`` first would strand it forever.
+    Non-dict maps and
     malformed entries read as empty, never raise over.
 
     The resume is deliberately NOT recorded in the Planner's
@@ -976,8 +981,6 @@ def suspended_construction_actions(
     for job in suspended_workshop_constructions(citizens, jobs,
                                                 buildings):
         job_id = job.get("id")
-        if job_id in logged:
-            continue
         pos = job.get("pos")
         building = _workshop_at_center(buildings, pos)
         building_id = building.get("id") \
@@ -1005,6 +1008,8 @@ def suspended_construction_actions(
                 "kwargs": {"job_id": job_id},
                 "goal_key":
                     f"needs:construction-suspended-resume:{job_id}"})
+            continue
+        if job_id in logged:
             continue
         message = (f"construction job {job_id} at {list(pos)} "
                    f"({building_txt}) is suspended by the game — "

@@ -2213,7 +2213,13 @@ empty) and re-tested. No issues remaining.
    `resume_job` decision (goal key
    `needs:construction-suspended-resume:{job_id}`, kwargs job id
    only: the game suspended it, so no unit owns it for planner
-   bookkeeping). Unknown state never resumes.
+   bookkeeping). The resume check outranks the already-logged
+   skip: a suspension logged on tick N still resumes when the
+   probe reads reachable on tick N+1 — checking `logged` first
+   would strand it forever (gate fix on 85444ba, pinned by
+   `test_resumes_when_logged_and_reachable` /
+   `test_no_decision_when_logged_and_not_reachable`).
+   Unknown state never resumes.
 4. **No blind resume, ever.** The resume gate is the diagnoser's
    cause clearing in its only observable form: a path exists again.
    The live signal for that is `probe_site.lua`'s reachability
@@ -2267,13 +2273,14 @@ empty) and re-tested. No issues remaining.
 
 - Offline suite (the AGENTS.md invocation, `--ignore-glob`
   `tests/*_live.py` + the six live classes deselected by exact
-  name): **3456 passed, 2 skipped, 13 deselected, 708 subtests
-  passed** (~160 s). The 4 failures in the first full run were the
+  name): **3458 passed, 2 skipped, 13 deselected, 708 subtests
+  passed** (~172 s, after the gate fix below: +2 tests). The 4
+  failures in the first full run were the
   two TickTiming/VG36c test doubles stubbing
   `_diagnose_suspended_jobs` with a 1-arg lambda — updated to the
   new 2-arg signature, same stub behaviour.
 - Ruff: clean (`ruff check src/ tests/`, pyflakes-only config).
-- New tests (29): `tests/test_suspended_job.py`
+- New tests (31): `tests/test_suspended_job.py`
   `TestSuspendedConstructionClearance` (9: verdict fields, resumed
   / gone clearances, no clearance while still suspended, non-CB and
   never-suspended negatives, re-suspension re-tracks, reset);
@@ -2283,15 +2290,25 @@ empty) and re-tested. No issues remaining.
   building-stands → cleared/completed, no-building → aborted,
   other-cancel-text does not abort, diagnosis failure does not
   raise); `tests/test_planner.py`
-  `DecideSuspendedConstructionTests` (10: blocked log once per
+  `DecideSuspendedConstructionTests` (12: blocked log once per
   suspension with job/building/pos, already-logged silence,
   unsuspended silence, orphan silence, non-CB silence, insane
   silence, no resume without reachability, resume when reachable,
-  no resume for another job's id, gather gate stays off) and
+  no resume for another job's id, gather gate stays off, plus the
+  gate fix: resume when logged AND reachable, silence when logged
+  and not reachable) and
   `PlannerSuspendedConstructionTests` (5: tick logs once then
   silent, 1e3 resume does not enter the construction map, prune
   on flag clear, missing jobs section prunes nothing, status
   count).
+- Gate fix on 85444ba (coordinator's critic read): the
+  `already_logged` skip in `suspended_construction_actions`
+  ran before the resume check, so a suspension logged on tick N
+  could never resume on tick N+1 even once the probe read
+  reachable. Reordered so the resume check comes first; a job in
+  `logged` and NOT in `reachable` is still skipped (no re-log).
+  Docstring + INTEGRATION.md §3 updated to state the ordering.
+  Suite re-run green at 3458 passed (see above); ruff clean.
 - Pre-push self-review (read the full diff as a critic, before
   commit): found and fixed (a) a duplicated sentence in the
   `_diagnose_suspended_jobs` docstring; (b) a duplicated

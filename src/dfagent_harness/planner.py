@@ -2546,6 +2546,112 @@ class Journal:
 # Planner: decide + execute (stateful: backoff, cooldowns)
 # ----------------------------------------------------------------------
 
+# Throughput step A (batch verification): interference targets.
+#
+# Two actions in one tick interfere when they touch the same target:
+# the same building id, the same lever, the same job, the same unit,
+# the same build pos, or the same designation box. A shared target
+# means the second action's effect can mask the first's in the
+# batch-end state, so the pair falls back to per-action verification
+# (the old R2-2 path, one collect each) instead of the batch collect.
+# The key names are the ones postcondition.verify reads for the same
+# actions — the interference keys and the verifier keys must agree,
+# or a pair the verifier would confuse is batched as independent.
+
+_TARGET_INT_KEYS: dict[str, str] = {
+    "building_id": "building",
+    "lever_id": "lever",
+    "target_id": "target",
+    "order_id": "order",
+    "job_id": "job",
+}
+
+
+def _action_targets(d: Decision) -> frozenset:
+    """Target keys one executed action touches (throughput step A).
+
+    Defensive by construction: kwargs come from decide() (internal,
+    not untrusted), but a malformed value never raises and never
+    invents a key — a non-int id, a non-int pos/box element, or a
+    non-sequence box/pos is skipped, so the worst case is a missed
+    fallback (batched verification of a pair that should have been
+    per-action), never a crash. ``unit`` accepts an int id or a
+    non-empty name string, matching postcondition's labor check.
+    """
+    kwargs = d.kwargs
+    if not isinstance(kwargs, dict):
+        return frozenset()
+    targets: set = set()
+    for name, kind in _TARGET_INT_KEYS.items():
+        value = kwargs.get(name)
+        if isinstance(value, int) and not isinstance(value, bool):
+            targets.add((kind, value))
+    unit = kwargs.get("unit")
+    if isinstance(unit, int) and not isinstance(unit, bool):
+        targets.add(("unit", unit))
+    elif isinstance(unit, str) and unit:
+        targets.add(("unit", unit))
+    pos = kwargs.get("pos")
+    if isinstance(pos, (list, tuple)) and len(pos) == 3 and all(
+            isinstance(v, int) and not isinstance(v, bool)
+            for v in pos):
+        targets.add(("pos", tuple(pos)))
+    box = kwargs.get("box")
+    if isinstance(box, (list, tuple)) and len(box) == 6 and all(
+            isinstance(v, int) and not isinstance(v, bool)
+            for v in box):
+        targets.add(("box", tuple(box)))
+    return frozenset(targets)
+
+
+def _interfering_indices(decisions: list[Decision]) -> frozenset:
+    """Indices of act() decisions sharing a target with another
+    act() decision in the same tick (throughput step A).
+
+    Only actions that run through act() are candidates: ``log`` /
+    ``pause`` / ``ui:`` decisions never reach the verifier, so they
+    cannot interfere with it. The check is deliberately conservative:
+    it runs over the whole tick's list, not just the actions that end
+    up executing — a deferred twin still forces its partner onto the
+    per-action path (one extra collect on a rare tick), because the
+    executed set is only known once failures have freed slots, and a
+    missed fallback would misattribute a verification. The common
+    case (no shared target) costs nothing.
+
+    One rule beyond shared targets: two ``designate_dig`` decisions
+    interfere when either clears (``mode == "clear"``). The dig check
+    reads the global ``dig_total`` — a clear pulls it down while a
+    designate pushes it up, so a batched clear + designate can net
+    to ~0 and false-fail both. decide() emits no clear today (only
+    dig / up-stair / down-stair), so this is a guard for a future
+    rule, not a live path.
+    """
+    candidates: list[tuple[int, frozenset]] = []
+    for idx, d in enumerate(decisions):
+        if d.action in ("log", "pause") \
+                or d.action.startswith("ui:"):
+            continue
+        candidates.append((idx, _action_targets(d)))
+    interfering: set[int] = set()
+    for i, (idx_a, targets_a) in enumerate(candidates):
+        for idx_b, targets_b in candidates[i + 1:]:
+            if targets_a & targets_b:
+                interfering.add(idx_a)
+                interfering.add(idx_b)
+                continue
+            _da = decisions[idx_a]
+            _db = decisions[idx_b]
+            if (_da.action == "designate_dig"
+                    and _db.action == "designate_dig"
+                    and ((isinstance(_da.kwargs, dict)
+                          and _da.kwargs.get("mode") == "clear")
+                         or (isinstance(_db.kwargs, dict)
+                             and _db.kwargs.get("mode") == "clear"))):
+                interfering.add(idx_a)
+                interfering.add(idx_b)
+    return frozenset(interfering)
+
+
 class Planner:
     """Runs :func:`decide` against live state and executes the top
     decisions through the verified action layer.
@@ -2825,6 +2931,17 @@ class Planner:
             self._distress_sig = distress_signature(_distressed(s))
             self._distress_tick = s["tick"]
         executed = 0
+        # Throughput step A: which of this tick's act() decisions
+        # share a target with another one. An interfering decision
+        # verifies per-action, immediately after it runs (the old
+        # R2-2 path); an independent one defers its verification to
+        # the single batch collect at the end of the loop. The set
+        # is computed over the whole list (see _interfering_indices
+        # for why a deferred twin still forces the fallback).
+        interfering = _interfering_indices(decisions)
+        # (action, result, recorded reason, took_ms, now, record
+        # position) for ok actions awaiting the batch collect.
+        pending_batch: list[tuple] = []
         # Throughput step E: the deferred queue for this tick.
         # The clock is the ABSOLUTE game tick (LP-14) so ages
         # are in game ticks, the same unit as the jobs section's
@@ -2837,7 +2954,7 @@ class Planner:
         if not isinstance(now_tick, int):
             now_tick = self.ticks
         deferred_now: list[dict[str, Any]] = []
-        for d in decisions:
+        for _idx, d in enumerate(decisions):
             if executed >= self.max_actions_per_tick:
                 # Decision-log step 1: a deferred decision is a
                 # journal row, not just a return value — the
@@ -2931,119 +3048,68 @@ class Planner:
             recorded = result.reason
             if result.fix:
                 recorded = f"{result.reason} {result.fix}"
-            # R2-2: verify the claimed effect against a fresh
-            # paused state. A fail means the action reported ok but
-            # its effect is absent — journal it and treat the
-            # action as failed for backoff / loop-detector purposes.
-            # A pass or unverifiable leaves the action's own ok.
-            # VG-47: an action that reported ok=False claimed
-            # nothing, so there is nothing to verify — running the
-            # check anyway logs a postcondition_failed row for an
-            # effect the action never attempted (a brew fail-fast
-            # refusal — 1 brewable plant against a x3 ask — logged
-            # 11 identical 0 -> 0 rows live). The failure itself
-            # is still journaled below with its reason + fix, so
-            # the cause stays loud; only the mislabel goes away.
+            # R2-2, throughput step A: verify the claimed effect.
+            # A fail means the action reported ok but its effect is
+            # absent — journal it and treat the action as failed
+            # for backoff / loop-detector purposes. A pass or
+            # unverifiable leaves the action's own ok. VG-47: an
+            # action that reported ok=False claimed nothing, so
+            # there is nothing to verify — running the check anyway
+            # logs a postcondition_failed row for an effect the
+            # action never attempted (a brew fail-fast refusal — 1
+            # brewable plant against a x3 ask — logged 11 identical
+            # 0 -> 0 rows live). The failure itself is still
+            # journaled below with its reason + fix, so the cause
+            # stays loud; only the mislabel goes away.
+            #
+            # Independent ok actions defer verification to the one
+            # batch collect at the end of the tick (their verdict
+            # lands in _finish_action there, in decide() order).
+            # The slot is consumed provisionally on the action's own
+            # ok: a batch-verification failure later does NOT free
+            # it, where the old per-action path freed the slot and
+            # let the next decision run in the same tick. That is
+            # the one behavioural delta of batching, and only in
+            # the postcondition-failure case — a failed action never
+            # defers (VG-47: nothing to verify), so its slot is
+            # freed exactly as before.
+            if result.ok and _idx not in interfering:
+                pending_batch.append(
+                    (d, result, recorded, took_ms, now,
+                     len(records)))
+                executed += 1
+                continue
             verdict = (self._verify_postcondition(d, state)
                        if result.ok else None)
-            postcondition_failed = (
-                verdict is not None and verdict.outcome == "fail")
-            effective_ok = result.ok and not postcondition_failed
-            if postcondition_failed:
-                recorded = (f"{recorded} [postcondition failed: "
-                            f"{verdict.reason}]")
-                self.journal.log_event(
-                    "postcondition_failed",
-                    f"{d.action} {d.kwargs} :: {verdict.reason}",
-                    tick=tick)
-            self._record(d, tick, year, effective_ok, recorded, now,
-                         records, took_ms=took_ms)
-            self._feed_loop_detector(
-                d, effective_ok, tick, now,
-                fail_reason=recorded if not effective_ok else None,
-                citizens=s["citizen_list"])
-            self._last_attempt[d.goal_key] = now
-            # VG-23: track the eat-suspension map from outcomes. A
-            # suspend that landed records (unit -> job) so the
-            # resume rule can fire after the meal; a resume that
-            # landed clears it. A failed suspend/resume leaves the
-            # map untouched — the rule re-fires next tick (after
-            # backoff for a non-transport failure). VG-34: a
-            # suspend/resume rule 1e2 emitted (goal keys
-            # needs:construction-suspend: / needs:construction-
-            # resume:) belongs to the construction map, not the
-            # eat map — the two rules own different resume
-            # triggers (construction cleared vs. fed). VG-35b:
-            # the 1e3 resume key (needs:construction-suspended-
-            # resume:) is NOT routed here — that job was the
-            # game's suspension, never ours. A decision deduped
-            # to the eat copy (same action + kwargs, higher
-            # priority) records only there, so the maps never
-            # double-claim one suspension. VG-35: the
-            # construction map holds a SET per unit (one entry per
-            # re-suspension) — a suspend adds, a resume discards
-            # just that job, and the unit key goes when the set
-            # empties, so no suspended job is ever lost.
-            if d.action in ("suspend_job", "resume_job") and effective_ok:
-                _unit = d.kwargs.get("unit")
-                _job = d.kwargs.get("job_id")
-                if (isinstance(_unit, int)
-                        and not isinstance(_unit, bool)
-                        and isinstance(_job, int)
-                        and not isinstance(_job, bool)):
-                    # VG-35b: the 1e2 keys only — the VG-35b 1e3
-                    # resume key (needs:construction-suspended-
-                    # resume:) shares the "needs:construction-"
-                    # prefix but is a game-suspended job, never
-                    # ours, so it must not land in this map (the
-                    # old startswith("needs:construction-") would
-                    # have claimed it).
-                    _construction = d.goal_key.startswith(
-                        "needs:construction-suspend:") or \
-                        d.goal_key.startswith(
-                            "needs:construction-resume:")
-                    if d.action == "suspend_job":
-                        if _construction:
-                            self._construction_suspended.setdefault(
-                                _unit, set()).add(_job)
-                        else:
-                            self._eat_suspended[_unit] = _job
-                    else:
-                        if _construction:
-                            _jobs = self._construction_suspended.get(
-                                _unit)
-                            if _jobs is not None:
-                                _jobs.discard(_job)
-                                if not _jobs:
-                                    del self._construction_suspended[
-                                        _unit]
-                        else:
-                            self._eat_suspended.pop(_unit, None)
+            _record, effective_ok = self._finish_action(
+                d, result, recorded, verdict, tick, year, now,
+                took_ms, s["citizen_list"])
+            records.append(_record)
             if effective_ok:
-                self.actions_ok += 1
                 executed += 1
-            else:
-                self.actions_failed += 1
-                # A failed attempt waits out the backoff; a
-                # transport failure (unknown outcome) does not count
-                # as a goal failure — the next tick re-reads. (The
-                # old code listed the three non-transport kinds and
-                # then re-checked != "transport" inside — dead, since
-                # the outer tuple already excluded it. 2026-11-27,
-                # external review Table 4 row 9.) VG-47: verification
-                # runs only on ok actions now, so postcondition_failed
-                # is False whenever the action itself failed — the
-                # backoff is decided by the error kind alone, and
-                # the old "a postcondition fail backs off even a
-                # transport error" no longer applies. A transport
-                # failure retries next tick; the loop detector (3
-                # consecutive failures) is the backstop for one
-                # that keeps failing. When the action reported ok
-                # but its postcondition failed, the backoff still
-                # fires — that is the case this branch exists for.
-                if (result.error_kind != "transport"
-                        or postcondition_failed):
-                    self._last_failure[d.goal_key] = now
+        # Throughput step A: the batch collect. One paused full
+        # collect for every independent ok action this tick, each
+        # verified against the (tick-start state, batch-end state)
+        # pair. A failed collect leaves every verdict None
+        # (unverifiable, never a failure — the action's own ok
+        # stands, exactly as a refused per-action read did).
+        # Records land in decide() order: each entry remembers the
+        # records length at defer time, so inserting it there (plus
+        # the batch records already placed) restores the order the
+        # per-action path produced. The journal rows land in
+        # finish order (end of tick), after this tick's
+        # deferred/blocked rows — same tick, same content.
+        if pending_batch:
+            state_after = self._collect_batch_state()
+            for _n, (_d, _result, _recorded, _took_ms, _now,
+                     _pos) in enumerate(pending_batch):
+                _verdict = (self._verify_against(
+                    _d, state, state_after)
+                    if state_after is not None else None)
+                _record, _ = self._finish_action(
+                    _d, _result, _recorded, _verdict, tick, year,
+                    _now, _took_ms, s["citizen_list"])
+                records.insert(_pos + _n, _record)
         # Throughput step E: publish this tick's deferred queue
         # for the snapshot (daemon._record_snapshot / the
         # /v1/snapshot route read it via deferred_queue()), and
@@ -3059,6 +3125,166 @@ class Planner:
         self._deferred = deferred_now
         return records
 
+    def _finish_action(self, d: Decision, result: Any,
+                       recorded: str, verdict: Optional[Any],
+                       tick: Optional[int], year: Optional[int],
+                       now: float, took_ms: Optional[int],
+                       citizens: Optional[list[dict[str, Any]]]
+                       ) -> tuple[dict[str, Any], bool]:
+        """Shared tail of one executed act() action (throughput
+        step A): apply the postcondition verdict, journal the
+        record, feed the loop detector, update the suspend/resume
+        maps and the counters. Called inline for an interfering or
+        failed action and at end of tick for a batch-verified one —
+        one code path, so the two cannot drift apart. Returns
+        (record, effective_ok); the caller places the record in the
+        tick's records list (append inline, insert-in-order for the
+        batch). ``verdict`` is None when verification did not run
+        (failed action, refused read, malformed input) — the
+        action's own ok stands, exactly as before.
+        """
+        postcondition_failed = (
+            verdict is not None and verdict.outcome == "fail")
+        effective_ok = result.ok and not postcondition_failed
+        if postcondition_failed:
+            recorded = (f"{recorded} [postcondition failed: "
+                        f"{verdict.reason}]")
+            self.journal.log_event(
+                "postcondition_failed",
+                f"{d.action} {d.kwargs} :: {verdict.reason}",
+                tick=tick)
+        self.journal.log_decision(
+            d, tick, year, ok=effective_ok, result=recorded,
+            took_ms=took_ms,
+            status="executed" if effective_ok else "failed")
+        record = {**d.to_dict(),
+                  "status": "executed" if effective_ok else "failed",
+                  "ok": effective_ok, "result": recorded}
+        self._feed_loop_detector(
+            d, effective_ok, tick, now,
+            fail_reason=recorded if not effective_ok else None,
+            citizens=citizens)
+        self._last_attempt[d.goal_key] = now
+        # VG-23: track the eat-suspension map from outcomes. A
+        # suspend that landed records (unit -> job) so the
+        # resume rule can fire after the meal; a resume that
+        # landed clears it. A failed suspend/resume leaves the
+        # map untouched — the rule re-fires next tick (after
+        # backoff for a non-transport failure). VG-34: a
+        # suspend/resume rule 1e2 emitted (goal keys
+        # needs:construction-suspend: / needs:construction-
+        # resume:) belongs to the construction map, not the
+        # eat map — the two rules own different resume
+        # triggers (construction cleared vs. fed). VG-35b:
+        # the 1e3 resume key (needs:construction-suspended-
+        # resume:) is NOT routed here — that job was the
+        # game's suspension, never ours. A decision deduped
+        # to the eat copy (same action + kwargs, higher
+        # priority) records only there, so the maps never
+        # double-claim one suspension. VG-35: the
+        # construction map holds a SET per unit (one entry per
+        # re-suspension) — a suspend adds, a resume discards
+        # just that job, and the unit key goes when the set
+        # empties, so no suspended job is ever lost.
+        if d.action in ("suspend_job", "resume_job") and effective_ok:
+            _unit = d.kwargs.get("unit")
+            _job = d.kwargs.get("job_id")
+            if (isinstance(_unit, int)
+                    and not isinstance(_unit, bool)
+                    and isinstance(_job, int)
+                    and not isinstance(_job, bool)):
+                # VG-35b: the 1e2 keys only — the VG-35b 1e3
+                # resume key (needs:construction-suspended-
+                # resume:) shares the "needs:construction-"
+                # prefix but is a game-suspended job, never
+                # ours, so it must not land in this map (the
+                # old startswith("needs:construction-") would
+                # have claimed it).
+                _construction = d.goal_key.startswith(
+                    "needs:construction-suspend:") or \
+                    d.goal_key.startswith(
+                        "needs:construction-resume:")
+                if d.action == "suspend_job":
+                    if _construction:
+                        self._construction_suspended.setdefault(
+                            _unit, set()).add(_job)
+                    else:
+                        self._eat_suspended[_unit] = _job
+                else:
+                    if _construction:
+                        _jobs = self._construction_suspended.get(
+                            _unit)
+                        if _jobs is not None:
+                            _jobs.discard(_job)
+                            if not _jobs:
+                                del self._construction_suspended[
+                                    _unit]
+                    else:
+                        self._eat_suspended.pop(_unit, None)
+        if effective_ok:
+            self.actions_ok += 1
+        else:
+            self.actions_failed += 1
+            # A failed attempt waits out the backoff; a
+            # transport failure (unknown outcome) does not count
+            # as a goal failure — the next tick re-reads. (The
+            # old code listed the three non-transport kinds and
+            # then re-checked != "transport" inside — dead, since
+            # the outer tuple already excluded it. 2026-11-27,
+            # external review Table 4 row 9.) VG-47: verification
+            # runs only on ok actions now, so postcondition_failed
+            # is False whenever the action itself failed — the
+            # backoff is decided by the error kind alone, and
+            # the old "a postcondition fail backs off even a
+            # transport error" no longer applies. A transport
+            # failure retries next tick; the loop detector (3
+            # consecutive failures) is the backstop for one
+            # that keeps failing. When the action reported ok
+            # but its postcondition failed, the backoff still
+            # fires — that is the case this branch exists for.
+            if (result.error_kind != "transport"
+                    or postcondition_failed):
+                self._last_failure[d.goal_key] = now
+        return record, effective_ok
+
+    def _collect_batch_state(self) -> Optional[dict[str, Any]]:
+        """One paused full collect for batch verification
+        (throughput step A). Returns the state, or None when
+        verification cannot run (no RPC lock, read refused) — the
+        caller treats None as unverifiable, never as a failure.
+        """
+        if self._lock is None:
+            return None
+        try:
+            from . import observe
+            from .read_safety import paused_read
+            with self._lock:
+                return paused_read(
+                    self.client,
+                    lambda: observe.collect(self.client))
+        except Exception:  # noqa: BLE001 - a failed check must
+            # not turn a good action bad, and a refused read means
+            # the effect is simply unverifiable.
+            return None
+
+    def _verify_against(self, d: Decision,
+                        state_before: dict[str, Any],
+                        state_after: dict[str, Any]
+                        ) -> Optional[Any]:
+        """Verify one action against a pre-fetched after-state
+        (throughput step A). Returns the Verdict, or None when the
+        check could not run (malformed input) — the caller treats
+        None as unverifiable, never as a failure.
+        """
+        try:
+            from .postcondition import verify as verify_postcondition
+            return verify_postcondition(d.action, d.kwargs,
+                                        state_before, state_after)
+        except Exception:  # noqa: BLE001 - verification is
+            # advisory; a failed check must not turn a good action
+            # bad.
+            return None
+
     def _verify_postcondition(self, d: Decision,
                               state_before: dict[str, Any]
                               ) -> Optional[Any]:
@@ -3070,22 +3296,10 @@ class Planner:
         RPC lock, read refused, malformed input) — the caller
         treats None as unverifiable, never as a failure.
         """
-        if self._lock is None:
+        state_after = self._collect_batch_state()
+        if state_after is None:
             return None
-        try:
-            from . import observe
-            from .postcondition import verify as verify_postcondition
-            from .read_safety import paused_read
-            with self._lock:
-                state_after = paused_read(
-                    self.client,
-                    lambda: observe.collect(self.client))
-            return verify_postcondition(d.action, d.kwargs,
-                                        state_before, state_after)
-        except Exception:  # noqa: BLE001 - verification is advisory;
-            # a failed check must not turn a good action bad, and a
-            # refused read means the effect is simply unverifiable.
-            return None
+        return self._verify_against(d, state_before, state_after)
 
     def _feed_loop_detector(self, d: Decision, ok: bool,
                             tick: Optional[int], now: float,

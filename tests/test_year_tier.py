@@ -204,7 +204,10 @@ class TestYearConfig(unittest.TestCase):
         self.assertEqual(cfg["decision_ticks"], 2688)
         self.assertEqual(cfg["ticks_per_decision_tick"], 150)
         self.assertEqual(cfg["decision_ticks_per_day"], 8)
-        self.assertEqual(cfg["max_actions_per_tick"], 2)
+        # Throughput D: the driver cap is 6, and the manifest
+        # records it — keep this in step with
+        # scripts/m1_driver.py MAX_ACTIONS_PER_TICK.
+        self.assertEqual(cfg["max_actions_per_tick"], 6)
         self.assertEqual(cfg["provider"], "freeinference")
         self.assertEqual(cfg["scenarios"],
                          ["S0", "S1", "S2", "S3", "S4", "S5"])

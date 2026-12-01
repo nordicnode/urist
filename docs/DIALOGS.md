@@ -51,10 +51,13 @@ daemon; None on a first sighting, which is assumed blocked). A
 modal is blocking when the focus is not a playable screen AND the
 tick did not advance since the baseline. The tick comparison is on
 absolute ticks, so a year boundary between the two reads is a +1
-advance, never a wrap to 0. The pause state is untouched: no
-`set_paused` call is made. The focus probe reads GUI state only
-(safe while running); the tick read is a paused collect (read
-safety).
+advance, never a wrap to 0. The tick read is a paused collect (read
+safety): it pauses (verified) and restores the entry pause state
+through `paused_read`. VG-42: that read passes `send_space=False`,
+so a pause flag that will not stick inside the advance fails loudly
+instead of reaching the `set_paused` Space fallback — no keypress
+is ever sent on the dialog path. The focus probe reads GUI state only
+(safe while running).
 
 ## The advance check
 

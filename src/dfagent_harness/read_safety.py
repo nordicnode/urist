@@ -40,7 +40,7 @@ class ReadRefused(Exception):
 
 
 def paused_read(client: DFHackClient, read_fn: Callable[[], Any],
-                *, restore: bool = True) -> Any:
+                *, restore: bool = True, send_space: bool = True) -> Any:
     """Run ``read_fn`` while the game is verified paused.
 
     Records the entry pause state, pauses (verified) if the game was
@@ -52,6 +52,14 @@ def paused_read(client: DFHackClient, read_fn: Callable[[], Any],
     paused, so it was safe, but the caller must know the pause state
     is uncertain.
 
+    ``send_space`` (VG-42) is passed through to both
+    :func:`actions.set_paused` calls (the pause and the restore):
+    the dialog path passes False, so a pause flag that will not
+    stick inside the advance fails loudly instead of injecting a
+    Space keypress into a modal. Every other caller keeps the
+    default True — the Space fallback is the proven post-reload
+    recovery and must keep working there.
+
     The caller must hold the daemon's RPC lock across this call, so
     no other thread can unpause the game between the pause check and
     the read. (The daemon passes one RLock to the planner, the
@@ -60,7 +68,7 @@ def paused_read(client: DFHackClient, read_fn: Callable[[], Any],
     was_paused = get_paused(client)
     if not was_paused:
         try:
-            set_paused(client, True)
+            set_paused(client, True, send_space=send_space)
         except _Fail as exc:
             raise ReadRefused(
                 f"pause could not be verified: {exc}") from exc
@@ -68,4 +76,4 @@ def paused_read(client: DFHackClient, read_fn: Callable[[], Any],
         return read_fn()
     finally:
         if restore and get_paused(client) != was_paused:
-            set_paused(client, was_paused)
+            set_paused(client, was_paused, send_space=send_space)

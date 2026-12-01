@@ -47,7 +47,7 @@ class TestPausedReadRefusal(unittest.TestCase):
         def _get_paused(client):
             return state["paused"]
 
-        def _set_paused(client, paused):
+        def _set_paused(client, paused, send_space=True):
             state["paused"] = paused
             return paused
 
@@ -74,7 +74,7 @@ class TestPausedReadRefusal(unittest.TestCase):
         def _get_paused(client):
             return state["paused"]
 
-        def _set_paused(client, paused):
+        def _set_paused(client, paused, send_space=True):
             state["paused"] = paused
             return paused
 
@@ -91,6 +91,51 @@ class TestPausedReadRefusal(unittest.TestCase):
         self.assertTrue(seen["paused_during_read"])
         self.assertTrue(state["paused"],
                         "gate unpaused a game that was paused on entry")
+
+
+class TestPausedReadSendSpace(unittest.TestCase):
+    """VG-42: paused_read threads send_space through to both
+    set_paused calls (the pause and the restore)."""
+
+    def _run(self, entry_paused, **kwargs):
+        state = {"paused": entry_paused}
+        calls = []
+
+        def _get_paused(client):
+            return state["paused"]
+
+        def _set_paused(client, paused, send_space=True):
+            calls.append((paused, send_space))
+            state["paused"] = paused
+            return paused
+
+        with mock.patch(
+                "dfagent_harness.read_safety.get_paused",
+                side_effect=_get_paused), mock.patch(
+                "dfagent_harness.read_safety.set_paused",
+                side_effect=_set_paused):
+            paused_read(object(), lambda: {"ok": True}, **kwargs)
+        return state, calls
+
+    def test_send_space_false_reaches_pause_and_restore(self):
+        # Game running on entry: the gate pauses (send_space
+        # False), reads, and restores running (send_space False).
+        state, calls = self._run(False, send_space=False)
+        self.assertEqual(calls, [(True, False), (False, False)])
+        self.assertFalse(state["paused"],
+                         "entry pause state (running) was not restored")
+
+    def test_send_space_defaults_true(self):
+        # The default is True: existing callers keep the Space
+        # recovery unless they opt out.
+        _, calls = self._run(False)
+        self.assertEqual(calls, [(True, True), (False, True)])
+
+    def test_send_space_false_from_paused_needs_no_pause_call(self):
+        # Game already paused: no set_paused call at all (and no
+        # restore — the read leaves the state alone).
+        _, calls = self._run(True, send_space=False)
+        self.assertEqual(calls, [])
 
 
 class TestNotePause(unittest.TestCase):

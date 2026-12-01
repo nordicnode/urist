@@ -427,6 +427,31 @@ def _brew_affordable(summary: dict[str, Any]) -> int:
                       (summary.get("barrels") or 0) - queued))
 
 
+def _cook_affordable(summary: dict[str, Any]) -> int:
+    """Cook copies queueable right now (VG-53): queue_job's
+    fail-fast needs 2 distinct food stacks per easy meal
+    (materials._FOOD_STACKS_2: per_job 2 on the food_stacks
+    stock), counting copies already queued — they hold the same
+    stock (run #12's brew lesson, VG-47). A rule that asks for
+    more than this fails fast every tick and never lands a meal:
+    live on Udibendok, 0 stacks against a x2 ask failed every
+    tick while the gather branch never fired. The arithmetic
+    mirrors the fail-fast's own (materials.check_job: per_job *
+    (count + already_queued)). Queued copies are counted by the
+    live job-type name (_count_jobs), never the numeric job_type
+    — PrepareMeal is fixture 114 but live 115 (JOB_SPECS), so a
+    numeric count would drift. A malformed food_stacks value
+    reads as 0 (never a phantom meal), and a missing jobs list
+    reads as 0 queued: a missing stocks key reads the same way
+    in _summary, so the two agree."""
+    queued = _count_jobs(summary, "PrepareMeal") \
+        if isinstance(summary.get("jobs"), list) else 0
+    stacks = summary.get("food_stacks")
+    if not isinstance(stacks, int) or isinstance(stacks, bool):
+        return 0
+    return max(0, (stacks - 2 * queued) // 2)
+
+
 def _season_index(status: dict[str, Any]) -> Optional[int]:
     """Current season 0-3 (spring..winter) from the status section,
     or derived from year_tick when the collect predates the
@@ -1235,16 +1260,23 @@ def decide(state: dict[str, Any],
                 f"edible food {eat_now}u")
         _idle_stills = [b for b in stills
                         if _queued_at(s, b, "CustomReaction") == 0]
+        # VG-53: the cook stands for a recovery, but with no food
+        # stacks it can never run even after one — the fail-fast
+        # refuses a x2 ask against 0 stacks every tick — so the
+        # cook gates on _cook_affordable and falls through to the
+        # gather branch below when there is nothing to cook with.
+        _cookable = _cook_affordable(s)
         if (has_j and kitchen is not None
                 and eat_now <= FOOD_CRITICAL
-                and _count_jobs(s, "PrepareMeal") == 0):
+                and _count_jobs(s, "PrepareMeal") == 0
+                and _cookable > 0):
             decisions.append(Decision(
                 1, "needs", "cook a meal (no able worker)",
                 f"{_why} — queue the meal now, it stands for any "
                 f"recovery or the next migrant",
                 "queue_job",
                 {"building_id": kitchen["id"], "job": "cook",
-                 "count": 2},
+                 "count": min(2, _cookable)},
                 goal_key="food:cook"))
         elif (has_j and still is not None
                 and drink <= DRINK_CRITICAL
@@ -1502,6 +1534,27 @@ def decide(state: dict[str, Any],
                     f"in stock — gather surface shrubs",
                     "designate_gather", {"box": list(gather)},
                     goal_key="drink:gather"))
+            elif not brewed and brewable == 0 and gather is None:
+                # VG-53: named, not silent — drink is critical,
+                # nothing brewable is in stock, and the shrub probe
+                # found no box (late-autumn Udibendok: no unmarked
+                # brewable shrubs left to anchor one on), so no
+                # gather can run either. A log decision (journaled,
+                # never executed, never a slot — the dig-HELD shape)
+                # names the block instead of leaving the tick empty
+                # while the fort has no drink. The planner never
+                # invents a box (LP-4): the fix for a missing box is
+                # a daemon-side probe change, not a guess here.
+                _held = (f"drink {drink}u (critical <= "
+                         f"{DRINK_CRITICAL}), no brewable plants in "
+                         f"stock, no gather box — the fort cannot "
+                         f"brew until shrubs regrow or migrants "
+                         f"arrive")
+                decisions.append(Decision(
+                    1, "needs",
+                    "no brewable plants and no shrubs to gather",
+                    _held, "log", {"message": _held},
+                    goal_key="drink:gather:held"))
             elif not brewed and s["barrels"] == 0 and brewable > 0:
                 # Barrels only matter when there is something to
                 # brew; with no brewable plants and no gather box
@@ -1602,36 +1655,82 @@ def decide(state: dict[str, Any],
     # prepared meals), not the legacy food total — a fort sitting
     # on 300 inedible plants and 2 edible units IS in a food
     # crisis, and a fort sitting on 329 fruit is NOT.
+    # VG-53: cook-or-gather, not cook-instead-of-gather. The old
+    # shape took the cook branch whenever a kitchen existed and
+    # the gather branch ONLY when there was no kitchen, so a
+    # built kitchen starved the fort at food 0: the cook failed
+    # fast every tick (Udibendok 239-11-03: cook x2 "need 4 in
+    # total (2 distinct food stacks each), have 0") and the
+    # gather never fired. The cook now gates on _cook_affordable
+    # (and its count is capped at it, the VG-47 brew shape — a x2
+    # ask against 2-3 stacks fails the same way) and the gather
+    # fires whenever no meal is queued and there is nothing to
+    # cook with, kitchen or not. A meal already queued stays
+    # silent (it is in flight); a kitchen with nothing to cook
+    # and no gather box logs the block by name (food:gather:held)
+    # instead of leaving the tick empty while the fort starves.
     if has_s and has_b and eat_now <= FOOD_CRITICAL \
             and not _last_dwarf_insane:
+        _cookable = _cook_affordable(s)
+        _meal_queued = _count_jobs(s, "PrepareMeal") > 0
         if has_j and kitchen is not None \
-                and _count_jobs(s, "PrepareMeal") == 0:
+                and not _meal_queued and _cookable > 0:
             decisions.append(Decision(
                 1, "needs", "cook a meal (food critical)",
                 f"edible food {eat_now}u (critical <= {FOOD_CRITICAL}); kitchen "
                 f"#{kitchen['id']} idle",
                 "queue_job",
                 {"building_id": kitchen["id"], "job": "cook",
-                 "count": 2},
+                 "count": min(2, _cookable)},
                 goal_key="food:cook"))
-        elif kitchen is None and gather is not None:
+        elif gather is not None and not _meal_queued \
+                and (kitchen is None or _cookable == 0):
             decisions.append(Decision(
                 2, "needs", "gather plants for food",
-                f"edible food {eat_now}u (critical) and no kitchen — gather "
-                f"surface shrubs for raw food now",
+                f"edible food {eat_now}u (critical) with "
+                f"{s['food_stacks']} food stacks — nothing to "
+                f"cook, gather surface shrubs for raw food now",
                 "designate_gather", {"box": list(gather)},
                 goal_key="food:gather"))
+        elif kitchen is not None and not _meal_queued \
+                and _cookable == 0 and gather is None:
+            _held = (f"edible food {eat_now}u (critical <= "
+                     f"{FOOD_CRITICAL}), {s['food_stacks']} food "
+                     f"stacks, kitchen #{kitchen['id']} idle, no "
+                     f"gather box — the fort cannot feed itself "
+                     f"until shrubs regrow or migrants arrive")
+            decisions.append(Decision(
+                1, "needs",
+                "no food to cook and no shrubs to gather",
+                _held, "log", {"message": _held},
+                goal_key="food:gather:held"))
     elif has_s and has_b and eat_now <= food_warn \
             and not _last_dwarf_insane:
+        _cookable = _cook_affordable(s)
+        _meal_queued = _count_jobs(s, "PrepareMeal") > 0
         if has_j and kitchen is not None \
-                and _count_jobs(s, "PrepareMeal") == 0:
+                and not _meal_queued and _cookable > 0:
             decisions.append(Decision(
                 3, "needs", "cook a meal (food low)",
                 f"edible food {eat_now}u (warn <= {food_warn}) — top up",
                 "queue_job",
                 {"building_id": kitchen["id"], "job": "cook",
-                 "count": 2},
+                 "count": min(2, _cookable)},
                 goal_key="food:cook"))
+        elif gather is not None and not _meal_queued \
+                and (kitchen is None or _cookable == 0):
+            # VG-53: the warn level gathers too — food is low and
+            # falling, and waiting for critical to start gathering
+            # is the same deadlock one level down. No held-log
+            # here: at warn the fort is not starving yet, and the
+            # critical branch names it if it gets there.
+            decisions.append(Decision(
+                3, "needs", "gather plants for food (food low)",
+                f"edible food {eat_now}u (warn <= {food_warn}) "
+                f"with {s['food_stacks']} food stacks — nothing "
+                f"to cook, gather surface shrubs for raw food now",
+                "designate_gather", {"box": list(gather)},
+                goal_key="food:gather"))
 
     # -- 2b1. Survival: kitchen exclusions (VG-52) ---------------------
     # The loop's kitchen lever: forbid cooking a brewable plant to

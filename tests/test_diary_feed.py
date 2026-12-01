@@ -24,8 +24,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import diary  # noqa: E402
 from dfagent_harness.clock import absolute_tick  # noqa: E402
-from dfagent_harness.dwarves import (diff_unit_samples, dwarf_record,  # noqa: E402
-                                     is_minor)
+from dfagent_harness.dwarves import (  # noqa: E402
+    _is_link_family_relation, _real_relations, diff_unit_samples,
+    dwarf_record, is_minor)
 
 
 class FakeStore:
@@ -1818,6 +1819,254 @@ class TestAIWriter(unittest.TestCase):
                 diary.write_ai_entry(client, feed, state)
             self.assertEqual(len(client.calls), 3)
             self.assertFalse((state / "diary.md").exists())
+
+    def test_echoed_ledger_is_rejected_and_retried_stored_once(self):
+        # The 129-07-18 class, end to end: the model echoes the
+        # prompt's Ledger line into its prose; the validator
+        # rejects it, the model rewrites clean, and the stored
+        # entry carries the stocks line exactly once — the one
+        # the writer appends.
+        class SequencedClient:
+            def __init__(self, texts):
+                self.texts = list(texts)
+                self.calls = []
+
+            def chat(self, messages):
+                self.calls.append(list(messages))
+                return self.texts.pop(0)
+
+        echo = (self.GOOD + " Drink: 38 -> 35 Food: 32 Wood: 124 "
+                "Stone: 0 Citizens: 7.")
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            feed = diary.build_diary_feed(
+                _olons(), FakeJournal(), 100800, "Erushtathtat",
+                125, state_dir=state)
+            client = SequencedClient([echo, self.GOOD])
+            path = diary.write_ai_entry(client, feed, state)
+            text = path.read_text()
+            self.assertEqual(text.count("Drink:"), 1)
+            self.assertEqual(len(client.calls), 2)
+
+    def test_persistent_ledger_echo_gives_up_and_writes_nothing(self):
+        # A model that keeps echoing the ledger does not loop
+        # forever: three attempts, then the day is skipped and
+        # nothing is stored — no entry with the line twice.
+        class SequencedClient:
+            def __init__(self, texts):
+                self.texts = list(texts)
+                self.calls = []
+
+            def chat(self, messages):
+                self.calls.append(list(messages))
+                return self.texts.pop(0)
+
+        echo = (self.GOOD + " Drink: 38 -> 35 Food: 32 Wood: 124 "
+                "Stone: 0 Citizens: 7.")
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            feed = diary.build_diary_feed(
+                _olons(), FakeJournal(), 100800, "Erushtathtat",
+                125, state_dir=state)
+            client = SequencedClient([echo, echo, echo, echo])
+            with self.assertRaises(ValueError):
+                diary.write_ai_entry(client, feed, state)
+            self.assertEqual(len(client.calls), 3)
+            self.assertFalse((state / "diary.md").exists())
+
+    def test_rewrite_same_date_stores_ledger_once(self):
+        # The rewind-rewrite path: the day is written, then
+        # written again for the same date (replay after a
+        # rewind). The store replaces the entry, never appends
+        # to it — the ledger line stays single, it cannot grow
+        # to two or three across rewrites.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            feed = diary.build_diary_feed(
+                _olons(), FakeJournal(), 100800, "Erushtathtat",
+                125, state_dir=state)
+            diary.write_ai_entry(StubClient(self.GOOD), feed, state)
+            diary.write_ai_entry(StubClient(self.GOOD), feed, state)
+            text = (state / "diary.md").read_text()
+            self.assertEqual(text.count("## 125-04-01"), 1)
+            self.assertEqual(text.count("Drink:"), 1)
+
+    def test_two_days_each_store_ledger_once(self):
+        # Multi-day: each day's entry carries its own ledger line,
+        # exactly once — the ledger is per entry, never shared or
+        # accumulated across days.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            for day_start in (100800, 102000):
+                feed = diary.build_diary_feed(
+                    _olons(day_start), FakeJournal(), day_start,
+                    "Erushtathtat", 125, state_dir=state)
+                diary.write_ai_entry(StubClient(self.GOOD), feed,
+                                     state)
+            text = (state / "diary.md").read_text()
+            self.assertEqual(text.count("## 125-04-"), 2)
+            self.assertEqual(text.count("Drink:"), 2)
+
+
+class TestGhostParents(unittest.TestCase):
+    """Logem's parents: the Store lists both the real parents
+    (Okuuxen, Etur Ikudsibrek — the relationship_ids slots) and
+    ghost parents (Catten Tiristkol, Solon Bimlegon — histfig
+    links). The feed must hand the writer only the real ones:
+    the 129-08-01 entry named all four as his parents."""
+
+    def _logem_relations(self):
+        # The Store's relations_json for Logem, as the Lua reader
+        # records it: the slots carry no strength, the links carry
+        # link_strength.
+        return [
+            {"type": "mother", "name": "Okuuxen",
+             "histfig_id": 1001, "unit_id": None, "in_fort": False},
+            {"type": "father", "name": "Etur Ikudsibrek",
+             "histfig_id": 1002, "unit_id": None, "in_fort": False},
+            {"type": "mother", "name": "Catten Tiristkol",
+             "histfig_id": 2001, "unit_id": 3001, "in_fort": True,
+             "strength": 100},
+            {"type": "father", "name": "Solon Bimlegon",
+             "histfig_id": 2002, "unit_id": 3002, "in_fort": True,
+             "strength": 100},
+            {"type": "deity", "name": "Rakas",
+             "histfig_id": 900, "unit_id": None, "in_fort": False,
+             "strength": 75},
+        ]
+
+    def _logem_sample(self, relations, **extra):
+        sample = {"unit_id": 5073, "name": "Logem Uzolònul",
+                  "profession": "Miner", "mood": -1,
+                  "mood_name": "none", "stress": 100000,
+                  "stress_category": 0, "needs": [], "wounds": [],
+                  "job": "", "relations": relations}
+        sample.update(extra)
+        return sample
+
+    def test_record_keeps_only_real_parents(self):
+        rec = dwarf_record(
+            self._logem_sample(self._logem_relations()))
+        parents = [(r["type"], r["name"])
+                   for r in rec["relations"]]
+        self.assertIn(("mother", "Okuuxen"), parents)
+        self.assertIn(("father", "Etur Ikudsibrek"), parents)
+        self.assertNotIn(("mother", "Catten Tiristkol"), parents)
+        self.assertNotIn(("father", "Solon Bimlegon"), parents)
+        # The deity link is multi-valued, not family: kept.
+        self.assertIn(("deity", "Rakas"), parents)
+
+    def test_record_keeps_real_in_fort_parent(self):
+        # in_fort is NOT the discriminator: a real parent in the
+        # fort (a fort-born child's mother) is kept, and a
+        # link-derived parent outside the fort is dropped.
+        relations = [
+            {"type": "mother", "name": "In Fort Mother",
+             "histfig_id": 1003, "unit_id": 3003, "in_fort": True},
+            {"type": "father", "name": "Ghost Father",
+             "histfig_id": 2003, "unit_id": None, "in_fort": False,
+             "strength": 50},
+        ]
+        rec = dwarf_record(self._logem_sample(relations))
+        names = [r["name"] for r in rec["relations"]]
+        self.assertIn("In Fort Mother", names)
+        self.assertNotIn("Ghost Father", names)
+
+    def test_link_spouse_dropped_slot_spouse_kept(self):
+        # The same rule for the other single-valued roles: a
+        # spouse from the slots is kept, a second spouse from the
+        # links is not.
+        relations = [
+            {"type": "spouse", "name": "Real Spouse",
+             "histfig_id": 1004, "unit_id": None, "in_fort": False},
+            {"type": "spouse", "name": "Ghost Spouse",
+             "histfig_id": 2004, "unit_id": 3004, "in_fort": True,
+             "strength": 80},
+        ]
+        rec = dwarf_record(self._logem_sample(relations))
+        names = [r["name"] for r in rec["relations"]]
+        self.assertEqual(names, ["Real Spouse"])
+
+    def test_diff_ignores_ghost_parent(self):
+        # A ghost mother appearing in the current sample is not
+        # "gained a mother" (the deity is in both samples, so no
+        # other change fires either).
+        prev = self._logem_sample(
+            [r for r in self._logem_relations()
+             if r["name"] not in ("Catten Tiristkol",
+                                  "Solon Bimlegon")])
+        curr = self._logem_sample(self._logem_relations())
+        self.assertEqual(diff_unit_samples(prev, curr), [])
+
+    def test_diff_still_reports_real_parent_gained(self):
+        # A real mother gained is still a story beat.
+        prev = self._logem_sample(
+            [r for r in self._logem_relations()
+             if r["name"] != "Okuuxen"])
+        curr = self._logem_sample(self._logem_relations())
+        changes = diff_unit_samples(prev, curr)
+        self.assertTrue(any(
+            c["kind"] == "relation_new"
+            and "Okuuxen" in c["text"] for c in changes))
+        self.assertFalse(any(
+            "Catten" in c["text"] or "Solon" in c["text"]
+            for c in changes))
+
+    def test_feed_prompt_names_only_real_parents(self):
+        # End to end: the prompt the writer gets names Okuuxen
+        # and Etur as Logem's parents, never Catten or Solon.
+        store = FakeStore()
+        prev_rels = [r for r in self._logem_relations()
+                     if r.get("strength") is None]
+        for tick, rels in ((100800, prev_rels),
+                           (101999, self._logem_relations())):
+            store.add_unit(5073, tick, name="Logem Uzolònul",
+                           profession="Miner", mood=-1,
+                           mood_name="none", stress_level=100000,
+                           stress_category=0, needs=[], wounds=[],
+                           job="", relations=rels)
+        store.add_trend("drink", 100800, 38)
+        store.add_trend("drink", 101999, 35)
+        feed = diary.build_diary_feed(store, FakeJournal(), 100800,
+                                      "Erushtathtat", 125)
+        rec = feed["dwarves"][0]
+        names = [r["name"] for r in rec["relations"]]
+        self.assertIn("Okuuxen", names)
+        self.assertIn("Etur Ikudsibrek", names)
+        self.assertNotIn("Catten Tiristkol", names)
+        self.assertNotIn("Solon Bimlegon", names)
+        prompt = diary.diary_prompt(feed)[1]["content"]
+        self.assertIn("Okuuxen", prompt)
+        self.assertIn("Etur Ikudsibrek", prompt)
+        self.assertNotIn("Catten Tiristkol", prompt)
+        self.assertNotIn("Solon Bimlegon", prompt)
+
+    def test_link_family_malformed_input_table(self):
+        # _is_link_family_relation / _real_relations parse Store
+        # rows (untrusted input from the game): they never raise,
+        # whatever they are handed.
+        cases = [
+            (None, False),
+            ("mother", False),
+            ({"type": "mother"}, False),
+            ({"type": "mother", "strength": None}, False),
+            ({"type": "mother", "strength": 0}, True),
+            ({"type": "MOTHER", "strength": 5}, True),
+            ({"type": "deity", "strength": 75}, False),
+            ({"type": "child", "strength": 75}, False),
+            ({"type": 7, "strength": 1}, False),
+            ({"strength": 1}, False),
+        ]
+        for raw, want in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(_is_link_family_relation(raw),
+                                 want)
+        self.assertEqual(_real_relations(None), [])
+        self.assertEqual(_real_relations("nope"), [])
+        self.assertEqual(
+            _real_relations([{"type": "mother", "strength": 1},
+                             "junk", {"type": "mother"}]),
+            [{"type": "mother"}])
 
 
 class TestDiaryPromptVoice(unittest.TestCase):

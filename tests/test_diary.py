@@ -627,6 +627,63 @@ class TestValidateAiEntry(unittest.TestCase):
             "what little it had left, waiting for the next morning.")
         self.assertEqual(diary._validate_ai_entry(body, feed), body)
 
+    def test_ledger_echo_is_rejected(self):
+        # The stocks line, echoed into the prose, is rejected: the
+        # writer appends the ledger line, so a model that writes
+        # it too stores it twice (three times when it echoes it
+        # twice, 129-07-18).
+        feed = self._feed([
+            {"name": "Mestthos Zassezuk", "featured": True},
+        ])
+        for echo in (
+                "Drink: 38 -> 35 Food: 32 Wood: 124 Stone: 0 "
+                "Citizens: 7.",
+                "Drink: 38 -> 35.",
+                "drink: 38.",
+                "Souls: 7.",
+        ):
+            body = self._body(
+                "Mestthos spent the day at the still. " + echo)
+            with self.subTest(echo=echo):
+                with self.assertRaises(ValueError):
+                    diary._validate_ai_entry(body, feed)
+
+    def test_prose_stock_sentence_without_ledger_form_passes(self):
+        # Numbers as words, or digits without the colon form, are
+        # prose, not the ledger line — the number checks own those.
+        feed = self._feed([
+            {"name": "Mestthos Zassezuk", "featured": True},
+        ])
+        for prose in (
+                "Mestthos spent the day at the still. Drink fell "
+                "from thirty-eight to thirty-five.",
+                "Mestthos spent the day at the still. Drink 38 "
+                "stood in the barrels.",
+        ):
+            body = self._body(prose)
+            with self.subTest(prose=prose):
+                self.assertEqual(
+                    diary._validate_ai_entry(body, feed), body)
+
+    def test_ledger_echo_malformed_input_table(self):
+        # _ledger_echo parses model output (untrusted input): it
+        # never raises, whatever it is handed.
+        cases = [
+            (None, None),
+            (123, None),
+            (["Drink: 38"], None),
+            ("", None),
+            ("no stocks here", None),
+            ("Drink: 38", "Drink: 38"),
+            ("drink: 38", "drink: 38"),
+            ("Souls: 7", "Souls: 7"),
+            ("Note: drink 38", None),
+            ("Drink fell from 38 to 35", None),
+        ]
+        for raw, want in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(diary._ledger_echo(raw), want)
+
 
 if __name__ == "__main__":
     unittest.main()

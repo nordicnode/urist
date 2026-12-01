@@ -403,8 +403,11 @@ class PlannerLastDwarfTests(unittest.TestCase):
 
     def test_slab_is_the_lever(self):
         # Stone 1 + a ghost name + workshop sites: the slab route
-        # is the lever (mason build first), named in the 1d2 log,
-        # and rule 4a queues it this same tick.
+        # is the lever, named in the 1d2 log, and rule 4a queues
+        # it this same tick. LP-26 stress fix: the first step is
+        # the MASON toggle (nobody on the fort holds MASON, so
+        # the mason's build would fail fast without it) — the
+        # build follows once the labor lands.
         state = _state_0703_with_ghosts()
         state["stocks"]["stone_units"] = 1
         decisions = decide(state, manager=True, dig_site=DEEP_SITE,
@@ -414,11 +417,12 @@ class PlannerLastDwarfTests(unittest.TestCase):
         by_goal = {d.goal_key: d for d in decisions}
         log = by_goal["survival:last-dwarf-insane"]
         self.assertIn("slab route is the lever", log.reason)
-        self.assertIn("build a mason's workshop", log.reason)
-        self.assertIn("slab:mason", by_goal)
-        mason = by_goal["slab:mason"]
-        self.assertEqual(mason.action, "build_workshop")
-        self.assertEqual(mason.kwargs["kind"], "mason")
+        self.assertIn("enable MASON on Logem Uzolònul", log.reason)
+        self.assertIn("slab:mason:labor", by_goal)
+        mason = by_goal["slab:mason:labor"]
+        self.assertEqual(mason.action, "labor_toggle")
+        self.assertEqual(mason.kwargs,
+                         {"unit": 5073, "labor": "MASON", "on": True})
         self.assertIn("Dastot", mason.reason)
         self.assertFalse([d for d in decisions
                           if d.action == "designate_gather"])
@@ -435,8 +439,8 @@ class PlannerLastDwarfTests(unittest.TestCase):
                            sites=SITES, gather_box=GATHER_BOX,
                            trends=TRENDS_0703)
         by_goal = {d.goal_key: d for d in decisions}
-        self.assertIn("slab:mason", by_goal)
-        self.assertIn("Rakust", by_goal["slab:mason"].reason)
+        self.assertIn("slab:mason:labor", by_goal)
+        self.assertIn("Rakust", by_goal["slab:mason:labor"].reason)
 
     def test_slab_in_progress_not_lost(self):
         # A slab job already queued: the route is in progress, not

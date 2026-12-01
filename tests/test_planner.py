@@ -111,6 +111,27 @@ class DecideDrinkTests(unittest.TestCase):
         self.assertEqual(first.action, "build_workshop")
         self.assertEqual(first.kwargs["kind"], "still")
 
+    def test_drink_critical_still_avoids_relief_build_site(self):
+        # LP-26 stress fix: the relief rules run first and claim
+        # the first free workshop site — the drink rule's still
+        # build must take the NEXT free site, not order a second
+        # build on the same tile (the old fixed [0] would collide
+        # with the relief build and fail at the action).
+        state = DecideStressReliefTests()._relief_state(
+            craft_focus=100,
+            labors=["BREWER", "HERBALIST", "MINE", "PLANT",
+                    "CARPENTER"])
+        _set_stock(state, drink_units=2)
+        decisions = decide(state, manager=True, sites=_sites())
+        kitchen = [d for d in decisions
+                   if d.goal_key == "needs:meal:kitchen"]
+        self.assertEqual(len(kitchen), 1)
+        self.assertEqual(kitchen[0].kwargs["pos"], [97, 96, 175])
+        stills = [d for d in decisions
+                  if d.goal_key == "drink:still"]
+        self.assertEqual(len(stills), 1)
+        self.assertEqual(stills[0].kwargs["pos"], [96, 96, 175])
+
     def test_drink_critical_still_and_brewable_brews(self):
         state = load_state()
         _set_stock(state, drink_units=2)
@@ -3166,42 +3187,62 @@ class DecideStressReliefTests(unittest.TestCase):
         self.assertEqual(got[0].domain, "needs")
 
     def test_builds_craftsdwarf_workshop_from_wood(self):
-        # Once a carpenter holds the labor, the build fires.
+        # Once a carpenter holds the labor, the build fires. The
+        # meal route fires alongside it (LP-26 stress fix: the
+        # kitchen build is now a relief step too) — one step per
+        # rule per tick — taking the next free site, so the two
+        # builds never order the same tile.
         state = self._relief_state(
             labors=["BREWER", "HERBALIST", "MINE", "PLANT",
                     "CARPENTER"])
         got = self._relief(state)
-        self.assertEqual(len(got), 1)
-        self.assertEqual(got[0].action, "build_workshop")
-        self.assertEqual(got[0].kwargs,
+        self.assertEqual(len(got), 2)
+        builds = {d.kwargs["kind"]: d for d in got
+                  if d.action == "build_workshop"}
+        self.assertEqual(set(builds), {"craftsdwarf", "kitchen"})
+        self.assertEqual(builds["craftsdwarf"].kwargs,
                          {"kind": "craftsdwarf",
                           "pos": [97, 96, 175]})
-        self.assertEqual(got[0].priority, 4)
-        self.assertEqual(got[0].domain, "needs")
-        self.assertEqual(got[0].goal_key, "needs:craft:workshop")
+        self.assertEqual(builds["craftsdwarf"].priority, 4)
+        self.assertEqual(builds["craftsdwarf"].domain, "needs")
+        self.assertEqual(builds["craftsdwarf"].goal_key,
+                         "needs:craft:workshop")
+        self.assertEqual(builds["kitchen"].kwargs,
+                         {"kind": "kitchen", "pos": [96, 96, 175]})
+        self.assertEqual(builds["kitchen"].goal_key,
+                         "needs:meal:kitchen")
 
     def test_enables_stone_craft_on_breaking_dwarf(self):
         state = self._relief_state()
         _add_building(state, "Workshop", "Craftsdwarfs", bid=21)
         got = self._relief(state)
-        self.assertEqual(len(got), 1)
-        self.assertEqual(got[0].action, "labor_toggle")
-        self.assertEqual(got[0].kwargs,
+        # The craft rule toggles STONE_CRAFT; the meal rule, with
+        # no kitchen, toggles CARPENTER for its kitchen build —
+        # one toggle per rule per tick.
+        self.assertEqual(len(got), 2)
+        toggles = {d.kwargs["labor"]: d for d in got
+                   if d.action == "labor_toggle"}
+        self.assertEqual(set(toggles), {"STONE_CRAFT", "CARPENTER"})
+        self.assertEqual(toggles["STONE_CRAFT"].kwargs,
                          {"unit": 15196, "labor": "STONE_CRAFT",
                           "on": True})
-        self.assertEqual(got[0].goal_key, "labor:STONE_CRAFT:15196")
+        self.assertEqual(toggles["STONE_CRAFT"].goal_key,
+                         "labor:STONE_CRAFT:15196")
 
     def test_queues_craft_when_workshop_and_labor(self):
         state = self._relief_state(
             stone=3, labors=["BREWER", "STONE_CRAFT"])
         _add_building(state, "Workshop", "Craftsdwarfs", bid=21)
         got = self._relief(state)
-        self.assertEqual(len(got), 1)
-        self.assertEqual(got[0].action, "queue_job")
-        self.assertEqual(got[0].kwargs,
+        # The craft queues; the meal rule, with no kitchen,
+        # toggles CARPENTER for its kitchen build alongside it.
+        self.assertEqual(len(got), 2)
+        queues = [d for d in got if d.action == "queue_job"]
+        self.assertEqual(len(queues), 1)
+        self.assertEqual(queues[0].kwargs,
                          {"building_id": 21, "job": "make_craft",
                           "count": 1})
-        self.assertEqual(got[0].goal_key, "needs:craft")
+        self.assertEqual(queues[0].goal_key, "needs:craft")
 
     def test_enables_cook_on_breaking_dwarf(self):
         state = self._relief_state()
@@ -3250,6 +3291,164 @@ class DecideStressReliefTests(unittest.TestCase):
         citizen["mood"] = 7
         citizen["mood_name"] = "Berserk"
         self.assertEqual(self._relief(state), [])
+
+    def test_builds_kitchen_from_wood_via_meal_relief(self):
+        # LP-26 stress fix: the meal route owns the kitchen build
+        # while the need is deeply unmet — stone 0 / wood 3
+        # (fixture) builds from wood once CARPENTER is held.
+        # The craft need is not deep, so the craft rule stays
+        # silent and the kitchen build is the only relief step.
+        state = self._relief_state(
+            craft_focus=100,
+            labors=["BREWER", "HERBALIST", "MINE", "PLANT",
+                    "CARPENTER"])
+        got = self._relief(state)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].action, "build_workshop")
+        self.assertEqual(got[0].kwargs,
+                         {"kind": "kitchen", "pos": [97, 96, 175]})
+        self.assertEqual(got[0].goal_key, "needs:meal:kitchen")
+        self.assertEqual(got[0].priority, 4)
+        self.assertEqual(got[0].domain, "needs")
+
+    def test_enables_carpenter_before_wood_kitchen_build(self):
+        # VG-33, meal side: nobody holds CARPENTER, so the
+        # toggle is the step (the build would fail fast).
+        state = self._relief_state(craft_focus=100)
+        got = self._relief(state)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].action, "labor_toggle")
+        self.assertEqual(got[0].kwargs,
+                         {"unit": 15196, "labor": "CARPENTER",
+                          "on": True})
+        self.assertEqual(got[0].goal_key, "labor:CARPENTER:15196")
+
+    def test_production_kitchen_skips_when_meal_deeply_unmet(self):
+        # LP-26 stress fix: while the meal need is deep, the
+        # relief route owns the kitchen build — the production
+        # rule must not order a second kitchen on the same tick.
+        state = self._relief_state(
+            craft_focus=100, stone=3,
+            labors=["BREWER", "HERBALIST", "MINE", "PLANT",
+                    "MASON"])
+        decisions = decide(state, manager=True, sites=_sites())
+        self.assertEqual(
+            [d for d in decisions
+             if d.goal_key == "production:kitchen"], [])
+        builds = [d for d in decisions
+                  if d.goal_key == "needs:meal:kitchen"]
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(builds[0].action, "build_workshop")
+
+    def test_production_kitchen_toggles_mason_first(self):
+        # VG-33, production side: stone on hand, no kitchen,
+        # meal need NOT deep (so the relief route does not own
+        # the build), nobody holds MASON — the toggle is this
+        # tick's step and no build fires.
+        state = self._relief_state(
+            craft_focus=100, meal_focus=100, category=2, stone=3)
+        decisions = decide(state, manager=True, sites=_sites())
+        toggles = [d for d in decisions
+                   if d.goal_key == "labor:MASON:15196"]
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].action, "labor_toggle")
+        self.assertEqual(toggles[0].kwargs,
+                         {"unit": 15196, "labor": "MASON",
+                          "on": True})
+        self.assertEqual(toggles[0].priority, 4)
+        self.assertEqual(toggles[0].domain, "production")
+        self.assertEqual(
+            [d for d in decisions
+             if d.goal_key == "production:kitchen"], [])
+
+    def test_production_kitchen_builds_when_meal_not_deep(self):
+        # The old behaviour, preserved: meal need not deep,
+        # MASON held, stone on hand — the production build fires
+        # at the fixed kitchen site.
+        state = self._relief_state(
+            craft_focus=100, meal_focus=100, stone=3,
+            labors=["BREWER", "HERBALIST", "MINE", "PLANT",
+                    "MASON"])
+        decisions = decide(state, manager=True, sites=_sites())
+        builds = [d for d in decisions
+                  if d.goal_key == "production:kitchen"]
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(builds[0].kwargs,
+                         {"kind": "kitchen", "pos": [98, 96, 175]})
+
+
+class DecideBreakGuardTests(unittest.TestCase):
+    """LP-26 stress fix, rule 1e0 through decide(): a category-0
+    citizen plus a fresh trigger event logs a priority-1 guard
+    decision and boosts the relief/slab steps to priority 1."""
+
+    def _cancel_event(self, tick=21290):
+        # Fixture year_tick is 21290; the event must land inside
+        # the guard's 1200-tick window.
+        return {"type": "job_cancelled", "severity": "warn",
+                "urgency": 1, "tick": tick, "year": 129,
+                "at": "12:10", "source": "reports",
+                "data": {"text": "Udil Sodelkosh cancels Gather "
+                                 "Plants: No path or no plants",
+                         "pos": [91, 91, 174],
+                         "announcement": "cancel"}}
+
+    def test_guard_logs_and_boosts_relief_on_cancellation(self):
+        state = DecideStressReliefTests()._relief_state()
+        decisions = decide(state, manager=True, sites=_sites(),
+                           events=[self._cancel_event()])
+        guard = [d for d in decisions
+                 if d.goal_key == "needs:break-guard"]
+        self.assertEqual(len(guard), 1)
+        self.assertEqual(guard[0].action, "log")
+        self.assertEqual(guard[0].priority, 1)
+        self.assertIn("cancels Gather Plants", guard[0].reason)
+        # The craft/meal rules both want the CARPENTER toggle
+        # (same goal key, deduped to one) — boosted to 1.
+        toggles = [d for d in decisions
+                   if d.goal_key == "labor:CARPENTER:15196"]
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].priority, 1)
+
+    def test_guard_silent_without_trigger(self):
+        state = DecideStressReliefTests()._relief_state()
+        decisions = decide(state, manager=True, sites=_sites())
+        self.assertEqual(
+            [d for d in decisions
+             if d.goal_key == "needs:break-guard"], [])
+        toggles = [d for d in decisions
+                   if d.goal_key == "labor:CARPENTER:15196"]
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].priority, 4)
+
+    def test_guard_silent_on_stale_event(self):
+        # The cancellation is older than the 1200-tick window:
+        # the rolling event window must not re-trip the guard.
+        state = DecideStressReliefTests()._relief_state()
+        decisions = decide(state, manager=True, sites=_sites(),
+                           events=[self._cancel_event(tick=20089)])
+        self.assertEqual(
+            [d for d in decisions
+             if d.goal_key == "needs:break-guard"], [])
+        toggles = [d for d in decisions
+                   if d.goal_key == "labor:CARPENTER:15196"]
+        self.assertEqual(toggles[0].priority, 4)
+
+    def test_guard_silent_when_last_dwarf_insane(self):
+        # A berserk dwarf is past guarding: 1d2 owns the state,
+        # the relief rules are gated, and the guard stays silent.
+        state = DecideStressReliefTests()._relief_state()
+        citizen = state["units"]["citizens"][0]
+        citizen["mood"] = 7
+        citizen["mood_name"] = "Berserk"
+        decisions = decide(state, manager=True, sites=_sites(),
+                           events=[self._cancel_event()])
+        self.assertEqual(
+            [d for d in decisions
+             if d.goal_key == "needs:break-guard"], [])
+        self.assertEqual(
+            [d for d in decisions
+             if d.goal_key.startswith("labor:")], [])
 
 
 class PlannerEatSuspensionTests(unittest.TestCase):

@@ -154,7 +154,7 @@ that could unblock it.
   naming the dwarf and the kinds. There is no hospital yet, so the
   decision is a log + a pointer to drink/food (the usual cause).
 
-### Needs: stress relief (LP-26; VG-33 construction labor)
+### Needs: stress relief (LP-26; VG-33 construction labor; LP-26 stress fix)
 - When a citizen's CraftObject or EatGoodMeal need is deeply unmet
   (focus ≤ −20000 — live Logem: CraftObject −70330, EatGoodMeal
   −28132), rules 1f/1g fire one relief step at a time, priority 4,
@@ -164,17 +164,21 @@ that could unblock it.
   workshop can only be constructed by a dwarf holding it, and
   `build_workshop` fails fast without one), build the
   craftsdwarf's workshop (stone or wood; first free workshop
-  site, same claim dance as the slab rule), enable the relief
-  labor (STONE_CRAFT / COOK) on the neediest dwarf lacking
-  it, then queue one stone craft (`make_craft`, job MakeCrafts) /
-  cook 2 meals. Guards: one job at a time (a queued MakeCrafts /
-  PrepareMeal suppresses the queue step), the craft gates on
-  stone ≥ 1, the meal gates on ≥ 2 distinct food stacks, and the
-  kitchen is NOT built here — the production rule owns kitchen
-  builds (stone-gated). VG-34: the craft queue step does not fire
-  on a workshop still under construction (`construction_stage` 0
-  — a craft queued on an unbuilt workshop sits unworked and then
-  silences the rule), and the build step does not fire when the
+  site, same claim dance as the slab rule) or the kitchen (LP-26
+  stress fix: the meal route owns the kitchen build while the
+  need is deeply unmet, stone or wood — the production rule
+  skips it in that case, so the fort never orders two kitchens),
+  enable the relief labor (STONE_CRAFT / COOK) on the neediest
+  dwarf lacking it, then queue one craft (`make_craft`, job
+  MakeCrafts — stone OR wood, LP-26 stress fix) / cook 2 meals.
+  Guards: one job at a time (a queued MakeCrafts / PrepareMeal
+  suppresses the queue step), the craft gates on stone ≥ 1 OR
+  wood ≥ 1, the meal gates on ≥ 2 distinct food stacks, and the
+  kitchen build gates on a free workshop site (no site, no
+  build). VG-34: the craft queue step does not fire on a
+  workshop still under construction (`construction_stage` 0 — a
+  craft queued on an unbuilt workshop sits unworked and then
+  silences the rule), and the build steps do not fire when the
   buildings section failed (`has_buildings` False — a failed
   collect reads as "no workshop" and would order a second
   placement while one is pending). The meal shares goal key
@@ -189,9 +193,25 @@ that could unblock it.
   VG-33 adds the construction labor as a second, separate toggle,
   scoped to the workshop-build step only (without it the craft
   rule stalls at the build: `build_workshop`'s fail-fast
-  precondition refuses a build no dwarf can construct). Scoped to
-  exactly these labors, only when the matching need is deeply
-  unmet. The dig gate and rules 1b/1c are unchanged.
+  precondition refuses a build no dwarf can construct). The
+  LP-26 stress fix extends it the same way to the meal route's
+  kitchen build and to the slab chain (MASON before the mason's
+  build / make_slab / memorial placement, DETAIL before the
+  engraving — without them the chain stalls at its first step on
+  a fort where nobody holds the labor). Scoped to exactly these
+  labors, only when the matching need is deeply unmet (craft /
+  meal) or a named ghost's slab is being worked (slab chain).
+  The dig gate and rules 1b/1c are unchanged.
+- Imminent-break guard (LP-26 stress fix, rule 1e0):
+  `stress_guard.break_imminent` — a category-0 citizen plus a
+  fresh trigger event (a job cancellation, a `tantrum_risk`
+  distress edge, a ghost battering him) in the last in-game day
+  (1200 ticks) logs a priority-1 `needs:break-guard` decision
+  and boosts the relief (1f/1g) and slab (4a) steps to priority
+  1, so they take the 2-action budget ahead of brew/gather. It
+  does not trip on the level alone, and never trips once the
+  dwarf is already insane. Deliberately no suppression of
+  brew/gather and no priority 0 (see STRESS.md §2.6).
 - Honest limit: this is breakdown prevention, not a cure. The DF
   wiki Stress page says recovery takes in-game YEARS even under
   ideal conditions, and lists "being unable to craft an item" /
@@ -222,8 +242,28 @@ that could unblock it.
 
 ### Production
 - **Carpenter** (WORKSHOP_SITES[1]) when none exists and wood ≥1.
-  **Kitchen** (WORKSHOP_SITES[2]) when none exists and stone ≥1.
-  **Still** is built by the drink rule (WORKSHOP_SITES[0]).
+  **Kitchen** (WORKSHOP_SITES[2]) when none exists and stone ≥1
+  — and the EatGoodMeal need is NOT deeply unmet (LP-26 stress
+  fix: while it is, the meal-relief route owns the kitchen build,
+  stone or wood, with its own construction toggle; this rule
+  skips, so the fort never orders two kitchens). When nobody
+  holds MASON the rule toggles it first (stress-aware pick, like
+  rules 1b/1c — a breaking dwarf is excluded here; the relief
+  route's own toggle covers him while his need is deep), and
+  builds on the next tick.
+  **Still** is built by the drink rule (first free workshop
+  site — LP-26 stress fix: the relief builds run first and may
+  already hold the first site, so the still build takes the
+  next free one instead of ordering a second build on the
+  same tile).
+- **Slab route (4a):** one step at a time for a named ghost —
+  build the mason's workshop (stone), make a slab, engrave it,
+  place the memorial. Each work step is preceded by a labor
+  toggle when nobody holds its labor (LP-26 stress fix: MASON
+  before the build / make / place, DETAIL before the engrave —
+  the chain stalls at its first step without them; children and
+  babies are excluded from the toggles). The guard (1e0) boosts
+  the slab step to priority 1 on a break-imminent tick.
 - **Beds:** when a carpenter exists and beds < citizens: place a bed
   item (grid from BED_ORIGIN) if one is in stock, else queue
   `make_bed` (max 3) if wood ≥1 and no CustomReaction is queued.

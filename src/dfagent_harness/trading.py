@@ -301,7 +301,7 @@ DEPOT_MATERIALS: list[dict[str, Any]] = [
         "label": "3 wood (log)",
         "job_type": "carpentry",
         "gather": "chop trees first (designate_chop — needs a dwarf "
-                  "with the WOODCUTTER labor)",
+                  "with the CUTWOOD labor)",
     },
     {
         "stock": "metal_bar_units",

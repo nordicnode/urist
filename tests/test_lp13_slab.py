@@ -28,13 +28,24 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 GHOST = "Lòr Mebzuthkin"
 
 
-def _summary(stone=0, mason=True):
+def _summary(stone=0, mason=True, citizens=None):
     buildings = []
     if mason:
         buildings.append({"id": 8, "type": "Workshop",
                           "subtype": "Masons", "x1": 90, "y1": 90,
                           "x2": 92, "y2": 92, "z": 174})
-    return {"stone": stone, "buildings": buildings}
+    summary = {"stone": stone, "buildings": buildings}
+    if citizens is not None:
+        summary["citizen_list"] = citizens
+    return summary
+
+
+LOGEM = {"id": 5073, "name": "Logem Uzolònul",
+         "profession": "Farmer",
+         "labors": ["BREWER", "HERBALIST", "MINE", "PLANT",
+                    "STONE_CRAFT", "CARPENTER"]}
+CHILD = {"id": 100, "name": "Kid", "profession": "Dwarven Child",
+         "labors": []}
 
 
 class TestPinnedEnums(unittest.TestCase):
@@ -196,6 +207,107 @@ class TestNextSlabStep(unittest.TestCase):
             None, GHOST, [], {}, []))
         self.assertIsNone(next_slab_step(
             {"stone": 1}, GHOST, [], {}, []))
+
+
+class TestSlabLaborToggles(unittest.TestCase):
+    """LP-26 stress fix: each slab work step is preceded by a
+    labor toggle when nobody holds its labor — without them the
+    chain stalls at its first step on a fort where nobody holds
+    MASON or DETAIL (the live fort: Logem holds neither)."""
+
+    def test_mason_toggle_before_build(self):
+        step = next_slab_step(
+            _summary(stone=1, mason=False, citizens=[LOGEM]),
+            GHOST, [], {}, [[90, 90, 174]],
+            exclude_professions=("Dwarven Child", "Dwarven Baby"))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 5073, "labor": "MASON", "on": True})
+        self.assertEqual(step["goal_key"], "slab:mason:labor")
+
+    def test_mason_toggle_before_make(self):
+        step = next_slab_step(
+            _summary(stone=1, citizens=[LOGEM]), GHOST, [], {}, [],
+            exclude_professions=("Dwarven Child", "Dwarven Baby"))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"]["labor"], "MASON")
+        self.assertEqual(step["goal_key"], "slab:make:labor")
+
+    def test_detail_toggle_before_engrave(self):
+        step = next_slab_step(
+            _summary(stone=1, citizens=[LOGEM]), GHOST, [],
+            {"SLAB": 1}, [],
+            exclude_professions=("Dwarven Child", "Dwarven Baby"))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"]["labor"], "DETAIL")
+        self.assertEqual(step["goal_key"], "slab:engrave:labor")
+
+    def test_mason_toggle_before_place(self):
+        step = next_slab_step(
+            _summary(stone=1, citizens=[LOGEM]), GHOST, [],
+            {"SLAB": 1}, [], engraved_slabs=1,
+            place_site=[96, 96, 174],
+            exclude_professions=("Dwarven Child", "Dwarven Baby"))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"]["labor"], "MASON")
+        self.assertEqual(step["goal_key"], "slab:place:labor")
+
+    def test_holder_present_fires_work_step(self):
+        mason = dict(LOGEM, labors=LOGEM["labors"] + ["MASON"])
+        step = next_slab_step(
+            _summary(stone=1, mason=False, citizens=[mason]),
+            GHOST, [], {}, [[90, 90, 174]],
+            exclude_professions=("Dwarven Child", "Dwarven Baby"))
+        self.assertEqual(step["goal_key"], "slab:mason")
+        detailer = dict(LOGEM, labors=LOGEM["labors"] + ["DETAIL"])
+        step = next_slab_step(
+            _summary(stone=1, citizens=[detailer]), GHOST, [],
+            {"SLAB": 1}, [],
+            exclude_professions=("Dwarven Child", "Dwarven Baby"))
+        self.assertEqual(step["goal_key"], "slab:engrave")
+
+    def test_child_never_takes_the_toggle(self):
+        # The only citizen is a child: no toggle fires (the work
+        # step fires instead — it will fail fast at the action,
+        # which is the honest outcome, not a labor on a child).
+        step = next_slab_step(
+            _summary(stone=1, mason=False, citizens=[CHILD]),
+            GHOST, [], {}, [[90, 90, 174]],
+            exclude_professions=("Dwarven Child", "Dwarven Baby"))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "build_workshop")
+        # A child plus an adult: the adult (lowest eligible id)
+        # takes the toggle, never the child.
+        step = next_slab_step(
+            _summary(stone=1, mason=False,
+                     citizens=[CHILD, LOGEM]),
+            GHOST, [], {}, [[90, 90, 174]],
+            exclude_professions=("Dwarven Child", "Dwarven Baby"))
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"]["unit"], 5073)
+
+    def test_no_citizens_fires_work_step(self):
+        # No citizen list (old summaries): the toggle cannot pick
+        # anyone, so the work step fires as before — the
+        # VG-33 fail-fast at the action names the missing labor.
+        step = next_slab_step(_summary(stone=1, mason=False),
+                              GHOST, [], {}, [[90, 90, 174]])
+        self.assertEqual(step["goal_key"], "slab:mason")
+
+    def test_malformed_citizens_are_skipped(self):
+        bad = [{"id": "not-an-int", "labors": []},
+               {"id": 5, "labors": "not-a-list"},
+               "not-a-dict"]
+        step = next_slab_step(
+            _summary(stone=1, mason=False, citizens=bad),
+            GHOST, [], {}, [[90, 90, 174]],
+            exclude_professions=("Dwarven Child", "Dwarven Baby"))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "build_workshop")
 
 
 if __name__ == "__main__":

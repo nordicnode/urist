@@ -143,9 +143,16 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
     "still": {"type": "Workshop", "subtype": "Still",
               "width": 3, "height": 3, "material": "BOULDER",
               "materials": ["BOULDER", "WOOD"]},
+    # LP-26: a kitchen builds from stone OR wood (DF wiki 23a
+    # Kitchen infobox: construction "Materials: 1 of Block
+    # Stone Wood"; the still, the same class of food workshop,
+    # was proven wood-buildable live 2026-11-26). The wood
+    # build itself is UNVERIFIED live for the kitchen
+    # specifically — the live-proof bar names it. The
+    # materials.py WORKSHOP_MATERIALS row changes with this one.
     "kitchen": {"type": "Workshop", "subtype": "Kitchen",
                 "width": 3, "height": 3, "material": "BOULDER",
-                "materials": ["BOULDER"]},
+                "materials": ["BOULDER", "WOOD"]},
     # LP-26: craft relief — a CraftObject need is satisfied by
     # making a craft, which needs this workshop. Stone or wood
     # (same shape as the still, proven live 2026-11-26 for

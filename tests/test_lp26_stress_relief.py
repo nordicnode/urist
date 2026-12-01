@@ -265,12 +265,42 @@ class TestCraftStep(unittest.TestCase):
                      jobs=jobs),
             [(97, 96, 175)]))
 
-    def test_no_queue_without_stone(self):
+    def test_no_queue_without_stone_or_wood(self):
+        # LP-26 stress fix: the queue gates on stone >= 1 OR
+        # wood >= 1 — with neither on hand it stays silent.
         crafter = _citizen(labors=["BREWER", "STONE_CRAFT"])
         self.assertIsNone(craft_step(
-            _summary([crafter], stone=0,
+            _summary([crafter], stone=0, wood=0,
                      buildings=[_workshop(21, "Craftsdwarfs")]),
             [(97, 96, 175)]))
+
+    def test_queues_craft_on_wood_without_stone(self):
+        # LP-26 stress fix: the live fort has stone 0 / wood 85
+        # — the queue fires on wood, and the decision names the
+        # material on hand (the bare job carries none; which one
+        # the dwarf takes is the live claimability check).
+        crafter = _citizen(labors=["BREWER", "STONE_CRAFT"])
+        step = craft_step(
+            _summary([crafter], stone=0, wood=85,
+                     buildings=[_workshop(21, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "queue_job")
+        self.assertEqual(step["kwargs"],
+                         {"building_id": 21, "job": "make_craft",
+                          "count": 1})
+        self.assertIn("wood", step["decision"])
+        self.assertIn("wood 85u", step["reason"])
+
+    def test_queues_craft_on_stone_names_stone(self):
+        crafter = _citizen(labors=["BREWER", "STONE_CRAFT"])
+        step = craft_step(
+            _summary([crafter], stone=3, wood=85,
+                     buildings=[_workshop(21, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertIn("stone", step["decision"])
+        self.assertIn("stone 3u", step["reason"])
 
     def test_no_queue_on_unbuilt_workshop(self):
         # VG-34: the workshop stands (stage 0 — its
@@ -388,12 +418,87 @@ class TestCookStep(unittest.TestCase):
         # same building, same cause on failure.
         self.assertEqual(step["goal_key"], "food:cook")
 
-    def test_silent_without_kitchen(self):
-        # The production rule owns kitchen builds; the relief
-        # step does not duplicate the build.
-        self.assertIsNone(cook_step(_summary([_citizen()])))
+    def test_builds_kitchen_from_wood_when_carpenter_held(self):
+        # LP-26 stress fix: the meal route owns the kitchen build
+        # while the need is deeply unmet — stone 0 / wood 85
+        # builds from wood (the live fort's shape).
+        carpenter = _citizen(labors=["BREWER", "CARPENTER"])
+        step = cook_step(_summary([carpenter], stone=0, wood=85),
+                         [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "build_workshop")
+        self.assertEqual(step["kwargs"],
+                         {"kind": "kitchen", "pos": [97, 96, 175]})
+        self.assertEqual(step["goal_key"], "needs:meal:kitchen")
+        self.assertIn("wood 85u", step["reason"])
 
-    def test_no_spam_while_meal_queued(self):
+    def test_builds_kitchen_from_stone_when_mason_held(self):
+        mason = _citizen(labors=["BREWER", "MASON"])
+        step = cook_step(_summary([mason], stone=3, wood=85),
+                         [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "build_workshop")
+        self.assertEqual(step["kwargs"],
+                         {"kind": "kitchen", "pos": [97, 96, 175]})
+        self.assertIn("stone 3u", step["reason"])
+
+    def test_enables_carpenter_before_wood_kitchen_build(self):
+        # VG-33, meal side: nobody holds CARPENTER, so the
+        # toggle is the step (the build would fail fast).
+        step = cook_step(_summary([_citizen()], stone=0, wood=85),
+                         [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 5073, "labor": "CARPENTER",
+                          "on": True})
+        self.assertEqual(step["goal_key"], "labor:CARPENTER:5073")
+
+    def test_enables_mason_before_stone_kitchen_build(self):
+        step = cook_step(_summary([_citizen()], stone=3, wood=0),
+                         [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"]["labor"], "MASON")
+
+    def test_no_kitchen_build_without_site(self):
+        # No workshop site: the build cannot be placed, so the
+        # step stays silent (it does not guess coordinates).
+        self.assertIsNone(cook_step(_summary([_citizen()]), []))
+        self.assertIsNone(cook_step(_summary([_citizen()])))
+        self.assertIsNone(cook_step(_summary([_citizen()]), None))
+
+    def test_no_kitchen_build_without_material(self):
+        carpenter = _citizen(labors=["BREWER", "CARPENTER"])
+        self.assertIsNone(cook_step(
+            _summary([carpenter], stone=0, wood=0),
+            [(97, 96, 175)]))
+
+    def test_no_kitchen_build_when_buildings_section_failed(self):
+        # VG-34, meal side: a failed buildings collect reads as
+        # "no kitchen" — ordering a build on unknown state would
+        # place a second kitchen while one is pending.
+        summary = _summary([_citizen()])
+        summary["has_buildings"] = False
+        self.assertIsNone(cook_step(summary, [(97, 96, 175)]))
+
+    def test_kitchen_materials(self):
+        # The kitchen builds from stone OR wood (same shape as
+        # the still): covered by either.
+        self.assertEqual(WORKSHOP_CATALOG["kitchen"]["materials"],
+                         ["BOULDER", "WOOD"])
+        self.assertEqual(
+            materials.check_workshop(
+                "kitchen", {"stone_units": 1, "wood_units": 0}),
+            [])
+        self.assertEqual(
+            materials.check_workshop(
+                "kitchen", {"stone_units": 0, "wood_units": 1}),
+            [])
+        self.assertNotEqual(
+            materials.check_workshop(
+                "kitchen", {"stone_units": 0, "wood_units": 0}),
+            [])
         cook = _citizen(labors=["BREWER", "COOK"])
         jobs = [{"id": 99, "type": "PrepareMeal",
                  "job_type": 115, "pos": [91, 91, 174]}]

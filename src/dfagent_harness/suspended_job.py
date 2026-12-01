@@ -262,6 +262,25 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     ("PullLever", None): [],
 }
 
+#: Alternative material sets, OR over sets — the jobs whose
+#: inputs are "this OR that" (LP-26: a craft is stone OR wood —
+#: materials.JOB_MATERIAL_ALTERNATIVES). Keyed by job type only
+#: (no reaction split: the alternatives live in the plain job).
+#: The drift test below keeps each set's stock keys in step with
+#: the materials table. A job in this table is short only when
+#: EVERY set is short; one covered set means the job can run,
+#: so the diagnosis must never name a single missing material
+#: for it (the old AND reading told a wood-only fort its craft
+#: "needs 1 stone" — the exact misdiagnosis the LP-26 live
+#: proof would trip over).
+_JOB_MATERIAL_ALTERNATIVES: dict[
+        str, list[list[tuple[str, int, str]]]] = {
+    "MakeCrafts": [
+        [("stone_units", 1, "1 stone")],
+        [("wood_units", 1, "1 wood (log)")],
+    ],
+}
+
 #: Causes, in the order they are checked. The first match wins.
 CAUSES = ("suspended", "worker_gone", "workshop_missing",
           "no_material", "no_worker", "not_taken", "unknown")
@@ -521,24 +540,60 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
                 f"{workshop.lower()}) before re-queueing the job.")
 
     # No material: the job's inputs are absent from stocks.
+    # AND over one set for most jobs; OR over sets for a job in
+    # _JOB_MATERIAL_ALTERNATIVES (LP-26: a MakeCrafts runs on
+    # stone OR wood). A set is covered when every row is known
+    # and sufficient; a row whose stock key is missing or
+    # unreadable covers nothing and proves nothing (a failed
+    # collect must not invent a shortage — same rule as
+    # materials._alternative_covered). The job is short only
+    # when NO set is covered AND at least one set has a known
+    # short row; the verdict then names every short set (each
+    # with its fix), so a wood-only fort is never told its craft
+    # "needs 1 stone" while stone 0 / wood 85 would run it.
     stocks = _stocks(state)
-    for stock_key, per_job, label in _materials_for(job):
-        if stock_key not in stocks:
-            checks.append(f"material {stock_key}: not in stocks")
-            continue
-        have = stocks.get(stock_key)
-        if not _is_int(have):
-            checks.append(f"material {stock_key}: unreadable")
-            continue
-        checks.append(f"material {stock_key}: {have} (needs {per_job})")
-        if have < per_job:
-            return verdict(
-                "no_material",
-                f"Job {job_id} ({job_type}"
-                f"{' / ' + reaction if reaction else ''}) needs "
-                f"{label}, but stocks show {have} — the job cannot "
-                "run until the material exists.",
-                _material_fix(job, stock_key))
+    _alt = _JOB_MATERIAL_ALTERNATIVES.get(job_type)
+    _sets = _alt if _alt is not None else [_materials_for(job)]
+    _covered_any = False
+    _short_sets: list[tuple[str, int, str, int]] = []
+    for _set in _sets:
+        _set_covered = True
+        _set_short: Optional[tuple[str, int, str, int]] = None
+        for stock_key, per_job, label in _set:
+            if stock_key not in stocks:
+                checks.append(f"material {stock_key}: not in stocks")
+                _set_covered = False
+                continue
+            have = stocks.get(stock_key)
+            if not _is_int(have):
+                checks.append(f"material {stock_key}: unreadable")
+                _set_covered = False
+                continue
+            checks.append(
+                f"material {stock_key}: {have} (needs {per_job})")
+            if have < per_job:
+                _set_covered = False
+                if _set_short is None:
+                    _set_short = (stock_key, per_job, label, have)
+        if _set_covered:
+            _covered_any = True
+            break
+        if _set_short is not None:
+            _short_sets.append(_set_short)
+    if not _covered_any and _short_sets:
+        _needs = "; ".join(
+            f"{label} (stocks show {have})"
+            for _key, _per, label, have in _short_sets)
+        _fixes = " Or: ".join(
+            _material_fix(job, _key) for _key, _per, _label, _have
+            in _short_sets)
+        return verdict(
+            "no_material",
+            f"Job {job_id} ({job_type}"
+            f"{' / ' + reaction if reaction else ''}) needs "
+            f"{_needs} — the job cannot run until the material "
+            f"exists.",
+            _fixes)
 
     # No worker: no citizen has the labor the job needs.
     labor = _labor_for(job)
@@ -607,6 +662,9 @@ def _material_fix(job: dict[str, Any], stock_key: str) -> str:
     if stock_key == "wood_units":
         return ("Chop trees first (action designate_chop — needs a "
                 "dwarf with the CUTWOOD labor).")
+    if stock_key == "stone_units":
+        return ("Dig for stone first (the deep-stone dig — stone "
+                "comes from below the surface).")
     if stock_key == "food_stacks":
         return ("Gather plants (action designate_gather), fish, or "
                 "hunt — a meal needs 2 distinct food stacks.")

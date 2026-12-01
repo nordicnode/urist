@@ -158,7 +158,11 @@ Place a workshop (`carpenter`, `mason`, `still`, `kitchen`,
 `craftsdwarf` — all 3×3) at a corner position and wait for
 construction to complete. `craftsdwarf` builds from stone or
 wood (LP-26: the CraftObject relief needs the workshop; subtype
-`Craftsdwarfs`).
+`Craftsdwarfs`); `kitchen` builds from stone or wood (LP-26
+stress fix: DF wiki 23a Kitchen infobox — "Materials: 1 of
+Block Stone Wood" — and the still, the same class of food
+workshop, was proven wood-buildable live 2026-11-26; the
+kitchen's own wood build is UNVERIFIED live).
 
 * **Preconditions:** the kind is known; the site is free (see
   "Stale building occupancy" — the probe now checks the occupancy
@@ -217,9 +221,11 @@ wood (LP-26: the CraftObject relief needs the workshop; subtype
 Queue `count` copies of a `JOB_SPECS` job on a workshop
 (`brew`, `cook`, `make_bed`, `make_slab`, `engrave_slab`,
 `make_craft`, … — plain jobs carry no reaction; reaction jobs
-carry a `reaction_name`). The material fail-fast (`JOB_MATERIALS`)
-refuses a queue whose materials are short, counting already-queued
-copies against the same stock.
+carry a `reaction_name`). The material fail-fast
+(`JOB_MATERIALS`, plus `JOB_MATERIAL_ALTERNATIVES` for jobs
+with an either-or material — a craft passes on stone OR wood)
+refuses a queue whose materials are short, counting
+already-queued copies against the same stock.
 
 * **Plain-job numbers drift — verify by name.** The numeric
   `job_type` for a plain job comes from the runtime-enums fixture,
@@ -233,16 +239,19 @@ copies against the same stock.
   (EngraveSlab 210) are the LP-13 memorial specs (GLM T2f); the
   memorial placement itself verifies via `build_furniture`
   kind `Slab`.
-* **`make_craft` (LP-26): UNVERIFIED claim.** A stone craft is the
+* **`make_craft` (LP-26): UNVERIFIED claim.** A craft is the
   plain job MakeCrafts (fixture 83) at the craftsdwarf's workshop,
-  1 stone, labor STONE_CRAFT. A bare MakeCrafts job carries no
-  material — "Make rock crafts" vs "Make wood crafts" are
-  material-specific UI entries sharing the job type — so whether
-  the game lets a dwarf claim it is unproven (the cook precedent
-  does not transfer: PrepareMeal self-selects ingredients). Live
-  proof must show the job claimed and a craft in stock; if it
-  sits unclaimed, the follow-up is explicit material job_items
-  in `act_job.lua`.
+  1 stone OR 1 wood (LP-26 stress fix: `JOB_MATERIAL_ALTERNATIVES`
+  — the fail-fast passes on either, and the diagnosis names both
+  when neither is on hand), labor STONE_CRAFT. A bare MakeCrafts
+  job carries no material — "Make rock crafts" vs "Make wood
+  crafts" are material-specific UI entries sharing the job type —
+  so whether the game lets a dwarf claim it is unproven (the cook
+  precedent does not transfer: PrepareMeal self-selects
+  ingredients). Live proof must show the job claimed and a craft
+  in stock — on wood, while stone is 0, if that is the route
+  taken; if it sits unclaimed, the follow-up is explicit material
+  job_items in `act_job.lua`.
 * **Postcondition:** the returned job ids appear in the world
   jobs list on re-read (an id < 0 is corrupt, never a pass —
   see the holder-ref note in `act_job.lua`).

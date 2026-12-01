@@ -1,6 +1,11 @@
-"""Material requirements for jobs and builds — one table, used by the
-actions (fail fast), the snapshot (shortage flags) and the suggestion
-(name the gathering fix instead of the blocked action).
+"""Material requirements for jobs and builds — used by the
+actions (fail fast), the snapshot (shortage flags) and the
+suggestion (name the gathering fix instead of the blocked
+action). Two tables: JOB_MATERIALS is AND over rows (a brew
+needs a plant AND a barrel); JOB_MATERIAL_ALTERNATIVES is OR
+over sets (a craft needs stone OR wood) and check_job consults
+it first. WORKSHOP_MATERIALS is OR over alternatives the same
+way (a still builds from stone OR wood).
 
 Every quantity here is verified against the live game, never guessed:
 
@@ -56,7 +61,7 @@ _WOOD_1 = {
     "per_job": 1,
     "label": "1 wood (log)",
     "gather": "chop trees first (designate_chop — needs a dwarf "
-              "with the WOODCUTTER labor)",
+              "with the CUTWOOD labor)",
 }
 
 #: 1 brewable plant — one brew job (verified live).
@@ -134,19 +139,45 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     "make_slab": [_STONE_1],
     "engrave_slab": [_SLAB_1],
     # LP-26: a stone craft at the craftsdwarf's workshop — 1
-    # stone, same shape as a slab. The craft COULD be wood (the
-    # UI's "Make wood crafts" shares job_type MakeCrafts), but
-    # check_job is AND over requirements, so a stone-or-wood row
-    # cannot be expressed here; the planner gates the queue step
-    # on stone >= 1, so the fail-fast and the rule agree. If
-    # live-proof shows a bare MakeCrafts job lets the dwarf
-    # choose wood, the gate widens and this row gains an OR.
+    # stone, same shape as a slab. The craft can ALSO be wood
+    # (the UI's "Make wood crafts" shares job_type MakeCrafts;
+    # DF wiki Workshop page: the craftsdwarf's workshop's
+    # "Materials Used" are Rock, Wood, Bone, Shell, Silk, Plant
+    # fiber) — the OR lives in JOB_MATERIAL_ALTERNATIVES below,
+    # which check_job consults first, because check_requirements
+    # is AND over rows and a stone-or-wood row cannot be
+    # expressed in this table. This row stays the primary
+    # (stone) material so the drift test in
+    # tests/test_suspended_job.py keeps a single row to agree
+    # on; the planner's queue gate (stone >= 1 or wood >= 1)
+    # and the fail-fast agree through the alternatives table.
+    # Whether a bare MakeCrafts job lets the dwarf choose wood
+    # is UNVERIFIED live (the #1 check, INTEGRATION-LP26.md) —
+    # the widening makes it testable with wood on hand instead
+    # of blocked on stone.
     "make_craft": [_STONE_1],
     # LEVER-1 wiring: a lever pull needs no items — the dwarf
     # walks over and pulls. The empty list keeps queue_job's
     # material fail-fast a pass (and the drift test requires
     # every JOB_SPECS key to have a materials entry).
     "pull_lever": [],
+}
+
+#: Jobs whose material is an either/or, one alternative set per
+#: inner list: the job is covered when ANY set is fully covered
+#: (same any-of shape as WORKSHOP_MATERIALS below — the build
+#: needs 1 accessible unit of any one alternative). check_job
+#: consults this table FIRST; a job listed here never falls
+#: through to the AND check in JOB_MATERIALS (whose row for
+#: that job stays the primary material, for the drift test).
+#: The only entry is LP-26 make_craft: a craft is 1 stone OR
+#: 1 wood (DF wiki Workshop page, craftsdwarf's "Materials
+#: Used"). The bare MakeCrafts job names no material — whether
+#: the dwarf chooses the wood when stone is 0 is UNVERIFIED
+#: live; the alternatives table is what makes the question
+#: testable instead of refused at the fail-fast.
+JOB_MATERIAL_ALTERNATIVES: dict[str, list[list[dict[str, Any]]]] = {
+    "make_craft": [[_STONE_1], [_WOOD_1]],
 }
 
 #: Workshop build materials, by WORKSHOP_CATALOG kind. Each entry is
@@ -172,13 +203,22 @@ WORKSHOP_MATERIALS: dict[str, list[dict[str, Any]]] = {
         },
         _WOOD_1,
     ],
+    # LP-26: a kitchen builds from stone OR wood (DF wiki 23a
+    # Kitchen infobox: construction "Materials: 1 of Block
+    # Stone Wood"; the still, the same class of food workshop,
+    # was proven wood-buildable live 2026-11-26). Stone-only
+    # here was an unexamined default — with stone 0 it made the
+    # cooked-meal lever unbuildable on a fort holding 85 wood.
+    # The wood build itself is UNVERIFIED live for the kitchen
+    # specifically (the live-proof bar names it); the catalog
+    # entry (actions.WORKSHOP_CATALOG) changes with this one.
     "kitchen": [{
         "stock": "stone_units",
         "per_job": 1,
         "label": "1 stone (boulder)",
         "gather": "dig stone first (designate_dig — needs a dwarf "
                   "with the MINER labor and a pick)",
-    }],
+    }, _WOOD_1],
     # LP-26: craftsdwarf's workshop — stone or wood, same shape
     # as the still (either alternative covers the build).
     "craftsdwarf": [
@@ -384,6 +424,24 @@ def check_requirements(
     return shortages
 
 
+def _alternative_covered(stocks: dict[str, Any],
+                         reqs: list[dict[str, Any]],
+                         count: int = 1, already_queued: int = 0
+                         ) -> bool:
+    """True when one alternative set is fully covered: every row's
+    stock is known and sufficient for ``count`` copies plus the
+    copies already queued. An unknown key (missing from the
+    stocks section) never covers — a failed collect must not
+    invent material, the same rule as check_workshop."""
+    for req in reqs:
+        have = stock_count(stocks, req["stock"])
+        need = int(req["per_job"]) * (max(1, count)
+                                      + max(0, already_queued))
+        if have is None or have < need:
+            return False
+    return True
+
+
 def check_job(job: str, stocks: dict[str, Any], count: int = 1,
               buildings: Optional[dict[str, Any]] = None,
               already_queued: int = 0,
@@ -391,7 +449,26 @@ def check_job(job: str, stocks: dict[str, Any], count: int = 1,
     """Shortages for queueing ``count`` copies of a JOB_SPECS job.
     Unknown job -> [] (the caller validates the name itself).
     ``already_queued`` counts copies already in the world job list
-    (see :func:`queued_count`) — they hold the same materials."""
+    (see :func:`queued_count`) — they hold the same materials.
+    A job in JOB_MATERIAL_ALTERNATIVES is covered when ANY
+    alternative set is fully covered (stone OR wood for a craft):
+    short only when EVERY set is short, in which case the
+    shortages of all sets are returned (same shape as
+    check_workshop's worst list — each names its own fix). An
+    unknown stock key covers nothing (see
+    :func:`_alternative_covered`)."""
+    alternatives = JOB_MATERIAL_ALTERNATIVES.get(job)
+    if alternatives is not None:
+        for alt in alternatives:
+            if _alternative_covered(stocks, alt, count=count,
+                                    already_queued=already_queued):
+                return []
+        worst: list[dict[str, Any]] = []
+        for alt in alternatives:
+            worst.extend(check_requirements(
+                stocks, alt, count=count, buildings=buildings,
+                already_queued=already_queued))
+        return worst
     reqs = JOB_MATERIALS.get(job)
     if reqs is None:
         return []

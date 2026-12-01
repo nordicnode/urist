@@ -84,6 +84,8 @@ __all__ = [
     "COOK_LABOR",
     "CONSTRUCTION_LABOR_BY_MATERIAL",
     "CRAFT_WORKSHOP_SUBTYPE",
+    "KITCHEN_WORKSHOP_SUBTYPE",
+    "KITCHEN_BUILD_GOAL_KEY",
     "CRAFT_JOB",
     "worst_need_focus",
     "craft_step",
@@ -269,8 +271,12 @@ def craft_step(summary: Any, workshop_sites: Any
     first, like the catalog): without it, build_workshop's
     VG-33 precondition would refuse the build every tick and
     the relief chain would stall at its first step. The queue
-    step gates on stone >= 1 (a stone craft needs a stone;
-    JOB_MATERIALS["make_craft"] fails fast on the same line). A
+    step gates on stone >= 1 OR wood >= 1 (LP-26 stress fix:
+    a craft is stone or wood — materials
+    .JOB_MATERIAL_ALTERNATIVES — and the queue is the live
+    test of whether a bare MakeCrafts job lets the dwarf
+    choose the wood when stone is 0; see the module
+    docstring). A
     bare MakeCrafts job carries no material — whether the game
     lets a dwarf claim it is UNVERIFIED (the cook precedent
     does not transfer: PrepareMeal self-selects ingredients,
@@ -381,8 +387,16 @@ def craft_step(summary: Any, workshop_sites: Any
             "goal_key": f"labor:{CRAFT_LABOR}:{neediest.get('id')}"}
     if _queued_jobs(summary, "MakeCrafts") > 0:
         return None
-    if stone < 1:
+    # LP-26 stress fix: a craft is stone OR wood (materials
+    # .JOB_MATERIAL_ALTERNATIVES) — the queue fires on either,
+    # so the bare-job claimability check can run on wood while
+    # stone is 0. The fail-fast agrees (same table). The reason
+    # names the material on hand: the bare job carries none,
+    # so which one the dwarf takes is the live question.
+    if stone < 1 and wood < 1:
         return None
+    _craft_material, _craft_amount = ("stone", stone) \
+        if stone >= 1 else ("wood", wood)
     # VG-34: do not queue a craft on a workshop still under
     # construction (construction_stage exactly 0 — the
     # ConstructBuilding job is still pending). The job would sit
@@ -395,25 +409,52 @@ def craft_step(summary: Any, workshop_sites: Any
         return None
     return {
         "priority": 4, "domain": "needs",
-        "decision": "make a stone craft (craft relief)",
+        "decision": f"make a {_craft_material} craft "
+                    "(craft relief)",
         "reason": (f"a citizen's CraftObject need is deeply "
                    f"unmet (focus {focus}); craftsdwarf's "
                    f"#{workshop.get('id')} idle, no craft queued — "
-                   f"one stone makes one craft"),
+                   f"{_craft_material} {_craft_amount}u on hand"),
         "action": "queue_job",
         "kwargs": {"building_id": workshop.get("id"),
                    "job": CRAFT_JOB, "count": 1},
         "goal_key": "needs:craft"}
 
 
-def cook_step(summary: Any) -> Optional[dict[str, Any]]:
+#: Workshop subtype for the kitchen, as buildings.lua emits it.
+KITCHEN_WORKSHOP_SUBTYPE = "Kitchen"
+
+#: Goal key for the relief kitchen build (distinct from the
+#: production rule's "production:kitchen" — separate backoff
+#: identities for the same building; the production rule skips
+#: while the meal need is deeply unmet, so the two never order
+#: two kitchens on one tick). The construction-labor toggle
+#: that precedes it uses the "labor:<LABOR>:<id>" goal key,
+#: same as the craft rule's build toggle.
+KITCHEN_BUILD_GOAL_KEY = "needs:meal:kitchen"
+
+
+def cook_step(summary: Any, workshop_sites: Any = None
+              ) -> Optional[dict[str, Any]]:
     """The single next cooked-meal relief step, or None.
 
-    One step at a time: enable COOK on the neediest dwarf
-    lacking it -> queue meals. The kitchen itself is NOT built
-    here: the production rule owns kitchen builds (stone-gated),
-    and duplicating the build would double-build. With no
-    kitchen the step stays silent. The queue step gates on
+    One step at a time: build the kitchen (LP-26 stress fix —
+    the relief route owns the build while the EatGoodMeal need
+    is deeply unmet, either material, with the construction
+    labor toggled first; the production rule owns it otherwise
+    and skips while the need is deep, so the fort never orders
+    two kitchens) -> enable COOK on the neediest dwarf lacking
+    it -> queue meals. ``workshop_sites`` is the area-derived
+    site list — the build step carries sites[0] as a placeholder
+    and the planner re-pins it like craft_step's build. A
+    kitchen builds from stone OR wood (DF wiki 23a Kitchen:
+    Block/Stone/Wood; the still precedent) — with stone 0 and
+    wood on hand the wood build is the route; the wood build
+    itself is UNVERIFIED live for the kitchen specifically.
+    The build step gates on the buildings section being present
+    (``has_buildings`` False waits, the VG-34 rule — a failed
+    collect reads as "no kitchen" and would order a second
+    placement while one is pending). The queue step gates on
     food_stacks >= 2 (the cook fail-fast floor: an easy meal
     needs 2 distinct food stacks) and on no PrepareMeal already
     queued. Goal key "food:cook" is shared with the survival
@@ -426,9 +467,64 @@ def cook_step(summary: Any) -> Optional[dict[str, Any]]:
     focus, _ = worst_need_focus(citizens, MEAL_NEED)
     if focus is None or focus > NEED_FOCUS_DEEP:
         return None
-    kitchen = _workshop(summary, "Kitchen")
+    stone = _count(summary.get("stone"))
+    wood = _count(summary.get("wood"))
+    kitchen = _workshop(summary, KITCHEN_WORKSHOP_SUBTYPE)
     if kitchen is None:
-        return None
+        # The relief route owns the kitchen build while the
+        # need is deeply unmet (the production rule skips this
+        # case — see planner rule 4). Stone first, like the
+        # catalog; wood when stone is 0.
+        if summary.get("has_buildings") is False:
+            return None
+        if stone < 1 and wood < 1:
+            return None
+        sites = workshop_sites if isinstance(workshop_sites, list) \
+            else []
+        if not sites:
+            return None
+        material, amount = ("stone", stone) if stone >= 1 \
+            else ("wood", wood)
+        construction_labor = CONSTRUCTION_LABOR_BY_MATERIAL.get(
+            material)
+        if construction_labor is not None and not _has_labor(
+                citizens, construction_labor):
+            # VG-33, same shape as craft_step: the kitchen the
+            # build step orders can only be constructed by a
+            # dwarf holding this labor, and build_workshop fails
+            # fast without one — so the labor toggle is the build
+            # step for this tick (STRESS.md §2.5 exception: the
+            # construction labor is part of the relief build).
+            neediest = _neediest_without_labor(
+                citizens, MEAL_NEED, construction_labor)
+            if neediest is None:
+                return None
+            name = neediest.get("name") or f"#{neediest.get('id')}"
+            return {
+                "priority": 4, "domain": "needs",
+                "decision": f"enable {construction_labor} on "
+                            f"{name} (meal relief — kitchen build)",
+                "reason": (f"{name}'s EatGoodMeal need is deeply "
+                           f"unmet (focus {focus}) and nobody "
+                           f"holds {construction_labor} — the "
+                           f"{material} kitchen cannot be built "
+                           f"without it (STRESS.md §2.5 "
+                           f"exception: the construction labor "
+                           f"is part of the relief build)"),
+                "action": "labor_toggle",
+                "kwargs": {"unit": neediest.get("id"),
+                           "labor": construction_labor, "on": True},
+                "goal_key": (f"labor:{construction_labor}:"
+                             f"{neediest.get('id')}")}
+        return {
+            "priority": 4, "domain": "needs",
+            "decision": "build a kitchen (meal relief)",
+            "reason": (f"a citizen's EatGoodMeal need is deeply "
+                       f"unmet (focus {focus}) and no kitchen "
+                       f"exists — {material} {amount}u on hand"),
+            "action": "build_workshop",
+            "kwargs": {"kind": "kitchen", "pos": list(sites[0])},
+            "goal_key": KITCHEN_BUILD_GOAL_KEY}
     if not _has_labor(citizens, COOK_LABOR):
         neediest = _neediest_without_labor(
             citizens, MEAL_NEED, COOK_LABOR)

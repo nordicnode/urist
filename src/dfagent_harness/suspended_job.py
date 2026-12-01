@@ -116,6 +116,15 @@ with no ``status``/``year_tick`` or no ``jobs`` section raises
 instead of silently passing — a diagnoser that swallows bad input
 would report "no stuck jobs" for a state it never understood.
 
+VG-35b: a suspended ConstructBuilding job is a distinct blocked
+state, not just another stuck job — the daemon journals it as
+``construction_suspended`` (job id, building id, position,
+cause) on first sight, and the diagnoser tracks it until it
+ends: a flag-clear is a ``resumed`` clearance, a vanished job a
+``gone`` clearance (see :class:`SuspendedJobDiagnoser`). The
+suspended verdict for a construction also carries ``pos`` and
+``building_id`` so the journal row names the workshop.
+
 Assumptions (the R2-3 register entry is one line — "a diagnosis
 path for suspended jobs" — so the shape above is the author's
 choice, to be confirmed live by the coordinator):
@@ -395,6 +404,35 @@ def _building_at(pos: Any, state: dict[str, Any]
     return None
 
 
+def _building_for_construction(job: dict[str, Any],
+                               state: dict[str, Any]
+                               ) -> Optional[dict[str, Any]]:
+    """The workshop a ConstructBuilding job belongs to, or None.
+
+    VG-35b: the construction's identity is its building, not
+    just its job id — the journal kind and the planner's blocked
+    decision both name it. Prefer the Workshop whose center is
+    the job's pos (the same match
+    survival.pending_workshop_constructions uses); fall back to
+    whatever building's footprint contains the pos (a center
+    read may have failed). A job at no workshop is an orphan:
+    None, never a guessed building."""
+    pos = job.get("pos")
+    if (isinstance(pos, (list, tuple)) and len(pos) == 3
+            and all(_is_int(v) for v in pos)):
+        for building in _buildings(state):
+            if building.get("type") != "Workshop":
+                continue
+            center = building.get("center")
+            if (isinstance(center, (list, tuple))
+                    and len(center) == 3
+                    and all(_is_int(v) for v in center)
+                    and (center[0], center[1], center[2])
+                    == (pos[0], pos[1], pos[2])):
+                return building
+    return _building_at(pos, state)
+
+
 def diagnose_job(job: dict[str, Any], state: dict[str, Any],
                  pending_ticks: int,
                  worker_id: Optional[int] = None) -> Optional[dict[str, Any]]:
@@ -452,16 +490,29 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
     checks.append(f"suspend flag: {'set' if suspended else 'clear'}")
     if suspended:
         if job_type == "ConstructBuilding":
-            return verdict(
+            _building = _building_for_construction(job, state)
+            _building_id = _building.get("id") \
+                if _building is not None else None
+            _building_txt = (f"workshop building {_building_id}"
+                             if isinstance(_building_id, int)
+                             and not isinstance(_building_id, bool)
+                             else "workshop building unknown")
+            _out = verdict(
                 "suspended",
                 f"Construction job {job_id} ({job_type}) at "
-                f"{job.get('pos')} is suspended — a suspended "
-                "construction is usually 'Could not find path': no "
-                "dwarf can reach the site.",
+                f"{job.get('pos')} ({_building_txt}) is suspended "
+                "— a suspended construction is usually 'Could not "
+                "find path': no dwarf can reach the site.",
                 f"Resume the job once a path exists (action "
                 f"resume_job, job {job_id} — unsuspend), or cancel "
                 f"it and rebuild where a dwarf can reach it (a "
                 f"floor to stand on, a reachable area).")
+            # VG-35b: the journal kind and the planner's blocked
+            # decision name the job, its building and its position
+            # from these fields — the detail alone is prose.
+            _out["pos"] = job.get("pos")
+            _out["building_id"] = _building_id
+            return _out
         return verdict(
             "suspended",
             f"Job {job_id} ({job_type}"
@@ -682,6 +733,19 @@ class SuspendedJobDiagnoser:
     changes — the daemon does not need the same diagnosis every
     tick. :meth:`stuck_now` returns every currently stuck job with
     its latest diagnosis.
+
+    VG-35b: a suspended ConstructBuilding job is tracked
+    separately from the diagnosis (``_suspended_cb``) so its
+    ending is visible too, not just its appearance — the old
+    shape journaled the suspension once and dropped the record
+    silently when the flag cleared. :meth:`observe` records a
+    clearance when the flag clears while the job still exists
+    (outcome ``resumed`` — resumed or unsuspended by whoever
+    cleared it) or when the job leaves the jobs list (outcome
+    ``gone`` — cancelled or completed; the daemon disambiguates
+    with the bus job_cancelled text and the building). Drain
+    them with :meth:`suspended_construction_clearances`, once
+    per tick, right after :meth:`observe`.
     """
 
     def __init__(self) -> None:
@@ -689,6 +753,14 @@ class SuspendedJobDiagnoser:
         self._first_seen: dict[int, int] = {}
         # job id -> last diagnosis dict, for change detection.
         self._diagnosed: dict[int, dict[str, Any]] = {}
+        # VG-35b: job id -> the suspended-construction record
+        # (job id, building id, pos, cause, first tick seen
+        # suspended), for jobs currently diagnosed suspended
+        # with type ConstructBuilding.
+        self._suspended_cb: dict[int, dict[str, Any]] = {}
+        # VG-35b: clearance records since the last drain (see
+        # suspended_construction_clearances).
+        self._cb_clearances: list[dict[str, Any]] = []
 
     def __len__(self) -> int:
         return len(self._first_seen)
@@ -697,10 +769,29 @@ class SuspendedJobDiagnoser:
         """Clear all state: tracked jobs and diagnoses."""
         self._first_seen.clear()
         self._diagnosed.clear()
+        self._suspended_cb.clear()
+        self._cb_clearances.clear()
 
     def stuck_now(self) -> list[dict[str, Any]]:
         """Every currently stuck job with its latest diagnosis."""
         return [dict(d) for d in self._diagnosed.values()]
+
+    def suspended_construction_clearances(self) -> list[dict[str, Any]]:
+        """Drain the suspended-construction clearances recorded
+        by the last :meth:`observe` call, oldest first.
+
+        Each record is ``{"job_id", "job_type", "building_id",
+        "pos", "cause", "outcome", "tick", "first_tick",
+        "worker_id"}`` where ``outcome`` is ``resumed`` (the
+        suspend flag cleared while the job still exists — the
+        worker id is the dwarf on it now, or None) or ``gone``
+        (the job left the jobs list — cancelled or completed,
+        worker None). An empty list means nothing cleared. The
+        drain empties the buffer: a clearance is reported once.
+        """
+        out = list(self._cb_clearances)
+        self._cb_clearances.clear()
+        return out
 
     def observe(self, state: dict[str, Any],
                 workers: Optional[dict[Any, Any]] = None
@@ -759,6 +850,38 @@ class SuspendedJobDiagnoser:
             diagnosis = diagnose_job(job, state, pending,
                                      worker_id=worker_id)
             previous = self._diagnosed.get(job_id)
+            # VG-35b: a suspended construction's ending is a
+            # clearance, not a silent drop. The suspended verdict
+            # fires whenever the flag is set, so a tracked job
+            # whose diagnosis is now None — or any cause other
+            # than suspended — has had its flag cleared.
+            if job_id in self._suspended_cb and (
+                    diagnosis is None
+                    or diagnosis.get("cause") != "suspended"):
+                record = self._suspended_cb.pop(job_id)
+                self._cb_clearances.append({
+                    **record, "outcome": "resumed", "tick": tick,
+                    "worker_id": worker_id})
+            if diagnosis is not None \
+                    and diagnosis.get("cause") == "suspended" \
+                    and diagnosis.get("job_type") \
+                    == "ConstructBuilding":
+                # (Re-)record the suspended construction; the
+                # first tick stays the first sighting, and a
+                # re-read may now resolve the building id.
+                record = self._suspended_cb.get(job_id)
+                if record is None:
+                    self._suspended_cb[job_id] = {
+                        "job_id": job_id,
+                        "job_type": "ConstructBuilding",
+                        "building_id": diagnosis.get("building_id"),
+                        "pos": diagnosis.get("pos"),
+                        "cause": "suspended",
+                        "first_tick": tick}
+                else:
+                    record["building_id"] = \
+                        diagnosis.get("building_id")
+                    record["pos"] = diagnosis.get("pos")
             if diagnosis is None:
                 # Not stuck (any more): drop a stale diagnosis.
                 self._diagnosed.pop(job_id, None)
@@ -777,4 +900,12 @@ class SuspendedJobDiagnoser:
             if job_id not in seen:
                 del self._first_seen[job_id]
                 self._diagnosed.pop(job_id, None)
+                # VG-35b: a suspended construction that leaves
+                # the list is a clearance too — cancelled or
+                # completed (the daemon disambiguates).
+                if job_id in self._suspended_cb:
+                    record = self._suspended_cb.pop(job_id)
+                    self._cb_clearances.append({
+                        **record, "outcome": "gone", "tick": tick,
+                        "worker_id": None})
         return new

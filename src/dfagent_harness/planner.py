@@ -650,7 +650,9 @@ def decide(state: dict[str, Any],
            distress_tick: Optional[int] = None,
            depot_plan: Optional[dict[str, Any]] = None,
            eat_suspended: Optional[dict[int, int]] = None,
-           construction_suspended: Optional[dict[int, Any]] = None
+           construction_suspended: Optional[dict[int, Any]] = None,
+           logged_suspended_constructions: Optional[Any] = None,
+           suspended_reachable: Optional[Any] = None
            ) -> list[Decision]:
     """Decide what to do next from one snapshot (+ recent events).
 
@@ -684,6 +686,14 @@ def decide(state: dict[str, Any],
     traps, weapons/armor stocked); None means "unknown, never
     zero" — until the phase-2 observation lands, the only threat
     responses possible are hold_paused, watch, and none.
+    ``logged_suspended_constructions`` is the set of
+    game-suspended construction job ids rule 1e3 already logged
+    (VG-35b; the Planner holds it, pruned each tick to jobs
+    still suspended) — None means none logged.
+    ``suspended_reachable`` is the set of game-suspended
+    construction job ids a reachability probe says a path
+    exists to again (VG-35b rule 1e3's resume gate) — None
+    means unknown, so no resume fires.
     Returns decisions sorted by priority.
     """
     s = _summary(state)
@@ -1215,6 +1225,43 @@ def decide(state: dict[str, Any],
                 _cb["priority"], _cb["domain"], _cb["decision"],
                 _cb["reason"], _cb["action"], _cb["kwargs"],
                 goal_key=_cb["goal_key"]))
+
+    # -- 1e3. Game-suspended construction (VG-35b) ------------------
+    # Rule 1e2 is blind to a construction the GAME suspended:
+    # pending_workshop_constructions skips suspended jobs, so
+    # while #5953 was suspended (attempt 3, tick 246975) the
+    # rule, the resume map and the gather gate all stayed silent
+    # and the planner kept designating gather. This rule speaks
+    # for it, one decision per suspended construction job. A
+    # blocked decision (action "log": journaled, never executed,
+    # never an action slot) names the job, its building, its
+    # position and the cause, once per suspension — the loop is
+    # never silent about the block again. A resume fires only
+    # for a job in ``suspended_reachable`` (the reachability
+    # probe's verdict that a path exists again — the diagnoser's
+    # cause clearing; resuming without a path changes nothing,
+    # so unknown state never resumes). The daemon does not pass
+    # ``suspended_reachable`` yet (the probe_site wiring is the
+    # VG-35b live follow-up — see docs/integrations/
+    # INTEGRATION-VG35b-*.md), so the live loop logs the block
+    # and the resume stays a model decision via the diagnoser's
+    # suggestion until then. Gated on not-_last_dwarf_insane like
+    # 1e/1e2. Does not touch the gather gate: a suspended
+    # construction cannot be taken at any boundary, so gather
+    # jobs do not compete with it, and gating gather behind a
+    # suspension only an outside actor can clear would starve
+    # the fort in the rule-only loop — the gate re-engages the
+    # tick the flag clears (pending non-empty again).
+    if not _last_dwarf_insane:
+        from .survival import suspended_construction_actions
+        for _sc in suspended_construction_actions(
+                _citizens_present, s["jobs"], s["buildings"],
+                already_logged=logged_suspended_constructions,
+                reachable=suspended_reachable):
+            decisions.append(Decision(
+                _sc["priority"], _sc["domain"], _sc["decision"],
+                _sc["reason"], _sc["action"], _sc["kwargs"],
+                goal_key=_sc["goal_key"]))
 
     # -- 1f/1g. Stress relief: craft + cooked meal (LP-26) ---------
     # A citizen whose CraftObject / EatGoodMeal need is deeply
@@ -2419,11 +2466,22 @@ class Planner:
         # boundary. Separate from the eat map because the resume
         # trigger differs (no workshop construction pending, not
         # hunger below the resume line); tick() routes outcomes
-        # by goal-key prefix (needs:construction-* vs. the eat
-        # keys), and a decision deduped to the eat copy records
-        # only there — the maps never double-claim one
-        # suspension.
+        # by the exact 1e2 goal keys (needs:construction-suspend:
+        # / needs:construction-resume: — the VG-35b 1e3 resume
+        # key needs:construction-suspended-resume: is NOT routed
+        # here, so a game-suspended job never lands in this map),
+        # and a decision deduped to the eat copy records only
+        # there — the maps never double-claim one suspension.
         self._construction_suspended: dict[int, set[int]] = {}
+        # VG-35b: job ids of game-suspended constructions whose
+        # blocked decision rule 1e3 already journaled (one log
+        # per suspension, not one per tick). Pruned each tick to
+        # jobs still suspended, so a cleared suspension re-logs
+        # if it suspends again. Per daemon run, like the maps
+        # above: a restart re-logs a still-suspended construction
+        # (and the diagnoser re-journals construction_suspended
+        # the same way).
+        self._suspended_construction_logged: set[int] = set()
         self.ticks = 0
         self.decisions_made = 0
         self.actions_ok = 0
@@ -2442,7 +2500,8 @@ class Planner:
              ghost_name: Optional[str] = None,
              engraved_slabs: int = 0,
              slab_site: Optional[tuple[int, int, int]] = None,
-             depot_plan: Optional[dict[str, Any]] = None
+             depot_plan: Optional[dict[str, Any]] = None,
+             suspended_reachable: Optional[Any] = None
              ) -> list[dict[str, Any]]:
         """Decide + execute. Returns one journal-ready record per
         decision considered (executed, logged, or skipped).
@@ -2459,6 +2518,10 @@ class Planner:
         site for the memorial — all forwarded to decide().
         ``depot_plan`` is the trading cache's plan_depot result
         (or None) — forwarded to decide() for the depot rule.
+        ``suspended_reachable`` is the set of game-suspended
+        construction job ids a reachability probe says a path
+        exists to again (VG-35b rule 1e3) — None means unknown,
+        so no resume fires; forwarded to decide().
         ``eat_suspended`` is not a tick() parameter: the VG-23
         resume map lives on the Planner (``self._eat_suspended``)
         and tick() threads it into decide() itself, updating it
@@ -2527,6 +2590,27 @@ class Planner:
                 "planner_error",
                 f"prune_construction_suspended failed: {exc}",
                 tick=tick)
+        # VG-35b: prune the logged game-suspended set to jobs
+        # still suspended, so a cleared suspension re-logs if it
+        # suspends again. A missing jobs section prunes nothing:
+        # the helper reads a non-list jobs section as "no
+        # suspended construction", so a failed collect would
+        # silently un-log a live suspension — the section check
+        # guards that, like the map prunes.
+        try:
+            _jobs_section = state.get("jobs")
+            if isinstance(_jobs_section, dict) and isinstance(
+                    _jobs_section.get("list"), list):
+                from .survival import \
+                    suspended_workshop_constructions as _vg35b_susp
+                _still = {j.get("id") for j in _vg35b_susp(
+                    s["citizen_list"], s["jobs"], s["buildings"])}
+                self._suspended_construction_logged &= _still
+        except Exception as exc:  # noqa: BLE001 - prune is advisory
+            self.journal.log_event(
+                "planner_error",
+                f"prune suspended-construction log failed: {exc}",
+                tick=tick)
         try:
             decisions = decide(state, events, manager=manager,
                                blocked=blocked, dig_site=dig_site,
@@ -2539,11 +2623,30 @@ class Planner:
                                depot_plan=depot_plan,
                                eat_suspended=self._eat_suspended,
                                construction_suspended=
-                               self._construction_suspended)
+                               self._construction_suspended,
+                               logged_suspended_constructions=
+                               self._suspended_construction_logged,
+                               suspended_reachable=
+                               suspended_reachable)
         except Exception as exc:  # noqa: BLE001 - planner must not die
             self.journal.log_event(
                 "planner_error", f"decide() failed: {exc}", tick=tick)
             return records
+        # VG-35b: a blocked-log decision decide() emitted this
+        # tick counts as logged — the execution loop below
+        # journals it (status logged, or deferred when the action
+        # cap is hit; either way the row exists), so rule 1e3
+        # stays silent until the suspension clears and
+        # re-appears. A resume decision is not recorded here:
+        # the job was the game's suspension, not ours, and the
+        # construction map is 1e2's alone.
+        for _d in decisions:
+            if _d.action == "log" and _d.goal_key.startswith(
+                    "needs:construction-suspended-blocked:"):
+                _jid = _d.kwargs.get("job_id")
+                if isinstance(_jid, int) \
+                        and not isinstance(_jid, bool):
+                    self._suspended_construction_logged.add(_jid)
         # LP-13: record the distress log, so the gate fires again
         # only on a set change or the next in-game day.
         if any(d.goal_key == "needs:distress" for d in decisions):
@@ -2676,13 +2779,17 @@ class Planner:
             # landed clears it. A failed suspend/resume leaves the
             # map untouched — the rule re-fires next tick (after
             # backoff for a non-transport failure). VG-34: a
-            # suspend/resume the construction rule emitted (goal
-            # key needs:construction-*) belongs to the
-            # construction map, not the eat map — the two rules own
-            # different resume triggers (construction cleared vs.
-            # fed). A decision deduped to the eat copy (same action
-            # + kwargs, higher priority) records only there, so the
-            # maps never double-claim one suspension. VG-35: the
+            # suspend/resume rule 1e2 emitted (goal keys
+            # needs:construction-suspend: / needs:construction-
+            # resume:) belongs to the construction map, not the
+            # eat map — the two rules own different resume
+            # triggers (construction cleared vs. fed). VG-35b:
+            # the 1e3 resume key (needs:construction-suspended-
+            # resume:) is NOT routed here — that job was the
+            # game's suspension, never ours. A decision deduped
+            # to the eat copy (same action + kwargs, higher
+            # priority) records only there, so the maps never
+            # double-claim one suspension. VG-35: the
             # construction map holds a SET per unit (one entry per
             # re-suspension) — a suspend adds, a resume discards
             # just that job, and the unit key goes when the set
@@ -2694,8 +2801,17 @@ class Planner:
                         and not isinstance(_unit, bool)
                         and isinstance(_job, int)
                         and not isinstance(_job, bool)):
+                    # VG-35b: the 1e2 keys only — the VG-35b 1e3
+                    # resume key (needs:construction-suspended-
+                    # resume:) shares the "needs:construction-"
+                    # prefix but is a game-suspended job, never
+                    # ours, so it must not land in this map (the
+                    # old startswith("needs:construction-") would
+                    # have claimed it).
                     _construction = d.goal_key.startswith(
-                        "needs:construction-")
+                        "needs:construction-suspend:") or \
+                        d.goal_key.startswith(
+                            "needs:construction-resume:")
                     if d.action == "suspend_job":
                         if _construction:
                             self._construction_suspended.setdefault(
@@ -3238,4 +3354,11 @@ class Planner:
                 "construction_suspended_jobs": sum(
                     len(v) if isinstance(v, (set, list, tuple,
                                              frozenset)) else 1
-                    for v in self._construction_suspended.values())}
+                    for v in self._construction_suspended.values()),
+                # VG-35b: game-suspended constructions whose
+                # blocked decision rule 1e3 already journaled
+                # (pruned each tick to jobs still suspended) — a
+                # stuck count here names a construction the game
+                # suspended and the loop has not resumed.
+                "game_suspended_constructions":
+                    len(self._suspended_construction_logged)}

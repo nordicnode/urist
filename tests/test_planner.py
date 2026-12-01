@@ -3331,6 +3331,280 @@ class DecideConstructionGatherGateTests(unittest.TestCase):
         self.assertEqual(got[0].kwargs["job"], "brew")
 
 
+class DecideSuspendedConstructionTests(unittest.TestCase):
+    """VG-35b rule 1e3 through decide(): a construction the GAME
+    suspended is a visible blocked decision (once per suspension),
+    never a blind resume — a resume fires only for a job the
+    reachability probe says a path exists to again."""
+
+    def _suspended_state(self, **kw):
+        # The VG-34 construction state, but the game suspended
+        # the construction job itself (#6001 at workshop #22).
+        jobs = kw.pop("jobs", None)
+        if jobs is None:
+            jobs = [_pickup_job_state(),
+                    _construction_job_state(suspend=True)]
+        return _construction_state(jobs=jobs, **kw)
+
+    def _blocked(self, state, **kw):
+        return [d for d in decide(state, manager=True,
+                                  sites=_sites(), **kw)
+                if d.goal_key.startswith(
+                    "needs:construction-suspended-blocked:")]
+
+    def test_logs_blocked_once_per_suspension(self):
+        state = self._suspended_state()
+        got = self._blocked(state)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].action, "log")
+        self.assertEqual(got[0].priority, 2)
+        self.assertEqual(got[0].domain, "needs")
+        self.assertEqual(got[0].goal_key,
+                         "needs:construction-suspended-blocked:6001")
+        self.assertEqual(got[0].kwargs["job_id"], 6001)
+        self.assertEqual(got[0].kwargs["building_id"], 22)
+        self.assertEqual(got[0].kwargs["pos"], [89, 86, 42])
+        self.assertIn("Could not find path", got[0].reason)
+        self.assertIn("construction job 6001 suspended",
+                      got[0].decision)
+
+    def test_no_log_when_already_logged(self):
+        state = self._suspended_state()
+        got = self._blocked(
+            state, logged_suspended_constructions={6001})
+        self.assertEqual(got, [])
+
+    def test_no_log_when_construction_unsuspended(self):
+        # The normal VG-34 shape: rule 1e2 suspends instead, and
+        # 1e3 has nothing to say.
+        state = _construction_state()
+        self.assertEqual(self._blocked(state), [])
+        self.assertEqual(
+            len([d for d in decide(state, manager=True,
+                                   sites=_sites())
+                 if d.action == "suspend_job"]), 1)
+
+    def test_no_log_for_orphan_suspended_construction(self):
+        # A suspended ConstructBuilding job at no Workshop
+        # center is not a workshop to build: 1e3 stays silent
+        # (the daemon still journals it as
+        # construction_suspended — the journal kind does not
+        # require the workshop match).
+        state = self._suspended_state()
+        state["buildings"]["list"] = []
+        self.assertEqual(self._blocked(state), [])
+
+    def test_no_log_for_non_construction_suspension(self):
+        state = self._suspended_state(
+            jobs=[_pickup_job_state(suspend=True)], stage=3)
+        self.assertEqual(self._blocked(state), [])
+
+    def test_no_log_when_last_dwarf_insane(self):
+        state = self._suspended_state()
+        citizen = state["units"]["citizens"][0]
+        citizen["mood"] = 7
+        citizen["mood_name"] = "Berserk"
+        self.assertEqual(self._blocked(state), [])
+
+    def test_no_resume_without_reachability(self):
+        # The flag is set and no probe has spoken: no resume
+        # fires — resuming without a path changes nothing.
+        state = self._suspended_state()
+        got = [d for d in decide(state, manager=True,
+                                 sites=_sites())
+               if d.action == "resume_job"]
+        self.assertEqual(got, [])
+
+    def test_resumes_when_reachable(self):
+        # The probe says a path exists again: the resume fires
+        # (job id only — the game suspended it, so no unit owns
+        # it for planner bookkeeping) and the blocked log does
+        # not.
+        state = self._suspended_state()
+        got = [d for d in decide(
+            state, manager=True, sites=_sites(),
+            suspended_reachable={6001})
+            if d.action == "resume_job"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].kwargs, {"job_id": 6001})
+        self.assertEqual(got[0].goal_key,
+                         "needs:construction-suspended-resume:6001")
+        self.assertEqual(self._blocked(
+            state, suspended_reachable={6001}), [])
+
+    def test_resumes_when_logged_and_reachable(self):
+        # Gate fix: the suspension was logged on tick N and the
+        # path clears on tick N+1 — the resume still fires. The
+        # already-logged skip must not swallow a job the probe
+        # says is reachable again, or a logged suspension could
+        # never resume. No re-log alongside the resume.
+        state = self._suspended_state()
+        got = [d for d in decide(
+            state, manager=True, sites=_sites(),
+            logged_suspended_constructions={6001},
+            suspended_reachable={6001})
+            if d.action == "resume_job"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].kwargs, {"job_id": 6001})
+        self.assertEqual(got[0].goal_key,
+                         "needs:construction-suspended-resume:6001")
+        self.assertEqual(self._blocked(
+            state, logged_suspended_constructions={6001},
+            suspended_reachable={6001}), [])
+
+    def test_no_decision_when_logged_and_not_reachable(self):
+        # Logged and still no path: neither a resume nor a
+        # re-log — rule 1e3 stays silent this tick.
+        state = self._suspended_state()
+        got = [d for d in decide(
+            state, manager=True, sites=_sites(),
+            logged_suspended_constructions={6001})
+            if d.action == "resume_job"]
+        self.assertEqual(got, [])
+        self.assertEqual(self._blocked(
+            state, logged_suspended_constructions={6001}), [])
+
+    def test_no_resume_when_reachable_names_another_job(self):
+        state = self._suspended_state()
+        got = [d for d in decide(
+            state, manager=True, sites=_sites(),
+            suspended_reachable={9999})
+            if d.action == "resume_job"]
+        self.assertEqual(got, [])
+        self.assertEqual(len(self._blocked(
+            state, suspended_reachable={9999})), 1)
+
+    def test_gather_gate_stays_off_for_suspended_construction(self):
+        # Deliberate non-change (VG-35b): the VG-35 gather gate
+        # reads the pending (unsuspended) list only. A suspended
+        # construction cannot be taken at any boundary, so gather
+        # jobs do not compete with it — and gating gather behind
+        # a suspension only an outside actor can clear would
+        # starve the fort in the rule-only loop. The gate
+        # re-engages the tick the flag clears.
+        state = self._suspended_state()
+        _set_stock(state, drink_units=0)
+        state["stocks"]["by_material"] = [
+            e for e in state["stocks"]["by_material"]
+            if e.get("type") != "PLANT"]
+        _add_building(state, "Workshop", "Still", bid=10)
+        got = [d for d in decide(
+            state, manager=True, sites=_sites(),
+            gather_box=(70, 87, 175, 92, 98, 175))
+            if d.action == "designate_gather"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].goal_key, "drink:gather")
+
+
+class PlannerSuspendedConstructionTests(unittest.TestCase):
+    """VG-35b Planner state: the logged game-suspended set is
+    recorded once per suspension, pruned when the flag clears,
+    never pruned by a failed collect — and a 1e3 resume never
+    lands in the construction map."""
+
+    def _planner(self, tmp, max_actions=2):
+        journal = Journal(Path(tmp) / "j.db")
+        return Planner(client=object(), journal=journal,
+                       backoff_s=60.0,
+                       max_actions_per_tick=max_actions)
+
+    def _ok_result(self):
+        ok_result = mock.Mock()
+        ok_result.ok = True
+        ok_result.reason = "resumed"
+        ok_result.error_kind = None
+        ok_result.fix = None
+        return ok_result
+
+    def _suspended_state(self):
+        return _construction_state(
+            jobs=[_pickup_job_state(),
+                  _construction_job_state(suspend=True)])
+
+    def _blocked_rows(self, planner):
+        return [d for d in planner.journal.recent_decisions()
+                if d["goal_key"]
+                == "needs:construction-suspended-blocked:6001"]
+
+    def test_tick_logs_blocked_once_then_silent(self):
+        state = self._suspended_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_result()):
+                planner.tick(state, manager=True, sites=_sites())
+                self.assertEqual(
+                    planner._suspended_construction_logged, {6001})
+                self.assertEqual(len(self._blocked_rows(planner)), 1)
+                self.assertEqual(
+                    self._blocked_rows(planner)[0]["status"],
+                    "logged")
+                planner.tick(state, manager=True, sites=_sites())
+                self.assertEqual(
+                    planner._suspended_construction_logged, {6001})
+                self.assertEqual(len(self._blocked_rows(planner)), 1)
+            planner.journal.close()
+
+    def test_tick_resume_does_not_enter_construction_map(self):
+        # VG-35b routing: the 1e3 resume key shares the
+        # "needs:construction-" prefix but is a game-suspended
+        # job, never ours — the old prefix match would have
+        # claimed it for the construction map.
+        state = self._suspended_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch(
+                    "dfagent_harness.planner.act",
+                    return_value=self._ok_result()) as mock_act:
+                planner.tick(state, manager=True, sites=_sites(),
+                             suspended_reachable={6001})
+                self.assertEqual(planner._construction_suspended, {})
+                self.assertEqual(
+                    planner._suspended_construction_logged, set())
+                self.assertTrue(any(
+                    c.args[1] == "resume_job"
+                    and c.kwargs["job_id"] == 6001
+                    for c in mock_act.call_args_list))
+            planner.journal.close()
+
+    def test_tick_prunes_logged_when_flag_clears(self):
+        cleared = _construction_state(
+            job=None, jobs=[_pickup_job_state()], stage=3)
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._suspended_construction_logged = {6001}
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_result()):
+                planner.tick(cleared, manager=True, sites=_sites())
+                self.assertEqual(
+                    planner._suspended_construction_logged, set())
+            planner.journal.close()
+
+    def test_missing_jobs_section_prunes_nothing(self):
+        # A failed jobs collect must not read as "the
+        # suspension cleared": the logged record survives a
+        # tick whose jobs section is absent.
+        state = self._suspended_state()
+        del state["jobs"]
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._suspended_construction_logged = {6001}
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_result()):
+                planner.tick(state, manager=True, sites=_sites())
+                self.assertEqual(
+                    planner._suspended_construction_logged, {6001})
+            planner.journal.close()
+
+    def test_status_counts_game_suspended(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._suspended_construction_logged = {6001}
+            self.assertEqual(
+                planner.status()["game_suspended_constructions"], 1)
+            planner.journal.close()
+
+
 class DecideStressReliefTests(unittest.TestCase):
     """LP-26 rules 1f/1g through decide(): a citizen whose
     CraftObject / EatGoodMeal need is deeply unmet gets the

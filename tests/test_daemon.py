@@ -34,7 +34,7 @@ from dfagent_harness.daemon import (  # noqa: E402
 from dfagent_harness.dialogs import AdvanceStepError  # noqa: E402
 from dfhack_rpc.errors import TransportError  # noqa: E402
 from dfagent_harness.clock import absolute_tick  # noqa: E402
-from dfagent_harness.events import EventBus, WatcherDrainer  # noqa: E402
+from dfagent_harness.events import EventBus, WatcherDrainer, make_event  # noqa: E402
 from dfagent_harness.history import read_season_record  # noqa: E402
 from dfagent_harness.planner import Decision  # noqa: E402
 from dfagent_harness.server import create_server  # noqa: E402
@@ -501,33 +501,73 @@ class PostconditionTests(unittest.TestCase):
 class SuspendedJobTests(unittest.TestCase):
     """R2-3 wiring: Daemon._diagnose_suspended_jobs journals a
     job_stuck event for each new or changed stuck-job diagnosis,
-    and never ends the tick on a diagnosis failure."""
+    and never ends the tick on a diagnosis failure. VG-35b: a
+    suspended ConstructBuilding job journals under its own kind,
+    ``construction_suspended``, and its ending journals as a
+    clearance or an abort."""
 
     def _daemon(self, tmp):
         cfg = DaemonConfig()
         return Daemon(config=cfg, state_dir=Path(tmp))
 
-    def _state(self, tick=100000):
-        return {
+    def _state(self, tick=100000, jobs=None, buildings=None):
+        state = {
             "status": {"year_tick": tick},
-            "jobs": {"list": [{"id": 1, "type": "ConstructBuilding",
-                               "suspend": True,
-                               "pos": [95, 106, 175]}]},
+            "jobs": {"list": jobs if jobs is not None else [
+                {"id": 1, "type": "ConstructBuilding",
+                 "suspend": True, "pos": [95, 106, 175]}]},
         }
+        if buildings is not None:
+            state["buildings"] = {"list": buildings}
+        return state
+
+    def _workshop(self, bid=23, center=(95, 106, 175)):
+        return {"id": bid, "type": "Workshop",
+                "subtype": "Craftsdwarfs",
+                "x1": 94, "y1": 105, "x2": 96, "y2": 107, "z": 175,
+                "center": list(center)}
+
+    def _events(self, daemon, kind):
+        return [e for e in daemon.journal.recent_events()
+                if e["kind"] == kind]
 
     def _job_stuck(self, daemon):
-        return [e for e in daemon.journal.recent_events()
-                if e["kind"] == "job_stuck"]
+        return self._events(daemon, "job_stuck")
 
     def test_diagnose_journals_new_suspended_job(self):
+        # A suspended ConstructBuilding job journals as the
+        # VG-35b distinct kind, not as a generic job_stuck.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             daemon._diagnose_suspended_jobs(self._state())
-            stuck = self._job_stuck(daemon)
-            self.assertEqual(len(stuck), 1, stuck)
-            self.assertIn("suspended", stuck[0]["detail"])
-            self.assertIn("Construction job 1", stuck[0]["detail"])
-            self.assertEqual(stuck[0]["tick"], 100000)
+            found = self._events(daemon, "construction_suspended")
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("suspended", found[0]["detail"])
+            self.assertIn("Construction job 1", found[0]["detail"])
+            self.assertIn("[95, 106, 175]", found[0]["detail"])
+            self.assertEqual(found[0]["tick"], 100000)
+            self.assertEqual(self._job_stuck(daemon), [])
+            daemon.journal.close()
+
+    def test_construction_suspended_names_building(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._diagnose_suspended_jobs(self._state(
+                buildings=[self._workshop()]))
+            found = self._events(daemon, "construction_suspended")
+            self.assertEqual(len(found), 1)
+            self.assertIn("workshop building 23", found[0]["detail"])
+            daemon.journal.close()
+
+    def test_non_construction_suspended_still_job_stuck(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._diagnose_suspended_jobs(self._state(jobs=[
+                {"id": 7, "type": "Dig", "suspend": True,
+                 "pos": [95, 106, 175]}]))
+            self.assertEqual(len(self._job_stuck(daemon)), 1)
+            self.assertEqual(
+                self._events(daemon, "construction_suspended"), [])
             daemon.journal.close()
 
     def test_diagnose_does_not_rejournal_unchanged(self):
@@ -535,7 +575,130 @@ class SuspendedJobTests(unittest.TestCase):
             daemon = self._daemon(tmp)
             daemon._diagnose_suspended_jobs(self._state())
             daemon._diagnose_suspended_jobs(self._state())
-            self.assertEqual(len(self._job_stuck(daemon)), 1)
+            self.assertEqual(
+                len(self._events(daemon, "construction_suspended")),
+                1)
+            daemon.journal.close()
+
+    def test_flag_clear_journals_cleared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._diagnose_suspended_jobs(self._state())
+            # The flag clears, the job still listed: cleared.
+            cleared = self._state(
+                tick=100100,
+                jobs=[{"id": 1, "type": "ConstructBuilding",
+                       "suspend": False, "pos": [95, 106, 175]}],
+                buildings=[self._workshop()])
+            daemon._diagnose_suspended_jobs(cleared)
+            found = self._events(
+                daemon, "construction_suspended_cleared")
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("Construction job 1", found[0]["detail"])
+            self.assertIn("suspension cleared", found[0]["detail"])
+            self.assertEqual(found[0]["tick"], 100100)
+            # Still one appearance row, and no abort.
+            self.assertEqual(
+                len(self._events(daemon, "construction_suspended")),
+                1)
+            self.assertEqual(
+                self._events(daemon, "construction_suspended_aborted"),
+                [])
+            # A further tick with the flag still clear journals
+            # nothing new.
+            daemon._diagnose_suspended_jobs(
+                self._state(tick=100200,
+                            jobs=[{"id": 1,
+                                   "type": "ConstructBuilding",
+                                   "suspend": False,
+                                   "pos": [95, 106, 175]}],
+                            buildings=[self._workshop()]))
+            self.assertEqual(len(self._events(
+                daemon, "construction_suspended_cleared")), 1)
+            daemon.journal.close()
+
+    def test_cancel_journals_aborted(self):
+        # VG-35b #5953 shape: the dwarf cancels the Construct
+        # Building job — the bus job_cancelled text is the abort
+        # signal, even though the workshop building still stands.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._diagnose_suspended_jobs(self._state(
+                buildings=[self._workshop()]))
+            gone = self._state(tick=100100, jobs=[],
+                               buildings=[self._workshop()])
+            cancel = make_event(
+                "job_cancelled", "warning",
+                {"text": "Logem cancels Construct Building",
+                 "pos": [95, 106, 175], "announcement": True},
+                tick=100100)
+            daemon._diagnose_suspended_jobs(gone, [cancel])
+            found = self._events(
+                daemon, "construction_suspended_aborted")
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("Logem cancels Construct Building",
+                          found[0]["detail"])
+            self.assertIn("NEW construction job",
+                          found[0]["detail"])
+            self.assertEqual(found[0]["tick"], 100100)
+            self.assertEqual(self._events(
+                daemon, "construction_suspended_cleared"), [])
+            daemon.journal.close()
+
+    def test_job_gone_building_stands_journals_cleared(self):
+        # No cancel text, building still at the job's position:
+        # the _wait_construction convention reads it as
+        # completed, not cancelled.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._diagnose_suspended_jobs(self._state(
+                buildings=[self._workshop()]))
+            daemon._diagnose_suspended_jobs(self._state(
+                tick=100100, jobs=[],
+                buildings=[self._workshop()]))
+            found = self._events(
+                daemon, "construction_suspended_cleared")
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("completed", found[0]["detail"])
+            self.assertEqual(self._events(
+                daemon, "construction_suspended_aborted"), [])
+            daemon.journal.close()
+
+    def test_job_gone_no_building_journals_aborted(self):
+        # No cancel text and no building at the position: the
+        # construction was cancelled or deconstructed.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._diagnose_suspended_jobs(self._state(
+                buildings=[self._workshop()]))
+            daemon._diagnose_suspended_jobs(self._state(
+                tick=100100, jobs=[], buildings=[]))
+            found = self._events(
+                daemon, "construction_suspended_aborted")
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("no building stands", found[0]["detail"])
+            daemon.journal.close()
+
+    def test_other_cancel_text_does_not_abort(self):
+        # A cancel naming another job type must not abort this
+        # construction's clearance: with the building standing
+        # it reads as completed.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._diagnose_suspended_jobs(self._state(
+                buildings=[self._workshop()]))
+            gone = self._state(tick=100100, jobs=[],
+                               buildings=[self._workshop()])
+            other = make_event(
+                "job_cancelled", "warning",
+                {"text": "Logem cancels Construct Slab",
+                 "pos": [95, 106, 175], "announcement": True},
+                tick=100100)
+            daemon._diagnose_suspended_jobs(gone, [other])
+            self.assertEqual(self._events(
+                daemon, "construction_suspended_aborted"), [])
+            self.assertEqual(len(self._events(
+                daemon, "construction_suspended_cleared")), 1)
             daemon.journal.close()
 
     def test_diagnose_failure_does_not_raise(self):
@@ -2620,7 +2783,7 @@ class TickTimingTests(unittest.TestCase):
         daemon._derive_sites = lambda state: []
         daemon._derive_dig_site = lambda state: None
         daemon._derive_gather_box = lambda state: None
-        daemon._diagnose_suspended_jobs = lambda state: None
+        daemon._diagnose_suspended_jobs = lambda state, recent_events=None: None
         daemon._sweep_traps = lambda state: None
         daemon._check_goals = lambda state: None
         daemon._quicksave_if_due = lambda: None
@@ -3628,7 +3791,7 @@ class TestVG36cFlagTrace(unittest.TestCase):
         daemon._derive_sites = lambda state: []
         daemon._derive_dig_site = lambda state: None
         daemon._derive_gather_box = lambda state: None
-        daemon._diagnose_suspended_jobs = lambda state: None
+        daemon._diagnose_suspended_jobs = lambda state, recent_events=None: None
         daemon._sweep_traps = lambda state: None
         daemon._check_goals = lambda state: None
         daemon._quicksave_if_due = lambda: None

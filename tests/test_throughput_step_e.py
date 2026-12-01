@@ -113,7 +113,13 @@ class TestDeferredQueue(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             journal = Journal(Path(tmp) / "j.db")
             planner = Planner(client=object(), journal=journal,
-                              backoff_s=60.0, max_actions_per_tick=1)
+                              backoff_s=60.0, max_actions_per_tick=1,
+                              # Throughput step B: the queue tests pin
+                              # the old single-budget shape — cook
+                              # (P3 needs) is non-survival, so with
+                              # the default other budget of 1 it
+                              # would execute instead of deferring.
+                              max_other_actions_per_tick=0)
             with mock.patch("dfagent_harness.planner.decide",
                             return_value=[self._brew(),
                                           self._gather(),
@@ -144,7 +150,13 @@ class TestDeferredQueue(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             journal = Journal(Path(tmp) / "j.db")
             planner = Planner(client=object(), journal=journal,
-                              backoff_s=60.0, max_actions_per_tick=1)
+                              backoff_s=60.0, max_actions_per_tick=1,
+                              # Throughput step B: the queue tests pin
+                              # the old single-budget shape — cook
+                              # (P3 needs) is non-survival, so with
+                              # the default other budget of 1 it
+                              # would execute instead of deferring.
+                              max_other_actions_per_tick=0)
             decisions = [self._brew(), self._gather(), self._cook()]
             with mock.patch("dfagent_harness.planner.decide",
                             return_value=decisions), \
@@ -166,7 +178,13 @@ class TestDeferredQueue(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             journal = Journal(Path(tmp) / "j.db")
             planner = Planner(client=object(), journal=journal,
-                              backoff_s=60.0, max_actions_per_tick=1)
+                              backoff_s=60.0, max_actions_per_tick=1,
+                              # Throughput step B: the queue tests pin
+                              # the old single-budget shape — cook
+                              # (P3 needs) is non-survival, so with
+                              # the default other budget of 1 it
+                              # would execute instead of deferring.
+                              max_other_actions_per_tick=0)
             with mock.patch("dfagent_harness.planner.act",
                             return_value=self._ok_act()):
                 with mock.patch("dfagent_harness.planner.decide",

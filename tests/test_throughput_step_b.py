@@ -1,0 +1,531 @@
+"""Unit tests for throughput step B: per-domain budgets + aging +
+a correct tiebreak (action-throughput-design.md §3 Option B).
+
+- Survival (threat P1 + needs P1/P2) gets 2 slots/tick; production
+  + nobles + expansion share 1 slot — effective cap 3/tick, but
+  the third slot can only be spent outside survival.
+- Aging: a decision deferred N game ticks runs N // 5 priority
+  steps hotter, floored at 1 — reusing step E's
+  ``_deferred_first_seen`` map, so no second tracking mechanism.
+- Tiebreak: sort by (effective priority, domain rank) with threat
+  first, replacing the alphabetical tiebreak that ranked expansion
+  above threat at equal priority.
+
+All offline: decide/act are mocked where the exact Decision stream
+is controlled, real where the sort itself is under test; the
+fixture state stands in for the live fort — no game, no daemon,
+no RPC. The batch-verification composition (step A) is pinned
+per-budget: a batch failure does not free its slot, a failed
+action does.
+"""
+
+import json
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from dfagent_harness.clock import absolute_tick_from_state  # noqa: E402
+from dfagent_harness.daemon import DaemonConfig  # noqa: E402
+from dfagent_harness.planner import (  # noqa: E402
+    Decision,
+    Journal,
+    Planner,
+    _coerce_budget,
+    _is_survival_decision,
+    decide,
+    domain_rank,
+    effective_priority,
+)
+from dfagent_harness.postcondition import Verdict  # noqa: E402
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "observe-athelunol.json"
+
+
+def load_state() -> dict:
+    return json.loads(FIXTURE.read_text())
+
+
+def _sites():
+    return {
+        "workshop_sites": [(97, 96, 175), (96, 96, 175),
+                           (98, 96, 175)],
+        "bed_origin": (90, 90, 175),
+        "bed_sites": [(92, 90, 175), (93, 90, 175)],
+        "farm_site": (90, 95, 175),
+        "food_stockpile_box": (93, 87, 176, 97, 91, 176),
+    }
+
+
+def _dig_site():
+    return {"stairs": (97, 97, 175),
+            "room": (94, 94, 174, 100, 100, 174),
+            "stage": "upstairs"}
+
+
+def _ok_act():
+    result = mock.Mock()
+    result.ok = True
+    result.reason = "done"
+    result.fix = None
+    result.error_kind = None
+    return result
+
+
+def _fail_act(reason="cannot"):
+    result = mock.Mock()
+    result.ok = False
+    result.reason = reason
+    result.fix = None
+    result.error_kind = "precondition"
+    return result
+
+
+def _brew(building_id=8, goal_key="drink:brew"):
+    return Decision(priority=1, domain="needs",
+                    decision="brew drink", reason="drink 2 < 20",
+                    action="queue_job",
+                    kwargs={"job": "brew", "building_id": building_id},
+                    goal_key=goal_key)
+
+
+def _gather(box=(10, 10, 175, 12, 12, 175), goal_key="needs:gather"):
+    return Decision(priority=2, domain="needs",
+                    decision="gather plants", reason="no brewable",
+                    action="designate_gather",
+                    kwargs={"box": list(box)},
+                    goal_key=goal_key)
+
+
+def _dig(box=(20, 20, 175, 22, 22, 175), goal_key="expansion:dig"):
+    return Decision(priority=5, domain="expansion",
+                    decision="dig room", reason="need space",
+                    action="designate_dig",
+                    kwargs={"box": list(box), "mode": "dig"},
+                    goal_key=goal_key)
+
+
+def _planner(tmp, survival=2, other=1, lock=None):
+    journal = Journal(Path(tmp) / "j.db")
+    planner = Planner(client=object(), journal=journal,
+                      backoff_s=60.0,
+                      max_actions_per_tick=survival,
+                      max_other_actions_per_tick=other,
+                      lock=lock)
+    return planner
+
+
+def _tick(planner, state, decisions, act_result=None):
+    """Run one tick with decide/act mocked; returns records."""
+    if act_result is None:
+        act_result = _ok_act()
+    with mock.patch("dfagent_harness.planner.decide",
+                    return_value=list(decisions)), \
+            mock.patch("dfagent_harness.planner.act",
+                       return_value=act_result):
+        return planner.tick(state, manager=True, sites=_sites())
+
+
+class DomainRankTests(unittest.TestCase):
+    def test_known_domains_in_design_order(self):
+        self.assertEqual(
+            [domain_rank(d) for d in
+             ("threat", "needs", "production", "nobles",
+              "expansion")],
+            [0, 1, 2, 3, 4])
+
+    def test_unknown_or_malformed_domain_sorts_last(self):
+        for bad in ("bogus", "", None, 42, True, ["threat"]):
+            with self.subTest(bad=bad):
+                self.assertEqual(domain_rank(bad), 5)
+
+
+class EffectivePriorityTests(unittest.TestCase):
+    def test_no_deferral_is_static_priority(self):
+        self.assertEqual(effective_priority(5, 0), 5)
+        self.assertEqual(effective_priority(1, 0), 1)
+
+    def test_one_step_per_five_ticks(self):
+        self.assertEqual(effective_priority(5, 4), 5)
+        self.assertEqual(effective_priority(5, 5), 4)
+        self.assertEqual(effective_priority(5, 10), 3)
+        self.assertEqual(effective_priority(5, 15), 2)
+        self.assertEqual(effective_priority(5, 20), 1)
+
+    def test_floors_at_one(self):
+        # A P5 item deferred 25 ticks runs at effective P1 —
+        # and a P1 item deferred forever never goes below 1.
+        self.assertEqual(effective_priority(5, 25), 1)
+        self.assertEqual(effective_priority(5, 1000), 1)
+        self.assertEqual(effective_priority(1, 1000), 1)
+
+    def test_negative_deferral_reads_as_zero(self):
+        self.assertEqual(effective_priority(5, -3), 5)
+
+    def test_malformed_input(self):
+        cases = [
+            ("string priority", "5", 0),
+            ("bool priority", True, 0),
+            ("None priority", None, 0),
+            ("float priority", 5.0, 0),
+            ("string deferral", 5, "old"),
+            ("bool deferral", 5, True),
+            ("None deferral", 5, None),
+            ("float deferral", 5, 2.5),
+        ]
+        for name, priority, ticks in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(TypeError):
+                    effective_priority(priority, ticks)
+
+
+class BudgetCoercionTests(unittest.TestCase):
+    def test_valid_budgets(self):
+        self.assertEqual(_coerce_budget(2, "b"), 2)
+        self.assertEqual(_coerce_budget(0, "b"), 0)
+        self.assertEqual(_coerce_budget(2.0, "b"), 2)
+
+    def test_negative_clamps_to_zero(self):
+        self.assertEqual(_coerce_budget(-1, "b"), 0)
+        self.assertEqual(_coerce_budget(-3.0, "b"), 0)
+
+    def test_malformed_input(self):
+        cases = [
+            ("string", "2"),
+            ("bool", True),
+            ("fractional float", 2.5),
+            ("None", None),
+            ("list", [2]),
+        ]
+        for name, value in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(TypeError):
+                    _coerce_budget(value, "b")
+
+
+class SurvivalBucketTests(unittest.TestCase):
+    def _dec(self, priority, domain):
+        return Decision(priority=priority, domain=domain,
+                        decision="d", reason="r", action="queue_job",
+                        kwargs={}, goal_key="k")
+
+    def test_survival_set_is_threat_p1_and_needs_p1_p2(self):
+        self.assertTrue(_is_survival_decision(
+            self._dec(1, "threat")))
+        self.assertTrue(_is_survival_decision(
+            self._dec(1, "needs")))
+        self.assertTrue(_is_survival_decision(
+            self._dec(2, "needs")))
+
+    def test_everything_else_is_non_survival(self):
+        cases = [
+            (2, "threat"), (3, "threat"),
+            (3, "needs"), (5, "needs"),
+            (1, "production"), (1, "nobles"), (1, "expansion"),
+            (5, "bogus"),
+        ]
+        for priority, domain in cases:
+            with self.subTest(priority=priority, domain=domain):
+                self.assertFalse(_is_survival_decision(
+                    self._dec(priority, domain)))
+
+
+class TiebreakTests(unittest.TestCase):
+    """Real decide(): a P1 threat hold and a P1 still build fire
+    on the same tick. The alphabetical tiebreak ranked needs
+    above threat, so the still sorted first; the explicit rank
+    puts the hold first — the ordering bug the design names."""
+
+    def test_p1_threat_beats_p1_needs(self):
+        state = load_state()
+        citizen = state["units"]["citizens"][0]
+        pos = citizen["pos"]
+        state["units"]["hostiles"] = [
+            {"id": 9001, "name": "eagle", "race": "BIRD_EAGLE",
+             "pos": [pos[0] + 2, pos[1], pos[2]]}]
+        state["units"]["hostile_count"] = 1
+        state["stocks"]["drink_units"] = 1
+        decisions = decide(state, sites=_sites())
+        by_goal = {d.goal_key: d for d in decisions}
+        self.assertIn("threat:hold", by_goal)
+        self.assertIn("drink:still", by_goal)
+        hold = decisions.index(by_goal["threat:hold"])
+        still = decisions.index(by_goal["drink:still"])
+        self.assertLess(hold, still)
+        # The sort key is effective priority — the stored
+        # priority field is untouched audit truth.
+        self.assertEqual(by_goal["threat:hold"].priority, 1)
+        self.assertEqual(by_goal["drink:still"].priority, 1)
+
+
+class AgingSortTests(unittest.TestCase):
+    """Real decide() on the fixture fort: a P2 labor toggle, a
+    P4 carpenter build, a P5 dig and a P5 stockpile fire. Aging
+    is step E's first-seen map, passed in — no second mechanism."""
+
+    def _decisions(self, **kw):
+        state = load_state()
+        return decide(state, sites=_sites(),
+                      dig_site=_dig_site(), **kw)
+
+    def _index(self, decisions, goal_key):
+        return [d.goal_key for d in decisions].index(goal_key)
+
+    def test_no_aging_is_static_order(self):
+        decisions = self._decisions()
+        self.assertLess(self._index(decisions, "production:carpenter"),
+                        self._index(decisions, "expansion:dig"))
+
+    def test_aged_ten_ticks_outranks_p4(self):
+        state = load_state()
+        now = absolute_tick_from_state(state)
+        decisions = self._decisions(
+            deferred_first_seen={"expansion:dig": now - 10},
+            now_tick=now)
+        # Effective P3: ahead of the P4 carpenter, behind the
+        # P2 labor toggle.
+        self.assertLess(self._index(decisions, "expansion:dig"),
+                        self._index(decisions,
+                                    "production:carpenter"))
+        self.assertLess(self._index(decisions, "labor:MINE:15197"),
+                        self._index(decisions, "expansion:dig"))
+
+    def test_aged_twenty_five_ticks_runs_at_effective_p1(self):
+        state = load_state()
+        now = absolute_tick_from_state(state)
+        decisions = self._decisions(
+            deferred_first_seen={"expansion:dig": now - 25},
+            now_tick=now)
+        self.assertEqual(decisions[0].goal_key, "expansion:dig")
+        # The stored priority is still 5 — only the sort key
+        # aged, never the journaled priority.
+        self.assertEqual(decisions[0].priority, 5)
+
+    def test_malformed_aging_input_degrades_to_no_aging(self):
+        state = load_state()
+        now = absolute_tick_from_state(state)
+        base = [d.goal_key for d in self._decisions()]
+        cases = [
+            ("non-dict map",
+             {"deferred_first_seen": "junk", "now_tick": now}),
+            ("non-int clock",
+             {"deferred_first_seen": {"expansion:dig": now - 25},
+              "now_tick": "soon"}),
+            ("non-int first-seen",
+             {"deferred_first_seen": {"expansion:dig": "old"},
+              "now_tick": now}),
+            ("bool first-seen",
+             {"deferred_first_seen": {"expansion:dig": True},
+              "now_tick": now}),
+            ("first-seen in the future",
+             {"deferred_first_seen": {"expansion:dig": now + 100},
+              "now_tick": now}),
+        ]
+        for name, kw in cases:
+            with self.subTest(name=name):
+                aged = [d.goal_key for d in self._decisions(**kw)]
+                self.assertEqual(aged, base)
+
+
+class BudgetTickTests(unittest.TestCase):
+    """tick() with mocked decide(): the slot accounting itself."""
+
+    def test_non_survival_slot_fires_while_survival_full(self):
+        # Two survival items fill the survival budget — the
+        # expansion dig still runs on the shared other slot.
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, survival=2, other=1)
+            records = _tick(planner, state,
+                            [_brew(), _gather(), _dig()])
+            self.assertEqual(
+                [(r["goal_key"], r["status"]) for r in records],
+                [("drink:brew", "executed"),
+                 ("needs:gather", "executed"),
+                 ("expansion:dig", "executed")])
+            planner.journal.close()
+
+    def test_survival_cannot_spend_the_third_slot(self):
+        # Three survival items, survival budget 2: the third
+        # defers even though the other slot is free — the third
+        # slot can only be spent outside survival.
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, survival=2, other=1)
+            records = _tick(planner, state,
+                            [_brew(), _gather(),
+                             _brew(9, "drink:brew-2")])
+            self.assertEqual(
+                [(r["goal_key"], r["status"]) for r in records],
+                [("drink:brew", "executed"),
+                 ("needs:gather", "executed"),
+                 ("drink:brew-2", "deferred")])
+            # The journal row carries the reason: the third slot
+            # is the other budget's, and survival cannot spend it.
+            rows = planner.journal.recent_decisions(limit=10)
+            deferred = [r for r in rows
+                        if r["status"] == "deferred"]
+            self.assertEqual(len(deferred), 1)
+            self.assertIn("survival", deferred[0]["result"])
+            planner.journal.close()
+
+    def test_other_budget_zero_is_the_old_single_cap(self):
+        # The old behaviour is expressible, not lost: with the
+        # other budget at 0 the dig defers exactly as it did
+        # under the single cap of 2.
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, survival=2, other=0)
+            records = _tick(planner, state,
+                            [_brew(), _gather(), _dig()])
+            self.assertEqual(
+                [r["status"] for r in records],
+                ["executed", "executed", "deferred"])
+            rows = planner.journal.recent_decisions(limit=10)
+            deferred = [r for r in rows
+                        if r["status"] == "deferred"]
+            self.assertEqual(len(deferred), 1)
+            self.assertIn("non-survival", deferred[0]["result"])
+            planner.journal.close()
+
+    def test_defaults_are_two_plus_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal)
+            self.assertEqual(planner.max_actions_per_tick, 2)
+            self.assertEqual(planner.max_other_actions_per_tick, 1)
+            journal.close()
+
+    def test_malformed_budget_raises_at_construction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            with self.assertRaises(TypeError):
+                Planner(client=object(), journal=journal,
+                        max_actions_per_tick="2")
+            with self.assertRaises(TypeError):
+                Planner(client=object(), journal=journal,
+                        max_other_actions_per_tick=True)
+            journal.close()
+
+    def test_batch_failure_keeps_its_own_budget_slot(self):
+        # Step A, composed with step B: the slot is consumed
+        # provisionally on the action's own ok, so a
+        # batch-verification failure does NOT free the survival
+        # slot for the next survival decision — all three
+        # decisions here are survival, so the other budget
+        # never comes into it.
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, survival=2, other=1,
+                               lock=threading.RLock())
+            decisions = [_brew(8, "drink:brew"),
+                         _gather(goal_key="needs:gather"),
+                         _brew(9, "drink:brew-2")]
+            with mock.patch.object(
+                    Planner, "_collect_batch_state",
+                    return_value={"stocks": {}}), \
+                    mock.patch.object(
+                        Planner, "_verify_against",
+                        side_effect=[
+                            Verdict("fail", "no new brew jobs"),
+                            Verdict("pass", "gather landed")]):
+                records = _tick(planner, state, decisions)
+            self.assertEqual(
+                [(r["goal_key"], r["status"], r["ok"])
+                 for r in records],
+                [("drink:brew", "failed", False),
+                 ("needs:gather", "executed", True),
+                 ("drink:brew-2", "deferred", None)])
+            planner.journal.close()
+
+    def test_failed_action_frees_its_own_budget_slot(self):
+        # A failed action claims nothing (VG-47): the survival
+        # slot goes to the next survival decision, and the other
+        # slot still fires — the freed-tick behaviour is
+        # unchanged by batching or by budgets.
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, survival=2, other=1)
+            decisions = [_brew(8, "drink:brew"),
+                         _gather(goal_key="needs:gather"),
+                         _dig(goal_key="expansion:dig")]
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=list(decisions)), \
+                    mock.patch("dfagent_harness.planner.act",
+                               side_effect=[_fail_act("shortage"),
+                                            _ok_act(), _ok_act()]):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(
+                [(r["goal_key"], r["status"], r["ok"])
+                 for r in records],
+                [("drink:brew", "failed", False),
+                 ("needs:gather", "executed", True),
+                 ("expansion:dig", "executed", True)])
+            planner.journal.close()
+
+
+class ConfigTests(unittest.TestCase):
+    def test_defaults_are_two_plus_one(self):
+        config = DaemonConfig()
+        self.assertEqual(config.planner_max_actions, 2)
+        self.assertEqual(config.planner_other_actions, 1)
+
+    def test_from_dict_reads_the_new_key(self):
+        config = DaemonConfig.from_dict(
+            {"planner_max_actions": 3, "planner_other_actions": 2})
+        self.assertEqual(config.planner_max_actions, 3)
+        self.assertEqual(config.planner_other_actions, 2)
+
+    def test_old_config_file_still_loads(self):
+        # A config.json written before step B has no
+        # planner_other_actions key: the default applies, and
+        # planner_max_actions still means the survival budget.
+        config = DaemonConfig.from_dict(
+            {"planner_max_actions": 2})
+        self.assertEqual(config.planner_other_actions, 1)
+
+
+class StarvationTickTests(unittest.TestCase):
+    """Real decide() through Planner.tick, act() mocked: the P5
+    dig behind a permanent P4 carpenter (and a P2 labor toggle)
+    in the shared other budget. The clock advances 5 game ticks
+    per tick, so the dig ages one step per tick."""
+
+    def test_p5_dig_runs_within_four_ticks_via_aging(self):
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, survival=2, other=1)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=_ok_act()):
+                first = planner.tick(state, manager=True,
+                                     sites=_sites(),
+                                     dig_site=_dig_site())
+                by_goal = {r["goal_key"]: r["status"] for r in first}
+                # Tick 1: the carpenter (P4) takes the other slot;
+                # the dig loses at static priority and defers.
+                self.assertEqual(by_goal["expansion:dig"],
+                                 "deferred")
+                executed_at = None
+                for n in range(2, 5):
+                    state["status"]["year_tick"] += 5
+                    records = planner.tick(
+                        state, manager=True, sites=_sites(),
+                        dig_site=_dig_site())
+                    by_goal = {r["goal_key"]: r["status"]
+                               for r in records}
+                    if by_goal.get("expansion:dig") == "executed":
+                        executed_at = n
+                        break
+                self.assertIsNotNone(
+                    executed_at,
+                    "P5 dig never executed within 4 ticks")
+            planner.journal.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

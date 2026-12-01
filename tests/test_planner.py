@@ -1779,9 +1779,14 @@ class PlannerTickTests(unittest.TestCase):
             ok_result.ok = True
             ok_result.reason = "built"
             ok_result.error_kind = None
+            # Throughput step B: 3 act calls per tick now, not 2
+            # — the still (other budget) + the stockpile (other
+            # budget, after the failed still frees it) + the labor
+            # toggle (survival budget), so 6 results for 2 ticks.
             with mock.patch(
                     "dfagent_harness.planner.act",
                     side_effect=[fail_result, ok_result,
+                                 ok_result, ok_result,
                                  ok_result, ok_result]):
                 records = planner.tick(state, manager=True,
                                        sites=_sites())

@@ -351,7 +351,17 @@ class DaemonConfig:
     paused_interval: float = 10.0
     slow_interval: float = 60.0
     planner_interval: float = 30.0
+    # Throughput step B: planner_max_actions is the SURVIVAL
+    # budget (threat P1 + needs P1/P2), kept under its old name
+    # for backward compatibility — a config.json written before
+    # step B still means the same survival cap. The non-survival
+    # budget below is new; the effective cap is the sum (3/tick).
     planner_max_actions: int = 2
+    # Throughput step B: the non-survival budget — production,
+    # nobles, expansion, and lower-priority needs/threat share
+    # this many slots per tick, so a low-priority item runs every
+    # tick even when the survival budget is full.
+    planner_other_actions: int = 1
     # VG-36d kill-switch: when False, the planner tick never calls
     # dialogs.advance — a blocking focus skips the tick instead
     # (journaled once per focus as dialog_blocked). Default True:
@@ -1121,6 +1131,8 @@ class Daemon:
             self.client, self.journal,
             backoff_s=self.config.backoff_s,
             max_actions_per_tick=self.config.planner_max_actions,
+            max_other_actions_per_tick=
+            self.config.planner_other_actions,
             display=self.config.display,
             ui_appoint=ui_appoint_noble,
             ui_stockpile=ui_create_stockpile,

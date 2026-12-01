@@ -181,12 +181,16 @@ class BatchVerificationTests(unittest.TestCase):
         # decision the way the old per-action path did. With cap 2
         # and 3 decisions, the third stays deferred even though the
         # first action's verification failed.
+        # Throughput step B: the pin is per-budget, so all three
+        # decisions are survival here (brew P1, gather P2, brew
+        # P1) — the other budget never comes into it, and the
+        # third still defers on the survival budget alone.
         state = load_state()
         with tempfile.TemporaryDirectory() as tmp:
             planner = _planner(tmp, max_actions=2)
             decisions = [_brew(8, "drink:brew"),
-                         _cook(9, "food:cook"),
-                         _gather(goal_key="needs:gather")]
+                         _gather(goal_key="needs:gather"),
+                         _brew(9, "drink:brew-2")]
             with mock.patch.object(
                     Planner, "_collect_batch_state",
                     return_value={"stocks": {}}), \
@@ -194,14 +198,14 @@ class BatchVerificationTests(unittest.TestCase):
                         Planner, "_verify_against",
                         side_effect=[
                             Verdict("fail", "no new brew jobs"),
-                            Verdict("pass", "cook landed")]):
+                            Verdict("pass", "gather landed")]):
                 records = _tick(planner, state, decisions)
             self.assertEqual(
                 [(r["goal_key"], r["status"], r["ok"])
                  for r in records],
                 [("drink:brew", "failed", False),
-                 ("food:cook", "executed", True),
-                 ("needs:gather", "deferred", None)])
+                 ("needs:gather", "executed", True),
+                 ("drink:brew-2", "deferred", None)])
             self.assertIn("drink:brew", planner._last_failure)
             planner.journal.close()
 

@@ -715,6 +715,42 @@ def suggestion_matches(snapshots: list[dict[str, Any]],
     return matched, total
 
 
+def _log_tick_no(record: dict[str, Any]) -> Optional[int]:
+    """A run-log record's tick_no as an int, or None when it is
+    missing or not an int. The driver stamps every record with the
+    1-based model-turn counter; a hand-written or corrupt log may
+    carry a string, a float, or a JSON boolean instead (bool is an
+    int subclass, so it is excluded explicitly). Unjoined records
+    stay in the flat lists — they are "not recorded", never
+    coerced into a tick."""
+    tick_no = record.get("tick_no")
+    if isinstance(tick_no, bool) or not isinstance(tick_no, int):
+        return None
+    return tick_no
+
+
+def _turn_reasoning(record: dict[str, Any]) -> str:
+    """A model_turn record's reasoning as a string. Missing or
+    null reads as "" — the explicit empty string the driver logs
+    when the model gave no reasoning (design §4.4: never invent
+    one). A non-string value from a corrupt log is stringified,
+    never dropped."""
+    reasoning = record.get("reasoning", "")
+    if reasoning is None:
+        return ""
+    return reasoning if isinstance(reasoning, str) else str(reasoning)
+
+
+def _turn_actions(record: dict[str, Any]) -> list[str]:
+    """A model_turn record's action names as a list of strings.
+    A non-list value, or non-string entries from a corrupt log,
+    read as absent."""
+    actions = record.get("actions", [])
+    if not isinstance(actions, list):
+        return []
+    return [a for a in actions if isinstance(a, str)]
+
+
 def parse_run_log(path: str | Path) -> dict[str, Any]:
     """Parse an m1 run log (JSONL) into the structured inputs the
     score needs. Unknown record kinds are ignored."""
@@ -725,9 +761,14 @@ def parse_run_log(path: str | Path) -> dict[str, Any]:
             if not line:
                 continue
             try:
-                records.append(json.loads(line))
+                obj = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            # A JSON line that is not an object (a list, a number)
+            # is not a record: skip it instead of crashing on
+            # .get() below.
+            if isinstance(obj, dict):
+                records.append(obj)
     run: dict[str, Any] = {
         "model": None, "days_planned": None, "window": None,
         "start_tick": None, "end_tick": None, "date": None,
@@ -736,6 +777,20 @@ def parse_run_log(path: str | Path) -> dict[str, Any]:
         "citizens_end": None, "wealth_start": None,
         "wealth_end": None, "final_snapshot_tick_no": None,
         "records": records,
+        # Decision-log window, step 4 (design §4.2): the model's
+        # overall reasoning per turn, and the token/latency cost
+        # of each model call, joined to the turn that made them.
+        # model_calls / model_turns are the raw records in log
+        # order; model_calls_by_tick maps a turn's tick_no to its
+        # call records (a parse retry is a second call on the same
+        # tick); model_turn_by_tick maps a turn's tick_no to its
+        # normalised {tick_no, reasoning, actions} — the window
+        # reads the overall reasoning beside the actions through
+        # this join, never by guessing. Records whose tick_no is
+        # missing or not an int (old or corrupt logs) stay in the
+        # flat lists and out of the joins.
+        "model_calls": [], "model_turns": [],
+        "model_calls_by_tick": {}, "model_turn_by_tick": {},
     }
     last_snapshot_tick_no: Optional[int] = None
     for r in records:
@@ -753,6 +808,24 @@ def parse_run_log(path: str | Path) -> dict[str, Any]:
             last_snapshot_tick_no = r.get("tick_no")
         elif kind == "action":
             run["actions"].append(r)
+        elif kind == "model_call":
+            run["model_calls"].append(r)
+            tick_no = _log_tick_no(r)
+            if tick_no is not None:
+                run["model_calls_by_tick"].setdefault(
+                    tick_no, []).append(r)
+        elif kind == "model_turn":
+            run["model_turns"].append(r)
+            tick_no = _log_tick_no(r)
+            if tick_no is not None:
+                # One turn per tick in a well-formed log; a
+                # duplicate (corrupt log) keeps the last — the
+                # window shows one reasoning per turn, never two.
+                run["model_turn_by_tick"][tick_no] = {
+                    "tick_no": tick_no,
+                    "reasoning": _turn_reasoning(r),
+                    "actions": _turn_actions(r),
+                }
         elif kind == "model_failure":
             run["model_failures"] += 1
         elif kind == "run_end":

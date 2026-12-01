@@ -303,6 +303,34 @@ on suspend it is also the re-verification subject (VG-26 below).
   job at hunger ≥30000, watch him eat, resume the job after the
   meal (see INTEGRATION-VG23.md).
 
+### `set_kitchen_exclusion(plant, exc_type="cook", enable=True)` (VG-52)
+
+Forbid (or allow) cooking or brewing one plant species, via the
+kitchen exclusions in `df.global.ui.kitchen` (five parallel
+vectors: `exc_types`, `item_types`, `item_subtypes`, `mat_types`,
+`mat_indices`). There is no `kitchen` console command and no
+`kitchen.plug.so` — the `dfhack.kitchen` Lua API
+(`findExclusion` / `addExclusion` / `removeExclusion`, documented
+in the bundled DFHack docs, Lua API, Kitchen module) is the only
+route. An exclusion forbids COOKING or BREWING the item — it does
+NOT stop a hungry dwarf eating the plant raw.
+
+* **Preconditions:** `plant` is a plant raw id (resolved by
+  `probe_crop.lua`); `exc_type` is `"cook"` or `"brew"`; `enable`
+  is a bool. The exclusion key is the ITEM's own fields, read off
+  a live PLANT item of that species in stock by the Lua helper —
+  with no live plant in stock the action refuses (precondition)
+  instead of guessing a key.
+* **Postcondition:** `findExclusion` after the write agrees with
+  the requested state. Idempotent: setting an exclusion that
+  already exists (or clearing one already absent) succeeds
+  without writing.
+* **Live evidence:** the mechanism itself was verified live on the
+  scratch fort 2026-12-01 (a real seed item's key matched default
+  row 93; a remove/re-add cycle moved the vectors 110→109→110).
+  The action's own live proof is the coordinator's VG-52 gate
+  (see INTEGRATION-VG52-KITCHEN.md §6).
+
 ## Findings that shaped this layer
 
 ### The `process_dig` flag

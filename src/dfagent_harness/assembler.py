@@ -915,6 +915,66 @@ def _levers(state: dict[str, Any]) -> tuple[str, str]:
     return "\n".join(lines), lines[0]
 
 
+def _kitchen(state: dict[str, Any]) -> tuple[str, str]:
+    """Compact Kitchen section (VG-52): which brewable plants are
+    Cook/Brew-forbidden, from the kitchen observe section.
+
+    A state with no kitchen section renders as unavailable, never
+    as \"nothing forbidden\" — a failed collect must not make the
+    planner re-fire exclusions it cannot see. The brewable lists
+    are capped at 8 names each (a fort could forbid many species);
+    the seed-cooking ban is one number (the vanilla default is
+    ~110 Cook-on-SEEDS rows). A malformed section degrades to the
+    unavailable line, never a raise — the section is advisory,
+    the tick must not die on it.
+    """
+    if "kitchen" not in state:
+        return ("Kitchen: unavailable (section failed to collect).",
+                "unavailable")
+    kitchen = state.get("kitchen") or {}
+    if not isinstance(kitchen, dict):
+        return ("Kitchen: unavailable (malformed section).",
+                "unavailable")
+    count = kitchen.get("count")
+    count_txt = (str(count) if isinstance(count, int)
+                 and not isinstance(count, bool) else "?")
+    seed_ban = kitchen.get("seed_cook_ban")
+    seed_txt = (f", {seed_ban} Cook on seeds (the vanilla "
+                f"seed-cooking ban)"
+                if isinstance(seed_ban, int)
+                and not isinstance(seed_ban, bool) else "")
+    other = kitchen.get("other")
+    other_txt = (f", {other} other"
+                 if isinstance(other, int)
+                 and not isinstance(other, bool) and other else "")
+    lines = [f"Kitchen: {count_txt} exclusions{seed_txt}{other_txt}."]
+    brewable = kitchen.get("brewable")
+    if not isinstance(brewable, list):
+        brewable = []
+    names_by_type = {}
+    for exc_type in ("cook", "brew"):
+        names_by_type[exc_type] = [
+            str(e.get("plant")) for e in brewable
+            if isinstance(e, dict)
+            and str(e.get("type") or "").lower() == exc_type
+            and isinstance(e.get("plant"), str)]
+    for exc_type, label in (("cook", "Cook-forbidden brewables"),
+                            ("brew", "Brew-forbidden brewables")):
+        names = names_by_type[exc_type]
+        if names:
+            shown = ", ".join(names[:8])
+            more = (f" (+{len(names) - 8} more)"
+                    if len(names) > 8 else "")
+            lines.append(f"  {label}: {shown}{more}.")
+        else:
+            lines.append(f"  {label}: none.")
+    cook_names = names_by_type["cook"]
+    short = (f"{count_txt} exclusions"
+             + (f", cook-forbidden: {', '.join(cook_names[:4])}"
+                if cook_names else ", no brewable forbidden"))
+    return "\n".join(lines), short
+
+
 def _trade(state: dict[str, Any],
            trading: Optional[dict[str, Any]]) -> tuple[str, str]:
     """Compact Trade section (TRADING.md §13.1): depot / caravan /
@@ -1486,6 +1546,7 @@ def assemble(state: dict[str, Any],
     goals_text, goals_short = _goals(goals)
     status_text, status_short = _status(state)
     stocks_text, stocks_short = _stocks(state, store, abs_tick)
+    kitchen_text, kitchen_short = _kitchen(state)
     materials_text, materials_short = _materials(state)
     units_text, units_short = _units(state)
     entities_text, entities_short = _entities(state)
@@ -1546,6 +1607,8 @@ def assemble(state: dict[str, Any],
         _section("stocks", stocks_text, stocks_short, 70,
                  cut=lambda: _stocks(state, None, tick)[0].split(
                      "\n")[0]),
+        _section("kitchen", kitchen_text, kitchen_short, 65,
+                 cut=lambda: kitchen_text.split("\n")[0]),
         _section("materials", materials_text, materials_short, 65,
                  cut=lambda: ""),
         _section("units", units_text, units_short, 60,

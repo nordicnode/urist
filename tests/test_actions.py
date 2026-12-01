@@ -169,6 +169,17 @@ class FakeGame:
         self.spawn_jobs = True       # tier-2: game spawns FellTree/etc.
         self.suspend_noop = False  # True: act_job_suspend reports ok
         # without flipping the flag (read-back verification test).
+        # VG-52: kitchen exclusions — (exc_type, plant_index) pairs
+        # present in the fake fort's ui.kitchen vectors, keyed the
+        # way the real helper reads them (off a live PLANT item).
+        # plant_raws maps raw id -> plant raw index (live:
+        # MUSHROOM_HELMET_PLUMP is 172); kitchen_plants is the set
+        # of raw indices with a live PLANT item in stock (cave
+        # wheat has a raw but no live item — the no-plant refusal).
+        self.plant_raws = {"MUSHROOM_HELMET_PLUMP": 172,
+                           "GRASS_WHEAT_CAVE": 173}
+        self.kitchen_plants = {172}
+        self.kitchen = set()
         self.complete_builds = True  # buildings finish construction
         self.build_polls = 0
         # When a trap's material is assigned (VG-30: the live game
@@ -310,6 +321,68 @@ class FakeGame:
         if name == "probe_site.lua":
             return {"ok": True, "probe": "site", "free": True,
                     "problems": []}
+        if name == "probe_crop.lua":
+            # Mirrors the real helper: resolves a plant raw id to
+            # its live facts (index into raws.plants.all). Unknown
+            # raw -> ok False, like the live probe.
+            index = self.plant_raws.get(params["crop"])
+            if index is None:
+                return {"ok": False, "crop": params["crop"],
+                        "error": "no plant raw "
+                        f"{params['crop']}"}
+            return {"ok": True, "crop": params["crop"],
+                    "index": index, "depth_min": 1, "depth_max": 3,
+                    "growdur": 300,
+                    "seasons": ["SPRING", "SUMMER", "AUTUMN",
+                               "WINTER"],
+                    "biome_flags": ["BIOME_SUBTERRANEAN_WATER"],
+                    "cur_season": 0, "cur_season_name": "spring"}
+        if name == "act_kitchen.lua":
+            # Mirrors the real helper: the key is read off a live
+            # PLANT item, so a species with no live item refuses
+            # (precondition); otherwise find/add/remove + read-back
+            # over the fake's exclusion set. Row indices are fake
+            # (0 when present, -1 when absent) — only the
+            # present/absent distinction is contractual.
+            exc = {"cook": 1, "brew": 2}.get(params["exc_type"])
+            if exc is None or not isinstance(params.get("enable"),
+                                              bool):
+                return {"ok": False, "kind": "precondition",
+                        "error": "bad kitchen params"}
+            if params["plant_index"] not in self.kitchen_plants:
+                return {"ok": False,
+                        "action": "set-kitchen-exclusion",
+                        "kind": "precondition",
+                        "error": "no PLANT item of "
+                        f"{params['plant']} in stock"}
+            key = (exc, params["plant_index"])
+            before = 0 if key in self.kitchen else -1
+            if params["enable"]:
+                if key in self.kitchen:
+                    already = True
+                else:
+                    self.kitchen.add(key)
+                    already = False
+            else:
+                if key not in self.kitchen:
+                    already = True
+                else:
+                    self.kitchen.discard(key)
+                    already = False
+            after = 0 if key in self.kitchen else -1
+            return {"ok": True, "action": "set-kitchen-exclusion",
+                    "plant": params["plant"],
+                    "plant_index": params["plant_index"],
+                    "exc_type": params["exc_type"],
+                    "enabled": params["enable"],
+                    "already": already, "before": before,
+                    "after": after,
+                    "key": {"item_type": "PLANT",
+                            # Live value (runtime-enums fixture:
+                            # PLANT is list index 54, value 53).
+                            "item_type_id": 53, "item_subtype": -1,
+                            "mat_type": 0,
+                            "mat_index": params["plant_index"]}}
         if name == "act_order.lua":
             if params["mode"] == "create":
                 oid = self.next_order_id
@@ -540,7 +613,8 @@ class FakeClient:
         for name in ("probe_dig.lua", "act_dig.lua", "probe_plants.lua",
                      "act_plants.lua", "probe_jobs_at.lua",
                      "probe_material.lua", "probe_site.lua",
-                     "probe_bldg_mat.lua",
+                     "probe_bldg_mat.lua", "probe_crop.lua",
+                     "act_kitchen.lua",
                      "act_order.lua", "act_build.lua", "act_labor.lua",
                      "act_furniture.lua", "act_job.lua",
                      "act_job_suspend.lua", "act_link_lever.lua"):

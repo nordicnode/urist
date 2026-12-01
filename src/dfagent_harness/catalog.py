@@ -410,6 +410,36 @@ NOTES: dict[str, dict[str, Any]] = {
         "example": {"building_id": 1,
                     "plant": "MUSHROOM_HELMET_PLUMP"},
     },
+    "set_kitchen_exclusion": {
+        "params": {
+            "plant": "The plant raw id, e.g. "
+                     "MUSHROOM_HELMET_PLUMP (plump helmets, "
+                     "underground, any season), GRASS_WHEAT_CAVE "
+                     "(cave wheat, underground, summer/autumn).",
+            "exc_type": "'cook' forbids cooking the plant, 'brew' "
+                        "forbids brewing it.",
+            "enable": "true adds the exclusion (forbid), false "
+                      "removes it (allow).",
+        },
+        "constraints": [
+            "A kitchen exclusion forbids COOKING and BREWING an "
+            "item — it does NOT stop a hungry dwarf eating the "
+            "plant raw. Protecting the brew stock from raw eating "
+            "needs supply (gather more, brew promptly), not this "
+            "action alone.",
+            "The key is read from a live PLANT item of that "
+            "species in stock — with no plant in stock there is "
+            "nothing to exclude and the action refuses. Forbid "
+            "cooking a brewable only while drink is low and "
+            "other food exists; clear the exclusion once drink "
+            "recovers, or cooking stays banned.",
+            "Idempotent: setting an exclusion that already exists "
+            "(or clearing one already absent) succeeds without "
+            "writing.",
+        ],
+        "example": {"plant": "MUSHROOM_HELMET_PLUMP",
+                    "exc_type": "cook", "enable": True},
+    },
     "build_furniture": {
         "params": {
             "kind": "The furniture type, e.g. Bed, Table, Chair, "

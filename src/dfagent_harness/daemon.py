@@ -2986,33 +2986,52 @@ class Daemon:
         for distance scoring — one definition shared by the dig
         site and the gather box, so they cannot drift apart.
 
-        First is placement_anchor's level (the modal building z —
-        buildings sit on the ground — the same definition placement
-        uses); second is the areas' surface_z. The areas' level
-        alone is not trusted: it is pinned by
-        Store.earliest_unit_z, and after a clear_timeline reload
-        the unit_history window starts mid-game, so it pins
-        whatever level a citizen happened to stand on (live
-        2026-11-29: 170 while the fort lives at 175, LP-10). A
-        level is validated (int, not bool) before it is listed;
-        placement_anchor raising ValueError just means no anchor
-        level, never a crash."""
+        First is placement_anchor's level (the ground building z —
+        the highest corroborated building z, spatial
+        .ground_building_z); second is the areas' surface_z (the
+        same definition, via spatial._surface_z, usually agreeing
+        with the anchor — it is kept because the areas cache can
+        be newer or older than this tick's state). Third is the
+        modal building z: the dug-in level itself stays probed, so
+        the gather box's richness comparison arbitrates between
+        the levels instead of trusting the first guess blindly —
+        if the anchor ever overshoots (a tower above the surface),
+        the shrubs at the true surface still get probed and win.
+        Fourth is the highest building z: a lone surface building
+        cannot corroborate its level (ground_building_z falls back
+        to the modal), but its shrubs are still worth probing —
+        the gather box picks the richest level, so an extra probe
+        costs one probe per tick only when the max differs from
+        the anchor. The areas' level alone is not trusted: it is
+        pinned by Store.earliest_unit_z, and after a
+        clear_timeline reload the unit_history window starts
+        mid-game, so it pins whatever level a citizen happened to
+        stand on (live 2026-11-29: 170 while the fort lives at
+        175, LP-10). A level is validated (int, not bool) before
+        it is listed; placement_anchor raising ValueError just
+        means no anchor level, never a crash."""
         from . import placement as placement_mod
+        from . import spatial as spatial_mod
         centre: Optional[tuple[int, int]] = None
         levels: list[int] = []
+
+        def _add(z: Any) -> None:
+            if (isinstance(z, int) and not isinstance(z, bool)
+                    and z not in levels):
+                levels.append(z)
+
         try:
             (cx, cy), anchor_z, _from = placement_mod.placement_anchor(
                 state, areas)
             centre = (cx, cy)
-            if isinstance(anchor_z, int) and not isinstance(anchor_z, bool):
-                levels.append(anchor_z)
+            _add(anchor_z)
         except ValueError:
             pass
         if isinstance(areas, dict):
-            z = areas.get("surface_z")
-            if (isinstance(z, int) and not isinstance(z, bool)
-                    and z not in levels):
-                levels.append(z)
+            _add(areas.get("surface_z"))
+        buildings = ((state.get("buildings") or {}).get("list")) or []
+        _add(spatial_mod.modal_building_z(buildings))
+        _add(spatial_mod.max_building_z(buildings))
         return centre, levels
 
     def _derive_dig_site(self, state: dict[str, Any]
@@ -3025,11 +3044,16 @@ class Daemon:
         to the tick.
 
         Ground level: the first candidate from _ground_levels
-        (placement_anchor's modal-building-z, areas.surface_z
-        second). The areas' level alone is not trusted (LP-10:
-        live 2026-11-29 it pinned 170 while the fort lives at
-        175, and the gate refused every dig there: "tile at z170
-        is stone, not a floor")."""
+        (placement_anchor's ground level — the highest
+        corroborated building z — areas.surface_z second). The
+        areas' level alone is not trusted (LP-10: live
+        2026-11-29 it pinned 170 while the fort lives at 175,
+        and the gate refused every dig there: "tile at z170 is
+        stone, not a floor"). The modal building z was the anchor
+        before VG-53 and is the same failure on a dug-in fort
+        (live on Udibendok it pinned 49 while the surface is 50);
+        the modal now rides only as a later _ground_levels
+        candidate for the gather probe, never as the dig level."""
         from . import digging
         cache = getattr(self.server, "spatial_cache", None) \
             if self.server is not None else None
@@ -3700,23 +3724,24 @@ class Daemon:
         shrubs, no shrubs, or the probe fails — the planner then
         does not gather rather than designating a stale box.
 
-        Ground level: BOTH candidate levels from _ground_levels
-        are probed and the richest box wins. The areas' surface_z
+        Ground level: EVERY candidate level from _ground_levels
+        is probed and the richest box wins. The areas' surface_z
         alone is not trusted: it is pinned by
         Store.earliest_unit_z, and after a clear_timeline reload
         the unit_history window starts mid-game, so it pins
         whatever level a citizen happened to stand on (live
         2026-11-29: 170 while the fort lives at 175 — all 10
         buildings at z175, 389 shrubs at z175 vs 10 at z170).
-        The first candidate is placement_anchor's level (the modal
-        building z — buildings sit on the ground — the same
-        definition placement uses); the second is the areas'
-        surface_z, so a dug-in fort's surface shrubs still win by
-        richness. With no anchor and no areas, the fallback is
-        min-citizen-z. LP-21: with no citizens at all the box
-        still anchors — on the building centroid / Surface bbox
-        centre, never on a citizen. A paused read, no game time
-        advances."""
+        The first candidate is placement_anchor's level (the
+        ground building z — the highest corroborated building z,
+        VG-53: the modal building z pinned the dug-in level z49
+        on Udibendok while the shrubs are at z50, so the modal
+        now rides only as a later candidate and the surface
+        shrubs win by richness). With no anchor and no areas, the
+        fallback is min-citizen-z. LP-21: with no citizens at all
+        the box still anchors — on the building centroid / Surface
+        bbox centre, never on a citizen. A paused read, no game
+        time advances."""
         from .actions import _run_helper
         citizens = (state.get("units") or {}).get("citizens") or []
         # LP-21: NO early return on an empty citizen list. The box

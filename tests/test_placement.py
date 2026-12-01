@@ -367,6 +367,42 @@ def test_placement_anchor_prefers_buildings():
     assert from_pos == (93, 100, 176)
 
 
+def test_placement_anchor_dug_in_fort_returns_surface_z():
+    # VG-53 (Udibendok, live 2026-12-01): 7 buildings dug in at
+    # z49, 5 on the surface at z50. The modal is 49; the anchor
+    # must be 50. The centre is still the centroid of ALL
+    # building centres.
+    buildings = ([{"center": [40 + i, 40, 49]} for i in range(7)]
+                 + [{"center": [40 + i, 50, 50]} for i in range(5)])
+    state = {
+        "buildings": {"list": buildings},
+        "units": {"citizens": [
+            {"pos": [87, 87, 49]},
+            {"pos": [40, 40, 49]},
+        ]},
+    }
+    centre, surface_z, from_pos = placement.placement_anchor(state)
+    assert centre == (42, 44)
+    assert surface_z == 50
+    # The from-point is the citizen NEAREST the building centroid
+    # (40,40), not the first citizen in the list (87,87).
+    assert from_pos == (40, 40, 49)
+
+
+def test_placement_anchor_lone_tower_is_ignored():
+    # VG-53: one building a level above the fort is a tower, a
+    # wall, or one hill-slope workshop — not a ground floor.
+    buildings = ([{"center": [93 + i, 105, 175]} for i in range(5)]
+                 + [{"center": [95, 105, 178]}])
+    state = {
+        "buildings": {"list": buildings},
+        "units": {"citizens": [{"pos": [93, 100, 175]}]},
+    }
+    centre, surface_z, from_pos = placement.placement_anchor(state)
+    assert surface_z == 175
+    assert from_pos == (93, 100, 175)
+
+
 def test_placement_anchor_falls_back_to_citizen():
     # No buildings: the first citizen's position is the anchor
     # (walkable ground by definition).

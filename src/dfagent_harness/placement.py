@@ -59,7 +59,7 @@ from dfhack_rpc import DFHackClient
 
 from .actions import _run_helper
 from .sites import find_free_rects
-from .spatial import render_slice
+from .spatial import ground_building_z, render_slice
 
 __all__ = [
     "PLACEMENT_KINDS",
@@ -1334,13 +1334,17 @@ def placement_anchor(state: dict[str, Any],
 
     Priority:
     1. Buildings: the centroid of the existing building centres is
-       the search centre, the most common building z is the ground
-       level (buildings sit on the ground), and the first citizen's
-       position is the from-point (a dwarf stands on walkable
-       ground by definition — a building centre is occupied, not
-       walkable, so it must never be the from-point; with no
-       citizen positions the from-point is None and reachability
-       is unchecked).
+       the search centre, the ground building z is the ground
+       level (the highest corroborated building z — buildings sit
+       on the ground or in dug rooms below it, so the most common
+       building z is the dug-in level on a dug-in fort, VG-53
+       live on Udibendok: 7 buildings at z49 below ground, 5 at
+       z50 on the surface), and the first citizen's position is
+       the from-point (a dwarf stands on walkable ground by
+       definition — a building centre is occupied, not walkable,
+       so it must never be the from-point; with no citizen
+       positions the from-point is None and reachability is
+       unchecked).
     2. Citizens: the first citizen's position (walkable ground)
        as both the search centre and the from-point, its z as the
        ground level.
@@ -1365,28 +1369,32 @@ def placement_anchor(state: dict[str, Any],
         if len(c) == 3 and all(isinstance(v, int) for v in c):
             centres.append((c[0], c[1], c[2]))
     if centres:
-        cx = sum(c[0] for c in centres) // len(centres)
-        cy = sum(c[1] for c in centres) // len(centres)
-        # The ground level is the most common building z.
-        zs: dict[int, int] = {}
-        for c in centres:
-            zs[c[2]] = zs.get(c[2], 0) + 1
-        surface_z = max(zs.items(), key=lambda kv: kv[1])[0]
-        if citizen_pos:
-            from_pos = min(
-                citizen_pos,
-                key=lambda p: (p[0] - cx) ** 2 + (p[1] - cy) ** 2)
-        else:
-            # No citizen positions: there is no walkable origin to
-            # check reachability from. A building centre is occupied,
-            # not walkable — using it as the from-point made
-            # canWalkBetween fail for every candidate, so all sites
-            # came back unreachable (2026-11-27, external review
-            # H6). Return None: find_sites reports
-            # "reachability_unchecked" instead of verifying
-            # anything.
-            from_pos = None
-        return (cx, cy), surface_z, from_pos
+        # The ground level is the highest corroborated building z
+        # (spatial.ground_building_z), not the most common one —
+        # the modal is the dug-in level on a dug-in fort (VG-53).
+        # No valid centre (all bool-z or otherwise malformed)
+        # falls through to the citizen / areas branches instead of
+        # returning a None level: the old code counted a bool z
+        # as a level.
+        surface_z = ground_building_z(buildings)
+        if surface_z is not None:
+            cx = sum(c[0] for c in centres) // len(centres)
+            cy = sum(c[1] for c in centres) // len(centres)
+            if citizen_pos:
+                from_pos = min(
+                    citizen_pos,
+                    key=lambda p: (p[0] - cx) ** 2 + (p[1] - cy) ** 2)
+            else:
+                # No citizen positions: there is no walkable origin to
+                # check reachability from. A building centre is occupied,
+                # not walkable — using it as the from-point made
+                # canWalkBetween fail for every candidate, so all sites
+                # came back unreachable (2026-11-27, external review
+                # H6). Return None: find_sites reports
+                # "reachability_unchecked" instead of verifying
+                # anything.
+                from_pos = None
+            return (cx, cy), surface_z, from_pos
     if citizen_pos:
         from_pos = citizen_pos[0]
         return (from_pos[0], from_pos[1]), from_pos[2], from_pos

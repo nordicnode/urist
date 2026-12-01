@@ -438,7 +438,7 @@ class Store:
         Table 5 row 8): the minimum citizen z drifts down as soon
         as any miner works below the surface, but the embark level
         never moves. Since LP-10 (2026-11-29) _surface_z trusts
-        the modal building z first — this pin is only consulted
+        the live building level first — this pin is only consulted
         when the fort has no buildings yet. Caveat: valid when
         sampling started at embark (the normal case — the daemon
         samples from the fort's first day); a fort whose daemon

@@ -1075,6 +1075,40 @@ class DecideFarmTests(unittest.TestCase):
         self.assertEqual(crops[0].kwargs["plant"],
                          "MUSHROOM_HELMET_PLUMP")
 
+    def test_dug_in_fort_plants_plump_helmet_on_fallow_plot(self):
+        # VG-54 (Udibendok, live 2026-12-01): plot 5 at z49,
+        # fallow, 50 plump helmet seeds in stock — and 0 farm
+        # decisions in 902 journal rows, because surface_z read
+        # 49 (the modal building z) and no plot was underground
+        # relative to it. With the true surface (50) the fallow
+        # underground plot matches the underground staple.
+        state = load_state()
+        self._add_farm_plot(state, bid=5, z=49, crop_index=-1)
+        self._add_seeds(state, "MUSHROOM_HELMET_PLUMP", 50)
+        decisions = decide(state, dig_site={
+            "stairs": (97, 97, 50), "surface_z": 50})
+        crops = [d for d in decisions
+                 if d.goal_key == "needs:farm-crop"]
+        self.assertEqual(len(crops), 1)
+        self.assertEqual(crops[0].action, "set_farm_crop")
+        self.assertEqual(crops[0].kwargs["building_id"], 5)
+        self.assertEqual(crops[0].kwargs["plant"],
+                         "MUSHROOM_HELMET_PLUMP")
+
+    def test_wrong_surface_z_never_fires_farm_rule(self):
+        # VG-54, the old value pinned: with surface_z=49 the
+        # z49 plot reads as surface, plump helmet (underground
+        # only) matches nothing, and the rule stays silent — the
+        # exact live symptom. This test pins the symptom so a
+        # regression to the modal definition fails loudly.
+        state = load_state()
+        self._add_farm_plot(state, bid=5, z=49, crop_index=-1)
+        self._add_seeds(state, "MUSHROOM_HELMET_PLUMP", 50)
+        decisions = decide(state, dig_site={
+            "stairs": (97, 97, 49), "surface_z": 49})
+        self.assertFalse(any(d.action == "set_farm_crop"
+                             for d in decisions))
+
     def test_crop_rule_works_without_dig_site(self):
         # LP-3: once the room is dug the dig site is exhausted
         # (None), but the underground staple plot still needs its

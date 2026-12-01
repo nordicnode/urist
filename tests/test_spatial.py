@@ -202,7 +202,7 @@ class TestSurfaceZPin(unittest.TestCase):
     Live 2026-11-29 on Erushtathtat: the fort lives at z175 (all
     10 buildings, 389 shrubs), but areas.surface_z pinned 170 —
     Store.earliest_unit_z after the wipe returned whatever level
-    a citizen (a miner) happened to stand on. The modal building
+    a citizen (a miner) happened to stand on. The ground building
     z comes from the live observe state, so it is the pin now;
     the store value is only a fallback.
     """
@@ -212,7 +212,24 @@ class TestSurfaceZPin(unittest.TestCase):
                  "x1": 0, "y1": 0, "x2": 2, "y2": 2, "z": z,
                  "center": [40 + i, 40, z]} for i in range(n)]
 
-    def test_modal_building_z_beats_stale_embark_z(self):
+    def _dug_in_buildings(self):
+        # Udibendok (VG-53, live 2026-12-01): 7 buildings dug in
+        # at z49 (FarmPlots 2/3/5, Carpenters, Beds) and 5 on the
+        # surface at z50 (FarmPlot 1, Stills, Craftsdwarfs,
+        # Kitchen). The modal is 49; the surface is 50.
+        buildings = []
+        for i in range(7):
+            buildings.append({"id": i, "type": "Bed", "type_id": 0,
+                              "x1": 0, "y1": 0, "x2": 0, "y2": 0,
+                              "z": 49, "center": [40 + i, 40, 49]})
+        for i in range(5):
+            buildings.append({"id": 10 + i, "type": "Workshop",
+                              "type_id": 0, "x1": 0, "y1": 0,
+                              "x2": 2, "y2": 2, "z": 50,
+                              "center": [40 + i, 50, 50]})
+        return buildings
+
+    def test_ground_building_z_beats_stale_embark_z(self):
         # The wipe case: earliest_unit_z is a mid-game miner level.
         scan = _scan(3, 3, 181, [(0, 0, 175)])
         citizens = [{"pos": [40, 40, 175]}, {"pos": [41, 41, 170]},
@@ -220,6 +237,49 @@ class TestSurfaceZPin(unittest.TestCase):
         state = _state(self._fort_buildings(), citizens)
         self.assertEqual(spatial._surface_z(state, scan, embark_z=170),
                          175)
+
+    def test_dug_in_fort_pins_surface_from_highest_corroborated(
+            self):
+        # VG-53: the modal is the dug-in level (49) while the
+        # surface is 50 — the pin must be the highest level with
+        # at least two buildings, not the most common one. The
+        # stale embark_z (49, a mid-game underground citizen)
+        # must not win either.
+        scan = _scan(3, 3, 51, [(0, 0, 50)])
+        citizens = [{"pos": [40, 40, 49]}, {"pos": [41, 41, 49]}]
+        state = _state(self._dug_in_buildings(), citizens)
+        self.assertEqual(spatial._surface_z(state, scan, embark_z=49),
+                         50)
+        out = spatial.derive_areas(state, scan, embark_z=49)
+        self.assertEqual(out["surface_z"], 50)
+
+    def test_lone_building_above_surface_is_ignored(self):
+        # VG-53: one building a level above the fort (a tower, a
+        # wall, one hill-slope workshop at surface_z + 1) is not
+        # a ground floor — the surface stays where the buildings
+        # corroborate it.
+        scan = _scan(3, 3, 181, [(0, 0, 175)])
+        citizens = [{"pos": [40, 40, 175]}]
+        buildings = self._fort_buildings(n=5, z=175) + \
+            self._fort_buildings(n=1, z=178)
+        state = _state(buildings, citizens)
+        self.assertEqual(spatial._surface_z(state, scan), 175)
+
+    def test_single_surface_building_falls_back_to_modal(self):
+        # Known limitation, pinned not fixed: with only ONE
+        # building on the surface and the rest dug in, the
+        # corroboration bar is not met and the modal (the dug-in
+        # level) stands as the surface. The gather box still
+        # probes the lone surface level — daemon._ground_levels
+        # adds the max building z as a later candidate — but the
+        # dig site and the farm rule read the modal until a
+        # second surface building corroborates the level.
+        scan = _scan(3, 3, 51, [(0, 0, 49)])
+        citizens = [{"pos": [40, 40, 49]}]
+        buildings = self._fort_buildings(n=7, z=49) + \
+            self._fort_buildings(n=1, z=50)
+        state = _state(buildings, citizens)
+        self.assertEqual(spatial._surface_z(state, scan), 49)
 
     def test_fresh_embark_no_buildings_uses_embark_z(self):
         # Fresh embark: no buildings yet, the store pin is right.
@@ -299,6 +359,58 @@ class TestSurfaceZPin(unittest.TestCase):
         state = _state(citizens=citizens)
         self.assertEqual(spatial._surface_z(state, scan, embark_z=True),
                          170)
+
+
+class TestGroundBuildingZ(unittest.TestCase):
+    """ground_building_z / modal_building_z over untrusted input.
+
+    The building list comes from the observe state (Lua JSON), so
+    every malformed shape must be skipped, never trusted as a
+    level and never a crash.
+    """
+
+    def test_malformed_entries_never_become_a_level(self):
+        cases = [
+            ("empty list", [], None),
+            ("non-dict entries", ["nope", 42, None], None),
+            ("short centre", [{"center": [40, 40]}], None),
+            ("string coordinates",
+             [{"center": ["a", "b", "c"]}], None),
+            ("bool z", [{"center": [40, 40, True]}], None),
+            ("bool x with valid z",
+             [{"center": [True, 40, 50]},
+              {"center": [40, 40, 50]}], 50),
+            ("missing centre key", [{"type": "Bed"}], None),
+            ("none centre", [{"center": None}], None),
+            ("float z", [{"center": [40, 40, 50.5]}], None),
+            ("mixed valid and malformed",
+             [{"center": [40, 40]}, {"center": [40, 40, 49]},
+              {"center": [41, 40, 49]}, {"center": ["x", 40, 50]}],
+             49),
+        ]
+        for name, buildings, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(
+                    spatial.ground_building_z(buildings), expected)
+                self.assertEqual(
+                    spatial.modal_building_z(buildings), expected)
+                self.assertEqual(
+                    spatial.max_building_z(buildings), expected)
+
+    def test_highest_corroborated_beats_modal(self):
+        buildings = ([{"center": [40 + i, 40, 49]} for i in range(7)]
+                     + [{"center": [40 + i, 50, 50]} for i in range(5)])
+        self.assertEqual(spatial.ground_building_z(buildings), 50)
+        self.assertEqual(spatial.modal_building_z(buildings), 49)
+
+    def test_no_corroboration_falls_back_to_modal(self):
+        # One building per level: nothing corroborates, so the
+        # modal (first-inserted max on the tie) stands.
+        buildings = [{"center": [40, 40, 49]},
+                     {"center": [41, 40, 50]}]
+        self.assertEqual(spatial.modal_building_z(buildings), 49)
+        self.assertEqual(spatial.ground_building_z(buildings), 49)
+        self.assertEqual(spatial.max_building_z(buildings), 50)
 
 
 class TestFindPath(unittest.TestCase):

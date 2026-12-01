@@ -3655,6 +3655,35 @@ class Daemon:
         self._placement_cache_at = time.monotonic()
         return found
 
+    def _log_gather_box_diag(
+            self, levels: list[int],
+            centre: Optional[tuple[int, int]],
+            outcomes: list[str],
+            box: Optional[tuple[int, ...]]) -> None:
+        """One journal row per _derive_gather_box call (kind
+        ``gather_box_diag``): the candidate levels, the per-level
+        probe outcome, and the returned box — so the live values
+        are observable instead of inferred. Diagnostic only: it
+        logs what the derivation already computed (no extra
+        probes) and must never raise or change the return value,
+        so the whole write is guarded."""
+        try:
+            tick = None
+            planner = getattr(self, "planner", None)
+            if planner is not None:
+                ticks = getattr(planner, "ticks", None)
+                if isinstance(ticks, int) and not isinstance(ticks, bool):
+                    tick = ticks
+            detail = (f"levels={levels!r} centre={centre!r}"
+                      + ("; " + "; ".join(outcomes) if outcomes else "")
+                      + f"; box={box!r}")
+            journal = getattr(self, "journal", None)
+            if journal is not None:
+                journal.log_event("gather_box_diag", detail, tick=tick)
+        except Exception:  # noqa: BLE001 - a logging failure
+            # must never kill the tick.
+            pass
+
     def _derive_gather_box(self, state: dict[str, Any]
                            ) -> Optional[tuple[int, ...]]:
         """The planner's gather box, derived from a shrub probe on
@@ -3706,11 +3735,13 @@ class Daemon:
             zs = [c["pos"][2] for c in citizens
                   if isinstance(c, dict) and c.get("pos")]
             if not zs:
+                self._log_gather_box_diag(levels, centre, [], None)
                 return None
             levels.append(min(zs))
         if centre is None and isinstance(areas, dict):
             centre = _fort_centre(areas)
         best: Optional[tuple[tuple[int, int, int], tuple[int, ...]]] = None
+        outcomes: list[str] = []
         for surface_z in levels:
             try:
                 probe = _run_helper(
@@ -3718,7 +3749,9 @@ class Daemon:
                     {"x0": 0, "y0": 0, "z0": surface_z,
                      "x1": 191, "y1": 191, "z1": surface_z,
                      "kind": "shrub"})
-            except Exception:  # noqa: BLE001 - no box is "no gather"
+            except Exception as exc:  # noqa: BLE001 - no box is "no gather"
+                outcomes.append(f"z{surface_z}: "
+                                f"error={type(exc).__name__}")
                 continue
             shrubs = probe.get("plants") or []
             # Validate each entry (malformed-input rule): pos 3
@@ -3728,6 +3761,7 @@ class Daemon:
             # fail closed.
             brew: list[tuple[int, int]] = []
             unmarked: list[tuple[int, int]] = []
+            total = 0
             for p in shrubs:
                 if not isinstance(p, dict):
                     continue
@@ -3742,10 +3776,15 @@ class Daemon:
                 marked = p.get("marked")
                 if not isinstance(marked, bool):
                     continue
+                total += 1
                 if not marked:
                     unmarked.append((pos[0], pos[1]))
                     if p.get("brewable") is True:
                         brew.append((pos[0], pos[1]))
+            ok = probe.get("ok") if isinstance(probe, dict) else None
+            outcomes.append(f"z{surface_z}: ok={ok} total={total} "
+                            f"unmarked={len(unmarked)} "
+                            f"brewable_unmarked={len(brew)}")
             for ax, ay in brew:
                 x0, y0 = max(0, ax - 5), max(0, ay - 5)
                 x1, y1 = min(191, ax + 5), min(191, ay + 5)
@@ -3758,7 +3797,9 @@ class Daemon:
                 key = (score, total, -d2)
                 if best is None or key > best[0]:
                     best = (key, (x0, y0, surface_z, x1, y1, surface_z))
-        return best[1] if best is not None else None
+        box = best[1] if best is not None else None
+        self._log_gather_box_diag(levels, centre, outcomes, box)
+        return box
 
     def _nobles(self) -> Optional[dict[str, Any]]:
         """The nobles probe (probe_nobles.lua), cached per planner

@@ -30,8 +30,9 @@ that could unblock it.
 ### Needs: drink
 - Drink ≤5 (critical) with still(s): brew on each idle still
   (min(5, brewable plants) each), else gather plants (no brewable
-  plants), else make barrels (0 barrels + carpenter), else build
-  a carpenter (0 barrels, no carpenter).
+  plants), else name the block (`drink:gather:held` log: no
+  brewable plants and no gather box), else make barrels (0 barrels
+  + carpenter), else build a carpenter (0 barrels, no carpenter).
 - Drink ≤5 with no still: build a still first.
 - Second still (LP-11): exactly 1 still + drink ≤ warn + a free
   workshop site → build a second still at the first free site
@@ -49,10 +50,20 @@ that could unblock it.
   hold most of the fort's apparent drink/food; see OBSERVE.md).
 
 ### Needs: food
-- Food ≤5 (critical) with a kitchen and no PrepareMeal queued: cook.
+- Food ≤5 (critical) with a kitchen and no PrepareMeal queued:
+  cook, capped at what the fail-fast will accept
+  (`_cook_affordable`: 2 food stacks per meal, less copies
+  already queued) — a x2 ask against 0–3 stacks fails fast every
+  tick and never lands a meal. With nothing to cook with, gather
+  plants instead (VG-53: cook-or-gather, not cook-instead-of-
+  gather — the old shape gathered only when there was no kitchen,
+  so a built kitchen starved the fort at food 0). A meal already
+  queued stays silent. Kitchen built, nothing to cook, no gather
+  box: name the block (`food:gather:held` log).
 - Food ≤5 with no kitchen: gather plants.
 - Food ≤15 (warn, or 1× citizens if larger) with a kitchen and no
-  meal queued: cook 2.
+  meal queued: cook, capped as above; with nothing to cook with,
+  gather plants instead.
 
 ### Needs: kitchen exclusions (VG-52, rule 2b1)
 - Drink ≤ warn with a Kitchen, brewable plants in stock, and other

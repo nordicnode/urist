@@ -21,6 +21,7 @@ from dfagent_harness.planner import (  # noqa: E402
     Journal,
     Planner,
     _bed_sites,
+    _cook_affordable,
     decide,
     state_summary,
 )
@@ -475,6 +476,197 @@ class DecideFoodTests(unittest.TestCase):
         decisions = decide(state, gather_box=(70, 87, 175, 92, 98, 175))
         gathers = [d for d in decisions if d.goal_key == "food:gather"]
         self.assertEqual(len(gathers), 1)
+
+
+class DecideFoodGatherFallbackTests(unittest.TestCase):
+    """VG-53: rule 2b's gather fallback when the kitchen exists
+    but has nothing to cook — cook-or-gather, not
+    cook-instead-of-gather. The live deadlock (Udibendok
+    239-11-03): Kitchen #15 built, cook x2 failing "need 4 in
+    total (2 distinct food stacks each), have 0" every tick,
+    zero gather jobs, food 0."""
+
+    _BOX = (70, 87, 175, 92, 98, 175)
+
+    def _state(self, food_units, food_stacks, kitchen=True):
+        state = load_state()
+        _set_stock(state, food_units=food_units,
+                   food_stacks=food_stacks)
+        if kitchen:
+            _add_building(state, "Workshop", "Kitchen", bid=11)
+        return state
+
+    def _decide(self, state, box=True):
+        return decide(state,
+                      gather_box=self._BOX if box else None)
+
+    def test_deadlock_kitchen_built_no_stacks_gathers(self):
+        # The VG-53 repro: food 0, kitchen built, 0 stacks, box
+        # present — the old code cooked (and failed fast) and never
+        # gathered; the fix gathers instead.
+        state = self._state(0, 0)
+        got = self._decide(state)
+        gathers = [d for d in got if d.goal_key == "food:gather"]
+        self.assertEqual(len(gathers), 1)
+        self.assertEqual(gathers[0].action, "designate_gather")
+        self.assertEqual(gathers[0].kwargs["box"], list(self._BOX))
+        self.assertEqual(gathers[0].priority, 2)
+        self.assertFalse([d for d in got
+                          if d.goal_key == "food:cook"])
+
+    def test_deadlock_no_box_names_the_block(self):
+        # Same state, no gather box: the failure is named, not
+        # silent — a log decision (never executed, never a slot)
+        # carrying the numbers.
+        state = self._state(0, 0)
+        got = self._decide(state, box=False)
+        held = [d for d in got
+                if d.goal_key == "food:gather:held"]
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0].action, "log")
+        self.assertIn("0 food stacks", held[0].reason)
+        self.assertIn("no gather box", held[0].reason)
+        self.assertEqual(held[0].kwargs["message"], held[0].reason)
+        self.assertFalse([d for d in got
+                          if d.goal_key == "food:cook"])
+        self.assertFalse([d for d in got
+                          if d.goal_key == "food:gather"])
+
+    def test_cook_still_fires_first_when_stacks_exist(self):
+        state = self._state(0, 9)
+        got = self._decide(state)
+        cooks = [d for d in got if d.goal_key == "food:cook"]
+        self.assertEqual(len(cooks), 1)
+        self.assertEqual(cooks[0].kwargs["count"], 2)
+        self.assertFalse([d for d in got
+                          if d.goal_key == "food:gather"])
+
+    def test_cook_count_capped_at_affordable(self):
+        # A x2 ask against 2-3 stacks fails fast the same way the
+        # x2 ask against 0 did (VG-47's brew lesson, applied to
+        # cook): the count is capped at stacks // 2.
+        for stacks, expected in ((2, 1), (3, 1), (4, 2),
+                                 (5, 2), (9, 2)):
+            with self.subTest(stacks=stacks):
+                state = self._state(0, stacks)
+                got = self._decide(state)
+                cooks = [d for d in got
+                         if d.goal_key == "food:cook"]
+                self.assertEqual(len(cooks), 1)
+                self.assertEqual(cooks[0].kwargs["count"], expected)
+
+    def test_meal_already_queued_stays_silent(self):
+        # A meal in flight: no second cook, no gather for the
+        # next meal yet, no held-log — the tick is the meal's.
+        state = self._state(0, 0)
+        state["jobs"]["list"] = [
+            {"id": 1, "type": "PrepareMeal", "pos": [89, 86, 42]}]
+        state["jobs"]["count"] = 1
+        got = self._decide(state)
+        self.assertFalse([d for d in got
+                          if d.goal_key == "food:cook"])
+        self.assertFalse([d for d in got
+                          if d.goal_key == "food:gather"])
+        self.assertFalse([d for d in got
+                          if d.goal_key == "food:gather:held"])
+
+    def test_warn_level_gathers_when_nothing_to_cook(self):
+        # eat_now 10 (warn <= 15, above critical 5), 0 stacks:
+        # gathering starts now instead of sliding to critical.
+        state = self._state(10, 0)
+        got = self._decide(state)
+        gathers = [d for d in got if d.goal_key == "food:gather"]
+        self.assertEqual(len(gathers), 1)
+        self.assertEqual(gathers[0].priority, 3)
+        self.assertFalse([d for d in got
+                          if d.goal_key == "food:cook"])
+
+    def test_warn_level_cooks_when_stacks_exist(self):
+        state = self._state(10, 9)
+        got = self._decide(state)
+        cooks = [d for d in got if d.goal_key == "food:cook"]
+        self.assertEqual(len(cooks), 1)
+        self.assertEqual(cooks[0].priority, 3)
+        self.assertEqual(cooks[0].kwargs["count"], 2)
+        self.assertFalse([d for d in got
+                          if d.goal_key == "food:gather"])
+
+    def test_drink_critical_no_box_names_the_block(self):
+        # Rule 2's gather branch is structurally sound — it fires
+        # when brewable is 0 and a box exists — but with no box it
+        # went silently dead on Udibendok (drink 0, brewable 0).
+        # The block is now named the same way as the food one.
+        state = load_state()
+        _set_stock(state, drink_units=0)
+        _add_building(state, "Workshop", "Still", bid=10)
+        state["stocks"]["by_material"] = [
+            e for e in state["stocks"]["by_material"]
+            if e.get("type") != "PLANT"]
+        got = decide(state)
+        held = [d for d in got
+                if d.goal_key == "drink:gather:held"]
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0].action, "log")
+        self.assertIn("no brewable plants", held[0].reason)
+        self.assertIn("no gather box", held[0].reason)
+        self.assertFalse([d for d in got
+                          if d.goal_key == "drink:gather"])
+
+    def test_drink_critical_with_box_still_gathers(self):
+        state = load_state()
+        _set_stock(state, drink_units=0)
+        _add_building(state, "Workshop", "Still", bid=10)
+        state["stocks"]["by_material"] = [
+            e for e in state["stocks"]["by_material"]
+            if e.get("type") != "PLANT"]
+        got = decide(state, gather_box=self._BOX)
+        gathers = [d for d in got if d.goal_key == "drink:gather"]
+        self.assertEqual(len(gathers), 1)
+        self.assertFalse([d for d in got
+                          if d.goal_key == "drink:gather:held"])
+
+    def test_no_able_worker_gathers_when_nothing_to_cook(self):
+        # Rule 1d2 has the same deadlock shape: its standing cook
+        # (for a recovery) gates on stacks now and falls through
+        # to the gather branch when there is nothing to cook with.
+        state = _eat_state(food=0, sole=True)
+        citizen = state["units"]["citizens"][0]
+        citizen["stress"] = {"level": 100000, "category": 0}
+        _add_building(state, "Workshop", "Kitchen", bid=11)
+        _set_stock(state, food_stacks=0)
+        got = decide(state, gather_box=self._BOX)
+        gathers = [d for d in got if d.goal_key == "food:gather"]
+        self.assertEqual(len(gathers), 1)
+        self.assertFalse([d for d in got
+                          if d.goal_key == "food:cook"])
+        # Control: stacks on hand and the standing cook fires.
+        _set_stock(state, food_stacks=9)
+        got = decide(state, gather_box=self._BOX)
+        cooks = [d for d in got if d.goal_key == "food:cook"]
+        self.assertEqual(len(cooks), 1)
+        self.assertEqual(cooks[0].kwargs["count"], 2)
+
+    def test_cook_affordable_malformed_input(self):
+        # Malformed food_stacks never invents a meal; a missing
+        # jobs list reads as 0 queued; queued meals hold their
+        # stacks (2 each).
+        cases = [
+            ({"food_stacks": "9", "jobs": []}, 0),
+            ({"food_stacks": True, "jobs": []}, 0),
+            ({"food_stacks": None, "jobs": []}, 0),
+            ({"food_stacks": 2.5, "jobs": []}, 0),
+            ({"food_stacks": -4, "jobs": []}, 0),
+            ({"food_stacks": 9}, 4),
+            ({"food_stacks": 9, "jobs": [
+                {"type": "PrepareMeal"},
+                {"type": "PrepareMeal"}]}, 2),
+            ({"food_stacks": 9, "jobs": [
+                {"type": "GatherPlants"}]}, 4),
+            ({"food_stacks": 9, "jobs": "not-a-list"}, 4),
+        ]
+        for summary, expected in cases:
+            with self.subTest(summary=summary):
+                self.assertEqual(_cook_affordable(summary), expected)
 
 
 class DecideGatherBoxTests(unittest.TestCase):

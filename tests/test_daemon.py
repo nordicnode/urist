@@ -2034,6 +2034,122 @@ class GatherBoxTests(unittest.TestCase):
             self._close(daemon)
 
 
+class GatherBoxDiagTests(unittest.TestCase):
+    """The gather_box_diag journal row (VG-53 limitation 1): one
+    row per _derive_gather_box call carrying the candidate levels,
+    the per-level probe outcome (ok flag, shrub total, unmarked
+    count, brewable-unmarked count — or the exception kind), and
+    the returned box. Diagnostic only: no extra probes, the return
+    value unchanged, and a logging failure never kills the tick."""
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _areas(self, surface_z=175):
+        return {"surface_z": surface_z,
+                "areas": [{"kind": "surface",
+                           "bbox": {"x0": 0, "y0": 0,
+                                    "x1": 192, "y1": 192}}]}
+
+    def _shrub(self, x, y, z=175, marked=False, brewable=True,
+               species="BILBERRY"):
+        return {"pos": [x, y, z], "des": [x, y, z], "marked": marked,
+                "species": species, "brewable": brewable}
+
+    def _state(self):
+        return {"units": {"citizens": [
+            {"pos": [97, 97, 175]}, {"pos": [60, 60, 170]}]}}
+
+    def _diag_rows(self, tmp):
+        import sqlite3
+        return sqlite3.connect(str(Path(tmp) / "journal.db")).execute(
+            "SELECT kind, detail FROM daemon_events "
+            "WHERE kind = 'gather_box_diag' ORDER BY id").fetchall()
+
+    def test_box_returned_row_carries_levels_counts_and_box(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            shrubs = [self._shrub(50, 50), self._shrub(51, 50),
+                      self._shrub(50, 51),
+                      self._shrub(100, 100), self._shrub(101, 100),
+                      self._shrub(100, 101), self._shrub(101, 101),
+                      self._shrub(102, 100), self._shrub(100, 102),
+                      self._shrub(100, 100, marked=True),
+                      self._shrub(101, 101, marked=True)]
+            with mock.patch("dfagent_harness.actions._run_helper",
+                            return_value={"ok": True, "plants": shrubs}):
+                box = daemon._derive_gather_box(self._state())
+            self.assertEqual(box, (95, 95, 175, 105, 105, 175))
+            rows = self._diag_rows(tmp)
+            self.assertEqual(len(rows), 1)
+            detail = rows[0][1]
+            self.assertIn("levels=[175]", detail)
+            self.assertIn("z175: ok=True total=11 unmarked=9 "
+                          "brewable_unmarked=9", detail)
+            self.assertIn("box=(95, 95, 175, 105, 105, 175)", detail)
+            self._close(daemon)
+
+    def test_no_brewable_row_fires_with_box_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            shrubs = [self._shrub(100, 100, brewable=False,
+                                  species="DIMPLE_CUP"),
+                      self._shrub(101, 100, brewable=False,
+                                  species="QUARRY_BUSH")]
+            with mock.patch("dfagent_harness.actions._run_helper",
+                            return_value={"ok": True, "plants": shrubs}):
+                box = daemon._derive_gather_box(self._state())
+            self.assertIsNone(box)
+            rows = self._diag_rows(tmp)
+            self.assertEqual(len(rows), 1)
+            detail = rows[0][1]
+            self.assertIn("levels=[175]", detail)
+            self.assertIn("z175: ok=True total=2 unmarked=2 "
+                          "brewable_unmarked=0", detail)
+            self.assertIn("box=None", detail)
+            self._close(daemon)
+
+    def test_probe_raising_row_names_exception_kind(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            with mock.patch("dfagent_harness.actions._run_helper",
+                            side_effect=RuntimeError("boom")):
+                box = daemon._derive_gather_box(self._state())
+            self.assertIsNone(box)
+            rows = self._diag_rows(tmp)
+            self.assertEqual(len(rows), 1)
+            detail = rows[0][1]
+            self.assertIn("levels=[175]", detail)
+            self.assertIn("z175: error=RuntimeError", detail)
+            self.assertIn("box=None", detail)
+            self._close(daemon)
+
+    def test_logging_failure_never_kills_the_derivation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            daemon.journal.log_event = mock.Mock(
+                side_effect=RuntimeError("journal down"))
+            shrubs = [self._shrub(100, 100), self._shrub(101, 100)]
+            with mock.patch("dfagent_harness.actions._run_helper",
+                            return_value={"ok": True, "plants": shrubs}):
+                box = daemon._derive_gather_box(self._state())
+            self.assertEqual(box, (95, 95, 175, 105, 105, 175))
+            self._close(daemon)
+
+
 class DigSiteTests(unittest.TestCase):
     """_derive_dig_site (LP-10): the stair goes at the
     placement_anchor level (modal building z), not the areas'

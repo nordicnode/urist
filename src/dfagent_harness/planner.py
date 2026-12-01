@@ -389,6 +389,26 @@ def _brewable_plants(summary: dict[str, Any]) -> int:
         {"by_material": summary.get("by_material") or []})
 
 
+def _brew_affordable(summary: dict[str, Any]) -> int:
+    """Brew copies queueable right now (VG-47): queue_job's
+    fail-fast needs 1 brewable plant + 1 empty barrel per copy,
+    counting copies already queued (they hold the same stock —
+    run #12). A rule that asks for more than this fails fast
+    every tick and never lands a brew: live, 1 brewable plant
+    against a x3 ask logged 11 identical postcondition 0 -> 0
+    rows. The arithmetic mirrors the fail-fast's own
+    (materials.check_job: per_job * (count + already_queued)),
+    so a count at or under this number passes it. The summary's
+    ``barrels`` is EMPTY barrels (stocks.lua counts them since
+    2026-11-27); a barrel holding drink cannot take a brew."""
+    from . import materials as _materials
+    queued = _materials.queued_count(
+        {"list": summary.get("jobs") or []},
+        211, "BREW_DRINK_FROM_PLANT")
+    return max(0, min(_brewable_plants(summary) - queued,
+                      (summary.get("barrels") or 0) - queued))
+
+
 def _season_index(status: dict[str, Any]) -> Optional[int]:
     """Current season 0-3 (spring..winter) from the status section,
     or derived from year_tick when the collect predates the
@@ -1075,6 +1095,7 @@ def decide(state: dict[str, Any],
         elif (has_j and still is not None
                 and drink <= DRINK_CRITICAL
                 and _brewable_plants(s) > 0 and s["barrels"] > 0
+                and _brew_affordable(s) > 0
                 and _idle_stills):
             decisions.append(Decision(
                 1, "needs", "brew drink now (no able worker)",
@@ -1083,7 +1104,7 @@ def decide(state: dict[str, Any],
                 f"migrant",
                 "queue_job",
                 {"building_id": _idle_stills[0]["id"], "job": "brew",
-                 "count": min(5, _brewable_plants(s))},
+                 "count": min(5, _brew_affordable(s))},
                 goal_key="drink:brew"))
         elif gather is not None:
             if (drink <= DRINK_CRITICAL
@@ -1258,9 +1279,19 @@ def decide(state: dict[str, Any],
             if has_j and brewable > 0 and s["barrels"] > 0:
                 # LP-11: brew per Still — a brew queued at one
                 # Still no longer blocks the other(s). One
-                # decision per idle Still.
+                # decision per idle Still. VG-47: the count is
+                # capped at what the fail-fast will accept
+                # (_brew_affordable: plants AND barrels, less
+                # copies already queued) — an uncapped x5 per
+                # Still against 1 plant fails fast every tick
+                # and never lands a brew. The remaining count
+                # is shared across the stills, so two idle
+                # stills cannot over-ask between them.
+                _remaining = _brew_affordable(s)
                 for b in stills:
-                    if _queued_at(s, b, "CustomReaction") == 0:
+                    if _queued_at(s, b, "CustomReaction") == 0 \
+                            and _remaining > 0:
+                        _take = min(5, _remaining)
                         decisions.append(Decision(
                             1, "needs", "brew drink now",
                             f"drink {drink}u (critical <= "
@@ -1269,8 +1300,9 @@ def decide(state: dict[str, Any],
                             f"barrels; still #{b['id']} idle",
                             "queue_job",
                             {"building_id": b["id"], "job": "brew",
-                             "count": min(5, brewable)},
+                             "count": _take},
                             goal_key="drink:brew"))
+                        _remaining -= _take
                         brewed = True
             if not brewed and brewable == 0 and gather is not None:
                 decisions.append(Decision(
@@ -1330,16 +1362,24 @@ def decide(state: dict[str, Any],
         if has_j and still is not None and _brewable_plants(s) > 0 \
                 and s["barrels"] > 0:
             # LP-11: per-Still — top up every idle Still.
+            # VG-47: capped at _brew_affordable (see rule 2
+            # above) — a hard x3 against 1 brewable plant
+            # fails fast every tick and never lands a brew.
+            # The remaining count is shared across the stills.
+            _remaining = _brew_affordable(s)
             for b in stills:
-                if _queued_at(s, b, "CustomReaction") == 0:
+                if _queued_at(s, b, "CustomReaction") == 0 \
+                        and _remaining > 0:
+                    _take = min(3, _remaining)
                     decisions.append(Decision(
                         3, "needs", "brew drink (stock low)",
                         f"drink {drink}u (warn <= {drink_warn}) — top up "
                         f"at still #{b['id']}",
                         "queue_job",
                         {"building_id": b["id"], "job": "brew",
-                         "count": 3},
+                         "count": _take},
                         goal_key="drink:brew"))
+                    _remaining -= _take
     # LP-11: brew scale — one Still brews ~2.5 drink/day against
     # ~3/day at 13 citizens, so a single Still cannot hold the
     # line even when the chain works. With exactly one Still and
@@ -1432,6 +1472,17 @@ def decide(state: dict[str, Any],
                 if not _idle:
                     continue
                 _kwargs["building_id"] = _idle[0]["id"]
+                # VG-47: the trend rule asks x3/x5 against
+                # whatever stock exists — cap at what the
+                # fail-fast will accept, else the decision fails
+                # fast every tick and never lands a brew (live:
+                # 1 plant, ask x3). No affordable brews means
+                # the trend decision does not go out at all.
+                _take = min(_kwargs.get("count", 1),
+                            _brew_affordable(s))
+                if _take < 1:
+                    continue
+                _kwargs["count"] = _take
             elif _td["kwargs"].get("job") == "cook":
                 if kitchen is None \
                         or _count_jobs(s, "PrepareMeal") != 0:
@@ -2592,7 +2643,16 @@ class Planner:
             # its effect is absent — journal it and treat the
             # action as failed for backoff / loop-detector purposes.
             # A pass or unverifiable leaves the action's own ok.
-            verdict = self._verify_postcondition(d, state)
+            # VG-47: an action that reported ok=False claimed
+            # nothing, so there is nothing to verify — running the
+            # check anyway logs a postcondition_failed row for an
+            # effect the action never attempted (a brew fail-fast
+            # refusal — 1 brewable plant against a x3 ask — logged
+            # 11 identical 0 -> 0 rows live). The failure itself
+            # is still journaled below with its reason + fix, so
+            # the cause stays loud; only the mislabel goes away.
+            verdict = (self._verify_postcondition(d, state)
+                       if result.ok else None)
             postcondition_failed = (
                 verdict is not None and verdict.outcome == "fail")
             effective_ok = result.ok and not postcondition_failed
@@ -2664,9 +2724,17 @@ class Planner:
                 # old code listed the three non-transport kinds and
                 # then re-checked != "transport" inside — dead, since
                 # the outer tuple already excluded it. 2026-11-27,
-                # external review Table 4 row 9.) A postcondition
-                # fail backs off even on a transport error: the
-                # verifier independently confirmed the effect absent.
+                # external review Table 4 row 9.) VG-47: verification
+                # runs only on ok actions now, so postcondition_failed
+                # is False whenever the action itself failed — the
+                # backoff is decided by the error kind alone, and
+                # the old "a postcondition fail backs off even a
+                # transport error" no longer applies. A transport
+                # failure retries next tick; the loop detector (3
+                # consecutive failures) is the backstop for one
+                # that keeps failing. When the action reported ok
+                # but its postcondition failed, the backoff still
+                # fires — that is the case this branch exists for.
                 if (result.error_kind != "transport"
                         or postcondition_failed):
                     self._last_failure[d.goal_key] = now

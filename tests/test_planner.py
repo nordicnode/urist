@@ -275,6 +275,110 @@ class DecideBrewScaleTests(unittest.TestCase):
                          {10, 11})
         self.assertTrue(all(b.kwargs["count"] == 5 for b in brews))
 
+    def _set_plants(self, state, units):
+        # The fixture's by_material counts PLANT entries by the
+        # type fallback (no brewable flag on this old collect).
+        state["stocks"]["by_material"] = [
+            {"type": "PLANT", "units": units,
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL"}]
+
+    def test_warn_brew_capped_at_one_plant_live_vg47(self):
+        # VG-47 live repro: drink 16, 1 brewable plant, 38 empty
+        # barrels, Still #8 idle. The old hard x3 failed fast
+        # every tick (need 3 plants, have 1) and never landed a
+        # brew — the count is now capped at what the fail-fast
+        # will accept, so this tick queues the one brew the fort
+        # can actually make.
+        state = load_state()
+        _set_stock(state, drink_units=16, empty_barrels=38)
+        self._set_plants(state, 1)
+        self._add_still(state, 8, 88, 85, 90, 87, 175)
+        decisions = decide(state)
+        brews = [d for d in decisions if d.goal_key == "drink:brew"]
+        self.assertEqual(len(brews), 1)
+        self.assertEqual(brews[0].kwargs["building_id"], 8)
+        self.assertEqual(brews[0].kwargs["count"], 1)
+
+    def test_critical_brew_split_capped_across_stills(self):
+        # Two idle stills, 7 plants: the x5-per-Still ask is
+        # capped at the affordable total, shared across the
+        # stills — 5 + 2, not 5 + 5 against 7 plants.
+        state = load_state()
+        _set_stock(state, drink_units=2, empty_barrels=38)
+        self._set_plants(state, 7)
+        self._add_still(state, 10, 88, 85, 90, 87, 175)
+        self._add_still(state, 11, 95, 100, 97, 102, 175)
+        decisions = decide(state)
+        brews = [d for d in decisions if d.goal_key == "drink:brew"]
+        self.assertEqual(len(brews), 2)
+        self.assertEqual(
+            sorted(b.kwargs["count"] for b in brews), [2, 5])
+        self.assertEqual(
+            sum(b.kwargs["count"] for b in brews), 7)
+
+    def test_warn_brew_capped_by_already_queued(self):
+        # One brew already queued holds one plant + one barrel,
+        # so 3 plants afford 2 more — not the hard x3.
+        state = load_state()
+        _set_stock(state, drink_units=16, empty_barrels=38)
+        self._set_plants(state, 3)
+        self._add_still(state, 8, 88, 85, 90, 87, 175)
+        # Pos outside the Still's rect, so the Still still
+        # counts as idle — but the queued copy holds its stock.
+        state["jobs"]["list"].append(
+            {"id": 600, "type": "CustomReaction", "job_type": 211,
+             "reaction": "BREW_DRINK_FROM_PLANT",
+             "pos": [50, 50, 175]})
+        decisions = decide(state)
+        brews = [d for d in decisions if d.goal_key == "drink:brew"]
+        self.assertEqual(len(brews), 1)
+        self.assertEqual(brews[0].kwargs["count"], 2)
+
+    def test_warn_brew_capped_by_empty_barrels(self):
+        # 10 plants but 2 empty barrels: the barrels bind.
+        state = load_state()
+        _set_stock(state, drink_units=16, empty_barrels=2)
+        self._set_plants(state, 10)
+        self._add_still(state, 8, 88, 85, 90, 87, 175)
+        decisions = decide(state)
+        brews = [d for d in decisions if d.goal_key == "drink:brew"]
+        self.assertEqual(len(brews), 1)
+        self.assertEqual(brews[0].kwargs["count"], 2)
+
+    def test_trend_brew_capped_at_one_plant(self):
+        # 2b2: drink 25 is above the warn line, so only the trend
+        # rule fires (10 days left, warn <= 20) — and its x3 is
+        # capped at the 1 affordable brew.
+        state = load_state()
+        _set_stock(state, drink_units=25, empty_barrels=38)
+        self._set_plants(state, 1)
+        self._add_still(state, 8, 88, 85, 90, 87, 175)
+        trends = {"drink": {"level": 25, "burn_rate": 0.3,
+                            "days_left": 10.0}}
+        decisions = decide(state, trends=trends)
+        brews = [d for d in decisions
+                 if d.goal_key == "drink:brew:trend"]
+        self.assertEqual(len(brews), 1)
+        self.assertEqual(brews[0].kwargs["count"], 1)
+
+    def test_level_and_trend_brew_dedup_to_one_capped(self):
+        # Live shape: drink 16 (level warn fires) AND falling
+        # (trend warn fires) — both rules cap to the same 1 brew
+        # at Still #8, so the sort-then-dedup leaves exactly one
+        # decision, not two competing x1s.
+        state = load_state()
+        _set_stock(state, drink_units=16, empty_barrels=38)
+        self._set_plants(state, 1)
+        self._add_still(state, 8, 88, 85, 90, 87, 175)
+        trends = {"drink": {"level": 16, "burn_rate": 0.3,
+                            "days_left": 10.0}}
+        decisions = decide(state, trends=trends)
+        brews = [d for d in decisions
+                 if d.action == "queue_job"
+                 and d.kwargs.get("job") == "brew"]
+        self.assertEqual(len(brews), 1)
+        self.assertEqual(brews[0].kwargs["count"], 1)
+
     def test_wellformed_job_pos_inside_rect_blocks_brew(self):
         # Positive control for the malformed-pos table below: a
         # well-formed pos inside the Still's rect DOES count.
@@ -2333,7 +2437,10 @@ class PlannerPostconditionTests(unittest.TestCase):
     """R2-2 wiring: Planner.tick verifies an executed action's
     claimed effect against a fresh paused state. A fail verdict
     turns an ok action into a failure (journal + backoff + loop
-    detector); pass/unverifiable leave the action's own ok."""
+    detector); pass/unverifiable leave the action's own ok.
+    VG-47: a failed action claims nothing, so verification is
+    skipped — a fail-fast refusal is never reported as a
+    postcondition failure."""
 
     def _brew(self) -> Decision:
         return Decision(priority=1, domain="needs",
@@ -2348,6 +2455,14 @@ class PlannerPostconditionTests(unittest.TestCase):
         result.reason = "done"
         result.fix = None
         result.error_kind = None
+        return result
+
+    def _fail_act(self, reason, error_kind, fix=None):
+        result = mock.Mock()
+        result.ok = False
+        result.reason = reason
+        result.fix = fix
+        result.error_kind = error_kind
         return result
 
     def _planner(self, tmp, **kw):
@@ -2469,6 +2584,90 @@ class PlannerPostconditionTests(unittest.TestCase):
             self.assertEqual(records[0]["ok"], True)
             self.assertEqual(
                 self._postcondition_events(planner.journal), [])
+            planner.journal.close()
+
+    def test_tick_failed_action_skips_postcondition_vg47(self):
+        # VG-47 live repro: queue_job brew x3 fails fast (1
+        # brewable plant against a x3 ask) — the action never
+        # attempted anything, so the postcondition check must not
+        # run at all, even though it WOULD fail (0 -> 0): no
+        # postcondition_failed event, no "[postcondition failed
+        # ...]" in the record. The failure itself stays loud:
+        # the shortage reason + fix are the journaled result,
+        # and the goal backs off (precondition, not transport).
+        from dfagent_harness.postcondition import Verdict
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            brew = Decision(priority=1, domain="needs",
+                            decision="brew drink",
+                            reason="drink 16 < 20",
+                            action="queue_job",
+                            kwargs={"job": "brew", "building_id": 8,
+                                    "count": 3},
+                            goal_key="drink:brew")
+            fail = self._fail_act(
+                "cannot queue brew x3 on building #8: material "
+                "shortage — need 3 in total (1 brewable plant "
+                "each), have 1",
+                "precondition",
+                "Fix: gather plants (action designate_gather) or "
+                "plant a farm plot and grow plump helmets. "
+                "Brewing needs 1 brewable plant per batch.")
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[brew]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=fail), \
+                    mock.patch.object(
+                        Planner, "_verify_postcondition",
+                        return_value=Verdict(
+                            "fail",
+                            "expected 3 new brew job(s) on building "
+                            "#8 (job_type 211, reaction "
+                            "BREW_DRINK_FROM_PLANT), but matching "
+                            "jobs went 0 -> 0 (delta 0)")) as mock_verify:
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            mock_verify.assert_not_called()
+            self.assertEqual(records[0]["status"], "failed")
+            self.assertEqual(records[0]["ok"], False)
+            self.assertIn("material shortage", records[0]["result"])
+            self.assertIn("gather plants", records[0]["result"])
+            self.assertNotIn("postcondition failed",
+                             records[0]["result"])
+            self.assertEqual(
+                self._postcondition_events(planner.journal), [])
+            self.assertIn("drink:brew", planner._last_failure)
+            planner.journal.close()
+
+    def test_tick_transport_failure_skips_postcondition(self):
+        # VG-47 tradeoff, pinned: a transport failure is an
+        # unknown outcome, so there is no claimed effect to
+        # verify either — no postcondition event, and no backoff
+        # (the next tick re-reads and retries; the loop detector
+        # is the backstop for one that keeps failing).
+        from dfagent_harness.postcondition import Verdict
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            brew = self._brew()
+            fail = self._fail_act("read refused", "transport")
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[brew]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=fail), \
+                    mock.patch.object(
+                        Planner, "_verify_postcondition",
+                        return_value=Verdict(
+                            "fail", "no jobs")) as mock_verify:
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            mock_verify.assert_not_called()
+            self.assertEqual(records[0]["status"], "failed")
+            self.assertEqual(records[0]["ok"], False)
+            self.assertEqual(
+                self._postcondition_events(planner.journal), [])
+            self.assertNotIn("drink:brew", planner._last_failure)
             planner.journal.close()
 
     def test_tick_no_lock_skips_verification(self):

@@ -247,11 +247,13 @@ def format_fort_ended_detail(
 
 def format_dialog_advance_failure(
         focus: Any, exc: Any, flag: Any, mtime: Any,
-        space_fallbacks: Any = None) -> str:
+        space_fallbacks: Any = None, game_tick: Any = None,
+        last_report: Any = None) -> str:
     """Journal detail for a failed dialogs.advance (VG-36d).
 
     ``focus '<value>': <step>: <exc> flag=<true|false|unknown>
-    world.sav mtime=<mtime|absent> [space_fallbacks=<n>]``
+    world.sav mtime=<mtime|absent> [space_fallbacks=<n>]
+    [last_known_tick=<n>] [last_bus_report='<text>']``
 
     The step comes from the AdvanceStepError the advance raises
     (``exc.step``, e.g. "is_blocking:tick_after"); an exception
@@ -262,6 +264,12 @@ def format_dialog_advance_failure(
     world.sav mtime from the same sample (absent when the save file
     is missing). ``space_fallbacks`` is how many set_paused Space
     fallbacks fired during the advance (None omits the segment).
+    ``game_tick`` (VG-51) is the last known absolute game tick from
+    the poller's state (a non-int omits the segment) — the tick
+    the advance never got to read. ``last_report`` (VG-51) is the
+    newest bus report text (the textviewer's text when the
+    game-side capture never ran); a non-string or empty value
+    omits the segment, a long one is truncated at 200 chars.
 
     Malformed inputs degrade, never raise: a non-string focus
     prints as repr, a non-bool flag reads as unknown, a
@@ -292,6 +300,13 @@ def format_dialog_advance_failure(
     if isinstance(space_fallbacks, int) \
             and not isinstance(space_fallbacks, bool):
         detail += f" space_fallbacks={space_fallbacks}"
+    if isinstance(game_tick, int) and not isinstance(game_tick, bool):
+        detail += f" last_known_tick={game_tick}"
+    if isinstance(last_report, str) and last_report:
+        text = last_report
+        if len(text) > 200:
+            text = text[:200] + "… (truncated)"
+        detail += f" last_bus_report={text!r}"
     return detail
 
 
@@ -893,6 +908,12 @@ class Daemon:
         self._dialog_tick_focus: Optional[str] = None
         self._dialog_tick_value: Optional[int] = None
         self._dialog_tick_at: float = 0.0
+        # VG-51: the focus of the last report textviewer the
+        # planner ignored (held, clock advancing with it up) —
+        # so the capture is journaled once per focus, not once
+        # per tick. Cleared when the advance runs on a dialog or
+        # the screen becomes playable again.
+        self._last_ignored_textviewer_focus: Optional[str] = None
         # VG-43/LP-16: fort-ended terminal state. _fort_ended is
         # True once the detector has fired (one fort_ended
         # journal row, loop stopped); _fort_seen_loaded is True
@@ -1519,6 +1540,38 @@ class Daemon:
                 _fallback_before = space_fallback_count()
             except Exception:  # noqa: BLE001 - omit the count
                 _fallback_before = None
+            # VG-51: identify a textviewer BEFORE the advance
+            # engages it. The advance's tick read dies when DF is
+            # already exiting, and the LP-17 capture inside
+            # dismiss_current then never runs — the text is lost.
+            # A game-over screen (static end3 page) goes through
+            # the existing advance/dismiss path; any other
+            # textviewer is a report popup, which the game
+            # advances with up — it is left held while the
+            # poller's clock proves it is advancing, and the
+            # advance only engages it if the clock stalls. The
+            # capture is read-only (no dismiss, no pause, no
+            # keys); a failed capture falls through to the
+            # existing path. A stale _game_tick (None) also falls
+            # through — the old behaviour — never to a stall.
+            _ignore_textviewer = False
+            _held_capture: Optional[dict] = None
+            if isinstance(focus, str) and focus.startswith("textviewer"):
+                try:
+                    _held_capture = dialogs.capture_held_textviewer(
+                        self.client, focus)
+                except Exception:  # noqa: BLE001 - engage as before
+                    _held_capture = None
+                if (isinstance(_held_capture, dict)
+                        and _held_capture.get("ok")
+                        and not dialogs.is_game_over_textviewer(
+                            _held_capture)):
+                    _baseline = self._dialog_prev_tick(focus)
+                    if (isinstance(_game_tick, int)
+                            and not isinstance(_game_tick, bool)
+                            and (_baseline is None
+                                 or _game_tick > _baseline)):
+                        _ignore_textviewer = True
             try:
                 # R2-5: pass the at-depot caravan (from the
                 # poller's last collect) so a refused trade screen
@@ -1531,17 +1584,35 @@ class Daemon:
                 # (None on a first sighting — the advance then
                 # assumes blocked). The advance never unpauses.
                 trading_cache = self._trading_cache or {}
-                res = dialogs.advance(
-                    self.client, max_rounds=3,
-                    prev_tick=self._dialog_prev_tick(focus),
-                    caravan=self._at_depot_caravan(),
-                    has_depot=bool(trading_cache.get("depot")),
-                    leader_available=bool(
-                        trading_cache.get("leader_available")))
+                if _ignore_textviewer:
+                    # VG-51: a report popup, clock advancing —
+                    # do NOT engage it. The synthetic result
+                    # carries the capture and the poller tick so
+                    # the branch below journals it once and falls
+                    # through to the full collect instead of
+                    # returning (the game advances with it up).
+                    res = {"ok": True, "cleared": [],
+                           "blocked_by": None,
+                           "reason": ("report textviewer held; "
+                                      "clock advancing with it up"),
+                           "game_over": False,
+                           "ignored_textviewer": True,
+                           "textviewer": _held_capture,
+                           "tick": _game_tick}
+                else:
+                    res = dialogs.advance(
+                        self.client, max_rounds=3,
+                        prev_tick=self._dialog_prev_tick(focus),
+                        caravan=self._at_depot_caravan(),
+                        has_depot=bool(trading_cache.get("depot")),
+                        leader_available=bool(
+                            trading_cache.get("leader_available")))
                 # VG-36c: store the tick this advance read as the
                 # next tick's baseline (same focus only — the
-                # helper enforces that on read). A failure above
-                # leaves the old baseline in place.
+                # helper enforces that on read). For an ignored
+                # report popup the tick is the poller tick the
+                # gate verified against. A failure above leaves
+                # the old baseline in place.
                 self._store_dialog_tick(focus, res.get("tick"))
             except Exception as exc:  # noqa: BLE001 - retry next tick
                 # VG-36b: the focus probe's value is the only clue
@@ -1571,7 +1642,9 @@ class Daemon:
                     _fallbacks = None
                 detail = format_dialog_advance_failure(
                     focus, exc, _flag, _mtime,
-                    space_fallbacks=_fallbacks)
+                    space_fallbacks=_fallbacks,
+                    game_tick=_game_tick,
+                    last_report=self._last_bus_report_text())
                 print(f"dfh planner: dialog advance failed: {detail}",
                       flush=True)
                 self.journal.log_event("dialog_advance_failed", detail)
@@ -1692,7 +1765,25 @@ class Daemon:
                         "export_region"):
                     self._handle_fort_ended(
                         "export_region", blocked, _game_tick)
-            return
+            # VG-51: a report textviewer the planner ignored does
+            # NOT end the tick — the game advances with it up, so
+            # the tick falls through to the full collect below.
+            # The capture is journaled once per focus (the held
+            # text is the evidence the advance would otherwise
+            # lose). Any other outcome returns as before.
+            if res.get("ignored_textviewer"):
+                if self._last_ignored_textviewer_focus != focus:
+                    self._last_ignored_textviewer_focus = focus
+                    self.journal.log_event(
+                        "dialog_text_captured",
+                        dialogs.textviewer_capture_detail(
+                            res.get("textviewer")))
+                print(f"dfh planner: report textviewer held "
+                      f"({focus!r}); clock advancing with it up; "
+                      f"tick continues", flush=True)
+            else:
+                self._last_ignored_textviewer_focus = None
+                return
         else:
             # VG-36c: playable screen — drop the tick baseline so
             # the next modal is a first sighting even if it
@@ -1701,6 +1792,7 @@ class Daemon:
             # VG-50: back on a playable screen — a later menu
             # stall journals again (the dedup resets here).
             self._last_menu_stalled_focus = None
+            self._last_ignored_textviewer_focus = None
         # No blocking screen: a surfaced liaison meeting is gone
         # (resolved by a human), so the next one journals again.
         self._last_liaison_focus = None
@@ -3922,6 +4014,33 @@ class Daemon:
         except Exception:  # noqa: BLE001 - never kill the tick
             detail = "textviewer capture unreadable"
         self.journal.log_event("dialog_text_captured", detail)
+
+    def _last_bus_report_text(self) -> Optional[str]:
+        """Newest bus report text (VG-51 failure-row fallback).
+
+        The bus carries the game's announcement reports (the
+        poller's report section) independent of the game-side
+        capture: when the advance dies before the LP-17 capture
+        runs, the last report is the only surviving copy of the
+        textviewer's text. Scans _recent_events newest-first for
+        a type "report" event with a non-empty string data.text.
+        Returns None when there is none. Never raises.
+        """
+        try:
+            for event in reversed(self._recent_events or []):
+                if not isinstance(event, dict):
+                    continue
+                if event.get("type") != "report":
+                    continue
+                data = event.get("data")
+                if not isinstance(data, dict):
+                    continue
+                text = data.get("text")
+                if isinstance(text, str) and text:
+                    return text
+        except Exception:  # noqa: BLE001 - fallback is best-effort
+            return None
+        return None
 
     def _fort_loaded_now(self) -> tuple[Optional[bool], Optional[str]]:
         """Stop-time fort check (VG-43/LP-16): is a fort loaded

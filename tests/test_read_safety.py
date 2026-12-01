@@ -15,8 +15,134 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import events as ev  # noqa: E402
 from dfagent_harness.actions import _Fail  # noqa: E402
+from dfagent_harness.dialogs import _paused_read_phase  # noqa: E402
 from dfagent_harness.read_safety import (  # noqa: E402
     ReadRefused, paused_read)
+from dfhack_rpc.errors import TransportError  # noqa: E402
+
+
+class TestPausedReadPhaseTag(unittest.TestCase):
+    """VG-51: every paused_read failure is stamped with the phase
+    that died (entry / pause / read / restore), on the exception
+    itself or its __cause__ chain; the happy path stamps nothing."""
+
+    _DEAD = TransportError(
+        "connection closed by server while reading 8 bytes")
+
+    def _patch_pause(self, get, set_paused):
+        return (mock.patch(
+            "dfagent_harness.read_safety.get_paused",
+            side_effect=get), mock.patch(
+            "dfagent_harness.read_safety.set_paused",
+            side_effect=set_paused))
+
+    def test_entry_phase_when_first_get_dies(self):
+        get, set_paused = self._patch_pause(
+            self._DEAD, lambda *a, **k: True)
+        with get, set_paused:
+            with self.assertRaises(TransportError) as ctx:
+                paused_read(object(), lambda: {"ok": True})
+        self.assertEqual(
+            getattr(ctx.exception, "_paused_read_phase", None),
+            "entry")
+
+    def test_pause_phase_when_set_fails_verification(self):
+        # The _Fail is converted to ReadRefused; the phase rides
+        # the __cause__ (the _Fail), not the ReadRefused itself.
+        get, set_paused = self._patch_pause(
+            lambda client: False,
+            mock.Mock(side_effect=_Fail("verification", "no stick")))
+        with get, set_paused:
+            with self.assertRaises(ReadRefused) as ctx:
+                paused_read(object(), lambda: {"ok": True})
+        self.assertEqual(
+            _paused_read_phase(ctx.exception), "pause")
+
+    def test_pause_phase_when_set_dies_raw(self):
+        get, set_paused = self._patch_pause(
+            lambda client: False,
+            mock.Mock(side_effect=self._DEAD))
+        with get, set_paused:
+            with self.assertRaises(TransportError) as ctx:
+                paused_read(object(), lambda: {"ok": True})
+        self.assertEqual(
+            getattr(ctx.exception, "_paused_read_phase", None),
+            "pause")
+
+    def test_read_phase_when_read_fn_dies(self):
+        state = {"paused": False}
+
+        def _set_paused(client, paused, send_space=True):
+            state["paused"] = paused
+            return paused
+
+        get, set_paused = self._patch_pause(
+            lambda client: state["paused"], _set_paused)
+        with get, set_paused:
+            with self.assertRaises(TransportError) as ctx:
+                paused_read(object(), mock.Mock(side_effect=self._DEAD))
+        self.assertEqual(
+            getattr(ctx.exception, "_paused_read_phase", None),
+            "read")
+        # The restore still ran after the failed read.
+        self.assertFalse(state["paused"])
+
+    def test_restore_phase_when_restore_get_dies(self):
+        state = {"paused": False}
+        gets = {"n": 0}
+
+        def _get_paused(client):
+            gets["n"] += 1
+            if gets["n"] == 2:
+                raise self._DEAD
+            return state["paused"]
+
+        def _set_paused(client, paused, send_space=True):
+            state["paused"] = paused
+            return paused
+
+        get, set_paused = self._patch_pause(_get_paused, _set_paused)
+        with get, set_paused:
+            with self.assertRaises(TransportError) as ctx:
+                paused_read(object(), lambda: {"ok": True})
+        self.assertEqual(
+            getattr(ctx.exception, "_paused_read_phase", None),
+            "restore")
+
+    def test_restore_phase_when_restore_set_dies(self):
+        state = {"paused": False}
+        sets = {"n": 0}
+
+        def _set_paused(client, paused, send_space=True):
+            sets["n"] += 1
+            if sets["n"] == 2:
+                raise self._DEAD
+            state["paused"] = paused
+            return paused
+
+        get, set_paused = self._patch_pause(
+            lambda client: state["paused"], _set_paused)
+        with get, set_paused:
+            with self.assertRaises(TransportError) as ctx:
+                paused_read(object(), lambda: {"ok": True})
+        self.assertEqual(
+            getattr(ctx.exception, "_paused_read_phase", None),
+            "restore")
+
+    def test_phase_lookup_walks_causes_and_rejects_non_string(self):
+        plain = RuntimeError("boom")
+        self.assertIsNone(_paused_read_phase(plain))
+        tagged = RuntimeError("boom")
+        tagged._paused_read_phase = "read"  # type: ignore[attr-defined]
+        self.assertEqual(_paused_read_phase(tagged), "read")
+        bad_tag = RuntimeError("boom")
+        bad_tag._paused_read_phase = 123  # type: ignore[attr-defined]
+        self.assertIsNone(_paused_read_phase(bad_tag))
+        wrapped = RuntimeError("outer")
+        cause = RuntimeError("inner")
+        cause._paused_read_phase = "pause"  # type: ignore[attr-defined]
+        wrapped.__cause__ = cause
+        self.assertEqual(_paused_read_phase(wrapped), "pause")
 
 
 class TestPausedReadRefusal(unittest.TestCase):

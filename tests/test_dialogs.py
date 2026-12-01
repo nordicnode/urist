@@ -23,6 +23,7 @@ from dfagent_harness.dialogs import (
     classify_focus,
     dismiss_current,
     is_blocking,
+    is_game_over_textviewer,
     journal_detail,
     resolve_topicmeeting,
     textviewer_capture_detail,
@@ -812,14 +813,15 @@ def _patch_is_blocking_real_pause(monkeypatch):
 def test_is_blocking_no_space_when_pause_wont_stick(monkeypatch):
     # VG-42 (pause direction): game running, SetPauseState(True)
     # never sticks — is_blocking fails loudly as AdvanceStepError
-    # (step is_blocking:tick_after), the tick is never read, and
-    # no Space keypress is sent.
+    # (step is_blocking:tick_after:pause — VG-51 names the phase
+    # that died), the tick is never read, and no Space keypress
+    # is sent.
     client = _PauseStubClient(paused=False, sticks=())
     reads = _patch_is_blocking_real_pause(monkeypatch)
     try:
         is_blocking(client, prev_tick=403300)
     except AdvanceStepError as exc:
-        assert exc.step == "is_blocking:tick_after"
+        assert exc.step == "is_blocking:tick_after:pause"
         assert "did not stick" in str(exc)
     else:
         raise AssertionError("unstickable pause did not fail loudly")
@@ -832,12 +834,13 @@ def test_is_blocking_no_space_when_restore_unpause_wont_stick(monkeypatch):
     # the tick reads, but the restore unpause will not stick (a
     # force-pause textviewer) — the failure is loud, no Space is
     # sent, and the tick fails instead of dismissing the dialog.
+    # VG-51: the step names the restore phase.
     client = _PauseStubClient(paused=False, sticks=("pause",))
     reads = _patch_is_blocking_real_pause(monkeypatch)
     try:
         is_blocking(client, prev_tick=403300)
     except AdvanceStepError as exc:
-        assert exc.step == "is_blocking:tick_after"
+        assert exc.step == "is_blocking:tick_after:restore"
         assert "did not stick" in str(exc)
     else:
         raise AssertionError("unstickable restore did not fail loudly")
@@ -1173,6 +1176,7 @@ def test_journal_detail_reuses_capture_detail():
     assert journal_detail("not a dict") == (
         "dialog dismissed (unreadable audit)")
 
+
 # VG-50: a DFHack menu focus (dfhack/lua/hotkeys/menu, live
 # 2026-12-01) stranded the loop — the focus read as "no fort" while
 # the world was loaded. The menu classifies as its own kind, is
@@ -1337,3 +1341,155 @@ def test_advance_vg43_screens_keep_capture_path():
     assert classify_focus("export_region")[1] is True
     assert classify_focus("textviewer")[0] != "dfhack_menu"
     assert classify_focus("export_region")[0] != "dfhack_menu"
+
+
+# -- VG-51: game-over classification + phase-named tick read ----------
+
+def test_is_game_over_textviewer_table():
+    # Only a positively identified fall page is game-over. A
+    # combat-report popup (no page_filename, report text) is not;
+    # a failed or malformed capture is not — an unidentified
+    # screen is never ignored, it goes through the engage path.
+    cases = [
+        ({"ok": True, "title": "  Withered  ",
+          "page_filename": "data/announcement/end3",
+          "text": "The fortress has fallen.", "static_page": True},
+         True),
+        ({"ok": True, "title": "Withered", "page_filename": None,
+          "text": "The fortress has fallen."}, True),
+        ({"ok": True, "title": "", "page_filename":
+          "data/announcement/end3", "text": ""}, True),
+        ({"ok": True,
+          "title": "Combat Report",
+          "page_filename": None,
+          "text": "Dastot Thimshurushat, Ghostly Brewer batters "
+                  "Logem Uzolònul, expedition leader."}, False),
+        ({"ok": True, "title": "Help", "page_filename": None,
+          "text": "Press ? for help."}, False),
+        ({"ok": False, "reason": "capture failed: boom"}, False),
+        ({"ok": False, "title": "Withered",
+          "page_filename": "data/announcement/end3"}, False),
+        (None, False),
+        ("not a dict", False),
+        (123, False),
+        ({"ok": True, "title": 123,
+          "page_filename": 456}, False),
+        ({"ok": True, "title": "withered",
+          "page_filename": None}, False),
+        ({"ok": True, "title": "Withered ",
+          "page_filename": None}, True),
+        ({}, False),
+    ]
+    for capture, want in cases:
+        assert is_game_over_textviewer(capture) is want, capture
+
+
+class _PhaseStubClient:
+    """Stub DFHackClient for VG-51 phase naming: GetPauseState
+    raises TransportError on the Nth call (die_on_get), SetPauseState
+    raises it when die_on_set, otherwise behaves like
+    _PauseStubClient. The GetPauseState count matters because
+    set_paused verifies with a re-read: in is_blocking the calls
+    run entry get (#1), set-pause verify (#2), restore compare
+    (#3), restore verify (#4). Each death raises a FRESH error:
+    paused_read stamps the phase ON the exception, so a shared
+    instance would carry a stale tag into the next test."""
+
+    def __init__(self, *, paused=False, sticks=(), die_on_get=None,
+                 die_on_set=False):
+        self.paused = paused
+        self.sticks = set(sticks)
+        self._gets = 0
+        self.die_on_get = die_on_get
+        self.die_on_set = die_on_set
+        self.calls = []
+
+    def call(self, method, msg, output_cls=None, **kwargs):
+        self.calls.append(method)
+        if method == "GetPauseState":
+            self._gets += 1
+            if self.die_on_get is not None \
+                    and self._gets == self.die_on_get:
+                raise TransportError(
+                    "connection closed by server while reading "
+                    "8 bytes (0 received)")
+            return _StubBool(self.paused), ""
+        if method == "SetPauseState":
+            if self.die_on_set:
+                raise TransportError(
+                    "connection closed by server while reading "
+                    "8 bytes (0 received)")
+            if ("pause" if msg.Value else "unpause") in self.sticks:
+                self.paused = bool(msg.Value)
+            return None, ""
+        if method == "PassKeyboardEvent":
+            raise AssertionError(
+                "Space keypress sent on the dialog path (VG-42)")
+        raise AssertionError(f"unexpected RPC {method!r}")
+
+
+def _expect_phase_step(monkeypatch, client, step):
+    reads = _patch_is_blocking_real_pause(monkeypatch)
+    try:
+        is_blocking(client, prev_tick=403300)
+    except AdvanceStepError as exc:
+        assert exc.step == step, exc.step
+        assert "connection closed" in str(exc)
+    else:
+        raise AssertionError(f"{step} did not raise")
+    assert "PassKeyboardEvent" not in client.calls
+    return reads
+
+
+def test_is_blocking_step_names_entry_phase(monkeypatch):
+    # The connection dies on the very first get_paused — the
+    # server was already gone before the advance touched
+    # anything (the VG-51 canary: DF exiting, not the probe).
+    _expect_phase_step(monkeypatch,
+                       _PhaseStubClient(die_on_get=1),
+                       "is_blocking:tick_after:entry")
+
+
+def test_is_blocking_step_names_pause_phase(monkeypatch):
+    # The SetPauseState write itself dies (raw TransportError,
+    # not a verification _Fail) — the pause phase is named.
+    _expect_phase_step(monkeypatch,
+                       _PhaseStubClient(die_on_set=True),
+                       "is_blocking:tick_after:pause")
+
+
+def test_is_blocking_step_names_read_phase(monkeypatch):
+    # Pause sticks, the tick read itself dies.
+    import dfagent_harness.dialogs as dialogs
+    import dfagent_harness.observe as observe
+
+    client = _PhaseStubClient(paused=False,
+                              sticks=("pause", "unpause"))
+    monkeypatch.setattr(dialogs, "current_focus",
+                        lambda client: "textviewer")
+
+    def dying_collect(client, sections=None):
+        raise TransportError(
+            "connection closed by server while reading "
+            "8 bytes (0 received)")
+
+    monkeypatch.setattr(observe, "collect", dying_collect)
+    try:
+        is_blocking(client, prev_tick=403300)
+    except AdvanceStepError as exc:
+        assert exc.step == "is_blocking:tick_after:read", exc.step
+        assert "connection closed" in str(exc)
+    else:
+        raise AssertionError("read phase did not raise")
+    assert "PassKeyboardEvent" not in client.calls
+
+
+def test_is_blocking_step_names_restore_phase(monkeypatch):
+    # Pause sticks, the tick reads, the restore's comparison
+    # get_paused dies (Get #3: entry #1, set-verify #2).
+    reads = _expect_phase_step(
+        monkeypatch,
+        _PhaseStubClient(paused=False, sticks=("pause",),
+                         die_on_get=3),
+        "is_blocking:tick_after:restore")
+    assert reads["n"] == 1

@@ -740,6 +740,11 @@ class Daemon:
         self.poller: Optional[EventPoller] = None
         self.planner: Optional[Planner] = None
         self.journal = Journal(self.state_dir / "journal.db")
+        # Decision-log step 3: the highest decision id the
+        # decisions.html refresh has rendered. None until the first
+        # refresh — a tick that journalled nothing skips the render
+        # (see _refresh_decisions_html).
+        self._decisions_html_max_id: Optional[int] = None
         # Milestone 5: the State Store (world.db) — the world
         # model's system of record, alongside journal.db. One
         # Store per daemon; the HTTP server reuses it (daemon.store).
@@ -1903,10 +1908,42 @@ class Daemon:
               f"game tick {state_summary(state)['tick']}, "
               f"{tick_ms}ms, rss {rss_text}",
               flush=True)
+        # Decision-log step 3: regenerate decisions.html after the
+        # tick's journal flush, when new decisions landed. After
+        # the "tick done" print, so the render is outside the
+        # timed span (the proof bar is tick_ms unchanged) and after
+        # the tick's work, so a render failure can never kill it.
+        self._refresh_decisions_html(state)
         # Leave the game running between ticks (VG-36c: extracted
         # to _unpause_at_tick_end — the dismiss-pending path needs
         # the same unpause so a marked screen's removal lands).
         self._unpause_at_tick_end()
+
+    def _refresh_decisions_html(self, state: dict[str, Any]) -> None:
+        """Regenerate decisions.html when the journal gained
+        decisions since the last refresh. The change check is one
+        indexed MAX(id) query, so a tick that journalled nothing
+        costs ~nothing; the render itself (latest 500 rows + one
+        file write) runs only when something landed. Best-effort:
+        a failure is printed, never raised — the page is a view,
+        not state, and the tick is already done."""
+        try:
+            from .decisions import (decisions_html_path,
+                                    render_decisions_html)
+            latest = self.journal.latest_decision_id()
+            if latest == self._decisions_html_max_id:
+                return
+            fort = (state.get("status") or {}).get("fort_name") or ""
+            render_decisions_html(self.journal,
+                                  decisions_html_path(self.state_dir),
+                                  fort_name=fort)
+            # Recorded only after a successful render, so a failed
+            # render retries on the next tick instead of being
+            # skipped until a new decision lands.
+            self._decisions_html_max_id = latest
+        except Exception as exc:  # noqa: BLE001 - never kill the tick
+            print(f"dfh planner: decisions.html refresh failed: {exc}",
+                  flush=True)
 
     def _resolve_announcement_popup(self) -> bool:
         """LP-17: capture-then-dismiss a suspected announcement popup.

@@ -996,6 +996,28 @@ class TestPollerContinuity(unittest.TestCase):
         self.assertEqual(len(published), 1)
         self.assertEqual(reports, [])
 
+    def test_poller_passes_absolute_game_tick(self):
+        # VG-48: the continuity tracker orders on absolute ticks;
+        # the poller converts the last state's (year, year_tick)
+        # instead of passing the raw year_tick (which wraps at
+        # every New Year).
+        from unittest import mock
+        from dfagent_harness.watcher import TICKS_PER_YEAR
+        drainer = self._FakeDrainer([])
+        continuity = mock.Mock()
+        continuity.note_drain.return_value = {"status": "ok"}
+        reports = []
+        poller = self._poller(drainer, continuity, reports)
+        poller._last_state = {"status": {"year": 130,
+                                         "year_tick": 215}}
+        with mock.patch("dfagent_harness.ui.get_focus",
+                        return_value={"ok": False}):
+            poller._poll_once_locked(observe=mock.Mock())
+        self.assertEqual(continuity.note_drain.call_count, 1)
+        self.assertEqual(
+            continuity.note_drain.call_args.kwargs["game_tick"],
+            130 * TICKS_PER_YEAR + 215)
+
 
 if __name__ == "__main__":
     unittest.main()

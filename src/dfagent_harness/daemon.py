@@ -53,6 +53,7 @@ from .events import (
     install_watcher,
     known_arrival_ids_from_journal,
     make_event,
+    watcher_status,
 )
 from .history import SeasonTracker
 from .planner import Journal, Planner, state_summary
@@ -4511,6 +4512,27 @@ class Daemon:
             return None, f"sell list build failed: {exc}"
         return sell, "sell list derived from the item-values probe"
 
+    def _watcher_needs_reinstall(self) -> bool:
+        """True when the game says the watcher is gone — or when
+        the probe fails (fail safe to a reinstall, the old
+        behaviour). False only when the game positively reports
+        the watcher still installed (VG-48: a quiet fort is not a
+        dead watcher). Runs on the poller thread under the RPC
+        lock, like ``install_watcher``."""
+        try:
+            status = watcher_status(self.client)
+        except Exception as exc:  # noqa: BLE001 - a failed probe
+            # must not block the reinstall it was checking.
+            self.journal.log_event(
+                "watcher_verify_failed", str(exc))
+            return True
+        if not isinstance(status, dict):
+            return True
+        installed = status.get("installed")
+        if not isinstance(installed, bool):
+            return True
+        return not installed
+
     def _on_continuity_report(self, report: dict[str, Any]) -> None:
         """Act on a watcher-continuity report (R2-4).
 
@@ -4523,16 +4545,39 @@ class Daemon:
         the poll-diff detector keeps running as the fallback.
         """
         if report.get("needs_reinstall"):
-            try:
-                install_watcher(self.client, self.watch_log)
-            except Exception as exc:  # noqa: BLE001 - reinstall
-                # is best-effort; the diff detector is the fallback.
+            # VG-48: verify against the game before reinstalling.
+            # A stall verdict can mean a quiet fort, not a dead
+            # watcher (one melancholy dwarf emits almost no
+            # records), and a tick_regression can already have
+            # been handled by the in-game reload hook — blindly
+            # reinstalling on every verdict churns the journal and
+            # re-baselines the Lua replay suppression each time.
+            # A failed probe fails safe to a reinstall (the old
+            # behaviour): reinstalling is idempotent.
+            if not self._watcher_needs_reinstall():
+                if report.get("kind") == "tick_regression":
+                    note = ("watcher already reinstalled by the "
+                            "in-game reload hook — no daemon "
+                            "reinstall needed")
+                else:
+                    note = ("watcher still installed — quiet fort, "
+                            "no reinstall")
                 self.journal.log_event(
-                    "watcher_reinstall_failed", str(exc))
-                return
-            self.journal.log_event(
-                "watcher_reinstalled",
-                f"{report.get('kind')}: {report.get('detail')}")
+                    "watcher_gap",
+                    f"{report.get('kind')}: {note}: "
+                    f"{report.get('detail')}")
+            else:
+                try:
+                    install_watcher(self.client, self.watch_log)
+                except Exception as exc:  # noqa: BLE001 - reinstall
+                    # is best-effort; the diff detector is the
+                    # fallback.
+                    self.journal.log_event(
+                        "watcher_reinstall_failed", str(exc))
+                    return
+                self.journal.log_event(
+                    "watcher_reinstalled",
+                    f"{report.get('kind')}: {report.get('detail')}")
         if report.get("kind") == "log_truncated" or \
                 report.get("duplicates_dropped", 0) > 0:
             self.journal.log_event(

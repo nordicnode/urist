@@ -63,6 +63,7 @@ from typing import Any, Callable, Optional
 
 from dfhack_rpc import DFHackClient
 
+from .clock import absolute_tick_from_state
 from .watcher import WatcherContinuity
 
 __all__ = [
@@ -1398,14 +1399,15 @@ class EventPoller:
                 drained = self.drainer.drain(resolve_unit=resolver)
                 offset_after = self.drainer.offset
                 if self.continuity is not None:
-                    game_tick = None
-                    last = self.last_state
-                    if last is not None:
-                        status = last.get("status")
-                        if isinstance(status, dict):
-                            tick = status.get("year_tick")
-                            if isinstance(tick, int):
-                                game_tick = tick
+                    # VG-48: the continuity tracker orders on
+                    # ABSOLUTE ticks — a raw year_tick wraps
+                    # 403199 -> 0 at every New Year, which the
+                    # tracker would read as a reload and which
+                    # would blind the stall check for the first
+                    # week of the new year. A malformed clock
+                    # yields None (fail closed, as before).
+                    game_tick = absolute_tick_from_state(
+                        self.last_state)
                     try:
                         report = self.continuity.note_drain(
                             offset_before=offset_before,

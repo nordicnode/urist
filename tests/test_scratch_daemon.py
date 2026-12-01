@@ -1,0 +1,300 @@
+"""Offline tests for scripts/scratch_daemon.py (LP-26 Udibendok
+proof vehicle: the second daemon instance).
+
+Every guard is load-bearing: a scratch start that lands on the
+live state dir, the live ports, or the main DF tree would
+overwrite the live config/journal or drive the live fort. All
+tests run offline in tmp dirs — no daemon, no DF, no network
+beyond a loopback socket for the RPC preflight.
+"""
+
+import importlib.util
+import json
+import os
+import socket
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+_SPEC = importlib.util.spec_from_file_location(
+    "scratch_daemon",
+    Path(__file__).resolve().parent.parent / "scripts"
+    / "scratch_daemon.py")
+sd = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(sd)
+
+
+class _DfhStub:
+    """Stand-in for scripts/dfh.py's default_state_dir."""
+
+    def __init__(self, live_state_dir):
+        self._live = Path(live_state_dir)
+
+    def default_state_dir(self):
+        return self._live
+
+
+def _good_setup(tmp: Path):
+    """A scratch setup that must validate: its own state dir,
+    a df dir with region5 present, scratch ports."""
+    state_dir = tmp / "state"
+    df_dir = tmp / "df"
+    (df_dir / "data" / "save" / "region5").mkdir(parents=True)
+    live = tmp / "live-state"
+    return state_dir, df_dir, _DfhStub(live)
+
+
+class TestScratchConfig(unittest.TestCase):
+    def test_config_contents(self):
+        cfg = sd.scratch_config("/some/df", 8766, 5001, ":98")
+        self.assertEqual(cfg["http_port"], 8766)
+        self.assertEqual(cfg["df_port"], 5001)
+        self.assertEqual(cfg["display"], ":98")
+        self.assertEqual(cfg["df_dir"], "/some/df")
+        # Proof runs are instrument runs: no diary model calls,
+        # and the loop starts paused until the coordinator
+        # verifies the fort and resumes it deliberately.
+        self.assertFalse(cfg["diary_enabled"])
+        self.assertTrue(cfg["loop_paused"])
+
+    def test_config_keys_are_the_owned_keys(self):
+        cfg = sd.scratch_config("/some/df")
+        self.assertEqual(set(cfg), set(sd.SCRATCH_CONFIG_KEYS))
+
+
+class TestValidateSetup(unittest.TestCase):
+    def test_good_setup_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir, df_dir, stub = _good_setup(Path(tmp))
+            self.assertEqual(
+                sd.validate_setup(state_dir, df_dir, 8766, 5001,
+                                  dfh=stub), [])
+
+    def test_live_state_dir_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, df_dir, stub = _good_setup(Path(tmp))
+            errs = sd.validate_setup(stub.default_state_dir(),
+                                     df_dir, 8766, 5001, dfh=stub)
+            self.assertTrue(errs)
+            self.assertIn("live", errs[0].lower())
+
+    def test_live_ports_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir, df_dir, stub = _good_setup(Path(tmp))
+            for http, df in ((8765, 5001), (8766, 5000)):
+                with self.subTest(http=http, df=df):
+                    errs = sd.validate_setup(
+                        state_dir, df_dir, http, df, dfh=stub)
+                    self.assertTrue(errs)
+                    self.assertIn("live", " ".join(errs).lower())
+
+    def test_bad_ports_refused(self):
+        # Malformed-input table: non-int, bool, out of range.
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir, df_dir, stub = _good_setup(Path(tmp))
+            for bad in (0, -1, 65536, 70000, "8766", None, True):
+                with self.subTest(bad=bad):
+                    errs = sd.validate_setup(
+                        state_dir, df_dir, bad, 5001, dfh=stub)
+                    self.assertTrue(errs)
+
+    def test_main_df_dir_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir, _, stub = _good_setup(Path(tmp))
+            errs = sd.validate_setup(
+                state_dir, sd.main_df_dir(), 8766, 5001, dfh=stub)
+            self.assertTrue(
+                any("main DF tree" in e for e in errs), errs)
+
+    def test_missing_df_dir_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir, _, stub = _good_setup(Path(tmp))
+            errs = sd.validate_setup(
+                state_dir, Path(tmp) / "no-such-df", 8766, 5001,
+                dfh=stub)
+            self.assertTrue(errs)
+
+    def test_missing_region5_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir, df_dir, stub = _good_setup(Path(tmp))
+            (df_dir / "data" / "save" / "region5").rmdir()
+            errs = sd.validate_setup(
+                state_dir, df_dir, 8766, 5001, dfh=stub)
+            self.assertTrue(
+                any("region5" in e for e in errs), errs)
+
+    def test_unusable_paths_refused(self):
+        for bad in (None, 123, ["x"]):
+            with self.subTest(bad=bad):
+                errs = sd.validate_setup(bad, "/some/df", 8766,
+                                         5001, dfh=_DfhStub("/live"))
+                self.assertTrue(errs)
+
+
+class TestConfigRoundTrip(unittest.TestCase):
+    def test_absent_config_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            wanted = sd.scratch_config("/some/df")
+            ok, _ = sd.write_scratch_config(state_dir, wanted)
+            self.assertTrue(ok)
+            self.assertEqual(
+                json.loads((state_dir / "config.json").read_text()),
+                wanted)
+
+    def test_matching_config_is_fine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            wanted = sd.scratch_config("/some/df")
+            sd.write_scratch_config(state_dir, wanted)
+            self.assertEqual(
+                sd.config_mismatches(state_dir, wanted), [])
+            ok, _ = sd.write_scratch_config(state_dir, wanted)
+            self.assertTrue(ok)
+
+    def test_mismatching_config_refuses_without_force(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            wanted = sd.scratch_config("/some/df")
+            sd.write_scratch_config(state_dir, wanted)
+            other = sd.scratch_config("/other/df")
+            mismatches = sd.config_mismatches(state_dir, other)
+            self.assertTrue(
+                any("df_dir" in m for m in mismatches), mismatches)
+            ok, msg = sd.write_scratch_config(state_dir, other)
+            self.assertFalse(ok)
+            self.assertIn("--force", msg)
+            # ... and --force overwrites.
+            ok, _ = sd.write_scratch_config(state_dir, other,
+                                            force=True)
+            self.assertTrue(ok)
+            self.assertEqual(
+                json.loads((state_dir / "config.json").read_text()),
+                other)
+
+    def test_malformed_config_is_a_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            state_dir.mkdir()
+            (state_dir / "config.json").write_text("{not json")
+            wanted = sd.scratch_config("/some/df")
+            self.assertTrue(sd.config_mismatches(state_dir, wanted))
+            (state_dir / "config.json").write_text("[1, 2]")
+            self.assertTrue(sd.config_mismatches(state_dir, wanted))
+
+    def test_reinit_never_rotates_the_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            wanted = sd.scratch_config("/some/df")
+            sd.write_scratch_config(state_dir, wanted)
+            (state_dir / "token").write_text("keep-me\n")
+            sd.write_scratch_config(state_dir, wanted)
+            self.assertEqual(
+                (state_dir / "token").read_text(), "keep-me\n")
+
+
+class TestRpcReachable(unittest.TestCase):
+    def test_closed_port_is_unreachable(self):
+        # Bind-then-close gives a port nothing listens on.
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        self.assertFalse(sd.rpc_reachable("127.0.0.1", port))
+
+    def test_listening_socket_is_reachable(self):
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        try:
+            self.assertTrue(
+                sd.rpc_reachable("127.0.0.1",
+                                 sock.getsockname()[1]))
+        finally:
+            sock.close()
+
+    def test_bad_port_is_unreachable_not_an_error(self):
+        self.assertFalse(sd.rpc_reachable("127.0.0.1", 0))
+        self.assertFalse(sd.rpc_reachable("127.0.0.1", 99999))
+
+
+class TestStartGuards(unittest.TestCase):
+    def test_env_token_refuses_start(self):
+        with mock.patch.dict(os.environ,
+                             {"DFH_AGENT_TOKEN": "live-token"}):
+            self.assertTrue(sd._guard_start_env())
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(sd._guard_start_env(), [])
+
+    def test_init_writes_config_and_reports_next_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir, df_dir, _ = _good_setup(Path(tmp))
+            args = _ns(state_dir=str(state_dir),
+                       df_dir=str(df_dir), http_port=8766,
+                       df_port=5001, display=":98", force=False)
+            with mock.patch.object(sd, "load_dfh",
+                                  return_value=_DfhStub(
+                                      Path(tmp) / "live-state")):
+                rc = sd._cmd_init(args)
+            self.assertEqual(rc, 0)
+            cfg = json.loads(
+                (state_dir / "config.json").read_text())
+            self.assertEqual(cfg["df_dir"], str(df_dir.resolve()))
+
+    def test_start_refuses_without_init(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir, df_dir, stub = _good_setup(Path(tmp))
+            args = _ns(state_dir=str(state_dir),
+                       df_dir=str(df_dir), http_port=8766,
+                       df_port=5999, display=":98",
+                       no_rpc_check=False)
+            with mock.patch.object(sd, "load_dfh",
+                                  return_value=stub), \
+                 mock.patch.dict(os.environ, {}, clear=True):
+                rc = sd._cmd_start(args)
+            self.assertEqual(rc, 1)
+
+    def test_start_refuses_dead_rpc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir, df_dir, stub = _good_setup(Path(tmp))
+            sd.write_scratch_config(
+                state_dir, sd.scratch_config(df_dir.resolve(),
+                                             8766, 5999, ":98"))
+            args = _ns(state_dir=str(state_dir),
+                       df_dir=str(df_dir), http_port=8766,
+                       df_port=5999, display=":98",
+                       no_rpc_check=False)
+            with mock.patch.object(sd, "load_dfh",
+                                  return_value=stub), \
+                 mock.patch.dict(os.environ, {}, clear=True):
+                rc = sd._cmd_start(args)
+            self.assertEqual(rc, 1)
+
+    def test_start_refuses_mismatched_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir, df_dir, stub = _good_setup(Path(tmp))
+            # Config was init'd for a different df dir.
+            sd.write_scratch_config(
+                state_dir, sd.scratch_config("/elsewhere/df"))
+            args = _ns(state_dir=str(state_dir),
+                       df_dir=str(df_dir), http_port=8766,
+                       df_port=5999, display=":98",
+                       no_rpc_check=True)
+            with mock.patch.object(sd, "load_dfh",
+                                  return_value=stub), \
+                 mock.patch.dict(os.environ, {}, clear=True):
+                rc = sd._cmd_start(args)
+            self.assertEqual(rc, 1)
+
+
+def _ns(**kwargs):
+    base = {"state_dir": None, "df_dir": None, "http_port": 8766,
+            "df_port": 5001, "display": ":98", "force": False,
+            "no_rpc_check": False}
+    base.update(kwargs)
+    return type("Args", (), base)()
+
+
+if __name__ == "__main__":
+    unittest.main()

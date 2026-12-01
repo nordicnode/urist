@@ -4318,6 +4318,28 @@ class TestFormatDialogAdvanceFailure(unittest.TestCase):
         self.assertNotIn("last_known_tick", detail)
         self.assertNotIn("last_bus_report", detail)
 
+    def test_vg51_followup_entry_paused(self):
+        # The VG-51 follow-up failure row carries the paused_read
+        # entry pause state: True (game paused at entry — a
+        # "restore" death was the comparison read), False (game
+        # running at entry — a "restore" death was the restore's
+        # SetPauseState write). A non-bool omits the segment.
+        step_err = AdvanceStepError(
+            "is_blocking:tick_after:restore",
+            TransportError("connection closed"))
+        for value, fragment in [(True, "entry_paused=true"),
+                                (False, "entry_paused=false")]:
+            detail = format_dialog_advance_failure(
+                "textviewer", step_err, False, 1764567890.0,
+                game_tick=52399870, entry_paused=value)
+            self.assertIn(fragment, detail, detail)
+            self.assertIn("last_known_tick=52399870", detail)
+        for value in [None, "yes", 1, 0]:
+            detail = format_dialog_advance_failure(
+                "textviewer", step_err, False, 1764567890.0,
+                entry_paused=value)
+            self.assertNotIn("entry_paused", detail, detail)
+
 
 class TestDialogAdvanceKillSwitch(unittest.TestCase):
     """VG-36d change B: config dialog_advance=False skips
@@ -5421,6 +5443,217 @@ class TestVG51ReportTextviewer(unittest.TestCase):
     def _captured_rows(self, daemon):
         return [e for e in daemon.journal.recent_events()
                 if e["kind"] == "dialog_text_captured"]
+
+    def _gate_rows(self, daemon):
+        return [e for e in daemon.journal.recent_events()
+                if e["kind"] == "dialog_gate_decision"]
+
+    # -- VG-51 follow-up: the gate's decision is journaled --------
+
+    def test_gate_decision_row_on_ignore_names_baseline_and_tick(self):
+        # The ignore decision journals its inputs (baseline +
+        # poller tick), alongside the capture row.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            advance = self._refusing_advance()
+            self._drive_tick(daemon, "textviewer", advance)
+            rows = self._gate_rows(daemon)
+            self.assertEqual(len(rows), 1, rows)
+            detail = rows[0]["detail"]
+            self.assertIn("gate: ignore", detail)
+            self.assertIn("baseline=none", detail)
+            self.assertIn(f"poller_tick={self._TICK}", detail)
+            self.assertEqual(len(self._captured_rows(daemon)), 1)
+            self._close(daemon)
+
+    def test_gate_decision_row_on_stalled_engage_names_ticks(self):
+        # Baseline == poller tick: engage, and the row names
+        # both ticks so the stall is auditable.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._dialog_tick_focus = "textviewer"
+            daemon._dialog_tick_value = self._TICK
+            daemon._dialog_tick_at = time.monotonic()
+            run = self._ok_advance(self._TICK)
+            self._drive_tick(daemon, "textviewer", run)
+            self.assertTrue(run.called)
+            rows = self._gate_rows(daemon)
+            self.assertEqual(len(rows), 1, rows)
+            detail = rows[0]["detail"]
+            self.assertIn("gate: engage", detail)
+            self.assertIn("clock stalled", detail)
+            self.assertIn(f"baseline={self._TICK}", detail)
+            self.assertIn(f"poller_tick={self._TICK}", detail)
+            self._close(daemon)
+
+    def test_gate_decision_row_on_capture_raise_names_the_error(self):
+        # Instance 12's gap: a raised capture used to be silent
+        # (the daemon swallowed it to None). The engage row now
+        # carries the exception.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            run = self._ok_advance(self._TICK)
+            self._drive_tick(daemon, "textviewer", run,
+                             capture_error=RuntimeError("boom"))
+            self.assertTrue(run.called)
+            rows = self._gate_rows(daemon)
+            self.assertEqual(len(rows), 1, rows)
+            self.assertIn("gate: engage", rows[0]["detail"])
+            self.assertIn("capture raised: boom", rows[0]["detail"])
+            self.assertEqual(self._captured_rows(daemon), [])
+            self._close(daemon)
+
+    def test_gate_decision_row_on_capture_failed_dict_names_reason(self):
+        # The focus probe succeeded but the screen changed before
+        # the capture ran: the ok-False capture's reason is the
+        # engage reason.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            run = self._ok_advance(self._TICK)
+            self._drive_tick(daemon, "textviewer", run,
+                             capture={
+                                 "ok": False,
+                                 "reason": ("current screen is not "
+                                            "a textviewer: "
+                                            "viewscreen_dwarfmodest")})
+            self.assertTrue(run.called)
+            rows = self._gate_rows(daemon)
+            self.assertEqual(len(rows), 1, rows)
+            self.assertIn("capture failed", rows[0]["detail"])
+            self.assertIn("viewscreen_dwarfmodest", rows[0]["detail"])
+            self._close(daemon)
+
+    def test_gate_decision_row_on_game_over_names_title_and_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            run = self._ok_advance(self._TICK)
+            self._drive_tick(daemon, "textviewer", run,
+                             capture=self._GAMEOVER_CAPTURE)
+            self.assertTrue(run.called)
+            rows = self._gate_rows(daemon)
+            self.assertEqual(len(rows), 1, rows)
+            detail = rows[0]["detail"]
+            self.assertIn("gate: engage", detail)
+            self.assertIn("game-over screen", detail)
+            self.assertIn("Withered", detail)
+            self.assertIn("data/announcement/end3", detail)
+            self._close(daemon)
+
+    def test_gate_decision_row_on_stale_tick(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, game_tick=None)
+            run = self._ok_advance(self._TICK)
+            self._drive_tick(daemon, "textviewer", run)
+            self.assertTrue(run.called)
+            rows = self._gate_rows(daemon)
+            self.assertEqual(len(rows), 1, rows)
+            self.assertIn("stale poller tick", rows[0]["detail"])
+            self._close(daemon)
+
+    def test_degenerate_capture_engages_and_is_named_unidentified(self):
+        # An ok-True capture with no title/page/text identifies
+        # nothing (the Lua field reads failed silently): the
+        # gate engages instead of ignoring it, and says so.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            run = self._ok_advance(self._TICK)
+            self._drive_tick(daemon, "textviewer", run,
+                             capture={"ok": True, "title": None,
+                                      "page_filename": None,
+                                      "text": "", "line_count": 0,
+                                      "static_page": False})
+            self.assertTrue(run.called)
+            rows = self._gate_rows(daemon)
+            self.assertEqual(len(rows), 1, rows)
+            self.assertIn("capture unidentified", rows[0]["detail"])
+            self.assertEqual(self._captured_rows(daemon), [])
+            self._close(daemon)
+
+    def test_gate_decision_row_deduped_across_identical_ticks(self):
+        # One row per decision point, not per tick: two engages
+        # with identical inputs journal once.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._dialog_tick_focus = "textviewer"
+            daemon._dialog_tick_value = self._TICK
+            daemon._dialog_tick_at = time.monotonic()
+            run = self._ok_advance(self._TICK)
+            self._drive_tick(daemon, "textviewer", run)
+            self.assertTrue(run.called)
+            run2 = self._ok_advance(self._TICK)
+            self._drive_tick(daemon, "textviewer", run2)
+            self.assertTrue(run2.called)
+            self.assertEqual(len(self._gate_rows(daemon)), 1)
+            self._close(daemon)
+
+    def test_gate_decision_rejournals_when_the_decision_changes(self):
+        # Ignore on first sighting, then the stall engages: the
+        # changed decision journals a second row.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            advance = self._refusing_advance()
+            self._drive_tick(daemon, "textviewer", advance)
+            run = self._ok_advance(self._TICK)
+            self._drive_tick(daemon, "textviewer", run)
+            self.assertTrue(run.called)
+            rows = self._gate_rows(daemon)
+            self.assertEqual(len(rows), 2, rows)
+            # recent_events is newest-first: the engage is rows[0],
+            # the ignore rows[1].
+            self.assertIn("gate: engage", rows[0]["detail"])
+            self.assertIn("clock stalled", rows[0]["detail"])
+            self.assertIn("gate: ignore", rows[1]["detail"])
+            self._close(daemon)
+
+    def test_gate_decision_rejournals_after_playable_screen(self):
+        # A playable screen clears the dedup, so a new popup
+        # episode journals its ignore decision fresh — even
+        # when the decision text is identical to the last one.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            advance = self._refusing_advance()
+            self._drive_tick(daemon, "textviewer", advance)
+            self._drive_tick(daemon, "dwarfmode/Default", advance)
+            advance.assert_not_called()
+            self._drive_tick(daemon, "textviewer", advance)
+            rows = self._gate_rows(daemon)
+            self.assertEqual(len(rows), 2, rows)
+            self.assertIn("gate: ignore", rows[0]["detail"])
+            self.assertIn("gate: ignore", rows[1]["detail"])
+            self._close(daemon)
+
+    def test_failure_row_carries_entry_paused(self):
+        # The VG-51 follow-up failure row: when the advance dies
+        # in paused_read, the row carries the entry pause state
+        # stamped on the exception chain — False here means the
+        # game was running at entry, so a "restore" death was
+        # the restore's SetPauseState write (the instance-12
+        # shape); True would mean the comparison read died.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            inner = TransportError(
+                "connection closed by server while reading "
+                "8 bytes (0 received)")
+            inner._paused_read_phase = "restore"  # type: ignore[attr-defined]
+            inner._paused_read_entry_paused = False  # type: ignore[attr-defined]
+            err = AdvanceStepError(
+                "is_blocking:tick_after:restore", inner)
+            err.__cause__ = inner
+            advance = mock.Mock(side_effect=err)
+            self._drive_tick(daemon, "textviewer", advance,
+                             capture=self._GAMEOVER_CAPTURE)
+            events = [e for e in daemon.journal.recent_events()
+                      if e["kind"] == "dialog_advance_failed"]
+            self.assertEqual(len(events), 1, events)
+            detail = events[0]["detail"]
+            self.assertIn("is_blocking:tick_after:restore", detail)
+            self.assertIn("entry_paused=false", detail)
+            self.assertIn("last_known_tick=52399870", detail)
+            # The gate row for the game-over engage precedes it.
+            rows = self._gate_rows(daemon)
+            self.assertEqual(len(rows), 1, rows)
+            self.assertIn("game-over screen", rows[0]["detail"])
+            self._close(daemon)
 
     def test_report_textviewer_ignored_first_sighting(self):
         # First sighting, clock known: the advance never runs,

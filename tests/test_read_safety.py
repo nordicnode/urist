@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from dfagent_harness import events as ev  # noqa: E402
 from dfagent_harness.actions import _Fail  # noqa: E402
 from dfagent_harness.dialogs import _paused_read_phase  # noqa: E402
+from dfagent_harness.dialogs import paused_read_entry_paused  # noqa: E402
 from dfagent_harness.read_safety import (  # noqa: E402
     ReadRefused, paused_read)
 from dfhack_rpc.errors import TransportError  # noqa: E402
@@ -143,6 +144,162 @@ class TestPausedReadPhaseTag(unittest.TestCase):
         cause._paused_read_phase = "pause"  # type: ignore[attr-defined]
         wrapped.__cause__ = cause
         self.assertEqual(_paused_read_phase(wrapped), "pause")
+
+
+class TestPausedReadEntryPausedStamp(unittest.TestCase):
+    """VG-51 follow-up: every paused_read failure after the entry
+    read is stamped with the entry pause state (True: the game
+    was paused when the read started; False: it was running), on
+    the exception itself or its __cause__ chain. An entry-phase
+    failure carries no stamp — the flag read itself died, so the
+    entry state is unknown. The stamp is what decides whether a
+    "restore" death was the comparison read (entry paused: the
+    restore wrote nothing) or a SetPauseState write (entry
+    running: the restore unpaused).
+
+    Fresh TransportError instances per test: the stamp sits ON
+    the exception, so a shared instance would carry a stale
+    stamp from an earlier test into the next one."""
+
+    def _patch_pause(self, get, set_paused):
+        return (mock.patch(
+            "dfagent_harness.read_safety.get_paused",
+            side_effect=get), mock.patch(
+            "dfagent_harness.read_safety.set_paused",
+            side_effect=set_paused))
+
+    def test_no_stamp_when_entry_get_dies(self):
+        dead = TransportError(
+            "connection closed by server while reading 8 bytes")
+        get, set_paused = self._patch_pause(
+            dead, lambda *a, **k: True)
+        with get, set_paused:
+            with self.assertRaises(TransportError) as ctx:
+                paused_read(object(), lambda: {"ok": True})
+        self.assertEqual(
+            getattr(ctx.exception, "_paused_read_phase", None),
+            "entry")
+        self.assertIsNone(paused_read_entry_paused(ctx.exception))
+
+    def test_entry_running_when_pause_set_fails_verification(self):
+        # The _Fail is converted to ReadRefused; the stamp rides
+        # the __cause__ (the _Fail), not the ReadRefused itself.
+        get, set_paused = self._patch_pause(
+            lambda client: False,
+            mock.Mock(side_effect=_Fail("verification", "no stick")))
+        with get, set_paused:
+            with self.assertRaises(ReadRefused) as ctx:
+                paused_read(object(), lambda: {"ok": True})
+        self.assertEqual(
+            _paused_read_phase(ctx.exception), "pause")
+        self.assertIs(paused_read_entry_paused(ctx.exception), False)
+
+    def test_entry_running_when_pause_set_dies_raw(self):
+        dead = TransportError(
+            "connection closed by server while reading 8 bytes")
+        get, set_paused = self._patch_pause(
+            lambda client: False,
+            mock.Mock(side_effect=dead))
+        with get, set_paused:
+            with self.assertRaises(TransportError) as ctx:
+                paused_read(object(), lambda: {"ok": True})
+        self.assertIs(paused_read_entry_paused(ctx.exception), False)
+
+    def test_entry_running_when_read_fn_dies(self):
+        state = {"paused": False}
+
+        def _set_paused(client, paused, send_space=True):
+            state["paused"] = paused
+            return paused
+
+        dead = TransportError(
+            "connection closed by server while reading 8 bytes")
+        get, set_paused = self._patch_pause(
+            lambda client: state["paused"], _set_paused)
+        with get, set_paused:
+            with self.assertRaises(TransportError) as ctx:
+                paused_read(object(), mock.Mock(side_effect=dead))
+        self.assertIs(paused_read_entry_paused(ctx.exception), False)
+        self.assertFalse(state["paused"])
+
+    def test_entry_paused_when_read_fn_dies(self):
+        # Game already paused at entry: no set_paused call runs,
+        # the read dies, the restore writes nothing — the stamp
+        # is True, so a later restore death on this shape would
+        # be the comparison read, not a write.
+        dead = TransportError(
+            "connection closed by server while reading 8 bytes")
+        get, set_paused = self._patch_pause(
+            lambda client: True,
+            mock.Mock(side_effect=AssertionError("must not pause")))
+        with get, set_paused:
+            with self.assertRaises(TransportError) as ctx:
+                paused_read(object(), mock.Mock(side_effect=dead))
+        self.assertIs(paused_read_entry_paused(ctx.exception), True)
+
+    def test_entry_running_when_restore_get_dies(self):
+        state = {"paused": False}
+        gets = {"n": 0}
+
+        def _get_paused(client):
+            gets["n"] += 1
+            if gets["n"] == 2:
+                raise TransportError(
+                    "connection closed by server while reading "
+                    "8 bytes")
+            return state["paused"]
+
+        def _set_paused(client, paused, send_space=True):
+            state["paused"] = paused
+            return paused
+
+        get, set_paused = self._patch_pause(_get_paused, _set_paused)
+        with get, set_paused:
+            with self.assertRaises(TransportError) as ctx:
+                paused_read(object(), lambda: {"ok": True})
+        self.assertEqual(
+            _paused_read_phase(ctx.exception), "restore")
+        self.assertIs(paused_read_entry_paused(ctx.exception), False)
+
+    def test_entry_running_when_restore_set_dies(self):
+        state = {"paused": False}
+        sets = {"n": 0}
+
+        def _set_paused(client, paused, send_space=True):
+            sets["n"] += 1
+            if sets["n"] == 2:
+                raise TransportError(
+                    "connection closed by server while reading "
+                    "8 bytes")
+            state["paused"] = paused
+            return paused
+
+        get, set_paused = self._patch_pause(
+            lambda client: state["paused"], _set_paused)
+        with get, set_paused:
+            with self.assertRaises(TransportError) as ctx:
+                paused_read(object(), lambda: {"ok": True})
+        self.assertEqual(
+            _paused_read_phase(ctx.exception), "restore")
+        self.assertIs(paused_read_entry_paused(ctx.exception), False)
+
+    def test_entry_lookup_walks_causes_and_rejects_non_bool(self):
+        plain = RuntimeError("boom")
+        self.assertIsNone(paused_read_entry_paused(plain))
+        tagged = RuntimeError("boom")
+        tagged._paused_read_entry_paused = True  # type: ignore[attr-defined]
+        self.assertIs(paused_read_entry_paused(tagged), True)
+        bad_tag = RuntimeError("boom")
+        bad_tag._paused_read_entry_paused = 1  # type: ignore[attr-defined]
+        self.assertIsNone(paused_read_entry_paused(bad_tag))
+        bad_tag2 = RuntimeError("boom")
+        bad_tag2._paused_read_entry_paused = "yes"  # type: ignore[attr-defined]
+        self.assertIsNone(paused_read_entry_paused(bad_tag2))
+        wrapped = RuntimeError("outer")
+        cause = RuntimeError("inner")
+        cause._paused_read_entry_paused = False  # type: ignore[attr-defined]
+        wrapped.__cause__ = cause
+        self.assertIs(paused_read_entry_paused(wrapped), False)
 
 
 class TestPausedReadRefusal(unittest.TestCase):

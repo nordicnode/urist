@@ -24,9 +24,11 @@ from dfagent_harness.dialogs import (
     dismiss_current,
     is_blocking,
     is_game_over_textviewer,
+    is_report_textviewer,
     journal_detail,
     resolve_topicmeeting,
     textviewer_capture_detail,
+    textviewer_gate_decision,
 )
 from dfhack_rpc.errors import TransportError
 
@@ -1382,6 +1384,238 @@ def test_is_game_over_textviewer_table():
     ]
     for capture, want in cases:
         assert is_game_over_textviewer(capture) is want, capture
+
+
+def test_is_report_textviewer_table():
+    # Only a positively identified non-game-over screen is a
+    # report popup. A game-over capture is not; a failed or
+    # malformed capture is not; and an ok-but-content-free
+    # capture (no title/page/text) is not — the Lua field reads
+    # fail silently to nil, so such a capture identifies
+    # nothing and the gate must engage instead of ignoring it.
+    cases = [
+        ({"ok": True, "title": "Combat Report",
+          "page_filename": None,
+          "text": "Dastot Thimshurushat, Ghostly Brewer batters "
+                  "Logem Uzolònul, expedition leader."}, True),
+        ({"ok": True, "title": "Help", "page_filename": None,
+          "text": "Press ? for help."}, True),
+        ({"ok": True, "title": "Combat Report",
+          "page_filename": None, "text": ""}, True),
+        ({"ok": True, "title": None, "page_filename": None,
+          "text": "Some report text."}, True),
+        ({"ok": True, "title": None,
+          "page_filename": "data/help/help", "text": ""}, True),
+        ({"ok": True, "title": "  Withered  ",
+          "page_filename": "data/announcement/end3",
+          "text": "The fortress has fallen.", "static_page": True},
+         False),
+        ({"ok": True, "title": "Withered", "page_filename": None,
+          "text": "The fortress has fallen."}, False),
+        ({"ok": False, "reason": "capture failed: boom"}, False),
+        ({"ok": True, "title": None, "page_filename": None,
+          "text": "", "line_count": 0, "static_page": False},
+         False),
+        ({"ok": True, "title": "", "page_filename": None,
+          "text": ""}, False),
+        (None, False),
+        ("not a dict", False),
+        (123, False),
+        ({"ok": True, "title": 123, "page_filename": 456,
+          "text": 789}, False),
+        ({}, False),
+    ]
+    for capture, want in cases:
+        assert is_report_textviewer(capture) is want, capture
+
+
+def test_textviewer_gate_decision_table():
+    # VG-51 follow-up: the gate's decision for one textviewer
+    # sighting, as (capture, capture_error, game_tick, baseline)
+    # -> (decision, reason-substring). Every engage branch names
+    # its inputs; the ignore branch needs a positively identified
+    # report AND an advancing poller tick.
+    report = {"ok": True, "title": "Combat Report",
+              "page_filename": None,
+              "text": "Dastot Thimshurushat, Ghostly Brewer "
+                      "batters Logem Uzolònul, expedition leader."}
+    gameover = {"ok": True, "title": "  Withered  ",
+                "page_filename": "data/announcement/end3",
+                "text": "The fortress has fallen.",
+                "static_page": True}
+    failed = {"ok": False,
+              "reason": ("current screen is not a textviewer: "
+                         "viewscreen_dwarfmodest")}
+    failed_error_only = {"ok": False, "error": "lua boom"}
+    failed_bare = {"ok": False}
+    degenerate = {"ok": True, "title": None, "page_filename": None,
+                  "text": "", "line_count": 0, "static_page": False}
+    cases = [
+        # (capture, error, tick, baseline, decision, reason-substr)
+        (report, None, 100, None, "ignore", "baseline=none"),
+        (report, None, 100, None, "ignore", "poller_tick=100"),
+        (report, None, 110, 100, "ignore", "baseline=100"),
+        (report, None, 100, 100, "engage", "clock stalled"),
+        (report, None, 100, 100, "engage", "baseline=100"),
+        (report, None, 100, 100, "engage", "poller_tick=100"),
+        (report, None, 90, 100, "engage", "clock stalled"),
+        (report, None, 100, "x", "ignore", "baseline=none"),
+        (report, None, 100, True, "ignore", "baseline=none"),
+        (gameover, None, 100, None, "engage", "game-over screen"),
+        (gameover, None, 100, None, "engage", "Withered"),
+        (gameover, None, 100, None, "engage", "end3"),
+        (failed, None, 100, None, "engage", "capture failed"),
+        (failed, None, 100, None, "engage", "not a textviewer"),
+        (failed_error_only, None, 100, None, "engage",
+         "capture failed: lua boom"),
+        (failed_bare, None, 100, None, "engage",
+         "capture failed: unknown reason"),
+        (degenerate, None, 100, None, "engage",
+         "capture unidentified"),
+        (report, None, None, None, "engage", "stale poller tick"),
+        (report, None, True, None, "engage", "stale poller tick"),
+        (report, None, "100", None, "engage", "stale poller tick"),
+        (report, RuntimeError("boom"), 100, None, "engage",
+         "capture raised: boom"),
+        (None, None, 100, None, "engage", "non-dict capture"),
+        ("not a dict", None, 100, None, "engage", "non-dict capture"),
+    ]
+    for capture, err, tick, base, want, substr in cases:
+        got, reason = textviewer_gate_decision(
+            capture, err, tick, base)
+        assert got == want, (capture, err, tick, base, got, reason)
+        assert substr in reason, reason
+    # A raised capture with a long message truncates at 200 chars.
+    _, reason = textviewer_gate_decision(
+        report, RuntimeError("x" * 250), 100, None)
+    assert "… (truncated)" in reason
+    assert "x" * 200 in reason
+    assert "x" * 201 not in reason
+
+
+# -- VG-51 follow-up (item 3): capture failure modes ----------------
+
+def _capture_client(result=None, exc=None):
+    """Stand-in DFHackClient for capture_held_textviewer: returns
+    a canned Lua result verbatim (or raises). Records the code
+    sent, so a test can prove the real Lua helper ran."""
+
+    class _CaptureClient:
+        def __init__(self):
+            self.codes = []
+
+        def run_lua_json(self, code, timeout=None):
+            self.codes.append(code)
+            if exc is not None:
+                raise exc
+            return result
+
+    return _CaptureClient()
+
+
+def test_capture_rpc_failure_returns_ok_false_with_reason():
+    # The connection dies between the focus probe and the
+    # capture: the probe succeeded, the Lua call raises.
+    client = _capture_client(exc=TransportError(
+        "connection closed by server while reading 8 bytes "
+        "(0 received)"))
+    out = capture_held_textviewer(client, "textviewer")
+    assert out["ok"] is False
+    assert "capture failed" in out["reason"]
+    assert "connection closed" in out["reason"]
+    assert client.codes, "the Lua helper must have been attempted"
+
+
+def test_capture_non_dict_lua_return_is_a_failure():
+    client = _capture_client(result=["not", "a", "dict"])
+    out = capture_held_textviewer(client, "textviewer")
+    assert out == {"ok": False,
+                   "reason": "textviewer read returned non-dict"}
+
+
+def test_capture_screen_changed_after_probe_is_a_failure():
+    # The popup closed (or another screen took over) between
+    # the probe and the capture: the Lua read names the
+    # screen it actually found, and the gate engages on it.
+    client = _capture_client(result={
+        "ok": False,
+        "reason": ("current screen is not a textviewer: "
+                   "viewscreen_dwarfmodest")})
+    out = capture_held_textviewer(client, "textviewer")
+    assert out["ok"] is False
+    assert "not a textviewer" in out["reason"]
+    assert "viewscreen_dwarfmodest" in out["reason"]
+
+
+def test_capture_no_viewscreen_is_a_failure():
+    client = _capture_client(result={
+        "ok": False, "reason": "no current viewscreen"})
+    out = capture_held_textviewer(client, "textviewer")
+    assert out["ok"] is False
+    assert "no current viewscreen" in out["reason"]
+
+
+def test_capture_lua_pcall_error_carries_the_error_field():
+    client = _capture_client(result={
+        "ok": False, "error": "lua boom"})
+    out = capture_held_textviewer(client, "textviewer")
+    assert out["ok"] is False
+    assert out.get("error") == "lua boom"
+
+
+def test_capture_non_textviewer_focus_never_touches_the_game():
+    client = _capture_client(result={"ok": True, "text": "x"})
+    out = capture_held_textviewer(client, "dwarfmode/Default")
+    assert out["ok"] is False
+    assert "is not a textviewer" in out["reason"]
+    assert client.codes == []
+
+
+def test_capture_degenerate_ok_capture_is_content_free():
+    # Every Lua field read failed silently (dfh_try -> nil):
+    # the capture is ok True but carries no title, page, or
+    # text — it identifies nothing. The gate must not ignore
+    # it (see test_textviewer_gate_decision_table); the
+    # capture itself is honest about being empty.
+    client = _capture_client(result={
+        "ok": True, "title": None, "page_filename": None,
+        "text": "", "line_count": 0, "static_page": False})
+    out = capture_held_textviewer(client, "textviewer")
+    assert out["ok"] is True
+    assert out["text"] == ""
+    assert out["title"] is None
+    assert is_report_textviewer(out) is False
+
+
+def test_capture_malformed_lua_fields_sanitize_never_raise():
+    client = _capture_client(result={
+        "ok": True, "title": 123, "page_filename": 456,
+        "text": 789, "line_count": True, "static_page": "yes"})
+    out = capture_held_textviewer(client, "textviewer")
+    assert out["ok"] is True
+    assert out["title"] is None
+    assert out["page_filename"] is None
+    assert out["text"] == ""
+    assert out["line_count"] == 0
+    assert out["static_page"] is False
+
+
+def test_capture_report_carries_the_text():
+    # Positive control: a combat-report textviewer returns
+    # its text, and the real Lua helper was sent (it names
+    # the viewscreen type it reads).
+    client = _capture_client(result={
+        "ok": True, "title": "Combat Report",
+        "page_filename": None,
+        "text": "Dastot Thimshurushat, Ghostly Brewer batters "
+                "Logem Uzolònul, expedition leader.",
+        "line_count": 1, "static_page": False})
+    out = capture_held_textviewer(client, "textviewer")
+    assert out["ok"] is True
+    assert "batters Logem" in out["text"]
+    assert out["line_count"] == 1
+    assert "viewscreen_textviewerst" in client.codes[0]
+    assert is_report_textviewer(out) is True
 
 
 class _PhaseStubClient:

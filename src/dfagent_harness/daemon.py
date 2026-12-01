@@ -248,12 +248,13 @@ def format_fort_ended_detail(
 def format_dialog_advance_failure(
         focus: Any, exc: Any, flag: Any, mtime: Any,
         space_fallbacks: Any = None, game_tick: Any = None,
-        last_report: Any = None) -> str:
+        last_report: Any = None, entry_paused: Any = None) -> str:
     """Journal detail for a failed dialogs.advance (VG-36d).
 
     ``focus '<value>': <step>: <exc> flag=<true|false|unknown>
     world.sav mtime=<mtime|absent> [space_fallbacks=<n>]
-    [last_known_tick=<n>] [last_bus_report='<text>']``
+    [last_known_tick=<n>] [entry_paused=<true|false>]
+    [last_bus_report='<text>']``
 
     The step comes from the AdvanceStepError the advance raises
     (``exc.step``, e.g. "is_blocking:tick_after"); an exception
@@ -270,6 +271,14 @@ def format_dialog_advance_failure(
     newest bus report text (the textviewer's text when the
     game-side capture never ran); a non-string or empty value
     omits the segment, a long one is truncated at 200 chars.
+    ``entry_paused`` (VG-51 follow-up) is the paused_read entry
+    pause state stamped on the failure's exception chain (True:
+    the game was paused when the tick read started, so a
+    "restore" death was the comparison read, not a write; False:
+    it was running, so a "restore" death was the restore's
+    SetPauseState write); a non-bool omits the segment (an
+    entry-phase failure carries no entry stamp — the flag read
+    itself died).
 
     Malformed inputs degrade, never raise: a non-string focus
     prints as repr, a non-bool flag reads as unknown, a
@@ -302,6 +311,8 @@ def format_dialog_advance_failure(
         detail += f" space_fallbacks={space_fallbacks}"
     if isinstance(game_tick, int) and not isinstance(game_tick, bool):
         detail += f" last_known_tick={game_tick}"
+    if isinstance(entry_paused, bool):
+        detail += f" entry_paused={str(entry_paused).lower()}"
     if isinstance(last_report, str) and last_report:
         text = last_report
         if len(text) > 200:
@@ -919,6 +930,12 @@ class Daemon:
         # per tick. Cleared when the advance runs on a dialog or
         # the screen becomes playable again.
         self._last_ignored_textviewer_focus: Optional[str] = None
+        # VG-51 follow-up: the dedup key of the last journaled
+        # VG-51 gate decision (focus + decision + reason) — so
+        # the dialog_gate_decision row fires once per distinct
+        # decision, not once per tick. Cleared when the screen
+        # becomes playable again (see _planner_tick).
+        self._last_gate_decision_key: Optional[str] = None
         # VG-43/LP-16: fort-ended terminal state. _fort_ended is
         # True once the detector has fired (one fort_ended
         # journal row, loop stopped); _fort_seen_loaded is True
@@ -1550,33 +1567,53 @@ class Daemon:
             # already exiting, and the LP-17 capture inside
             # dismiss_current then never runs — the text is lost.
             # A game-over screen (static end3 page) goes through
-            # the existing advance/dismiss path; any other
-            # textviewer is a report popup, which the game
-            # advances with up — it is left held while the
-            # poller's clock proves it is advancing, and the
+            # the existing advance/dismiss path; a positively
+            # identified report popup is left held while the
+            # poller's clock reads as advancing, and the
             # advance only engages it if the clock stalls. The
             # capture is read-only (no dismiss, no pause, no
             # keys); a failed capture falls through to the
             # existing path. A stale _game_tick (None) also falls
             # through — the old behaviour — never to a stall.
+            # VG-51 follow-up: the gate's decision is journaled
+            # (dialog_gate_decision, once per distinct decision)
+            # BEFORE the advance can die on it — instance 12 left
+            # no capture row and no engage reason, so the engage
+            # was unknowable. A failed capture is never silent
+            # again. The ignore now requires a positively
+            # identified report (dialogs.is_report_textviewer):
+            # an ok-but-content-free capture is unidentified and
+            # engages. NOTE on the clock test (follow-up finding):
+            # the poller collects only while paused, so
+            # _game_tick freezes whenever the game runs — the
+            # "advancing" test can only pass transiently, and the
+            # stall backstop fires on the 2nd–3rd tick by
+            # construction whether or not the game clock actually
+            # advances (see INTEGRATION-VG51-followup). The gate
+            # is a one-tick grace plus a diagnostic, not a proof
+            # of advancement — the behaviour is unchanged, only
+            # the claim is corrected.
             _ignore_textviewer = False
             _held_capture: Optional[dict] = None
             if isinstance(focus, str) and focus.startswith("textviewer"):
+                _capture_error: Optional[BaseException] = None
                 try:
                     _held_capture = dialogs.capture_held_textviewer(
                         self.client, focus)
-                except Exception:  # noqa: BLE001 - engage as before
+                except Exception as exc:  # noqa: BLE001 - engage as before
                     _held_capture = None
-                if (isinstance(_held_capture, dict)
-                        and _held_capture.get("ok")
-                        and not dialogs.is_game_over_textviewer(
-                            _held_capture)):
-                    _baseline = self._dialog_prev_tick(focus)
-                    if (isinstance(_game_tick, int)
-                            and not isinstance(_game_tick, bool)
-                            and (_baseline is None
-                                 or _game_tick > _baseline)):
-                        _ignore_textviewer = True
+                    _capture_error = exc
+                _gate_baseline = self._dialog_prev_tick(focus)
+                _gate_decision, _gate_reason = (
+                    dialogs.textviewer_gate_decision(
+                        _held_capture, _capture_error, _game_tick,
+                        _gate_baseline))
+                _ignore_textviewer = _gate_decision == "ignore"
+                if self._journal_gate_decision(
+                        focus, _gate_decision, _gate_reason):
+                    print(f"dfh planner: report textviewer gate: "
+                          f"{_gate_decision} — {_gate_reason}",
+                          flush=True)
             try:
                 # R2-5: pass the at-depot caravan (from the
                 # poller's last collect) so a refused trade screen
@@ -1649,7 +1686,8 @@ class Daemon:
                     focus, exc, _flag, _mtime,
                     space_fallbacks=_fallbacks,
                     game_tick=_game_tick,
-                    last_report=self._last_bus_report_text())
+                    last_report=self._last_bus_report_text(),
+                    entry_paused=dialogs.paused_read_entry_paused(exc))
                 print(f"dfh planner: dialog advance failed: {detail}",
                       flush=True)
                 self.journal.log_event("dialog_advance_failed", detail)
@@ -1798,6 +1836,9 @@ class Daemon:
             # stall journals again (the dedup resets here).
             self._last_menu_stalled_focus = None
             self._last_ignored_textviewer_focus = None
+            # VG-51 follow-up: the gate-decision dedup resets
+            # here too, so a new popup episode journals fresh.
+            self._last_gate_decision_key = None
         # No blocking screen: a surfaced liaison meeting is gone
         # (resolved by a human), so the next one journals again.
         self._last_liaison_focus = None
@@ -4000,6 +4041,48 @@ class Daemon:
         print(f"dfh planner: fort ended ({signal}); stopping "
               f"the loop", flush=True)
         self.set_loop_paused(True)
+        return True
+
+    def _journal_gate_decision(self, focus: Any, decision: str,
+                               reason: str) -> bool:
+        """Journal a VG-51 gate decision once per distinct decision
+        (VG-51 follow-up).
+
+        The gate's decision inputs (capture outcome,
+        classification, baseline vs poller tick) used to be
+        invisible: an engage left only the advance's failure row
+        (instance 12), and a failed capture left nothing at all.
+        A ``dialog_gate_decision`` row names the decision (ignore
+        / engage) and the reason, so the next instance is
+        diagnosable from the journal alone. Fires once per
+        distinct decision — the dedup key is the focus + decision
+        + reason, so a repeated tick on the same popup with the
+        same inputs stays silent (one row per decision point,
+        not per tick); a changed input (a new capture reason, a
+        moved tick) journals again. The key clears on a playable
+        screen (see _planner_tick), so a new popup episode
+        journals fresh. Returns True when a row was written.
+        Never raises: a failed journal write must not kill the
+        tick.
+        """
+        if not isinstance(focus, str) or not focus:
+            return False
+        if not isinstance(decision, str) or not decision:
+            return False
+        if not isinstance(reason, str) or not reason:
+            return False
+        key = f"{focus}|{decision}|{reason}"
+        if key == self._last_gate_decision_key:
+            return False
+        detail = (f"textviewer {focus!r} gate: {decision} — {reason}")
+        try:
+            self.journal.log_event("dialog_gate_decision", detail)
+        except Exception:  # noqa: BLE001 - never kill the tick
+            # Journal BEFORE updating state: a failed write leaves
+            # the dedup unset, so the next tick retries the event
+            # instead of silently dropping it.
+            return False
+        self._last_gate_decision_key = key
         return True
 
     def _journal_menu_stalled(self, focus: Any, detail: str) -> None:

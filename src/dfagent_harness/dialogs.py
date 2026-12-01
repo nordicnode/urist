@@ -44,7 +44,7 @@ evidence; anything outside it is refused.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from dfhack_rpc import DFHackClient
 
@@ -84,26 +84,56 @@ def _guarded(step: str, fn, *args, **kwargs):
         raise AdvanceStepError(step, exc) from exc
 
 
-def _paused_read_phase(exc: BaseException) -> Optional[str]:
-    """The paused_read phase stamped on an exception (VG-51).
+def _paused_read_stamp(exc: BaseException, name: str,
+                       ok: Callable[[Any], bool]) -> Any:
+    """The paused_read stamp ``name`` on an exception (VG-51).
 
     Walks the ``__cause__`` chain (the stamp sits on the
     underlying error, one or two levels down from the
-    AdvanceStepError that surfaces it) and returns "entry",
-    "pause", "read" or "restore", or None when no phase was
-    stamped. A non-string stamp is ignored — the stamp is
+    AdvanceStepError that surfaces it) and returns the first
+    stamp that passes ``ok``, or None when none does. A bad
+    stamp on one level does not stop the walk — the stamp is
     advisory, never trusted blindly.
     """
     seen = exc
     for _ in range(4):
-        phase = getattr(seen, "_paused_read_phase", None)
-        if isinstance(phase, str) and phase:
-            return phase
+        stamp = getattr(seen, name, None)
+        if ok(stamp):
+            return stamp
         cause = getattr(seen, "__cause__", None)
         if cause is None or cause is seen:
             return None
         seen = cause
     return None
+
+
+def _paused_read_phase(exc: BaseException) -> Optional[str]:
+    """The paused_read phase stamped on an exception (VG-51).
+
+    Returns "entry", "pause", "read" or "restore", or None when
+    no phase was stamped. A non-string stamp is ignored — the
+    stamp is advisory, never trusted blindly.
+    """
+    return _paused_read_stamp(
+        exc, "_paused_read_phase",
+        lambda v: isinstance(v, str) and bool(v))
+
+
+def paused_read_entry_paused(exc: BaseException) -> Optional[bool]:
+    """The paused_read entry pause state stamped on an exception
+    (VG-51 follow-up).
+
+    True when the game was paused at the read's entry (so a
+    "restore" death was the comparison read — the restore wrote
+    nothing, the connection was already dead), False when it was
+    running (so a "restore" death was the restore's SetPauseState
+    write), None when unstamped (an entry-phase failure: the
+    flag read itself died) or stamped with a non-bool. Never
+    raises.
+    """
+    return _paused_read_stamp(
+        exc, "_paused_read_entry_paused",
+        lambda v: isinstance(v, bool))
 
 
 # -- allowlist -----------------------------------------------------------
@@ -477,6 +507,100 @@ def is_game_over_textviewer(capture: Any) -> bool:
     if isinstance(title, str) and title.strip() == "Withered":
         return True
     return False
+
+
+def is_report_textviewer(capture: Any) -> bool:
+    """Is a captured textviewer a positively identified report
+    popup? (VG-51 follow-up.)
+
+    True only when the capture is ok, is NOT the game-over
+    screen (see :func:`is_game_over_textviewer`), and carries
+    some content — a non-empty title, page_filename, or text.
+    A capture that is ok but content-free (all three
+    absent/empty) identifies nothing: the Lua field reads
+    (``dfh_try``) fail silently to nil, so a Withered screen
+    whose title/page reads failed would look exactly like
+    this — and an unidentified screen is never ignored (the
+    VG-51 rule), so the caller engages instead. A combat-report
+    popup always carries its report text; a help textviewer
+    carries its text; a positively identified fall page is
+    game-over, not a report. The classifier is pure (no RPC),
+    so it is safe to call on any value.
+    """
+    if not isinstance(capture, dict):
+        return False
+    if not capture.get("ok"):
+        return False
+    if is_game_over_textviewer(capture):
+        return False
+    for key in ("title", "page_filename", "text"):
+        val = capture.get(key)
+        if isinstance(val, str) and val:
+            return True
+    return False
+
+
+def textviewer_gate_decision(capture: Any, capture_error: Any,
+                             game_tick: Any,
+                             baseline: Any) -> tuple[str, str]:
+    """The VG-51 gate's decision for one textviewer sighting
+    (VG-51 follow-up). Pure: no RPC, safe to call on any values.
+
+    Returns ``("ignore", reason)`` when the capture positively
+    identifies a report popup (:func:`is_report_textviewer`)
+    and the poller's clock is advancing with it up (no baseline
+    — a first sighting — or the poller tick past the baseline),
+    and ``("engage", reason)`` otherwise. The reason names the
+    decision inputs, so the daemon can journal it before the
+    advance can die on it: a raised capture, a failed capture
+    (with its reason), a game-over screen (with its title/page),
+    a content-free capture (unidentified), a stale poller tick,
+    or a stalled clock (baseline vs poller tick). A non-dict
+    capture, a non-int game tick, and a non-int baseline all
+    degrade to the engage side — an unidentified screen is
+    never ignored.
+    """
+    if capture_error is not None:
+        try:
+            why = str(capture_error)
+        except Exception:  # noqa: BLE001 - repr fallback
+            why = repr(capture_error)
+        if len(why) > 200:
+            why = why[:200] + "… (truncated)"
+        return ("engage", f"capture raised: {why}")
+    if not isinstance(capture, dict):
+        return ("engage", "capture unreadable (non-dict capture)")
+    if not capture.get("ok"):
+        reason = capture.get("reason")
+        if not isinstance(reason, str) or not reason:
+            reason = capture.get("error")
+        if not isinstance(reason, str) or not reason:
+            reason = "unknown reason"
+        if len(reason) > 200:
+            reason = reason[:200] + "… (truncated)"
+        return ("engage", f"capture failed: {reason}")
+    if is_game_over_textviewer(capture):
+        title = capture.get("title")
+        title_s = title if isinstance(title, str) else "?"
+        page = capture.get("page_filename")
+        page_s = page if isinstance(page, str) else "?"
+        return ("engage",
+                f"game-over screen: title={title_s!r} page={page_s!r}")
+    if not is_report_textviewer(capture):
+        return ("engage",
+                "capture unidentified: no title/page/text")
+    if isinstance(game_tick, bool) or not isinstance(game_tick, int):
+        return ("engage", f"stale poller tick: {game_tick!r}")
+    base = (baseline if isinstance(baseline, int)
+            and not isinstance(baseline, bool) else None)
+    if base is not None and game_tick <= base:
+        return ("engage",
+                f"clock stalled: baseline={base} "
+                f"poller_tick={game_tick}")
+    base_s = base if base is not None else "none"
+    return ("ignore",
+            "report textviewer held; clock advancing with it up; "
+            f"baseline={base_s} poller_tick={game_tick}")
 
 
 def journal_detail(audit: dict[str, Any]) -> str:

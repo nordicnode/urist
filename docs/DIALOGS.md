@@ -113,6 +113,30 @@ Wired in:
   path, never to a stall). The HTTP advance endpoint does NOT get
   this gate: it calls `dialogs.advance` directly, so a report popup
   advanced that way is still dismissed, not ignored.
+  VG-51 follow-up: the gate's decision is journalled
+  (`dialog_gate_decision`, once per distinct decision — focus +
+  decision + reason) BEFORE the advance can die on it, so the
+  next instance names why it engaged (capture failed + reason,
+  game-over classification, clock stalled with baseline vs
+  poller tick, stale tick). A failed capture is never silent
+  again — including a capture that RAISES (previously swallowed
+  to None). The ignore now requires a positively identified
+  report (`dialogs.is_report_textviewer`: ok, not game-over,
+  and carrying a non-empty title, page, or text); an ok-but-
+  content-free capture is unidentified and engages. A failed
+  `dialog_advance_failed` row also carries `entry_paused=`
+  (the paused_read entry pause state: True means a "restore"
+  death was the comparison read, False means it was the
+  restore's SetPauseState write). CORRECTION to the VG-51
+  premise (follow-up finding): the poller collects only while
+  paused, so its tick freezes whenever the game runs — the
+  "advancing" test can only pass transiently, and the stall
+  backstop fires on the 2nd–3rd tick by construction whether
+  or not the game clock actually advances. The gate is a
+  one-tick grace plus a diagnostic, not a proof of advancement;
+  see docs/integrations/INTEGRATION-VG51-followup.md for the
+  force-pause clock semantics, the recommendation (no behaviour
+  change), and the open live probe.
   This replaces the `DIALOG_KEYS` keystroke path entirely.
 - **HTTP** (`POST /v1/control/advance`): runs the advance check on
   the daemon's client and returns the result dict; cleared/refused

@@ -1016,9 +1016,12 @@ def _decision_outcome(decision: dict[str, Any]) -> str:
     if isinstance(outcome, str) and outcome.strip():
         return outcome.strip()
     ok = decision.get("ok")
-    if ok is True:
+    # The journal stores ok as INTEGER 1/0 (log_decision writes
+    # `1 if ok else 0`; sqlite3 returns int, never bool), so the
+    # flag test must accept ints as well as bools.
+    if ok is True or ok == 1:
         return "ok"
-    if ok is False:
+    if ok is False or ok == 0:
         return "failed"
     return "unknown"
 

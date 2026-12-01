@@ -1071,12 +1071,17 @@ class TestHistoryAndEventsWiring(unittest.TestCase):
         self.assertNotIn("build a Still", history)
 
     def test_history_ok_flag_without_result(self):
+        # The journal stores ok as INTEGER 1/0 (log_decision
+        # writes `1 if ok else 0`; sqlite3 returns int, never
+        # bool), so the flag-only path must be tested in the
+        # shape the producer actually emits — not the bool
+        # shape the first version of this test used.
         snap = assemble(
             _state(), store=None,
             decisions=[{"decision": "queue brew x5",
-                        "action": "queue_job", "ok": True},
+                        "action": "queue_job", "ok": 1},
                        {"decision": "build a farm plot",
-                        "action": "build_farm_plot", "ok": False}])
+                        "action": "build_farm_plot", "ok": 0}])
         history = snap["sections"]["history"]
         self.assertIn("queue brew x5: ok", history)
         self.assertIn("build a farm plot: failed", history)

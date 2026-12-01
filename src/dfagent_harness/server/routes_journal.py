@@ -7,6 +7,71 @@ from .context import ServerContext
 from .helpers import _error, _json, _req_int
 
 
+#: The ok filter's accepted spellings (route-level coercion; the
+#: Journal takes a real bool).
+_OK_TRUE = ("true", "1")
+_OK_FALSE = ("false", "0")
+
+
+def _coerce_ok(raw: Optional[str]) -> Optional[bool]:
+    """Coerce the ?ok= query value to a bool, or raise ValueError
+    (a 400) for anything else. None means "no ok filter"."""
+    if raw is None:
+        return None
+    lowered = raw.strip().lower()
+    if lowered in _OK_TRUE:
+        return True
+    if lowered in _OK_FALSE:
+        return False
+    raise ValueError(f"bad ok: {raw!r} (want true/false)")
+
+
+def decisions(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
+    # Decision-log step 2: the filtered read API for the window.
+    # Pure SQLite read on the HTTP thread (Journal is locked, T2a);
+    # newest first, cap 1000 like /v1/journal. Malformed filters
+    # are 400s with the validation message, never 500s.
+    if ctx.daemon is None:
+        _error(handler, 503, "GAME_NOT_RUNNING",
+               "daemon journal is not available in this mode")
+        return
+    try:
+        tick_start_raw = query.get("tick_start", [None])[0]
+        tick_start = _req_int(tick_start_raw, "tick_start") \
+            if tick_start_raw is not None else None
+        tick_end_raw = query.get("tick_end", [None])[0]
+        tick_end = _req_int(tick_end_raw, "tick_end") \
+            if tick_end_raw is not None else None
+        if tick_start is not None and tick_start < 0:
+            raise ValueError("bad tick_start: negative tick")
+        if tick_end is not None and tick_end < 0:
+            raise ValueError("bad tick_end: negative tick")
+        limit_raw = query.get("limit", [None])[0]
+        limit = _req_int(limit_raw, "limit") \
+            if limit_raw is not None else 100
+        if limit < 1:
+            raise ValueError(f"bad limit: {limit} is below 1")
+        limit = min(limit, 1000)
+        before_raw = query.get("before_id", [None])[0]
+        before_id = _req_int(before_raw, "before_id") \
+            if before_raw is not None else None
+        if before_id is not None and before_id < 0:
+            raise ValueError("bad before_id: negative id")
+        domain = query.get("domain", [None])[0]
+        ok = _coerce_ok(query.get("ok", [None])[0])
+        rows = ctx.daemon.journal.decisions_query(
+            tick_start=tick_start, tick_end=tick_end, domain=domain,
+            ok=ok, limit=limit, before_id=before_id)
+        total = ctx.daemon.journal.decision_count(
+            tick_start=tick_start, tick_end=tick_end, domain=domain,
+            ok=ok)
+    except ValueError as exc:
+        _error(handler, 400, "BAD_REQUEST", str(exc))
+        return
+    _json(handler, 200, {"decisions": rows, "count": len(rows),
+                      "total": total})
+
+
 def journal(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
     if ctx.daemon is None:
         _error(handler, 503, "GAME_NOT_RUNNING",
@@ -70,6 +135,27 @@ def history_read(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dic
         _error(handler, 400, "BAD_REQUEST", str(exc))
         return
     _json(handler, 200, {"records": records, "count": len(records)})
+
+def decisions_html(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
+    # Serve the generated decisions.html as a page, same shape as
+    # diary_html (decision-log step 3). The file is regenerated
+    # after each planner tick's journal flush; a missing file
+    # means no decision has been journalled yet.
+    from ..daemon import default_state_dir
+    from ..decisions import decisions_html_path
+    state_dir = ctx.daemon.state_dir if ctx.daemon is not None \
+        else default_state_dir()
+    html_path = decisions_html_path(state_dir)
+    if not html_path.exists():
+        _error(handler, 404, "NOT_FOUND",
+               "no decisions yet — the fort has not decided anything")
+        return
+    body = html_path.read_bytes()
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/html; charset=utf-8")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
 
 def diary_html(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
     # Serve the generated diary.html as a page.

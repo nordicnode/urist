@@ -28,6 +28,7 @@ deferred), trade (no caravan on this fort yet), metal industry
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import sqlite3
@@ -2130,6 +2131,19 @@ def decide(state: dict[str, Any],
 # Journal (SQLite): every decision + outcome, queryable by the daemon
 # ----------------------------------------------------------------------
 
+def _locked(fn):
+    """Run a Journal method under the instance lock (the planner
+    thread writes while the HTTP threads read — GLM T2a, fixed by
+    decision-log step 2; the same pattern as Store._locked)."""
+
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+
+    return wrapper
+
+
 class Journal:
     """Append-only SQLite journal for planner decisions and daemon
     events. One file in the daemon state dir (``journal.db``)."""
@@ -2174,11 +2188,13 @@ class Journal:
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._db = sqlite3.connect(str(self.path), check_same_thread=False)
         self._db.executescript(self.SCHEMA)
         self._db.commit()
         self._migrate()
 
+    @_locked
     def _migrate(self) -> None:
         """Bring a pre-step-1 journal.db up to the current schema.
 
@@ -2204,12 +2220,21 @@ class Journal:
         self._db.commit()
 
     _DECISION_COLUMNS = (
-        "at, tick, year, priority, domain, decision, reason, action, "
-        "goal_key, ok, result, took_ms, kwargs, status")
+        "id, at, tick, year, priority, domain, decision, reason, "
+        "action, goal_key, ok, result, took_ms, kwargs, status")
     _DECISION_KEYS = (
-        "at", "tick", "year", "priority", "domain", "decision",
+        "id", "at", "tick", "year", "priority", "domain", "decision",
         "reason", "action", "goal_key", "ok", "result", "took_ms",
         "kwargs", "status")
+
+    #: The domains decide() can assign (design §1.2). The read API
+    #: rejects anything else as a 400 rather than serving an empty
+    #: list for a typo.
+    DECISION_DOMAINS = ("threat", "needs", "nobles", "production",
+                        "expansion")
+
+    #: Hard cap on the read API's limit, like /v1/journal's.
+    DECISIONS_MAX_LIMIT = 1000
 
     @staticmethod
     def _kwargs_from_db(raw: Any) -> Optional[dict[str, Any]]:
@@ -2233,6 +2258,7 @@ class Journal:
             out.append(d)
         return out
 
+    @_locked
     def log_decision(self, decision: Decision, tick: Optional[int],
                      year: Optional[int], ok: Optional[bool] = None,
                      result: Optional[str] = None,
@@ -2265,6 +2291,7 @@ class Journal:
         self._db.commit()
         return cur.lastrowid
 
+    @_locked
     def log_event(self, kind: str, detail: str = "",
                   tick: Optional[int] = None) -> int:
         cur = self._db.execute(
@@ -2274,6 +2301,7 @@ class Journal:
         self._db.commit()
         return cur.lastrowid
 
+    @_locked
     def refuted_deaths(self) -> dict[tuple[int, int], int]:
         """The durable death refutations this journal holds:
         ``(unit_id, death_tick) -> sample_tick`` for every
@@ -2308,12 +2336,14 @@ class Journal:
                            refuted.sample_tick)
         return out
 
+    @_locked
     def recent_decisions(self, limit: int = 100) -> list[dict[str, Any]]:
         rows = self._db.execute(
             "SELECT " + self._DECISION_COLUMNS + " FROM decisions "
             "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return self._decisions_from_rows(rows)
 
+    @_locked
     def decisions_in_range(self, tick_start: int,
                            tick_end: int) -> list[dict[str, Any]]:
         """Decisions whose tick falls in [tick_start, tick_end],
@@ -2326,6 +2356,7 @@ class Journal:
             (tick_start, tick_end)).fetchall()
         return self._decisions_from_rows(rows)
 
+    @_locked
     def recent_events(self, limit: int = 100) -> list[dict[str, Any]]:
         rows = self._db.execute(
             "SELECT at, tick, kind, detail FROM daemon_events "
@@ -2333,13 +2364,135 @@ class Journal:
         keys = ("at", "tick", "kind", "detail")
         return [dict(zip(keys, r)) for r in rows]
 
+    @_locked
     def decision_counts(self) -> dict[str, int]:
         rows = self._db.execute(
             "SELECT domain, COUNT(*) FROM decisions GROUP BY domain"
             ).fetchall()
         return {d: n for d, n in rows}
 
+    @staticmethod
+    def _decision_filter(tick_start: Optional[int],
+                         tick_end: Optional[int],
+                         domain: Optional[str],
+                         ok: Optional[bool],
+                         before_id: Optional[int] = None
+                         ) -> tuple[str, list[Any]]:
+        """Shared WHERE clause for decisions_query / decision_count.
+
+        Validates the filter values (they come from the HTTP query
+        string, untrusted): a bad value raises ValueError, which
+        the route maps to a 400 — never a 500, never a guessed
+        filter. ``ok`` is a real bool here (the route coerces the
+        "true"/"false" string first); an int 1/0 is rejected so a
+        caller cannot smuggle a different type through.
+        """
+        where: list[str] = []
+        params: list[Any] = []
+        if tick_start is not None:
+            if isinstance(tick_start, bool) or not isinstance(
+                    tick_start, int) or tick_start < 0:
+                raise ValueError(
+                    f"bad tick_start: {tick_start!r} is not a "
+                    "non-negative integer")
+            where.append("tick >= ?")
+            params.append(tick_start)
+        if tick_end is not None:
+            if isinstance(tick_end, bool) or not isinstance(
+                    tick_end, int) or tick_end < 0:
+                raise ValueError(
+                    f"bad tick_end: {tick_end!r} is not a "
+                    "non-negative integer")
+            where.append("tick <= ?")
+            params.append(tick_end)
+        if (tick_start is not None and tick_end is not None
+                and tick_start > tick_end):
+            raise ValueError(
+                f"bad tick range: tick_start {tick_start} is after "
+                f"tick_end {tick_end}")
+        if domain is not None:
+            if domain not in Journal.DECISION_DOMAINS:
+                raise ValueError(
+                    f"bad domain: {domain!r} (want one of "
+                    f"{', '.join(Journal.DECISION_DOMAINS)})")
+            where.append("domain = ?")
+            params.append(domain)
+        if ok is not None:
+            if not isinstance(ok, bool):
+                raise ValueError(
+                    f"bad ok: {ok!r} is not a boolean")
+            where.append("ok = ?")
+            params.append(1 if ok else 0)
+        if before_id is not None:
+            if isinstance(before_id, bool) or not isinstance(
+                    before_id, int) or before_id < 0:
+                raise ValueError(
+                    f"bad before_id: {before_id!r} is not a "
+                    "non-negative integer")
+            where.append("id < ?")
+            params.append(before_id)
+        return (" WHERE " + " AND ".join(where)) if where else "", params
+
+    @_locked
+    def decisions_query(self, tick_start: Optional[int] = None,
+                        tick_end: Optional[int] = None,
+                        domain: Optional[str] = None,
+                        ok: Optional[bool] = None,
+                        limit: int = 100,
+                        before_id: Optional[int] = None
+                        ) -> list[dict[str, Any]]:
+        """Filtered decisions, newest first. The read API behind
+        GET /v1/decisions (decision-log step 2). ``limit`` is
+        clamped to DECISIONS_MAX_LIMIT (1000, like /v1/journal);
+        a non-int limit or one below 1 raises ValueError."""
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError(
+                f"bad limit: {limit!r} is not an integer")
+        if limit < 1:
+            raise ValueError(f"bad limit: {limit} is below 1")
+        limit = min(limit, self.DECISIONS_MAX_LIMIT)
+        clause, params = self._decision_filter(
+            tick_start, tick_end, domain, ok, before_id)
+        rows = self._db.execute(
+            "SELECT " + self._DECISION_COLUMNS + " FROM decisions"
+            + clause + " ORDER BY id DESC LIMIT ?",
+            (*params, limit)).fetchall()
+        return self._decisions_from_rows(rows)
+
+    @_locked
+    def decision_count(self, tick_start: Optional[int] = None,
+                       tick_end: Optional[int] = None,
+                       domain: Optional[str] = None,
+                       ok: Optional[bool] = None) -> int:
+        """How many decisions match the filters (no limit, no
+        cursor) — the ``total`` the read API reports beside the
+        page it returns."""
+        clause, params = self._decision_filter(
+            tick_start, tick_end, domain, ok)
+        row = self._db.execute(
+            "SELECT COUNT(*) FROM decisions" + clause,
+            params).fetchone()
+        return row[0] if row else 0
+
+    @_locked
+    def decision_total(self) -> int:
+        """Total decisions in the journal, unfiltered — the N in
+        the window's "showing latest 500 of N" line."""
+        row = self._db.execute(
+            "SELECT COUNT(*) FROM decisions").fetchone()
+        return row[0] if row else 0
+
+    @_locked
+    def latest_decision_id(self) -> Optional[int]:
+        """The highest decision id, or None when the journal is
+        empty. The daemon's per-tick refresh check: one indexed
+        query, so a tick that journalled nothing skips the render."""
+        row = self._db.execute(
+            "SELECT MAX(id) FROM decisions").fetchone()
+        return row[0] if row and row[0] is not None else None
+
     # -- goals -----------------------------------------------------------
+    @_locked
     def create_goal(self, name: str, expression: str, task: str,
                     priority: int = 5) -> int:
         cur = self._db.execute(
@@ -2349,6 +2502,7 @@ class Journal:
         self._db.commit()
         return cur.lastrowid
 
+    @_locked
     def list_goals(self) -> list[dict[str, Any]]:
         rows = self._db.execute(
             "SELECT id, name, expression, task, priority, created_at, "
@@ -2357,6 +2511,7 @@ class Journal:
                 "created_at", "done")
         return [dict(zip(keys, r)) for r in rows]
 
+    @_locked
     def get_goal(self, goal_id: int) -> Optional[dict[str, Any]]:
         row = self._db.execute(
             "SELECT id, name, expression, task, priority, created_at, "
@@ -2367,12 +2522,14 @@ class Journal:
                 "created_at", "done")
         return dict(zip(keys, row))
 
+    @_locked
     def mark_goal_done(self, goal_id: int) -> bool:
         cur = self._db.execute(
             "UPDATE goals SET done = 1 WHERE id = ?", (goal_id,))
         self._db.commit()
         return cur.rowcount > 0
 
+    @_locked
     def delete_goal(self, goal_id: int) -> bool:
         cur = self._db.execute(
             "DELETE FROM goals WHERE id = ?", (goal_id,))
@@ -2380,7 +2537,8 @@ class Journal:
         return cur.rowcount > 0
 
     def close(self) -> None:
-        self._db.close()
+        with self._lock:
+            self._db.close()
 
 
 # ----------------------------------------------------------------------

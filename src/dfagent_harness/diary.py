@@ -3914,7 +3914,7 @@ def render_html(md_path: str | Path, html_path: str | Path,
   <div class="bar">
     <span>Diary of <b>{html.escape(fort)}</b></span>
     <span id="bar-date"></span>
-    <span><a href="#" id="jump-latest" style="color: var(--accent)">latest</a></span>
+    <span><a href="decisions.html" style="color: var(--accent)">Decisions</a> &middot; <a href="#" id="jump-latest" style="color: var(--accent)">latest</a></span>
   </div>
   <div class="cols">
     <div class="index"><h2>Entries</h2><div id="index"></div></div>

@@ -2119,3 +2119,289 @@ empty) and re-tested. No issues remaining.
 - Ruff: `ruff check` clean on the new files (see final report).
 - Live proof: **not done, not claimed** — this track is
   offline-only by design; §4 is the coordinator's bar.
+
+---
+
+# INTEGRATION — Decision-log window, Steps 2 + 3: thread safety, read API, the window
+
+Branch: `track/decision-log-window`, from HEAD `def7232`.
+Worktree: `/home/hatch/workspace/df-agent-harness-worktrees/decision-log-window`.
+Offline-only track: no daemon, no live game, no RPC, no live tests,
+no M1 driver runs (diary writing is off — the POST diary route is
+unguarded). No push; the coordinator merges and owns the live proof.
+
+Design: `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/decision-log-window-design.md`, section 5, Steps 2 and 3.
+Steps 1 (recording) and 4 (M1 recording) are already merged and are
+not redone here. Steps 5–7 are deliberately NOT built (M1 view needs
+M1 runs, blocked while diary writing is off; benchmark linkage and
+live refresh + auth need Mikey's approval — step 7's auth decision
+is his).
+
+## 1. What changed
+
+### Step 2 — Journal thread safety (GLM T2a) + GET /v1/decisions
+
+**`src/dfagent_harness/planner.py` (Journal only).**
+
+- `_locked` decorator copied from `Store` (`store.py:192`): every
+  Journal method that touches the shared SQLite connection now
+  runs under an instance `threading.RLock` (`log_decision`,
+  `log_event`, `refuted_deaths`, `recent_decisions`,
+  `decisions_in_range`, `recent_events`, `decision_counts`, all
+  goals methods, `_migrate`, `close`). This IS the GLM T2a fix —
+  the planner thread writes while HTTP threads read, and the
+  window widens that exposure (more reads, more often).
+- Decision dicts now carry `id` (added to `_DECISION_COLUMNS` /
+  `_DECISION_KEYS`, first column). Additive only: every consumer
+  reads keys by name (`diary.py` feed, daemon season records,
+  snapshot history, MCP journal tool).
+- `decisions_query(tick_start, tick_end, domain, ok, limit,
+  before_id)` — filtered decisions, newest first, cap 1000 (like
+  `/v1/journal`); `decision_count(...)` — the matching total
+  without limit/cursor; `decision_total()` and
+  `latest_decision_id()` for the window and the refresh check.
+  Filters share `_decision_filter`, which validates every value
+  and raises `ValueError` on a bad one (non-int / negative ticks,
+  limit below 1, unknown domain, non-bool `ok`, negative
+  `before_id`, start after end) — the route maps it to a 400.
+  `DECISION_DOMAINS` is the five domains `decide()` assigns.
+
+**`src/dfagent_harness/server/routes_journal.py` + `handler.py`.**
+
+- `GET /v1/decisions?tick_start&tick_end&domain&ok&limit&before_id`
+  (`decisions()`): 503 with no daemon; 400s for every malformed
+  filter (the malformed-input table is tested through the live
+  in-process server); 200 with `{"decisions": [...], "count": N,
+  "total": M}` — `total` is the filtered count, not the page size.
+  `ok` accepts `true/false/1/0` (case-insensitive); `limit`
+  defaults to 100 and clamps to 1000. A pure SQLite read on the
+  HTTP thread; it never calls `observe.collect` or any RPC.
+- `GET /v1/decisions.html` (`decisions_html()`): serves the
+  generated file, same shape as `diary_html`; 404 when no decision
+  has been journalled yet.
+
+### Step 3 — The window v1: generated decisions.html, file-opened
+
+**New `src/dfagent_harness/decisions.py`.**
+
+- `render_decisions_html(journal, html_path, fort_name="")` —
+  same shape as `diary.py:3838 render_html`: one self-contained
+  file, inline styling from the diary's `DF_PALETTE`, the latest
+  500 decisions embedded as JSON with the same `</` escaping
+  (diary.py:3773), a small script for navigation. `decisions_html_path(state_dir)` is the state-dir path.
+- Every row carries the decider label **"rule planner"** (design
+  Rule 0 — there is no LLM in the live loop, and a live row must
+  never say the LLM decided). A pass reads **"reported ok"**,
+  never "verified passed" (design §1.2). An empty reason reads
+  **"no reason given"** — the window never generates a reason
+  (design §4.4). A pre-step-1 row (status NULL) reads **"not
+  recorded"** with outcome "unknown".
+- Bounded to the latest 500, with a freshness stamp ("through
+  tick N · generated …") and a "showing latest 500 of N" /
+  "showing all N" line — a stale or truncated view is always
+  labelled, never silent.
+- Navigation: by day (index with per-day counts + failed counts,
+  prev/next day, jump-to-latest), by domain (filter chips), by
+  outcome (all / ok / failed / deferred / blocked / backoff /
+  logged / unknown), text search over decision + reason + result
+  (client-side, over the embedded JSON), pending view
+  (deferred + blocked + backoff — the throughput design's pending
+  queue surfaced to the player). The page opens on the latest day,
+  latest decisions first.
+- The spectator GUI's Decisions tab IS this window (same surface,
+  same `/v1/decisions` route — not a second surface).
+
+**`src/dfagent_harness/diary.py`** — the diary reader's bar gains
+a `Decisions` link (`decisions.html`, relative path — both files
+sit in the same state dir); the decisions page links back to
+`diary.html`.
+
+**`src/dfagent_harness/daemon.py`** — `_planner_tick` calls
+`_refresh_decisions_html(state)` after the "tick done" print and
+before the unpause: regeneration after each tick's journal flush.
+The refresh is gated on `Journal.latest_decision_id()` (one
+indexed `MAX(id)` query), so a tick that journalled nothing costs
+~nothing and the file is untouched; the max id is recorded only
+after a successful render, so a failed render retries next tick.
+Best-effort throughout: a render failure is printed, never raised
+— the page is a view, not state, and the tick is already done.
+The call sits after the print, so the render is outside the
+`tick_ms` timed span.
+
+**`docs/PROTOCOL.md`** — `/v1/decisions`, `/v1/decisions.html`
+(and the previously undocumented `/v1/diary.html`) added to the
+route table.
+
+## 2. Design decisions recorded
+
+- **Regeneration on the tick thread, after the print.** The design
+  (§2.1) floated an HTTP-thread render / background refresh; the
+  brief for this step says "regeneration after each tick's journal
+  flush", so the tick tail does it — gated to changed journals
+  only, and outside the timed span, so the proof bar (tick_ms
+  unchanged within noise) is measurable rather than assumed. The
+  render at current sizes is a 500-row SQLite read + one file
+  write (milliseconds against a ~3 s tick).
+- **No live polling, no auth change (step 7, not this step).** The
+  page is file-opened like the diary reader (design §2.1 option
+  (a)); the HTTP copy is served behind the same bearer token as
+  every other route. If Mikey approves option (b) later, the link
+  becomes an `http://` URL and step 7 adds the poll.
+- **No score column.** Live mode has no score at all (design
+  §3.4) — the window shows decisions and effects only. Benchmark
+  linkage ("contributed to" / "coincided with") is step 6, not
+  this step; no row claims a point value.
+- **`total` counts the filtered set, not the page.** The route's
+  `total` is the count matching tick/domain/ok (ignoring limit
+  and `before_id`), so a filtered view can say "showing 2 of 47".
+- **Empty `?domain=` is no filter.** `parse_qs` drops blank values,
+  so `?domain=` arrives as absent — the same semantics as every
+  other route on this server, not a special case.
+- **No pruning in this step.** Deferred rows grow the journal
+  ~5–10× faster (design §4.1, step 1's note); the GLM pattern-5
+  pruning conversation is still owed, alongside — not inside —
+  this step.
+
+## 3. Files touched
+
+- `src/dfagent_harness/planner.py` — Journal `_locked`,
+  `decisions_query` / `decision_count` / `decision_total` /
+  `latest_decision_id`, `id` in decision dicts.
+- `src/dfagent_harness/decisions.py` — new: `render_decisions_html`,
+  `decisions_html_path`, row normalisation (`_row_view`, `_outcome`).
+- `src/dfagent_harness/server/routes_journal.py` — `decisions()`,
+  `decisions_html()` (+ `_coerce_ok`).
+- `src/dfagent_harness/server/handler.py` — route registration.
+- `src/dfagent_harness/daemon.py` — `_refresh_decisions_html` +
+  tick-tail call + `_decisions_html_max_id` state.
+- `src/dfagent_harness/diary.py` — Decisions link in the reader bar.
+- `docs/PROTOCOL.md` — route table rows.
+- `tests/test_decisions.py` — new, 14 tests + 17 subtests.
+- `tests/test_server.py` — `TestDecisionsRoute`, 7 tests + 14 subtests.
+- This file.
+
+## 4. Live-proof bar (coordinator — runs on the VM, NOT on Mikey's machine)
+
+The live stack is on the VM at `http://127.0.0.1:8765` (Mikey's
+machine is asleep; the stack moved back to the VM 2026-12-01).
+Diary writing is OFF, so no M1 driver runs — live proof is the
+live loop only.
+
+- [ ] **Route matches the journal.** `GET /v1/decisions`
+  (with the bearer token) returns the same rows as a direct
+  sqlite query on the daemon's `journal.db` (`SELECT ... ORDER BY
+  id DESC`), and a planner tick running concurrently does not
+  error. Suggested check: `curl` the route, then
+  `sqlite3 ~/.config/df-agent-harness/journal.db "SELECT id, tick,
+  domain, decision, status FROM decisions ORDER BY id DESC LIMIT 20"`.
+- [ ] **Latest live decisions are present** in `decisions.html`
+  (state dir, or `GET /v1/decisions.html`) with reasons,
+  outcomes, and statuses; every row labelled "rule planner"; no
+  row shows an invented reason (a row with no recorded reason
+  reads "no reason given").
+- [ ] **Pending view.** A deferred decision from step 1 appears
+  in the pending view (deferred / blocked / backoff filter).
+  NOTE: the live loop currently has ZERO deferred rows —
+  `decide()` returns at most 1 executable per tick so the
+  2-action cap is never hit — so this bar may have to wait for a
+  deferred row to exist. Do NOT invent one; if none exists yet,
+  record that and leave the bar open.
+- [ ] **tick_ms unchanged within noise.** Compare the `tick_ms` on
+  the "tick done" line before and after this deploy (same fort,
+  same load). The render runs after the print, outside the timed
+  span; a tick that journals nothing skips the render entirely.
+  If tick_ms moves, the refresh is the first suspect — the gate
+  is the `MAX(id)` check, the render is the second.
+- [ ] **Diary link.** The regenerated `diary.html` bar shows the
+  Decisions link, and it opens `decisions.html` from the same
+  state dir.
+
+## 5. Tests
+
+New, in `tests/test_decisions.py`:
+
+- `TestJournalLocked` (1): 3 writer + 3 reader threads hammering
+  one Journal — no error, no lost write (90 rows).
+- `TestDecisionsQuery` (4): filters + newest-first + `before_id`
+  paging + totals; limit clamps to 1000; empty journal; the
+  malformed-input table (17 subtests — unknown/empty/uppercase
+  domain, non-bool `ok`, non-int/negative limits, negative ticks,
+  start-after-end, bad `before_id` → all `ValueError`).
+- `TestDecisionsRender` (6): rows present with labels/reasons/
+  statuses; empty reason → "no reason given"; pre-step-1 row →
+  "not recorded" / "outcome unknown"; 600 rows → 500 embedded +
+  "showing latest 500 of 600"; `</script>` in a reason does not
+  break out (exactly one literal `</script>` in the file);
+  empty journal renders.
+- `TestDiaryDecisionsLink` (1): diary reader links to decisions.
+- `TestDaemonDecisionsRefresh` (2): refresh writes once, skips
+  when nothing landed (mtime unchanged), rewrites when a decision
+  lands; a broken journal never raises.
+
+New, in `tests/test_server.py` (`TestDecisionsRoute`, 7 tests +
+14 subtests, through the live in-process server on an ephemeral
+port with a real Journal):
+
+- No params → newest-first with `count` + `total`; filters
+  (domain, ok true/0, tick range, limit, `before_id` paging).
+- The malformed-input table (14 subtests — non-int ticks,
+  negative limits, unknown domains, bad ok, bad before_id,
+  start-after-end → all 400 `BAD_REQUEST`, never 500).
+- Limit above the cap clamps to 1000 (200, not 400).
+- No daemon → 503; `decisions.html` serves the file (200) and
+  404s when it does not exist yet.
+
+Page JS verified beyond the unit tests: the generated script
+passes `node --check`, and under a minimal DOM stub it renders
+the rows (decision + "rule planner" + "reported ok"), the pending
+view shows only deferred/blocked/backoff rows, and text search
+filters correctly.
+
+## 6. Verification
+
+- New tests: **14 passed, 17 subtests passed**
+  (`.venv/bin/python -m pytest tests/test_decisions.py -q`).
+- Route tests: **65 passed, 63 subtests passed** for the whole
+  of `tests/test_server.py` (includes the 7 new
+  `TestDecisionsRoute` tests).
+- Affected files: **718 passed, 163 subtests passed**
+  (`test_planner.py test_diary.py test_diary_feed.py test_daemon.py
+  test_history.py test_mcp.py test_decisions.py`).
+- Full offline suite (prescribed invocation): **3527 passed,
+  2 skipped, 13 deselected, 739 subtests passed in 178.46s**.
+- `ruff check src tests scripts`: **all checks passed**.
+
+## 7. Pre-push self-review (author as critic)
+
+- Untrusted input: every query param is validated before use —
+  `_req_int` (ints), `_coerce_ok` (bool spellings),
+  `Journal._decision_filter` (domain allowlist, bool-only `ok`,
+  non-negative ints, start ≤ end). All values are bound
+  parameters, never interpolated into SQL; the column list is a
+  class constant. The embedded JSON uses the diary's `</`
+  escaping, and row text is HTML-escaped client-side (`esc()`)
+  before `innerHTML` — a reason containing `</script>` is tested.
+- Error paths: a bad filter is a 400 (never a dropped connection —
+  the handler's last-resort net also maps stray `ValueError` to
+  400); a SQLite failure in the route is a 502 via the net, not a
+  500 from the route. No daemon is a 503. A failed decisions.html
+  refresh prints and returns — the tick is already done, and the
+  max id is recorded only after a successful render, so a failure
+  retries next tick.
+- No duplicated blocks: `decisions_html` mirrors `diary_html`
+  (same 14-line shape, deliberately — the diary precedent is the
+  design); the two count/query methods share `_decision_filter`.
+  Two dead bits found during review and removed: an unused
+  `OUTCOME_FILTERS` constant and an unused `curDay` JS var.
+- No stale comments or docs: PROTOCOL.md updated in the same
+  commit; the design doc's §2.1 option-(a) choice is recorded in
+  §2 above (file-opened, no auth change).
+- Every new public endpoint has an offline test that hits it
+  through the real in-process server (`/v1/decisions`,
+  `/v1/decisions.html`), including the malformed-input table.
+- One judgement call re-checked: `decisions_query` rejects an
+  int `ok` (1/0) at the Journal layer while the route coerces
+  "1"/"0" to bool first — the strictness lives at the store
+  boundary so no caller can smuggle a type through; the route is
+  the only HTTP caller and it coerces.
+- Outcome: **no issues found**.

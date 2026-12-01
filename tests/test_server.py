@@ -17,7 +17,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from dfagent_harness.decisions import (  # noqa: E402
+    decisions_html_path, render_decisions_html)
 from dfagent_harness.events import EventBus, make_event  # noqa: E402
+from dfagent_harness.planner import Decision, Journal  # noqa: E402
 from dfagent_harness.server import (  # noqa: E402
     _cursor_array, _req_float, _req_int, _req_seq, create_server)
 from test_diary_feed import EXACT_0405_ENTRY  # noqa: E402
@@ -1326,3 +1329,141 @@ class TestSnapshotLoopWarnings(_HttpCase):
         self.assertEqual(status, 200, raw)
         self.assertIsNone(captured.get("decisions"))
         self.assertIsNone(captured.get("events"))
+
+
+class TestDecisionsRoute(_HttpCase):
+    """GET /v1/decisions (decision-log step 2) + GET
+    /v1/decisions.html (step 3), against a real Journal in a tmp
+    state dir. The route is a pure SQLite read on an HTTP thread
+    while the Journal is locked (T2a); the test drives it through
+    the live in-process server, not the handler function."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self._tmp.name)
+        self.journal = Journal(self.state_dir / "journal.db")
+        d = Decision(1, "needs", "brew drink now", "drink 2u",
+                     "queue_job", {"building_id": 10}, "drink:brew")
+        self.ids = []
+        self.ids.append(self.journal.log_decision(
+            d, tick=100, year=125, ok=True, result="queued",
+            status="executed"))
+        self.ids.append(self.journal.log_decision(
+            Decision(2, "needs", "gather plants", "food 10u",
+                     "queue_job", {}, "food:gather"),
+            tick=200, year=125, ok=None,
+            result="deferred: action cap reached (2 per tick)",
+            status="deferred"))
+        self.ids.append(self.journal.log_decision(
+            Decision(1, "threat", "flee", "hostile near", "pause",
+                     {}, "threat:flee"),
+            tick=300, year=125, ok=False, result="failed",
+            status="failed"))
+
+        class _Daemon:
+            pass
+
+        daemon = _Daemon()
+        daemon.journal = self.journal
+        daemon.state_dir = self.state_dir
+        self._start(daemon=daemon)
+
+    def tearDown(self):
+        super().tearDown()
+        self.journal.close()
+        self._tmp.cleanup()
+
+    def test_no_params_returns_newest_first(self):
+        status, raw = self._req("GET", "/v1/decisions")
+        self.assertEqual(status, 200, raw)
+        data = json.loads(raw)
+        self.assertEqual(data["count"], 3)
+        self.assertEqual(data["total"], 3)
+        self.assertEqual([r["id"] for r in data["decisions"]],
+                         list(reversed(self.ids)))
+        # Rows carry the step-1 fields the window renders.
+        self.assertEqual(data["decisions"][0]["status"], "failed")
+        self.assertEqual(data["decisions"][1]["status"], "deferred")
+
+    def test_filters(self):
+        status, raw = self._req(
+            "GET", "/v1/decisions?domain=needs")
+        self.assertEqual(status, 200, raw)
+        data = json.loads(raw)
+        self.assertEqual(data["total"], 2)
+        self.assertEqual([r["id"] for r in data["decisions"]],
+                         [self.ids[1], self.ids[0]])
+        status, raw = self._req("GET", "/v1/decisions?ok=true")
+        self.assertEqual([r["id"] for r in json.loads(raw)["decisions"]],
+                         [self.ids[0]])
+        status, raw = self._req("GET", "/v1/decisions?ok=0")
+        self.assertEqual([r["id"] for r in json.loads(raw)["decisions"]],
+                         [self.ids[2]])
+        status, raw = self._req(
+            "GET", "/v1/decisions?tick_start=150&tick_end=250")
+        self.assertEqual([r["id"] for r in json.loads(raw)["decisions"]],
+                         [self.ids[1]])
+        status, raw = self._req("GET", "/v1/decisions?limit=2")
+        data = json.loads(raw)
+        self.assertEqual(data["count"], 2)
+        self.assertEqual(data["total"], 3)
+        self.assertEqual([r["id"] for r in data["decisions"]],
+                         [self.ids[2], self.ids[1]])
+        # before_id pages older than a row id.
+        status, raw = self._req(
+            "GET", f"/v1/decisions?before_id={self.ids[1]}")
+        self.assertEqual([r["id"] for r in json.loads(raw)["decisions"]],
+                         [self.ids[0]])
+
+    def test_malformed_inputs_are_400(self):
+        # Non-int ticks, negative limits, unknown domains are
+        # 400s, not 500s (design step 2 proof bar).
+        bad = [
+            "/v1/decisions?tick_start=abc",
+            "/v1/decisions?tick_start=1.5",
+            "/v1/decisions?tick_end=xyz",
+            "/v1/decisions?tick_start=-1",
+            "/v1/decisions?tick_end=-5",
+            "/v1/decisions?tick_start=300&tick_end=100",
+            "/v1/decisions?limit=abc",
+            "/v1/decisions?limit=0",
+            "/v1/decisions?limit=-1",
+            "/v1/decisions?domain=bogus",
+            "/v1/decisions?ok=maybe",
+            "/v1/decisions?ok=2",
+            "/v1/decisions?before_id=xyz",
+            "/v1/decisions?before_id=-3",
+        ]
+        for path in bad:
+            with self.subTest(path=path):
+                status, raw = self._req("GET", path)
+                self.assertEqual(status, 400, raw)
+                self.assertEqual(json.loads(raw)["error"]["code"],
+                                 "BAD_REQUEST")
+
+    def test_limit_above_cap_clamps(self):
+        status, raw = self._req("GET", "/v1/decisions?limit=5000")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw)["count"], 3)
+
+    def test_no_daemon_is_503(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        self._start()
+        status, raw = self._req("GET", "/v1/decisions")
+        self.assertEqual(status, 503, raw)
+
+    def test_decisions_html_serves_file(self):
+        render_decisions_html(self.journal,
+                              decisions_html_path(self.state_dir),
+                              fort_name="Testfort")
+        status, raw = self._req("GET", "/v1/decisions.html")
+        self.assertEqual(status, 200, raw)
+        self.assertIn(b"Decisions of Testfort", raw)
+        self.assertIn(b"brew drink now", raw)
+
+    def test_decisions_html_missing_is_404(self):
+        status, raw = self._req("GET", "/v1/decisions.html")
+        self.assertEqual(status, 404, raw)
+        self.assertEqual(json.loads(raw)["error"]["code"], "NOT_FOUND")

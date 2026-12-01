@@ -454,6 +454,9 @@ Base: `http://127.0.0.1:8765/v1`. All bodies JSON. All responses JSON.
 | GET | `/v1/screen` | Current screen as text rows (only meaningful with the ASCII profile) |
 | GET | `/v1/cursor` | Current map cursor `[x, y, z]` |
 | GET | `/v1/journal?limit=&kind=` | Daemon journal (decisions, actions, events) — the audit trail |
+| GET | `/v1/decisions?tick_start=&tick_end=&domain=&ok=&limit=&before_id=` | Filtered decisions, newest first (cap 1000); `domain` is one of threat/needs/nobles/production/expansion, `ok` is true/false, `before_id` pages older than a row id. Malformed filters are 400s. The read API for the decisions window. |
+| GET | `/v1/decisions.html` | The generated decisions window (latest 500 decisions, file-opened like diary.html; regenerated after each planner tick) |
+| GET | `/v1/diary.html` | The generated diary reader (latest entries, file-opened; regenerated on each diary write) |
 | GET | `/v1/goals` | Goal list + satisfaction state |
 | GET | `/v1/tasks` | Task registry (name, description, preconditions, dry-run plan) |
 

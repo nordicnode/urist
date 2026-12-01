@@ -1915,8 +1915,11 @@ class Journal:
         goal_key TEXT NOT NULL,
         ok INTEGER,
         result TEXT,
-        took_ms INTEGER
+        took_ms INTEGER,
+        kwargs TEXT,
+        status TEXT
     );
+    CREATE INDEX IF NOT EXISTS decisions_tick ON decisions(tick);
     CREATE TABLE IF NOT EXISTS daemon_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         at REAL NOT NULL,
@@ -1941,20 +1944,91 @@ class Journal:
         self._db = sqlite3.connect(str(self.path), check_same_thread=False)
         self._db.executescript(self.SCHEMA)
         self._db.commit()
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Bring a pre-step-1 journal.db up to the current schema.
+
+        Decision-log step 1 added the ``kwargs`` and ``status``
+        columns and the ``decisions_tick`` index. A fresh DB
+        already has them (SCHEMA); an existing DB gets them here
+        via ALTER TABLE — both columns nullable, so old rows keep
+        reading with kwargs=None and status=None ("not
+        recorded"). Idempotent: re-running on a migrated DB is a
+        no-op.
+        """
+        cols = {r[1] for r in self._db.execute(
+            "PRAGMA table_info(decisions)").fetchall()}
+        if "kwargs" not in cols:
+            self._db.execute(
+                "ALTER TABLE decisions ADD COLUMN kwargs TEXT")
+        if "status" not in cols:
+            self._db.execute(
+                "ALTER TABLE decisions ADD COLUMN status TEXT")
+        self._db.execute(
+            "CREATE INDEX IF NOT EXISTS decisions_tick "
+            "ON decisions(tick)")
+        self._db.commit()
+
+    _DECISION_COLUMNS = (
+        "at, tick, year, priority, domain, decision, reason, action, "
+        "goal_key, ok, result, took_ms, kwargs, status")
+    _DECISION_KEYS = (
+        "at", "tick", "year", "priority", "domain", "decision",
+        "reason", "action", "goal_key", "ok", "result", "took_ms",
+        "kwargs", "status")
+
+    @staticmethod
+    def _kwargs_from_db(raw: Any) -> Optional[dict[str, Any]]:
+        """Parse a stored kwargs JSON value. NULL (a pre-step-1
+        row) or an unparseable / non-dict value reads as None —
+        "not recorded", never a raise and never a guessed dict."""
+        if raw is None or isinstance(raw, dict):
+            return raw
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    def _decisions_from_rows(
+            self, rows: list[tuple]) -> list[dict[str, Any]]:
+        out = []
+        for r in rows:
+            d = dict(zip(self._DECISION_KEYS, r))
+            d["kwargs"] = self._kwargs_from_db(d["kwargs"])
+            out.append(d)
+        return out
 
     def log_decision(self, decision: Decision, tick: Optional[int],
                      year: Optional[int], ok: Optional[bool] = None,
                      result: Optional[str] = None,
-                     took_ms: Optional[int] = None) -> int:
+                     took_ms: Optional[int] = None,
+                     status: Optional[str] = None) -> int:
+        """Record one decision. ``status`` is executed / failed /
+        logged / deferred / blocked / backoff (decision-log step
+        1); when omitted it is derived from ``ok`` (True ->
+        "executed", False -> "failed", None -> NULL, i.e. not
+        recorded). ``kwargs`` is stored as JSON — a value that
+        cannot be serialised is stringified rather than failing
+        the tick, and a still-unserialisable kwargs stores NULL.
+        """
+        if status is None and ok is not None:
+            status = "executed" if ok else "failed"
+        try:
+            kwargs_json = json.dumps(decision.kwargs, default=str)
+        except (TypeError, ValueError):
+            kwargs_json = None
         cur = self._db.execute(
             "INSERT INTO decisions (at, tick, year, priority, domain, "
-            "decision, reason, action, goal_key, ok, result, took_ms) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "decision, reason, action, goal_key, ok, result, took_ms, "
+            "kwargs, status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (time.time(), tick, year, decision.priority, decision.domain,
              decision.decision, decision.reason, decision.action,
              decision.goal_key,
              None if ok is None else (1 if ok else 0),
-             result, took_ms))
+             result, took_ms, kwargs_json, status))
         self._db.commit()
         return cur.lastrowid
 
@@ -2003,12 +2077,9 @@ class Journal:
 
     def recent_decisions(self, limit: int = 100) -> list[dict[str, Any]]:
         rows = self._db.execute(
-            "SELECT at, tick, year, priority, domain, decision, reason, "
-            "action, goal_key, ok, result, took_ms FROM decisions "
+            "SELECT " + self._DECISION_COLUMNS + " FROM decisions "
             "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-        keys = ("at", "tick", "year", "priority", "domain", "decision",
-                "reason", "action", "goal_key", "ok", "result", "took_ms")
-        return [dict(zip(keys, r)) for r in rows]
+        return self._decisions_from_rows(rows)
 
     def decisions_in_range(self, tick_start: int,
                            tick_end: int) -> list[dict[str, Any]]:
@@ -2017,13 +2088,10 @@ class Journal:
         jobs/buildings from these (docs/HISTORY.md wiring point 1).
         """
         rows = self._db.execute(
-            "SELECT at, tick, year, priority, domain, decision, reason, "
-            "action, goal_key, ok, result, took_ms FROM decisions "
+            "SELECT " + self._DECISION_COLUMNS + " FROM decisions "
             "WHERE tick >= ? AND tick <= ? ORDER BY id ASC",
             (tick_start, tick_end)).fetchall()
-        keys = ("at", "tick", "year", "priority", "domain", "decision",
-                "reason", "action", "goal_key", "ok", "result", "took_ms")
-        return [dict(zip(keys, r)) for r in rows]
+        return self._decisions_from_rows(rows)
 
     def recent_events(self, limit: int = 100) -> list[dict[str, Any]]:
         rows = self._db.execute(
@@ -2299,6 +2367,15 @@ class Planner:
         executed = 0
         for d in decisions:
             if executed >= self.max_actions_per_tick:
+                # Decision-log step 1: a deferred decision is a
+                # journal row, not just a return value — the
+                # pending queue the throughput design wants
+                # visible is exactly this set, and until it is
+                # recorded it exists only in daemon stdout.
+                self.journal.log_decision(
+                    d, tick, year, ok=None, status="deferred",
+                    result=(f"deferred: action cap reached "
+                            f"({self.max_actions_per_tick} per tick)"))
                 records.append({**d.to_dict(), "status": "deferred",
                                 "ok": None})
                 continue
@@ -2310,19 +2387,29 @@ class Planner:
             # — the next-best goal (brew / gather), not the loop.
             rec = self._is_blocked(d)
             if rec is not None:
+                _reason = (rec.get("reason") or "").strip() \
+                    or "unknown cause"
+                self.journal.log_decision(
+                    d, tick, year, ok=None, status="blocked",
+                    result=f"blocked: {_reason}")
                 records.append({**d.to_dict(), "status": "blocked",
                                 "ok": None})
                 continue
             now = time.time()
             last_fail = self._last_failure.get(d.goal_key, 0.0)
             if now - last_fail < self.backoff_s:
+                self.journal.log_decision(
+                    d, tick, year, ok=None, status="backoff",
+                    result=(f"backoff: {d.goal_key} failed "
+                            f"{round(now - last_fail)}s ago"))
                 records.append({**d.to_dict(), "status": "backoff",
                                 "ok": None})
                 continue
             self.decisions_made += 1
             if d.action == "log":
                 self.journal.log_decision(d, tick, year, ok=True,
-                                          result="logged")
+                                          result="logged",
+                                          status="logged")
                 records.append({**d.to_dict(), "status": "logged",
                                 "ok": True})
                 continue
@@ -2331,14 +2418,16 @@ class Planner:
                     from .actions import set_paused
                     set_paused(self.client, bool(d.kwargs.get("paused")))
                     self.journal.log_decision(d, tick, year, ok=True,
-                                              result="paused")
+                                              result="paused",
+                                              status="executed")
                     records.append({**d.to_dict(), "status": "executed",
                                     "ok": True})
                     executed += 1
                 except Exception as exc:  # noqa: BLE001
                     self._last_failure[d.goal_key] = now
                     self.journal.log_decision(d, tick, year, ok=False,
-                                              result=str(exc))
+                                              result=str(exc),
+                                              status="failed")
                     records.append({**d.to_dict(), "status": "failed",
                                     "ok": False})
                 continue
@@ -2902,7 +2991,8 @@ class Planner:
                 records: list[dict[str, Any]],
                 took_ms: Optional[int] = None) -> None:
         self.journal.log_decision(d, tick, year, ok=ok, result=result,
-                                  took_ms=took_ms)
+                                  took_ms=took_ms,
+                                  status="executed" if ok else "failed")
         records.append({**d.to_dict(),
                         "status": "executed" if ok else "failed",
                         "ok": ok, "result": result})

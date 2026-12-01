@@ -6,8 +6,10 @@ targeted mutations — no game needed.
 """
 
 import json
+import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1235,6 +1237,319 @@ class JournalTests(unittest.TestCase):
             self.assertEqual(journal.get_goal(gid)["done"], 1)
             self.assertTrue(journal.delete_goal(gid))
             self.assertEqual(journal.list_goals(), [])
+            journal.close()
+
+
+class JournalDecisionLogTests(unittest.TestCase):
+    """Decision-log step 1: log_decision stores kwargs (JSON) and
+    a status, and a pre-step-1 journal.db migrates in place with
+    its old rows reading as "not recorded"."""
+
+    def _decision(self) -> Decision:
+        return Decision(1, "needs", "build a still",
+                        "drink 2u, no still", "build_workshop",
+                        {"kind": "Still", "pos": (94, 107, 175)},
+                        "drink:still")
+
+    def _index_exists(self, journal: Journal) -> bool:
+        return journal._db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'index' "
+            "AND name = 'decisions_tick'").fetchone() is not None
+
+    def test_log_decision_stores_kwargs_and_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            self.assertTrue(self._index_exists(journal))
+            journal.log_decision(self._decision(), tick=100, year=306,
+                                 ok=True, result="built", took_ms=5,
+                                 status="executed")
+            rows = journal.recent_decisions()
+            self.assertEqual(len(rows), 1)
+            # A tuple pos round-trips as a JSON array.
+            self.assertEqual(rows[0]["kwargs"],
+                             {"kind": "Still", "pos": [94, 107, 175]})
+            self.assertEqual(rows[0]["status"], "executed")
+            rows = journal.decisions_in_range(100, 100)
+            self.assertEqual(rows[0]["kwargs"],
+                             {"kind": "Still", "pos": [94, 107, 175]})
+            self.assertEqual(rows[0]["status"], "executed")
+            journal.close()
+
+    def test_status_derived_from_ok_when_omitted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            d = self._decision()
+            journal.log_decision(d, tick=100, year=306, ok=True)
+            journal.log_decision(d, tick=200, year=306, ok=False)
+            journal.log_decision(d, tick=300, year=306, ok=None)
+            rows = journal.decisions_in_range(100, 300)
+            self.assertEqual([r["status"] for r in rows],
+                             ["executed", "failed", None])
+            journal.close()
+
+    def test_unserialisable_kwargs_never_fails_the_write(self):
+        # json.dumps(default=str) stringifies the value instead
+        # of raising; a kwargs that cannot be serialised at all
+        # stores NULL rather than killing the tick.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            d = Decision(1, "needs", "weird", "reason", "queue_job",
+                         {"obj": object()}, "drink:brew")
+            journal.log_decision(d, tick=100, year=306, ok=True,
+                                 status="executed")
+            row = journal.recent_decisions()[0]
+            self.assertIsInstance(row["kwargs"]["obj"], str)
+            journal.close()
+
+    def test_legacy_db_migrates_and_old_rows_read_not_recorded(self):
+        # A journal.db written before step 1 has no kwargs /
+        # status columns and no tick index. Opening it with
+        # Journal adds them; the old row reads with kwargs=None
+        # and status=None, and new rows record normally.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy.db"
+            db = sqlite3.connect(str(path))
+            db.executescript(
+                "CREATE TABLE decisions ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "at REAL NOT NULL, tick INTEGER, year INTEGER,"
+                "priority INTEGER NOT NULL, domain TEXT NOT NULL,"
+                "decision TEXT NOT NULL, reason TEXT NOT NULL,"
+                "action TEXT NOT NULL, goal_key TEXT NOT NULL,"
+                "ok INTEGER, result TEXT, took_ms INTEGER);"
+                "CREATE TABLE daemon_events ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "at REAL NOT NULL, tick INTEGER, kind TEXT NOT NULL,"
+                "detail TEXT);"
+                "CREATE TABLE goals ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "name TEXT NOT NULL, expression TEXT NOT NULL,"
+                "task TEXT NOT NULL,"
+                "priority INTEGER NOT NULL DEFAULT 5,"
+                "created_at REAL NOT NULL,"
+                "done INTEGER NOT NULL DEFAULT 0);")
+            db.execute(
+                "INSERT INTO decisions (at, tick, year, priority, "
+                "domain, decision, reason, action, goal_key, ok, "
+                "result, took_ms) VALUES "
+                "(1000.0, 100, 306, 1, 'needs', 'brew drink now', "
+                "'drink 2u', 'queue_job', 'drink:brew', 1, 'queued', 5)")
+            db.commit()
+            db.close()
+            journal = Journal(path)
+            cols = {r[1] for r in journal._db.execute(
+                "PRAGMA table_info(decisions)").fetchall()}
+            self.assertIn("kwargs", cols)
+            self.assertIn("status", cols)
+            self.assertTrue(self._index_exists(journal))
+            old = journal.recent_decisions()[0]
+            self.assertEqual(old["decision"], "brew drink now")
+            self.assertIsNone(old["kwargs"])
+            self.assertIsNone(old["status"])
+            # Opening twice is a no-op (migration idempotent).
+            journal.close()
+            journal = Journal(path)
+            journal.log_decision(self._decision(), tick=200, year=306,
+                                 ok=True, status="executed")
+            rows = journal.decisions_in_range(100, 200)
+            self.assertEqual([r["status"] for r in rows],
+                             [None, "executed"])
+            self.assertEqual(rows[1]["kwargs"],
+                             {"kind": "Still", "pos": [94, 107, 175]})
+            journal.close()
+
+    def test_malformed_kwargs_reads_as_none(self):
+        # Untrusted stored values: a kwargs cell holding
+        # non-JSON text, or valid JSON that is not a dict, reads
+        # as None — never a raise, never a guessed dict.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            d = self._decision()
+            row_id = journal.log_decision(d, tick=100, year=306,
+                                          ok=True, status="executed")
+            journal._db.execute(
+                "UPDATE decisions SET kwargs = 'not json' WHERE id = ?",
+                (row_id,))
+            journal._db.commit()
+            self.assertIsNone(journal.recent_decisions()[0]["kwargs"])
+            journal._db.execute(
+                "UPDATE decisions SET kwargs = '[1, 2]' WHERE id = ?",
+                (row_id,))
+            journal._db.commit()
+            self.assertIsNone(journal.recent_decisions()[0]["kwargs"])
+            journal.close()
+
+
+class PlannerTickDecisionLogTests(unittest.TestCase):
+    """Decision-log step 1: tick() journals the deferred /
+    blocked / backoff branches, with the decision's kwargs and
+    a status — the rows /v1/journal returns for the pending
+    view. decide() is mocked so the exact Decision stream is
+    controlled; act() is mocked ok."""
+
+    def _brew(self) -> Decision:
+        return Decision(priority=1, domain="needs",
+                        decision="brew drink", reason="drink 2 < 20",
+                        action="queue_job",
+                        kwargs={"job": "brew", "building_id": 8},
+                        goal_key="drink:brew")
+
+    def _gather(self) -> Decision:
+        return Decision(priority=2, domain="needs",
+                        decision="gather plants",
+                        reason="food 5 < 15",
+                        action="queue_job",
+                        kwargs={"job": "gather"},
+                        goal_key="food:gather")
+
+    def _bed(self, pos=(94, 101, 175)) -> Decision:
+        return Decision(priority=4, domain="production",
+                        decision="place a bed",
+                        reason="11 beds for 22 citizens",
+                        action="build_furniture",
+                        kwargs={"kind": "Bed", "pos": list(pos)},
+                        goal_key="production:bed")
+
+    def _ok_act(self):
+        result = mock.Mock()
+        result.ok = True
+        result.reason = "done"
+        result.fix = None
+        result.error_kind = None
+        return result
+
+    def _fail_act(self, reason: str):
+        result = mock.Mock()
+        result.ok = False
+        result.reason = reason
+        result.fix = None
+        result.error_kind = "precondition"
+        return result
+
+    def _journal_rows(self, journal: Journal) -> list[dict]:
+        return journal.recent_decisions(limit=100)
+
+    def test_tick_journals_deferred_decision_with_kwargs(self):
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=60.0, max_actions_per_tick=1)
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[self._brew(),
+                                          self._gather()]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual([r["status"] for r in records],
+                             ["executed", "deferred"])
+            rows = self._journal_rows(journal)
+            self.assertEqual(len(rows), 2)
+            deferred = [r for r in rows
+                        if r["status"] == "deferred"]
+            self.assertEqual(len(deferred), 1)
+            self.assertEqual(deferred[0]["goal_key"], "food:gather")
+            self.assertEqual(deferred[0]["kwargs"],
+                             {"job": "gather"})
+            self.assertIsNone(deferred[0]["ok"])
+            self.assertIn("cap", deferred[0]["result"])
+            journal.close()
+
+    def test_tick_journals_blocked_decision_with_reason(self):
+        # Drive a real loop block (severity 2), then tick the
+        # same bed decision again: the blocked branch journals
+        # the decision with the loop's reason, and act() is
+        # never called.
+        state = load_state()
+        state["buildings"]["list"].append({
+            "id": 12, "type": "Bed", "type_id": 0,
+            "x1": 94, "y1": 101, "x2": 94, "y2": 101, "z": 175,
+            "center": [94, 101, 175], "construction_stage": 3,
+            "jobs": 0, "contained_items": 0})
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            bed = self._bed()
+            streams = [[bed]] * 3 + [[self._gather()]] + [[bed]] * 3
+            with mock.patch("dfagent_harness.planner.decide",
+                            side_effect=streams), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._fail_act(
+                                   "site not free: tile 94,101 has "
+                                   "stale building occupancy")):
+                for _ in range(7):
+                    planner.tick(state, manager=True, sites=_sites())
+            key = ("build_furniture", "production:bed",
+                   (94, 101, 175))
+            self.assertIn(key, planner._failed)
+            before = len(self._journal_rows(journal))
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[bed]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()) as mock_act:
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(records[0]["status"], "blocked")
+            self.assertEqual(mock_act.call_count, 0)
+            rows = self._journal_rows(journal)
+            self.assertEqual(len(rows), before + 1)
+            blocked = rows[0]
+            self.assertEqual(blocked["status"], "blocked")
+            self.assertEqual(blocked["goal_key"], "production:bed")
+            self.assertEqual(blocked["kwargs"],
+                             {"kind": "Bed", "pos": [94, 101, 175]})
+            self.assertIsNone(blocked["ok"])
+            self.assertIn("site not free", blocked["result"])
+            journal.close()
+
+    def test_tick_journals_backoff_decision(self):
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=60.0, max_actions_per_tick=2)
+            planner._last_failure["drink:brew"] = time.time()
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[self._brew()]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()) as mock_act:
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(records[0]["status"], "backoff")
+            self.assertEqual(mock_act.call_count, 0)
+            rows = self._journal_rows(journal)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["status"], "backoff")
+            self.assertEqual(rows[0]["goal_key"], "drink:brew")
+            self.assertEqual(rows[0]["kwargs"],
+                             {"job": "brew", "building_id": 8})
+            self.assertIsNone(rows[0]["ok"])
+            self.assertIn("backoff", rows[0]["result"])
+            journal.close()
+
+    def test_tick_journals_log_action_as_logged(self):
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=60.0, max_actions_per_tick=2)
+            watch = Decision(1, "threat", "watch the eagle",
+                             "hostile nearby", "log", {},
+                             "threat:watch")
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[watch]), \
+                    mock.patch("dfagent_harness.planner.act") as mock_act:
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(records[0]["status"], "logged")
+            self.assertEqual(mock_act.call_count, 0)
+            rows = self._journal_rows(journal)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["status"], "logged")
+            self.assertEqual(rows[0]["ok"], 1)
+            self.assertEqual(rows[0]["kwargs"], {})
             journal.close()
 
 

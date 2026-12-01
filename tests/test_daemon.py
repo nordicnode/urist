@@ -4279,6 +4279,45 @@ class TestFormatDialogAdvanceFailure(unittest.TestCase):
                 for fragment in no:
                     self.assertNotIn(fragment, detail, detail)
 
+    def test_vg51_game_tick_and_last_report(self):
+        # The VG-51 failure row carries the last known tick (the
+        # advance never got to read one) and the newest bus report
+        # text (the textviewer's text when the game-side capture
+        # never ran). Both are optional and degrade on malformed
+        # input, never raise.
+        step_err = AdvanceStepError(
+            "is_blocking:tick_after:entry",
+            TransportError("connection closed"))
+        report = ("Dastot Thimshurushat, Ghostly Brewer batters "
+                  "Logem Uzolònul, expedition leader.")
+        detail = format_dialog_advance_failure(
+            "textviewer", step_err, False, 1764567890.0,
+            space_fallbacks=0, game_tick=52399870,
+            last_report=report)
+        self.assertIn("last_known_tick=52399870", detail)
+        self.assertIn(f"last_bus_report={report!r}", detail)
+        # A long report is truncated at 200 chars.
+        long_report = "x" * 250
+        detail = format_dialog_advance_failure(
+            "textviewer", step_err, False, 1764567890.0,
+            last_report=long_report)
+        self.assertIn("… (truncated)", detail)
+        self.assertIn("x" * 200, detail)
+        self.assertNotIn("x" * 201, detail)
+        # Malformed new params are omitted, never raised.
+        for tick, rep in [(None, None), ("52399870", 123),
+                          (True, ""), (52399870.5, None)]:
+            detail = format_dialog_advance_failure(
+                "textviewer", step_err, False, 1764567890.0,
+                game_tick=tick, last_report=rep)
+            self.assertNotIn("last_known_tick", detail, detail)
+            self.assertNotIn("last_bus_report", detail, detail)
+        # And a plain call (no VG-51 params) has neither segment.
+        detail = format_dialog_advance_failure(
+            "textviewer", step_err, False, 1764567890.0)
+        self.assertNotIn("last_known_tick", detail)
+        self.assertNotIn("last_bus_report", detail)
+
 
 class TestDialogAdvanceKillSwitch(unittest.TestCase):
     """VG-36d change B: config dialog_advance=False skips
@@ -4997,6 +5036,7 @@ class TestFortEnded(unittest.TestCase):
             for must in musts:
                 assert must in detail, (args, detail)
 
+
 class MenuStallTests(unittest.TestCase):
     """VG-50: a DFHack menu focus must not read as "no fort".
 
@@ -5285,4 +5325,267 @@ class FortLoadedNowTests(unittest.TestCase):
                             "world probe must not run on title")):
                 self.assertEqual(daemon._fort_loaded_now(),
                                  (False, "title"))
+            self._close(daemon)
+
+
+class TestVG51ReportTextviewer(unittest.TestCase):
+    """VG-51: a combat-report textviewer is captured, classified,
+    and (when the clock is advancing with it up) ignored — the
+    advance never engages it, so the tick read that dies when DF
+    exits never runs on a report popup. The tick falls through to
+    the full collect instead of returning. A game-over screen, a
+    failed capture, a stalled clock, or a stale poller tick all
+    engage the advance as before. No live game: dialogs.advance
+    and the capture are mocked, only the daemon plumbing is
+    exercised."""
+
+    _REPORT = ("Dastot Thimshurushat, Ghostly Brewer batters Logem "
+               "Uzolònul, expedition leader.")
+    _REPORT_CAPTURE = {"ok": True, "title": "Combat Report",
+                       "page_filename": None, "text": _REPORT,
+                       "line_count": 1, "static_page": False}
+    _GAMEOVER_CAPTURE = {"ok": True, "title": "  Withered  ",
+                         "page_filename": "data/announcement/end3",
+                         "text": "The fortress has fallen.",
+                         "line_count": 1, "static_page": True}
+    # Year 129, year_tick 387070 — the VG-51 live tick.
+    _TICK = 52399870
+
+    def _daemon(self, tmp, game_tick=_TICK):
+        daemon = Daemon(config=DaemonConfig(df_dir=str(Path(tmp) / "df")),
+                        state_dir=Path(tmp))
+        daemon.client = object()
+        daemon.poller = mock.Mock()
+        daemon.poller.last_state = (
+            {"status": {"year": 129, "year_tick": 387070}}
+            if game_tick is not None else None)
+        daemon.planner = mock.Mock()
+        daemon._at_depot_caravan = lambda: None
+        daemon._trading_cache = {}
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _drive_tick(self, daemon, focus, advance_mock,
+                    capture=_REPORT_CAPTURE, capture_error=None):
+        """Drive one _planner_tick with a canned capture result.
+        The full collect is stubbed to ReadRefused (there is no
+        game): the assertion for the ignored path is that the
+        collect was REACHED, not that it succeeded. Returns
+        (printed, collect_calls)."""
+        from dfagent_harness.read_safety import ReadRefused
+
+        collect_calls = {"n": 0}
+
+        def _refused(client, read_fn, restore=True, send_space=True):
+            collect_calls["n"] += 1
+            raise ReadRefused("test: no game")
+
+        capture_mock = mock.Mock()
+        if capture_error is not None:
+            capture_mock.side_effect = capture_error
+        else:
+            capture_mock.return_value = capture
+        out = io.StringIO()
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True, "focus": focus}), \
+                mock.patch(
+                    "dfagent_harness.dialogs.advance",
+                    advance_mock), \
+                mock.patch(
+                    "dfagent_harness.dialogs.capture_held_textviewer",
+                    capture_mock), \
+                mock.patch(
+                    "dfagent_harness.read_safety.paused_read",
+                    _refused), \
+                contextlib.redirect_stdout(out):
+            daemon._planner_tick()
+        return out.getvalue(), collect_calls["n"]
+
+    def _ok_advance(self, tick):
+        def _run(client, **kwargs):
+            _run.called = True
+            return {"ok": True, "cleared": [], "blocked_by": None,
+                    "reason": "clock advancing; no blocking modal",
+                    "game_over": False, "tick": tick}
+        _run.called = False
+        return _run
+
+    def _refusing_advance(self):
+        return mock.Mock(side_effect=AssertionError(
+            "advance must not run on an ignored report popup"))
+
+    def _captured_rows(self, daemon):
+        return [e for e in daemon.journal.recent_events()
+                if e["kind"] == "dialog_text_captured"]
+
+    def test_report_textviewer_ignored_first_sighting(self):
+        # First sighting, clock known: the advance never runs,
+        # the capture is journaled once with the report text, the
+        # baseline is stored, and the tick reaches the collect.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            advance = self._refusing_advance()
+            printed, collects = self._drive_tick(
+                daemon, "textviewer", advance)
+            advance.assert_not_called()
+            self.assertEqual(collects, 1, "tick did not reach collect")
+            self.assertIn("report textviewer held", printed)
+            rows = self._captured_rows(daemon)
+            self.assertEqual(len(rows), 1, rows)
+            self.assertIn("Dastot Thimshurushat", rows[0]["detail"])
+            self.assertIn("batters Logem", rows[0]["detail"])
+            self.assertEqual(daemon._dialog_tick_focus, "textviewer")
+            self.assertEqual(daemon._dialog_tick_value, self._TICK)
+            self.assertEqual(daemon._last_ignored_textviewer_focus,
+                             "textviewer")
+            daemon.planner.tick.assert_not_called()
+            self._close(daemon)
+
+    def test_report_textviewer_ignored_again_when_clock_advanced(self):
+        # Second tick, the poller tick moved on: still ignored,
+        # and the capture is NOT journaled twice for one focus.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            advance = self._refusing_advance()
+            self._drive_tick(daemon, "textviewer", advance)
+            daemon.poller.last_state = {
+                "status": {"year": 129, "year_tick": 387080}}
+            printed, collects = self._drive_tick(
+                daemon, "textviewer", advance)
+            advance.assert_not_called()
+            self.assertEqual(collects, 1)
+            self.assertEqual(len(self._captured_rows(daemon)), 1)
+            self.assertEqual(daemon._dialog_tick_value, self._TICK + 10)
+            self._close(daemon)
+
+    def test_report_textviewer_engaged_when_clock_stalled(self):
+        # Baseline == poller tick: the clock did not advance with
+        # the popup up, so the advance engages as before.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._dialog_tick_focus = "textviewer"
+            daemon._dialog_tick_value = self._TICK
+            daemon._dialog_tick_at = time.monotonic()
+            run = self._ok_advance(self._TICK)
+            printed, collects = self._drive_tick(
+                daemon, "textviewer", run)
+            self.assertTrue(run.called)
+            self.assertEqual(collects, 0, "engaged tick must return")
+            self.assertEqual(self._captured_rows(daemon), [])
+            daemon.planner.tick.assert_not_called()
+            self._close(daemon)
+
+    def test_game_over_textviewer_engages_advance(self):
+        # A Withered/end3 capture is game-over: the advance runs
+        # (the VG-45 dismiss path), never the ignore path.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            run = self._ok_advance(self._TICK)
+            self._drive_tick(daemon, "textviewer", run,
+                             capture=self._GAMEOVER_CAPTURE)
+            self.assertTrue(run.called)
+            self.assertEqual(self._captured_rows(daemon), [])
+            self.assertIsNone(daemon._last_ignored_textviewer_focus)
+            self._close(daemon)
+
+    def test_capture_failure_engages_advance(self):
+        # A failed capture is unidentified, never ignored.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            run = self._ok_advance(self._TICK)
+            self._drive_tick(daemon, "textviewer", run,
+                             capture_error=RuntimeError("boom"))
+            self.assertTrue(run.called)
+            self.assertEqual(self._captured_rows(daemon), [])
+            self._close(daemon)
+
+    def test_no_game_tick_engages_advance(self):
+        # A stale poller tick (None) degrades to the old behaviour:
+        # the advance engages, never a stall.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, game_tick=None)
+            run = self._ok_advance(self._TICK)
+            self._drive_tick(daemon, "textviewer", run)
+            self.assertTrue(run.called)
+            self.assertEqual(self._captured_rows(daemon), [])
+            self._close(daemon)
+
+    def test_failure_row_carries_tick_and_last_report(self):
+        # The VG-51 failure row: when the advance dies, the journal
+        # row carries the last known tick and the newest bus report
+        # (the textviewer's text when the game-side capture never
+        # ran). The newest report wins over an older one.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._remember_event(
+                {"type": "report",
+                 "data": {"text": "Older report text."}})
+            daemon._remember_event(
+                {"type": "report",
+                 "data": {"text": self._REPORT}})
+            daemon._remember_event(
+                {"type": "unit_death",
+                 "data": {"unit_id": 5073}})
+            advance = mock.Mock(side_effect=AdvanceStepError(
+                "is_blocking:tick_after:entry",
+                TransportError("connection closed by server while "
+                               "reading 8 bytes (0 received)")))
+            # The game-over capture engages the advance (a report
+            # capture would be ignored and never fail); the
+            # advance then dies mid-read.
+            printed, _ = self._drive_tick(
+                daemon, "textviewer", advance,
+                capture=self._GAMEOVER_CAPTURE)
+            events = [e for e in daemon.journal.recent_events()
+                      if e["kind"] == "dialog_advance_failed"]
+            self.assertEqual(len(events), 1, events)
+            detail = events[0]["detail"]
+            self.assertIn("is_blocking:tick_after:entry", detail)
+            self.assertIn("last_known_tick=52399870", detail)
+            self.assertIn(f"last_bus_report={self._REPORT!r}", detail)
+            self.assertNotIn("Older report text.", detail)
+            self.assertIn("last_known_tick=52399870", printed)
+            daemon.planner.tick.assert_not_called()
+            self._close(daemon)
+
+    def test_last_bus_report_text_malformed_degrades(self):
+        # Malformed-input table for the bus fallback: non-dicts,
+        # wrong types, missing/empty text all read as "no report".
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self.assertIsNone(daemon._last_bus_report_text())
+            daemon._remember_event("not a dict")
+            daemon._remember_event({"type": "report"})
+            daemon._remember_event({"type": "report", "data": "x"})
+            daemon._remember_event({"type": "report",
+                                    "data": {"text": 123}})
+            daemon._remember_event({"type": "report",
+                                    "data": {"text": ""}})
+            daemon._remember_event({"type": "pause",
+                                    "data": {"text": self._REPORT}})
+            self.assertIsNone(daemon._last_bus_report_text())
+            daemon._remember_event({"type": "report",
+                                    "data": {"text": self._REPORT}})
+            self.assertEqual(daemon._last_bus_report_text(),
+                             self._REPORT)
+            self._close(daemon)
+
+    def test_ignored_marker_cleared_on_playable_screen(self):
+        # After an ignored popup, a playable screen clears the
+        # marker (and the baseline), so the next modal starts fresh.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            advance = self._refusing_advance()
+            self._drive_tick(daemon, "textviewer", advance)
+            self.assertEqual(daemon._last_ignored_textviewer_focus,
+                             "textviewer")
+            self._drive_tick(daemon, "dwarfmode/Default", advance)
+            advance.assert_not_called()
+            self.assertIsNone(daemon._last_ignored_textviewer_focus)
+            self.assertIsNone(daemon._dialog_tick_focus)
+            self.assertIsNone(daemon._dialog_tick_value)
             self._close(daemon)

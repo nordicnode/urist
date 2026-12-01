@@ -84,6 +84,28 @@ def _guarded(step: str, fn, *args, **kwargs):
         raise AdvanceStepError(step, exc) from exc
 
 
+def _paused_read_phase(exc: BaseException) -> Optional[str]:
+    """The paused_read phase stamped on an exception (VG-51).
+
+    Walks the ``__cause__`` chain (the stamp sits on the
+    underlying error, one or two levels down from the
+    AdvanceStepError that surfaces it) and returns "entry",
+    "pause", "read" or "restore", or None when no phase was
+    stamped. A non-string stamp is ignored — the stamp is
+    advisory, never trusted blindly.
+    """
+    seen = exc
+    for _ in range(4):
+        phase = getattr(seen, "_paused_read_phase", None)
+        if isinstance(phase, str) and phase:
+            return phase
+        cause = getattr(seen, "__cause__", None)
+        if cause is None or cause is seen:
+            return None
+        seen = cause
+    return None
+
+
 # -- allowlist -----------------------------------------------------------
 # Focus string (prefix match) -> (dismissable, reason). A focus is
 # matched by prefix so sub-screens (e.g. topicmeeting_takerequests)
@@ -290,10 +312,21 @@ def is_blocking(client: DFHackClient, *,
     # after. The comparison is against the caller's baseline,
     # read one planner tick ago — not against a second read
     # after a wait.
-    now = _guarded(
-        "is_blocking:tick_after", paused_read, client,
-        lambda: collect(client, sections=("status",)),
-        send_space=False)
+    try:
+        now = _guarded(
+            "is_blocking:tick_after", paused_read, client,
+            lambda: collect(client, sections=("status",)),
+            send_space=False)
+    except AdvanceStepError as exc:
+        # VG-51: paused_read stamps the phase that died on the
+        # exception (or its __cause__ chain); refine the step so
+        # the journal row names the exact inner call. A phaseless
+        # failure keeps the plain step (the existing contract).
+        phase = _paused_read_phase(exc)
+        if phase:
+            raise AdvanceStepError(
+                f"is_blocking:tick_after:{phase}", exc) from exc
+        raise
     tick_after = absolute_tick_from_status(
         (now.get("status") if isinstance(now, dict) else None))
     if baseline is None:
@@ -418,6 +451,32 @@ def capture_held_textviewer(client: DFHackClient,
         return read_textviewer(client)
     except Exception as exc:  # noqa: BLE001 - best-effort capture
         return {"ok": False, "reason": f"capture failed: {exc}"}
+
+
+def is_game_over_textviewer(capture: Any) -> bool:
+    """Is a captured textviewer the game-over screen? (VG-51.)
+
+    True only when the capture positively identifies the fall
+    page: ``page_filename`` is ``data/announcement/end3`` OR the
+    stripped title is ``Withered``. A combat-report popup carries
+    no ``page_filename`` and report text, so it is not game-over.
+    A failed or malformed capture (``ok`` False, a non-dict, a
+    missing page/title) is NOT game-over: an unidentified screen
+    is never ignored — the caller falls back to the existing
+    engage path. The classifier is pure (no RPC), so it is safe
+    to call on any value.
+    """
+    if not isinstance(capture, dict):
+        return False
+    if not capture.get("ok"):
+        return False
+    page = capture.get("page_filename")
+    if isinstance(page, str) and page == "data/announcement/end3":
+        return True
+    title = capture.get("title")
+    if isinstance(title, str) and title.strip() == "Withered":
+        return True
+    return False
 
 
 def journal_detail(audit: dict[str, Any]) -> str:

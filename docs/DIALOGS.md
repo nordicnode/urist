@@ -57,7 +57,12 @@ through `paused_read`. VG-42: that read passes `send_space=False`,
 so a pause flag that will not stick inside the advance fails loudly
 instead of reaching the `set_paused` Space fallback — no keypress
 is ever sent on the dialog path. The focus probe reads GUI state only
-(safe while running).
+(safe while running). VG-51: a failure of the tick read is step-named
+with the paused_read phase that died
+(`is_blocking:tick_after:entry|pause|read|restore`), so the journal
+row names the exact inner call — a death on "entry" means the RPC
+server was already gone before the read touched anything. A failure
+with no phase keeps the plain `is_blocking:tick_after` step.
 
 ## The advance check
 
@@ -91,11 +96,24 @@ Wired in:
   skipped but the game IS unpaused at the tick's end, so the
   marked screen's removal lands and the next tick verifies it.
   When `advance()` returns `game_over=true` (an export_region screen was
-  cleared — LP-16), the daemon is to log a `game_over` event and
-  stop the loop cleanly instead of ticking on; that wiring is still
-  pending and is the coordinator's (see
-  `docs/integrations/INTEGRATION-lp16-export-region.md`). This
-  replaces the `DIALOG_KEYS` keystroke path entirely.
+  cleared — LP-16), the daemon logs a `game_over` event and stops
+  the loop cleanly instead of ticking on (VG-43).
+  VG-51: before the advance engages a textviewer, the daemon
+  captures it (read-only) and classifies it
+  (`dialogs.is_game_over_textviewer`: `page_filename` is
+  `data/announcement/end3` or the title is `Withered`). A game-over
+  screen goes through the advance/dismiss path as before. Any other
+  textviewer is a report popup: the game advances with it up, so
+  while the poller's clock proves it is advancing the daemon leaves
+  it held — the capture is journalled once per focus as
+  `dialog_text_captured` and the tick falls through to the full
+  collect instead of returning. The advance only engages a report
+  popup when the clock stalls against it (or the capture fails, or
+  the poller tick is stale — all three degrade to the old engage
+  path, never to a stall). The HTTP advance endpoint does NOT get
+  this gate: it calls `dialogs.advance` directly, so a report popup
+  advanced that way is still dismissed, not ignored.
+  This replaces the `DIALOG_KEYS` keystroke path entirely.
 - **HTTP** (`POST /v1/control/advance`): runs the advance check on
   the daemon's client and returns the result dict; cleared/refused
   screens are journalled the same way.

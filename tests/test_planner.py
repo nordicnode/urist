@@ -2525,12 +2525,20 @@ class PlannerPostconditionTests(unittest.TestCase):
             brew = self._brew()
             fail = Verdict("fail", "expected drink to increase, "
                            "but drink went 2 -> 2")
+            # Throughput step A: a single independent action takes
+            # the batch path — one end-of-tick collect, verified
+            # against the (tick-start, batch-end) pair — so the
+            # verdict is mocked at _verify_against, not at the
+            # per-action _verify_postcondition.
             with mock.patch("dfagent_harness.planner.decide",
                             return_value=[brew]), \
                     mock.patch("dfagent_harness.planner.act",
                                return_value=self._ok_act()), \
                     mock.patch.object(
-                        Planner, "_verify_postcondition",
+                        Planner, "_collect_batch_state",
+                        return_value={"stocks": {"drink": 2}}), \
+                    mock.patch.object(
+                        Planner, "_verify_against",
                         return_value=fail):
                 records = planner.tick(state, manager=True,
                                        sites=_sites())
@@ -2554,7 +2562,10 @@ class PlannerPostconditionTests(unittest.TestCase):
                     mock.patch("dfagent_harness.planner.act",
                                return_value=self._ok_act()), \
                     mock.patch.object(
-                        Planner, "_verify_postcondition",
+                        Planner, "_collect_batch_state",
+                        return_value={"stocks": {"drink": 5}}), \
+                    mock.patch.object(
+                        Planner, "_verify_against",
                         return_value=Verdict("pass", "drink 2 -> 5")):
                 records = planner.tick(state, manager=True,
                                        sites=_sites())
@@ -2575,7 +2586,10 @@ class PlannerPostconditionTests(unittest.TestCase):
                     mock.patch("dfagent_harness.planner.act",
                                return_value=self._ok_act()), \
                     mock.patch.object(
-                        Planner, "_verify_postcondition",
+                        Planner, "_collect_batch_state",
+                        return_value={"stocks": {}}), \
+                    mock.patch.object(
+                        Planner, "_verify_against",
                         return_value=Verdict(
                             "unverifiable", "no drink stock")):
                 records = planner.tick(state, manager=True,
@@ -2625,10 +2639,16 @@ class PlannerPostconditionTests(unittest.TestCase):
                             "expected 3 new brew job(s) on building "
                             "#8 (job_type 211, reaction "
                             "BREW_DRINK_FROM_PLANT), but matching "
-                            "jobs went 0 -> 0 (delta 0)")) as mock_verify:
+                            "jobs went 0 -> 0 (delta 0)")) as mock_verify, \
+                    mock.patch.object(
+                        Planner, "_collect_batch_state",
+                        return_value={"stocks": {}}) as mock_collect:
                 records = planner.tick(state, manager=True,
                                        sites=_sites())
             mock_verify.assert_not_called()
+            # Throughput step A: a failed action never joins the
+            # batch, so no end-of-tick collect runs either.
+            mock_collect.assert_not_called()
             self.assertEqual(records[0]["status"], "failed")
             self.assertEqual(records[0]["ok"], False)
             self.assertIn("material shortage", records[0]["result"])
@@ -2659,10 +2679,14 @@ class PlannerPostconditionTests(unittest.TestCase):
                     mock.patch.object(
                         Planner, "_verify_postcondition",
                         return_value=Verdict(
-                            "fail", "no jobs")) as mock_verify:
+                            "fail", "no jobs")) as mock_verify, \
+                    mock.patch.object(
+                        Planner, "_collect_batch_state",
+                        return_value={"stocks": {}}) as mock_collect:
                 records = planner.tick(state, manager=True,
                                        sites=_sites())
             mock_verify.assert_not_called()
+            mock_collect.assert_not_called()
             self.assertEqual(records[0]["status"], "failed")
             self.assertEqual(records[0]["ok"], False)
             self.assertEqual(

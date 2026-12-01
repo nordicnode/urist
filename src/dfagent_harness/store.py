@@ -121,6 +121,15 @@ CREATE TABLE IF NOT EXISTS deaths (
     history_ref TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (unit_id, tick)
 );
+-- Throughput step E (P9, job age): the first absolute tick each
+-- live job id was seen at, so the snapshot can render how long a
+-- job has waited. Rows are pruned to the live job set on every
+-- note (see job_ages), so the table stays bounded by the live
+-- job count and never grows with history.
+CREATE TABLE IF NOT EXISTS job_first_seen (
+    job_id INTEGER PRIMARY KEY,
+    first_tick INTEGER NOT NULL
+);
 """
 
 
@@ -640,3 +649,43 @@ class Store:
         rows = self.conn.execute(
             "SELECT * FROM deaths ORDER BY tick").fetchall()
         return [dict(r) for r in rows]
+
+    # -- job first-seen (throughput step E, P9 job age) ----------------
+    @_locked
+    def job_ages(self, tick: int,
+                 job_ids: list[Any]) -> dict[int, int]:
+        """Ages (in game ticks) for the live job ids, keyed by id.
+
+        Records ``tick`` as the first-seen tick for any id not yet
+        known, prunes ids no longer live (so the table stays
+        bounded by the live job count, never grows with history),
+        and returns ``{job_id: tick - first_seen}``. ``tick`` is
+        an ABSOLUTE tick (LP-14): a year-local tick would go
+        negative at every year boundary. A reload to an earlier
+        save re-bases a first-seen tick forward (MIN on
+        conflict) instead of reporting a negative age, and ages
+        are clamped at 0. Non-int ids are ignored, never a
+        raise — a malformed job record must not kill the tick.
+        """
+        ids = {j for j in job_ids
+               if isinstance(j, int) and not isinstance(j, bool)}
+        if ids:
+            self.conn.executemany(
+                "INSERT INTO job_first_seen (job_id, first_tick) "
+                "VALUES (?, ?) "
+                "ON CONFLICT(job_id) DO UPDATE SET "
+                "first_tick=MIN(first_tick, excluded.first_tick)",
+                [(j, tick) for j in sorted(ids)])
+        stale = [r[0] for r in self.conn.execute(
+            "SELECT job_id FROM job_first_seen").fetchall()
+            if r[0] not in ids]
+        if stale:
+            self.conn.executemany(
+                "DELETE FROM job_first_seen WHERE job_id=?",
+                [(j,) for j in stale])
+        self.conn.commit()
+        rows = self.conn.execute(
+            "SELECT job_id, first_tick FROM job_first_seen"
+            ).fetchall()
+        return {r[0]: max(0, tick - r[1]) for r in rows
+                if r[0] in ids}

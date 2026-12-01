@@ -54,6 +54,7 @@ __all__ = [
     "sample_daily_days",
     "TARGET_TOKENS", "WARNING_TOKENS", "COMPACTION_TOKENS",
     "NEVER_TOKENS", "MAX_ATTENTION_ITEMS", "MAX_EXCEPTION_ITEMS",
+    "MAX_WORK_QUEUE_ITEMS",
     "MAX_REPORTS", "MAX_EVENTS", "MAX_AREAS", "MAX_HISTORY",
 ]
 
@@ -66,6 +67,10 @@ NEVER_TOKENS = 140000
 # Section bounds (design §6.1).
 MAX_ATTENTION_ITEMS = 8
 MAX_EXCEPTION_ITEMS = 8
+# Throughput step E: top deferred items named per domain in the
+# Work queue section (the section stays compact: one line per
+# domain, so it never grows with the queue length).
+MAX_WORK_QUEUE_ITEMS = 3
 MAX_REPORTS = 3
 MAX_EVENTS = 5
 MAX_AREAS = 15
@@ -160,26 +165,53 @@ def _header(state: dict[str, Any]) -> tuple[str, str]:
     return text, f"{fort}, {date}"
 
 
+def _attention_priority(item: dict[str, Any]) -> int:
+    """An attention item's priority as an int, or 2 (low) when
+    the item carries none — a malformed item degrades to the
+    capped half, never to the always-shown half, and never to
+    a raise."""
+    priority = item.get("priority")
+    if isinstance(priority, bool):
+        return 2
+    if isinstance(priority, int):
+        return priority
+    return 2
+
+
 def _attention_items(items: list[dict[str, Any]]
                      ) -> tuple[str, str]:
-    """Render an already-built attention list (max 8 items).
+    """Render an already-built attention list.
+
+    P12 (info-delivery review L12): the 8-item cap applies only
+    to P2/P3 — P0/P1 items are always shown in full. On a
+    threat-heavy tick the old flat cap pushed the survival items
+    (trend, distress, ghost) out, and their briefing lines went
+    with them; the split keeps the items the planner's own rules
+    still act on visible. Raising the cap to 12 instead would
+    only move the push-out point, not remove it. A dropped
+    lower-priority item is named by the trailing count line, so
+    the model knows the list was cut instead of complete.
 
     An item with a ``briefing`` carries it inline (the situation
-    briefing + its wiki references) — before this the briefing
-    field was built by attention.build_attention and then dropped
-    here, so the model never saw the wiki slugs for the event it
-    was facing (2026-11-27: zero wiki uses in any M1 run). The
-    briefing is a few lines under its item, never a separate
-    section, so a tick with no briefed items costs nothing.
+    briefing + its wiki references) — a few lines under its item,
+    never a separate section, so a tick with no briefed items
+    costs nothing.
     """
-    items = items[:MAX_ATTENTION_ITEMS]
-    if not items:
+    items = [it for it in items if isinstance(it, dict)]
+    high = [it for it in items if _attention_priority(it) <= 1]
+    low = [it for it in items if _attention_priority(it) >= 2]
+    shown = high + low[:MAX_ATTENTION_ITEMS]
+    hidden = len(items) - len(shown)
+    if not shown:
         return "Attention: nothing needs acting on.", "0 items"
     lines = ["Attention (most urgent first):"]
-    for it in items:
-        lines.append(f"  [P{it['priority']}] {it['text']}")
+    for it in shown:
+        lines.append(f"  [P{_attention_priority(it)}] "
+                     f"{it.get('text') or '?'}")
         lines.extend(_briefing_lines(it.get("briefing")))
-    return "\n".join(lines), f"{len(items)} items"
+    if hidden:
+        lines.append(f"  (+{hidden} lower-priority items not shown)")
+    return "\n".join(lines), f"{len(shown)} items"
 
 
 def _briefing_lines(briefing: Any) -> list[str]:
@@ -643,22 +675,64 @@ def _brewable_plants(stocks: dict[str, Any]) -> int:
     return _materials.brewable_plants(stocks)
 
 
-def _jobs(state: dict[str, Any]) -> tuple[str, str]:
+def _is_job_id(value: Any) -> bool:
+    """A usable job id: an int, never a bool (bool is an int
+    subclass — a True id would alias job 1 in the ages map)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _job_ages(state: dict[str, Any], store: Optional[Store],
+              tick: Optional[int]) -> dict[int, int]:
+    """Ages (in game ticks) for the state's live jobs, keyed by
+    job id. First-seen tracking lives in the Store (P9): the
+    Store notes this tick's live ids and returns each id's age.
+    No Store (or no parseable clock) means no ages — the jobs
+    section renders without them, never a raise."""
+    if store is None or not isinstance(tick, int):
+        return {}
+    jobs = state.get("jobs")
+    if not isinstance(jobs, dict):
+        return {}
+    lst = jobs.get("list")
+    if not isinstance(lst, list):
+        return {}
+    try:
+        return store.job_ages(
+            tick, [j.get("id") for j in lst
+                   if isinstance(j, dict)])
+    except Exception:  # noqa: BLE001 - ages are advisory
+        return {}
+
+
+def _jobs(state: dict[str, Any],
+          job_ages: Optional[dict[int, int]] = None
+          ) -> tuple[str, str]:
     if "jobs" not in state:
         return ("Jobs: unavailable (section failed to collect).",
                 "unavailable")
     jobs = state.get("jobs") or {}
     lst = jobs.get("list") or []
+    ages = job_ages or {}
     by_type: dict[str, int] = {}
+    oldest_by_type: dict[str, int] = {}
     for j in lst:
-        by_type[j.get("type") or "?"] = \
-            by_type.get(j.get("type") or "?", 0) + 1
+        key = j.get("type") or "?"
+        by_type[key] = by_type.get(key, 0) + 1
+        age = ages.get(j.get("id")) if _is_job_id(j.get("id")) \
+            else None
+        if age is not None:
+            oldest_by_type[key] = max(age,
+                                      oldest_by_type.get(key, 0))
     lines = [f"Jobs: {len(lst)} active."]
     if by_type:
-        lines.append("  By type: " + ", ".join(
-            f"{k} {v}" for k, v in
-            sorted(by_type.items(), key=lambda kv: -kv[1])[:8])
-            + ".")
+        parts = []
+        for k, v in sorted(by_type.items(), key=lambda kv: -kv[1])[:8]:
+            part = f"{k} {v}"
+            if k in oldest_by_type:
+                part += (f" (oldest "
+                         f"{oldest_by_type[k]} ticks)")
+            parts.append(part)
+        lines.append("  By type: " + ", ".join(parts) + ".")
     # Failure feedback (never dropped): blocked/cancelled jobs
     # with their reason. The planner's decide() surfaces these;
     # the snapshot carries the count + the first few.
@@ -674,8 +748,86 @@ def _jobs(state: dict[str, Any]) -> tuple[str, str]:
         for j in blocked[:MAX_EXCEPTION_ITEMS]:
             reason = (j.get("reason") or j.get("cancel_reason")
                       or "no reason given")
-            lines.append(f"    - {j.get('type')} ({reason})")
+            # P9: the blocked list carries age first — a job that
+            # has sat blocked for 8,843 ticks reads differently
+            # from one blocked this tick (VG-18: the looping job
+            # was invisible until a probe was built to see it).
+            age = ages.get(j.get("id")) \
+                if _is_job_id(j.get("id")) else None
+            ident = f"{j.get('type')}"
+            if _is_job_id(j.get("id")):
+                ident += f" (id {j.get('id')})"
+            if age is not None:
+                lines.append(f"    - {ident}, {age} ticks old "
+                             f"({reason})")
+            else:
+                lines.append(f"    - {ident} ({reason})")
     return "\n".join(lines), f"{len(lst)} jobs"
+
+
+def _work_queue_item_text(entry: dict[str, Any]) -> str:
+    """One deferred decision as short text: its imperative plus
+    its priority. A malformed entry degrades to "?" with no
+    priority, never a raise."""
+    text = entry.get("decision") or entry.get("summary") \
+        or entry.get("action") or "?"
+    text = str(text).strip() or "?"
+    priority = entry.get("priority")
+    if isinstance(priority, int) and not isinstance(priority, bool):
+        return f"{text} (P{priority})"
+    return text
+
+
+def _work_queue(deferred: Optional[list[dict[str, Any]]]
+                ) -> tuple[str, str]:
+    """The pending-work queue (throughput design Option E): the
+    decisions the action cap held back this tick, compacted to
+    one line per domain — counts, oldest age, top 3 items — not
+    forty individual items. Ages are game ticks since the goal
+    key was first seen deferred (Planner.deferred_queue); the
+    list arrives in decide() order, so the top 3 per domain are
+    the highest-priority ones. Bounded by construction: at most
+    one line per domain (5 domains), so the section cannot grow
+    with the queue length (assembler scaling invariant).
+    None means no planner queue was on hand (unknown, not
+    empty); an empty list means this tick deferred nothing."""
+    if deferred is None:
+        return ("Work queue: unavailable (no planner queue on "
+                "hand).", "unavailable")
+    rows = [d for d in deferred if isinstance(d, dict)]
+    if not rows:
+        return ("Work queue: nothing pending — every decision "
+                "this tick was executed or logged.",
+                "0 pending")
+    by_domain: dict[str, list[dict[str, Any]]] = {}
+    for d in rows:
+        domain = d.get("domain")
+        domain = str(domain).strip() if domain is not None else ""
+        domain = domain or "?"
+        by_domain.setdefault(domain, []).append(d)
+    total = len(rows)
+    oldest = max((_work_queue_age(d) for d in rows), default=0)
+    lines = [f"Work queue: {total} pending across "
+             f"{len(by_domain)} domains "
+             f"(oldest {oldest} ticks)."]
+    for domain, items in by_domain.items():
+        age = max((_work_queue_age(d) for d in items), default=0)
+        top = ", ".join(_work_queue_item_text(d)
+                        for d in items[:MAX_WORK_QUEUE_ITEMS])
+        lines.append(f"  {domain}: {len(items)} pending, oldest "
+                     f"{age} ticks — {top}")
+    return "\n".join(lines), f"{total} pending"
+
+
+def _work_queue_age(entry: dict[str, Any]) -> int:
+    """A deferred entry's age in game ticks, or 0 when it
+    carries none (a malformed or hand-built row ages from now,
+    never from a negative or string age)."""
+    age = entry.get("age_ticks")
+    if isinstance(age, int) and not isinstance(age, bool) \
+            and age >= 0:
+        return age
+    return 0
 
 
 def _placement(placement: Optional[dict[str, Any]]
@@ -1270,6 +1422,7 @@ def assemble(state: dict[str, Any],
              goals: Optional[list[dict[str, Any]]] = None,
              decisions: Optional[list[dict[str, Any]]] = None,
              events: Optional[list[dict[str, Any]]] = None,
+             deferred: Optional[list[dict[str, Any]]] = None,
              surface_z: Optional[int] = None,
              areas: Optional[list[dict[str, Any]]] = None,
              survey: Optional[dict[str, Any]] = None,
@@ -1298,6 +1451,10 @@ def assemble(state: dict[str, Any],
     (Planner.loop_warnings, R2-1 intervention): they surface in
     the Attention section at priority 1 so the model sees what is
     blocked and why instead of repeating it.
+    ``deferred`` is the planner's deferred queue
+    (Planner.deferred_queue, throughput step E): the decisions
+    the action cap held back, rendered as the compact per-domain
+    Work queue section. None means no queue was on hand.
     """
     acct = accountant or TokenAccountant()
     status = state.get("status") or {}
@@ -1333,7 +1490,13 @@ def assemble(state: dict[str, Any],
     units_text, units_short = _units(state)
     entities_text, entities_short = _entities(state)
     buildings_text, buildings_short = _buildings(state)
-    jobs_text, jobs_short = _jobs(state)
+    jobs_text, jobs_short = _jobs(
+        state, job_ages=_job_ages(state, store, abs_tick))
+    # Throughput step E: the pending-work queue — the deferred
+    # decisions from the daemon's own decide() output (the
+    # previous tick's, since this snapshot is assembled before
+    # planner.tick runs, the same convention as History).
+    work_queue_text, work_queue_short = _work_queue(deferred)
     reports_text, reports_short = _reports(state)
     areas_text, areas_short = _areas(areas, survey)
     events_text, events_short = _events(events)
@@ -1393,6 +1556,8 @@ def assemble(state: dict[str, Any],
                  cut=lambda: _buildings(state)[0].split("\n")[0]),
         _section("jobs", jobs_text, jobs_short, 55,
                  cut=lambda: _jobs(state)[0].split("\n")[0]),
+        _section("workqueue", work_queue_text, work_queue_short, 50,
+                 cut=lambda: work_queue_text.split("\n")[0]),
         _section("reports", reports_text, reports_short, 40,
                  cut=lambda: _reports_trimmed(state)),
         _section("areas", areas_text, areas_short, 45,

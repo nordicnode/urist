@@ -30,7 +30,17 @@ What the module consumes — the shapes are the observe state's own:
   module honours it if present, but never requires it.
 * citizens from ``state["units"]["citizens"]``: ``id``, ``idle``,
   ``job`` (None, or ``{"type", "id", "pos"}`` for the job the dwarf
-  is currently working), ``labors`` (``df.unit_labor`` names).
+  is currently working), ``labors`` (``df.unit_labor`` names),
+  ``stress`` (``{"level", "category"}``, probe_unit.lua) and
+  ``mood`` / ``mood_name`` (raw ``df.mood_type``). VG-49: the
+  stress/mood records are what the ``breaking_point`` cause reads
+  — a diagnoser that cannot see the dwarf's state cannot tell a
+  dwarf-side stall from a site-side one, which is exactly how
+  journal 15751 blamed a path that existed.
+* an optional ``reachable`` set (job id -> verified path, from
+  the caller's canWalkBetween probe — see :func:`diagnose_job`).
+  Without it the diagnoser has no probe result; with it a job in
+  the set never gets a no-path verdict.
 * buildings from ``state["buildings"]["list"]``: ``id``, ``type``,
   ``subtype`` (e.g. ``Still``, ``Carpenters``), ``x1``/``y1``/
   ``x2``/``y2``/``z``.
@@ -79,11 +89,35 @@ fundamental block is named, not the most recent one):
     CustomReaction BREW_* -> BREWER, PrepareMeal -> COOK). Labor
     names are the ``df.unit_labor`` enum names, all present in the
     live runtime fixture. Needs the age gate.
+``breaking_point``
+    VG-49: every idle holder of the needed labor is at breaking
+    point (stress category 0) or mood-insane — or, for a job with
+    no attributable labor, every citizen in the fort is idle and
+    breaking/insane. The dwarf-side state explains the stall: a
+    breaking dwarf cancels jobs in breakdowns (tantrum /
+    depression / oblivious) and takes no work, and an insane dwarf
+    takes no jobs at all — so the job sits, not because the site
+    is unreachable. Checked before ``not_taken``: the old order
+    blamed the site for a dwarf-side stall (journal 15751: Logem
+    category 0, idle, holding STONE_CRAFT, job #5982 MakeCrafts
+    unassigned 12,541 ticks — diagnosed "most likely no path"
+    while dfhack.maps.canWalkBetween to the workshop returned
+    TRUE). Needs the age gate. Fires only on positive evidence:
+    a holder with no stress record and no insane mood counts as
+    unknown, never as breaking.
 ``not_taken``
-    A citizen with the needed labor is idle, but the job has sat
-    unassigned past the threshold anyway. The dwarf could take it
-    and has not — the job is most likely unreachable (no path), or
-    the dwarf cannot reach it. Needs the age gate.
+    A citizen with the needed labor is idle and able (stress
+    category >= 2, sane), but the job has sat unassigned past
+    the threshold anyway. The dwarf could take it and has not —
+    the job is most likely unreachable (no path), or the dwarf
+    cannot reach it. Needs the age gate. Two VG-49 guards: a
+    job id in the caller's ``reachable`` set (a canWalkBetween
+    probe from an able dwarf to the site — see
+    :func:`diagnose_job`) excludes this cause entirely, and the
+    diagnosis falls through to ``unknown`` with the probe result
+    in the checks; and a highly stressed (category 1) idle holder
+    is named in the detail as a competing hypothesis, not silently
+    folded into the path claim.
 ``unknown``
     None of the above matched. The diagnosis says so explicitly and
     lists every check that was run, so the caller can see what was
@@ -292,7 +326,8 @@ _JOB_MATERIAL_ALTERNATIVES: dict[
 
 #: Causes, in the order they are checked. The first match wins.
 CAUSES = ("suspended", "worker_gone", "workshop_missing",
-          "no_material", "no_worker", "not_taken", "unknown")
+          "no_material", "no_worker", "breaking_point",
+          "not_taken", "unknown")
 
 
 def _is_int(value: Any) -> bool:
@@ -385,6 +420,89 @@ def _labor_holders(labor: str, state: dict[str, Any]
     return holders
 
 
+#: Insane mood ids / names — a DELIBERATE copy of
+#: planner._INSANE_MOOD_IDS / _INSANE_MOOD_NAMES (planner.py:90-91),
+#: the same pattern as stress.py's copy of dwarves.STRESS_WORDS:
+#: this module keeps zero harness imports, so the copy is the
+#: price of reading mood without one. If planner.py changes the
+#: sets, change these too — the drift test in
+#: tests/test_suspended_job.py pins the two together.
+_INSANE_MOOD_IDS = frozenset({5, 6, 7})
+_INSANE_MOOD_NAMES = frozenset({"Melancholy", "Raving", "Berserk"})
+
+
+def _is_mood_insane(citizen: dict[str, Any]) -> bool:
+    """True when a citizen record carries an insane mood — the
+    local copy of planner._is_mood_insane (LP-21), same rule:
+    the mood int or the mood name names Melancholy / Raving /
+    Berserk. A missing or malformed mood reads as sane."""
+    if not isinstance(citizen, dict):
+        return False
+    mood = citizen.get("mood")
+    if (isinstance(mood, int) and not isinstance(mood, bool)
+            and mood in _INSANE_MOOD_IDS):
+        return True
+    return citizen.get("mood_name") in _INSANE_MOOD_NAMES
+
+
+def _stress_category(citizen: dict[str, Any]) -> Optional[int]:
+    """A citizen's stress category (0..6), or None when the
+    record carries none. Deliberately NOT fail-closed (contrast
+    stress.classify): the diagnoser names breaking-point only on
+    positive evidence, so an unreadable category is unknown,
+    never breaking — a corrupt record must not manufacture a
+    dwarf-side verdict."""
+    if not isinstance(citizen, dict):
+        return None
+    stress = citizen.get("stress")
+    if not isinstance(stress, dict):
+        return None
+    category = stress.get("category")
+    if _is_int(category) and 0 <= category <= 6:
+        return category
+    return None
+
+
+def _unavailable_reason(citizen: dict[str, Any]) -> Optional[str]:
+    """Why this citizen cannot work, or None when the state does
+    not say so: "insane (mood <name>)" for a mood-insane dwarf,
+    "breaking point (stress category 0)" for a category-0 dwarf.
+    Mood wins when both are present (insanity is the harder
+    state). A category-1 (highly stressed) dwarf is NOT
+    unavailable — he can still work — so he returns None here
+    and is named separately by the not_taken detail."""
+    if not isinstance(citizen, dict):
+        return None
+    if _is_mood_insane(citizen):
+        name = citizen.get("mood_name")
+        if not isinstance(name, str) or not name:
+            mood = citizen.get("mood")
+            name = f"mood {mood}" if _is_int(mood) else "insane"
+        return f"insane ({name})"
+    if _stress_category(citizen) == 0:
+        return "breaking point (stress category 0)"
+    return None
+
+
+def _reachable_ids(reachable: Any) -> set[int]:
+    """A reachability probe result as a set of job ids, or the
+    empty set when the caller probed nothing. ``reachable`` is
+    the caller's canWalkBetween set (same shape as
+    survival.suspended_construction_actions' ``reachable``):
+    a set/frozenset/list/tuple of job ids with a verified path.
+    A non-collection raises TypeError (malformed input fails
+    loudly, like the rest of this module); a non-int entry
+    inside a collection is skipped, never counted (same
+    coercion as survival's)."""
+    if reachable is None:
+        return set()
+    if not isinstance(reachable, (set, frozenset, list, tuple)):
+        raise TypeError(
+            f"reachable must be a collection of job ids or None, "
+            f"got {type(reachable).__name__}")
+    return {j for j in reachable if _is_int(j)}
+
+
 def _building_at(pos: Any, state: dict[str, Any]
                  ) -> Optional[dict[str, Any]]:
     """The building whose footprint contains pos, or None."""
@@ -435,7 +553,8 @@ def _building_for_construction(job: dict[str, Any],
 
 def diagnose_job(job: dict[str, Any], state: dict[str, Any],
                  pending_ticks: int,
-                 worker_id: Optional[int] = None) -> Optional[dict[str, Any]]:
+                 worker_id: Optional[int] = None,
+                 reachable: Any = None) -> Optional[dict[str, Any]]:
     """Diagnose one job, or None when it is not stuck.
 
     ``job`` is a record from ``state["jobs"]["list"]`` (jobs.lua).
@@ -443,6 +562,18 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
     the job has been pending (the caller ages it across snapshots;
     see :class:`SuspendedJobDiagnoser`). ``worker_id`` is the unit
     id working the job when known (from probe_postings, or None).
+    ``reachable`` is the caller's optional reachability probe
+    result — the job ids with a verified path (a canWalkBetween
+    probe from an able dwarf to the site, same shape as
+    survival.suspended_construction_actions' ``reachable``). A
+    job in it never gets a no-path verdict: the ``not_taken``
+    cause is excluded and the diagnosis falls through to
+    ``unknown`` with the probe result in the checks, and a
+    suspended construction notes the path exists. When the
+    caller probed nothing (None, the default) there is simply
+    no probe result to report, and the dwarf-side check
+    (breaking_point, from the citizens' own stress/mood
+    records) is what carries the live fort instead.
 
     The verdict shape::
 
@@ -469,6 +600,7 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
     if worker_id is not None and not _is_int(worker_id):
         raise ValueError(
             f"worker_id must be an int or None, got {worker_id!r}")
+    _reachable = _reachable_ids(reachable)
 
     reaction = job.get("reaction")
     if reaction is not None and not isinstance(reaction, str):
@@ -497,16 +629,31 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
                              if isinstance(_building_id, int)
                              and not isinstance(_building_id, bool)
                              else "workshop building unknown")
-            _out = verdict(
-                "suspended",
-                f"Construction job {job_id} ({job_type}) at "
-                f"{job.get('pos')} ({_building_txt}) is suspended "
-                "— a suspended construction is usually 'Could not "
-                "find path': no dwarf can reach the site.",
-                f"Resume the job once a path exists (action "
-                f"resume_job, job {job_id} — unsuspend), or cancel "
-                f"it and rebuild where a dwarf can reach it (a "
-                f"floor to stand on, a reachable area).")
+            if job_id in _reachable:
+                # VG-49: the path was probed reachable, so the
+                # suspension is not a path problem now — the flag
+                # is set (by the game, earlier) but the site is
+                # reachable, so resume it instead of re-siting.
+                _out = verdict(
+                    "suspended",
+                    f"Construction job {job_id} ({job_type}) at "
+                    f"{job.get('pos')} ({_building_txt}) is "
+                    "suspended, but a path to the site was probed "
+                    "reachable — the suspension is not a path "
+                    "problem now.",
+                    f"Resume the job (action resume_job, job "
+                    f"{job_id} — unsuspend it).")
+            else:
+                _out = verdict(
+                    "suspended",
+                    f"Construction job {job_id} ({job_type}) at "
+                    f"{job.get('pos')} ({_building_txt}) is suspended "
+                    "— a suspended construction is usually 'Could not "
+                    "find path': no dwarf can reach the site.",
+                    f"Resume the job once a path exists (action "
+                    f"resume_job, job {job_id} — unsuspend), or cancel "
+                    f"it and rebuild where a dwarf can reach it (a "
+                    f"floor to stand on, a reachable area).")
             # VG-35b: the journal kind and the planner's blocked
             # decision name the job, its building and its position
             # from these fields — the detail alone is prose.
@@ -660,43 +807,148 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
                 f"it enabled — nobody can ever take the job.",
                 f"Enable the {labor} labor on a citizen (action "
                 f"labor_toggle, labor {labor}).")
-        # A holder exists. If one is idle, the job should have
-        # been taken: it is most likely unreachable.
+        # A holder exists. VG-49: the dwarf-side state first.
+        # When every idle holder is at breaking point (stress
+        # category 0) or mood-insane, the stall is the dwarf, not
+        # the site — a breaking dwarf cancels jobs in breakdowns
+        # and takes no work, an insane dwarf takes none at all —
+        # so no-path must not be the verdict (live: journal
+        # 15751, job #5982). Only positive evidence counts: a
+        # holder with no stress record and no insane mood is
+        # unknown, never breaking.
         idle = [h for h in holders if h.get("idle")]
         checks.append(f"labor {labor}: {len(idle)} holder(s) idle")
         if idle:
-            names = ", ".join(
-                str(h.get("name") or h.get("id")) for h in idle[:3])
-            return verdict(
-                "not_taken",
-                f"Job {job_id} ({job_type}) has sat unassigned for "
-                f"{pending_ticks} ticks, but {names} "
-                f"{'has' if len(idle) == 1 else 'have'} the {labor} "
-                "labor and is idle — the job is most likely "
-                "unreachable (no path), or the dwarf cannot reach "
-                "it.",
-                "Check the site is reachable (a floor to stand on, "
-                "a path to it) and re-site the job if it is not.")
-        # Every holder is busy: the job is waiting in the queue,
-        # not stuck. No diagnosis.
-        return None
+            _unavail = [(h, _unavailable_reason(h)) for h in idle]
+            _unavail = [(h, r) for h, r in _unavail if r is not None]
+            for h, reason in _unavail:
+                checks.append(
+                    f"holder {h.get('name') or h.get('id')}: "
+                    f"{reason}")
+            if len(_unavail) == len(idle):
+                _who = "; ".join(
+                    f"{h.get('name') or h.get('id')} ({r})"
+                    for h, r in _unavail[:3])
+                _names = ", ".join(
+                    str(h.get("name") or h.get("id"))
+                    for h, _r in _unavail[:3])
+                return verdict(
+                    "breaking_point",
+                    f"Job {job_id} ({job_type}) has sat unassigned "
+                    f"for {pending_ticks} ticks, but {_names} "
+                    f"{'has' if len(_unavail) == 1 else 'have'} the "
+                    f"{labor} labor and "
+                    f"{'is' if len(_unavail) == 1 else 'are'} idle "
+                    f"— {_who}. A dwarf in this state takes no work "
+                    "jobs (breakdowns cancel jobs; an insane dwarf "
+                    "takes none), so the job sits for a dwarf-side "
+                    "reason, not a site-side one.",
+                    "Leave the job where it is — the site is not "
+                    "the problem. The dwarf cannot work until his "
+                    "stress recovers (or a calmer dwarf or "
+                    "migrants arrive); do not queue more of the "
+                    "same job.")
+            # A probed path excludes the no-path verdict: the
+            # cause is not in the state, so fall through to
+            # unknown with the probe result in the checks.
+            if job_id in _reachable:
+                checks.append(
+                    f"path: probed reachable to job {job_id}")
+            else:
+                names = ", ".join(
+                    str(h.get("name") or h.get("id")) for h in idle[:3])
+                # A highly stressed (category 1) idle holder is a
+                # competing hypothesis, not silently folded into
+                # the path claim: he can still work, but breakdowns
+                # can also keep him from it.
+                _stressed = [h for h in idle
+                             if _stress_category(h) == 1]
+                _stress_note = ""
+                if _stressed:
+                    _snames = ", ".join(
+                        str(h.get("name") or h.get("id"))
+                        for h in _stressed[:3])
+                    _stress_note = (
+                        f" {_snames} "
+                        f"{'is' if len(_stressed) == 1 else 'are'} "
+                        "highly stressed (stress category 1), which "
+                        "can also keep a dwarf from working — "
+                        "pathing was not probed.")
+                return verdict(
+                    "not_taken",
+                    f"Job {job_id} ({job_type}) has sat unassigned for "
+                    f"{pending_ticks} ticks, but {names} "
+                    f"{'has' if len(idle) == 1 else 'have'} the {labor} "
+                    "labor and is idle — the job is most likely "
+                    "unreachable (no path), or the dwarf cannot reach "
+                    f"it.{_stress_note}",
+                    "Check the site is reachable (a floor to stand on, "
+                    "a path to it) and re-site the job if it is not.")
+            # A probed path with no breaking holder falls through
+            # to unknown below — do NOT return None here (the
+            # busy-queue return is the else branch, not the
+            # fall-through).
+        else:
+            # Every holder is busy: the job is waiting in the queue,
+            # not stuck. No diagnosis.
+            return None
 
     # No labor attributable from this job and nothing else
     # matched: unknown, with the audit trail of what was checked.
     # (VG-33: ConstructBuilding DOES have a labor gate, but it is
     # material-determined and the job record carries no material,
     # so no labor is attributable here — the string says that,
-    # not "no gate".)
-    checks.append("labor: no labor attributable from this job")
+    # not "no gate".) VG-49: a labor-less job on a fort where
+    # every citizen is idle and breaking/insane stalls for the
+    # same dwarf-side reason as the breaking_point branch above
+    # (live: construction jobs #5953/#5977/#5983 on the 1-dwarf
+    # fort) — name it instead of "unknown", but only when every
+    # citizen is positively unavailable AND idle: a busy citizen
+    # is working, so his job queue is the explanation, not his
+    # stress (the VG-34 shape stays unknown).
+    if labor is None:
+        checks.append("labor: no labor attributable from this job")
+        _all = _citizens(state)
+        if _all and all(
+                c.get("idle")
+                and _unavailable_reason(c) is not None
+                for c in _all):
+            _who = "; ".join(
+                f"{c.get('name') or c.get('id')} is "
+                f"{_unavailable_reason(c)}"
+                for c in _all[:3])
+            return verdict(
+                "breaking_point",
+                f"Job {job_id} ({job_type}"
+                f"{' / ' + reaction if reaction else ''}) has sat "
+                f"unassigned for {pending_ticks} ticks and no labor "
+                "can be attributed to it from the job alone — but "
+                "every citizen in the fort is idle and unable to "
+                f"work ({_who}), so the job sits for the same "
+                "dwarf-side reason, not a site-side one.",
+                "Leave the job where it is — the site is not the "
+                "problem. The fort has no able dwarf until stress "
+                "recovers or migrants arrive; do not queue more "
+                "of the same job.")
+    _path_txt = ""
+    _suggestion = (
+        "Inspect the job live (its position, its building, whether "
+        "a dwarf can path to it) — the state carries no fact that "
+        "explains it.")
+    if job_id in _reachable:
+        _path_txt = (" The path to the job was probed reachable, so "
+                     "no-path is ruled out.")
+        _suggestion = (
+            "Inspect the job live — the path was probed reachable "
+            "and an able dwarf is idle, so the state carries no "
+            "fact that explains it.")
     return verdict(
         "unknown",
         f"Job {job_id} ({job_type}"
         f"{' / ' + reaction if reaction else ''}) has sat "
         f"unassigned for {pending_ticks} ticks and none of the "
-        "known causes matched.",
-        "Inspect the job live (its position, its building, whether "
-        "a dwarf can path to it) — the state carries no fact that "
-        "explains it.")
+        f"known causes matched.{_path_txt}",
+        _suggestion)
 
 
 def _material_fix(job: dict[str, Any], stock_key: str) -> str:
@@ -794,14 +1046,20 @@ class SuspendedJobDiagnoser:
         return out
 
     def observe(self, state: dict[str, Any],
-                workers: Optional[dict[Any, Any]] = None
+                workers: Optional[dict[Any, Any]] = None,
+                reachable: Any = None
                 ) -> list[dict[str, Any]]:
         """Observe one snapshot. Returns the new or changed
         diagnoses (possibly empty).
 
         ``workers`` is the optional probe_postings mapping (job id
         -> worker unit id); without it, workers are read from the
-        citizens' current-job fields.
+        citizens' current-job fields. ``reachable`` is the
+        optional reachability probe result (job ids with a
+        verified path — see :func:`diagnose_job`); without it
+        the diagnoser has no probe result to report, and the
+        breaking_point check (from the citizens' own stress/mood
+        records) is what carries a breaking fort.
         """
         if not isinstance(state, dict):
             raise TypeError(
@@ -823,6 +1081,7 @@ class SuspendedJobDiagnoser:
 
         seen: set[int] = set()
         new: list[dict[str, Any]] = []
+        _reachable = _reachable_ids(reachable)
         for job in job_list:
             if not isinstance(job, dict):
                 raise TypeError(
@@ -848,7 +1107,8 @@ class SuspendedJobDiagnoser:
             pending = tick - first
             worker_id = _worker_for(job_id, state, workers)
             diagnosis = diagnose_job(job, state, pending,
-                                     worker_id=worker_id)
+                                     worker_id=worker_id,
+                                     reachable=_reachable)
             previous = self._diagnosed.get(job_id)
             # VG-35b: a suspended construction's ending is a
             # clearance, not a silent drop. The suspended verdict

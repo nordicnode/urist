@@ -527,18 +527,20 @@ class PlannerTests(unittest.TestCase):
         # Stone 1 + the state's own ghost list: the slab route
         # is the lever, and the mason reason names a ghost from
         # the list (the first: Olon Medtobalod) — never a dead
-        # dwarf, who is not a ghost yet.
+        # dwarf, who is not a ghost yet. LP-26 stress fix: the
+        # first step is the MASON toggle (nobody holds MASON),
+        # and it names the ghost the same way the build did.
         state = _state_0422_with_dead(logem=LOGEM_INSANE)
         state["stocks"]["stone_units"] = 1
         decisions = decide(state, manager=True, dig_site=DEEP_SITE,
                            sites=SITES, gather_box=GATHER_BOX,
                            trends=TRENDS_0703)
         by_goal = {d.goal_key: d for d in decisions}
-        self.assertIn("slab:mason", by_goal)
+        self.assertIn("slab:mason:labor", by_goal)
         self.assertIn("Olon Medtobalod",
-                      by_goal["slab:mason"].reason)
+                      by_goal["slab:mason:labor"].reason)
         self.assertNotIn("Rakust",
-                         by_goal["slab:mason"].reason)
+                         by_goal["slab:mason:labor"].reason)
 
     def test_dead_only_fort_decides_nothing(self):
         # A genuinely dead fort decides nothing — the 12 dead

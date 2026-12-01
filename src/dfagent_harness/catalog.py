@@ -146,7 +146,8 @@ NOTES: dict[str, dict[str, Any]] = {
         "constraints": [
             "The workshop needs its material — 1 unit of one of "
             "its materials (Carpenter: 1 wood; Mason: 1 stone; "
-            "Still: 1 stone or 1 wood; Kitchen: 1 stone; "
+            "Still: 1 stone or 1 wood; Kitchen: 1 stone or 1 wood "
+            "(LP-26 — wiki 23a Kitchen: Block/Stone/Wood); "
             "Craftsdwarf: 1 stone or 1 wood) — and a dwarf with the matching labor "
             "(wood build: carpentry, stone build: masonry — the "
             "construction labor is material-determined, VG-33). "
@@ -309,7 +310,7 @@ NOTES: dict[str, dict[str, Any]] = {
         "params": {
             "unit": "A dwarf's id (or name).",
             "labor": "A labor name, e.g. MINER, CARPENTER, MASON, "
-                     "BREWER, WOODCUTTER, HERBALIST. (The plant-"
+                     "BREWER, CUTWOOD, HERBALIST. (The plant-"
                      "gathering labor is HERBALIST, not "
                      "PLANT_GATHERER — the catalog wrongly listed "
                      "PLANT_GATHERER until 2026-11-26, and the "

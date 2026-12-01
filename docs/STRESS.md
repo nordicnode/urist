@@ -211,6 +211,74 @@ below for these labors only.
   construction clears; hunger/drink lines are respected while
   the construction runs (rule 1e still fires at hunger 30,000).
 
+LP-26 stress fix (this track) extends the exception two ways,
+same narrow shape — one toggle per tick per rule, only as a
+step of the named route, never general candidacy:
+
+- **Meal route, kitchen build.** The cook rule (`cook_step`)
+  now owns the kitchen build while the EatGoodMeal need is
+  deeply unmet, from either material (stone or wood — a
+  kitchen builds from Block/Stone/Wood, DF wiki 23a), and the
+  construction labor for that build (CARPENTER for wood, MASON
+  for stone) is toggled first under the same VG-33 clause. The
+  production rule skips the kitchen build while the need is
+  deep, so the fort never orders two kitchens; it keeps the
+  build otherwise, with its own MASON toggle when nobody holds
+  MASON (a stress-aware pick, like rules 1b/1c — a breaking
+  dwarf is excluded there; the relief route's own toggle covers
+  him while his need is deep).
+- **Slab chain.** MASON and DETAIL are relief labors for the
+  named-ghost slab route only (`slab.next_slab_step`): MASON
+  before the mason's build, before make_slab, and before the
+  memorial placement; DETAIL before engrave_slab. Without them
+  the chain stalls at its first step on a fort where nobody
+  holds the labor — `build_workshop` fails fast (VG-33) and
+  the slab/engraving jobs sit unworked. MASON doubles as the
+  mason's-workshop construction labor (already covered by the
+  VG-33 clause) and as the make_slab / placement working
+  labor; DETAIL is the engrave working labor. The toggles fire
+  only when the work step they enable would fire (stone and
+  site present, ghost named), and the work step fires instead
+  as soon as a holder exists.
+- UNVERIFIED (LP-26 stress fix): a labor_toggle CARPENTER /
+  MASON on Logem fires only as the meal rule's kitchen-build
+  step, and the kitchen then completes (construction_stage
+  1+); a labor_toggle MASON / DETAIL fires only as a slab-chain
+  step for a named ghost, and the step it enables then fires
+  (mason's build / make_slab / engrave_slab / memorial place).
+
+### 2.6 Imminent-break guard (LP-26 stress fix)
+
+A category-0 citizen plus a fresh trigger event — a job
+cancellation, a `tantrum_risk` distress edge, a ghost battering
+him — means the breakdown is starting this tick
+(`stress_guard.break_imminent`, pure). The guard does not stop
+a berserk in progress (there is no "calm the dwarf" action);
+it reorders the tick: the relief (1f/1g) and slab (4a) steps
+are boosted to priority 1 and a priority-1 log decision
+(`needs:break-guard`) records why, so the 2-action budget
+goes to the only work that addresses the break — satisfy a
+need, lay the battering ghost to rest — instead of brew/gather.
+It does NOT trip on the level alone (a dwarf can sit at
+category 0 for years — a guard that is always on is a mode,
+not a guard) and never trips once the dwarf is already insane
+(1d2 owns that state). Deliberately no suppression of
+brew/gather and no priority 0: the boost alone wins the 2
+slots on the live fort (competing brew is priority 3, priority
+1 only at drink ≤ 5), and suppression would need invasive
+gating of rules 2/2b/2b2/1d plus a shared-goal-key hazard (the
+relief cook shares `food:cook` with survival cook). Freshness
+is a 1200-tick window (one in-game day) on the event tick —
+the daemon hands decide() a rolling 200-event window, and the
+planner tick's state is one poll stale at most, so a
+current-poll event lands inside the window on the tick after
+it is seen. An event with no usable tick never trips.
+- UNVERIFIED: a `needs:break-guard` decision appears in the
+  journal on a cancellation/battering tick, and the relief or
+  slab step it boosted executes that tick. If it never fires,
+  first suspect the tick-window basis (the event tick vs the
+  snapshot tick).
+
 ## 3. Honest limits (what this does NOT do)
 
 - No cure for a 1-dwarf fort at max stress. The protocol keeps
@@ -242,7 +310,10 @@ restarts on the merged + wired code:
    relief labor (STONE_CRAFT / COOK) while the matching need is
    deeply unmet (LP-26, §2.5 exception), or the construction
    labor (CARPENTER / MASON) as the craft rule's workshop-build
-   step (VG-33, §2.5 extension). UNVERIFIED.
+   step (VG-33, §2.5 extension), or the construction labor as
+   the meal rule's kitchen-build step, or MASON / DETAIL as a
+   slab-chain step for a named ghost (LP-26 stress fix, §2.5
+   extension). UNVERIFIED.
 3. loop_warnings / journal loop_blocked carries a stress cause
    for the dig site. UNVERIFIED.
 4. The snapshot carries the breaking-dwarf P1 item. UNVERIFIED.
@@ -254,6 +325,18 @@ restarts on the merged + wired code:
 
 - New: src/dfagent_harness/stress.py (pure),
   tests/test_stress.py, docs/STRESS.md (this doc).
+- LP-26 stress fix (this track): new
+  src/dfagent_harness/stress_guard.py (pure) +
+  tests/test_stress_guard.py; changed materials.py (kitchen
+  wood, make_craft stone-or-wood), actions.py (kitchen
+  catalog), catalog.py (kitchen material line),
+  stress_relief.py (wood craft, meal-route kitchen build),
+  slab.py (MASON/DETAIL toggles), planner.py (guard 1e0,
+  relief/slab boost, production kitchen gate + MASON toggle),
+  suspended_job.py (alternatives diagnosis), docs/STRESS.md
+  (this doc), docs/PLANNER.md, docs/ACTIONS.md.
+  INTEGRATION.md in the worktree root lists the gates and the
+  live-proof bar per piece.
 - Wiring (coordinator at merge): planner.py 1b/1c sort, dig
   rule gate, `_cause_still_holds` stress branch,
   attention.py breaking-dwarf item. docs/integrations/INTEGRATION.md in the track

@@ -182,6 +182,50 @@ class TestCheckJob(unittest.TestCase):
         self.assertEqual(len(short3), 1)
         self.assertEqual(short3[0]["need"], 6)
 
+    def test_make_craft_covered_by_stone_or_wood(self):
+        # LP-26: a craft is stone OR wood (JOB_MATERIAL_ALTERNATIVES).
+        self.assertEqual(
+            materials.check_job(
+                "make_craft", _stocks(stone_units=1, wood_units=0)),
+            [])
+        self.assertEqual(
+            materials.check_job(
+                "make_craft", _stocks(stone_units=0, wood_units=1)),
+            [])
+        # The live fort's shape (stone 0 / wood 85) passes.
+        self.assertEqual(
+            materials.check_job(
+                "make_craft", _stocks(stone_units=0, wood_units=85)),
+            [])
+
+    def test_make_craft_short_names_both_materials(self):
+        short = materials.check_job(
+            "make_craft", _stocks(stone_units=0, wood_units=0))
+        self.assertEqual(len(short), 2)
+        labels = [row["label"] for row in short]
+        self.assertEqual(labels, ["1 stone", "1 wood (log)"])
+        self.assertIn("dig", short[0]["fix"])
+        self.assertIn("designate_chop", short[1]["fix"])
+
+    def test_make_craft_unknown_stock_covers_nothing(self):
+        # A failed collect (no stone/wood keys at all) must not
+        # invent material: the job is not covered, and no
+        # shortage is proven either (same rule as check_workshop).
+        self.assertEqual(
+            materials.check_job("make_craft", {}), [])
+        # One set unknown (no stone key), the other short: the
+        # known shortage is reported (the fix is true — wood
+        # would run it).
+        short = materials.check_job("make_craft", {"wood_units": 0})
+        self.assertEqual(len(short), 1)
+        self.assertEqual(short[0]["label"], "1 wood (log)")
+
+    def test_make_craft_already_queued_counts(self):
+        short = materials.check_job(
+            "make_craft", _stocks(stone_units=1, wood_units=0),
+            count=1, already_queued=1)
+        self.assertEqual(len(short), 2)
+
 
 class TestCheckWorkshop(unittest.TestCase):
     def test_still_needs_stone_or_wood(self):

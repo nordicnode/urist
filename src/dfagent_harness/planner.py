@@ -330,6 +330,46 @@ def _count_jobs(summary: dict[str, Any], job_type: str) -> int:
     return sum(1 for j in summary["jobs"] if j.get("type") == job_type)
 
 
+def _first_free_site(workshop_sites: Any,
+                     decisions: list[Decision]
+                     ) -> Optional[tuple[int, int, int]]:
+    """The first workshop site no earlier decision this tick
+    claimed for a build_workshop, or None.
+
+    The site list is area-derived free ground (re-derived per
+    tick), so "free" here means only "not already claimed this
+    tick" — a site an earlier rule's build decision took. Every
+    build rule that runs after another build rule must take its
+    site through here: a fixed index (workshop_sites[0] for the
+    still, [1] for the carpenter) collides with an earlier
+    relief/slab build that took the same tile, and the later
+    build then fails at the action (site-not-free) — the LP-26
+    stress fix made this live: the relief rules run first and
+    take [0] then [1], so a drink-rule still at fixed [0] or a
+    barrels-carpenter at fixed [1] would order a second build
+    on the same tile. Malformed site entries are skipped, never
+    returned; a non-list sites value returns None."""
+    if not isinstance(workshop_sites, (list, tuple)):
+        return None
+    claimed = {tuple(d.kwargs["pos"])
+               for d in decisions
+               if d.action == "build_workshop"
+               and isinstance(d.kwargs.get("pos"), (list, tuple))
+               and len(d.kwargs["pos"]) == 3
+               and all(isinstance(v, int)
+                       and not isinstance(v, bool)
+                       for v in d.kwargs["pos"])}
+    for site in workshop_sites:
+        if not isinstance(site, (list, tuple)) or len(site) != 3:
+            continue
+        if any(not isinstance(v, int) or isinstance(v, bool)
+               for v in site):
+            continue
+        if tuple(site) not in claimed:
+            return tuple(site)
+    return None
+
+
 def _eat_now_units(stocks: dict[str, Any], items: dict[str, Any]) -> int:
     """Eat-now units for the summary: materials.eat_now_units,
     or the legacy food total when the helper has nothing to work
@@ -953,6 +993,32 @@ def decide(state: dict[str, Any],
                 f"{_ghost_n} ghost(s); {_slab_txt}")},
             goal_key="survival:last-dwarf-insane"))
 
+    # -- 1e0. LP-26 imminent-break guard ---------------------------
+    # A category-0 citizen plus a fresh trigger event (a
+    # cancellation, a tantrum-risk edge, a ghost battering him —
+    # stress_guard.break_imminent) means the breakdown is
+    # starting this tick: the relief (1f/1g) and slab (4a) steps
+    # are boosted to priority 1 below, so they take the 2-action
+    # budget ahead of brew/gather. The guard logs here (priority
+    # 1, so it executes first and the journal shows WHY the
+    # tick's posture changed) and stays silent otherwise — it
+    # does not trip on the level alone (a dwarf can sit at
+    # category 0 for years) and never trips once the dwarf is
+    # already insane (1d2 owns that state; the relief/slab
+    # rules are gated on it too).
+    _guard_reason: Optional[str] = None
+    if not _last_dwarf_insane:
+        from .stress_guard import break_imminent as _break_fn
+        _guard_reason = _break_fn(s["citizen_list"], events,
+                                  s["tick"])
+    if _guard_reason is not None:
+        decisions.append(Decision(
+            1, "needs", "breaking imminent — relief/slab first",
+            f"{_guard_reason} — the relief and slab steps run "
+            f"first this tick, ahead of brew/gather",
+            "log", {"message": _guard_reason},
+            goal_key="needs:break-guard"))
+
     # -- 1d. Survival: no able worker (LP-21) -----------------------
     # The fort with no able worker is already in extremis: every
     # citizen is stress category <= 1 or mood-insane, so the labor
@@ -1134,14 +1200,19 @@ def decide(state: dict[str, Any],
     # unmet (focus <= -20000 — live Logem: -70330 / -28132) gets
     # the relief, one step at a time: enable the construction
     # labor for the build material (VG-33), build the
-    # craftsdwarf's workshop, enable the relief labor, queue one
-    # craft / one meal batch. Priority 4 (production urgency,
-    # needs domain): below the survival rules (1-3) and the slab
-    # make/engrave (3) — the battering ghost is the proximate
-    # trigger, the craft/meal is the slow relief — and the steps
-    # gate on the need, the workshop, the labor, the material,
-    # and an empty queue, so a tick with no deeply unmet need
-    # stays silent. The labor steps are the STRESS.md §2.5 relief
+    # craftsdwarf's workshop / the kitchen (LP-26 stress fix:
+    # the meal route owns the kitchen build while the need is
+    # deeply unmet, stone or wood), enable the relief labor,
+    # queue one craft / one meal batch. Priority 4 (production
+    # urgency, needs domain): below the survival rules (1-3) and
+    # the slab make/engrave (3) — the battering ghost is the
+    # proximate trigger, the craft/meal is the slow relief —
+    # and the steps gate on the need, the workshop, the labor,
+    # the material, and an empty queue, so a tick with no deeply
+    # unmet need stays silent. The LP-26 guard (1e0) boosts
+    # these steps to priority 1 on a break-imminent tick, so
+    # they take the 2-action budget ahead of brew/gather.
+    # The labor steps are the STRESS.md §2.5 relief
     # exception: STONE_CRAFT / COOK on a category-0 dwarf,
     # because the labor IS the relief and the sole citizen could
     # otherwise never work the job — plus the construction labor
@@ -1156,27 +1227,21 @@ def decide(state: dict[str, Any],
         from .stress_relief import cook_step as _cook_step_fn
         from .stress_relief import craft_step as _craft_step_fn
         for _relief in (_craft_step_fn(s, workshop_sites),
-                        _cook_step_fn(s)):
+                        _cook_step_fn(s, workshop_sites)):
             if _relief is None:
                 continue
             _relief_kwargs = dict(_relief["kwargs"])
             if _relief["action"] == "build_workshop":
-                # Same site claim as rule 4a: the first workshop
-                # site no earlier rule claimed this tick. No
-                # site, no build.
-                _claimed = {tuple(d.kwargs["pos"])
-                            for d in decisions
-                            if d.action == "build_workshop"
-                            and isinstance(d.kwargs.get("pos"),
-                                          (list, tuple))
-                            and len(d.kwargs["pos"]) == 3}
-                _free = [w for w in workshop_sites
-                         if tuple(w) not in _claimed]
-                if not _free:
+                # First free workshop site (no site, no build).
+                _site = _first_free_site(workshop_sites, decisions)
+                if _site is None:
                     continue
-                _relief_kwargs["pos"] = list(_free[0])
+                _relief_kwargs["pos"] = list(_site)
+            # LP-26 guard: when a break is imminent the relief
+            # steps run first (priority 1), ahead of brew/gather.
             decisions.append(Decision(
-                _relief["priority"], _relief["domain"],
+                1 if _guard_reason is not None
+                else _relief["priority"], _relief["domain"],
                 _relief["decision"], _relief["reason"],
                 _relief["action"], _relief_kwargs,
                 goal_key=_relief["goal_key"]))
@@ -1230,26 +1295,35 @@ def decide(state: dict[str, Any],
                         goal_key="drink:barrels"))
                 else:
                     # No verified workshop site, no build: the
-                    # action would have nowhere to place it.
-                    if len(workshop_sites) > 1:
+                    # action would have nowhere to place it. The
+                    # site is the first free one (LP-26 stress
+                    # fix: the relief builds run first and may
+                    # already hold workshop_sites[1]).
+                    _site = _first_free_site(workshop_sites,
+                                             decisions)
+                    if _site is not None:
                         decisions.append(Decision(
-                            1, "needs", "build a carpenter (no barrels)",
-                            f"drink {drink}u (critical), brewable plants "
-                            f"available, but 0 barrels and no carpenter "
-                            f"to make them",
+                            1, "needs",
+                            "build a carpenter (no barrels)",
+                            f"drink {drink}u (critical), brewable "
+                            f"plants available, but 0 barrels and no "
+                            f"carpenter to make them",
                             "build_workshop",
                             {"kind": "carpenter",
-                             "pos": list(workshop_sites[1])},
+                             "pos": list(_site)},
                             goal_key="drink:barrels"))
         else:
-            # No verified workshop site, no build.
-            if workshop_sites:
+            # No verified workshop site, no build: the site is
+            # the first free one (LP-26 stress fix — see above).
+            _site = _first_free_site(workshop_sites, decisions)
+            if _site is not None:
                 decisions.append(Decision(
                     1, "needs", "build a still (drink critical)",
-                    f"drink {drink}u (critical <= {DRINK_CRITICAL}) and no "
-                    f"still exists — wood {s['wood']}u, stone {s['stone']}u",
+                    f"drink {drink}u (critical <= {DRINK_CRITICAL}) "
+                    f"and no still exists — wood {s['wood']}u, "
+                    f"stone {s['stone']}u",
                     "build_workshop",
-                    {"kind": "still", "pos": list(workshop_sites[0])},
+                    {"kind": "still", "pos": list(_site)},
                     goal_key="drink:still"))
     elif has_s and has_b and drink <= drink_warn \
             and not _last_dwarf_insane:
@@ -1270,19 +1344,26 @@ def decide(state: dict[str, Any],
     # ~3/day at 13 citizens, so a single Still cannot hold the
     # line even when the chain works. With exactly one Still and
     # drink at or below the warn line, build a second at the
-    # first free workshop site. At most one Still-build decision
-    # per tick: this branch (exactly one Still) and the no-Still
-    # branch above (zero Stills) are mutually exclusive.
+    # first free workshop site (LP-26 stress fix: the relief
+    # builds run first and may already hold workshop_sites[0]).
+    # At most one Still-build decision per tick: this branch
+    # (exactly one Still) and the no-Still branch above (zero
+    # Stills) are mutually exclusive.
     if has_s and has_b and len(stills) == 1 and drink <= drink_warn \
             and workshop_sites and not _last_dwarf_insane:
-        decisions.append(Decision(
-            2, "needs", "build a second still (brew scale)",
-            f"drink {drink}u (warn <= {drink_warn}) with only one "
-            f"still (#{stills[0]['id']}) — build a second still at "
-            f"{list(workshop_sites[0])} to double brew throughput",
-            "build_workshop",
-            {"kind": "still", "pos": list(workshop_sites[0])},
-            goal_key="drink:still2"))
+        _second_still_site = _first_free_site(workshop_sites,
+                                              decisions)
+        if _second_still_site is not None:
+            decisions.append(Decision(
+                2, "needs", "build a second still (brew scale)",
+                f"drink {drink}u (warn <= {drink_warn}) with only "
+                f"one still (#{stills[0]['id']}) — build a second "
+                f"still at {list(_second_still_site)} to double "
+                f"brew throughput",
+                "build_workshop",
+                {"kind": "still",
+                 "pos": list(_second_still_site)},
+                goal_key="drink:still2"))
 
     # -- 2b. Survival: food --------------------------------------------
     # VG-14: gated on not-_last_dwarf_insane (1d2 above), as rule 2.
@@ -1418,14 +1499,70 @@ def decide(state: dict[str, Any],
             "build_workshop",
             {"kind": "carpenter", "pos": list(workshop_sites[1])},
             goal_key="production:carpenter"))
+    # LP-26 stress fix: the meal-relief route (1f/1g,
+    # cook_step) owns the kitchen build while the EatGoodMeal
+    # need is deeply unmet — it builds from either material,
+    # with the construction toggle — so this production build
+    # stays out of its way in that case (the two never order
+    # two kitchens on one tick). VG-33, production side: a
+    # stone kitchen can only be constructed by a MASON holder,
+    # so when nobody holds it the toggle is this tick's step
+    # (stress-aware ranking, like rules 1b/1c — a breaking dwarf
+    # is excluded here; the relief route's own toggle covers
+    # him while his need is deep).
     if has_b and has_s and kitchen is None and s["stone"] >= 1 \
             and len(workshop_sites) > 2:
-        decisions.append(Decision(
-            4, "production", "build a kitchen",
-            f"no kitchen; stone {s['stone']}u — needed to cook meals",
-            "build_workshop",
-            {"kind": "kitchen", "pos": list(workshop_sites[2])},
-            goal_key="production:kitchen"))
+        from .stress_relief import MEAL_NEED as _meal_need
+        from .stress_relief import NEED_FOCUS_DEEP as _need_deep
+        from .stress_relief import worst_need_focus as _worst_fn
+        _meal_focus, _ = _worst_fn(s["citizen_list"], _meal_need)
+        _relief_owns_kitchen = (
+            _meal_focus is not None and _meal_focus <= _need_deep)
+        if not _relief_owns_kitchen:
+            _mason_holders = [c for c in s["citizen_list"]
+                              if isinstance(c, dict)
+                              and isinstance(c.get("labors"), list)
+                              and "MASON" in c["labors"]]
+            if not _mason_holders:
+                _mason_cands = [c for c in s["citizen_list"]
+                                if isinstance(c, dict)
+                                and isinstance(c.get("id"), int)
+                                and not isinstance(c.get("id"), bool)
+                                and isinstance(c.get("labors"), list)
+                                and "MASON" not in c["labors"]
+                                and c.get("profession")
+                                not in _NONWORKING_PROFESSIONS]
+                try:
+                    from .stress import rank_candidates as _rank_fn
+                    _mason_cands = _rank_fn(_mason_cands)
+                except TypeError:
+                    _mason_cands = []
+                if _mason_cands:
+                    _chosen = _mason_cands[0]
+                    _name = _chosen.get("name") or f"#{_chosen['id']}"
+                    decisions.append(Decision(
+                        4, "production",
+                        f"enable MASON on {_name} (kitchen build)",
+                        "no kitchen and no citizen holds MASON — "
+                        "the stone kitchen cannot be built without "
+                        "it (VG-33: the construction labor is part "
+                        "of the build step)",
+                        "labor_toggle",
+                        {"unit": _chosen["id"], "labor": "MASON",
+                         "on": True},
+                        goal_key=f"labor:MASON:{_chosen['id']}"))
+                # No candidate (all breaking, or no citizens):
+                # silent this tick — the build would fail fast,
+                # and the relief route covers the breaking case.
+            else:
+                decisions.append(Decision(
+                    4, "production", "build a kitchen",
+                    f"no kitchen; stone {s['stone']}u — needed to "
+                    f"cook meals",
+                    "build_workshop",
+                    {"kind": "kitchen",
+                     "pos": list(workshop_sites[2])},
+                    goal_key="production:kitchen"))
 
     # -- 4a. Memorial slab (LP-13) --------------------------------------
     # One step at a time (build mason -> make slab -> engrave ->
@@ -1440,25 +1577,23 @@ def decide(state: dict[str, Any],
     _slab = next_slab_step(
         s, ghost_name, s["jobs"], s["items_by_type"],
         workshop_sites, engraved_slabs=engraved_slabs,
-        place_site=slab_site)
+        place_site=slab_site,
+        exclude_professions=_NONWORKING_PROFESSIONS)
     if _slab is not None:
         _slab_kwargs = dict(_slab["kwargs"])
         if _slab["action"] == "build_workshop":
-            _claimed = {tuple(d.kwargs["pos"])
-                        for d in decisions
-                        if d.action == "build_workshop"
-                        and isinstance(d.kwargs.get("pos"),
-                                      (list, tuple))
-                        and len(d.kwargs["pos"]) == 3}
-            _free = [w for w in workshop_sites
-                     if tuple(w) not in _claimed]
-            if not _free:
+            _site = _first_free_site(workshop_sites, decisions)
+            if _site is None:
                 _slab = None
             else:
-                _slab_kwargs["pos"] = list(_free[0])
+                _slab_kwargs["pos"] = list(_site)
         if _slab is not None:
+            # LP-26 guard: when a break is imminent the slab
+            # step runs first (priority 1) — laying the
+            # battering ghost to rest is the trigger removal.
             decisions.append(Decision(
-                _slab["priority"], _slab["domain"],
+                1 if _guard_reason is not None
+                else _slab["priority"], _slab["domain"],
                 _slab["decision"], _slab["reason"],
                 _slab["action"], _slab_kwargs,
                 goal_key=_slab["goal_key"]))

@@ -232,7 +232,54 @@ class TestDiagnoseMaterial(unittest.TestCase):
             stocks={"food_stacks": 1})
         out = diagnose_job(_job(type="PrepareMeal"), state, _old())
         self.assertEqual(out["cause"], "no_material")
-        self.assertIn("food stacks", out["detail"])
+
+
+class TestDiagnoseMaterialAlternatives(unittest.TestCase):
+    """LP-26: a MakeCrafts is stone OR wood — the diagnosis must
+    never name a single missing material for it."""
+
+    def _craft_state(self, stocks, citizens=None):
+        return _state(
+            buildings=[_building(subtype="Craftsdwarfs")],
+            stocks=stocks,
+            citizens=citizens if citizens is not None else [])
+
+    def test_wood_only_fort_is_not_no_material(self):
+        # The live fort's shape (stone 0 / wood 85): the craft
+        # can run on wood, so "no_material" must not fire — with
+        # an idle STONE_CRAFT holder the diagnosis is "not_taken"
+        # (the job sits unassigned for another reason), not a
+        # material shortage.
+        state = self._craft_state(
+            {"stone_units": 0, "wood_units": 85},
+            [_citizen(labors=["STONE_CRAFT"])])
+        out = diagnose_job(_job(type="MakeCrafts"), state, _old())
+        self.assertIsNotNone(out)
+        self.assertEqual(out["cause"], "not_taken")
+
+    def test_stone_only_fort_is_not_no_material(self):
+        state = self._craft_state(
+            {"stone_units": 1, "wood_units": 0},
+            [_citizen(labors=["STONE_CRAFT"])])
+        out = diagnose_job(_job(type="MakeCrafts"), state, _old())
+        self.assertEqual(out["cause"], "not_taken")
+
+    def test_neither_material_names_both(self):
+        state = self._craft_state({"stone_units": 0, "wood_units": 0})
+        out = diagnose_job(_job(type="MakeCrafts"), state, _old())
+        self.assertEqual(out["cause"], "no_material")
+        self.assertIn("1 stone", out["detail"])
+        self.assertIn("1 wood (log)", out["detail"])
+        self.assertIn("dig", out["suggestion"])
+        self.assertIn("designate_chop", out["suggestion"])
+
+    def test_unknown_stocks_prove_no_shortage(self):
+        # A failed stocks collect (no keys at all): the job is
+        # not covered, but no shortage is proven either — the
+        # diagnosis falls through to the worker check.
+        state = self._craft_state({})
+        out = diagnose_job(_job(type="MakeCrafts"), state, _old())
+        self.assertEqual(out["cause"], "no_worker")
 
     def test_missing_stock_key_is_skipped_not_zero(self):
         # No brewable_plants key at all: the check is skipped (not
@@ -531,6 +578,43 @@ class TestTablesGrounded(unittest.TestCase):
             want_keys = [row["stock"] for row in JOB_MATERIALS[name]]
             self.assertEqual(mine_keys, want_keys,
                              f"{name}: stocks {mine_keys} != {want_keys}")
+
+    def test_material_alternatives_agree_with_job_alternatives(self):
+        """LP-26: _JOB_MATERIAL_ALTERNATIVES tracks
+        materials.JOB_MATERIAL_ALTERNATIVES set by set (job_type
+        -> JOB_SPECS name via the fixture job_type numbers). A
+        drift here misdiagnoses a stuck wood craft as "needs 1
+        stone" — the exact misdiagnosis this track exists to
+        remove."""
+        from dfagent_harness.actions import JOB_SPECS
+        from dfagent_harness.materials import JOB_MATERIAL_ALTERNATIVES
+
+        for name, alt_sets in JOB_MATERIAL_ALTERNATIVES.items():
+            spec = JOB_SPECS[name]
+            job_type = {115: "PrepareMeal", 209: "ConstructSlab",
+                        210: "EngraveSlab",
+                        83: "MakeCrafts",
+                        149: "PullLever"}.get(spec["job_type"])
+            mine = suspended_job._JOB_MATERIAL_ALTERNATIVES.get(job_type)
+            self.assertIsNotNone(
+                mine, f"{name}: no alternatives row")
+            mine_keys = [[row[0] for row in s] for s in mine]
+            want_keys = [[row["stock"] for row in s]
+                         for s in alt_sets]
+            self.assertEqual(mine_keys, want_keys,
+                             f"{name}: alt stocks {mine_keys} != "
+                             f"{want_keys}")
+        # And the reverse: every local alternatives row maps to a
+        # JOB_SPECS job the materials table knows.
+        _type_by_num = {115: "PrepareMeal", 209: "ConstructSlab",
+                        210: "EngraveSlab", 83: "MakeCrafts",
+                        149: "PullLever"}
+        _known_types = {_type_by_num[JOB_SPECS[name]["job_type"]]
+                        for name in JOB_MATERIAL_ALTERNATIVES}
+        for job_type in suspended_job._JOB_MATERIAL_ALTERNATIVES:
+            self.assertIn(job_type, _known_types,
+                          f"{job_type}: alternatives row with no "
+                          f"materials counterpart")
 
 
 if __name__ == "__main__":

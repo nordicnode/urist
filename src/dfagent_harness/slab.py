@@ -64,6 +64,8 @@ __all__ = [
     "ENGRAVE_SLAB_JOB_TYPE",
     "SLAB_ITEM_TYPE",
     "SLAB_JOB_SPECS",
+    "MASON_LABOR",
+    "DETAIL_LABOR",
     "GHOST_PROFESSION_PREFIX",
     "parse_ghost_announcement",
     "find_ghosts",
@@ -94,6 +96,26 @@ SLAB_JOB_SPECS: dict[str, dict[str, Any]] = {
 #: A ghost's profession reads "Ghostly <profession>" (live: Lòr
 #: Mebzuthkin, Ghostly Carpenter).
 GHOST_PROFESSION_PREFIX = "Ghostly "
+
+#: Labors for the slab chain (enums unit_labors — the same tokens
+#: suspended_job._JOB_LABOR attributes to the jobs): MASON builds
+#: the mason's workshop, works make_slab (MASONRY), and
+#: constructs the placed stone memorial; DETAIL engraves the slab
+#: (DETAILSTONE). LP-26 stress fix: the chain needs these toggles
+#: because the route's work steps would otherwise stall — a
+#: mason's build fails fast without a MASON holder (VG-33), and
+#: a slab/engraving job with no holder sits unworked. The toggles
+#: are relief labors under STRESS.md §2.5 (extended): they fire
+#: only as steps of the named-ghost slab route, one per tick,
+#: only when the work step they enable would fire. They do NOT
+#: re-enable general candidacy: rank_candidates is unchanged,
+#: and the selection below is the lowest-id citizen with a labors
+#: list lacking the labor — never a child or baby (the planner
+#: passes its _NONWORKING_PROFESSIONS as exclude_professions;
+#: a caller that does not pass them gets no exclusion, the old
+#: behaviour for the other steps).
+MASON_LABOR = "MASON"
+DETAIL_LABOR = "DETAIL"
 
 #: "<name>, Ghostly <profession> has risen and is haunting ..."
 #: or "<name>, Ghostly <profession> is following <dwarf> ..."
@@ -235,10 +257,92 @@ def count_jobs(jobs: Any, job_type: Any) -> int:
     return n
 
 
+def _has_labor(citizens: Any, labor: str) -> bool:
+    if not isinstance(citizens, (list, tuple)):
+        return False
+    for citizen in citizens:
+        if not isinstance(citizen, dict):
+            continue
+        labors = citizen.get("labors")
+        if isinstance(labors, list) and labor in labors:
+            return True
+    return False
+
+
+def _first_without_labor(citizens: Any, labor: str,
+                         exclude_professions: Any
+                         ) -> Optional[dict[str, Any]]:
+    """The lowest-id citizen with a labors list lacking ``labor``,
+    or None. Citizens without a labors list are skipped (fail
+    closed: unknown labors are never read as "lacks it"); a
+    citizen whose profession is in ``exclude_professions`` is
+    skipped (children/babies never take a labor — the LP-13
+    baby-labor bug). A non-list exclude set means "no
+    exclusion". Malformed input never raises."""
+    if not isinstance(citizens, (list, tuple)):
+        return None
+    # Coerced to a tuple: `in` on a set raises TypeError for an
+    # unhashable profession (a malformed record), while `in` on
+    # a tuple only does equality checks — this function never
+    # raises.
+    excluded = tuple(exclude_professions) \
+        if isinstance(exclude_professions, (list, tuple, set,
+                                            frozenset)) else ()
+    best: Optional[dict[str, Any]] = None
+    best_id: Optional[int] = None
+    for citizen in citizens:
+        if not isinstance(citizen, dict):
+            continue
+        if citizen.get("profession") in excluded:
+            continue
+        labors = citizen.get("labors")
+        if not isinstance(labors, list) or labor in labors:
+            continue
+        cid = citizen.get("id")
+        if not isinstance(cid, int) or isinstance(cid, bool):
+            continue
+        if best_id is None or cid < best_id:
+            best = citizen
+            best_id = cid
+    return best
+
+
+def _labor_step(citizens: Any, labor: str, ghost_name: str,
+                work: str, goal_key: str,
+                exclude_professions: Any
+                ) -> Optional[dict[str, Any]]:
+    """The labor_toggle step that enables ``labor`` for the slab
+    chain's next work step, or None when a holder exists (the
+    work step fires instead) or no citizen qualifies. One
+    toggle per tick per step — the caller returns this instead
+    of the work step, so the chain advances one step at a time
+    like every other rule."""
+    if _has_labor(citizens, labor):
+        return None
+    citizen = _first_without_labor(citizens, labor,
+                                   exclude_professions)
+    if citizen is None:
+        return None
+    name = citizen.get("name") or f"#{citizen.get('id')}"
+    return {
+        "priority": 4, "domain": "production",
+        "decision": f"enable {labor} on {name} "
+                    f"(memorial for {ghost_name} — {work})",
+        "reason": (f"ghost {ghost_name} haunts the fort and "
+                   f"nobody holds {labor} — the {work} cannot be "
+                   f"worked without it (STRESS.md §2.5 exception: "
+                   f"the slab-chain labor IS the relief)"),
+        "action": "labor_toggle",
+        "kwargs": {"unit": citizen.get("id"),
+                   "labor": labor, "on": True},
+        "goal_key": goal_key}
+
+
 def next_slab_step(summary: Any, ghost_name: Any, jobs: Any,
                    items_by_type: Any, workshop_sites: Any,
                    engraved_slabs: Any = 0,
-                   place_site: Any = None
+                   place_site: Any = None,
+                   exclude_professions: Any = None
                    ) -> Optional[dict[str, Any]]:
     """The single next slab step, or None when the route is done
     or blocked. One step at a time (same one-corrective-per-domain
@@ -253,6 +357,20 @@ def next_slab_step(summary: Any, ghost_name: Any, jobs: Any,
     from engraved — with it at 0 the place step never fires;
     ``place_site`` is a verified 1x1 furniture site for the
     memorial (same probe as bed_sites) — no site, no place.
+    ``exclude_professions`` is the set of professions that never
+    take a labor (the planner's _NONWORKING_PROFESSIONS —
+    children/babies); None means no exclusion.
+
+    Each work step is preceded, when no citizen holds its labor,
+    by a labor_toggle step for that labor (LP-26 stress fix):
+    MASON before the mason's build, MASON before make_slab,
+    DETAIL before engrave_slab, MASON before the memorial
+    placement. Without them the chain stalls at its first step
+    on a fort where nobody holds the labor — build_workshop
+    fails fast (VG-33) and the slab/engraving jobs sit unworked.
+    The toggles are relief labors under STRESS.md §2.5: they fire
+    only as steps of this named-ghost route, one per tick, and
+    the work step fires instead as soon as a holder exists.
 
     Each step is a plain decision dict (same shape as
     survival.trend_survival_actions) so the coordinator lifts it
@@ -282,9 +400,15 @@ def next_slab_step(summary: Any, ghost_name: Any, jobs: Any,
     if isinstance(items_by_type, dict):
         slabs = _count(items_by_type.get("SLAB"))
     engraved = _count(engraved_slabs)
+    citizens = summary.get("citizen_list")
     if mason is None:
         if stone < 1 or not sites:
             return None
+        _toggle = _labor_step(citizens, MASON_LABOR, ghost_name,
+                              "mason's workshop build",
+                              "slab:mason:labor", exclude_professions)
+        if _toggle is not None:
+            return _toggle
         return {
             "priority": 4, "domain": "production",
             "decision": f"build a mason's workshop (memorial for "
@@ -299,6 +423,11 @@ def next_slab_step(summary: Any, ghost_name: Any, jobs: Any,
     if slabs == 0 and count_jobs(jobs, "ConstructSlab") == 0:
         if stone < 1:
             return None
+        _toggle = _labor_step(citizens, MASON_LABOR, ghost_name,
+                              "slab making", "slab:make:labor",
+                              exclude_professions)
+        if _toggle is not None:
+            return _toggle
         return {
             "priority": 3, "domain": "production",
             "decision": f"make a slab (memorial for {ghost_name})",
@@ -311,6 +440,11 @@ def next_slab_step(summary: Any, ghost_name: Any, jobs: Any,
             "goal_key": "slab:make"}
     if slabs > 0 and engraved == 0 \
             and count_jobs(jobs, "EngraveSlab") == 0:
+        _toggle = _labor_step(citizens, DETAIL_LABOR, ghost_name,
+                              "slab engraving", "slab:engrave:labor",
+                              exclude_professions)
+        if _toggle is not None:
+            return _toggle
         return {
             "priority": 3, "domain": "production",
             "decision": f"engrave the slab (memorial for "
@@ -328,6 +462,11 @@ def next_slab_step(summary: Any, ghost_name: Any, jobs: Any,
                 or any(not isinstance(v, int)
                        or isinstance(v, bool) for v in place_site):
             return None
+        _toggle = _labor_step(citizens, MASON_LABOR, ghost_name,
+                              "memorial placement",
+                              "slab:place:labor", exclude_professions)
+        if _toggle is not None:
+            return _toggle
         return {
             "priority": 2, "domain": "production",
             "decision": f"place the memorial slab for {ghost_name}",

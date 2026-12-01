@@ -203,6 +203,59 @@ def _relations_by_key(sample: dict[str, Any] | None
     return out
 
 
+# Single-valued family roles: the relationship_ids slots (Mother,
+# Father, Spouse, Lover, Pet) — one person per role. The histfig
+# links carry the same type names (motherst, fatherst, spousest,
+# loverst) for DIFFERENT people, so a sample can list two mothers
+# and two fathers for one dwarf: Logem carries Okuuxen + Etur
+# (the real parents, in_fort false) alongside Catten Tiristkol +
+# Solon Bimlegon (fort citizens, not his parents — the 129-08-01
+# entry named all four as his parents). The slots are the
+# parentage record; a link-derived entry for one of these roles is
+# not a second parent or spouse, and the feed must never hand it
+# to the writer as family. The two sources are told apart by
+# strength: the Lua reader (lua/json.lua dfh_relations) records
+# the slots with strength None and the links with link_strength,
+# so a strength on a single-valued family entry marks it
+# link-derived. in_fort is NOT the discriminator: a real parent
+# can be in the fort (a fort-born child's parents are), and a
+# link-derived one can be outside it.
+_SINGLE_VALUED_FAMILY = frozenset(
+    {"mother", "father", "spouse", "lover", "pet"})
+
+
+def _is_link_family_relation(rel: Any) -> bool:
+    """True when a relation record is a histfig-link entry for a
+    single-valued family role, not the relationship_ids slot for
+    it: the type is one of the family roles and the record carries
+    a strength (link_strength — the slots record None). A
+    malformed record (not a dict, no string type) is not one."""
+    if not isinstance(rel, dict):
+        return False
+    rtype = rel.get("type")
+    if not isinstance(rtype, str):
+        return False
+    return (rtype.lower() in _SINGLE_VALUED_FAMILY
+            and rel.get("strength") is not None)
+
+
+def _real_relations(relations: Any) -> list[dict[str, Any]]:
+    """A sample's relations with link-derived single-valued family
+    entries removed — the relations that are actually family. A
+    multi-valued relation (deity, child, companion, ...) always
+    comes from the links and is kept, strength and all; a
+    slot-derived family entry (no strength) is kept. Non-list
+    input (a malformed sample) yields [] — the callers treat an
+    absent relations list the same way. Applied in dwarf_record
+    and in the diff's relation comparison, so a ghost parent
+    reaches neither the record nor a "gained a mother" change."""
+    if not isinstance(relations, list):
+        return []
+    return [r for r in relations
+            if isinstance(r, dict)
+            and not _is_link_family_relation(r)]
+
+
 def _social_label(love: Any, meet_count: Any) -> str:
     """Plain-words label for a social tie (hf_visual read), from the
     wiki's thresholds: love >= 50 friend, >= 75 close friend,
@@ -527,8 +580,14 @@ def diff_unit_samples(prev: dict[str, Any] | None,
     # A lost spouse/family relation is major; a new friend is
     # notable. (A relation lost because the other dwarf died is
     # also carried by the day's death event — the feed shows both,
-    # they are two views of one fact.)
-    prev_r, curr_r = _relations_by_key(prev), _relations_by_key(curr)
+    # they are two views of one fact.) Compared over the real
+    # relations only (_real_relations): a ghost parent appearing
+    # in curr is not "gained a mother", and a ghost parent the
+    # record drops is not a "lost" one either.
+    prev_r = _relations_by_key(
+        {"relations": _real_relations(prev.get("relations"))})
+    curr_r = _relations_by_key(
+        {"relations": _real_relations(curr.get("relations"))})
     for key, cr in curr_r.items():
         if key not in prev_r:
             rname = cr.get("name") or "someone"
@@ -609,11 +668,9 @@ def dwarf_record(sample: dict[str, Any],
     prev_keys = set()
     if prev_relations is not None:
         prev_keys = set(_relations_by_key(
-            {"relations": prev_relations}))
+            {"relations": _real_relations(prev_relations)}))
     rels = []
-    for r in sample.get("relations") or []:
-        if not isinstance(r, dict):
-            continue
+    for r in _real_relations(sample.get("relations")):
         entry: dict[str, Any] = {
             "type": r.get("type") or "",
             "name": r.get("name") or "",

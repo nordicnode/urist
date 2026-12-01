@@ -3021,6 +3021,15 @@ _AI_DEBRIS = ("PLANNER.md", "(logged)", "window error",
               "keystroke", "unit_id", "job_type",
               "stress_category", "tick", "dfhack")
 
+# One item of the machine-readable ledger line, as the model
+# echoes it: a stock label, a colon, a number ("Drink: 38",
+# "Citizens: 7"). "Souls" is the ledger's old population label
+# (ledger_stocks still parses it) — an echo of an old entry's
+# line counts too.
+_LEDGER_ITEM_RE = re.compile(
+    r"\b(?:drink|food|wood|stone|citizens|souls)\s*:\s*\d+",
+    re.IGNORECASE)
+
 
 def _name_tokens(name: str) -> list[str]:
     """The whitespace tokens of a dwarf's name that are long enough
@@ -3679,6 +3688,32 @@ def _check_numbers(body: str, feed: dict[str, Any]) -> None:
                     f"queued but the feed says {job} x{expect}")
 
 
+def _ledger_echo(body: str) -> str | None:
+    """The ledger-formatted stock item in a model's entry, if any:
+    a `Label: <number>` item (Drink/Food/Wood/Stone/Citizens/
+    Souls) — the machine-readable ledger line ("Drink: 38 -> 35
+    Food: 32 Wood: 124 Stone: 0 Citizens: 7"), echoed into the
+    prose. Returns the first matched item, else None. The ledger
+    line is the WRITER's record: write_ai_entry appends it after
+    validation, so a model that writes even one item of it stores
+    the line twice (three times when it echoes it twice, as
+    129-07-18 did) — and a rewrite can never remove the extra
+    copy, since the entry is replaced whole. Rejecting the echo is
+    what keeps the stored entry to exactly one ledger line: the
+    one emission point is the append in write_ai_entry, and this
+    check is its guard, not a dedup filter on rendered text
+    (nothing is stripped post-hoc; a bad entry is rejected and
+    rewritten). Prose without the colon form ("Drink fell from
+    thirty-eight to thirty-five", "Drink 38") never matches: the
+    number checks own those. Non-string input returns None (the
+    validator already established the body is a string; this is a
+    pure text check, never a crash)."""
+    if not isinstance(body, str):
+        return None
+    m = _LEDGER_ITEM_RE.search(body)
+    return m.group(0) if m else None
+
+
 def _validate_ai_entry(text: str, feed: dict[str, Any]) -> str:
     """Validate the model's diary prose. Returns the cleaned body.
     Raises ValueError when the output is unusable — the caller logs
@@ -3695,6 +3730,13 @@ def _validate_ai_entry(text: str, feed: dict[str, Any]) -> str:
         if pat.lower() in lowered:
             raise ValueError(
                 f"diary AI entry contains debris: {pat!r}")
+    echo = _ledger_echo(body)
+    if echo:
+        raise ValueError(
+            "diary AI entry restates the ledger line "
+            f"({echo!r}): the ledger is appended by the writer, "
+            "not written in the prose — mention a stock only in a "
+            "sentence about a change, with the numbers as words")
     lines = [ln for ln in body.splitlines() if ln.strip()]
     list_lines = sum(
         1 for ln in lines

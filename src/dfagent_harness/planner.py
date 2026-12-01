@@ -41,6 +41,7 @@ from typing import Any, Callable, Optional
 from dfhack_rpc import DFHackClient
 
 from .actions import act
+from .clock import absolute_tick_from_state
 from .death_backfill import parse_refuted_death_detail
 from .loop_detector import LoopDetector
 from .military import assess_threat, select_response
@@ -2640,6 +2641,18 @@ class Planner:
         # (and the diagnoser re-journals construction_suspended
         # the same way).
         self._suspended_construction_logged: set[int] = set()
+        # Throughput step E (observability): the deferred queue.
+        # _deferred_first_seen maps a goal_key to the absolute
+        # game tick it was first seen deferred; _deferred holds
+        # the last tick's deferred records, each carrying
+        # ``age_ticks`` (game ticks since first deferral). Ages
+        # are in game ticks — the same unit as the jobs section's
+        # job ages — so the two sections never disagree about
+        # what "ticks" means. Per daemon run, like the maps
+        # above: a restart resets every age to 0, and the
+        # journal's deferred rows are the durable record.
+        self._deferred_first_seen: dict[str, int] = {}
+        self._deferred: list[dict[str, Any]] = []
         self.ticks = 0
         self.decisions_made = 0
         self.actions_ok = 0
@@ -2812,6 +2825,18 @@ class Planner:
             self._distress_sig = distress_signature(_distressed(s))
             self._distress_tick = s["tick"]
         executed = 0
+        # Throughput step E: the deferred queue for this tick.
+        # The clock is the ABSOLUTE game tick (LP-14) so ages
+        # are in game ticks, the same unit as the jobs section's
+        # job ages; an unparseable clock falls back to the
+        # planner tick count (best-effort ages in a degraded
+        # state — the snapshot's other tick sections degrade
+        # the same way). A reload re-bases a first-seen tick
+        # forward instead of reporting a negative age.
+        now_tick = absolute_tick_from_state(state)
+        if not isinstance(now_tick, int):
+            now_tick = self.ticks
+        deferred_now: list[dict[str, Any]] = []
         for d in decisions:
             if executed >= self.max_actions_per_tick:
                 # Decision-log step 1: a deferred decision is a
@@ -2823,8 +2848,15 @@ class Planner:
                     d, tick, year, ok=None, status="deferred",
                     result=(f"deferred: action cap reached "
                             f"({self.max_actions_per_tick} per tick)"))
-                records.append({**d.to_dict(), "status": "deferred",
-                                "ok": None})
+                first_seen = self._deferred_first_seen.get(d.goal_key)
+                if first_seen is None or now_tick < first_seen:
+                    first_seen = now_tick
+                    self._deferred_first_seen[d.goal_key] = first_seen
+                record = {**d.to_dict(), "status": "deferred",
+                          "ok": None,
+                          "age_ticks": max(0, now_tick - first_seen)}
+                records.append(record)
+                deferred_now.append(record)
                 continue
             # R2-1 intervention: a decision matching a failure
             # record is NOT executed — the failing action+site stays
@@ -3012,6 +3044,19 @@ class Planner:
                 if (result.error_kind != "transport"
                         or postcondition_failed):
                     self._last_failure[d.goal_key] = now
+        # Throughput step E: publish this tick's deferred queue
+        # for the snapshot (daemon._record_snapshot / the
+        # /v1/snapshot route read it via deferred_queue()), and
+        # drop first-seen entries for goal keys that are no
+        # longer deferred — executed, blocked, in backoff, or no
+        # longer emitted — so a re-deferral starts its age over.
+        # A decide() failure returns before this point, so the
+        # previous tick's queue stands for one more tick.
+        deferred_keys = {r["goal_key"] for r in deferred_now}
+        for _key in list(self._deferred_first_seen):
+            if _key not in deferred_keys:
+                del self._deferred_first_seen[_key]
+        self._deferred = deferred_now
         return records
 
     def _verify_postcondition(self, d: Decision,
@@ -3462,6 +3507,21 @@ class Planner:
                 "suggestion": _suggestion,
             })
         return out
+
+    def deferred_queue(self) -> list[dict[str, Any]]:
+        """The last tick's deferred decisions, for the snapshot
+        (throughput step E): the pending work the action cap held
+        back, in decide() order. One entry per decision:
+        priority, domain, decision, reason, action, kwargs,
+        goal_key, and ``age_ticks`` (game ticks since the goal key
+        was first seen deferred). Copies, so a caller cannot
+        mutate the Planner's queue. Empty before the first tick
+        with a deferral — the snapshot then renders "nothing
+        pending", which is the truth for a tick that deferred
+        nothing (and the live fort's 1-citizen state, where
+        decide() returns at most 1 executable per tick, has no
+        deferred rows at all)."""
+        return [dict(d) for d in self._deferred]
 
     def _record(self, d: Decision, tick: Optional[int],
                 year: Optional[int], ok: bool, result: str, now: float,

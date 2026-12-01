@@ -2685,6 +2685,20 @@ class Daemon:
         # detected and the section is simply absent.
         loops = (self.planner.loop_warnings()
                  if self.planner is not None else None)
+        # Throughput step E: the deferred queue rides the
+        # snapshot as the Work queue section — the decisions the
+        # action cap held back. The snapshot is recorded BEFORE
+        # planner.tick runs below, so this is the previous
+        # tick's queue, the same convention as the History
+        # section's previous ticks' decisions. A missing planner
+        # (before start) means no queue has been built and the
+        # section renders unavailable, never a failed tick.
+        deferred = None
+        if self.planner is not None:
+            try:
+                deferred = self.planner.deferred_queue()
+            except Exception:  # noqa: BLE001 - no queue
+                deferred = None
         # LP-13: ghosts for the snapshot's attention items. Live
         # observation first (find_ghosts, needs the D1 profession
         # read); when it sees nothing, fall back to recent report
@@ -2748,7 +2762,8 @@ class Daemon:
                             trading=self._trading_cache,
                             loops=loops, surface_z=surface_z,
                             ghosts=self._ghosts_cache,
-                            decisions=_decisions, events=_events)
+                            decisions=_decisions, events=_events,
+                            deferred=deferred)
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
                                    f"assemble failed: {exc}")

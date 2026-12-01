@@ -276,18 +276,18 @@ class SnapshotRouteTests(unittest.TestCase):
             self.assertIn(name, seen)
         for name in DEAD_NAMES_0422:
             self.assertNotIn(name, seen)
-        # The rendered Attention text (capped at 8 items: the
-        # breaking item, the P0, then the first 6 ghosts) agrees
-        # with Units now: P0 reads 11, never 0.
+        # The rendered Attention text agrees with Units now: P0
+        # reads 11, never 0.
         att_text = handler.payload["sections"]["attention"]
         self.assertIn("11 ghost(s)", att_text)
         self.assertNotIn("0 ghost(s)", att_text)
         self.assertIn("GHOST: Olon Medtobalod", att_text)
         self.assertIn("GHOST: Dastot", att_text)
-        # The 11th ghost cannot fit the 8-item render — it is in
-        # the built list above, not in the text. That cap is
-        # pre-existing (MAX_ATTENTION_ITEMS) and out of scope.
-        self.assertNotIn("Sazir Zozstukos Ralûthtûrdug", att_text)
+        # Throughput step E (P12): the 8-item cap applies only
+        # to P2/P3 — P0/P1 items render in full — so the 11th
+        # ghost now fits the render too (before the split it was
+        # cut by the flat cap while still in the built list).
+        self.assertIn("Sazir Zozstukos Ralûthtûrdug", att_text)
         # Units still lists all 11, so the two sections agree.
         units_text = handler.payload["sections"]["units"]
         self.assertIn("Ghosts (11):", units_text)

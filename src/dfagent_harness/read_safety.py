@@ -54,6 +54,26 @@ def _tag_phase(exc: BaseException, phase: str) -> None:
         pass
 
 
+def _tag_entry_paused(exc: BaseException, was_paused: bool) -> None:
+    """Stamp the paused_read entry pause state on an exception
+    (VG-51 follow-up).
+
+    Best-effort like :func:`_tag_phase`. The stamp rides the
+    exception (and its ``__cause__`` chain); callers
+    (``dialogs.paused_read_entry_paused``) read it to name
+    whether the game was paused when the read started — the fact
+    that decides whether a "restore" death was the comparison
+    read (entry paused: the restore wrote nothing) or a
+    SetPauseState write (entry running: the restore unpaused).
+    An entry-phase failure carries no stamp: the flag read
+    itself died, so the entry state is unknown.
+    """
+    try:
+        exc._paused_read_entry_paused = was_paused  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001 - tagging is advisory
+        pass
+
+
 def paused_read(client: DFHackClient, read_fn: Callable[[], Any],
                 *, restore: bool = True, send_space: bool = True) -> Any:
     """Run ``read_fn`` while the game is verified paused.
@@ -84,6 +104,15 @@ def paused_read(client: DFHackClient, read_fn: Callable[[], Any],
     last contact. The stamp rides the exception (and its
     ``__cause__`` chain); a happy path stamps nothing.
 
+    VG-51 follow-up: every failure after the entry read is also
+    stamped with the entry pause state (``_tag_entry_paused``):
+    whether the game was paused when the read started. A
+    "restore" death with entry paused means the comparison read
+    died (the restore wrote nothing — the connection was already
+    dead); a "restore" death with entry running means the
+    restore's SetPauseState write died. An entry-phase failure
+    carries no entry stamp — the flag read itself died.
+
     The caller must hold the daemon's RPC lock across this call, so
     no other thread can unpause the game between the pause check and
     the read. (The daemon passes one RLock to the planner, the
@@ -99,15 +128,18 @@ def paused_read(client: DFHackClient, read_fn: Callable[[], Any],
             set_paused(client, True, send_space=send_space)
         except _Fail as exc:
             _tag_phase(exc, "pause")
+            _tag_entry_paused(exc, was_paused)
             raise ReadRefused(
                 f"pause could not be verified: {exc}") from exc
         except Exception as exc:  # noqa: BLE001 - tag, re-raise
             _tag_phase(exc, "pause")
+            _tag_entry_paused(exc, was_paused)
             raise
     try:
         return read_fn()
     except Exception as exc:  # noqa: BLE001 - tag the phase, re-raise
         _tag_phase(exc, "read")
+        _tag_entry_paused(exc, was_paused)
         raise
     finally:
         if restore:
@@ -115,6 +147,7 @@ def paused_read(client: DFHackClient, read_fn: Callable[[], Any],
                 needs_restore = get_paused(client) != was_paused
             except Exception as exc:  # noqa: BLE001 - tag, re-raise
                 _tag_phase(exc, "restore")
+                _tag_entry_paused(exc, was_paused)
                 raise
             if needs_restore:
                 try:
@@ -122,4 +155,5 @@ def paused_read(client: DFHackClient, read_fn: Callable[[], Any],
                                send_space=send_space)
                 except Exception as exc:  # noqa: BLE001 - tag, re-raise
                     _tag_phase(exc, "restore")
+                    _tag_entry_paused(exc, was_paused)
                     raise

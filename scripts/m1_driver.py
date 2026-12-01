@@ -933,14 +933,27 @@ class M1Driver:
             self._log("diary", error=str(exc)[:300])
 
     # The catalog cap: the compact catalog (no full docstrings)
-    # is ~12K chars for 14 actions plus the composed tasks. The cap
-    # is a safety net, not a target — the catalog is a fixed cost
-    # and the prompt budget is enforced by the assembler. If the
-    # catalog ever outgrows the cap, whole actions are dropped
-    # (never a mid-string cut), and the omitted actions are named
-    # so the model can query for them. The tasks section is never
-    # dropped: it is small, and a task is the preferred way to act.
-    CATALOG_MAX_CHARS = 20000
+    # is ~27.7K chars for 22 actions plus the composed tasks
+    # (measured 2026-11-30 at base f2375ba). The old 20000 cap
+    # silently dropped EIGHT actions from the end of the
+    # alphabetically sorted list — suspend_job, set_farm_crop,
+    # resume_job, queue_job, pull_lever, manager_order_remove,
+    # manager_order_create, link_lever — while the prompt still
+    # claimed the catalog was complete (info-delivery review L3).
+    # The cap is a safety net, not a target: the offline suite
+    # asserts the emitted catalog contains every action in
+    # ACTIONS, so the cap dropping one is a test failure, not a
+    # silent omission. If the catalog ever outgrows the cap, whole
+    # actions are dropped (never a mid-string cut), and the
+    # omitted actions are named so the model can query for them.
+    # The tasks section is never dropped: it is small, and a task
+    # is the preferred way to act.
+    # NOTE: the design doc's P3 said raise the cap to 24000 on a
+    # measured compact size of 21,618 — stale. At this base the
+    # compact catalog is 27,707 chars, so 24000 would still drop
+    # queue_job and set_farm_crop (four actions dropped). 32000
+    # leaves ~4.3K headroom (roughly three more actions).
+    CATALOG_MAX_CHARS = 32000
 
     def _catalog(self) -> str:
         if self.catalog_text is None:

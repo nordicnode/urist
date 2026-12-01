@@ -2510,12 +2510,38 @@ class Daemon:
         except Exception:  # noqa: BLE001 - no ghosts is "no item"
             self._ghosts_cache = []
         try:
+            # P1 (LLM live play, info-delivery review L1): the
+            # snapshot's History and Events sections were dead in
+            # production — no caller passed decisions=/events=, so
+            # every tick rendered "no decisions recorded yet" /
+            # "nothing new" while the journal held every decision
+            # with its outcome and the bus held the last 200
+            # events. The journal rows are newest-first;
+            # _history renders the LAST two, so reverse to
+            # chronological first or it would show the two oldest
+            # of the three. A journal fetch failure degrades to
+            # None (the old empty sections), never to a dead tick.
+            # This snapshot is recorded BEFORE planner.tick runs
+            # below, so the decisions shown are the previous
+            # ticks' — exactly the cross-tick memory the model
+            # needs. The planner's decision logic is untouched.
+            _decisions = None
+            _journal = getattr(self, "journal", None)
+            if _journal is not None:
+                try:
+                    _decisions = list(reversed(
+                        _journal.recent_decisions(limit=3)))
+                except Exception:  # noqa: BLE001 - empty history
+                    _decisions = None
+            _recent = getattr(self, "_recent_events", None)
+            _events = list(_recent) if _recent else None
             snap = assemble(state, store=self.store,
                             detector=detector, areas=areas,
                             survey=survey_data,
                             trading=self._trading_cache,
                             loops=loops, surface_z=surface_z,
-                            ghosts=self._ghosts_cache)
+                            ghosts=self._ghosts_cache,
+                            decisions=_decisions, events=_events)
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
                                    f"assemble failed: {exc}")

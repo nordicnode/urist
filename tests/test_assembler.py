@@ -1012,5 +1012,141 @@ class TestStocksAttention(unittest.TestCase):
             tmp.cleanup()
 
 
+class TestHistoryAndEventsWiring(unittest.TestCase):
+    """P1 (LLM live play): assemble() renders the History and
+    Events sections from the shapes the producers actually emit
+    — journal decision rows and bus events — not only from the
+    display shape the renderers were first written for. Without
+    decisions/events the sections keep their old empty text."""
+
+    def _journal_decisions(self):
+        # Journal rows, chronological (oldest first) — the call
+        # sites reverse recent_decisions()' newest-first order
+        # before passing them in, because _history renders the
+        # LAST two.
+        return [
+            {"at": 1.0, "tick": 100, "year": 125, "priority": 2,
+             "domain": "production", "decision": "build a Still",
+             "reason": "drink low", "action": "build_workshop",
+             "goal_key": "drink:still", "ok": 1,
+             "result": "ok", "took_ms": 1200},
+            {"at": 2.0, "tick": 200, "year": 125, "priority": 2,
+             "domain": "production", "decision": "queue brew x5",
+             "reason": "drink low", "action": "queue_job",
+             "goal_key": "drink:brew", "ok": 1,
+             "result": "ok", "took_ms": 900},
+            {"at": 3.0, "tick": 300, "year": 125, "priority": 3,
+             "domain": "expansion",
+             "decision": "build a farm plot",
+             "reason": "seeds on hand", "action": "build_farm_plot",
+             "goal_key": "farm:plot", "ok": 0,
+             "result": "failed: site not free", "took_ms": 400},
+        ]
+
+    def _bus_events(self):
+        return [
+            {"seq": 1, "id": "evt-1", "type": "report",
+             "severity": "notice", "urgency": "routine",
+             "tick": 100, "year": 125, "at": 1, "source": "poll",
+             "data": {"text": "It has started raining."}},
+            {"seq": 2, "id": "evt-2", "type": "stock_low",
+             "severity": "critical", "urgency": "immediate",
+             "tick": 200, "year": 125, "at": 2, "source": "poll",
+             "data": {"kind": "drink", "units": 3,
+                      "threshold": 10}},
+            {"seq": 3, "id": "evt-3", "type": "job_completed",
+             "severity": "info", "urgency": "low",
+             "tick": 300, "year": 125, "at": 3, "source": "poll",
+             "data": {"job_id": 42, "job_type": "BrewDrink"}},
+        ]
+
+    def test_history_renders_journal_rows(self):
+        snap = assemble(_state(), store=None,
+                        decisions=self._journal_decisions())
+        history = snap["sections"]["history"]
+        # _history renders the LAST two decisions only.
+        self.assertIn("queue brew x5: ok", history)
+        self.assertIn("build a farm plot: failed: site not free",
+                      history)
+        self.assertNotIn("build a Still", history)
+
+    def test_history_ok_flag_without_result(self):
+        # The journal stores ok as INTEGER 1/0 (log_decision
+        # writes `1 if ok else 0`; sqlite3 returns int, never
+        # bool), so the flag-only path must be tested in the
+        # shape the producer actually emits — not the bool
+        # shape the first version of this test used.
+        snap = assemble(
+            _state(), store=None,
+            decisions=[{"decision": "queue brew x5",
+                        "action": "queue_job", "ok": 1},
+                       {"decision": "build a farm plot",
+                        "action": "build_farm_plot", "ok": 0}])
+        history = snap["sections"]["history"]
+        self.assertIn("queue brew x5: ok", history)
+        self.assertIn("build a farm plot: failed", history)
+
+    def test_history_display_shape_still_works(self):
+        # The shape the renderer was first written for keeps
+        # working unchanged.
+        snap = assemble(
+            _state(), store=None,
+            decisions=[{"summary": "build a Still",
+                        "outcome": "ok"}])
+        self.assertIn("build a Still: ok",
+                      snap["sections"]["history"])
+
+    def test_history_empty_without_decisions(self):
+        snap = assemble(_state(), store=None)
+        self.assertIn("no decisions recorded yet",
+                      snap["sections"]["history"])
+        snap = assemble(_state(), store=None, decisions=[])
+        self.assertIn("no decisions recorded yet",
+                      snap["sections"]["history"])
+
+    def test_events_renders_bus_events_p0_first(self):
+        snap = assemble(_state(), store=None,
+                        events=self._bus_events())
+        events = snap["sections"]["events"]
+        self.assertIn("[P0] stock_low: kind=drink, units=3, "
+                      "threshold=10", events)
+        self.assertIn("[P2] report: It has started raining.",
+                      events)
+        self.assertIn("[P3] job_completed: job_id=42, "
+                      "job_type=BrewDrink", events)
+        # P0 first: the critical stock_low line precedes the
+        # notice report line even though the report is older.
+        self.assertLess(events.index("stock_low"),
+                        events.index("report"))
+
+    def test_events_display_shape_still_works(self):
+        snap = assemble(
+            _state(), store=None,
+            events=[{"priority": 1, "type": "threat",
+                     "text": "goblin at the gate", "tick": 50}])
+        self.assertIn("[P1] threat: goblin at the gate",
+                      snap["sections"]["events"])
+
+    def test_events_empty_without_events(self):
+        snap = assemble(_state(), store=None)
+        self.assertIn("nothing new", snap["sections"]["events"])
+        snap = assemble(_state(), store=None, events=[])
+        self.assertIn("nothing new", snap["sections"]["events"])
+
+    def test_malformed_rows_do_not_crash(self):
+        # The standing malformed-input rule: a non-dict row (or a
+        # dict with none of the expected keys) is skipped, never
+        # a crash — and a row with only an action still renders.
+        snap = assemble(
+            _state(), store=None,
+            decisions=[None, "junk", 42,
+                       {"action": "queue_job", "ok": True}],
+            events=[None, "junk",
+                    {"type": "report", "severity": "notice",
+                     "data": {}}])
+        self.assertIn("queue_job: ok", snap["sections"]["history"])
+        self.assertIn("[P2] report: ", snap["sections"]["events"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1242,3 +1242,87 @@ class TestSnapshotLoopWarnings(_HttpCase):
             status, raw = self._req("GET", "/v1/snapshot")
         self.assertEqual(status, 200, raw)
         self.assertIsNone(captured.get("trading"))
+
+    def test_snapshot_passes_decisions_and_events(self):
+        # P1 (LLM live play): GET /v1/snapshot assembles fresh,
+        # so like the trading cache it must pass the journal's
+        # recent decisions and the bus's recent events itself —
+        # the model reads via this route, and the daemon's tick
+        # snapshot is not what the route serves. Journal rows
+        # arrive newest-first; the route reverses them to
+        # chronological, because _history renders the LAST two.
+        newest_first = [
+            {"decision": "build a farm plot", "ok": 0,
+             "result": "failed: site not free"},
+            {"decision": "queue brew x5", "ok": 1, "result": "ok"},
+        ]
+        bus_events = [{"type": "report", "severity": "notice",
+                       "tick": 100,
+                       "data": {"text": "It has started raining."}}]
+
+        class _Journal:
+            def recent_decisions(self, limit=100):
+                return list(newest_first)
+
+        class _Daemon:
+            def __init__(self):
+                self.planner = None
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+                self.journal = _Journal()
+                self._recent_events = list(bus_events)
+
+        captured = {}
+
+        def fake_assemble(state, **kw):
+            captured.update(kw)
+            return {"text": "snap", "tokens": 1, "sections": {},
+                    "wire_tokens": 1, "tick": 1000, "cuts": [],
+                    "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(captured.get("decisions"),
+                         list(reversed(newest_first)))
+        self.assertEqual(captured.get("events"), bus_events)
+
+    def test_snapshot_without_journal_has_no_decisions(self):
+        # No journal yet (before start): the route still serves
+        # the snapshot, with decisions/events None — the old
+        # empty sections — not a failure.
+        class _Daemon:
+            def __init__(self):
+                self.planner = None
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+
+        captured = {}
+
+        def fake_assemble(state, **kw):
+            captured.update(kw)
+            return {"text": "snap", "tokens": 1, "sections": {},
+                    "wire_tokens": 1, "tick": 1000, "cuts": [],
+                    "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        self.assertIsNone(captured.get("decisions"))
+        self.assertIsNone(captured.get("events"))

@@ -210,15 +210,20 @@ def is_blocking(client: DFHackClient, *,
                 prev_tick: Optional[int] = None) -> dict[str, Any]:
     """Is a modal blocking the clock? (VG-36c: no unpause.)
 
-    Reads the focus and the game tick ONCE (a paused collect —
-    the game is never unpaused) and compares that tick with
-    ``prev_tick``, the tick the previous planner tick read for
-    the same focus. A modal is blocking when the focus is not a
-    playable screen AND the tick did not advance since the
-    baseline. Returns a dict with focus, classification,
-    tick_before (the baseline), tick_after (this read), and
-    blocked (bool). The pause state is untouched: no
-    set_paused call is made anywhere in this function.
+    Reads the focus and the game tick ONCE (a paused collect)
+    and compares that tick with ``prev_tick``, the tick the
+    previous planner tick read for the same focus. A modal is
+    blocking when the focus is not a playable screen AND the
+    tick did not advance since the baseline. Returns a dict
+    with focus, classification, tick_before (the baseline),
+    tick_after (this read), and blocked (bool). The tick read
+    pauses (verified) and restores the entry pause state
+    through ``paused_read`` — the only ``set_paused`` calls on
+    this path, and they run with ``send_space=False`` (VG-42),
+    so a flag that will not stick fails loudly instead of
+    injecting a Space keypress into the modal. There is no
+    deliberate unpause-and-wait probe: the game is paused only
+    for the read itself, never left running to observe a tick.
 
     ``prev_tick`` None means no baseline (first sighting of this
     focus, or a stale one the caller discarded): a modal focus
@@ -238,6 +243,14 @@ def is_blocking(client: DFHackClient, *,
     VG-36c step set is smaller than VG-36d's — the unpause /
     re-pause / restore steps are gone with the calls they named
     (see INTEGRATION.md for the accounting).
+
+    VG-42: the one tick read goes through ``paused_read`` with
+    ``send_space=False`` — the pause flag is set only via RFR
+    SetPauseState, and a flag that will not stick (a force-pause
+    textviewer is exactly where SetPauseState(False) is known
+    not to stick) fails loudly as ``AdvanceStepError`` instead
+    of injecting a Space keypress into the modal. The tick fails;
+    no key is ever sent on this path.
     """
     from .clock import absolute_tick_from_status
     from .observe import collect
@@ -255,7 +268,8 @@ def is_blocking(client: DFHackClient, *,
     # after a wait.
     now = _guarded(
         "is_blocking:tick_after", paused_read, client,
-        lambda: collect(client, sections=("status",)))
+        lambda: collect(client, sections=("status",)),
+        send_space=False)
     tick_after = absolute_tick_from_status(
         (now.get("status") if isinstance(now, dict) else None))
     if baseline is None:

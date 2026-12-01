@@ -461,7 +461,8 @@ def get_paused(client: DFHackClient) -> bool:
     return bool(state.Value)
 
 
-def set_paused(client: DFHackClient, paused: bool) -> bool:
+def set_paused(client: DFHackClient, paused: bool, *,
+               send_space: bool = True) -> bool:
     """Set the pause flag via RFR SetPauseState; verify by re-reading.
 
     Returns the verified state. Raises _Fail('verification') when the
@@ -470,6 +471,15 @@ def set_paused(client: DFHackClient, paused: bool) -> bool:
     row; a Space keypress restores it. So on a failed set we send one
     Space keypress via PassKeyboardEvent and retry once — that is the
     observed recovery, not a blind retry loop.
+
+    ``send_space`` (VG-42): the dialog path passes False — the
+    advance must never inject a keypress into a modal (a force-pause
+    textviewer is exactly where SetPauseState(False) is known not
+    to stick), so a flag that does not stick fails loudly here
+    (_Fail, or the original exception when the first attempt itself
+    raised) instead of sending Space. Every other caller keeps the
+    default True: the Space fallback is the proven post-reload
+    recovery and must keep working there.
     """
     try:
         client.call("SetPauseState", rfr.SingleBool(Value=paused),
@@ -478,13 +488,31 @@ def set_paused(client: DFHackClient, paused: bool) -> bool:
         if actual == paused:
             return actual
     except Exception:
+        if not send_space:
+            # A dead connection (or any first-attempt failure) on a
+            # no-keypress path is the caller's loud failure, not a
+            # verification failure: re-raise it unmasked, and never
+            # reach the Space fallback below.
+            raise
         pass
+    if not send_space:
+        # VG-42: the flag did not stick and this path may not send
+        # Space. Fail loudly (the caller — the dialog advance —
+        # fails the tick) and log the suppression so the live log
+        # shows the hole stayed closed instead of silently firing.
+        print(f"dfh actions: set_paused Space fallback suppressed "
+              f"(send_space=False; wanted {paused}, got {actual})",
+              flush=True)
+        raise _Fail("verification",
+                    f"pause flag did not stick: wanted {paused}, got "
+                    f"{actual} (Space fallback disabled on this path)")
     # VG-36d: the Space fallback is firing — log it (one line in the
     # daemon log, with the running count) and count it. The daemon
     # journals the per-advance count on the dialog_advance_failed
     # path, so a keypress injected into a textviewer is visible
     # instead of silent. This is logging only; the recovery itself
-    # is unchanged (VG-42 owns the Space-hole hardening).
+    # is unchanged. (VG-42: the dialog path now passes
+    # send_space=False and never reaches this block.)
     global _SPACE_FALLBACK_COUNT
     _SPACE_FALLBACK_COUNT += 1
     print(f"dfh actions: set_paused Space fallback fired "

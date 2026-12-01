@@ -582,7 +582,8 @@ def _patch_is_blocking(monkeypatch, fail_step, status=None, raw=None):
     happy path). The tick read returns ``status`` (default year 1,
     tick 100 -> absolute tick 403300) or ``raw`` verbatim. Any
     pause-state call or wait raises: VG-36c, is_blocking must never
-    unpause, re-pause, or sleep."""
+    unpause, re-pause, or sleep. The fake records the send_space
+    the tick read was asked for (VG-42: it must be False)."""
     import time
 
     import dfagent_harness.actions as actions
@@ -596,8 +597,9 @@ def _patch_is_blocking(monkeypatch, fail_step, status=None, raw=None):
             raise _DEAD
         return "textviewer"
 
-    def fake_paused_read(client, read_fn, restore=True):
+    def fake_paused_read(client, read_fn, restore=True, send_space=True):
         state["reads"] += 1
+        state["send_space"] = send_space
         if fail_step == "is_blocking:tick_after":
             raise _DEAD
         if raw is not None:
@@ -744,6 +746,118 @@ def test_is_blocking_non_modal_needs_no_baseline(monkeypatch):
     out = is_blocking(None, prev_tick=403300)
     assert out["blocked"] is False
     assert state["reads"] == 0
+
+
+def test_is_blocking_tick_read_passes_send_space_false(monkeypatch):
+    # VG-42: the dialog path's tick read must never send Space —
+    # is_blocking asks paused_read for send_space=False.
+    state = _patch_is_blocking(monkeypatch, None)
+    is_blocking(None, prev_tick=403300)
+    assert state["send_space"] is False
+
+
+class _PauseStubClient:
+    """Stub DFHackClient with a controllable pause flag: a
+    SetPauseState sticks only in the directions listed in
+    ``sticks`` ("pause", "unpause"). A PassKeyboardEvent is a
+    hard test failure — on the dialog path no keypress may ever
+    be sent, so the stub refuses to model one (a toggling stub
+    would let a reintroduced Space silently "fix" the flag and
+    mask the hole)."""
+
+    def __init__(self, paused=False, sticks=()):
+        self.paused = paused
+        self.sticks = set(sticks)
+        self.calls = []
+
+    def call(self, method, msg, output_cls=None, **kwargs):
+        self.calls.append(method)
+        if method == "GetPauseState":
+            return _StubBool(self.paused), ""
+        if method == "SetPauseState":
+            if ("pause" if msg.Value else "unpause") in self.sticks:
+                self.paused = bool(msg.Value)
+            return None, ""
+        if method == "PassKeyboardEvent":
+            raise AssertionError(
+                "Space keypress sent on the dialog path (VG-42)")
+        raise AssertionError(f"unexpected RPC {method!r}")
+
+
+class _StubBool:
+    def __init__(self, value):
+        self.Value = value
+
+
+def _patch_is_blocking_real_pause(monkeypatch):
+    """is_blocking with the REAL paused_read / set_paused, focus
+    textviewer, and a tick read of year 1 tick 100 (absolute
+    403300). Returns the read count dict."""
+    import dfagent_harness.dialogs as dialogs
+    import dfagent_harness.observe as observe
+
+    reads = {"n": 0}
+
+    def fake_collect(client, sections=None):
+        reads["n"] += 1
+        return {"status": {"year": 1, "year_tick": 100}}
+
+    monkeypatch.setattr(dialogs, "current_focus",
+                        lambda client: "textviewer")
+    monkeypatch.setattr(observe, "collect", fake_collect)
+    return reads
+
+
+def test_is_blocking_no_space_when_pause_wont_stick(monkeypatch):
+    # VG-42 (pause direction): game running, SetPauseState(True)
+    # never sticks — is_blocking fails loudly as AdvanceStepError
+    # (step is_blocking:tick_after), the tick is never read, and
+    # no Space keypress is sent.
+    client = _PauseStubClient(paused=False, sticks=())
+    reads = _patch_is_blocking_real_pause(monkeypatch)
+    try:
+        is_blocking(client, prev_tick=403300)
+    except AdvanceStepError as exc:
+        assert exc.step == "is_blocking:tick_after"
+        assert "did not stick" in str(exc)
+    else:
+        raise AssertionError("unstickable pause did not fail loudly")
+    assert reads["n"] == 0
+    assert "PassKeyboardEvent" not in client.calls
+
+
+def test_is_blocking_no_space_when_restore_unpause_wont_stick(monkeypatch):
+    # VG-42 (restore direction — the live hole): pause sticks,
+    # the tick reads, but the restore unpause will not stick (a
+    # force-pause textviewer) — the failure is loud, no Space is
+    # sent, and the tick fails instead of dismissing the dialog.
+    client = _PauseStubClient(paused=False, sticks=("pause",))
+    reads = _patch_is_blocking_real_pause(monkeypatch)
+    try:
+        is_blocking(client, prev_tick=403300)
+    except AdvanceStepError as exc:
+        assert exc.step == "is_blocking:tick_after"
+        assert "did not stick" in str(exc)
+    else:
+        raise AssertionError("unstickable restore did not fail loudly")
+    assert reads["n"] == 1
+    assert "PassKeyboardEvent" not in client.calls
+
+
+def test_is_blocking_happy_path_sends_no_space(monkeypatch):
+    # Positive control: when the flag sticks, the dialog path
+    # still works end to end (blocked verdict from the tick
+    # comparison) and sends no keypress — the fix costs nothing
+    # on the healthy path.
+    client = _PauseStubClient(paused=False,
+                              sticks=("pause", "unpause"))
+    reads = _patch_is_blocking_real_pause(monkeypatch)
+    out = is_blocking(client, prev_tick=403300)
+    assert out["blocked"] is True
+    assert out["tick_after"] == 403300
+    assert reads["n"] == 1
+    assert "PassKeyboardEvent" not in client.calls
+    assert client.paused is False, "entry pause state not restored"
 
 
 class _DismissClient:

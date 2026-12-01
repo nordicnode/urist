@@ -2251,6 +2251,61 @@ class TestSetPausedSpaceFallback(unittest.TestCase):
         self.assertEqual(actions.space_fallback_count(), before)
         self.assertNotIn("Space fallback", buf.getvalue())
 
+    def test_no_space_when_send_space_false(self):
+        # VG-42: the dialog path passes send_space=False. A flag
+        # that will not stick fails loudly (_Fail, "did not
+        # stick") instead of sending Space — in BOTH directions
+        # (the restore unpause is the dangerous one: a
+        # force-pause textviewer is exactly where
+        # SetPauseState(False) is known not to stick). No
+        # PassKeyboardEvent, no counter move, and the log line
+        # names the suppression so the live log shows the hole
+        # stayed closed.
+        for wanted in (False, True):
+            client = _PauseToggleClient(paused=not wanted)
+            before = actions.space_fallback_count()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with self.assertRaises(actions._Fail) as caught:
+                    actions.set_paused(client, wanted,
+                                       send_space=False)
+            self.assertIn("did not stick", str(caught.exception))
+            self.assertIn("Space fallback disabled",
+                          str(caught.exception))
+            self.assertEqual(actions.space_fallback_count(), before)
+            self.assertEqual(client.calls.count("PassKeyboardEvent"),
+                             0)
+            self.assertIn("Space fallback suppressed", buf.getvalue())
+
+    def test_send_space_defaults_true(self):
+        # VG-42: the default is True — every existing caller
+        # keeps the Space recovery unless it opts out. Pinned
+        # both as the signature default and behaviourally (the
+        # toggle client only sticks after one Space).
+        import inspect
+
+        param = inspect.signature(actions.set_paused).parameters[
+            "send_space"]
+        self.assertIs(param.default, True)
+        client = _PauseToggleClient(paused=True)
+        before = actions.space_fallback_count()
+        result = actions.set_paused(client, False)
+        self.assertFalse(result)
+        self.assertEqual(actions.space_fallback_count(), before + 1)
+        self.assertEqual(client.calls.count("PassKeyboardEvent"), 2)
+
+    def test_transport_error_reraised_when_send_space_false(self):
+        # VG-42: when the first attempt itself raises (the game
+        # is dead), a no-keypress caller gets the real error,
+        # not a verification failure masking it — and no Space
+        # is sent at a dead connection.
+        client = _PauseDeadClient()
+        before = actions.space_fallback_count()
+        with self.assertRaises(TransportError):
+            actions.set_paused(client, False, send_space=False)
+        self.assertEqual(actions.space_fallback_count(), before)
+        self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
+
 
 class _PauseToggleClient:
     """Stub DFHackClient where SetPauseState never sticks and one
@@ -2273,6 +2328,23 @@ class _PauseToggleClient:
                 self._space_sent = True
                 self.paused = not self.paused
             return None, ""
+        raise AssertionError(f"unexpected RPC {method!r}")
+
+
+class _PauseDeadClient:
+    """Stub DFHackClient whose SetPauseState raises TransportError
+    (the game is dead): the error must propagate unmasked, and no
+    keypress may be sent at a dead connection."""
+
+    def __init__(self):
+        self.calls = []
+
+    def call(self, method, msg, output_cls=None, **kwargs):
+        self.calls.append(method)
+        if method == "SetPauseState":
+            raise TransportError("connection closed by server")
+        if method == "GetPauseState":
+            return _SingleBool(True), ""
         raise AssertionError(f"unexpected RPC {method!r}")
 
 

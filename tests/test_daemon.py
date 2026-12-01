@@ -704,6 +704,101 @@ class WatcherContinuityTests(unittest.TestCase):
                 self._events(daemon, "watcher_reinstalled"), [])
             daemon.journal.close()
 
+    def test_stall_with_watcher_installed_skips_reinstall(self):
+        # VG-48: a stall verdict can mean a quiet fort, not a dead
+        # watcher — the daemon verifies against the game first and
+        # skips the reinstall when the watcher is still installed.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = mock.Mock()
+            daemon.watch_log = Path(tmp) / "dfh-events.jsonl"
+            with mock.patch(
+                    "dfagent_harness.daemon.install_watcher") as inst:
+                with mock.patch(
+                        "dfagent_harness.daemon.watcher_status",
+                        return_value={"ok": True, "installed": True,
+                                      "on_state_change": True}):
+                    daemon._on_continuity_report(self._report(
+                        status="gap", kind="watcher_stalled",
+                        detail="no records for 30 polls",
+                        needs_reinstall=True, events_new=0))
+            inst.assert_not_called()
+            self.assertEqual(
+                self._events(daemon, "watcher_reinstalled"), [])
+            gap = self._events(daemon, "watcher_gap")
+            self.assertEqual(len(gap), 1)
+            self.assertIn("quiet fort", gap[0]["detail"])
+            daemon.journal.close()
+
+    def test_stall_with_watcher_gone_reinstalls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = mock.Mock()
+            daemon.watch_log = Path(tmp) / "dfh-events.jsonl"
+            with mock.patch(
+                    "dfagent_harness.daemon.install_watcher") as inst:
+                with mock.patch(
+                        "dfagent_harness.daemon.watcher_status",
+                        return_value={"ok": True, "installed": False,
+                                      "on_state_change": False}):
+                    daemon._on_continuity_report(self._report(
+                        status="gap", kind="watcher_stalled",
+                        detail="no records for 30 polls",
+                        needs_reinstall=True, events_new=0))
+            inst.assert_called_once_with(daemon.client,
+                                         daemon.watch_log)
+            self.assertEqual(
+                len(self._events(daemon, "watcher_reinstalled")), 1)
+            daemon.journal.close()
+
+    def test_regression_with_hook_reinstalled_skips_daemon_reinstall(self):
+        # A genuine reload: the in-game onStateChange hook already
+        # reinstalled the watcher, so the daemon must not reinstall
+        # again — it journals the hook's work instead.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = mock.Mock()
+            daemon.watch_log = Path(tmp) / "dfh-events.jsonl"
+            with mock.patch(
+                    "dfagent_harness.daemon.install_watcher") as inst:
+                with mock.patch(
+                        "dfagent_harness.daemon.watcher_status",
+                        return_value={"ok": True, "installed": True,
+                                      "on_state_change": True}):
+                    daemon._on_continuity_report(self._report(
+                        status="gap", kind="tick_regression",
+                        detail="game tick regressed",
+                        needs_reinstall=True, events_new=2))
+            inst.assert_not_called()
+            gap = self._events(daemon, "watcher_gap")
+            self.assertEqual(len(gap), 1)
+            self.assertIn("reload hook", gap[0]["detail"])
+            daemon.journal.close()
+
+    def test_verify_failure_fails_safe_to_reinstall(self):
+        # The probe itself failed: reinstall anyway (the old
+        # behaviour) and say the probe failed.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = mock.Mock()
+            daemon.watch_log = Path(tmp) / "dfh-events.jsonl"
+            with mock.patch(
+                    "dfagent_harness.daemon.install_watcher") as inst:
+                with mock.patch(
+                        "dfagent_harness.daemon.watcher_status",
+                        side_effect=RuntimeError("no game")):
+                    daemon._on_continuity_report(self._report(
+                        status="gap", kind="watcher_stalled",
+                        detail="stalled", needs_reinstall=True,
+                        events_new=0))
+            inst.assert_called_once_with(daemon.client,
+                                         daemon.watch_log)
+            self.assertEqual(
+                len(self._events(daemon, "watcher_verify_failed")), 1)
+            self.assertEqual(
+                len(self._events(daemon, "watcher_reinstalled")), 1)
+            daemon.journal.close()
+
 
 class TradeScreenTests(unittest.TestCase):
     """R2-5 wiring: Daemon._at_depot_caravan reads the at-depot

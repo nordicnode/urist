@@ -118,6 +118,7 @@ unknown modal is never dismissed.
 | `topicmeeting` | **no** (plain dismiss) — resolvable via `resolve_topicmeeting()` | Liaison meeting; plain `screen.dismiss` re-creates it every tick. Resolved programmatically by jumping the dipscript to its farewell step (see below). Proven live 2026-11-27; no keypress used. |
 | `announcelist` | yes | Announcements list; closing it commits nothing. |
 | `export_region` | yes | Game-over region-export prompt; the fort is already dead, dismissing skips the optional Legends export files and commits nothing about the fort. `advance()` also returns `game_over=true` when it clears one, so the daemon can stop the loop cleanly (LP-16, not yet proven live — see below). |
+| `dfhack/lua/*` (except `load_screen`) | yes — **not** via the allowlist | **VG-50 (offline; live proof owed):** a DFHack Lua menu over a loaded fort (e.g. `dfhack/lua/hotkeys/menu`, live 2026-12-01). It is not a game dialog — there is no game text to capture — so it classifies as its own kind (`dfhack_menu`, not `dismissable`) and `advance()` routes it through the same `screen.dismiss` path with no capture. `is_blocking` treats it as blocked regardless of tick movement: the menu throttles the sim (~244 ticks/min) without freezing it, so the tick comparison alone would read "advancing". The `load_screen` overlay stays refused (it is DFHack's loading screen, not a menu). |
 | anything else | **no** | Unknown or game-committing; named and returned as a failure. |
 
 Verified live 2026-11-26:

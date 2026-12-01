@@ -162,11 +162,15 @@ def classify_focus(focus: str | None) -> tuple[str, bool, str]:
     """Classify a focus string.
 
     Returns (kind, dismissable, reason) where kind is one of
-    "non_modal", "dismissable", "undismissable", "unknown".
-    "undismissable" covers both game-committing screens (closing
-    without choosing would commit the game or lose state) and
-    screens where dismissal does not work at all (the screen
-    re-creates); both are refused and named, never dismissed.
+    "non_modal", "dismissable", "undismissable", "dfhack_menu",
+    "unknown". "dfhack_menu" (VG-50) is a DFHack Lua menu over a
+    loaded fort (e.g. dfhack/lua/hotkeys/menu): not a game dialog
+    — no text to capture — but dismissable by the same proven
+    screen.dismiss path. "undismissable" covers both
+    game-committing screens (closing without choosing would commit
+    the game or lose state) and screens where dismissal does not
+    work at all (the screen re-creates); both are refused and
+    named, never dismissed.
     A non-string focus (untrusted Lua JSON can return anything) is
     "unknown", never matched — the prefix match below is str-only.
     """
@@ -175,6 +179,23 @@ def classify_focus(focus: str | None) -> tuple[str, bool, str]:
     for prefix in NON_MODAL_PREFIXES:
         if focus.startswith(prefix):
             return ("non_modal", False, "playable screen")
+    # VG-50: a DFHack Lua menu over a loaded fort. It is not a
+    # game dialog — there is no game text to capture — but it is
+    # a stray screen, dismissed by the same proven screen.dismiss
+    # path (coordinator's live recovery 2026-12-01: dismiss ->
+    # focus dwarfmode/Default). It classifies as its own kind so
+    # advance() can route it without touching the dialog
+    # allowlist: textviewer/export_region keep their VG-43
+    # capture-then-dismiss handling. The load_screen overlay is
+    # excluded: it is DFHack's loading screen, not a menu, and
+    # dismissing it mid-load is exactly what the 2026-11-26
+    # crashes warn against — it stays "unknown" (refused).
+    if focus.startswith("dfhack/lua/") and not focus.startswith(
+            "dfhack/lua/load_screen"):
+        return ("dfhack_menu", True,
+                "DFHack menu over a loaded fort; closing it commits "
+                "nothing — dismissed via screen.dismiss, no text "
+                "capture (there is no game text to preserve)")
     for prefix, (ok, reason) in ALLOWLIST.items():
         if focus.startswith(prefix):
             return ("dismissable" if ok else "undismissable", ok, reason)
@@ -214,7 +235,10 @@ def is_blocking(client: DFHackClient, *,
     and compares that tick with ``prev_tick``, the tick the
     previous planner tick read for the same focus. A modal is
     blocking when the focus is not a playable screen AND the
-    tick did not advance since the baseline. Returns a dict
+    tick did not advance since the baseline — except a DFHack
+    menu (VG-50), which is blocked regardless of tick movement:
+    the menu throttles the sim without freezing it, and the
+    planner must never act through a menu. Returns a dict
     with focus, classification, tick_before (the baseline),
     tick_after (this read), and blocked (bool). The tick read
     pauses (verified) and restores the entry pause state
@@ -282,6 +306,16 @@ def is_blocking(client: DFHackClient, *,
                   f"the clock blocked")
     else:
         blocked = tick_after <= baseline
+    if kind == "dfhack_menu":
+        # VG-50: the menu throttles the sim (~244 ticks/min live
+        # 2026-12-01 vs ~1900-3000 normal) but does not freeze it,
+        # so the tick comparison above can read "advancing" while
+        # the menu is still up — and the planner must never act
+        # through a menu. A DFHack menu is blocked regardless of
+        # tick movement; the advance dismisses it.
+        blocked = True
+        reason = (f"{reason}; DFHack menu blocks the planner even "
+                  f"while the clock creeps")
     return {"focus": focus, "kind": kind, "dismissable": dismissable,
             "reason": reason, "tick_before": baseline,
             "tick_after": tick_after, "blocked": blocked}
@@ -592,7 +626,10 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
 
     Returns a dict: ok (bool), cleared (list of audit dicts, one per
     screen dismissed — a dismissed textviewer carries its captured
-    content under "textviewer", read before the dismiss, VG-14),
+    content under "textviewer", read before the dismiss, VG-14;
+    a dismissed DFHack menu (VG-50) carries no capture — there is
+    no game text to preserve on a menu — and never flags
+    game_over),
     blocked_by (the focus string that could not be cleared, or None), reason, and game_over (bool — True only when
     an export_region screen was cleared: the fort has fallen and the
     game-over flow was dismissed, so the caller should stop the loop
@@ -677,6 +714,15 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
                                "runs — verified next tick"),
                     "game_over": game_over, "dismiss_pending": True,
                     "tick": last_tick}
+        if kind == "dfhack_menu":
+            # VG-50: a DFHack menu is not a game dialog (no text
+            # to capture — dismiss_current only captures textviewer
+            # content, so no capture runs here) but it is dismissed
+            # by the same proven screen.dismiss path. Route it
+            # through the dismissable block below; the export_region
+            # game_over flag keys off the focus string, so a menu
+            # can never set it.
+            kind = "dismissable"
         if kind != "dismissable":
             # R2-5: a refused trade screen is named, not just
             # refused by focus string. describe_trade_screen

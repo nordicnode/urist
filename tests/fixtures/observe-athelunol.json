@@ -2062,6 +2062,12 @@
     "manager_order_count": 0,
     "count": 0
   },
+  "kitchen": {
+    "count": 110,
+    "seed_cook_ban": 110,
+    "other": 0,
+    "brewable": []
+  },
   "reports": {
     "report_count": 0,
     "reports": [],

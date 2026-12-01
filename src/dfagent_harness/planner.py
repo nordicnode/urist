@@ -57,6 +57,7 @@ __all__ = [
     "DRINK_CRITICAL",
     "FOOD_WARN",
     "FOOD_CRITICAL",
+    "KITCHEN_BUFFER",
     "THREAT_NEAR_TILES",
     "THREAT_CRITICAL_TILES",
 ]
@@ -70,6 +71,13 @@ DRINK_WARN = 20
 DRINK_CRITICAL = 5
 FOOD_WARN = 15
 FOOD_CRITICAL = 5
+
+#: VG-52: the brewable buffer floor. A still standing with this
+#: many brewable plant units or fewer (but more than zero) is a
+#: thin buffer worth topping up by gathering before it hits 0 —
+#: one brew batch is 1 plant and one Still brews ~2.5/day, so 5 is
+#: ~2 days of brewing. Zero is rule 2's gather, not this rule's.
+KITCHEN_BUFFER = 5
 
 #: Professions that cannot hold labors or offices: children and
 #: babies. LP-13, 2026-11-29 (live, decision at tick 277777): the
@@ -209,6 +217,14 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         "has_units": "units" in state,
         "has_jobs": "jobs" in state,
         "has_items": "items" in state,
+        # VG-52: the kitchen section (cook/brew exclusions). A
+        # missing section means "unknown", never "nothing
+        # forbidden" — the kitchen rules skip when it is absent,
+        # and the clear rule only fires on what the section
+        # actually reports.
+        "has_kitchen": "kitchen" in state,
+        "kitchen": (state.get("kitchen")
+                    if isinstance(state.get("kitchen"), dict) else {}),
         "tick": status.get("year_tick"),
         "year": status.get("year"),
         # Current season 0-3 (spring..winter). status.lua emits
@@ -441,6 +457,56 @@ def _seeds_by_plant(summary: dict[str, Any]) -> dict[str, int]:
         units = e.get("units")
         if isinstance(units, int) and not isinstance(units, bool):
             out[parts[1]] = out.get(parts[1], 0) + units
+    return out
+
+
+def _brewable_plant_units(summary: dict[str, Any]) -> dict[str, int]:
+    """Brewable plant units in stock, per plant raw id.
+
+    From the stocks by_material list: PLANT entries flagged
+    brewable (stocks.lua) carry ``PLANT:<RAW>:...`` as the material
+    token. The raw id is what set_kitchen_exclusion takes, so the
+    kitchen rules name species from here, never from a guessed
+    token. A malformed entry is skipped, never a raise.
+    """
+    from . import materials as _materials
+    out: dict[str, int] = {}
+    for e in summary.get("by_material") or []:
+        if not isinstance(e, dict):
+            continue
+        if not _materials.is_brewable_entry(e):
+            continue
+        parts = str(e.get("material") or "").split(":")
+        if len(parts) != 3 or parts[0] != "PLANT":
+            continue
+        units = e.get("units")
+        if isinstance(units, int) and not isinstance(units, bool):
+            out[parts[1]] = out.get(parts[1], 0) + units
+    return out
+
+
+def _kitchen_excluded(summary: dict[str, Any]) -> set[tuple[str, str]]:
+    """(plant, exc_type) pairs the kitchen section says are
+    forbidden (exc_type lowercased: \"cook\" / \"brew\").
+
+    A missing or malformed kitchen section reads as an empty set —
+    the forbid rules then cannot tell what is already forbidden
+    (they re-fire, and the action is idempotent, so the cost is one
+    wasted slot, not a wrong write), and the clear rule only fires
+    on what the section actually reports, so an unknown section
+    never clears an exclusion the planner cannot see.
+    """
+    out: set[tuple[str, str]] = set()
+    kitchen = summary.get("kitchen")
+    if not isinstance(kitchen, dict):
+        return out
+    for e in kitchen.get("brewable") or []:
+        if not isinstance(e, dict):
+            continue
+        plant = e.get("plant")
+        etype = e.get("type")
+        if isinstance(plant, str) and isinstance(etype, str):
+            out.add((plant, etype.lower()))
     return out
 
 
@@ -1566,6 +1632,133 @@ def decide(state: dict[str, Any],
                 {"building_id": kitchen["id"], "job": "cook",
                  "count": 2},
                 goal_key="food:cook"))
+
+    # -- 2b1. Survival: kitchen exclusions (VG-52) ---------------------
+    # The loop's kitchen lever: forbid cooking a brewable plant to
+    # protect the brew stock, forbid brewing a plant to protect the
+    # food stock, clear a ban once its emergency has passed, and
+    # keep the brewable buffer off zero. Policy, survival-first:
+    #   * Drink protection outranks meal protection when both are
+    #     critical — the brew-forbid (K2) never fires while drink
+    #     is critical, and the cook-forbid (K1) fires unless the
+    #     brewables ARE the last food (see the guard below).
+    #   * Never forbid cooking the last food when dwarves are
+    #     starving: K1 fires only when the edible pile WITHOUT the
+    #     brewables is still above critical — the plants are
+    #     protected only while other food exists.
+    #   * The raw-eating caveat: exclusions forbid COOKING and
+    #     BREWING, never raw eating. A hungry dwarf still eats a
+    #     brewable plant raw, so the lever alone cannot hold the
+    #     buffer — K4 gathers more plants while the buffer is thin,
+    #     and the farm crop rule (below) grows the staple. Without
+    #     the supply half, K1 only slows the drain.
+    # Gated on not-_last_dwarf_insane like rules 2/2b: no kitchen
+    # lever helps a dwarf who will not eat or drink. And on a
+    # living citizen at all: a genuinely dead fort (0 citizens)
+    # decides nothing (LP-21), so the kitchen rules stay silent
+    # there even when the stocks say drink/food are critical.
+    if (has_s and has_b and s["citizens"] > 0
+            and not _last_dwarf_insane):
+        _brewable_units = _brewable_plant_units(s)
+        _brewable_total = sum(_brewable_units.values())
+        _excluded = _kitchen_excluded(s)
+        # K1 — protect the brew stock: drink at/below warn, brewables
+        # in stock, a Kitchen that could cook them, and other food
+        # above critical (see the guard above). With no Kitchen
+        # nothing can cook the plants, so there is nothing to
+        # protect — the exclusion would spend a slot for no effect.
+        # Priority 2 when drink is critical (with the brew itself),
+        # 3 at warn.
+        if (drink <= drink_warn and _brewable_total > 0
+                and kitchen is not None
+                and eat_now - _brewable_total > FOOD_CRITICAL):
+            _k1_priority = 2 if drink <= DRINK_CRITICAL else 3
+            for _plant in sorted(_brewable_units):
+                if (_plant, "cook") in _excluded:
+                    continue
+                decisions.append(Decision(
+                    _k1_priority, "needs",
+                    f"forbid cooking {_plant} (protect the brew stock)",
+                    f"drink {drink}u (warn <= {drink_warn}) with "
+                    f"{_brewable_units[_plant]}u {_plant} in stock; "
+                    f"cooking would eat the brew stock (other food "
+                    f"{eat_now - _brewable_total}u stays above "
+                    f"critical)",
+                    "set_kitchen_exclusion",
+                    {"plant": _plant, "exc_type": "cook",
+                     "enable": True},
+                    goal_key=f"kitchen:cook:{_plant}"))
+        # K2 — protect the food stock: food critical, drink NOT
+        # critical (drink outranks meal when both are critical —
+        # brewing is the drink supply), and a Still that could brew
+        # the plants away. With no Still nothing can brew them, so
+        # there is nothing to protect. Forbid brewing each brewable
+        # species in stock so the cooks can use it.
+        if (eat_now <= FOOD_CRITICAL and drink > DRINK_CRITICAL
+                and still is not None):
+            for _plant in sorted(_brewable_units):
+                if (_plant, "brew") in _excluded:
+                    continue
+                decisions.append(Decision(
+                    2, "needs",
+                    f"forbid brewing {_plant} (protect the food stock)",
+                    f"edible food {eat_now}u (critical <= "
+                    f"{FOOD_CRITICAL}) and drink {drink}u is not "
+                    f"critical — brewing would eat food the dwarves "
+                    f"need",
+                    "set_kitchen_exclusion",
+                    {"plant": _plant, "exc_type": "brew",
+                     "enable": True},
+                    goal_key=f"kitchen:brew:{_plant}"))
+        # K3 — clear a stale exclusion once its condition has
+        # passed: a Cook ban outlives its drink emergency (and a
+        # Brew ban its food emergency) and the kitchen then cannot
+        # use the plant at all. Only what the section actually
+        # reports is forbidden is cleared — an unknown section
+        # clears nothing.
+        if s.get("has_kitchen"):
+            for (_plant, _etype) in sorted(_excluded):
+                if _etype == "cook" and drink > drink_warn:
+                    decisions.append(Decision(
+                        3, "needs",
+                        f"allow cooking {_plant} again (drink recovered)",
+                        f"drink {drink}u is above warn ({drink_warn}) "
+                        f"— the cook ban on {_plant} no longer "
+                        f"protects anything",
+                        "set_kitchen_exclusion",
+                        {"plant": _plant, "exc_type": "cook",
+                         "enable": False},
+                        goal_key=f"kitchen:clear:cook:{_plant}"))
+                elif _etype == "brew" and eat_now > food_warn:
+                    decisions.append(Decision(
+                        3, "needs",
+                        f"allow brewing {_plant} again (food recovered)",
+                        f"edible food {eat_now}u is above warn "
+                        f"({food_warn}) — the brew ban on {_plant} no "
+                        f"longer protects anything",
+                        "set_kitchen_exclusion",
+                        {"plant": _plant, "exc_type": "brew",
+                         "enable": False},
+                        goal_key=f"kitchen:clear:brew:{_plant}"))
+        # K4 — buffer: do not let the brewable stock hit 0 while a
+        # still stands. A thin but nonzero buffer (<= KITCHEN_BUFFER)
+        # with drink at/below warn is gathered now, before the last
+        # plants are eaten raw or brewed away; zero is rule 2's
+        # gather, not this rule's. The farm half is the existing
+        # crop rule below (it plants the most-stocked brewable seed
+        # on any plot without a brewable crop) — K4 is the gather
+        # half for the thin-buffer case.
+        if (still is not None and gather is not None
+                and 0 < _brewable_total <= KITCHEN_BUFFER
+                and drink <= drink_warn):
+            decisions.append(Decision(
+                3, "needs",
+                "gather plants to top up the brew buffer",
+                f"brewable plants {_brewable_total}u (buffer <= "
+                f"{KITCHEN_BUFFER}) with a still standing and drink "
+                f"{drink}u — gather before the stock hits 0",
+                "designate_gather", {"box": list(gather)},
+                goal_key="kitchen:buffer:gather"))
 
     # -- 2b2. Survival: trends (LP-13) ----------------------------------
     # Fires on DAYS LEFT, not levels: food 26u with 11 days left

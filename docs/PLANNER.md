@@ -54,6 +54,33 @@ that could unblock it.
 - Food ≤15 (warn, or 1× citizens if larger) with a kitchen and no
   meal queued: cook 2.
 
+### Needs: kitchen exclusions (VG-52, rule 2b1)
+- Drink ≤ warn with a Kitchen, brewable plants in stock, and other
+  food above critical: forbid cooking each brewable species in
+  stock (`set_kitchen_exclusion`, cook, priority 2 at critical /
+  3 at warn) — the cook-forbid protects the brew stock. It never
+  fires when the brewables ARE the last food (edible pile without
+  them ≤ critical): cooking them is the food supply then.
+- Food critical with drink NOT critical and a Still: forbid
+  brewing each brewable species (`set_kitchen_exclusion`, brew,
+  priority 2) — the brew-forbid protects the food stock. It never
+  fires while drink is critical: drink protection outranks meal
+  protection, brewing is the drink supply.
+- A Cook ban clears once drink is above warn; a Brew ban clears
+  once food is above warn (priority 3) — a ban that outlives its
+  emergency would bar the kitchen from the plant forever. Only
+  what the kitchen section reports is cleared; an unknown section
+  clears nothing.
+- Buffer: a still standing with 1–5 brewable plants (KITCHEN_BUFFER
+  = 5) and drink ≤ warn: gather more (`kitchen:buffer:gather`).
+  Zero is rule 2's gather, not this rule's; the farm half is the
+  existing crop rule (it plants the most-stocked brewable seed on
+  any plot without a brewable crop).
+- The raw-eating caveat: exclusions forbid COOKING and BREWING,
+  never raw eating. A hungry dwarf still eats a brewable plant
+  raw, so the lever alone cannot hold the buffer — it must be
+  paired with supply (gather / farm) and prompt brewing.
+
 ### Needs: eat boundary (VG-23, widened VG-29)
 - Eat fires ONLY at job boundaries (VG-18: Logem starved to berserk
   at hunger 50885 across a PickupEquipment chain, but ate at once

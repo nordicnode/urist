@@ -122,6 +122,22 @@ def diagnose_failure(action: str, reason: str,
         if "food" in reason_l or "ingredient" in reason_l:
             return ("Fix: gather plants or butcher an animal for "
                     f"ingredients. Food: {food}.")
+    # Kitchen exclusions (VG-52): the key is read from a live PLANT
+    # item of the species — with no plant in stock there is nothing
+    # to exclude, and an unknown plant raw id is a typo, not a game
+    # state.
+    if "kitchen" in action_l:
+        if "no plant item" in reason_l or "in stock" in reason_l:
+            return ("Fix: gather or grow the plant first — the "
+                    "exclusion key is read from a live PLANT item "
+                    "in stock, and there is none. Brewing/eating "
+                    "the plant produces its seeds; gather it "
+                    "(action designate_gather) or plant a farm "
+                    "plot.")
+        if "unknown plant" in reason_l:
+            return ("Fix: check the plant raw id (e.g. "
+                    "MUSHROOM_HELMET_PLUMP) — the kitchen action "
+                    "takes the raw id, not a display name.")
     # Chopping.
     if "chop" in action_l:
         if "tree" in reason_l or "no " in reason_l:

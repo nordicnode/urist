@@ -88,6 +88,7 @@ __all__ = [
     "resume_job",
     "build_farm_plot",
     "set_farm_crop",
+    "set_kitchen_exclusion",
     "build_furniture",
     "deconstruct_building",
     "create_stockpile",
@@ -2503,6 +2504,73 @@ def set_farm_crop(client: DFHackClient, building_id: int, plant: str,
                 "poor_soil": poor_soil})
 
 
+def set_kitchen_exclusion(client: DFHackClient, plant: str,
+                          exc_type: str = "cook",
+                          enable: bool = True,
+                          timeout: float = 30.0) -> ActionResult:
+    """Forbid (or allow) cooking or brewing one plant species.
+
+    A kitchen exclusion forbids COOKING or BREWING an item — it
+    does NOT stop a hungry dwarf eating the plant raw. The lever
+    protects the brew stock from the kitchen (and the food stock
+    from the still); the raw-eating loss is a supply/buffer
+    problem the planner pairs it with (gather more, brew promptly),
+    not something this action can fix on its own.
+
+    The exclusion key is the ITEM's own fields, read off a live
+    PLANT item of that species in stock by the Lua helper — never
+    hardcoded, and never guessed when no such item exists: with no
+    live plant in stock the action refuses (precondition) instead
+    of writing a key the game would not match. The write is
+    verified by read-back (findExclusion after the mutation must
+    agree with the requested state) and the action is idempotent:
+    setting an exclusion that already exists (or clearing one
+    that is already absent) succeeds without writing.
+    """
+    started = time.monotonic()
+    if not isinstance(plant, str) or not plant:
+        raise _Fail("precondition",
+                    f"bad plant {plant!r} (want a plant raw id, "
+                    f"e.g. 'MUSHROOM_HELMET_PLUMP')")
+    if exc_type not in ("cook", "brew"):
+        raise _Fail("precondition",
+                    f"bad exc_type {exc_type!r} (want 'cook' or "
+                    f"'brew')")
+    if type(enable) is not bool:
+        raise _Fail("precondition",
+                    f"bad enable {enable!r} (want true to forbid, "
+                    f"false to allow)")
+    crop = _run_helper(client, "probe_crop.lua", {"crop": plant},
+                       timeout=timeout)
+    if not crop.get("ok", False):
+        raise _Fail("precondition",
+                    f"unknown plant {plant!r}: {crop.get('error')}")
+    out = _helper_or_fail(
+        client, "act_kitchen.lua",
+        {"plant": plant, "plant_index": crop["index"],
+         "exc_type": exc_type, "enable": enable},
+        timeout=timeout)
+    took_ms = round((time.monotonic() - started) * 1000)
+    already = bool(out.get("already", False))
+    before = out.get("before")
+    after = out.get("after")
+    verb = "forbidden" if enable else "allowed"
+    reason = (f"{plant} {exc_type}-{verb} in the kitchen"
+              f"{' (already so — no write needed)' if already else ''}"
+              f"; exclusion row {before} -> {after}")
+    return ActionResult(
+        ok=True, action="set_kitchen_exclusion",
+        before={"excluded": isinstance(before, int) and before >= 0,
+                "row": before},
+        after={"excluded": isinstance(after, int) and after >= 0,
+               "row": after},
+        reason=reason, took_ms=took_ms,
+        detail={"plant": plant, "plant_index": crop["index"],
+                "exc_type": exc_type, "enable": enable,
+                "already": already, "key": out.get("key"),
+                "before_row": before, "after_row": after})
+
+
 def build_furniture(client: DFHackClient, kind: str,
                     pos: tuple[int, int, int],
                     build_timeout: float = DEFAULT_BUILD_TIMEOUT,
@@ -3303,6 +3371,7 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "resume_job": resume_job,
     "build_farm_plot": build_farm_plot,
     "set_farm_crop": set_farm_crop,
+    "set_kitchen_exclusion": set_kitchen_exclusion,
     "build_furniture": build_furniture,
     "deconstruct_building": deconstruct_building,
     "create_stockpile": create_stockpile,

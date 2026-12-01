@@ -62,7 +62,8 @@ def _order(job_type_name, amount_left, amount_total, id=None):
 
 def _state(buildings=None, jobs=None, stocks=None, units=None,
            items=None, status=None, designations=None,
-           manager_orders=None, manager_order_count=None):
+           manager_orders=None, manager_order_count=None,
+           kitchen=None):
     state: dict = {}
     if buildings is not None:
         state["buildings"] = {"list": buildings,
@@ -88,6 +89,8 @@ def _state(buildings=None, jobs=None, stocks=None, units=None,
         state["status"] = dict(status)
     if designations is not None:
         state["designations"] = dict(designations)
+    if kitchen is not None:
+        state["kitchen"] = dict(kitchen)
     return state
 
 
@@ -495,6 +498,95 @@ class TestSetFarmCrop(unittest.TestCase):
                      _state(), _state())
         self.assertEqual(out.outcome, UNVERIFIABLE)
         self.assertIn("crop", out.reason)
+
+
+class TestSetKitchenExclusion(unittest.TestCase):
+    """VG-52: the kitchen section DOES carry the effect."""
+
+    def _kitchen(self, brewable=()):
+        return {"count": 110 + len(brewable), "seed_cook_ban": 110,
+                "other": 0,
+                "brewable": [{"plant": p, "type": t,
+                              "item_type": "PLANT", "item_subtype": -1,
+                              "mat_type": 0, "mat_index": 172}
+                             for p, t in brewable]}
+
+    def test_forbid_listed_passes(self):
+        out = verify(
+            "set_kitchen_exclusion",
+            {"plant": "MUSHROOM_HELMET_PLUMP",
+             "exc_type": "cook", "enable": True},
+            _state(kitchen=self._kitchen()),
+            _state(kitchen=self._kitchen(
+                [("MUSHROOM_HELMET_PLUMP", "cook")])))
+        self.assertEqual(out.outcome, PASS)
+
+    def test_forbid_absent_fails(self):
+        out = verify(
+            "set_kitchen_exclusion",
+            {"plant": "MUSHROOM_HELMET_PLUMP",
+             "exc_type": "cook", "enable": True},
+            _state(kitchen=self._kitchen()),
+            _state(kitchen=self._kitchen()))
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("MUSHROOM_HELMET_PLUMP", out.reason)
+
+    def test_forbid_wrong_type_fails(self):
+        # Brew-forbidden is not cook-forbidden.
+        out = verify(
+            "set_kitchen_exclusion",
+            {"plant": "MUSHROOM_HELMET_PLUMP",
+             "exc_type": "cook", "enable": True},
+            _state(kitchen=self._kitchen()),
+            _state(kitchen=self._kitchen(
+                [("MUSHROOM_HELMET_PLUMP", "brew")])))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_clear_absent_passes(self):
+        out = verify(
+            "set_kitchen_exclusion",
+            {"plant": "MUSHROOM_HELMET_PLUMP",
+             "exc_type": "cook", "enable": False},
+            _state(kitchen=self._kitchen(
+                [("MUSHROOM_HELMET_PLUMP", "cook")])),
+            _state(kitchen=self._kitchen()))
+        self.assertEqual(out.outcome, PASS)
+
+    def test_clear_still_listed_fails(self):
+        out = verify(
+            "set_kitchen_exclusion",
+            {"plant": "MUSHROOM_HELMET_PLUMP",
+             "exc_type": "cook", "enable": False},
+            _state(kitchen=self._kitchen(
+                [("MUSHROOM_HELMET_PLUMP", "cook")])),
+            _state(kitchen=self._kitchen(
+                [("MUSHROOM_HELMET_PLUMP", "cook")])))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_no_kitchen_section_is_unverifiable(self):
+        out = verify(
+            "set_kitchen_exclusion",
+            {"plant": "MUSHROOM_HELMET_PLUMP",
+             "exc_type": "cook", "enable": True},
+            _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+        self.assertIn("no kitchen section", out.reason)
+
+    def test_unknown_exc_type_is_unverifiable(self):
+        out = verify(
+            "set_kitchen_exclusion",
+            {"plant": "MUSHROOM_HELMET_PLUMP",
+             "exc_type": "fry", "enable": True},
+            _state(kitchen=self._kitchen()),
+            _state(kitchen=self._kitchen()))
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_malformed_kwargs_raise(self):
+        with self.assertRaises(ValueError):
+            verify("set_kitchen_exclusion",
+                   {"plant": "MUSHROOM_HELMET_PLUMP",
+                    "exc_type": "cook", "enable": "true"},
+                   _state(), _state())
 
 
 class TestBuildFurniture(unittest.TestCase):
@@ -1098,6 +1190,8 @@ class TestCoverage(unittest.TestCase):
         "build_farm_plot": {"x": 99, "y": 99, "z": 175},
         "set_farm_crop": {"building_id": 9,
                           "plant": "PLUMP_HELMET"},
+        "set_kitchen_exclusion": {"plant": "MUSHROOM_HELMET_PLUMP",
+                                  "exc_type": "cook", "enable": True},
         "build_furniture": {"kind": "Bed", "pos": [100, 100, 175]},
         "deconstruct_building": {"building_id": 8},
         "create_stockpile": {"category": "food",

@@ -659,6 +659,64 @@ def _check_set_farm_crop(kwargs: dict[str, Any],
         "plant_id read-back is the evidence for set_farm_crop")
 
 
+def _check_set_kitchen_exclusion(kwargs: dict[str, Any],
+                                 before: dict[str, Any],
+                                 after: dict[str, Any]) -> Verdict:
+    # VG-52: the kitchen section DOES carry the effect (unlike
+    # set_farm_crop) — the exclusion is listed under
+    # kitchen.brewable when present, absent when cleared. The
+    # before state is not needed: the after state shows the
+    # requested state directly, whether the action wrote it or it
+    # was already so (the action is idempotent).
+    plant = _require_str(kwargs, "plant")
+    exc_type = kwargs.get("exc_type", "cook")
+    if exc_type is None:
+        exc_type = "cook"
+    if not isinstance(exc_type, str) or not exc_type:
+        raise ValueError(
+            f"'exc_type' must be a non-empty string, got {exc_type!r}")
+    if exc_type not in ("cook", "brew"):
+        return _cannot(
+            f"unknown exc_type {exc_type!r} (want 'cook' or 'brew'); "
+            f"the verifier cannot name what to look for")
+    enable = kwargs.get("enable", True)
+    if enable is None:
+        enable = True
+    if not isinstance(enable, bool):
+        raise ValueError(
+            f"'enable' must be a bool, got {enable!r}")
+    kitchen = _section(after, "kitchen")
+    if kitchen is None:
+        return _cannot("state_after has no kitchen section")
+    brewable = kitchen.get("brewable")
+    if not isinstance(brewable, list):
+        return _cannot(
+            "state_after kitchen section has no brewable list")
+    present = any(
+        isinstance(e, dict) and e.get("plant") == plant
+        and str(e.get("type") or "").lower() == exc_type
+        for e in brewable)
+    if enable:
+        if present:
+            return _pass(
+                f"{plant} is {exc_type}-forbidden in the kitchen "
+                f"section")
+        others = [str(e.get("plant")) for e in brewable
+                  if isinstance(e, dict)
+                  and isinstance(e.get("plant"), str)]
+        return _fail(
+            f"expected {plant} {exc_type}-forbidden in the kitchen "
+            f"section; the {exc_type}-forbidden brewables there are "
+            f"{', '.join(others) or 'none'}")
+    if not present:
+        return _pass(
+            f"{plant} is not {exc_type}-forbidden in the kitchen "
+            f"section")
+    return _fail(
+        f"expected {plant} {exc_type} allowed, but the exclusion "
+        f"is still listed in the kitchen section")
+
+
 def _check_build_furniture(kwargs: dict[str, Any],
                            before: dict[str, Any],
                            after: dict[str, Any]) -> Verdict:
@@ -1452,6 +1510,7 @@ _CHECKS: dict[str, Any] = {
     "resume_job": _check_resume_job,
     "build_farm_plot": _check_build_farm_plot,
     "set_farm_crop": _check_set_farm_crop,
+    "set_kitchen_exclusion": _check_set_kitchen_exclusion,
     "build_furniture": _check_build_furniture,
     "deconstruct_building": _check_deconstruct_building,
     "create_stockpile": _check_create_stockpile,

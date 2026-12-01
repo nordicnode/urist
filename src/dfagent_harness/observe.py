@@ -47,6 +47,10 @@ SECTIONS = (
     "units",
     "stocks",
     "items",
+    # VG-52: kitchen exclusions (cook/brew bans) — the planner's
+    # kitchen rules read them every tick, so this is a fast section
+    # (a ~110-row vector walk, no per-item work).
+    "kitchen",
     "buildings",
     "jobs",
     "reports",
@@ -69,6 +73,7 @@ _SECTION_LUA: dict[str, str] = {
     "units": "units.lua",
     "stocks": "stocks.lua",
     "items": "stocks.lua",
+    "kitchen": "kitchen.lua",
     "buildings": "buildings.lua",
     "jobs": "jobs.lua",
     "reports": "reports.lua",
@@ -83,6 +88,7 @@ _LUA_PROVIDES: dict[str, tuple[str, ...]] = {
     "units.lua": ("units",),
     "units_lite.lua": ("units",),
     "stocks.lua": ("stocks", "items"),
+    "kitchen.lua": ("kitchen",),
     "buildings.lua": ("buildings",),
     "jobs.lua": ("jobs",),
     "reports.lua": ("reports",),

@@ -188,6 +188,41 @@ def paused_read_entry_paused(exc: BaseException) -> Optional[bool]:
 #     game_over=True whenever it clears an export_region screen, so
 #     the daemon can stop the loop cleanly instead of spinning
 #     no-fort ticks on the title screen (LP-16).
+#   option: the Esc main menu (viewscreen_optionst, focus
+#     "option"). It is a plain menu screen, not a scripted
+#     conversation: its items (Save Game, Abandon the Fortress,
+#     ...) act only on an explicit menu choice, and
+#     dfhack.screen.dismiss never runs the input handler, so
+#     dismissing it chooses nothing — no save, no abandon, no
+#     setting changed — and nothing re-creates it once dismissed;
+#     underneath it is the map view it was opened from. Stranded
+#     live 2026-12-02 14:16 UTC (daemon event 3347: the planner's
+#     appoint flow left the game on it, dialog_blocked, tick
+#     skipped) and dismissed live the same day by the coordinator
+#     via the proven screen.dismiss path — the loop resumed (tick
+#     12 done 14:24:16, game tick 48381) and the appoint retry
+#     succeeded (decision 4086). The prefix also covers any
+#     "option/..." sub-screen of the same menu, on the same
+#     reasoning: a sub-screen of the Esc menu likewise acts only
+#     on an explicit choice, which a dismiss never makes. See
+#     DIALOGS.md (VG-57).
+#   layer_noblelist/List: the nobles list screen
+#     (viewscreen_noblest, focus "layer_noblelist/List"). It is the
+#     screen the harness itself opens with 'n' in
+#     ui.appoint_noble, and its designed exit is Escape — closing
+#     it without choosing is the game's own back-out, not a commit:
+#     an appointment only commits on the chooser Return, and when
+#     the focus reads the list (topmost screen) no chooser is open,
+#     so dismissing the list selects nobody. It is not a scripted
+#     conversation (no dipscript), so nothing re-creates it once
+#     dismissed; underneath it is the map view. Stranded live
+#     2026-12-02 03:00 UTC (daemon event 2013: dialog_blocked,
+#     tick skipped). The key is the full observed focus string, not
+#     the "layer_noblelist" prefix: no other layer_noblelist
+#     sub-focus has been observed live, and an unobserved sub-focus
+#     (e.g. the unit chooser, whose focus string is unknown) stays
+#     unknown/refused by default. Live dismiss proof for this
+#     exact screen is still owed — see DIALOGS.md (VG-57).
 # Undismissable = refusing to dismiss; the caller names the screen
 # and returns it as a failure. These are screens where closing
 # without choosing would either commit the game or lose state, or
@@ -199,6 +234,8 @@ ALLOWLIST: dict[str, tuple[bool, str]] = {
     "topicmeeting": (False, "liaison meeting; plain screen.dismiss re-creates it every tick — use resolve_topicmeeting() (dipscript jump to the farewell step, proven live 2026-11-27); see DIALOGS.md"),
     "announcelist": (True, "announcements list; closing it commits nothing"),
     "export_region": (True, "game-over region-export prompt; the fort is already dead, dismissing skips the optional Legends export files and commits nothing about the fort; advance() also flags game_over so the daemon can stop the loop cleanly; see DIALOGS.md (LP-16)"),
+    "option": (True, "Esc main menu (viewscreen_optionst); a plain menu whose items act only on an explicit choice, which screen.dismiss never makes — dismissing chooses nothing (no save, no abandon); stranded live 2026-12-02 (daemon event 3347) and dismissed live the same day by the coordinator via the proven screen.dismiss path, loop resumed; see DIALOGS.md (VG-57)"),
+    "layer_noblelist/List": (True, "nobles list screen (viewscreen_noblest); closing it without choosing commits nothing — an appointment only commits on the chooser Return, and with this focus topmost no chooser is open; the harness itself opens this screen ('n') and its designed exit is Escape; stranded live 2026-12-02 (daemon event 2013); live dismiss proof still owed — see DIALOGS.md (VG-57)"),
 }
 
 # Focus strings that are NOT modals at all (the game is playable).

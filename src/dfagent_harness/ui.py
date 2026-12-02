@@ -511,14 +511,56 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
     try:
         _keys(wid, display, "n")
         time.sleep(0.8)
+        # VG-57: verify the nobles screen actually opened before
+        # sending navigation keys. Decision 4082 (2026-12-02):
+        # keys went out while a textviewer (e.g. a berserk
+        # announcement) was up, the nobles screen never opened,
+        # and the navigation keys + trailing Escape landed
+        # elsewhere — the game ended on the Esc main menu (focus
+        # 'option', daemon event 3347) and the appointment never
+        # registered (read-back {}).
+        # The nobles list focus is 'layer_noblelist/List'
+        # (live-observed, daemon event 2013). A probe failure is a
+        # refusal, never a guess — the caller retries next tick.
+        try:
+            opened = get_focus(client, timeout=timeout).get("focus")
+        except Exception as exc:  # noqa: BLE001 - probe failed
+            return {"ok": False,
+                    "reason": f"nobles screen focus probe failed "
+                              f"after 'n': {exc}",
+                    "appointed": None}
+        if not (isinstance(opened, str)
+                and opened.startswith("layer_noblelist")):
+            return {"ok": False,
+                    "reason": f"'n' did not open the nobles screen "
+                              f"(focus {opened!r}) — refusing to send "
+                              f"navigation keys",
+                    "appointed": None}
         _keys(wid, display, *["Down"] * pos_index)
         _keys(wid, display, "Return")
         time.sleep(0.8)
         _keys(wid, display, *["Down"] * chooser_index)
         _keys(wid, display, "Return")
         time.sleep(0.8)
-        _keys(wid, display, "Escape")
-        time.sleep(0.5)
+        # VG-57: the trailing Escape must not land on the map view
+        # — Escape from dwarfmode opens the Esc main menu (focus
+        # 'option', daemon event 3347), stranding the game. After
+        # the chooser Return the game is usually back on the nobles
+        # list (Escape closes it to the map), but the keys may
+        # already have closed everything: probe first, and skip the
+        # Escape when already on the map. Any other focus still gets
+        # one Escape — that is what the ensure_map_view backstop
+        # below would send anyway.
+        try:
+            after = get_focus(client, timeout=timeout).get("focus")
+        except Exception as exc:  # noqa: BLE001 - probe failed
+            return {"ok": False,
+                    "reason": f"focus probe failed after chooser "
+                              f"Return: {exc}",
+                    "appointed": None}
+        if after != _MAP_FOCUS:
+            _keys(wid, display, "Escape")
+            time.sleep(0.5)
     except subprocess.CalledProcessError as exc:
         return {"ok": False, "reason": f"xdotool failed: {exc}",
                 "appointed": None}

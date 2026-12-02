@@ -365,6 +365,40 @@ def test_classify_export_region_dismissable():
     assert ALLOWLIST["export_region"][0] is True
 
 
+def test_classify_option_dismissable():
+    # VG-57: the Esc main menu (viewscreen_optionst, focus
+    # "option" — live-observed, daemon event 3347, 2026-12-02)
+    # is dismissable: its items act only on an explicit menu
+    # choice, which screen.dismiss never makes, and the
+    # coordinator dismissed it live the same day via the proven
+    # screen.dismiss path (loop resumed, appoint retry succeeded).
+    kind, dismissable, reason = classify_focus("option")
+    assert kind == "dismissable"
+    assert dismissable is True
+    assert "option" in ALLOWLIST
+    assert ALLOWLIST["option"][0] is True
+    assert "3347" in reason
+
+
+def test_classify_noblelist_dismissable():
+    # VG-57: the nobles list screen (focus "layer_noblelist/List"
+    # — live-observed, daemon event 2013, 2026-12-02 03:00 UTC)
+    # is dismissable: closing it without choosing commits nothing
+    # (an appointment only commits on the chooser Return, and with
+    # this focus topmost no chooser is open). The key is the full
+    # observed focus string, not the "layer_noblelist" prefix: no
+    # other layer_noblelist sub-focus has been observed live, so
+    # the bare prefix stays unknown/refused by default.
+    kind, dismissable, _ = classify_focus("layer_noblelist/List")
+    assert kind == "dismissable"
+    assert dismissable is True
+    assert "layer_noblelist/List" in ALLOWLIST
+    assert ALLOWLIST["layer_noblelist/List"][0] is True
+    kind, dismissable, _ = classify_focus("layer_noblelist")
+    assert kind == "unknown"
+    assert dismissable is False
+
+
 def test_classify_focus_malformed_inputs():
     # Malformed-input table (repo rule, AGENTS.md): classify_focus
     # parses an untrusted focus string (Lua JSON from the probe), so
@@ -452,6 +486,78 @@ def test_advance_export_region_dismiss_failure_is_not_game_over(monkeypatch):
     assert out.get("ok") is False
     assert out.get("blocked_by") == "export_region"
     assert out.get("game_over") is False
+
+
+def test_advance_dismisses_option(monkeypatch):
+    # VG-57: advance() dismisses a blocking Esc main menu
+    # (focus "option" — live-observed, daemon event 3347) by the
+    # proven screen.dismiss path, and the next round sees the map
+    # view (clock advancing) and returns ok. No game_over flag:
+    # the fort is alive under the menu, unlike export_region.
+    import dfagent_harness.dialogs as dialogs
+
+    calls = {"dismiss": 0, "checks": 0}
+
+    def fake_is_blocking(client, *, prev_tick=None):
+        calls["checks"] += 1
+        if calls["checks"] == 1:
+            return {"blocked": True, "focus": "option",
+                    "kind": "dismissable",
+                    "reason": "Esc main menu"}
+        return {"blocked": False, "focus": "dwarfmode/Default"}
+
+    def fake_dismiss(client):
+        calls["dismiss"] += 1
+        return {"focus_before": "option",
+                "focus_after": "dwarfmode/Default",
+                "dismissed": True, "removed": True, "screen": "vs"}
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    monkeypatch.setattr(dialogs, "dismiss_current", fake_dismiss)
+    out = advance(None)
+    assert out.get("ok") is True
+    assert calls["dismiss"] == 1
+    assert out.get("game_over") is False
+    assert out["cleared"][0].get("focus") == "option"
+    assert out["cleared"][0].get("focus_after") == "dwarfmode/Default"
+    assert out.get("blocked_by") is None
+
+
+def test_advance_dismisses_noblelist(monkeypatch):
+    # VG-57: advance() dismisses a blocking nobles list screen
+    # (focus "layer_noblelist/List" — live-observed, daemon event
+    # 2013) the same way: plain screen.dismiss, no game_over flag
+    # (the fort is alive under it; the appointment is simply
+    # abandoned — no chooser Return was made, so nothing was
+    # committed). Live dismiss proof for this exact screen is
+    # still owed; this test pins the routing only.
+    import dfagent_harness.dialogs as dialogs
+
+    calls = {"dismiss": 0, "checks": 0}
+
+    def fake_is_blocking(client, *, prev_tick=None):
+        calls["checks"] += 1
+        if calls["checks"] == 1:
+            return {"blocked": True, "focus": "layer_noblelist/List",
+                    "kind": "dismissable",
+                    "reason": "nobles list screen"}
+        return {"blocked": False, "focus": "dwarfmode/Default"}
+
+    def fake_dismiss(client):
+        calls["dismiss"] += 1
+        return {"focus_before": "layer_noblelist/List",
+                "focus_after": "dwarfmode/Default",
+                "dismissed": True, "removed": True, "screen": "vs"}
+
+    monkeypatch.setattr(dialogs, "is_blocking", fake_is_blocking)
+    monkeypatch.setattr(dialogs, "dismiss_current", fake_dismiss)
+    out = advance(None)
+    assert out.get("ok") is True
+    assert calls["dismiss"] == 1
+    assert out.get("game_over") is False
+    assert out["cleared"][0].get("focus") == "layer_noblelist/List"
+    assert out["cleared"][0].get("focus_after") == "dwarfmode/Default"
+    assert out.get("blocked_by") is None
 
 
 def test_advance_textviewer_dismiss_is_not_game_over(monkeypatch):

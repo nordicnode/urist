@@ -160,6 +160,8 @@ unknown modal is never dismissed.
 | `topicmeeting` | **no** (plain dismiss) — resolvable via `resolve_topicmeeting()` | Liaison meeting; plain `screen.dismiss` re-creates it every tick. Resolved programmatically by jumping the dipscript to its farewell step (see below). Proven live 2026-11-27; no keypress used. |
 | `announcelist` | yes | Announcements list; closing it commits nothing. |
 | `export_region` | yes | Game-over region-export prompt; the fort is already dead, dismissing skips the optional Legends export files and commits nothing about the fort. `advance()` also returns `game_over=true` when it clears one, so the daemon can stop the loop cleanly (LP-16, not yet proven live — see below). |
+| `option` | yes | Esc main menu (`viewscreen_optionst`); a plain menu whose items act only on an explicit choice, which `screen.dismiss` never makes — dismissing chooses nothing (no save, no abandon). Stranded live 2026-12-02 (daemon event 3347) and dismissed live the same day by the coordinator via the proven `screen.dismiss` path; the loop resumed and the appoint retry succeeded (VG-57, see below). |
+| `layer_noblelist/List` | yes | Nobles list screen (`viewscreen_noblest`); closing it without choosing commits nothing — an appointment only commits on the chooser Return, and with this focus topmost no chooser is open. Stranded live 2026-12-02 (daemon event 2013). Live dismiss proof for this exact screen still owed (VG-57, see below). |
 | `dfhack/lua/*` (except `load_screen`) | yes — **not** via the allowlist | **VG-50 (offline; live proof owed):** a DFHack Lua menu over a loaded fort (e.g. `dfhack/lua/hotkeys/menu`, live 2026-12-01). It is not a game dialog — there is no game text to capture — so it classifies as its own kind (`dfhack_menu`, not `dismissable`) and `advance()` routes it through the same `screen.dismiss` path with no capture. `is_blocking` treats it as blocked regardless of tick movement: the menu throttles the sim (~244 ticks/min) without freezing it, so the tick comparison alone would read "advancing". The `load_screen` overlay stays refused (it is DFHack's loading screen, not a menu). |
 | anything else | **no** | Unknown or game-committing; named and returned as a failure. |
 
@@ -364,6 +366,109 @@ focus reaches the title screen, the journal carries a
 the daemon stops ticking instead of logging `dialog_blocked` or
 spinning no-fort ticks. Until that runs, LP-16 stays OPEN and
 this section stays marked UNVERIFIED.
+
+## The Esc main menu and the nobles list (VG-57 — implemented, live proof OWED for the nobles list)
+
+Found live 2026-12-02 on the VM scratch stack (Udibendok /
+region5). Two stalls, one root cause — the planner's appoint flow
+(`ui.appoint_noble`, decision 4082, 14:15:53 UTC):
+
+- **Event 3347 (14:16:46 UTC).** The appoint flow left the game on
+  the Esc main menu: `dialog_blocked` — "game on blocking focus
+  'option'; blocking modal 'option' is unknown (focus 'option' is
+  not in the dialog allowlist...)". The appointment never registered
+  (read-back `{}` — "nobles screen did not appoint Minkot
+  Seshrakust as manager"). The daemon refused to dismiss by design
+  and stalled the loop (no planner tick completed) until the
+  coordinator dismissed the screen live via the proven
+  `dfhack.screen.dismiss` path (VG-50 precedent: screen identified
+  read-only, default state, no selection made; dismiss never runs
+  the input handler so nothing is committed). Verified: tick 12
+  done 14:24:16, game tick 48381 — the loop resumed — and the
+  appoint retry (decision 4086, 14:24:04) succeeded
+  ("Minkot Seshrakust appointed manager").
+- **Event 2013 (03:00:04 UTC, same day).** The SAME appoint flow
+  stranded the game on the nobles list screen instead:
+  `dialog_blocked` — "game on blocking focus
+  'layer_noblelist/List'; blocking modal 'layer_noblelist/List' is
+  unknown...".
+
+**How the appoint flow strands the game.** `appoint_noble` sent
+its keys blind after the opening `ensure_map_view`. The
+coordinator's reconstruction of decision 4082: the keys went out
+while a textviewer was up (e.g. a berserk announcement), so the
+nobles screen never opened, the navigation keys landed elsewhere,
+and the trailing Escape — sent unconditionally — landed on the map
+view, where Escape OPENS the Esc main menu. The appointment never
+registered (read-back `{}`), and the game was left on the menu:
+the next planner tick (14:16:46) found focus `option`, logged
+`dialog_blocked`, and skipped, and the loop stalled on the frozen
+tick 47310 until the coordinator dismissed the screen live. The
+03:00 case is the same screen reached another way: the nearest
+appoint decision (2748, 02:58:19, "Ducim Kolison appointed
+manager") had SUCCEEDED, no ui action in the journal opened the
+list afterwards, and the clock kept advancing across the event
+(tick 339532 at 02:59:08 → 345028 at 03:01:18) with the next
+planner tick running normally — so that one cost a single skipped
+tick, not a hard stall, and how the list closed is not in the
+journal (no `dialog_dismissed` row). The opening key is
+unrecorded; a queued/late-processed key from the appoint flow is
+the working hypothesis, not a proven fact. Either way the
+allowlist decision does not depend on which key opened the
+screen — it depends on the screen's nature (below) — and the
+appoint-flow hardening (below) closes the blind-keys hole that
+produced the 4082 case.
+
+**What `option` is.** `viewscreen_optionst`, focus `option` — the
+Esc main menu. It is a plain menu screen, not a scripted
+conversation: its items (Save Game, Abandon the Fortress, ...)
+act only on an explicit menu choice, and `dfhack.screen.dismiss`
+never runs the input handler, so dismissing it chooses nothing —
+no save, no abandon, no setting changed — and nothing re-creates
+it once dismissed; underneath it is the map view it was opened
+from. Dismissable on the same reasoning as `export_region`, and
+unlike `export_region` it carries no `game_over` flag: the fort is
+alive under the menu.
+
+**What `layer_noblelist/List` is.** `viewscreen_noblest`, focus
+`layer_noblelist/List` — the nobles list screen, the screen the
+harness itself opens with `n` in `appoint_noble`, whose designed
+exit is Escape. Closing it without choosing commits nothing: an
+appointment only commits on the chooser Return, and when the
+focus reads the list (topmost screen) no chooser is open, so
+dismissing the list selects nobody. It is not a scripted
+conversation (no dipscript), so nothing re-creates it once
+dismissed; underneath it is the map view. The allowlist key is the
+full observed focus string, not the `layer_noblelist` prefix: no
+other `layer_noblelist` sub-focus has been observed live, and an
+unobserved sub-focus (e.g. the unit chooser, whose focus string is
+unknown) stays unknown/refused by default — the safety rule
+forbids guessing.
+
+**The appoint-flow hardening (same track).** `appoint_noble` now
+probes the focus twice inside the key sequence: after `n` it
+verifies the nobles screen actually opened (focus starting with
+`layer_noblelist`) before sending any navigation key, refusing
+loudly when it did not — the 4082 shape, keys into a textviewer —
+and after the chooser Return it probes before the trailing Escape
+and skips the Escape when already on the map view. A failed probe
+refuses rather than guessing. The `ensure_map_view` guards are
+unchanged and remain the backstop. The stockpile flows
+(`create_stockpile`, `remove_stockpile`) share the blind-trailing-
+Escape pattern; they are out of scope for this track and are
+noted as a follow-up in
+`docs/integrations/INTEGRATION-vg57-option-modal.md`.
+
+**Live-proof bar (UNVERIFIED — the coordinator's call).** With the
+daemon running against the scratch fort: (a) a blocking `option`
+focus is dismissed by the daemon and the loop resumes (the
+coordinator has already dismissed `option` live by hand, so this
+bar is the daemon doing it on its own); (b) a blocking
+`layer_noblelist/List` focus is dismissed by the daemon and the
+loop resumes — no live dismiss of this exact screen exists yet;
+(c) an appoint attempt no longer strands the game on either
+screen. Until that runs, VG-57 stays OPEN and this section stays
+marked UNVERIFIED for the nobles list.
 
 ## The in-dwarfmode announcement popup (LP-17 — implemented, NOT yet proven live)
 

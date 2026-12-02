@@ -138,8 +138,8 @@ Headline fortress stocks, counted over `world.items.other.IN_PLAY`
 | `food_stacks`, `food_units` | MEAT + FISH + FISH_RAW + PLANT + PLANT_GROWTH + CHEESE + EGG + FOOD, summed. Legacy total: it counts inedible stock (rotten / forbidden / process-only plants) as food, so it is NOT the "can eat now" number — see `edible_raw_units` below. |
 | `edible_raw_stacks`, `edible_raw_units` | IN_PLAY items in the game's own `ANY_EDIBLE_RAW` category, trader-filtered like the rest of the collect (VG-17). The "can eat now" number: raw edibles only (fruit, edible plants); rotten/forbidden items are excluded by the game's category. Prepared meals (FOOD) are NOT in the game's category (they sit under `ANY_GOOD_FOOD`), so they are counted in `food_*` but not here — the planner's eat-now signal adds them from `items.by_type`. |
 | `seeds_stacks`, `seeds_units` | Seeds |
-| `wood_stacks`, `wood_units` | Wood logs |
-| `stone_stacks`, `stone_units` | BOULDER + ROUGH + BLOCKS |
+| `wood_stacks`, `wood_units` | Wood logs a dwarf can pick up: logs built into a building (`in_building` construction material) are excluded. |
+| `stone_stacks`, `stone_units` | BOULDER + ROUGH + BLOCKS a dwarf can pick up: construction material (`in_building` — e.g. the boulder a workshop is built from) is excluded. |
 | `cloth_units`, `thread_units` | Cloth / thread |
 | `metal_bar_stacks`, `metal_bar_units` | Metal bars (`BAR`) |
 | `barrels`, `bins`, `buckets` | Container counts |

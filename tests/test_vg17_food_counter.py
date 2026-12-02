@@ -86,9 +86,13 @@ class TestStocksLua(unittest.TestCase):
         # The food_units/food_stacks sums: every legacy type plus
         # PLANT_GROWTH (fruit) and FOOD (prepared meals). PLANT
         # stays in the sum — legacy food_units still counts
-        # inedibles; only edible_raw tells the truth.
+        # inedibles; only edible_raw tells the truth. The regex
+        # ends at the next statement (local items): stone_units
+        # used to follow the food sums, but since the phantom-
+        # stone fix it is a loop accumulator declared before the
+        # IN_PLAY loop, not a sum here.
         m = re.search(r"local food_units = (.*?)local food_stacks = (.*?)"
-                      r"local stone_units", LUA, re.S)
+                      r"local items = dfh_arr\(\)", LUA, re.S)
         self.assertIsNotNone(m, "food sum block not found")
         for block in m.groups():
             for t in ("MEAT", "FISH", "FISH_RAW", "PLANT_GROWTH",

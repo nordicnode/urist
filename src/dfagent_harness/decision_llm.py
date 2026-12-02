@@ -41,6 +41,7 @@ from .catalog import catalog
 from .freeinference import API_KEY_PATH, FREEINFERENCE_BASE, USER_AGENT
 from .freepi import FREEPI_BASE, JWT_PATH
 from .planner import Decision
+from .stone_dig import DEEP_STAGES
 
 __all__ = [
     "CATALOG_MAX_CHARS",
@@ -143,10 +144,61 @@ LIVE PLAY — you are playing the live fort, one decision per tick:
 """
 
 
+#: (old, new) string surgery for live_system_prompt(): lines of
+#: SYSTEM_PROMPT that contradict the live-play addendum, removed
+#: from the live prompt only. The two full-line strips carry
+#: their trailing newline so no blank line is left behind.
+_LIVE_PROMPT_STRIPS = (
+    ("- At most 6 actions per turn. You may also reply with zero "
+     "actions if nothing needs doing — but a fort always has "
+     "something to do; an empty turn is suspicious.\n", ""),
+    ("- You may also use a \"query\" action to pull detail the "
+     "observation only indexes: {\"action\": \"query\", \"kwargs\": "
+     "{\"route\": \"/v1/column?x=97&y=97\"}}. Valid query routes: "
+     "/v1/slice, /v1/column, /v1/overview, /v1/areas, "
+     "/v1/area/<id|name>, /v1/path, /v1/survey, "
+     "/v1/sites?kind=workshop, /v1/unit/<id>, /v1/units, /v1/wiki. "
+     "The result comes back in your next observation. A query does "
+     "not count toward the 6-action limit, but do not query when "
+     "the observation already answers the question. To find a "
+     "place to build, query "
+     "/v1/sites?kind=<workshop|stockpile|zone|farm_plot|furniture|"
+     "trap|room>&w=N&h=N — it returns verified-free sites with "
+     "their coordinates, and a failed build names a verified "
+     "alternative to use instead of the blocked site. When you do "
+     "not know how something works or what to do about an event, "
+     "look it up in the wiki instead of guessing: {\"action\": "
+     "\"query\", \"kwargs\": {\"route\": "
+     "\"/v1/wiki?q=how does brewing work\"}}. The briefing lines "
+     "in the observation already name the wiki pages for the event "
+     "you are facing — read the full page with /v1/wiki/<slug> "
+     "when the briefing is not enough.\n", ""),
+    ("If a coordinate is not in the observation, ask for it with "
+     "a query or use the suggested action's parameters.",
+     "If a coordinate is not in the observation, use the "
+     "suggested action's parameters."),
+)
+
+
 def live_system_prompt() -> str:
     """The live-loop system prompt: the group-C knowledge variant
-    plus the live-play addendum."""
-    return SYSTEM_PROMPT_KNOWLEDGE + LIVE_PLAY_ADDENDUM
+    plus the live-play addendum, with the M1-driver lines that do
+    not apply to live play stripped: the "At most 6 actions" line
+    (live play caps at 2, per the addendum) and the "query" action
+    paragraph (there is no query feedback in the live loop), plus
+    the "ask for it with a query" clause in the NEVER-invent line
+    (same reason). SYSTEM_PROMPT / SYSTEM_PROMPT_KNOWLEDGE are
+    untouched — the M1 driver's prompt stays byte-identical. Each
+    strip is an exact match on the line as written in
+    SYSTEM_PROMPT, like the knowledge-variant replacement above:
+    if SYSTEM_PROMPT is edited and a strip no longer matches, the
+    live prompt keeps the stale line and the test in
+    tests/test_decision_llm.py fails loudly instead of silently
+    shipping a contradictory prompt."""
+    prompt = SYSTEM_PROMPT_KNOWLEDGE
+    for old, new in _LIVE_PROMPT_STRIPS:
+        prompt = prompt.replace(old, new, 1)
+    return prompt + LIVE_PLAY_ADDENDUM
 
 
 # ----------------------------------------------------------------------
@@ -286,6 +338,20 @@ _DAEMON_KWARGS = ("state", "placement", "from_pos")
 #: silent-fallback audit exempts this value: it is a configured
 #: rule tick, not a failed model tick.
 DECIDER_RULE_REASON = "decider_rule"
+
+
+def _ints(value: Any, length: int) -> tuple[int, ...] | None:
+    """A tuple/list of exactly ``length`` ints (bools are not
+    ints), or None. Malformed input fails closed, never raises —
+    the same shape as stone_dig._ints, local so _rewrite_dig
+    validates every site coordinate through one helper instead
+    of repeating the isinstance/len/all block per field."""
+    if not isinstance(value, (list, tuple)) or len(value) != length:
+        return None
+    if any(not isinstance(v, int) or isinstance(v, bool)
+           for v in value):
+        return None
+    return tuple(value)
 
 
 class ModelCallError(Exception):
@@ -674,39 +740,66 @@ class ModelDecider:
                                               str]:
         """The dig site from the daemon's derived dig site, never
         from the model. Returns (kwargs, "") or (None, why) when
-        the dig cannot run: no site, a deep-stage site (the
-        stage machine owns the deep dig), or a malformed site."""
+        the dig cannot run: no site, a malformed site, or a deep
+        site with no known deep_stage.
+
+        Deep sites (G5) map deep_stage to the stage-appropriate
+        designation, mirroring stone_dig.deep_dig_plan's boxes
+        exactly — the stage machine still owns the stage (the
+        daemon derives deep_stage fresh every tick from the tile
+        classes at deep_xy), the model only digs the designation
+        the stage calls for: deep_stairs -> down-stair at deep_xy
+        room_z, deep_upstairs -> up-stair at deep_xy room_z - 1,
+        deep_room -> dig the deep_room box. An unknown or missing
+        deep_stage holds (like the stage machine's unreadable-
+        column hold), never a blind advance."""
         if not isinstance(dig_site, dict):
             return None, "no derived dig site"
-        if dig_site.get("deep") is True:
-            return None, ("deep dig is stage-managed by the rule "
-                           "engine, not the model")
-        stairs = dig_site.get("stairs")
-        if (not isinstance(stairs, (list, tuple))
-                or len(stairs) != 3
-                or not all(isinstance(v, int)
-                           and not isinstance(v, bool)
-                           for v in stairs)):
+        stairs = _ints(dig_site.get("stairs"), 3)
+        if stairs is None:
             return None, "derived dig site has no stairs"
-        stage = dig_site.get("stage")
-        if stage == "upstairs":
-            box = [stairs[0], stairs[1], stairs[2] - 1,
-                   stairs[0], stairs[1], stairs[2] - 1]
-            mode = "up-stair"
-        elif stage == "room":
-            room = dig_site.get("room")
-            if (not isinstance(room, (list, tuple))
-                    or len(room) != 6
-                    or not all(isinstance(v, int)
-                               and not isinstance(v, bool)
-                               for v in room)):
-                return None, "derived dig site has no room"
-            box = list(room)
-            mode = "dig"
+        if dig_site.get("deep") is True:
+            deep_stage = dig_site.get("deep_stage")
+            if deep_stage not in DEEP_STAGES:
+                return None, ("deep dig site has no known "
+                              "deep_stage")
+            deep_xy = _ints(dig_site.get("deep_xy"), 2)
+            if deep_xy is None:
+                return None, "deep dig site has no deep_xy"
+            dx, dy = deep_xy
+            if deep_stage == "deep_room":
+                room = _ints(dig_site.get("deep_room"), 6)
+                if room is None:
+                    return None, "deep dig site has no deep_room"
+                box = list(room)
+                mode = "dig"
+            else:
+                room = _ints(dig_site.get("room"), 6)
+                if room is None:
+                    return None, "deep dig site has no room"
+                room_z = room[2]
+                if deep_stage == "deep_stairs":
+                    box = [dx, dy, room_z, dx, dy, room_z]
+                    mode = "down-stair"
+                else:  # deep_upstairs
+                    box = [dx, dy, room_z - 1, dx, dy, room_z - 1]
+                    mode = "up-stair"
         else:
-            box = [stairs[0], stairs[1], stairs[2],
-                   stairs[0], stairs[1], stairs[2]]
-            mode = "down-stair"
+            stage = dig_site.get("stage")
+            if stage == "upstairs":
+                box = [stairs[0], stairs[1], stairs[2] - 1,
+                       stairs[0], stairs[1], stairs[2] - 1]
+                mode = "up-stair"
+            elif stage == "room":
+                room = _ints(dig_site.get("room"), 6)
+                if room is None:
+                    return None, "derived dig site has no room"
+                box = list(room)
+                mode = "dig"
+            else:
+                box = [stairs[0], stairs[1], stairs[2],
+                       stairs[0], stairs[1], stairs[2]]
+                mode = "down-stair"
         out = dict(kwargs)
         out["box"] = box
         out["mode"] = mode

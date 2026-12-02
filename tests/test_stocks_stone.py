@@ -102,12 +102,13 @@ class TestStocksLuaStone(unittest.TestCase):
                              f"raw get({t}) still feeds a headline")
 
     def test_in_building_used_exactly_once(self):
-        # One guard, in one place: the usable-stock accumulation.
-        # by_type / by_material / totals keep their raw
-        # IN_PLAY-minus-trader meaning (a placed bed or slab still
-        # shows in by_type — their gating reads by_type and is
-        # separate work), so no second gate may silently change
-        # them.
+        # One guard, in one place: the usable-stock accumulation
+        # (stone/wood, and beds since the bed-count fix — the BED
+        # branch shares this guard). by_type / by_material /
+        # totals keep their raw IN_PLAY-minus-trader meaning (a
+        # placed bed or slab still shows in by_type — the slab
+        # route's gating still reads by_type SLAB, separate
+        # work), so no second gate may silently change them.
         self.assertEqual(LUA.count("it.flags.in_building"), 1)
 
 

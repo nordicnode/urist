@@ -1135,6 +1135,56 @@ class TestSnapshotLoopWarnings(_HttpCase):
         self.assertEqual(status, 200, raw)
         self.assertEqual(captured.get("loops"), loops)
 
+    def test_snapshot_passes_planner_blocked_goals(self):
+        # Decider-queued-backoff (2026-12-02): GET /v1/snapshot
+        # (the route the model reads) must pass the planner's
+        # backoff to the assembler, so the Blocked section
+        # reaches the snapshot. The daemon's _record_snapshot
+        # already does; this route assembles fresh and dropped
+        # the loop blocks the same way before the fix.
+        blocked = [{"goal_key": "queue_job:ab12cd34",
+                    "action": "queue_job",
+                    "kwargs": {"building_id": 9, "job": "cook",
+                               "count": 3},
+                    "retry_in_s": 42}]
+
+        class _Planner:
+            def loop_warnings(self):
+                return []
+
+            def deferred_queue(self):
+                return []
+
+            def blocked_goals(self):
+                return list(blocked)
+
+        class _Daemon:
+            def __init__(self):
+                self.planner = _Planner()
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+
+        captured = {}
+
+        def fake_assemble(state, **kw):
+            captured.update(kw)
+            return {"text": "snap", "tokens": 1, "sections": {},
+                    "wire_tokens": 1, "tick": 1000, "cuts": [],
+                    "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(captured.get("blocked"), blocked)
+
     def test_snapshot_without_planner_has_no_loops(self):
         # A missing planner (before start) means no loop has been
         # detected: the route must still serve the snapshot, with

@@ -3278,7 +3278,17 @@ class Planner:
         # unsafe read.
         self._lock = lock
         self._last_attempt: dict[str, float] = {}
-        self._last_failure: dict[str, float] = {}
+        # The backoff memory: goal_key -> failure record {"t",
+        # "action", "kwargs"}. A failed goal waits ``backoff_s``
+        # before retry (see tick()). The record carries the
+        # action + kwargs that failed, not just the time: the
+        # goal_key alone is opaque for model decisions (the
+        # decider derives ``queue_job:<digest>`` when the model
+        # omits one), so blocked_goals() can only render what
+        # the model must not repeat when the failing action is
+        # on the record. Records are per daemon run, never
+        # persisted.
+        self._last_failure: dict[str, dict[str, Any]] = {}
         # R2-1 loop detector: one instance per daemon run, fed once
         # per executed action. _loop_logged maps (kind, goal_key) to
         # the highest severity already journalled, so a verdict is
@@ -3502,8 +3512,8 @@ class Planner:
         if not isinstance(now_tick, int):
             now_tick = self.ticks
         blocked = frozenset(
-            k for k, t in self._last_failure.items()
-            if now - t < self.backoff_s)
+            k for k, rec in self._last_failure.items()
+            if now - self._failure_time(rec) < self.backoff_s)
         # R2-1 intervention: drop blocks whose cause cleared, so a
         # site that became free (or an entrance now known) is back
         # on the table before decide() runs. A prune failure never
@@ -3698,7 +3708,8 @@ class Planner:
                                 "ok": None})
                 continue
             now = time.time()
-            last_fail = self._last_failure.get(d.goal_key, 0.0)
+            last_fail = self._failure_time(
+                self._last_failure.get(d.goal_key))
             if now - last_fail < self.backoff_s:
                 self.journal.log_decision(
                     d, tick, year, ok=None, status="backoff",
@@ -3734,7 +3745,8 @@ class Planner:
                                     "ok": True})
                     _spend(d)
                 except Exception as exc:  # noqa: BLE001
-                    self._last_failure[d.goal_key] = now
+                    self._record_failure(d.goal_key, now, d.action,
+                                         d.kwargs)
                     self.journal.log_decision(d, tick, year, ok=False,
                                               result=str(exc),
                                               status="failed",
@@ -3963,7 +3975,8 @@ class Planner:
             # fires — that is the case this branch exists for.
             if (result.error_kind != "transport"
                     or postcondition_failed):
-                self._last_failure[d.goal_key] = now
+                self._record_failure(d.goal_key, now, d.action,
+                                     d.kwargs)
         return record, effective_ok
 
     def _collect_batch_state(self) -> Optional[dict[str, Any]]:
@@ -4080,7 +4093,9 @@ class Planner:
                   f"{verdict.get('suggestion')}")
         self.journal.log_event("loop_detected", detail, tick=tick)
         if severity >= 2 and goal_key:
-            self._last_failure[goal_key] = now
+            self._record_failure(
+                goal_key, now, verdict.get("action", ""),
+                kwargs if isinstance(kwargs, dict) else {})
             self._loop_detector.note_intervention(goal_key)
             if ok is False:
                 self._block(str(verdict.get("action", "")),
@@ -4526,6 +4541,75 @@ class Planner:
         decide() returns at most 1 executable per tick, has no
         deferred rows at all)."""
         return [dict(d) for d in self._deferred]
+
+    @staticmethod
+    def _failure_time(record: Any) -> float:
+        """The wall-clock failure time of a backoff record: the
+        record's "t", a bare float for a hand-built record (a
+        test may seed one), 0.0 for anything else — a malformed
+        record reads as long-ago-failed, never a crash."""
+        if isinstance(record, dict):
+            t = record.get("t")
+            if isinstance(t, (int, float)) \
+                    and not isinstance(t, bool):
+                return float(t)
+            return 0.0
+        if isinstance(record, (int, float)) \
+                and not isinstance(record, bool):
+            return float(record)
+        return 0.0
+
+    def _record_failure(self, goal_key: str, now: float,
+                        action: Any,
+                        kwargs: Any) -> None:
+        """Note a goal failure for the backoff (decider-queued-
+        backoff, 2026-12-02): the record carries the action +
+        kwargs that failed, so blocked_goals() can name what the
+        model must not repeat — the goal_key alone is opaque for
+        model decisions (``queue_job:<digest>``). A non-string
+        action or non-dict kwargs degrades to "" / {}, never a
+        raise."""
+        self._last_failure[goal_key] = {
+            "t": now,
+            "action": action if isinstance(action, str) else "",
+            "kwargs": dict(kwargs) if isinstance(kwargs, dict)
+                      else {},
+        }
+
+    def blocked_goals(self, now: Optional[float] = None
+                      ) -> list[dict[str, Any]]:
+        """Goal keys currently in backoff, for the snapshot
+        (decider-queued-backoff, 2026-12-02): the goals the
+        execute loop will refuse with status "backoff" until
+        their 180s backoff expires — the model kept proposing
+        them because it could not see them (S1 decision 544).
+        One entry per goal still inside its backoff: goal_key,
+        the action + kwargs that failed, and ``retry_in_s``
+        (seconds until retry, soonest first). Copies, so a
+        caller cannot mutate the Planner's memory. Expired
+        entries are skipped, not pruned — the dict is read-only
+        here; tick() re-derives the live set each tick."""
+        now = time.time() if now is None else now
+        out = []
+        for goal_key, rec in self._last_failure.items():
+            remaining = self.backoff_s - (
+                now - self._failure_time(rec))
+            if remaining <= 0:
+                continue
+            entry: dict[str, Any] = {
+                "goal_key": goal_key,
+                "retry_in_s": max(1, round(remaining)),
+            }
+            if isinstance(rec, dict):
+                action = rec.get("action")
+                if isinstance(action, str) and action:
+                    entry["action"] = action
+                kwargs = rec.get("kwargs")
+                if isinstance(kwargs, dict):
+                    entry["kwargs"] = dict(kwargs)
+            out.append(entry)
+        out.sort(key=lambda e: e["retry_in_s"])
+        return out
 
     def _record(self, d: Decision, tick: Optional[int],
                 year: Optional[int], ok: bool, result: str, now: float,

@@ -46,6 +46,7 @@ from .attention import build_attention
 from .clock import (absolute_tick_from_state,
                     absolute_tick_from_status, day_index,
                     sample_decision)
+from .postcondition import job_spec_name
 from .spatial import estimate_tokens
 from .store import Store, TICKS_PER_DAY
 
@@ -56,7 +57,8 @@ __all__ = [
     "NEVER_TOKENS", "MAX_ATTENTION_ITEMS", "MAX_EXCEPTION_ITEMS",
     "MAX_WORK_QUEUE_ITEMS",
     "MAX_REPORTS", "MAX_EVENTS", "MAX_AREAS", "MAX_HISTORY",
-    "MAX_OTHER_BUILDINGS",
+    "MAX_OTHER_BUILDINGS", "MAX_QUEUED_BUILDINGS",
+    "MAX_BLOCKED_ENTRIES",
 ]
 
 # Token budgets (research doc §6).
@@ -94,6 +96,13 @@ MAX_HISTORY = 3
 # is capped (workshops and farm plots are never capped — they
 # are the ids queue_job / set_farm_crop need).
 MAX_OTHER_BUILDINGS = 10
+# The Jobs section's queued-at-workshops line names one part
+# per building with queued jobs — capped, so the section cannot
+# grow with the fort's workshop count (scaling invariant).
+MAX_QUEUED_BUILDINGS = 6
+# Blocked goals named per entry in the Blocked section — the
+# section must not grow with the planner's failure memory.
+MAX_BLOCKED_ENTRIES = 5
 
 # Sections that are never cut, in any order.
 NEVER_CUT = ("attention", "header", "status", "suggestion")
@@ -830,6 +839,103 @@ def _job_ages(state: dict[str, Any], store: Optional[Store],
         return {}
 
 
+def _building_maps(state: dict[str, Any]
+                   ) -> tuple[dict[tuple[int, int, int], str],
+                              dict[int, str]]:
+    """Building lookups over the buildings list, from the same
+    collect the snapshot was assembled from: by centre tile
+    (the join a workshop job's pos needs) and by id (the join
+    a decision's building_id needs). Labels are "Still #10"
+    (subtype, or type when there is none). A building with no
+    readable id or centre is skipped, never guessed — a caller
+    that finds nothing renders its id bare instead."""
+    by_center: dict[tuple[int, int, int], str] = {}
+    by_id: dict[int, str] = {}
+    buildings = state.get("buildings")
+    if not isinstance(buildings, dict):
+        return by_center, by_id
+    for b in buildings.get("list") or []:
+        if not isinstance(b, dict):
+            continue
+        bid = b.get("id")
+        if not isinstance(bid, int) or isinstance(bid, bool):
+            continue
+        sub = b.get("subtype") or b.get("type") or "building"
+        label = f"{sub} #{bid}"
+        by_id[bid] = label
+        center = b.get("center")
+        if (isinstance(center, (list, tuple)) and len(center) == 3
+                and all(isinstance(v, int)
+                        and not isinstance(v, bool) for v in center)):
+            by_center[(center[0], center[1], center[2])] = label
+    return by_center, by_id
+
+
+def _queued_at_workshops(state: dict[str, Any]
+                         ) -> tuple[str, str]:
+    """Per-workshop queued JOB_SPECS jobs, from the jobs collect
+    the daemon already has — no second collect. A workshop job's
+    pos is its building's centre (act_job.lua sets it so), so
+    the join is pos == building centre; a job whose pos matches
+    no centre stays in the By-type line only, never
+    misattributed. Returns (line, short-fragment): the line is
+    "" when nothing is queued at a workshop, else "  Queued at
+    workshops: Still #10: brew x15; Kitchen #9: cook x9." — the
+    counts the model needs to stop double-queueing (S1
+    2026-12-02: brew x20/x10/x18 and cook x3/x3/x3 in quick
+    succession, each invisible because the By-type line lumps
+    every CustomReaction together and names no building). The
+    short fragment is the same content without the prefix, so
+    the diffed one-liner keeps it (the same fix the Buildings
+    short form got). Capped at MAX_QUEUED_BUILDINGS buildings,
+    largest queues first."""
+    jobs = state.get("jobs")
+    if not isinstance(jobs, dict):
+        return "", ""
+    lst = jobs.get("list")
+    if not isinstance(lst, list):
+        return "", ""
+    by_center, _by_id = _building_maps(state)
+    if not by_center:
+        return "", ""
+    # Building label -> {job name: count}.
+    queued: dict[str, dict[str, int]] = {}
+    for j in lst:
+        if not isinstance(j, dict):
+            continue
+        name = job_spec_name(j.get("job_type"), j.get("reaction"))
+        if name is None:
+            continue
+        pos = j.get("pos")
+        if (not isinstance(pos, (list, tuple)) or len(pos) != 3
+                or not all(isinstance(v, int)
+                           and not isinstance(v, bool) for v in pos)):
+            continue
+        label = by_center.get((pos[0], pos[1], pos[2]))
+        if label is None:
+            continue
+        queued.setdefault(label, {})
+        queued[label][name] = queued[label].get(name, 0) + 1
+    if not queued:
+        return "", ""
+    parts = []
+    for label, counts in sorted(
+            queued.items(),
+            key=lambda kv: (-sum(kv[1].values()), kv[0])):
+        jobs_txt = ", ".join(
+            f"{name} x{n}"
+            for name, n in sorted(counts.items(),
+                                  key=lambda kv: (-kv[1], kv[0])))
+        parts.append(f"{label}: {jobs_txt}")
+    total_buildings = len(parts)
+    if total_buildings > MAX_QUEUED_BUILDINGS:
+        parts = parts[:MAX_QUEUED_BUILDINGS]
+        parts.append(f"{total_buildings - MAX_QUEUED_BUILDINGS} "
+                     f"more workshops with queued jobs")
+    fragment = "; ".join(parts)
+    return f"  Queued at workshops: {fragment}.", fragment
+
+
 def _jobs(state: dict[str, Any],
           job_ages: Optional[dict[int, int]] = None
           ) -> tuple[str, str]:
@@ -859,6 +965,13 @@ def _jobs(state: dict[str, Any],
                          f"{oldest_by_type[k]} ticks)")
             parts.append(part)
         lines.append("  By type: " + ", ".join(parts) + ".")
+    # Queued workshop jobs per building (decider-queued-backoff,
+    # 2026-12-02): the By-type line above cannot tell a brew from
+    # a bed, so the model could not do the arithmetic — this line
+    # is what stops the double-queueing.
+    queued_line, queued_short = _queued_at_workshops(state)
+    if queued_line:
+        lines.append(queued_line)
     # Failure feedback (never dropped): blocked/cancelled jobs
     # with their reason. The planner's decide() surfaces these;
     # the snapshot carries the count + the first few.
@@ -888,7 +1001,16 @@ def _jobs(state: dict[str, Any],
                              f"({reason})")
             else:
                 lines.append(f"    - {ident} ({reason})")
-    return "\n".join(lines), f"{len(lst)} jobs"
+    # The short form is what the diffed one-liner shows when the
+    # section is unchanged ("jobs: unchanged (SHORT)"). It must
+    # carry the queued-at-workshops counts, not just a total: a
+    # tick that changes nothing still hides the counts the model
+    # needs unless the one-liner names them (the Buildings short
+    # form learned the same lesson).
+    short = f"{len(lst)} jobs"
+    if queued_short:
+        short += f"; {queued_short}"
+    return "\n".join(lines), short
 
 
 def _work_queue_item_text(entry: dict[str, Any]) -> str:
@@ -954,6 +1076,91 @@ def _work_queue_age(entry: dict[str, Any]) -> int:
             and age >= 0:
         return age
     return 0
+
+
+def _blocked_entry_text(entry: dict[str, Any],
+                        by_id: dict[int, str]) -> Optional[str]:
+    """One backoff entry as the model can act on it: the action
+    that failed, in the model's own terms, plus when it may be
+    retried. The goal_key alone is opaque for model decisions
+    (the decider derives ``queue_job:<digest>`` when the model
+    omits one), so the entry carries the action + kwargs that
+    failed — the goal_key is never shown. A queue_job names its
+    job, count, and workshop ("queue_job cook x3 at Kitchen #9
+    — retry in 42s"); any other action names itself with its
+    kwargs compacted. A malformed entry returns None (skipped),
+    never a raise."""
+    action = entry.get("action")
+    if not isinstance(action, str) or not action.strip():
+        return None
+    action = action.strip()
+    retry = entry.get("retry_in_s")
+    retry_txt = ""
+    if isinstance(retry, int) and not isinstance(retry, bool) \
+            and retry > 0:
+        retry_txt = f" — retry in {retry}s"
+    kwargs = entry.get("kwargs")
+    if not isinstance(kwargs, dict):
+        kwargs = {}
+    if action == "queue_job":
+        job = kwargs.get("job")
+        if isinstance(job, str) and job.strip():
+            detail = f"queue_job {job.strip()}"
+            count = kwargs.get("count")
+            if isinstance(count, int) \
+                    and not isinstance(count, bool) and count > 0:
+                detail += f" x{count}"
+            bid = kwargs.get("building_id")
+            if isinstance(bid, int) and not isinstance(bid, bool):
+                label = by_id.get(bid)
+                detail += (f" at {label}" if label is not None
+                           else f" at building #{bid}")
+            return detail + retry_txt
+    # Generic: the action with its kwargs compacted (values are
+    # rendered, never trusted as identifiers — a list or dict
+    # kwarg truncates with the rest).
+    kv = ", ".join(f"{k}={v}" for k, v in sorted(kwargs.items())
+                   if isinstance(k, str))[:80]
+    if kv:
+        return f"{action} ({kv}){retry_txt}"
+    return f"{action}{retry_txt}"
+
+
+def _blocked(blocked: Optional[list[dict[str, Any]]],
+             state: dict[str, Any]) -> tuple[str, str]:
+    """The planner's backoff, for the snapshot (decider-queued-
+    backoff, 2026-12-02): the goals the execute loop will refuse
+    with status "backoff" — the model kept proposing them
+    because it could not see them (S1 decision 544: queue_job
+    cook came back "backoff", the same goal having failed 179s
+    earlier). ``blocked`` is Planner.blocked_goals(): one entry
+    per goal still inside its 180s backoff, with the action +
+    kwargs that failed and the seconds until retry. None means
+    no planner backoff was on hand (unknown, not empty); an
+    empty list means nothing is in backoff. Loop blocks
+    (Planner._failed) are NOT repeated here — they ride the
+    Attention section at priority 1 already. Capped at
+    MAX_BLOCKED_ENTRIES, soonest-retry first (the planner
+    sorts)."""
+    if blocked is None:
+        return ("Blocked: unavailable (no planner backoff on "
+                "hand).", "unavailable")
+    rows = [e for e in blocked if isinstance(e, dict)]
+    if not rows:
+        return "Blocked: nothing in backoff.", "0 blocked"
+    _by_center, by_id = _building_maps(state)
+    parts = []
+    for e in rows[:MAX_BLOCKED_ENTRIES]:
+        text = _blocked_entry_text(e, by_id)
+        if text is not None:
+            parts.append(text)
+    if not parts:
+        return (f"Blocked: {len(rows)} in backoff.",
+                f"{len(rows)} blocked")
+    if len(rows) > MAX_BLOCKED_ENTRIES:
+        parts.append(f"{len(rows) - MAX_BLOCKED_ENTRIES} more")
+    return ("Blocked: " + "; ".join(parts) + ".",
+            f"{len(rows)} blocked")
 
 
 def _dig(dig_site: Optional[dict[str, Any]]) -> tuple[str, str]:
@@ -1825,6 +2032,7 @@ def assemble(state: dict[str, Any],
              loops: Optional[list[dict[str, Any]]] = None,
              ghosts: Optional[list[dict[str, Any]]] = None,
              dig_site: Optional[dict[str, Any]] = None,
+             blocked: Optional[list[dict[str, Any]]] = None,
              live: bool = False,
              accountant: Optional[TokenAccountant] = None
              ) -> dict[str, Any]:
@@ -1853,7 +2061,11 @@ def assemble(state: dict[str, Any],
     ``dig_site`` is the daemon's derived dig site (the cached
     one, previous tick's — the same convention as History):
     the Dig section renders it, or "no derived dig site"
-    when there is none. ``live`` is the live-loop variant:
+    when there is none. ``blocked`` is the planner's backoff
+    (Planner.blocked_goals, the previous tick's — the same
+    convention as History and the Work queue): the Blocked
+    section lists the goals the execute loop will refuse, so
+    the model stops proposing them. ``live`` is the live-loop variant:
     the suggestion names catalog actions instead of composed
     tasks and never names a query (G6) — the M1 driver keeps
     live=False.
@@ -1939,6 +2151,10 @@ def assemble(state: dict[str, Any],
     # this, not from a guess.
     dig_text, dig_short = _dig(dig_site)
 
+    # The backoff (decider-queued-backoff, 2026-12-02): the
+    # goals in their 180s backoff, or "nothing in backoff".
+    blocked_text, blocked_short = _blocked(blocked, state)
+
     # The suggestion comes from the top attention item. The sites
     # (probe-verified free workshop sites, derived by the daemon)
     # give it a concrete build coordinate when it recommends a
@@ -1969,6 +2185,8 @@ def assemble(state: dict[str, Any],
                  cut=lambda: dig_text.split("\n")[0]),
         _section("jobs", jobs_text, jobs_short, 55,
                  cut=lambda: _jobs(state)[0].split("\n")[0]),
+        _section("blocked", blocked_text, blocked_short, 85,
+                 cut=lambda: blocked_text.split("\n")[0]),
         _section("workqueue", work_queue_text, work_queue_short, 50,
                  cut=lambda: work_queue_text.split("\n")[0]),
         _section("reports", reports_text, reports_short, 40,

@@ -21,20 +21,21 @@ a mean of 89.9 (9 of 10 valid); a single comparison day on qwen3.6-35b
 scored 92.8.
 
 **S1 is the live fort.** The earlier fort fell, so play moved to S1, a
-fresh fort from seed 20261128 (forested, flux and shallow metal): sixteen
-dwarves in year 1051, gathering and digging down through the soil toward
+fresh fort from seed 20261128 (forested, flux and shallow metal): seventeen
+dwarves in year 1052, gathering and digging down through the soil toward
 stone. S1 was verified before it became the live fort — two generated
 forts from the seed agree on every checked field (42 matches, 7 citizens,
 drink 60, year 1050). S2 through S6 are not verified yet.
 
-**The model is being put in the live loop.** The flip was approved on
-2026-12-02: the model will decide every tick on the live fort,
-and the rule engine drops to fallback — it takes any tick the model
-fails, inside a 15-second budget, with a circuit breaker and a
-provider fallback (FreeInference Qwen, falling back to Free Pi DeepSeek).
-The M1 driver stays the controlled eval; the live fort is where the
-chosen model actually plays. The flip is being enabled now; until it
-lands, the rule engine plays.
+**The model is in the live loop.** The flip landed on 2026-12-02: the
+model decides every tick on the live fort, and the rule engine drops to
+fallback — it takes any tick the model fails, inside a 30-second budget,
+with a circuit breaker and a provider fallback (FreeInference
+deepseek-v4-flash, falling back to Free Pi deepseek-v4.1-flash-1017).
+The live model switched from Qwen to DeepSeek the same day, on a
+reliability call: FreeInference's own uptime logs show DeepSeek at 99%+
+while Qwen was barely 50%. The M1 driver stays the controlled eval;
+the live fort is where the chosen model actually plays.
 
 What is built, all verified against a live game:
 
@@ -252,4 +253,4 @@ MIT. See [LICENSE](LICENSE).
 - [Dwarf Fortress](https://www.bay12games.com/dwarves/) — the game, by Bay 12 Games
 - [DFHack](https://github.com/DFHack/dfhack) — the modding API this harness drives
 - [Dwarf Fortress Wiki](https://dwarffortresswiki.org/) — the game's documentation
-- [FreeInference](https://freeinference.org) — Urist's default model, Qwen 3.6-35b, runs through FreeInference, a free OpenAI-compatible API run by Harvard SEAS MadSys Lab
+- [FreeInference](https://freeinference.org) — Urist's live model, DeepSeek V4 Flash, runs through FreeInference, a free OpenAI-compatible API run by Harvard SEAS MadSys Lab

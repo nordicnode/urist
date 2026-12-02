@@ -3197,14 +3197,13 @@ class Daemon:
             except Exception:  # noqa: BLE001 - unknown is "not done"
                 centre = None
             if centre in _open:
-                # LP-13 deep-stone dig: the z174 room is dug out,
+                # LP-13 deep-stone dig: the room is dug out,
                 # so the shallow site is exhausted — but the stair
-                # column is known and the room below (z173) is
-                # undug stone. Mark the site deep and keep
+                # column is known and the room below (one level
+                # down) is undug stone. Mark the site deep and keep
                 # returning it; the planner's deep branch takes
-                # over. deep_stage is tracked in the cached site
-                # dict and advances only when the stage's dig job
-                # was SEEN and has since left the jobs list (see
+                # over. deep_stage is derived fresh every tick from
+                # the tile classes at the deep column (see
                 # _deep_advance). When the deep room centre reads
                 # open the deep site is exhausted for real: return
                 # None and clear the cache so a later stone
@@ -3217,7 +3216,6 @@ class Daemon:
                         and cached.get("deep") is True):
                     site["deep_stage"] = cached.get("deep_stage")
                     site["deep_room"] = cached.get("deep_room")
-                    site["deep_seen"] = cached.get("deep_seen")
                     site["deep_xy"] = cached.get("deep_xy")
                 else:
                     site["deep_stage"] = None
@@ -3264,16 +3262,43 @@ class Daemon:
         """Advance the deep-dig stage machine (LP-13). Returns True
         when the deep site is exhausted (deep room dug out, or no
         deep room derivable). Mutates site's deep_stage / deep_room
-        / deep_room_centre_class / deep_seen in place.
+        / deep_room_centre_class in place.
 
-        Stages: None (not started — the planner emits the
-        down-stair plan; the stage becomes "deep_stairs" only once
-        its Dig job is SEEN in the jobs list, so a plan that was
-        never designated is never skipped) -> "deep_stairs" ->
-        "deep_upstairs" -> "deep_room" -> exhausted. A stage
-        advances only when its Dig job was seen and has since left
-        the list — a job that disappears was worked; one still
-        listed is still running.
+        Stages: "deep_stairs" -> "deep_upstairs" -> "deep_room" ->
+        exhausted. The stage is derived fresh every tick from the
+        tile classes at the deep column (``deep_xy``), exactly like
+        the shallow machine stages on the stair column — it is NOT
+        tracked by watching Dig jobs in the snapshot jobs list.
+
+        Why not jobs (G4, S1 live 2026-12-02, decisions
+        150/152/158): ``dig_to_completion`` spawns the job and
+        waits for completion INSIDE one daemon tick, so the job
+        never appears in any snapshot's jobs list. The old machine
+        advanced only when a stage's job was SEEN and had since
+        left the list, so ``deep_seen`` never set, the stage never
+        left "deep_stairs", and every retry failed fast at the site
+        check (the tile was already a stair) — a deadlock with no
+        new job ever created. On Udibendok the digs were slow
+        enough to span ticks, which hid it.
+
+        The classes are unambiguous at the deep column, one read
+        of (dx, dy) at [room_z, room_z - 1]:
+
+        - room-level tile "floor" -> the down-stair is not dug yet:
+          "deep_stairs" (a designation does not change the shape,
+          so a designated-but-undug stair still reads "floor" and
+          the plan is simply re-emitted; dig_to_completion dedupes
+          on the existing job).
+        - room-level "passage", tile below solid ("soil"/"stone"/...)
+          -> the down-stair is dug, the up-stair is not:
+          "deep_upstairs".
+        - both "passage" (or otherwise open) -> both stairs dug:
+          "deep_room" (the room box is derived once, like the
+          shallow room, and the centre read decides exhaustion).
+        - unreadable column (None) -> the stage is left where it
+          was; the site check is the backstop, never a blind
+          advance. ``state`` is unused (kept for the call shape):
+          no job observation happens here any more.
         """
         from . import digging
         stairs = site["stairs"]
@@ -3290,47 +3315,22 @@ class Daemon:
                        or isinstance(v, bool) for v in deep_xy)):
             return True
         dx, dy = deep_xy
-        jobs = (state.get("jobs") or {}).get("list") or []
-
-        def _dig_in(box: list[int]) -> bool:
-            for j in jobs:
-                if not isinstance(j, dict) \
-                        or j.get("type") != "Dig":
-                    continue
-                pos = j.get("pos")
-                if (isinstance(pos, list) and len(pos) == 3
-                        and all(isinstance(v, int)
-                                and not isinstance(v, bool)
-                                for v in pos)
-                        and box[0] <= pos[0] <= box[3]
-                        and box[1] <= pos[1] <= box[4]
-                        and box[2] <= pos[2] <= box[5]):
-                    return True
-            return False
-
         _open = ("floor", "passage", "air", "open space", "open sky",
                  "cavern space")
-        stage = site.get("deep_stage")
-        if stage is None:
-            if _dig_in([dx, dy, room_z, dx, dy, room_z]):
-                site["deep_stage"] = "deep_stairs"
-                site["deep_seen"] = True
-            return False
-        if stage == "deep_stairs":
-            if _dig_in([dx, dy, room_z, dx, dy, room_z]):
-                site["deep_seen"] = True
-            elif site.get("deep_seen"):
-                site["deep_stage"] = "deep_upstairs"
-                site["deep_seen"] = False
-            return False
-        if stage == "deep_upstairs":
-            if _dig_in([dx, dy, room_z - 1, dx, dy, room_z - 1]):
-                site["deep_seen"] = True
-            elif site.get("deep_seen"):
-                site["deep_stage"] = "deep_room"
-                site["deep_seen"] = False
-                # Derive the z173 room now (once per transition,
-                # like the z174 room above).
+        try:
+            classes = digging.column_classes_at(
+                self.client, dx, dy, [room_z, room_z - 1])
+        except Exception:  # noqa: BLE001 - unreadable is "unknown"
+            classes = {}
+        top = classes.get(room_z)
+        below = classes.get(room_z - 1)
+        if top == "passage" and below in _open:
+            site["deep_stage"] = "deep_room"
+            room = site.get("deep_room")
+            if not (isinstance(room, (list, tuple))
+                    and len(room) == 6):
+                # Derive the deep room now (once per stage, like
+                # the shallow room above).
                 try:
                     room = digging.derive_room_box(
                         self.client,
@@ -3342,20 +3342,9 @@ class Daemon:
                 site["deep_room"] = list(room) if room else None
                 if room is None:
                     return True
-            return False
-        if stage == "deep_room":
-            room = site.get("deep_room")
-            if not (isinstance(room, (list, tuple))
-                    and len(room) == 6):
-                return True
-            if _dig_in(list(room)):
-                site["deep_seen"] = True
-                return False
-            if not site.get("deep_seen"):
-                # No job yet: the planner emits the room plan this
-                # tick; do not call the room done before it starts.
-                return False
-            # No dig jobs left in the room: check the centre.
+            # The room is done when its centre reads open; before
+            # any room dig the centre is solid, so this cannot
+            # fire early.
             cx = (room[0] + room[3]) // 2
             cy = (room[1] + room[4]) // 2
             try:
@@ -3365,8 +3354,15 @@ class Daemon:
                 centre = None
             site["deep_room_centre_class"] = centre
             return centre in _open
-        # Unknown stage: exhausted, never dig blind.
-        return True
+        if top == "passage":
+            site["deep_stage"] = "deep_upstairs"
+            return False
+        if top == "floor":
+            site["deep_stage"] = "deep_stairs"
+            return False
+        # Unknown class (unreadable column, or a tile that is
+        # neither floor nor stair): leave the stage where it was.
+        return False
 
     def _warm_areas(self) -> bool:
         """Warm the areas cache once (LP-21): a fresh daemon used

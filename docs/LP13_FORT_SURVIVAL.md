@@ -146,22 +146,37 @@ down-stair does NOT open the tile below, LP-10), `deep_room`
 tile, same call as the z174 room). The room is soil, so stone
 should be one level down; the embark has deep metal/flux.
 
-**Design decision — stage advance is by JOB COMPLETION, not tile
-class.** The surface dig stages on tile class (floor → passage),
-but the z174 landing tile already reads "passage" (it is the
-up-stair landing), so its class cannot tell "down-stair
-designated" from "down-stair dug". The daemon therefore tracks
-`deep_stage` in its cached dig-site dict and advances it when the
-stage's dig job leaves the jobs list (the same end-effect check
-`TASK_DEFS` uses: a job that disappears was worked).
-`deep_dig_plan(dig_site, deep_stage, deep_room,
-room_173_centre_class)` is the pure transition table; the daemon
-owns the state. `deep_room_box` shifts a room box one level down
-(and validates a daemon-supplied z173 box). All three plans carry
-exactly the `dig_to_completion` kwargs (box, mode, surface_z,
-entrance). The goal_key stays `expansion:dig` for all three
-stages, so the existing backoff / loop-detector identity covers
-the deep dig too.
+**Design decision — stage advance is by TILE CLASS, like the
+shallow machine (G4, 2026-12-02).** The first version advanced
+by JOB COMPLETION — the stage's dig job had to be SEEN in the
+snapshot jobs list and then leave it — on the theory that the
+z174 landing tile already reads "passage" (it is the up-stair
+landing), so its class cannot tell "down-stair designated" from
+"down-stair dug". That theory was about the STAIR column, not
+the deep column: at `deep_xy` the classes are unambiguous (an
+undug room floor reads "floor", a dug down-stair reads
+"passage"; the solid tile below reads "soil"/"stone", a dug
+up-stair reads "passage"). And job observation deadlocks on a
+fast fort: `dig_to_completion` spawns the job and waits for
+completion INSIDE one daemon tick, so the job never appears in
+any snapshot's jobs list — the stage never leaves
+"deep_stairs" and the planner retries the already-dug tile
+forever (S1, live 2026-12-02, decisions 150/152/158: the
+down-stair at (92, 95, 54) dug ok=1, then the identical box
+failed twice at the site check). The daemon now derives the
+stage fresh every tick from one column read at `deep_xy`
+(daemon._deep_advance): floor → "deep_stairs", passage above
+solid → "deep_upstairs", passage above open → "deep_room",
+deep room centre open → exhausted. `deep_dig_plan(dig_site,
+deep_stage, deep_room, deep_room_centre_class)` is the pure
+transition table; the daemon owns the state. `deep_room_box`
+shifts a room box one level down (and validates a
+daemon-supplied deep box). All three plans carry exactly the
+`dig_to_completion` kwargs (box, mode, surface_z, entrance).
+The reasons name the ACTUAL room level (room_z) — on S1 "the
+z54 room", never the Udibendok-era "z174". The goal_key stays
+`expansion:dig` for all three stages, so the existing backoff /
+loop-detector identity covers the deep dig too.
 
 ### D. Memorial slab for Lòr
 
@@ -263,7 +278,7 @@ exceptions, diffs only), never a dump.
 | Trend rules (B) | Planner decisions, not snapshot text: the decision's `reason` carries the numbers ("food 26u, 11.2 days left (warn <= 20) — gather now while there is still time"). The model sees it in the decision list / journal, exactly like today's level-rule reasons. No new snapshot section | 0 tokens when idle; ~30 tokens per fired decision's reason |
 | Distress gate (A) | Fewer journal rows, not more: the distress `log` decision fires on change or once/day instead of every tick. The distressed citizens stay visible in the snapshot's Units exception list (`assembler.py:363`), which already exists | Negative: ~12 fewer identical log rows per day in the journal |
 | Trend / distress / ghost attention (E) | Attention section, via `build_attention` (new items appended to its list, rendered by the existing `_attention_items`, max 8 items). The suggestion (`assembler.suggest`) scans attention in priority order, so a P1 trend/ghost item automatically becomes the suggested action when it tops the list | At most 3 new items, ~25–35 tokens each, ~120 tokens worst case per tick; trend items fire only while days-left <= 20, distress only while someone is distressed, ghost only while a ghost is known |
-| Deep-stone dig (C) | Planner decision, same as the surface dig (`expansion:dig`, reason names the level: "stone 0u and the z174 room is dug out — carry the stair column one level down"). No new snapshot section | ~30 tokens per fired decision's reason |
+| Deep-stone dig (C) | Planner decision, same as the surface dig (`expansion:dig`, reason names the actual room level, e.g. "stone 0u and the z54 room is dug out — carry the stair column one level down"). No new snapshot section | ~30 tokens per fired decision's reason |
 | Slab route (D) | Planner decision per stage (reason names the ghost and the step). The ghost attention item (E) names the route in one line. No new snapshot section | ~30 tokens per fired decision's reason; ~30 tokens for the ghost attention item |
 | Hospital hookup (F) | Planner decision when R2-11 merges (zone / staffing / supplies). Until then, nothing reaches the model — by design | 0 tokens until merged |
 

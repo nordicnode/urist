@@ -2919,8 +2919,11 @@ class DigSiteTests(unittest.TestCase):
         # LP-13: a dug-out z174 room no longer returns None — the
         # site comes back marked deep, and the planner's deep
         # branch carries the stair column down to z173 for stone.
-        # The deep stage starts unclaimed (None) until its first
-        # dig job is seen in the jobs list.
+        # G4: the deep stage is derived from the tile classes at
+        # the deep column, not from jobs seen — the room-floor
+        # tile (95, 96) still reads "floor" at z174, so the first
+        # deep stage is "deep_stairs" even with no Dig job ever
+        # observed in the snapshot jobs list.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             daemon.server = mock.Mock()
@@ -2945,8 +2948,193 @@ class DigSiteTests(unittest.TestCase):
                 site = daemon._derive_dig_site(self._state())
             self.assertIsNotNone(site)
             self.assertTrue(site.get("deep"))
-            self.assertIsNone(site.get("deep_stage"))
+            self.assertEqual(site.get("deep_stage"), "deep_stairs")
             self.assertEqual(tuple(site.get("deep_xy")), (95, 96))
+            self._close(daemon)
+
+    # G4 helpers: the S1 deep site, live 2026-12-02 (journal
+    # decisions 147/150): stairs (93, 95, 55), room
+    # [90, 92, 54, 92, 98, 54], deep column (92, 95). The live
+    # column probe at (92, 95) read SoilStairD (STAIR_DOWN) at
+    # z54 — class "passage" — and StoneWall at z53 — class
+    # "stone".
+    def _s1_deep_site(self):
+        return {"stairs": (93, 95, 55),
+                "room": (90, 92, 54, 92, 98, 54),
+                "surface_z": 55, "deep": True, "deep_stage": None,
+                "deep_xy": (92, 95), "reason": "g4 fixture"}
+
+    def _s1_classes(self, top, below, centre="stone"):
+        def _classes(client, x, y, zs):
+            if (x, y) == (92, 95):
+                return {54: top, 53: below}
+            if (x, y) == (91, 95):
+                return {53: centre}
+            return {54: "soil", 53: "soil"}
+        return _classes
+
+    def test_deep_stage_advances_without_any_job_seen(self):
+        # G4 regression: the exact S1 deadlock — decision 150 dug
+        # the deep down-stair (job 823) inside one daemon tick, so
+        # no snapshot ever listed a Dig job at (92, 95, 54); the
+        # old machine never left "deep_stairs" and decisions 152
+        # and 158 retried the identical box. With an EMPTY jobs
+        # list the stage still advances on the tile classes.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            site = self._s1_deep_site()
+            state = {"jobs": {"list": []}}
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=self._s1_classes("passage", "stone")):
+                # The down-stair is dug (z54 passage) and the tile
+                # below is still solid stone: up-stair next.
+                self.assertFalse(daemon._deep_advance(site, state))
+                self.assertEqual(site["deep_stage"], "deep_upstairs")
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=self._s1_classes(
+                        "passage", "passage", centre="stone")), \
+                    mock.patch(
+                        "dfagent_harness.digging.derive_room_box",
+                        return_value=(90, 92, 53, 92, 98, 53)):
+                # Both stairs dug; the deep room centre is still
+                # solid stone, so the room is not done.
+                self.assertFalse(daemon._deep_advance(site, state))
+                self.assertEqual(site["deep_stage"], "deep_room")
+                self.assertEqual(site["deep_room"],
+                                 [90, 92, 53, 92, 98, 53])
+            self._close(daemon)
+
+    def test_deep_stairs_stage_when_room_floor_undug(self):
+        # Before decision 150: the deep column tile still reads
+        # "floor" at z54, so the down-stair is next — no job
+        # observation involved.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            site = self._s1_deep_site()
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=self._s1_classes("floor", "stone")):
+                self.assertFalse(daemon._deep_advance(
+                    site, {"jobs": {"list": []}}))
+                self.assertEqual(site["deep_stage"], "deep_stairs")
+            self._close(daemon)
+
+    def test_deep_stage_holds_when_column_unreadable(self):
+        # An unreadable column leaves the stage where it was —
+        # never a blind advance, never a fall back to the dug
+        # down-stair.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            site = self._s1_deep_site()
+            site["deep_stage"] = "deep_upstairs"
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=self._s1_classes(None, None)):
+                self.assertFalse(daemon._deep_advance(
+                    site, {"jobs": {"list": []}}))
+                self.assertEqual(site["deep_stage"], "deep_upstairs")
+            site["deep_stage"] = None
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=self._s1_classes(None, None)):
+                self.assertFalse(daemon._deep_advance(
+                    site, {"jobs": {"list": []}}))
+                self.assertIsNone(site["deep_stage"])
+            self._close(daemon)
+
+    def test_deep_room_exhausted_when_centre_open(self):
+        # Both stairs dug and the deep room centre reads open: the
+        # deep site is exhausted for real.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            site = self._s1_deep_site()
+            site["deep_stage"] = "deep_room"
+            site["deep_room"] = (90, 92, 53, 92, 98, 53)
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=self._s1_classes(
+                        "passage", "passage", centre="open space")):
+                self.assertTrue(daemon._deep_advance(
+                    site, {"jobs": {"list": []}}))
+            self._close(daemon)
+
+    def test_deep_room_no_box_is_exhausted(self):
+        # Both stairs dug but no deep room derivable: exhausted,
+        # never dig blind.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            site = self._s1_deep_site()
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=self._s1_classes("passage", "passage")), \
+                    mock.patch(
+                        "dfagent_harness.digging.derive_room_box",
+                        return_value=None):
+                self.assertTrue(daemon._deep_advance(
+                    site, {"jobs": {"list": []}}))
+            self._close(daemon)
+
+    def test_no_deep_xy_is_exhausted(self):
+        # No deep column tile: exhausted before any column read.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            site = self._s1_deep_site()
+            del site["deep_xy"]
+            self.assertTrue(daemon._deep_advance(
+                site, {"jobs": {"list": []}}))
+            self._close(daemon)
+
+    def test_derive_dig_site_advances_deep_without_jobs(self):
+        # G4 end to end: two planner ticks with an empty jobs list
+        # (the S1 deadlock condition) still move the deep stage
+        # past deep_stairs — the second tick proposes the up-stair,
+        # not the already-dug down-stair.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(55)
+            wagon = {"id": 0, "type": "Wagon", "x1": 94, "y1": 94,
+                     "x2": 96, "y2": 96, "z": 55,
+                     "center": [95, 95, 55]}
+            state = {"buildings": {"list": [wagon]},
+                     "units": {"citizens": [{"pos": [95, 95, 55]}]},
+                     "jobs": {"list": []}}
+
+            def _classes(client, x, y, zs):
+                if (x, y) == (96, 97):
+                    # Stair dug, landing open: shallow stage
+                    # "room", room centre dug out: deep.
+                    return {55: "passage", 54: "passage"}
+                if (x, y) == (95, 97) and zs == [54]:
+                    # First deep-column candidate: a room floor.
+                    return {54: "floor"}
+                if (x, y) == (95, 97):
+                    # The deep down-stair is dug (passage), the
+                    # tile below is still solid stone.
+                    return {54: "passage", 53: "stone"}
+                return {54: "soil", 53: "soil"}
+
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=_classes), \
+                    mock.patch(
+                        "dfagent_harness.digging.derive_room_box",
+                        return_value=(93, 94, 54, 99, 100, 54)):
+                site = daemon._derive_dig_site(state)
+                self.assertIsNotNone(site)
+                self.assertTrue(site.get("deep"))
+                self.assertEqual(site.get("deep_stage"),
+                                 "deep_upstairs")
+                self.assertEqual(tuple(site.get("deep_xy")), (95, 97))
+                # Second tick, same classes, still no jobs: the
+                # stage holds at deep_upstairs instead of falling
+                # back to the dug down-stair.
+                site2 = daemon._derive_dig_site(state)
+                self.assertIsNotNone(site2)
+                self.assertEqual(site2.get("deep_stage"),
+                                 "deep_upstairs")
             self._close(daemon)
 
     def test_no_rectangle_means_exhausted(self):

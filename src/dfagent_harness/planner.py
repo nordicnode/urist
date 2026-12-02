@@ -2329,10 +2329,10 @@ def decide(state: dict[str, Any],
                  # value at the route).
                  "entrance": [stairs[0], stairs[1]]},
                 goal_key="expansion:dig"))
-    # Deep-stone dig (LP-13): once the z174 room is dug out the
+    # Deep-stone dig (LP-13): once the room is dug out the
     # site is exhausted for the shallow stages — the daemon marks
     # it deep=True and the stage machine (stone_dig.deep_dig_plan)
-    # carries the stair column down to z173 for stone. Same guard
+    # carries the stair column one level down for stone. Same guard
     # shape as the shallow dig, plus the deep flag. The shallow
     # block above and this one are mutually exclusive (a site is
     # either shallow-staged or deep).
@@ -2345,7 +2345,7 @@ def decide(state: dict[str, Any],
         _deep = deep_dig_plan(
             dig_site, dig_site.get("deep_stage"),
             deep_room=dig_site.get("deep_room"),
-            room_173_centre_class=dig_site.get(
+            deep_room_centre_class=dig_site.get(
                 "deep_room_centre_class"))
         if _deep is not None:
             decisions.append(Decision(

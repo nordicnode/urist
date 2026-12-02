@@ -1609,7 +1609,7 @@ class JournalTests(unittest.TestCase):
             d = Decision(1, "needs", "brew drink now", "drink 2u",
                          "queue_job", {"building_id": 10}, "drink:brew")
             journal.log_decision(d, tick=100, year=306, ok=True,
-                                 result="queued", took_ms=5)
+                                 result="queued", took_ms=5, fallback_reason="decider_rule")
             rows = journal.recent_decisions()
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["decision"], "brew drink now")
@@ -1625,9 +1625,9 @@ class JournalTests(unittest.TestCase):
             journal = Journal(Path(tmp) / "j.db")
             d = Decision(1, "needs", "brew drink now", "drink 2u",
                          "queue_job", {"building_id": 10}, "drink:brew")
-            journal.log_decision(d, tick=100, year=306, ok=True)
-            journal.log_decision(d, tick=200, year=306, ok=False)
-            journal.log_decision(d, tick=300, year=306, ok=True)
+            journal.log_decision(d, tick=100, year=306, ok=True, fallback_reason="decider_rule")
+            journal.log_decision(d, tick=200, year=306, ok=False, fallback_reason="decider_rule")
+            journal.log_decision(d, tick=300, year=306, ok=True, fallback_reason="decider_rule")
             rows = journal.decisions_in_range(150, 250)
             self.assertEqual([r["tick"] for r in rows], [200])
             rows = journal.decisions_in_range(100, 300)
@@ -1669,7 +1669,7 @@ class JournalDecisionLogTests(unittest.TestCase):
             self.assertTrue(self._index_exists(journal))
             journal.log_decision(self._decision(), tick=100, year=306,
                                  ok=True, result="built", took_ms=5,
-                                 status="executed")
+                                 status="executed", fallback_reason="decider_rule")
             rows = journal.recent_decisions()
             self.assertEqual(len(rows), 1)
             # A tuple pos round-trips as a JSON array.
@@ -1686,9 +1686,9 @@ class JournalDecisionLogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             journal = Journal(Path(tmp) / "j.db")
             d = self._decision()
-            journal.log_decision(d, tick=100, year=306, ok=True)
-            journal.log_decision(d, tick=200, year=306, ok=False)
-            journal.log_decision(d, tick=300, year=306, ok=None)
+            journal.log_decision(d, tick=100, year=306, ok=True, fallback_reason="decider_rule")
+            journal.log_decision(d, tick=200, year=306, ok=False, fallback_reason="decider_rule")
+            journal.log_decision(d, tick=300, year=306, ok=None, fallback_reason="decider_rule")
             rows = journal.decisions_in_range(100, 300)
             self.assertEqual([r["status"] for r in rows],
                              ["executed", "failed", None])
@@ -1703,7 +1703,7 @@ class JournalDecisionLogTests(unittest.TestCase):
             d = Decision(1, "needs", "weird", "reason", "queue_job",
                          {"obj": object()}, "drink:brew")
             journal.log_decision(d, tick=100, year=306, ok=True,
-                                 status="executed")
+                                 status="executed", fallback_reason="decider_rule")
             row = journal.recent_decisions()[0]
             self.assertIsInstance(row["kwargs"]["obj"], str)
             journal.close()
@@ -1757,7 +1757,7 @@ class JournalDecisionLogTests(unittest.TestCase):
             journal.close()
             journal = Journal(path)
             journal.log_decision(self._decision(), tick=200, year=306,
-                                 ok=True, status="executed")
+                                 ok=True, status="executed", fallback_reason="decider_rule")
             rows = journal.decisions_in_range(100, 200)
             self.assertEqual([r["status"] for r in rows],
                              [None, "executed"])
@@ -1773,7 +1773,7 @@ class JournalDecisionLogTests(unittest.TestCase):
             journal = Journal(Path(tmp) / "j.db")
             d = self._decision()
             row_id = journal.log_decision(d, tick=100, year=306,
-                                          ok=True, status="executed")
+                                          ok=True, status="executed", fallback_reason="decider_rule")
             journal._db.execute(
                 "UPDATE decisions SET kwargs = 'not json' WHERE id = ?",
                 (row_id,))

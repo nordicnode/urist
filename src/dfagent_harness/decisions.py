@@ -8,10 +8,14 @@ as JSON (``</`` escaped), the styling is inline (the diary's DF
 palette), and a small script drives the navigation (by day, by
 domain, by outcome, text search, pending view, jump-to-latest).
 
-Every row carries the decider label "rule planner": there is no LLM
-in the live loop, and a live row must never say the LLM decided
-(design Rule 0). A row with no recorded reason reads "no reason
-given" — the window never generates a reason (design section 4.4).
+Every row carries its own decider label from the journal —
+"rule", "llm:qwen3.6-35b", or "llm:deepseek-v4.1-flash-1017"
+(LLM live play, step 2) — so the window shows the provider
+chain per tick. A live row must never say the LLM decided when
+the rule engine did (design Rule 0): the label comes from the
+row, never from the flag. A row with no recorded reason reads
+"no reason given" — the window never generates a reason
+(design section 4.4).
 A pass reads "reported ok" — verification did not contradict it —
 never "verified passed" (design section 1.2). The window is
 read-only: it reads journal.db, never writes decisions.
@@ -37,9 +41,10 @@ from .diary import DF_PALETTE, date_str
 #: unlike the diary the page caps — and says so on the page.
 DECISIONS_LIMIT = 500
 
-#: The decider label on every live row (design Rule 0). The live
-#: planner is a deterministic rule engine; the model id belongs to
-#: M1 run rows, which this page does not render (step 5).
+#: The decider label for rows that carry none (a journal
+#: predating the decider column, or a test double without it).
+#: Those rows were rule ticks — the model never decided before
+#: the column existed.
 DECIDER_LABEL = "rule planner"
 
 #: Statuses that mean "wanted to do it, hasn't" — the pending view
@@ -93,11 +98,24 @@ def _row_view(row: dict[str, Any]) -> dict[str, Any]:
     took_ms = row.get("took_ms")
     if not isinstance(took_ms, int):
         took_ms = None
+    # LLM live play (step 2): the row's own decider — "rule",
+    # "llm:qwen3.6-35b", or "llm:deepseek-v4.1-flash-1017" — so
+    # the window shows the provider chain per tick. Rows from a
+    # journal predating the column (or a test double without it)
+    # read the old constant: they were rule ticks.
+    decider = row.get("decider")
+    if not isinstance(decider, str) or not decider:
+        decider = DECIDER_LABEL
+    fallback_reason = row.get("fallback_reason")
+    if (not isinstance(fallback_reason, str)
+            or not fallback_reason):
+        fallback_reason = None
     return {
         "id": row.get("id"),
         "date": date,
         "tick": tick if isinstance(tick, int) else None,
-        "decider": DECIDER_LABEL,
+        "decider": decider,
+        "fallback_reason": fallback_reason,
         "priority": row.get("priority"),
         "domain": row.get("domain"),
         "decision": row.get("decision"),

@@ -384,6 +384,23 @@ class DaemonConfig:
     # Set in config.json as {"diary_enabled": false}; no CLI
     # change required (from_dict passes known fields through).
     diary_enabled: bool = True
+    # LLM live play (step 2): who decides the live ticks.
+    # "rule" (default, shipped) means the deterministic rule
+    # engine decides every tick, exactly as before — the model
+    # decider is never constructed. "llm" means the daemon
+    # constructs a ModelDecider and the Planner asks it first,
+    # falling back to the rule engine per tick on any model
+    # failure (design §2.5). The flip to "llm" is human-gated
+    # (design §4 step 3) — this flag only makes it possible.
+    # Set in config.json as {"decider": "llm"}; no CLI change
+    # required (from_dict passes known fields through).
+    decider: str = "rule"
+
+    def __post_init__(self) -> None:
+        if self.decider not in ("rule", "llm"):
+            raise ValueError(
+                f"bad decider: {self.decider!r} "
+                f"(want 'rule' or 'llm')")
     backoff_s: float = 180.0
     quicksave_interval: float = 3600.0
     drink_warn: int = 20
@@ -1106,7 +1123,11 @@ class Daemon:
             display=self.config.display,
             ui_appoint=ui_appoint_noble,
             ui_stockpile=ui_create_stockpile,
-            lock=self.lock)
+            lock=self.lock,
+            # LLM live play (step 2): the model decider, only
+            # when the flag says llm — with the flag on rule the
+            # Planner is exactly the rule engine it was before.
+            model_decider=self._model_decider())
         self.poller.start()
         self.bus.publish(make_event(
             "daemon_started", "info",
@@ -1222,6 +1243,19 @@ class Daemon:
             self._recent_events = self._recent_events[-200:]
 
     # -- planner loop ----------------------------------------------------
+    def _model_decider(self) -> Any:
+        """The live-loop model decider (LLM live play, step 2), or
+        None for rule-only ticks. Constructed only when the config
+        flag says llm; construction reads no credential file (the
+        transport reads the key / JWT fresh on every attempt, so a
+        rotation picks up without a daemon restart), so a missing
+        key file can never fail daemon start — the first tick
+        journals the auth failure instead."""
+        if self.config.decider != "llm":
+            return None
+        from .decision_llm import ModelDecider
+        return ModelDecider(self.journal)
+
     def _pause_guard(self) -> None:
         """GUARD 4 — while the daemon loop is paused, the game must
         be paused. If the loop is paused but the game is running,
@@ -1910,8 +1944,10 @@ class Daemon:
         # against the Store, trends + unit history sampled once per
         # in-game day, deaths recorded from UNIT_DEATH events. The
         # snapshot is the observation record the agent decides from;
-        # its token count is logged so the budget is visible.
-        self._record_snapshot(state)
+        # its token count is logged so the budget is visible. The
+        # returned text is the model decider's prompt input (LLM
+        # live play, step 2) — the decider never re-assembles.
+        snapshot_text = self._record_snapshot(state)
         # Threat hold: a critical threat pauses the game and the
         # planner does nothing else until it moves away.
         summary = state_summary(state)
@@ -2033,7 +2069,8 @@ class Daemon:
             trends=_trends, ghost_name=_ghost_name,
             engraved_slabs=_engraved, slab_site=_slab_site,
             depot_plan=(self._trading_cache or {}).get("depot_plan"),
-            suspended_reachable=suspended_reachable)
+            suspended_reachable=suspended_reachable,
+            snapshot_text=snapshot_text)
         self._check_goals(state)
         self._quicksave_if_due()
         # R2-8 tick timing: the "tick done" line carries the
@@ -2746,13 +2783,18 @@ class Daemon:
             cause, ref = diagnose_death(uid, history, reports)
             self.store.record_death(dtick, uid, cause, ref)
 
-    def _record_snapshot(self, state: dict[str, Any]) -> None:
+    def _record_snapshot(self, state: dict[str, Any]
+                         ) -> Optional[str]:
         """Build the per-tick assembled snapshot (milestone 5) and
         record it in the State Store: diff baselines, daily trend +
         unit-history samples, and deaths from the recent UNIT_DEATH
         events. Areas + survey come from the server's CACHE only —
         a tick never triggers a scan. Failures are logged, never
-        fatal to the tick."""
+        fatal to the tick. Returns the assembled snapshot text —
+        the model decider builds its prompt from this text (LLM
+        live play, step 2), never re-assembling — or None when
+        the snapshot failed.
+        """
         from .assembler import assemble, sample_daily_days
         areas = None
         survey_data = None
@@ -2861,7 +2903,7 @@ class Daemon:
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
                                    f"assemble failed: {exc}")
-            return
+            return None
         days = sample_daily_days(state, self.store)
         tick = (state.get("status") or {}).get("year_tick")
         # Diary (GOAL.md step 4): when new days are sampled, each
@@ -3018,6 +3060,12 @@ class Daemon:
             f"tick {tick}: {snap['tokens']} tokens, "
             f"cuts={','.join(snap['cuts']) or 'none'}",
             tick=tick if isinstance(tick, int) else None)
+        # The assembled text, for the model decider (LLM live
+        # play, step 2): _planner_tick passes it to planner.tick
+        # as snapshot_text. A non-string text reads as no
+        # snapshot, never as a guessed one.
+        text = snap.get("text")
+        return text if isinstance(text, str) else None
 
     def _ground_levels(
             self, state: dict[str, Any],

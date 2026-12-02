@@ -42,29 +42,29 @@ def _seed(journal):
     ids.append(journal.log_decision(
         _decision(1, "needs", "brew drink now", "drink 2u"),
         tick=100, year=125, ok=True, result="queued",
-        status="executed"))
+        status="executed", fallback_reason="decider_rule"))
     ids.append(journal.log_decision(
         _decision(2, "needs", "gather plants", "food 10u"),
         tick=200, year=125, ok=None,
         result="deferred: action cap reached (2 per tick)",
-        status="deferred"))
+        status="deferred", fallback_reason="decider_rule"))
     ids.append(journal.log_decision(
         _decision(1, "threat", "flee", "hostile near", "pause", {},
                   "threat:flee"),
         tick=300, year=125, ok=False, result="failed",
-        status="failed"))
+        status="failed", fallback_reason="decider_rule"))
     ids.append(journal.log_decision(
         _decision(3, "production", "build a still",
                   "drink 2u, no still", "build_workshop",
                   {"kind": "Still", "pos": (94, 107, 175)},
                   "drink:still"),
         tick=400, year=125, ok=True, result="built",
-        status="executed"))
+        status="executed", fallback_reason="decider_rule"))
     ids.append(journal.log_decision(
         _decision(5, "expansion", "dig entrance", "no entrance",
                   "dig", {"box": [1, 2, 3, 4, 5, 6]}, "dig:entrance"),
         tick=500, year=125, ok=None, result="backoff: dig:entrance "
-        "failed 30s ago", status="backoff"))
+        "failed 30s ago", status="backoff", fallback_reason="decider_rule"))
     return ids
 
 
@@ -86,7 +86,7 @@ class TestJournalLocked(unittest.TestCase):
                     for i in range(30):
                         journal.log_decision(
                             _decision(), tick=1000 + i, year=125,
-                            ok=True, status="executed")
+                            ok=True, status="executed", fallback_reason="decider_rule")
                 except BaseException as exc:  # noqa: BLE001
                     errs.append(exc)
 
@@ -225,8 +225,11 @@ class TestDecisionsRender(unittest.TestCase):
             for phrase in ("brew drink now", "gather plants",
                            "build a still", "dig entrance"):
                 self.assertIn(phrase, text)
-            # Decider label on every live row (design Rule 0).
-            self.assertIn("rule planner", text)
+            # Decider label on every live row (design Rule 0):
+            # the row's own decider from the journal — "rule"
+            # for these seeded rule rows (LLM live play, step 2)
+            # — never a label the window invents.
+            self.assertIn('"decider": "rule"', text)
             # Statuses + outcomes, including the deferred row.
             self.assertIn("deferred", text)
             self.assertIn("backoff", text)
@@ -255,7 +258,7 @@ class TestDecisionsRender(unittest.TestCase):
             self.addCleanup(journal.close)
             journal.log_decision(
                 _decision(reason=""), tick=100, year=125, ok=True,
-                status="executed")
+                status="executed", fallback_reason="decider_rule")
             path = render_decisions_html(
                 journal, decisions_html_path(tmp))
             text = path.read_text()
@@ -266,7 +269,7 @@ class TestDecisionsRender(unittest.TestCase):
             journal = Journal(Path(tmp) / "j.db")
             self.addCleanup(journal.close)
             journal.log_decision(_decision(), tick=100, year=125,
-                                 ok=None)
+                                 ok=None, fallback_reason="decider_rule")
             path = render_decisions_html(
                 journal, decisions_html_path(tmp))
             text = path.read_text()
@@ -279,7 +282,7 @@ class TestDecisionsRender(unittest.TestCase):
             self.addCleanup(journal.close)
             for i in range(600):
                 journal.log_decision(_decision(), tick=i, year=125,
-                                     ok=True, status="executed")
+                                     ok=True, status="executed", fallback_reason="decider_rule")
             path = render_decisions_html(
                 journal, decisions_html_path(tmp))
             text = path.read_text()
@@ -303,7 +306,7 @@ class TestDecisionsRender(unittest.TestCase):
             self.addCleanup(journal.close)
             journal.log_decision(
                 _decision(reason="x </script><script>alert(1)</script>"),
-                tick=100, year=125, ok=True, status="executed")
+                tick=100, year=125, ok=True, status="executed", fallback_reason="decider_rule")
             path = render_decisions_html(
                 journal, decisions_html_path(tmp))
             text = path.read_text()
@@ -351,7 +354,7 @@ class TestDaemonDecisionsRefresh(unittest.TestCase):
             # One more decision lands: the next refresh rewrites.
             daemon.journal.log_decision(
                 _decision(text="a new decision"), tick=600, year=125,
-                ok=True, status="executed")
+                ok=True, status="executed", fallback_reason="decider_rule")
             time.sleep(0.01)
             daemon._refresh_decisions_html(state)
             self.assertGreater(html_path.stat().st_mtime_ns, mtime)

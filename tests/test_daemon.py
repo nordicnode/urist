@@ -2143,16 +2143,16 @@ class HistoryWiringTests(unittest.TestCase):
                          "build_workshop", {"kind": "Still"},
                          "drink:build")
             daemon.journal.log_decision(d, tick=1000, year=125,
-                                        ok=True)
+                                        ok=True, fallback_reason="decider_rule")
             d2 = Decision(1, "needs", "brew drink", "drink low",
                           "queue_job", {}, "drink:brew")
             daemon.journal.log_decision(d2, tick=2000, year=125,
-                                        ok=True)
+                                        ok=True, fallback_reason="decider_rule")
             daemon.journal.log_decision(d2, tick=3000, year=125,
-                                        ok=False)
+                                        ok=False, fallback_reason="decider_rule")
             # A Summer decision must not count for Spring.
             daemon.journal.log_decision(d, tick=150000, year=125,
-                                        ok=True)
+                                        ok=True, fallback_reason="decider_rule")
             daemon._write_season_if_ended(self._state(125, 50000,
                                                       60, 90, 80, 9))
             daemon._write_season_if_ended(self._state(125, 100800,

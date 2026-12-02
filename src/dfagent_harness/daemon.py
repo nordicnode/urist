@@ -3741,7 +3741,23 @@ class Daemon:
         fallback is min-citizen-z. LP-21: with no citizens at all
         the box still anchors — on the building centroid / Surface
         bbox centre, never on a citizen. A paused read, no game
-        time advances."""
+        time advances.
+
+        LP-26 Run B, 2026-12-02: "unmarked" ALSO means "has no
+        queued GatherPlants job". The game clears a shrub's gather
+        designation when the GatherPlants job spawns (live: 13
+        shrubs in one box carried 14 jobs each and all read
+        marked=false), so the designation flag alone can never
+        mean "already has a job" — reading it alone re-derived
+        the same box 12 times and spawned 182 duplicate jobs on
+        13 shrubs. The job list (jobs.lua, already in state) is
+        the true "already designated" signal: a shrub with a
+        queued GatherPlants job at its tile is excluded from the
+        candidate pools, and when every brewable shrub is jobbed
+        the derivation returns None instead of re-marking them.
+        A missing or malformed jobs section reads as no jobs
+        (fail open toward gathering, as before — the planner's
+        backlog gate is the backstop when jobs data is present)."""
         from .actions import _run_helper
         citizens = (state.get("units") or {}).get("citizens") or []
         # LP-21: NO early return on an empty citizen list. The box
@@ -3767,6 +3783,27 @@ class Daemon:
             centre = _fort_centre(areas)
         best: Optional[tuple[tuple[int, int, int], tuple[int, ...]]] = None
         outcomes: list[str] = []
+        # LP-26 Run B: tiles with a queued GatherPlants job are
+        # already designated (the game clears the designation when
+        # the job spawns, so the probe's `marked` flag cannot say
+        # so). Malformed job entries are skipped, never counted; a
+        # missing jobs section is no jobs, not an error.
+        jobbed: set[tuple[int, int, int]] = set()
+        _jobs_section = state.get("jobs")
+        _jobs_list = (_jobs_section.get("list")
+                      if isinstance(_jobs_section, dict) else None)
+        if isinstance(_jobs_list, list):
+            for _job in _jobs_list:
+                if not isinstance(_job, dict):
+                    continue
+                if _job.get("type") != "GatherPlants":
+                    continue
+                _pos = _job.get("pos")
+                if (isinstance(_pos, (list, tuple)) and len(_pos) == 3
+                        and all(isinstance(v, int)
+                                and not isinstance(v, bool)
+                                for v in _pos)):
+                    jobbed.add((_pos[0], _pos[1], _pos[2]))
         for surface_z in levels:
             try:
                 probe = _run_helper(
@@ -3802,6 +3839,13 @@ class Daemon:
                 if not isinstance(marked, bool):
                     continue
                 total += 1
+                # LP-26 Run B: unmarked is not enough — a shrub
+                # whose designation the game already consumed into
+                # a queued GatherPlants job reads unmarked, and
+                # re-marking it spawns a duplicate job. Jobbed
+                # shrubs are out of both pools.
+                if (pos[0], pos[1], pos[2]) in jobbed:
+                    continue
                 if not marked:
                     unmarked.append((pos[0], pos[1]))
                     if p.get("brewable") is True:

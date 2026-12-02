@@ -30,6 +30,23 @@ local ok, err = pcall(function()
         pos = dfh_arr({job.pos.x, job.pos.y, job.pos.z}),
         suspend = dfh_try(function() return job.flags.suspend end, nil),
         repeat_ = dfh_try(function() return job.flags.repeat_ end, nil),
+        -- LP-26 Run B, 2026-12-02: the claiming worker's unit id
+        -- (nil when no dwarf has taken the job). A job carries a
+        -- UNIT_WORKER general_ref once a dwarf takes it — live:
+        -- MakeCrafts/Fish/Drink/CustomReaction carried one while
+        -- 219 of 220 GatherPlants jobs carried none. Without this
+        -- field the harness could not tell "waiting for a hand"
+        -- from "a dwarf is on it", so a 200-job pileup read as
+        -- one stalled queue instead of 219 unclaimed jobs.
+        worker = dfh_try(function()
+          for _, ref in ipairs(job.general_refs) do
+            if tostring(df.general_ref_type[ref:getType()])
+                == 'UNIT_WORKER' then
+              return ref.unit_id
+            end
+          end
+          return nil
+        end, nil),
       }
     end
     node = node.next

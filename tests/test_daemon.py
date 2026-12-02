@@ -2033,6 +2033,101 @@ class GatherBoxTests(unittest.TestCase):
             run.assert_not_called()
             self._close(daemon)
 
+    # LP-26 Run B, 2026-12-02: the game clears a shrub's gather
+    # designation when the GatherPlants job spawns, so `marked`
+    # alone can never mean "already has a job" — the derivation
+    # must exclude shrubs with a queued GatherPlants job, or it
+    # re-derives the same box and spawns duplicates (live: one
+    # box designated 12 times, 13 shrubs x 14 jobs).
+    def _job(self, x, y, z=175, type_="GatherPlants"):
+        return {"id": 9000 + x, "type": type_, "pos": [x, y, z]}
+
+    def _state_with_jobs(self, jobs):
+        state = self._state()
+        state["jobs"] = {"list": jobs}
+        return state
+
+    def test_jobbed_shrubs_excluded_richest_unjobbed_wins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            # Cluster A is richer but every shrub already has a
+            # queued GatherPlants job; cluster B is poorer and
+            # free — B must win, not A re-designated.
+            shrubs = [self._shrub(100, 100), self._shrub(101, 100),
+                      self._shrub(100, 101), self._shrub(101, 101),
+                      self._shrub(102, 100), self._shrub(100, 102),
+                      self._shrub(50, 50), self._shrub(51, 50),
+                      self._shrub(50, 51)]
+            jobs = [self._job(100, 100), self._job(101, 100),
+                    self._job(100, 101), self._job(101, 101),
+                    self._job(102, 100), self._job(100, 102)]
+            probe = {"ok": True, "plants": shrubs}
+            with mock.patch("dfagent_harness.actions._run_helper",
+                            return_value=probe):
+                box = daemon._derive_gather_box(
+                    self._state_with_jobs(jobs))
+            # Cluster B wins; the (51, 50) anchor is nearest the
+            # fort centre among its tied anchors.
+            self.assertEqual(box, (46, 45, 175, 56, 55, 175))
+            self._close(daemon)
+
+    def test_fully_jobbed_brewables_returns_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            shrubs = [self._shrub(100, 100), self._shrub(101, 100)]
+            jobs = [self._job(100, 100), self._job(101, 100)]
+            probe = {"ok": True, "plants": shrubs}
+            with mock.patch("dfagent_harness.actions._run_helper",
+                            return_value=probe):
+                box = daemon._derive_gather_box(
+                    self._state_with_jobs(jobs))
+            self.assertIsNone(box)
+            self._close(daemon)
+
+    def test_malformed_job_entries_skipped(self):
+        # Malformed-input rule: a bad job entry never excludes a
+        # shrub and never crashes the derivation; a FellTree job
+        # at the same tile is not a gather job and excludes
+        # nothing.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            shrubs = [self._shrub(100, 100), self._shrub(101, 100)]
+            jobs = ["bad", {"type": "GatherPlants"},
+                    {"type": "GatherPlants", "pos": [100, 100]},
+                    {"type": "GatherPlants",
+                     "pos": [101, 100, 175, 9]},
+                    {"type": "GatherPlants",
+                     "pos": [101, True, 175]},
+                    self._job(100, 100, type_="FellTree")]
+            probe = {"ok": True, "plants": shrubs}
+            with mock.patch("dfagent_harness.actions._run_helper",
+                            return_value=probe):
+                box = daemon._derive_gather_box(
+                    self._state_with_jobs(jobs))
+            # The (100,100) entry has a 2-int pos (malformed) and
+            # the FellTree does not count: both shrubs stay
+            # candidates and the box covers them.
+            self.assertEqual(box, (95, 95, 175, 105, 105, 175))
+            self._close(daemon)
+
+    def test_missing_jobs_section_behaves_as_before(self):
+        # No jobs section at all: fail open toward gathering, as
+        # before — the box comes from the unmarked shrubs.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            shrubs = [self._shrub(100, 100), self._shrub(101, 100)]
+            box, _ = self._box(daemon, shrubs)
+            self.assertEqual(box, (95, 95, 175, 105, 105, 175))
+            self._close(daemon)
+
 
 class GatherBoxDiagTests(unittest.TestCase):
     """The gather_box_diag journal row (VG-53 limitation 1): one

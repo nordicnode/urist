@@ -1463,6 +1463,61 @@ class DecideLaborTests(unittest.TestCase):
         # No dig_site: no miner needed, no toggle.
         self.assertEqual(self._toggles(decide(state)), [])
 
+    # LP-26 Run B, 2026-12-02: the HERBALIST want scales with the
+    # queued GatherPlants backlog. Live: 220 queued jobs, 2
+    # herbalists (want met, rule silent), 8 idle dwarves, 1 gather
+    # in progress. A box-deep backlog means more hands.
+    def _gather_jobs(self, n):
+        return [{"id": 9000 + i, "type": "GatherPlants",
+                 "pos": [40 + i, 113, 50]} for i in range(n)]
+
+    def test_herbalist_want_rises_to_four_with_backlog(self):
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._set_citizens(state, [
+            (1, "Mestthos", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (2, "Bomrek", "Peasant", True, ["HERBALIST"]),
+            (3, "Solon", "Peasant", True, []),
+        ])
+        state["jobs"]["list"] = self._gather_jobs(15)
+        toggles = self._toggles(decide(state))
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["labor"], "HERBALIST")
+        self.assertEqual(toggles[0].kwargs["unit"], 3)
+        self.assertEqual(toggles[0].goal_key, "labor:HERBALIST:3")
+
+    def test_herbalist_silent_when_four_holders_and_backlog(self):
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._set_citizens(state, [
+            (1, "Mestthos", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (2, "Bomrek", "Peasant", True,
+             ["HERBALIST", "PLANT"]),
+            (3, "Catten", "Peasant", True,
+             ["HERBALIST", "PLANT"]),
+            (4, "Dastot", "Peasant", True, ["HERBALIST"]),
+        ])
+        state["jobs"]["list"] = self._gather_jobs(15)
+        self.assertEqual(self._toggles(decide(state)), [])
+
+    def test_herbalist_want_stays_two_below_backlog(self):
+        # 14 queued jobs (just under one full box): the want is
+        # still 2, so 2 holders stay silent.
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._set_citizens(state, [
+            (1, "Mestthos", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (2, "Bomrek", "Peasant", True,
+             ["HERBALIST", "PLANT"]),
+            (3, "Catten", "Peasant", True, ["PLANT"]),
+            (4, "Dastot", "Brewer", True, ["BREWER"]),
+        ])
+        state["jobs"]["list"] = self._gather_jobs(14)
+        self.assertEqual(self._toggles(decide(state)), [])
+
 
 class DecideMissingSectionTests(unittest.TestCase):
     """A missing section means "unknown", never "zero/absent".
@@ -3578,6 +3633,81 @@ class DecideConstructionGatherGateTests(unittest.TestCase):
         state = _construction_state()
         _set_stock(state, drink_units=0)
         _add_building(state, "Workshop", "Still", bid=10)
+        got = [d for d in decide(state, manager=True,
+                                 sites=_sites())
+               if d.goal_key == "drink:brew"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].action, "queue_job")
+        self.assertEqual(got[0].kwargs["job"], "brew")
+
+
+class DecideGatherBacklogGateTests(unittest.TestCase):
+    """LP-26 Run B gather backlog gate through decide(): while
+    GATHER_BACKLOG_CAP or more GatherPlants jobs are already
+    queued, no new designate_gather goes out from any rule — the
+    queue drains before more work joins it. Live 2026-12-02: 220
+    queued (182 duplicates on 13 shrubs) while the planner kept
+    designating the same box. queue_job brew/cook are never gated,
+    and a missing jobs section leaves the gate open."""
+
+    def _gather_jobs(self, n):
+        return [{"id": 9000 + i, "type": "GatherPlants",
+                 "pos": [40 + i, 113, 50]} for i in range(n)]
+
+    def _gathers(self, state, **kw):
+        return [d for d in decide(
+            state, manager=True, sites=_sites(),
+            gather_box=(70, 87, 175, 92, 98, 175), **kw)
+            if d.action == "designate_gather"]
+
+    def test_gate_drops_drink_gather_with_backlog(self):
+        state = _construction_state(
+            jobs=[_pickup_job_state()], stage=3)
+        _set_stock(state, drink_units=0)
+        state["stocks"]["by_material"] = [
+            e for e in state["stocks"]["by_material"]
+            if e.get("type") != "PLANT"]
+        _add_building(state, "Workshop", "Still", bid=10)
+        state["jobs"]["list"] = self._gather_jobs(20)
+        self.assertEqual(self._gathers(state), [])
+
+    def test_gather_fires_below_backlog_cap(self):
+        state = _construction_state(
+            jobs=[_pickup_job_state()], stage=3)
+        _set_stock(state, drink_units=0)
+        state["stocks"]["by_material"] = [
+            e for e in state["stocks"]["by_material"]
+            if e.get("type") != "PLANT"]
+        _add_building(state, "Workshop", "Still", bid=10)
+        state["jobs"]["list"] = self._gather_jobs(19)
+        got = self._gathers(state)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].goal_key, "drink:gather")
+
+    def test_gate_open_without_jobs_section(self):
+        # No jobs section: the count reads 0 (fail open toward
+        # gathering — missing data must not starve the fort).
+        state = _construction_state(
+            jobs=[_pickup_job_state()], stage=3)
+        _set_stock(state, drink_units=0)
+        state["stocks"]["by_material"] = [
+            e for e in state["stocks"]["by_material"]
+            if e.get("type") != "PLANT"]
+        _add_building(state, "Workshop", "Still", bid=10)
+        del state["jobs"]
+        got = self._gathers(state)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].goal_key, "drink:gather")
+
+    def test_brew_is_not_gated(self):
+        # 20 GatherPlants queued and a construction pending: the
+        # brew queue_job still fires — the gate drops only
+        # designate_gather.
+        state = _construction_state()
+        _set_stock(state, drink_units=0)
+        _add_building(state, "Workshop", "Still", bid=10)
+        state["jobs"]["list"] = (state["jobs"]["list"]
+                                 + self._gather_jobs(20))
         got = [d for d in decide(state, manager=True,
                                  sites=_sites())
                if d.goal_key == "drink:brew"]

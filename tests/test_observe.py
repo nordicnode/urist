@@ -22,7 +22,9 @@ from dfagent_harness.observe import (  # noqa: E402
     FAST_SECTIONS,
     SECTIONS,
     collect,
+    parse_job_claim_probe,
     render_text,
+    run_job_claim_probe,
 )
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -309,6 +311,146 @@ class TestCaravansSection(unittest.TestCase):
         self.assertEqual(state["errors"],
                          [{"section": "caravans",
                            "error": "caravan probe failed"}])
+
+
+class TestJobClaimProbe(unittest.TestCase):
+    """parse_job_claim_probe / run_job_claim_probe (LP-26 Run B):
+    the job-claim census — per-type claimed counts, per-gather-job
+    worker/plant/designation, per-citizen current job and survival
+    labors. Malformed input raises loudly (the malformed-input
+    rule); a probe failure is an error, never a silent census."""
+
+    def _probe(self):
+        # The live 2026-12-02 shape: 220 GatherPlants jobs, 1
+        # claimed (Etur, 4981); the claimed job's worker key is
+        # present, unclaimed jobs carry no worker key at all (the
+        # Lua encoder omits nil fields).
+        return {
+            "ok": True, "probe": "job_claim",
+            "tick": 104222, "year": 242,
+            "by_type": [
+                {"type": "GatherPlants", "total": 220, "claimed": 1,
+                 "worker_ids": [4981]},
+                {"type": "PrepareMeal", "total": 1, "claimed": 1,
+                 "worker_ids": [8173]},
+            ],
+            "gather": [
+                {"id": 9835, "pos": [57, 96, 50], "suspend": False,
+                 "worker": 4981, "plant_present": True,
+                 "species": "BITTER_VETCH", "brewable": False,
+                 "designated": False},
+                {"id": 9821, "pos": [40, 113, 50], "suspend": False,
+                 "plant_present": True, "species": "PARSNIP",
+                 "brewable": True, "designated": False},
+            ],
+            "citizens": [
+                {"id": 4981, "name": "Etur Râlukfath",
+                 "job": "GatherPlants", "job_id": 9835, "idle": False,
+                 "stress_category": 1,
+                 "labors": ["HERBALIST", "PLANT"]},
+                {"id": 8168, "name": "Aban Nishâst", "job": None,
+                 "job_id": None, "idle": True, "stress_category": 1,
+                 "labors": ["MINE"]},
+            ],
+        }
+
+    def test_parses_live_shape(self):
+        got = parse_job_claim_probe(self._probe())
+        self.assertEqual(got["tick"], 104222)
+        self.assertEqual(got["year"], 242)
+        self.assertEqual(got["by_type"][0]["claimed"], 1)
+        self.assertEqual(got["by_type"][0]["worker_ids"], [4981])
+        # Unclaimed: no worker key in -> None out.
+        self.assertIsNone(got["gather"][1]["worker"])
+        self.assertEqual(got["gather"][1]["species"], "PARSNIP")
+        self.assertTrue(got["gather"][1]["brewable"])
+        self.assertIsNone(got["citizens"][1]["job"])
+        self.assertTrue(got["citizens"][1]["idle"])
+        self.assertEqual(got["citizens"][0]["labors"],
+                         ["HERBALIST", "PLANT"])
+
+    def test_parses_json_string(self):
+        got = parse_job_claim_probe(json.dumps(self._probe()))
+        self.assertEqual(got["tick"], 104222)
+
+    def test_empty_gather_is_valid(self):
+        probe = self._probe()
+        probe["by_type"] = []
+        probe["gather"] = []
+        got = parse_job_claim_probe(probe)
+        self.assertEqual(got["gather"], [])
+        self.assertEqual(got["by_type"], [])
+
+    def test_rejects_failed_probe(self):
+        probe = self._probe()
+        probe["ok"] = False
+        probe["error"] = "boom"
+        with self.assertRaises(ValueError):
+            parse_job_claim_probe(probe)
+
+    def test_rejects_wrong_probe_tag(self):
+        probe = self._probe()
+        probe["probe"] = "plants"
+        with self.assertRaises(ValueError):
+            parse_job_claim_probe(probe)
+
+    def test_rejects_claimed_over_total(self):
+        probe = self._probe()
+        probe["by_type"][0]["claimed"] = 221
+        with self.assertRaises(ValueError):
+            parse_job_claim_probe(probe)
+
+    def test_rejects_malformed_gather_pos(self):
+        probe = self._probe()
+        probe["gather"][0]["pos"] = [57, 96]
+        with self.assertRaises(TypeError):
+            parse_job_claim_probe(probe)
+
+    def test_rejects_bool_worker_id(self):
+        # A JSON true where a unit id belongs is malformed, not 1.
+        probe = self._probe()
+        probe["gather"][0]["worker"] = True
+        with self.assertRaises(TypeError):
+            parse_job_claim_probe(probe)
+
+    def test_rejects_malformed_citizen_labors(self):
+        probe = self._probe()
+        probe["citizens"][0]["labors"] = "HERBALIST"
+        with self.assertRaises(TypeError):
+            parse_job_claim_probe(probe)
+
+    def test_rejects_non_list_by_type(self):
+        probe = self._probe()
+        probe["by_type"] = {"GatherPlants": 220}
+        with self.assertRaises(TypeError):
+            parse_job_claim_probe(probe)
+
+    def test_rejects_invalid_json_string(self):
+        with self.assertRaises(ValueError):
+            parse_job_claim_probe("{not json")
+
+    def test_run_returns_parsed_claim(self):
+        class ProbeClient:
+            def run_lua_json(self, code, timeout=None):
+                self.code = code
+                return json.loads(json.dumps(self.probe))
+
+        client = ProbeClient()
+        client.probe = self._probe()
+        got = run_job_claim_probe(client)
+        self.assertTrue(got["ok"])
+        self.assertEqual(got["claim"]["tick"], 104222)
+        # The probe file actually ran (not a canned section).
+        self.assertIn("probe = 'job_claim'", client.code)
+
+    def test_run_failure_is_error_not_raise(self):
+        class FailingClient:
+            def run_lua_json(self, code, timeout=None):
+                raise RuntimeError("probe failed")
+
+        got = run_job_claim_probe(FailingClient())
+        self.assertFalse(got["ok"])
+        self.assertIn("probe failed", got["error"])
 
 
 if __name__ == "__main__":

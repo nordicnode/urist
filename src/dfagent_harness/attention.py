@@ -194,10 +194,10 @@ def describe_unit(rec: dict[str, Any],
 
 def _level_gap(pos: tuple[int, int, int],
                  surface_z: Optional[int]) -> str:
-    """Plain-words vertical distance from the fort: "174 levels
+    """Plain-words vertical distance from the fort: "many levels
     below the fort", "3 levels below the fort", "on the fort's
     level", "2 levels above the fort". The model cannot tell a
-    threat 174 levels down from one 3 levels down from the
+    threat deep below from one 3 levels down from the
     coordinates alone — the gap has to be stated.
     """
     if surface_z is None or pos[2] is None:
@@ -218,7 +218,7 @@ def _where(pos: tuple[int, int, int],
            surface_z: Optional[int]) -> str:
     """Plain-words location for a position: surface / underground /
     deep in the caverns, plus the vertical distance from the fort.
-    ``surface_z`` is the embark level (175 on Erushtathtat);
+    ``surface_z`` is the embark level (55 on the S1 fort);
     without it the answer is just the coordinates.
     """
     if surface_z is None:
@@ -536,7 +536,7 @@ def build_attention(state: dict[str, Any],
                 data.get("dist_nearest_citizen"), int)
              and data["dist_nearest_citizen"] <= 15 else "info")
         priority = 2 if severity == "warning" else 3
-        # Far below the fort: a wild animal 174 levels down in the
+        # Far below the fort: a wild animal deep below in the
         # caverns is not an urgent arrival, however close it looks
         # in the horizontal plane. Demote it to info (P3) — the
         # level gap is now in its text, so the model can still see

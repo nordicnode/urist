@@ -17,7 +17,7 @@ on every tick.
 API::
 
     verdict = verify("build_workshop",
-                     {"kind": "still", "pos": [95, 106, 175]},
+                     {"kind": "still", "pos": [95, 106, 54]},
                      state_before, state_after)
     verdict.outcome   # "pass" | "fail" | "unverifiable"
     verdict.reason    # short human-readable reason naming the

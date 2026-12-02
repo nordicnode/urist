@@ -35,8 +35,9 @@ __all__ = [
 ]
 
 # The embark point, recorded at the Erushtathtat embark (phase 4
-# fixtures: fort centre ~(97,97,175), dig box (95,95,174)-(96,96,174),
-# build site (102,92)). The wagon stands here; the citizens have
+# fixtures: fort centre at the surface level, dig box one level
+# below it, build site (102,92)). The wagon stands here; the
+# citizens have
 # since wandered across the surface for woodcutting, so no live
 # citizen position is a stable anchor. The wagon itself is not in
 # ``world.buildings.all`` (verified live 2026-11-26: zero buildings),

@@ -94,8 +94,10 @@ class FakeUtcnow:
 class FakeTransport:
     """A scripted transport: per-provider behaviour, recording
     every call's (provider name, timeout). A behaviour is a
-    reply string, a ModelCallError to raise, or a callable
-    returning one of those."""
+    reply string, a (reply string, response id) tuple, a
+    ModelCallError to raise, or a callable returning one of
+    those. A plain string normalizes to (reply, None) — the
+    transport contract returns (text, response id)."""
 
     def __init__(self, behaviour):
         # behaviour: dict provider name -> behaviour, or a single
@@ -115,7 +117,9 @@ class FakeTransport:
         if behaviour is None:
             raise AssertionError(
                 f"no behaviour for provider {provider.name}")
-        return behaviour
+        if isinstance(behaviour, tuple):
+            return behaviour
+        return behaviour, None
 
     def provider_names(self):
         return [name for name, _ in self.calls]
@@ -883,17 +887,19 @@ class TestLiveSystemPrompt(unittest.TestCase):
 
 class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
     """The §2.5 contract, with a fake transport and fake clock:
-    30 s budget, 20 s first call, one 10 s parse retry, no
+    90 s budget, 75 s first call, one 15 s parse retry, no
     transport retries, 3-strike 10-minute breaker, 429 provider
     switch, 401 hard error, 5-strike misbehaving. (Raised from
-    15/10/5 on 2026-12-02 so a reasoning model fits; qwen's
-    p90 is ~6x under the new first-call timeout.)"""
+    30/20/10 on 2026-12-02 by the runaway guard: a full-cap
+    call legitimately takes ~71 s at 115 tok/s, so the
+    first-call timeout must cover the cap's worst case; qwen's
+    p90 is still ~6x under the new timeout.)"""
 
-    def test_first_call_timeout_is_20s(self):
+    def test_first_call_timeout_is_75s(self):
         transport = FakeTransport(_reply())
         decider = _decider(FakeJournal(), transport, FakeClock())
         decider.decide(SNAPSHOT, tick=1)
-        self.assertEqual(transport.calls[0][1], 20.0)
+        self.assertEqual(transport.calls[0][1], 75.0)
 
     def test_transport_timeout_falls_back(self):
         journal = FakeJournal()
@@ -1042,7 +1048,7 @@ class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
         self.assertEqual(len(transport.calls), 4)
         self.assertEqual(len(journal.kinds("model_failure")), 4)
 
-    def test_parse_failure_retries_once_with_10s_timeout(self):
+    def test_parse_failure_retries_once_with_15s_timeout(self):
         calls = []
 
         def behaviour(provider, messages, timeout):
@@ -1057,7 +1063,7 @@ class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
         decider = _decider(FakeJournal(), transport, FakeClock())
         attempt = decider.decide(SNAPSHOT, tick=1)
         self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
-        self.assertEqual(calls, [20.0, 10.0])
+        self.assertEqual(calls, [75.0, 15.0])
 
     def test_second_parse_failure_ends_attempt_no_breaker(self):
         journal = FakeJournal()
@@ -1168,7 +1174,7 @@ class TestModelCallTiming(unittest.TestCase):
         self.assertEqual(event["leg"], "primary")
         self.assertEqual(event["outcome"], "ok")
         self.assertEqual(event["duration_ms"], 2500)
-        self.assertEqual(event["timeout_s"], 20.0)
+        self.assertEqual(event["timeout_s"], 75.0)
         self.assertIn("started_at", event)
         self.assertIn("ended_at", event)
         # The journal event carries the tick, and the same

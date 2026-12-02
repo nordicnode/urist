@@ -137,11 +137,21 @@
   `test_gather_gate_stays_off_for_suspended_construction`.
 - **Rule 1e2 is untouched.** Its silence on a suspended construction
   is by design; rule 1e3 is the voice for that case.
-- **No auto-resume in the daemon yet.** Wiring the probe into
-  `_planner_tick` is a live-only change (an RPC call per suspended
-  construction per tick) and cannot be proved offline; it is the
-  follow-up in the live-proof section below, not smuggled into this
-  track.
+- **Probe wiring — DONE 2026-12-02 (`cc2c5af`, this track's
+  follow-up).** `Daemon._suspended_construction_reachable`
+  runs probe_site per suspended construction (from the able
+  dwarf to the workshop footprint) and passes the reachable
+  job ids into `planner.tick(suspended_reachable=...)`, so
+  rule 1e3 now resumes once a path exists again instead of
+  only logging the block. The centre probe is verified live
+  on the scratch fort (2026-12-02, lua_probe.py): a standing
+  workshop's centre reads reachable from a citizen, 7/7
+  workshops — the probe is a valid live signal for the gate.
+  15 new offline tests; full offline suite green (3899
+  passed), ruff clean. Live proof of the resume decision
+  still needs a deployed daemon (the running scratch daemon
+  predates the wiring; no restart in this track) plus a
+  reachable-again suspension.
 - **An orphan suspended construction** (pos matches no Workshop
   center) is journaled by the daemon as `construction_suspended`
   but gets no planner decision — 1e3 mirrors 1e2's workshop match,
@@ -217,6 +227,20 @@ mid-GatherPlants or mid-PickupEquipment before placing. This track
 builds the offline half + the proof design only. The live proof
 waits for a working dwarf.
 
+Update 2026-12-02 (VG-35b follow-up track, scratch fort): the
+attempt-4 setup ran on Udibendok the same morning and its
+construction (craftsdwarf's workshop #21, CB job #14729) completed
+cleanly — the game never suspended it, so the journaling half is
+still unproved live. The scratch fort's observed base rate for a
+game-suspended construction is zero in its whole journal (no
+`construction_suspended` row ever; no `job_stuck` suspended-cause
+row ever; only two old "cancels Construct Building: Needs silty
+clay" announcements). A live proof there needs either a long
+passive watch for a natural suspension or a controlled trigger
+the fort can produce — placing workshops that complete cleanly
+does not produce one. The resume half additionally needs the
+probe wiring (`cc2c5af`) deployed.
+
 ## What the coordinator still needs (live proof, attempt 4)
 
 Precondition (audit §4.1, unchanged): a sane working dwarf —
@@ -224,16 +248,19 @@ Logem recovered/sane, or a migrant — verified mid-GatherPlants
 (preferred) or mid-PickupEquipment from a live snapshot, never
 placed while idle. Then:
 
-1. **Daemon probe wiring (follow-up, not in this track).** In
-   `Daemon._planner_tick`, for each game-suspended construction
-   (from `survival.suspended_workshop_constructions` on the
-   tick's state), run `probe_site` with `from_*` = the able
-   dwarf's position and the rect = the workshop's footprint,
-   and pass the job ids whose centre reads reachable into
-   `planner.tick(suspended_reachable={...})`. One Lua call per
-   suspended construction per tick; skip the probe entirely when
-   no construction is suspended. Offline gate + tests for it are
-   already in this track — only the daemon call is missing.
+1. **Daemon probe wiring — DONE 2026-12-02 (`cc2c5af`).**
+   `Daemon._suspended_construction_reachable` (see the
+   probe-wiring note under Deliberate non-changes above)
+   runs `probe_site` with `from_*` = the able dwarf's
+   position and the rect = the workshop's footprint, and
+   passes the job ids whose centre reads reachable into
+   `planner.tick(suspended_reachable={...})`. One Lua call
+   per suspended construction per tick; skipped entirely
+   when no construction is suspended. Offline gate + tests
+   for it are in the wiring commit — only the daemon
+   deploy is missing (the running scratch daemon predates
+   it; a restart is the coordinator's call, not this
+   track's).
 2. **Attempt-4 run (per §4.1, with the VG-35b case as the abort
    rule).** Place the workshop, verify the ConstructBuilding job
    exists with `suspend` False and Logem not on it, resume the

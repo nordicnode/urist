@@ -140,6 +140,7 @@ Headline fortress stocks, counted over `world.items.other.IN_PLAY`
 | `seeds_stacks`, `seeds_units` | Seeds |
 | `wood_stacks`, `wood_units` | Wood logs a dwarf can pick up: logs built into a building (`in_building` construction material) are excluded. |
 | `stone_stacks`, `stone_units` | BOULDER + ROUGH + BLOCKS a dwarf can pick up: construction material (`in_building` — e.g. the boulder a workshop is built from) is excluded. |
+| `bed_stacks`, `bed_units` | BED items a dwarf can actually place: placed beds (`in_building` — the Bed building's own item) and beds reserved by a job (`in_job` — being hauled, or taken by a Construct job) are excluded. The bed rule reads this, not `items.by_type` BED. |
 | `cloth_units`, `thread_units` | Cloth / thread |
 | `metal_bar_stacks`, `metal_bar_units` | Metal bars (`BAR`) |
 | `barrels`, `bins`, `buckets` | Container counts |

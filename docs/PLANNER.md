@@ -307,7 +307,8 @@ that could unblock it.
   babies are excluded from the toggles). The guard (1e0) boosts
   the slab step to priority 1 on a break-imminent tick.
 - **Beds:** when a carpenter exists and beds < citizens: place a bed
-  item (grid from BED_ORIGIN) if one is in stock, else queue
+  item at a verified site if a placeable bed is in stock (`bed_units`
+  — placed beds never count), else queue
   `make_bed` (max 3) if wood ≥1 and no CustomReaction is queued.
 - **Barrels:** queued at the carpenter when drink is critical and
   barrels are 0 (see drink rule).

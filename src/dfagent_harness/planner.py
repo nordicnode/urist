@@ -332,6 +332,19 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         "dead": dead,
         "dead_count": len(dead),
     }
+    # Usable beds (stocks.lua bed_units, 2026-12-02): placed beds
+    # are in_building items that by_type still counts, so the old
+    # items_by_type BED read proposed placements with zero loose
+    # beds (live decision 3806, tick 295115: "3 bed item(s) in
+    # stock" while the action found none placeable). A collect
+    # predating the key, or a malformed key, falls back to by_type
+    # BED (old behavior for old snapshots); a present key — even
+    # 0 — is never overridden by the phantom-prone by_type count.
+    bed_units = stocks.get("bed_units")
+    summary["bed_items"] = (
+        bed_units if isinstance(bed_units, int)
+        and not isinstance(bed_units, bool)
+        else summary["items_by_type"].get("BED", 0))
     return summary
 
 
@@ -2095,7 +2108,12 @@ def decide(state: dict[str, Any],
 
     # -- 4b. Beds --------------------------------------------------------
     beds = s["building_summary"].get("Bed", 0)
-    bed_items = s["items_by_type"].get("BED", 0)
+    # Placeable BED items (s["bed_items"]: stocks.lua bed_units —
+    # a placed bed is in_building and never counts; the old
+    # items_by_type BED read fired this rule on phantom beds,
+    # live decision 3806). The make_bed branch below is the
+    # correct outcome when this reads 0.
+    bed_items = s["bed_items"]
     if has_b and has_i and carpenter is not None \
             and beds < s["citizens"]:
         if bed_items > 0 and bed_sites:

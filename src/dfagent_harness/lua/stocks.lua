@@ -13,27 +13,38 @@
 -- the container/holder walk is the only reliable test. (The
 -- `category_stacks` counts below stay raw game-category counts.)
 --
--- Construction material is EXCLUDED from the stone and wood
--- headlines: an item built into a building (flags.in_building)
--- is the building's own material, not stock — no job can pick it
--- up. Verified live 2026-12-02 on Udibendok: the fort's ONLY
--- boulder (id 22765, siltstone, at the mason's workshop centre
--- 80,92,50) is contained in building #19 itself (in_building,
--- on_ground false, in_job false), yet the old count read stone 1
--- — a phantom that suppressed the dig-for-stone goal while
--- make_slab jobs queued against it and vanished. The same class
--- holds 5 logs built into workshops (#7, #12, #13, #17, #18:
--- willow/maple, same in_building/on_ground-false/no-container
--- signature), so wood is excluded on the same rule; usable wood
--- is 431, not 436. The `by_type` / `by_material` / total tables
--- below stay raw IN_PLAY-minus-trader inventory (a placed bed or
--- slab still shows there — their gating reads by_type and is
--- separate work); only the stone/wood headlines count usable
--- stock. Seeds stored in a box inside a building are NOT
--- excluded: they sit in a container (in_inventory) and a dwarf
--- can take them — in_building there is incidental, not
--- construction. (probe_material.lua already uses this rule for
--- "accessible": in_building items cannot be used by jobs.)
+-- Construction material is EXCLUDED from the stone, wood, and
+-- bed headlines: an item built into a building
+-- (flags.in_building) is the building's own material, not stock
+-- — no job can pick it up. Verified live 2026-12-02 on
+-- Udibendok: the fort's ONLY boulder (id 22765, siltstone, at
+-- the mason's workshop centre 80,92,50) is contained in
+-- building #19 itself (in_building, on_ground false, in_job
+-- false), yet the old count read stone 1 — a phantom that
+-- suppressed the dig-for-stone goal while make_slab jobs queued
+-- against it and vanished. The same class holds 5 logs built
+-- into workshops (#7, #12, #13, #17, #18: willow/maple, same
+-- in_building/on_ground-false/no-container signature), so wood
+-- is excluded on the same rule; usable wood is 431, not 436.
+-- Beds are excluded on the same rule, and additionally when
+-- reserved by a job (in_job): a placed bed is the Bed
+-- building's own item, and a bed being hauled or taken by a
+-- Construct job cannot be placed — the bed rule's count is the
+-- usable-bed headline (bed_units), not by_type BED. Verified
+-- live 2026-12-02 on Udibendok: the fort's 3 BED items (ids
+-- 4913/4921/4932) are all in_building in Bed buildings
+-- #11/#9/#10, so the old count read 3 while the place-a-bed
+-- action found 0 placeable (live decision 3806, tick 295115).
+-- The `by_type` / `by_material` / total tables below stay raw
+-- IN_PLAY-minus-trader inventory (a placed bed or slab still
+-- shows there — the slab route's gating still reads by_type
+-- SLAB, separate work; the bed rule reads bed_units); only the
+-- stone/wood/bed headlines count usable stock. Seeds stored in
+-- a box inside a building are NOT excluded: they sit in a
+-- container (in_inventory) and a dwarf can take them —
+-- in_building there is incidental, not construction.
+-- (probe_material.lua already uses this rule for "accessible":
+-- in_building items cannot be used by jobs.)
 local ok, err = pcall(function()
   local by_type = {}
   local total_stacks, total_units = 0, 0
@@ -140,11 +151,18 @@ local ok, err = pcall(function()
     edible_raw_set[it.id] = true
   end
   local edible_raw_units, edible_raw_stacks = 0, 0
-  -- Usable stone/wood (see header): only a boulder/rough/block
-  -- or log a dwarf can actually pick up counts — construction
-  -- material (in_building) never reaches these accumulators.
+  -- Usable stone/wood/beds (see header): only a boulder/rough/block,
+  -- log, or bed a dwarf can actually pick up counts — construction
+  -- material (in_building) never reaches these accumulators. A bed
+  -- additionally needs not in_job: a bed reserved by a job (being
+  -- hauled, or taken by a Construct job) is not placeable right
+  -- now, and the place-a-bed action's own availability probe
+  -- (probe_material.lua "accessible") applies the same two flags
+  -- — the planner count and the action check agree by
+  -- construction.
   local stone_units, stone_stacks = 0, 0
   local wood_units, wood_stacks = 0, 0
+  local bed_units, bed_stacks = 0, 0
   for _, it in ipairs(df.global.world.items.other.IN_PLAY) do
     if is_trader_held(it) then
       goto continue
@@ -159,6 +177,9 @@ local ok, err = pcall(function()
       elseif t == df.item_type.WOOD then
         wood_units = wood_units + qty
         wood_stacks = wood_stacks + 1
+      elseif t == df.item_type.BED and not it.flags.in_job then
+        bed_units = bed_units + qty
+        bed_stacks = bed_stacks + 1
       end
     end
     if edible_raw_set[it.id] then
@@ -222,9 +243,10 @@ local ok, err = pcall(function()
     + get(df.item_type.PLANT).stacks + get(df.item_type.PLANT_GROWTH).stacks
     + get(df.item_type.CHEESE).stacks
     + get(df.item_type.EGG).stacks + get(df.item_type.FOOD).stacks
-  -- stone_units / stone_stacks / wood_units / wood_stacks are
-  -- the usable-stock accumulators from the loop above (NOT the
-  -- raw by_type sums: those still count construction material).
+  -- stone_units / stone_stacks / wood_units / wood_stacks /
+  -- bed_units / bed_stacks are the usable-stock accumulators
+  -- from the loop above (NOT the raw by_type sums: those still
+  -- count construction material and placed furniture).
   local items = dfh_arr()
   for t, e in pairs(by_type) do
     items[#items+1] = {
@@ -266,6 +288,8 @@ local ok, err = pcall(function()
       wood_units = wood_units,
       stone_units = stone_units,
       stone_stacks = stone_stacks,
+      bed_units = bed_units,
+      bed_stacks = bed_stacks,
       cloth_units = get(df.item_type.CLOTH).units,
       thread_units = get(df.item_type.THREAD).units,
       metal_bar_units = get(df.item_type.BAR).units,

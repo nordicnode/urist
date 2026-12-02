@@ -260,21 +260,51 @@ class TestModelDeciderValidation(unittest.TestCase):
         self.assertEqual(d.kwargs,
                          {"building_id": 3, "job": "brew"})
 
-    def test_bad_priority_defaults_to_3_with_note(self):
+    def test_bad_priority_derived_with_note(self):
+        # A supplied-but-invalid priority is derived in code
+        # (ACTION_DEFAULTS: queue_job brew is needs/2) and the
+        # invalid value journals one model_validation note.
         journal = FakeJournal()
         attempt, _j, _t = self._decide(_reply(_action(
             "queue_job", kwargs={"building_id": 3, "job": "brew"},
             priority=9, domain="needs", goal_key="drink:brew")),
             journal=journal)
-        self.assertEqual(attempt.decisions[0].priority, 3)
+        self.assertEqual(attempt.decisions[0].priority, 2)
+        self.assertEqual(attempt.decisions[0].domain, "needs")
         self.assertEqual(len(journal.kinds("model_validation")), 1)
 
-    def test_bad_domain_defaults_to_production(self):
+    def test_bad_domain_derived_with_note(self):
         attempt, journal, _t = self._decide(_reply(_action(
             "queue_job", kwargs={"building_id": 3, "job": "brew"},
             priority=2, domain="war", goal_key="drink:brew")))
-        self.assertEqual(attempt.decisions[0].domain, "production")
+        self.assertEqual(attempt.decisions[0].domain, "needs")
+        self.assertEqual(attempt.decisions[0].priority, 2)
         self.assertEqual(len(journal.kinds("model_validation")), 1)
+
+    def test_absent_priority_domain_derived_silently(self):
+        # The demand failed live (30 model_validation events,
+        # S1 flip) and is no longer made: an omitted field is
+        # derived in code and journals NOTHING — absence is the
+        # designed path now, not a validation event.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(_action(
+            "queue_job", kwargs={"building_id": 3, "job": "brew"},
+            reason="drink low", goal_key="drink:brew")),
+            journal=journal)
+        d = attempt.decisions[0]
+        self.assertEqual((d.priority, d.domain),
+                         (2, "needs"))
+        self.assertEqual(journal.kinds("model_validation"), [])
+
+    def test_valid_supplied_priority_domain_kept(self):
+        # Derivation only fills what the model did not give: a
+        # valid supplied value is the model's own and stays.
+        attempt, journal, _t = self._decide(_reply(_action(
+            "queue_job", kwargs={"building_id": 3, "job": "brew"},
+            priority=5, domain="expansion", goal_key="drink:brew")))
+        d = attempt.decisions[0]
+        self.assertEqual((d.priority, d.domain), (5, "expansion"))
+        self.assertEqual(journal.kinds("model_validation"), [])
 
     def test_missing_goal_key_derived_from_action_and_kwargs(self):
         attempt, _j, _t = self._decide(_reply(_action(
@@ -377,6 +407,233 @@ class TestModelDeciderValidation(unittest.TestCase):
         self.assertEqual(
             [d.goal_key for d in attempt.decisions],
             ["n", "p", "e"])
+
+
+class TestDerivationTable(unittest.TestCase):
+    """ACTION_DEFAULTS: priority/domain derived in code, from
+    the rule engine's own census (planner.decide() +
+    survival.py, 2026-12-02). Every ACTIONS name has a row —
+    a new action without one fails here, not live."""
+
+    def test_every_action_has_a_row(self):
+        from dfagent_harness.actions import ACTIONS
+        from dfagent_harness.decision_llm import ACTION_DEFAULTS
+        missing = sorted(set(ACTIONS) - set(ACTION_DEFAULTS))
+        self.assertEqual(missing, [])
+        for name, (domain, priority) in ACTION_DEFAULTS.items():
+            self.assertIn(domain, ("threat", "needs", "nobles",
+                                   "production", "expansion"))
+            self.assertIsInstance(priority, int)
+            self.assertTrue(1 <= priority <= 5)
+
+    def test_census_rows(self):
+        from dfagent_harness.decision_llm import (
+            _derive_priority_domain)
+        # queue_job brew/cook are survival; the rest routine.
+        self.assertEqual(_derive_priority_domain(
+            "queue_job", {"job": "brew"}), ("needs", 2))
+        self.assertEqual(_derive_priority_domain(
+            "queue_job", {"job": "cook"}), ("needs", 2))
+        self.assertEqual(_derive_priority_domain(
+            "queue_job", {"job": "make_barrel"}),
+            ("production", 3))
+        # A Still build is survival; other workshops routine.
+        self.assertEqual(_derive_priority_domain(
+            "build_workshop", {"kind": "Still"}), ("needs", 2))
+        self.assertEqual(_derive_priority_domain(
+            "build_workshop", {"kind": "Carpenter"}),
+            ("production", 4))
+        # Digging and farm plots are expansion; the farm crop
+        # rule is needs (LP-2); gather and labor are needs.
+        self.assertEqual(_derive_priority_domain(
+            "designate_dig", {}), ("expansion", 5))
+        self.assertEqual(_derive_priority_domain(
+            "dig_to_completion", {}), ("expansion", 5))
+        self.assertEqual(_derive_priority_domain(
+            "build_farm_plot", {}), ("expansion", 5))
+        self.assertEqual(_derive_priority_domain(
+            "set_farm_crop", {}), ("needs", 2))
+        self.assertEqual(_derive_priority_domain(
+            "designate_gather", {}), ("needs", 2))
+        self.assertEqual(_derive_priority_domain(
+            "labor_toggle", {}), ("needs", 2))
+        self.assertEqual(_derive_priority_domain(
+            "suspend_job", {}), ("needs", 2))
+
+
+class TestLiveCatalogScoping(unittest.TestCase):
+    """G6: the LIVE catalog contains no task:* or query routes
+    — the live execute loop can run neither, and a model that
+    sees them proposes them (12 rule rows, decisions 390-394
+    and 401-407). The exclusion is live-scoped: the M1
+    driver's catalog is unchanged."""
+
+    def test_live_catalog_has_no_tasks_or_queries(self):
+        text, omitted = compact_catalog_text(
+            include_tasks=False, include_query_routes=False)
+        payload = json.loads(text)
+        self.assertNotIn("tasks", payload)
+        self.assertNotIn("query_routes", payload)
+        self.assertNotIn("task:", text)
+        self.assertNotIn("query", text.lower())
+        self.assertNotIn("Prefer a composed task", text)
+        self.assertEqual(omitted, [])
+        names = {a["name"] for a in payload["actions"]}
+        from dfagent_harness.actions import ACTIONS
+        self.assertEqual(names, set(ACTIONS))
+
+    def test_live_catalog_size_measured(self):
+        text, _omitted = compact_catalog_text(
+            include_tasks=False, include_query_routes=False)
+        # ~27.5K at the time of writing against the 32000 cap:
+        # stripping tasks + query routes bought ~3K headroom
+        # over the driver catalog, so the cap stays 32000.
+        self.assertLess(len(text), 32000)
+        self.assertGreater(len(text), 20000)
+
+    def test_driver_catalog_unchanged(self):
+        text, omitted = compact_catalog_text()
+        payload = json.loads(text)
+        self.assertIn("tasks", payload)
+        self.assertEqual(len(payload["tasks"]), 9)
+        self.assertIn("query_routes", payload)
+        self.assertEqual(len(payload["query_routes"]), 1)
+        self.assertIn("task:brew",
+                      [t["name"] for t in payload["tasks"]])
+        self.assertIn("Prefer a composed task",
+                      payload["note"])
+        self.assertEqual(omitted, [])
+
+    def test_decider_sends_live_catalog(self):
+        # The ModelDecider's prompt carries the live-scoped
+        # catalog: no task:*, no query routes, all actions.
+        journal = FakeJournal()
+        seen = {}
+
+        def capture(provider, messages, timeout):
+            seen["text"] = messages[1]["content"]
+            return _reply()
+
+        decider = _decider(journal, FakeTransport(capture),
+                           FakeClock())
+        decider.decide(SNAPSHOT, tick=1)
+        self.assertNotIn("task:", seen["text"])
+        self.assertNotIn("query_routes", seen["text"])
+        self.assertIn("queue_job", seen["text"])
+        self.assertIn("set_farm_crop", seen["text"])
+
+
+class TestBuildingIdVerification(unittest.TestCase):
+    """The validator checks building ids against the state's
+    buildings list — the S1 fixture: Stockpile #1, Carpenters
+    #6, Kitchen #9, FarmPlot #10. The model guessed #1-#4 for
+    set_farm_crop (where #1 is a Stockpile and #2-#4 do not
+    exist); the real plot is #10."""
+
+    S1_BUILDINGS = {
+        "list": [
+            {"id": 1, "type": "Stockpile", "center": [90, 90, 175]},
+            {"id": 6, "type": "Workshop", "subtype": "Carpenters",
+             "center": [95, 100, 175]},
+            {"id": 9, "type": "Workshop", "subtype": "Kitchen",
+             "center": [96, 101, 175]},
+            {"id": 10, "type": "FarmPlot",
+             "x1": 82, "y1": 82, "x2": 84, "y2": 84, "z": 49},
+        ],
+        "summary": [{"type": "Workshop", "count": 2},
+                    {"type": "Stockpile", "count": 1},
+                    {"type": "FarmPlot", "count": 1}],
+    }
+
+    _UNSET = object()
+
+    def _decide(self, reply, buildings=_UNSET, journal=None):
+        journal = journal if journal is not None else FakeJournal()
+        transport = FakeTransport(reply)
+        decider = _decider(journal, transport, FakeClock())
+        attempt = decider.decide(
+            SNAPSHOT, tick=1000,
+            buildings=self.S1_BUILDINGS if buildings is self._UNSET
+            else buildings)
+        return attempt, journal
+
+    def test_set_farm_crop_on_stockpile_rejected(self):
+        attempt, journal = self._decide(_reply(_action(
+            "set_farm_crop",
+            kwargs={"building_id": 1,
+                    "plant": "MUSHROOM_HELMET_PLUMP"},
+            priority=2, domain="needs", goal_key="farm:crop")))
+        self.assertIsNone(attempt.decisions)
+        self.assertEqual(attempt.fallback_reason,
+                         "all_actions_invalid")
+        rejected = journal.kinds("model_action_rejected")
+        self.assertEqual(len(rejected), 1)
+        self.assertIn("Stockpile", rejected[0]["detail"])
+        self.assertIn("#1", rejected[0]["detail"])
+
+    def test_set_farm_crop_on_nonexistent_id_rejected(self):
+        for bid in (2, 3, 4):
+            attempt, journal = self._decide(_reply(_action(
+                "set_farm_crop",
+                kwargs={"building_id": bid,
+                        "plant": "MUSHROOM_HELMET_PLUMP"},
+                priority=2, domain="needs", goal_key="farm:crop")))
+            self.assertIsNone(attempt.decisions)
+            self.assertIn("no building",
+                          journal.kinds(
+                              "model_action_rejected")[0]["detail"])
+
+    def test_set_farm_crop_on_real_plot_accepted(self):
+        attempt, _j = self._decide(_reply(_action(
+            "set_farm_crop",
+            kwargs={"building_id": 10,
+                    "plant": "MUSHROOM_HELMET_PLUMP"},
+            priority=2, domain="needs", goal_key="farm:crop")))
+        self.assertEqual(len(attempt.decisions), 1)
+        self.assertEqual(attempt.decisions[0].kwargs["building_id"],
+                         10)
+
+    def test_queue_job_on_farm_plot_rejected(self):
+        attempt, journal = self._decide(_reply(_action(
+            "queue_job",
+            kwargs={"building_id": 10, "job": "brew"},
+            priority=2, domain="needs", goal_key="drink:brew")))
+        self.assertIsNone(attempt.decisions)
+        self.assertIn("FarmPlot", journal.kinds(
+            "model_action_rejected")[0]["detail"])
+
+    def test_queue_job_on_workshop_accepted(self):
+        attempt, _j = self._decide(_reply(_action(
+            "queue_job",
+            kwargs={"building_id": 6, "job": "make_barrel"},
+            priority=2, domain="needs", goal_key="barrels")))
+        self.assertEqual(len(attempt.decisions), 1)
+
+    def test_pull_lever_on_workshop_rejected(self):
+        attempt, journal = self._decide(_reply(_action(
+            "pull_lever", kwargs={"lever_id": 6},
+            priority=2, domain="needs", goal_key="lever")))
+        self.assertIsNone(attempt.decisions)
+        self.assertIn("Trap", journal.kinds(
+            "model_action_rejected")[0]["detail"])
+
+    def test_unreadable_buildings_state_skips_check(self):
+        # A missing / malformed buildings section never rejects
+        # on its own — the action layer is the backstop.
+        attempt, _j = self._decide(_reply(_action(
+            "set_farm_crop",
+            kwargs={"building_id": 10,
+                    "plant": "MUSHROOM_HELMET_PLUMP"},
+            priority=2, domain="needs", goal_key="farm:crop")),
+            buildings=None)
+        self.assertEqual(len(attempt.decisions), 1)
+        attempt, _j = self._decide(_reply(_action(
+            "set_farm_crop",
+            kwargs={"building_id": 10,
+                    "plant": "MUSHROOM_HELMET_PLUMP"},
+            priority=2, domain="needs", goal_key="farm:crop")),
+            buildings={"list": "not a list"})
+        self.assertEqual(len(attempt.decisions), 1)
 
 
 class TestModelDeciderDig(unittest.TestCase):
@@ -587,6 +844,33 @@ class TestLiveSystemPrompt(unittest.TestCase):
         self.assertIn("at most 2 actions", prompt)
         self.assertIn('Do NOT use "query" actions', prompt)
 
+    def test_live_prompt_no_longer_demands_priority_domain(self):
+        # The demand failed live (30 model_validation events)
+        # and is no longer made: the fields are offered, and
+        # omission is derived in code.
+        prompt = live_system_prompt()
+        self.assertNotIn('Every action needs "priority"', prompt)
+        self.assertIn("If you omit them the harness derives them",
+                      prompt)
+        self.assertIn("Build ONLY on a site listed in the "
+                      "Placement section", prompt)
+        self.assertIn("NEVER guess a building id", prompt)
+        self.assertIn("the Dig section names the derived site",
+                      prompt)
+
+    def test_live_prompt_warns_examples_are_another_fort(self):
+        # Scratch proof 2026-12-02: the model copied the
+        # catalog's chop example box verbatim ([70, 70, 175,
+        # 125, 125, 175]) onto a z=50 fort — the action layer
+        # rejected it as outside the map. The catalog examples
+        # are S1/Erushtathtat coordinates (z=175); the addendum
+        # must say so, and say which z to use instead.
+        prompt = live_system_prompt()
+        self.assertIn("ANOTHER fort (z=175)", prompt)
+        self.assertIn("NEVER copy an example's coordinates", prompt)
+        self.assertIn("this fort's level, the z the Buildings, "
+                      "Placement, and Dig sections show", prompt)
+
     def test_m1_prompts_untouched(self):
         self.assertIn("At most 6 actions per turn", SYSTEM_PROMPT)
         self.assertIn('use a "query" action', SYSTEM_PROMPT)
@@ -599,15 +883,17 @@ class TestLiveSystemPrompt(unittest.TestCase):
 
 class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
     """The §2.5 contract, with a fake transport and fake clock:
-    15 s budget, 10 s first call, one 5 s parse retry, no
+    30 s budget, 20 s first call, one 10 s parse retry, no
     transport retries, 3-strike 10-minute breaker, 429 provider
-    switch, 401 hard error, 5-strike misbehaving."""
+    switch, 401 hard error, 5-strike misbehaving. (Raised from
+    15/10/5 on 2026-12-02 so a reasoning model fits; qwen's
+    p90 is ~6x under the new first-call timeout.)"""
 
-    def test_first_call_timeout_is_10s(self):
+    def test_first_call_timeout_is_20s(self):
         transport = FakeTransport(_reply())
         decider = _decider(FakeJournal(), transport, FakeClock())
         decider.decide(SNAPSHOT, tick=1)
-        self.assertEqual(transport.calls[0][1], 10.0)
+        self.assertEqual(transport.calls[0][1], 20.0)
 
     def test_transport_timeout_falls_back(self):
         journal = FakeJournal()
@@ -756,7 +1042,7 @@ class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
         self.assertEqual(len(transport.calls), 4)
         self.assertEqual(len(journal.kinds("model_failure")), 4)
 
-    def test_parse_failure_retries_once_with_5s_timeout(self):
+    def test_parse_failure_retries_once_with_10s_timeout(self):
         calls = []
 
         def behaviour(provider, messages, timeout):
@@ -771,7 +1057,7 @@ class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
         decider = _decider(FakeJournal(), transport, FakeClock())
         attempt = decider.decide(SNAPSHOT, tick=1)
         self.assertEqual(attempt.decider, "llm:qwen3.6-35b")
-        self.assertEqual(calls, [10.0, 5.0])
+        self.assertEqual(calls, [20.0, 10.0])
 
     def test_second_parse_failure_ends_attempt_no_breaker(self):
         journal = FakeJournal()
@@ -882,7 +1168,7 @@ class TestModelCallTiming(unittest.TestCase):
         self.assertEqual(event["leg"], "primary")
         self.assertEqual(event["outcome"], "ok")
         self.assertEqual(event["duration_ms"], 2500)
-        self.assertEqual(event["timeout_s"], 10.0)
+        self.assertEqual(event["timeout_s"], 20.0)
         self.assertIn("started_at", event)
         self.assertIn("ended_at", event)
         # The journal event carries the tick, and the same

@@ -56,6 +56,7 @@ __all__ = [
     "NEVER_TOKENS", "MAX_ATTENTION_ITEMS", "MAX_EXCEPTION_ITEMS",
     "MAX_WORK_QUEUE_ITEMS",
     "MAX_REPORTS", "MAX_EVENTS", "MAX_AREAS", "MAX_HISTORY",
+    "MAX_OTHER_BUILDINGS",
 ]
 
 # Token budgets (research doc §6).
@@ -65,6 +66,11 @@ COMPACTION_TOKENS = 100000
 NEVER_TOKENS = 140000
 
 # Section bounds (design §6.1).
+# MAX_ATTENTION_ITEMS stays 8: the P12 split (see
+# _attention_items) already renders P0/P1 in full and caps
+# only P2/P3, so the survival items the old flat cap pushed
+# out are protected — raising the cap would only move the
+# push-out point for low-priority items, not remove it.
 MAX_ATTENTION_ITEMS = 8
 MAX_EXCEPTION_ITEMS = 8
 # Throughput step E: top deferred items named per domain in the
@@ -72,9 +78,22 @@ MAX_EXCEPTION_ITEMS = 8
 # domain, so it never grows with the queue length).
 MAX_WORK_QUEUE_ITEMS = 3
 MAX_REPORTS = 3
-MAX_EVENTS = 5
+# MAX_EVENTS raised 5 -> 8 on 2026-12-02 (decider information):
+# the rule engine sees the last 200 bus events; the snapshot
+# showed the 5 most urgent. 8 costs ~3 lines and keeps more of
+# the bus window (job cancellations, mandates) in view.
+MAX_EVENTS = 8
 MAX_AREAS = 15
-MAX_HISTORY = 2
+# MAX_HISTORY raised 2 -> 3 on 2026-12-02 (decider
+# information): the daemon already fetches the last 3
+# decisions; the renderer dropped the oldest. 3 costs one line
+# and is the model's whole cross-tick failure memory.
+MAX_HISTORY = 3
+# The Buildings section lists every building with its id; a
+# large fort has dozens, so the non-workshop / non-plot tail
+# is capped (workshops and farm plots are never capped — they
+# are the ids queue_job / set_farm_crop need).
+MAX_OTHER_BUILDINGS = 10
 
 # Sections that are never cut, in any order.
 NEVER_CUT = ("attention", "header", "status", "suggestion")
@@ -615,6 +634,33 @@ def _entities(state: dict[str, Any]) -> tuple[str, str]:
                               f"{len(hostiles)} hostiles")
 
 
+def _building_pos(b: dict[str, Any]) -> str:
+    """One building's position as "(x,y,z)": the centre when
+    the collect carries it, the footprint corner otherwise,
+    "(?)" when neither is readable — never a guessed tile."""
+    center = b.get("center")
+    if (isinstance(center, (list, tuple)) and len(center) == 3
+            and all(isinstance(v, int)
+                    and not isinstance(v, bool) for v in center)):
+        return f"({center[0]},{center[1]},{center[2]})"
+    x1, y1, z = b.get("x1"), b.get("y1"), b.get("z")
+    if all(isinstance(v, int) and not isinstance(v, bool)
+           for v in (x1, y1, z)):
+        return f"({x1},{y1},{z})"
+    return "(?)"
+
+
+def _building_state(b: dict[str, Any]) -> str:
+    """'built' / 'under construction' from construction_stage
+    (>= 2 is built — the live Carpenter's is 3, the fake's
+    completed build is 2; 0/1 is under construction), or ""
+    when the collect carries no stage (stockpiles have none)."""
+    stage = b.get("construction_stage")
+    if not isinstance(stage, int) or isinstance(stage, bool):
+        return ""
+    return "built" if stage >= 2 else "under construction"
+
+
 def _buildings(state: dict[str, Any]) -> tuple[str, str]:
     if "buildings" not in state:
         return ("Buildings: unavailable (section failed to collect).",
@@ -624,46 +670,126 @@ def _buildings(state: dict[str, Any]) -> tuple[str, str]:
     lst = buildings.get("list") or []
     if not summary and not lst:
         return "Buildings: none.", "0 buildings"
-    # Workshops by subtype with state AND id. The model must be
-    # able to tell a Carpenter's from a Still without spending a
-    # query turn: M1 ticks 1 and 4 burned idle ticks asking what
-    # the single existing building is, and by tick 6 three brewers
-    # were enabled without ever checking whether a Still existed.
-    # construction_stage >= 2 is built (the live Carpenter's is 3;
-    # the fake's completed build is 2); 0/1 is under construction.
-    # The Still is named explicitly when absent, so the model never
-    # has to guess whether brewing is possible. The id is carried
+    # The building MAP (decider information, 2026-12-02): every
+    # building the fort has, with the verified id, type, and
+    # location the model needs to act on it — and nothing
+    # invented. The old rendering listed workshops with ids but
+    # every other type as a bare count ("Stockpile x1"), so a
+    # farm plot's id never appeared anywhere in the observation
+    # and the model guessed #1-#4 for set_farm_crop (S1: #1 is
+    # a Stockpile, #2-#4 do not exist, the real plot is #10).
+    # Workshops and farm plots are never capped — they carry
+    # the ids queue_job / set_farm_crop need; the remaining
+    # types are capped at MAX_OTHER_BUILDINGS with a "+N more"
+    # line. The summary counts stay (a type can appear in the
+    # summary with no entries in the list — e.g. beds — and the
+    # count is still true). The Still and the Kitchen are named
+    # explicitly when absent, so the model never has to guess
+    # whether brewing or cooking is possible. The id is carried
     # because queue_job needs a building_id — M1 run #10 stalled
     # for three idle ticks ("I need the building ids for the
     # carpenter and still before I can queue bed-making or
     # brewing") because the list named the workshops but not
-    # their ids.
+    # their ids. (The old return joined its single line with a
+    # literal backslash-n — invisible with one line, wrong with
+    # several; the join here is a real newline.)
     workshops = [b for b in lst if b.get("type") == "Workshop"]
+    plots = [b for b in lst if b.get("type") == "FarmPlot"]
+    others = [b for b in lst
+              if b.get("type") not in ("Workshop", "FarmPlot")]
     parts: list[str] = []
     for b in workshops:
         sub = b.get("subtype") or "?"
-        stage = b.get("construction_stage")
-        state_txt = ("under construction"
-                     if isinstance(stage, int) and stage < 2
-                     else "built")
+        state_txt = _building_state(b)
         bid = b.get("id")
-        parts.append(f"{sub} #{bid} ({state_txt})"
-                     if isinstance(bid, int)
-                     else f"{sub} ({state_txt})")
+        label = f"{sub} #{bid}" if isinstance(bid, int) else sub
+        if state_txt:
+            label += f" ({state_txt})"
+        label += f" at {_building_pos(b)}"
+        parts.append(label)
     if not any(b.get("subtype") == "Still" for b in workshops):
         parts.append("Still: none")
-    # Other building types as counts (workshops are listed above,
-    # so the Workshop summary count is not repeated).
-    for e in [e for e in summary if e.get("type") != "Workshop"][:12]:
-        parts.append(f"{e.get('type')} x{e.get('count')}")
+    if not any(b.get("subtype") == "Kitchen" for b in workshops):
+        parts.append("Kitchen: none")
     lines = ["Buildings: " + ", ".join(parts) + "."]
+    # Farm plots: id, footprint, crop — the crop is what
+    # set_farm_crop needs to know (a fallow plot grows
+    # nothing; the wrong crop is a wasted season). The
+    # footprint (not just the centre) is the plot's extent.
+    plot_parts: list[str] = []
+    for b in plots:
+        bid = b.get("id")
+        label = (f"FarmPlot #{bid}"
+                 if isinstance(bid, int) else "FarmPlot")
+        state_txt = _building_state(b)
+        if state_txt:
+            label += f" ({state_txt})"
+        x1, y1, x2, y2, z = (b.get("x1"), b.get("y1"),
+                            b.get("x2"), b.get("y2"), b.get("z"))
+        if all(isinstance(v, int) and not isinstance(v, bool)
+               for v in (x1, y1, x2, y2, z)):
+            label += f" at ({x1},{y1},{z})-({x2},{y2},{z})"
+        else:
+            label += f" at {_building_pos(b)}"
+        crop = b.get("crop")
+        label += (f", crop: {crop}"
+                  if isinstance(crop, str) and crop
+                  else ", crop: fallow")
+        plot_parts.append(label)
+    if plot_parts:
+        lines.append("  Farm plots: " + ", ".join(plot_parts) + ".")
+    # Other building types with their ids and positions, capped.
+    other_parts: list[str] = []
+    for b in others[:MAX_OTHER_BUILDINGS]:
+        bid = b.get("id")
+        label = (f"{b.get('type') or '?'} #{bid}"
+                 if isinstance(bid, int)
+                 else f"{b.get('type') or '?'}")
+        label += f" at {_building_pos(b)}"
+        other_parts.append(label)
+    if other_parts:
+        tail = (f" ... and {len(others) - MAX_OTHER_BUILDINGS} "
+                f"more" if len(others) > MAX_OTHER_BUILDINGS
+                else "")
+        lines.append("  Other: " + ", ".join(other_parts)
+                     + tail + ".")
+    # Counts by type (workshops are listed above, so the
+    # Workshop summary count is not repeated).
+    count_parts = []
+    for e in [e for e in summary if e.get("type") != "Workshop"][:12]:
+        count_parts.append(f"{e.get('type')} x{e.get('count')}")
+    if count_parts:
+        lines.append("  Counts: " + ", ".join(count_parts) + ".")
     # The short form is what the diffed one-liner shows when the
     # section is unchanged ("buildings: unchanged (SHORT)"). It
-    # must carry the workshop subtypes, not just a count: M1 run
-    # #7 tick 6 regressed to asking "what the one existing building
-    # is" because the one-liner said only "1 buildings" and the
-    # model had lost the subtype.
-    return "\\n".join(lines), ", ".join(parts)
+    # must carry the workshop subtypes, the farm plot ids and
+    # their crops — not just a count: M1 run #7 tick 6 regressed
+    # to asking "what the one existing building is" because the
+    # one-liner said only "1 buildings" and the model had lost
+    # the subtype. Positions stay out of the short (the full
+    # text carries them on a changed tick).
+    short_parts: list[str] = []
+    for b in workshops:
+        sub = b.get("subtype") or "?"
+        state_txt = _building_state(b)
+        bid = b.get("id")
+        label = f"{sub} #{bid}" if isinstance(bid, int) else sub
+        if state_txt:
+            label += f" ({state_txt})"
+        short_parts.append(label)
+    if not any(b.get("subtype") == "Still" for b in workshops):
+        short_parts.append("Still: none")
+    if not any(b.get("subtype") == "Kitchen" for b in workshops):
+        short_parts.append("Kitchen: none")
+    for b in plots:
+        bid = b.get("id")
+        label = (f"FarmPlot #{bid}"
+                 if isinstance(bid, int) else "FarmPlot")
+        crop = b.get("crop")
+        label += (f" ({crop})"
+                  if isinstance(crop, str) and crop else " (fallow)")
+        short_parts.append(label)
+    return "\n".join(lines), ", ".join(short_parts)
 
 
 def _brewable_plants(stocks: dict[str, Any]) -> int:
@@ -828,6 +954,108 @@ def _work_queue_age(entry: dict[str, Any]) -> int:
             and age >= 0:
         return age
     return 0
+
+
+def _dig(dig_site: Optional[dict[str, Any]]) -> tuple[str, str]:
+    """The derived dig site (decider information, 2026-12-02):
+    what the harness will dig next — stage, stair, room box,
+    deep stage — in the model's own terms. The model never saw
+    this before: the snapshot had no dig section, so decision
+    416's designate_dig ("Clear a 3x3 area to prepare for a
+    farm plot") was a guess — the harness rewrote it to the
+    derived single down-stair at (92,94,54) and the model's
+    reason described work that never happened. The dig was
+    well-executed but not well-informed: the model said "dig"
+    and the harness chose the site, the box, and the mode.
+    With the site in view the model can judge whether digging
+    is the right move now, and what the dig will actually do.
+    None means no site has been derived (areas not cached yet,
+    or the site is exhausted) — then the model must not
+    propose a dig: the validator rejects a dig with no site.
+    The section is built from the daemon's cached site (the
+    previous tick's, the same convention as History) — the
+    stage only changes when digging progresses, so one tick of
+    staleness cannot mislead it. A malformed site degrades to
+    its reason string, never a raise."""
+    if not isinstance(dig_site, dict):
+        return ("Dig: no derived dig site — the harness has not "
+                "derived one (or the site is exhausted). Do not "
+                "propose a dig.", "no site")
+
+    def _pos3(value: Any) -> str | None:
+        if (isinstance(value, (list, tuple)) and len(value) == 3
+                and all(isinstance(v, int)
+                        and not isinstance(v, bool)
+                        for v in value)):
+            return f"({value[0]},{value[1]},{value[2]})"
+        return None
+
+    def _box6(value: Any) -> str | None:
+        if (isinstance(value, (list, tuple)) and len(value) == 6
+                and all(isinstance(v, int)
+                        and not isinstance(v, bool)
+                        for v in value)):
+            return (f"({value[0]}..{value[3]}, "
+                    f"{value[1]}..{value[4]}, z{value[2]})")
+        return None
+
+    stairs = _pos3(dig_site.get("stairs"))
+    room = _box6(dig_site.get("room"))
+    stage = dig_site.get("stage")
+    if dig_site.get("deep") is True:
+        deep_stage = dig_site.get("deep_stage")
+        deep_xy = dig_site.get("deep_xy")
+        xy = None
+        if (isinstance(deep_xy, (list, tuple))
+                and len(deep_xy) == 2):
+            xy = f"({deep_xy[0]},{deep_xy[1]})"
+        if deep_stage == "deep_room":
+            deep_room = _box6(dig_site.get("deep_room"))
+            what = (f"dig the deep room {deep_room}"
+                    if deep_room else "dig the deep room")
+            short = "deep room"
+        elif deep_stage == "deep_upstairs":
+            what = (f"up-stair at {xy} one level below the "
+                    f"deep room" if xy else "up-stair below "
+                    "the deep room")
+            short = "deep up-stair"
+        elif deep_stage == "deep_stairs":
+            what = (f"down-stair at {xy} into the stone below "
+                    f"the dug room" if xy else "down-stair "
+                    "into the stone below the dug room")
+            short = "deep down-stair"
+        else:
+            what = ("deep dig: the shallow room is dug out, "
+                    "digging for stone below it")
+            short = "deep (stage unknown)"
+        text = (f"Dig (deep): {what} — the shallow room is dug "
+                f"out, so the fort digs deeper for stone. "
+                f"To dig, propose designate_dig with no box or "
+                f"mode — the harness digs this site.")
+        return text, short
+    if stage == "upstairs":
+        below = None
+        if stairs is not None:
+            parts = stairs.strip("()").split(",")
+            below = f"({parts[0]},{parts[1]},{int(parts[2]) - 1})"
+        what = (f"up-stair at {below} below the dug down-stair"
+                if below else "up-stair below the dug down-stair")
+        short = "up-stair"
+    elif stage == "room":
+        what = (f"dig the room {room}"
+                if room else "dig the room below the stair")
+        short = "room"
+    else:
+        what = (f"down-stair at {stairs}"
+                if stairs else "down-stair on the surface")
+        short = "down-stair"
+    text = (f"Dig: {what} — the derived dig site. "
+            f"To dig, propose designate_dig with no box or "
+            f"mode — the harness digs this site.")
+    reason = dig_site.get("reason")
+    if isinstance(reason, str) and reason.strip():
+        text += f" ({reason.strip()})"
+    return text, short
 
 
 def _placement(placement: Optional[dict[str, Any]]
@@ -1268,6 +1496,28 @@ def _has_workshop(state: dict[str, Any], subtype: str) -> bool:
         for b in lst)
 
 
+def _workshop_id(state: dict[str, Any], subtype: str
+                 ) -> Optional[int]:
+    """The id of a workshop of the given subtype — a built one
+    first (queue_job cannot run on a workshop still under
+    construction), any one otherwise; None when there is none
+    or no id is readable. The live suggestion names the id so
+    the model can queue the job without guessing it."""
+    lst = (state.get("buildings") or {}).get("list") or []
+    found: Optional[int] = None
+    for b in lst:
+        if (b.get("type") == "Workshop"
+                and b.get("subtype") == subtype):
+            bid = b.get("id")
+            if not isinstance(bid, int) or isinstance(bid, bool):
+                continue
+            if found is None:
+                found = bid
+            if _building_state(b) == "built":
+                return bid
+    return found
+
+
 def _free_workshop_site(
         sites: Optional[dict[str, Any]]) -> Optional[tuple[int, int, int]]:
     """First probe-verified free workshop site, or None.
@@ -1285,13 +1535,16 @@ def _free_workshop_site(
 
 
 def _material_blocker_suggestion(
-        state: dict[str, Any], what: str) -> Optional[str]:
+        state: dict[str, Any], what: str, live: bool = False
+        ) -> Optional[str]:
     """The gathering fix as a suggestion, when the action ``what``
     ("brew" or "still") is blocked by a material shortage — so the
     suggestion never points at a job the fort cannot run. Returns
     None when the materials are covered (or unknown).
     General material awareness (2026-11-27): the model must know it
-    needs more materials BEFORE it acts, not after a failure."""
+    needs more materials BEFORE it acts, not after a failure.
+    ``live`` names the catalog action (queue_job) instead of the
+    composed task — the live loop cannot run tasks (G6)."""
     from . import materials as _materials_mod
     stocks = state.get("stocks")
     buildings = state.get("buildings")
@@ -1315,9 +1568,12 @@ def _material_blocker_suggestion(
             return None
         fixes = "; ".join(_materials_mod.format_shortage(s)
                           for s in shortages)
+        tail = ("Only then queue_job brew at the still."
+                if live else
+                "Only then run the brew task "
+                "(POST /v1/tasks/brew).")
         return (f"Suggested action: gather the brewing materials "
-                f"first — {fixes}. Only then run the brew task "
-                f"(POST /v1/tasks/brew).")
+                f"first — {fixes}. {tail}")
     if what == "still":
         shortages = _materials_mod.check_workshop(
             "still", stocks, buildings)
@@ -1339,25 +1595,31 @@ def _has_farm_plot(state: dict[str, Any]) -> bool:
 
 
 def _still_build_suggestion(
-        sites: Optional[dict[str, Any]]) -> str:
+        sites: Optional[dict[str, Any]], live: bool = False
+        ) -> str:
     """The still-build suggestion text (shared by the low-drink
     branch and the proactive fallback). Names a concrete free site
-    when one is known."""
+    when one is known. ``live`` names the catalog action
+    (queue_job) after the build instead of the composed task —
+    the live loop cannot run tasks (G6)."""
     site = _free_workshop_site(sites)
     at = (f" at {site[0]}, {site[1]}, {site[2]}"
           if site else "")
+    tail = ("Only then queue_job brew at the new still."
+            if live else "Only then run the brew task.")
     return ("Suggested action: NO STILL EXISTS, so "
             "brewing is impossible until you build one. "
             "Build a still FIRST: build_workshop "
             f"kind=still{at} (a probe-verified free 3x3 "
             "site). If the build reports 'site not free', "
             "gather the blocking plant or use the next "
-            "free site. Only then run the brew task.")
+            f"free site. {tail}")
 
 
 def suggest(state: dict[str, Any],
             attention_items: list[dict[str, Any]],
-            sites: Optional[dict[str, Any]] = None) -> Optional[str]:
+            sites: Optional[dict[str, Any]] = None,
+            live: bool = False) -> Optional[str]:
     """The ONE suggested action for the single most urgent problem.
 
     Names the exact tool + parameters + the reason in game terms.
@@ -1376,12 +1638,32 @@ def suggest(state: dict[str, Any],
     suggestion is to build a still. Without one the model stalls:
     M1 run #6, "the observation gives no free ground
     coordinates".
+
+    ``live`` is the live-loop variant (decider information,
+    2026-12-02): the suggestion names catalog actions
+    (queue_job brew/cook at the workshop's id, set_farm_crop
+    on the new plot) instead of the composed tasks, and never
+    names a query — the live loop can run neither (G6), and
+    the old text told the model to "run the brew task" on
+    every low-drink tick, which is exactly the proposal the
+    live validator then rejected. The M1 driver keeps the
+    task/POST text (live=False): its stall fallback parses
+    "run the X task" and its query route exists.
     """
     for item in attention_items or []:
         kind = item.get("kind")
         text = item.get("text", "")
         # A hostile is the most urgent problem: look at it first.
+        # Live play has no query route and no attack action, so
+        # the live text says what the harness itself does about
+        # it (the threat hold) instead of pointing at a query.
         if kind == "threat" and item.get("unit_id") is not None:
+            if live:
+                return (f"Suggested action: none for this — a "
+                        f"hostile is near ({text}). The harness "
+                        f"holds the game paused if it comes "
+                        f"within 5 tiles of a citizen, and there "
+                        f"is no attack action in the catalog.")
             return (f"Suggested action: query unit {item['unit_id']} "
                     f"to see what it is and where it is going — "
                     f"{text}")
@@ -1394,17 +1676,48 @@ def suggest(state: dict[str, Any],
         # itself, first, and only then the brew task.
         if "drink" in text.lower() or "thirst" in text.lower():
             if not _has_workshop(state, "Still"):
-                blocked = _material_blocker_suggestion(state, "still")
+                blocked = _material_blocker_suggestion(
+                    state, "still", live=live)
                 if blocked is not None:
                     return blocked
-                return _still_build_suggestion(sites)
-            blocked = _material_blocker_suggestion(state, "brew")
+                return _still_build_suggestion(sites, live=live)
+            blocked = _material_blocker_suggestion(
+                state, "brew", live=live)
             if blocked is not None:
                 return blocked
+            if live:
+                still_id = _workshop_id(state, "Still")
+                at = (f" at Still #{still_id}"
+                      if still_id is not None else " at the Still")
+                return (f"Suggested action: queue_job brew{at} — "
+                        f"the fort is short on drink and brewing "
+                        f"turns plants into drink.")
             return ("Suggested action: run the brew task "
                     "(POST /v1/tasks/brew) — the fort is short on "
                     "drink and brewing turns plants into drink.")
         if "food" in text.lower() or "hunger" in text.lower():
+            if live:
+                # Live: the cook needs a Kitchen to exist, and
+                # the suggestion must name its id — the old text
+                # pointed at the cook task with no kitchen check
+                # at all.
+                if not _has_workshop(state, "Kitchen"):
+                    site = _free_workshop_site(sites)
+                    at = (f" at {site[0]}, {site[1]}, {site[2]}"
+                          if site else "")
+                    return ("Suggested action: NO KITCHEN EXISTS, "
+                            "so cooking is impossible until you "
+                            "build one. Build a kitchen FIRST: "
+                            "build_workshop "
+                            f"kind=Kitchen{at} (a probe-verified "
+                            f"free 3x3 site). Only then queue_job "
+                            f"cook at the new kitchen.")
+                kitchen_id = _workshop_id(state, "Kitchen")
+                at = (f" at Kitchen #{kitchen_id}"
+                      if kitchen_id is not None
+                      else " at the Kitchen")
+                return (f"Suggested action: queue_job cook{at} — "
+                        f"the fort is short on food.")
             return ("Suggested action: run the cook task "
                     "(POST /v1/tasks/cook) — the fort is short on food.")
     # Proactive fallback: no attention item fired, but there is no
@@ -1419,10 +1732,11 @@ def suggest(state: dict[str, Any],
     if not _has_workshop(state, "Still"):
         drink = (state.get("stocks") or {}).get("drink_units")
         if isinstance(drink, int) and drink < 50:
-            blocked = _material_blocker_suggestion(state, "still")
+            blocked = _material_blocker_suggestion(
+                state, "still", live=live)
             if blocked is not None:
                 return blocked
-            return _still_build_suggestion(sites)
+            return _still_build_suggestion(sites, live=live)
     # Proactive brew: a still exists, but drink is finite and
     # falling, and no low-drink attention item fired (drink is
     # above the attention warn threshold of 20). Without this the
@@ -1437,9 +1751,18 @@ def suggest(state: dict[str, Any],
     if _has_workshop(state, "Still"):
         drink = (state.get("stocks") or {}).get("drink_units")
         if isinstance(drink, int) and drink < 50:
-            blocked = _material_blocker_suggestion(state, "brew")
+            blocked = _material_blocker_suggestion(
+                state, "brew", live=live)
             if blocked is not None:
                 return blocked
+            if live:
+                still_id = _workshop_id(state, "Still")
+                at = (f" at Still #{still_id}"
+                      if still_id is not None else " at the Still")
+                return (f"Suggested action: queue_job brew{at} — "
+                        f"the still is built and drink is finite; "
+                        f"brewing turns plants into drink before "
+                        f"the stock runs out.")
             return ("Suggested action: run the brew task "
                     "(POST /v1/tasks/brew) — the still is built "
                     "and drink is finite; brewing turns plants "
@@ -1465,6 +1788,16 @@ def suggest(state: dict[str, Any],
                     farm_site = (int(fs[0]), int(fs[1]), int(fs[2]))
             at = (f" at {farm_site[0]}, {farm_site[1]}, {farm_site[2]}"
                   if farm_site else "")
+            if live:
+                return ("Suggested action: NO FARM PLOT EXISTS, so the "
+                        "fort cannot grow its own food. Build a farm "
+                        "plot FIRST: build_farm_plot"
+                        f"{at} (3x3; the build verifies the site and "
+                        "names a verified alternative when it is not "
+                        "free). Then set_farm_crop on the new plot — "
+                        "pick a crop whose light matches the plot "
+                        "(the build result names it) and for which "
+                        "seeds are in stock.")
             return ("Suggested action: NO FARM PLOT EXISTS, so the "
                     "fort cannot grow its own food. Build a farm "
                     "plot FIRST: build_farm_plot"
@@ -1491,6 +1824,8 @@ def assemble(state: dict[str, Any],
              trading: Optional[dict[str, Any]] = None,
              loops: Optional[list[dict[str, Any]]] = None,
              ghosts: Optional[list[dict[str, Any]]] = None,
+             dig_site: Optional[dict[str, Any]] = None,
+             live: bool = False,
              accountant: Optional[TokenAccountant] = None
              ) -> dict[str, Any]:
     """Build the per-tick snapshot (text first, diff + index).
@@ -1515,6 +1850,13 @@ def assemble(state: dict[str, Any],
     (Planner.deferred_queue, throughput step E): the decisions
     the action cap held back, rendered as the compact per-domain
     Work queue section. None means no queue was on hand.
+    ``dig_site`` is the daemon's derived dig site (the cached
+    one, previous tick's — the same convention as History):
+    the Dig section renders it, or "no derived dig site"
+    when there is none. ``live`` is the live-loop variant:
+    the suggestion names catalog actions instead of composed
+    tasks and never names a query (G6) — the M1 driver keeps
+    live=False.
     """
     acct = accountant or TokenAccountant()
     status = state.get("status") or {}
@@ -1591,12 +1933,18 @@ def assemble(state: dict[str, Any],
     # the first compute) renders as uncomputed, never as no depot.
     trade_text, trade_short = _trade(state, trading)
 
+    # The dig site (decider information, 2026-12-02): the
+    # daemon's derived site, or "no derived dig site" when
+    # there is none. The model decides whether to dig from
+    # this, not from a guess.
+    dig_text, dig_short = _dig(dig_site)
+
     # The suggestion comes from the top attention item. The sites
     # (probe-verified free workshop sites, derived by the daemon)
     # give it a concrete build coordinate when it recommends a
     # still — without one the model stalls ("the observation gives
     # no free ground coordinates", M1 run #6).
-    suggestion = suggest(state, att_items, sites=sites)
+    suggestion = suggest(state, att_items, sites=sites, live=live)
 
     sections = [
         _section("header", header_text, header_short, 99),
@@ -1617,6 +1965,8 @@ def assemble(state: dict[str, Any],
                  cut=lambda: _entities_compact(state)),
         _section("buildings", buildings_text, buildings_short, 50,
                  cut=lambda: _buildings(state)[0].split("\n")[0]),
+        _section("dig", dig_text, dig_short, 50,
+                 cut=lambda: dig_text.split("\n")[0]),
         _section("jobs", jobs_text, jobs_short, 55,
                  cut=lambda: _jobs(state)[0].split("\n")[0]),
         _section("workqueue", work_queue_text, work_queue_short, 50,

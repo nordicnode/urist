@@ -19,12 +19,16 @@ needs that used to live in ``scripts/m1_driver.py``:
   changes the fallback contract.
 
 Budget (design §2.5, enforced here, never by the clients' retry
-policy): 15 s total per tick, first call 10 s, one parse retry at
-most, 5 s, sharing the budget. No transport retries inside an
-attempt — the clients' ``MAX_ATTEMPTS = 4`` / timeout-180 pattern
-is the diary's LP-18 stall pattern and must never run on the
-decision path, so the decider makes single-attempt HTTP calls
-(:func:`_chat_once`) instead of using ``chat_full``.
+policy): 30 s total per tick, first call 20 s, one parse retry at
+most, 10 s, sharing the budget — raised from 15/10/5 on
+2026-12-02 so a reasoning model (~20 s/call) fits instead of
+timing out every tick; qwen's p90 (3.52 s) is ~6x under the new
+first-call timeout, so its behaviour is unchanged. No transport
+retries inside an attempt — the clients' ``MAX_ATTEMPTS = 4`` /
+timeout-180 pattern is the diary's LP-18 stall pattern and must
+never run on the decision path, so the decider makes
+single-attempt HTTP calls (:func:`_chat_once`) instead of using
+``chat_full``.
 """
 
 from __future__ import annotations
@@ -49,6 +53,7 @@ from .planner import Decision
 from .stone_dig import DEEP_STAGES
 
 __all__ = [
+    "ACTION_DEFAULTS",
     "CATALOG_MAX_CHARS",
     "DIG_ACTIONS",
     "LIVE_PLAY_ADDENDUM",
@@ -144,8 +149,11 @@ LIVE_PLAY_ADDENDUM = """
 LIVE PLAY — you are playing the live fort, one decision per tick:
 - Reply with at most 2 actions. You may reply with zero actions if nothing needs doing.
 - Use ONLY the actions in the catalog below. Do NOT use "query" actions (you cannot query in live play — the observation already has what you need) and do NOT use "task:..." actions (use the catalog action directly, e.g. queue_job to brew).
-- Every action needs "priority" (1-5, 1 = act now), "domain" (threat, needs, nobles, production, expansion), and "goal_key" (a short stable slug like "drink:brew" — reuse the same goal_key when you repeat the same job).
-- For digging, name the dig action and nothing site-specific: the harness supplies the dig site from the fort itself. Do NOT pass "entrance", "allow_cavern", or "allow_new_entrance".
+- You MAY include "priority" (1-5, 1 = act now), "domain" (threat, needs, nobles, production, expansion), and "goal_key" (a short stable slug like "drink:brew" — reuse the same goal_key when you repeat the same job) on each action. If you omit them the harness derives them from the action itself, so do not guess them.
+- Build ONLY on a site listed in the Placement section of the observation. A site that is not listed is not verified — do not guess coordinates, and do not build on a tile a building, shrub, or dwarf already occupies. A failed build names a verified alternative: use it.
+- Building ids come ONLY from the Buildings section of the observation. NEVER guess a building id: a workshop, farm plot, or stockpile id you invent does not exist. queue_job needs a workshop id, set_farm_crop needs the farm plot's id.
+- For digging, propose designate_dig (or dig_to_completion) with no box, mode, or site of your own: the Dig section names the derived site the harness will dig, and the harness fills the box and mode from it. If the Dig section says there is no derived site, do NOT propose a dig. Do NOT pass "entrance", "allow_cavern", or "allow_new_entrance".
+- The catalog's examples show coordinates from ANOTHER fort (z=175) — they illustrate the FORMAT only. NEVER copy an example's coordinates: any box you propose (designate_chop, designate_gather) must use this fort's level, the z the Buildings, Placement, and Dig sections show.
 """
 
 
@@ -281,7 +289,9 @@ def parse_model_reply(text: str) -> tuple[str, list[dict]]:
 CATALOG_MAX_CHARS = 32000
 
 
-def compact_catalog_text(cat: dict[str, Any] | None = None
+def compact_catalog_text(cat: dict[str, Any] | None = None, *,
+                         include_tasks: bool = True,
+                         include_query_routes: bool = True
                          ) -> tuple[str, list[str]]:
     """The compact catalog text the model receives, plus the list
     of actions omitted for size (empty when the whole catalog
@@ -291,11 +301,44 @@ def compact_catalog_text(cat: dict[str, Any] | None = None
     and the result is verified as closed JSON before returning.
     Mutates the passed catalog dict (drops 'detail'), like the
     driver's old inline version; pass a fresh catalog() when the
-    original must survive."""
+    original must survive.
+
+    ``include_tasks`` / ``include_query_routes`` scope the
+    catalog to the consumer. The M1 driver needs both (the
+    composed tasks are its preferred route and queries are its
+    detail channel); the LIVE loop can run neither — its
+    execute loop runs catalog actions through act(), and a
+    model that sees task:* proposes them, every proposal is
+    rejected, and the whole tick falls back to rule (G6: 12
+    rule rows over decisions 390-394 and 401-407). The live
+    decider therefore passes both False. The exclusion is
+    live-scoped only: the driver's catalog is byte-identical
+    to before. Dropping the tasks also drops the catalog
+    note's "Prefer a composed task" line and the how_to_call
+    task paragraph — a live catalog must not tell the model
+    to prefer a route that does not exist for it."""
     if cat is None:
         cat = catalog()
     for a in cat.get("actions", []):
         a.pop("detail", None)
+    if not include_tasks:
+        cat.pop("tasks", None)
+        cat["note"] = (
+            "This catalog is built from the harness code itself "
+            "(parameter names, types and defaults are the real "
+            "ones). If a parameter's legal values are listed in "
+            "'constraints', use exactly those. Use the catalog "
+            "action directly for every goal — there are no "
+            "composed tasks in live play.")
+        cat["how_to_call"] = (
+            "POST /v1/actions/<name> with a JSON body of the "
+            "parameters (the 'client' parameter is not yours — "
+            "the harness supplies it). Every action returns "
+            "{ok, reason, error_kind, fix, before, after, "
+            "took_ms}. A failed action carries 'fix': the "
+            "corrective action + what it needs.")
+    if not include_query_routes:
+        cat.pop("query_routes", None)
     text = json.dumps(cat, separators=(",", ":"))
     omitted: list[str] = []
     actions = cat.get("actions", [])
@@ -329,6 +372,98 @@ DECISION_DOMAINS = ("threat", "needs", "nobles", "production",
 _DOMAIN_RANK = {"threat": 0, "needs": 1, "production": 2,
                 "nobles": 3, "expansion": 4}
 
+#: Priority / domain per action, derived in code when the model
+#: omits them — the demand failed, measured live: 30
+#: ``model_validation`` events on the S1 flip, every one a model
+#: that did not supply priority/domain despite the prompt
+#: demanding them. Asking again in different words is not a fix;
+#: derivation is deterministic. Each row is the rule engine's own
+#: (priority, domain) for that action, censused from
+#: planner.decide() + survival.py (2026-12-02): queue_job is
+#: (1, needs) x5 / (3, needs) x2 for brew/cook and (4,
+#: production) for the rest; build_workshop is (1, needs) x2 /
+#: (2, needs) for a Still and (4, production) for the rest;
+#: build_farm_plot and dig_to_completion are (5, expansion) x3;
+#: set_farm_crop is (2, needs) (LP-2); designate_gather is
+#: (1, needs) x3 / (2, needs) / (3, needs) x2; labor_toggle is
+#: (2, needs) x2; set_kitchen_exclusion is (2, needs) /
+#: (3, needs) x2; suspend/resume_job are (1-2, needs);
+#: build_furniture is (4, production); build_depot is
+#: (5, needs); create_stockpile is (5, expansion). Actions the
+#: rule engine never emits (chop, traps, levers, manager orders,
+#: deconstruct, zones, item-forbid) take the domain their purpose
+#: implies at the mid priority — the test pins every ACTIONS
+#: name to a row, so a new action without a row fails loudly
+#: instead of silently falling back to 3/production. A model
+#: that DOES supply a valid priority/domain keeps its own
+#: values; derivation only fills what it did not give.
+ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
+    # queue_job's row is the routine default; the survival
+    # jobs (brew/cook) refine to (needs, 2) in
+    # _derive_priority_domain below.
+    "queue_job": ("production", 3),
+    "designate_gather": ("needs", 2),
+    "designate_chop": ("production", 4),
+    "designate_dig": ("expansion", 5),
+    "dig_to_completion": ("expansion", 5),
+    "build_workshop": ("production", 4),
+    "build_farm_plot": ("expansion", 5),
+    "set_farm_crop": ("needs", 2),
+    "set_kitchen_exclusion": ("needs", 3),
+    "labor_toggle": ("needs", 2),
+    "suspend_job": ("needs", 2),
+    "resume_job": ("needs", 2),
+    "build_furniture": ("production", 4),
+    "build_depot": ("needs", 5),
+    "build_trap": ("threat", 3),
+    "build_lever": ("threat", 3),
+    "pull_lever": ("threat", 3),
+    "link_lever": ("threat", 3),
+    "manager_order_create": ("production", 4),
+    "manager_order_remove": ("production", 4),
+    "set_item_forbidden": ("needs", 2),
+    "deconstruct_building": ("production", 4),
+    "create_stockpile": ("expansion", 5),
+    "create_zone": ("expansion", 5),
+}
+
+#: queue_job jobs that are survival (drink/food) rather than
+#: routine production — the derivation refines by job, not just
+#: by action: brew/cook are (needs, 2), everything else takes
+#: the table's (production, 3). The job names are JOB_SPECS
+#: keys, the same values the catalog lists.
+_SURVIVAL_JOBS = frozenset({"brew", "cook"})
+
+#: build_workshop kinds that are survival (a Still is drink
+#: supply) rather than routine production — the derivation
+#: refines by kind: Still is (needs, 2), the rest take the
+#: table's (production, 4).
+_SURVIVAL_WORKSHOPS = frozenset({"Still"})
+
+
+def _derive_priority_domain(name: str, kwargs: dict[str, Any]
+                            ) -> tuple[str, int]:
+    """The (domain, priority) for one action, from the table
+    above, refined by the kwargs the model itself supplied:
+    queue_job brew/cook and a Still build are survival, the
+    rest are routine. An action with no row degrades to the
+    old neutral default (production, 3) instead of raising —
+    a new action must not kill every model tick until its row
+    lands; the test pins every ACTIONS name to a row, so the
+    gap fails loudly in CI, not live."""
+    row = ACTION_DEFAULTS.get(name)
+    if row is None:
+        return "production", 3
+    domain, priority = row
+    if name == "queue_job" and kwargs.get("job") in _SURVIVAL_JOBS:
+        return "needs", 2
+    if name == "queue_job":
+        return "production", 3
+    if (name == "build_workshop"
+            and kwargs.get("kind") in _SURVIVAL_WORKSHOPS):
+        return "needs", 2
+    return domain, priority
+
 #: Dig actions: the site (box, mode, entrance) always comes from
 #: the daemon's derived dig site, never from the model.
 DIG_ACTIONS = ("dig_to_completion", "designate_dig")
@@ -357,6 +492,74 @@ def _ints(value: Any, length: int) -> tuple[int, ...] | None:
            for v in value):
         return None
     return tuple(value)
+
+
+#: (action, id kwarg, required building type or None for
+#: "any type, must exist") for the building-id check in
+#: _validate. pull_lever's lever and link_lever's lever end
+#: must be Traps; the target end of a link must only exist
+#: (Door, Floodgate, Hatch, Grate, Bars, Bridge, Support,
+#: Cage, GearAssembly, or a trap).
+_BUILDING_ID_CHECKS: dict[str, list[tuple[str, str | None]]] = {
+    "queue_job": [("building_id", "Workshop")],
+    "set_farm_crop": [("building_id", "FarmPlot")],
+    "deconstruct_building": [("building_id", None)],
+    "pull_lever": [("lever_id", "Trap")],
+    "link_lever": [("lever_id", "Trap"), ("target_id", None)],
+}
+
+
+def _building_by_id(buildings: Any) -> dict[int, dict[str, Any]] \
+        | None:
+    """id -> building entry from the state's buildings section,
+    or None when the section is missing / malformed — the id
+    check is then skipped, never a rejection on unreadable
+    state. The section is the same collect the snapshot was
+    assembled from, so an id the prompt showed is in it."""
+    if not isinstance(buildings, dict):
+        return None
+    lst = buildings.get("list")
+    if not isinstance(lst, list):
+        return None
+    out: dict[int, dict[str, Any]] = {}
+    for b in lst:
+        if not isinstance(b, dict):
+            continue
+        bid = b.get("id")
+        if isinstance(bid, int) and not isinstance(bid, bool):
+            out[bid] = b
+    return out
+
+
+def _bad_building_id(name: str, kwargs: dict[str, Any],
+                     buildings: Any) -> str | None:
+    """Why a model action's building id is unusable, or None
+    when it checks out. The action takes no building id, the
+    id is not an int, the id does not exist, or the building
+    is the wrong type for the action (a FarmPlot id on
+    queue_job, a Stockpile id on set_farm_crop — the S1
+    failure, where #1 is a Stockpile and #2-#4 do not exist
+    while the real plot is #10)."""
+    checks = _BUILDING_ID_CHECKS.get(name)
+    if not checks:
+        return None
+    by_id = _building_by_id(buildings)
+    if by_id is None:
+        return None
+    for key, want in checks:
+        bid = kwargs.get(key)
+        if (not isinstance(bid, int)
+                or isinstance(bid, bool)):
+            return (f"{key} {bid!r} is not a building id — use "
+                    f"an id from the snapshot's Buildings section")
+        entry = by_id.get(bid)
+        if entry is None:
+            return (f"no building #{bid} exists — use an id "
+                    f"from the snapshot's Buildings section")
+        if want is not None and entry.get("type") != want:
+            return (f"building #{bid} is a "
+                    f"{entry.get('type') or '?'}, not a {want}")
+    return None
 
 
 class ModelCallError(Exception):
@@ -542,13 +745,27 @@ class ModelDecider:
     seam for the breaker / provider-switch timing.
     """
 
-    #: Total budget per tick (design §2.5): the whole attempt,
-    #: first call + parse retry, must fit inside it.
-    TOTAL_BUDGET_S = 15.0
-    #: First-call timeout: ~3x qwen's measured p90 (3.52 s).
-    FIRST_CALL_TIMEOUT_S = 10.0
+    #: Total budget per tick (design §2.5, raised 2026-12-02
+    #: for reasoning models): the whole attempt, first call +
+    #: parse retry, must fit inside it. 15 s was sized for
+    #: qwen's speed (p90 3.52 s, first live point 3.19 s); a
+    #: reasoning model at ~20 s/call timed out on every tick
+    #: under it and opened the breaker, so the live loop could
+    #: never run one. 30 s fits a ~20 s reasoning call with a
+    #: 10 s parse retry inside it, and the live tick wall is
+    #: already 63-116 s, so a 30 s worst-case call does not
+    #: break tick completion — the tick completes, just slower.
+    #: The fallback contract itself is untouched: one parse
+    #: retry, no transport retries, breaker / 429 / 401 as §2.5.
+    #: Worst case a timed-out tick now costs 20 s instead of
+    #: 10 s before the rule fallback; a healthy qwen tick
+    #: costs nothing extra (calls return in ~3 s).
+    TOTAL_BUDGET_S = 30.0
+    #: First-call timeout: ~6x qwen's measured p90 (3.52 s),
+    #: and room for a ~20 s reasoning call.
+    FIRST_CALL_TIMEOUT_S = 20.0
     #: Parse-retry timeout, sharing the total budget.
-    PARSE_RETRY_TIMEOUT_S = 5.0
+    PARSE_RETRY_TIMEOUT_S = 10.0
     #: Consecutive transport failures that open the breaker.
     TRANSPORT_BREAKER_STRIKES = 3
     #: How long the breaker holds the model off (then one probe).
@@ -583,9 +800,15 @@ class ModelDecider:
 
     def _catalog(self) -> tuple[str, list[str]]:
         """The compact catalog text + omitted list, built once
-        and cached (the catalog is static per code version)."""
+        and cached (the catalog is static per code version).
+        Live-scoped (G6): no composed tasks, no query routes —
+        the live execute loop can run neither, and a model that
+        sees them proposes them. The M1 driver builds its own
+        catalog from compact_catalog_text() with the defaults,
+        so its task:* / query routes are untouched."""
         if self._catalog_text is None:
-            text, omitted = compact_catalog_text()
+            text, omitted = compact_catalog_text(
+                include_tasks=False, include_query_routes=False)
             self._catalog_text = text
             self._catalog_omitted = omitted
         return self._catalog_text, self._catalog_omitted or []
@@ -926,9 +1149,12 @@ class ModelDecider:
                   dig_site: dict[str, Any] | None,
                   buildings: Any) -> list[Decision]:
         """Parsed model actions into Decision objects. Unknown
-        actions, unknown / missing kwargs, and dig actions with
-        no site are dropped with a model_action_rejected event;
-        priority / domain / goal_key are validated with defaults.
+        actions, unknown / missing kwargs, dig actions with no
+        site, and building ids that do not exist (or are the
+        wrong type for the action) are dropped with a
+        model_action_rejected event; priority / domain are
+        kept when valid and derived in code when absent
+        (ACTION_DEFAULTS), goal_key is derived when absent.
         The live execute loop calls act() directly, so a bad
         action name or kwarg here would kill the tick — the
         validator is the gate that keeps untrusted model output
@@ -995,24 +1221,52 @@ class ModelDecider:
                     f"{', '.join(missing)}",
                     tick)
                 continue
+            # Building ids come from the snapshot's building map
+            # (assembler._buildings), never from the model
+            # guessing: a queue_job on a FarmPlot, a
+            # set_farm_crop on a Stockpile, or any id that does
+            # not exist at all is rejected here with the reason,
+            # instead of failing inside act() (S1: set_farm_crop
+            # on #1-#4, where #1 is a Stockpile and #2-#4 do not
+            # exist, while the real plot is #10). The check reads
+            # the same collect the snapshot was assembled from,
+            # so an id the prompt showed is in the list; a
+            # missing / malformed buildings state skips the
+            # check and the action layer is the backstop.
+            bad_id = _bad_building_id(name, kwargs, buildings)
+            if bad_id is not None:
+                self._reject(name, bad_id, tick)
+                continue
+            # Priority / domain are DERIVED in code when the
+            # model omits them (ACTION_DEFAULTS, from the rule
+            # engine's own census) — the prompt's demand was
+            # measured live to fail (30 model_validation events,
+            # S1 flip) and is no longer made. A valid supplied
+            # value is kept; a supplied-but-invalid one is
+            # derived too, and only that case journals a
+            # model_validation note — an absent field is the
+            # designed path now, not a validation event.
+            derived_domain, derived_priority = \
+                _derive_priority_domain(name, kwargs)
             priority = raw.get("priority")
-            if (not isinstance(priority, int)
-                    or isinstance(priority, bool)
-                    or not 1 <= priority <= 5):
-                self._note(
-                    f"priority {priority!r} for {name} invalid, "
-                    f"default 3", tick)
-                priority = 3
+            if (isinstance(priority, int)
+                    and not isinstance(priority, bool)
+                    and 1 <= priority <= 5):
+                pass
+            else:
+                if "priority" in raw:
+                    self._note(
+                        f"priority {priority!r} for {name} "
+                        f"invalid, derived {derived_priority}",
+                        tick)
+                priority = derived_priority
             domain = raw.get("domain")
             if domain not in DECISION_DOMAINS:
-                # No catalog domain exists to default to (the
-                # catalog carries no domain per action — design
-                # §2.1's "action's catalog domain" is not a real
-                # field), so the neutral default is production.
-                self._note(
-                    f"domain {domain!r} for {name} invalid, "
-                    f"default production", tick)
-                domain = "production"
+                if "domain" in raw:
+                    self._note(
+                        f"domain {domain!r} for {name} invalid, "
+                        f"derived {derived_domain}", tick)
+                domain = derived_domain
             goal_key = raw.get("goal_key")
             if (not isinstance(goal_key, str)
                     or not goal_key.strip()):

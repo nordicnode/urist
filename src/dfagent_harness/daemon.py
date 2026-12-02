@@ -849,6 +849,16 @@ class Daemon:
         # /v1/sites route derive on demand when it is missing.
         self._placement_cache: Optional[dict[str, Any]] = None
         self._placement_cache_at = 0.0
+        # The derived sites dict (workshop/bed/farm/stockpile
+        # sites, from _derive_sites on each planner tick): the
+        # snapshot's suggestion reads it for a concrete build
+        # coordinate. None until the first derivation; the
+        # snapshot renders no site until then, never a guessed
+        # one. (Initialized here, not only on first assignment
+        # in _planner_tick: _record_snapshot reads it before
+        # _derive_sites runs on tick 1.)
+        self._sites_cache: Optional[dict[str, Any]] = None
+        self._sites_cache_at = 0.0
         # The derived dig site (digging.derive_dig_site), cached by
         # _derive_dig_site on each planner tick: the planned
         # entrance, for the §7.2 new-surface gate. The HTTP route
@@ -2892,6 +2902,24 @@ class Daemon:
                     _decisions = None
             _recent = getattr(self, "_recent_events", None)
             _events = list(_recent) if _recent else None
+            # Decider information (2026-12-02): the live snapshot
+            # used to assemble WITHOUT placement, sites, or the
+            # dig site — the HTTP route passed them, the daemon
+            # did not, so the live model saw "Placement:
+            # unavailable" on every tick, the still-build
+            # suggestion had no coordinate, and the model guessed
+            # build tiles (the wagon tile, stale occupancy, the
+            # FarmPlot #10 overlap) and digs it could not see.
+            # The caches below are the previous tick's (this
+            # snapshot is recorded before planner.tick runs, the
+            # same convention as History and the Work queue):
+            # placement is refreshed every tick by _derive_sites
+            # and the dig site only changes when digging
+            # progresses, so one tick of staleness cannot
+            # mislead — and every build action re-verifies its
+            # site at build time anyway. live=True makes the
+            # suggestion name catalog actions (queue_job) instead
+            # of the composed tasks the live loop cannot run (G6).
             snap = assemble(state, store=self.store,
                             detector=detector, areas=areas,
                             survey=survey_data,
@@ -2899,7 +2927,11 @@ class Daemon:
                             loops=loops, surface_z=surface_z,
                             ghosts=self._ghosts_cache,
                             decisions=_decisions, events=_events,
-                            deferred=deferred)
+                            deferred=deferred,
+                            placement=self._placement_cache,
+                            sites=self._sites_cache,
+                            dig_site=self._dig_site,
+                            live=True)
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
                                    f"assemble failed: {exc}")

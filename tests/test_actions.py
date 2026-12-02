@@ -972,6 +972,106 @@ class TestDig(unittest.TestCase):
             "forbidden": 1})
         self.assertEqual(r.error_kind, "timeout")
 
+    def test_dig_to_completion_cancelled_job_is_not_a_slow_claim(self):
+        # G3 (S1, live 2026-12-02): Fikod claimed Carve Downward
+        # Staircase job 107 at (95, 95, 55) and the game cancelled
+        # it ("Inappropriate dig square" — the wagon stands on the
+        # tile). The job vanishes between claim polls with its
+        # designation gone and the terrain unchanged: that triple
+        # is a cancel, not a slow claim, so the reason carries the
+        # cancel marker and NEITHER claim-watch phrase — the
+        # planner blocks a cancelled site and never blocks a slow
+        # claim, and the two must not be confused. Census is the
+        # live decision-19 shape: 2 picks in play, 0 on the ground,
+        # 1 held by a citizen, 0 forbidden (pick 6785 held by
+        # Fikod, 6698 loose at the site but not on_ground-flagged).
+        from dfagent_harness import digging
+        self.game.jobs.append(
+            {"id": 107, "type": "CarveDownwardStaircase",
+             "pos": [95, 95, 55], "suspend": False})
+        # The real game drops a cancelled job from world.jobs.list
+        # on a tick; the fake drops pending removals on unpause.
+        self.game.pending_removal_ids = {107}
+        self.game.picks = [
+            {"id": 6785, "subtype": 7, "in_play": True,
+             "forbid": False, "on_ground": False,
+             "holder_citizen": True},
+            {"id": 6698, "subtype": 7, "in_play": True,
+             "forbid": False, "on_ground": False,
+             "holder_citizen": False},
+        ]
+        box = (95, 95, 55, 95, 95, 55)
+        # The live decision-19 verify text: designation gone,
+        # terrain unchanged.
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(
+                    digging, "verify_dig",
+                    return_value={"complete": False,
+                                  "designations_left": 0,
+                                  "terrain_ok": False,
+                                  "reason": "box [95, 95, 55, 95, 95, "
+                                  "55] down-stair: designation gone "
+                                  "but terrain unchanged — (x95, y95, "
+                                  "z55) still floor, want passage"}):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="down-stair",
+                            job_timeout=1.0, claim_timeout=0.5,
+                            complete_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertIn(digging.DIG_CANCELLED_REASON, r.reason)
+        self.assertIn("107", r.reason)
+        self.assertNotIn(digging.PICK_HELD_UNCLAIMED_REASON, r.reason)
+        self.assertNotIn(digging.NO_PICK_CLAIM_REASON, r.reason)
+        self.assertNotIn("was not claimed by any miner", r.reason)
+        self.assertIn("picks in play: 2", r.reason)
+        self.assertIn("on the ground: 0", r.reason)
+        self.assertIn("held by a citizen: 1", r.reason)
+        self.assertEqual(r.detail["picks"], {
+            "in_play": 2, "on_ground": 0, "held_by_citizen": 1,
+            "forbidden": 0})
+        self.assertTrue(r.detail["cancelled"])
+        self.assertEqual(r.error_kind, "timeout")
+        # Well inside the completion timeout: the completion wait
+        # never ran.
+        self.assertLess(r.took_ms, 10000)
+
+    def test_dig_to_completion_job_gone_designation_set_is_not_a_cancel(
+            self):
+        # Control on the cancel triple: the job vanished between
+        # claim polls but the designation is STILL set — the game
+        # did not cancel it (the job may respawn, or the read
+        # raced), so this reads as unclaimed, not cancelled.
+        from dfagent_harness import digging
+        self.game.jobs.append(
+            {"id": 107, "type": "CarveDownwardStaircase",
+             "pos": [95, 95, 55], "suspend": False})
+        self.game.pending_removal_ids = {107}
+        self.game.picks = [
+            {"id": 6785, "subtype": 7, "in_play": True,
+             "forbid": False, "on_ground": False,
+             "holder_citizen": True},
+        ]
+        box = (95, 95, 55, 95, 95, 55)
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(
+                    digging, "verify_dig",
+                    return_value={"complete": False,
+                                  "designations_left": 1,
+                                  "terrain_ok": False,
+                                  "reason": "1 designation(s) "
+                                  "still set"}):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="down-stair",
+                            job_timeout=1.0, claim_timeout=0.5,
+                            complete_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertNotIn(digging.DIG_CANCELLED_REASON, r.reason)
+        self.assertIn(digging.PICK_HELD_UNCLAIMED_REASON, r.reason)
+
     def test_dig_to_completion_job_vanishes_but_dig_completes(self):
         # The job disappeared between claim polls (a fast dwarf
         # finished the 1-tile stair inside the claim window): the

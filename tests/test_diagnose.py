@@ -117,6 +117,23 @@ class TestDiagnoseOffline(unittest.TestCase):
         self.assertIsNotNone(fix)
         self.assertIn("different site", fix)
 
+    def test_dig_cancelled_names_a_new_site(self):
+        # G3 (S1, live 2026-12-02): the game cancelled the claimed
+        # dig (job 107, wagon on the tile) — the site is wrong, not
+        # the miner, so the fix is a different site, never a retry
+        # of the same tile.
+        fix = diagnose.diagnose_failure(
+            "dig_to_completion",
+            "Dig job 107 was cancelled by the game: job and "
+            "designation both gone, terrain unchanged — box "
+            "[95, 95, 55, 95, 95, 55] down-stair: designation gone "
+            "but terrain unchanged",
+            "timeout", STATE)
+        self.assertIsNotNone(fix)
+        self.assertIn("different site", fix)
+        self.assertIn("derive_dig_site", fix)
+        self.assertIn("Do not re-designate", fix)
+
     def test_unknown_cause_is_none(self):
         self.assertIsNone(diagnose.diagnose_failure(
             "brew", "something completely unexpected happened",

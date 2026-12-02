@@ -801,6 +801,35 @@ def designate_dig(client: DFHackClient, box: tuple[int, ...],
                 "set": out.get("set"), "cleared": out.get("cleared")})
 
 
+def _pick_census(client: DFHackClient,
+                 timeout: float) -> Optional[dict[str, int]]:
+    """The live pick census, or None when the probe fails — a
+    failed census is "unknown", never zeros (the reason must not
+    claim "picks in play: 0" when the probe errored). Shared by
+    the claim watch's two failure branches (cancelled / unclaimed)
+    so the two cannot drift apart."""
+    from . import digging
+    try:
+        probe = _run_helper(client, "probe_picks.lua",
+                            {"pick_subtype": digging.PICK_SUBTYPE},
+                            timeout=timeout)
+        return digging.pick_census(probe.get("weapons"))
+    except Exception:  # noqa: BLE001 - a failed census is
+        # "unknown", never a reason to keep waiting
+        return None
+
+
+def _census_text(census: Optional[dict[str, int]]) -> str:
+    """The pick census as a reason suffix, or "(pick census
+    unavailable)" — a failed census is "unknown", never zeros."""
+    if census is None:
+        return "(pick census unavailable)"
+    return (f"(picks in play: {census['in_play']}, on the "
+            f"ground: {census['on_ground']}, held by a "
+            f"citizen: {census['held_by_citizen']}, "
+            f"forbidden: {census['forbidden']})")
+
+
 def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                       mode: str = "dig",
                       job_timeout: float = DEFAULT_JOB_TIMEOUT,
@@ -810,7 +839,8 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                       surface_z: Optional[int] = None,
                       entrance: Optional[Any] = None,
                       allow_new_entrance: bool = False,
-                      allow_cavern: bool = False) -> ActionResult:
+                      allow_cavern: bool = False,
+                      buildings: Optional[Any] = None) -> ActionResult:
     """The end-to-end dig loop (the digging gap): check the site,
     designate, wait for a Dig job to spawn, wait for the dig to
     complete (designation gone AND terrain changed).
@@ -842,7 +872,14 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
     action fails fast with a RECOGNIZED reason (the pick census
     rides in the detail) instead of burning the full completion
     wait. The planner's _cause_still_holds recognises that reason
-    and unblocks the dig when a miner holds a pick again.
+    and unblocks the dig when a miner holds a pick again. A job the
+    game CANCELS after the claim is a different failure (G3,
+    2026-12-02, S1): the job and its designation are both gone
+    while the terrain is unchanged — a never-claimed job keeps
+    both, so that triple is the cancel signature, not a slow claim.
+    The reason then says so (digging.DIG_CANCELLED_REASON) instead
+    of blaming a slow claim, and the planner blocks the site while
+    a building overlaps it instead of retrying it forever.
     """
     from . import digging
     started = time.monotonic()
@@ -862,7 +899,8 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                                   surface_z=surface_z,
                                   entrance=entrance,
                                   allow_new_entrance=allow_new_entrance,
-                                  allow_cavern=allow_cavern)
+                                  allow_cavern=allow_cavern,
+                                  buildings=buildings)
     if not check["ok"]:
         raise _Fail("precondition",
                     f"dig site refused: {check['reason']}")
@@ -950,30 +988,49 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
         for j in cur.get("jobs") or []:
             if j.get("id") == job.get("id"):
                 return j if j.get("worker") is not None else None
-        # The job is gone: it may have completed between polls.
+        # The job is gone: it may have completed between polls —
+        # or the game may have cancelled it (G3: a claimed dig the
+        # game cancels takes the job AND its designation with it
+        # while the terrain stays unchanged; a job nobody claimed
+        # keeps both). The triple — job gone, designation gone,
+        # terrain unchanged — is the cancel signature.
         v = digging.verify_dig(client, box, mode)
-        return {"completed": v} if v["complete"] else None
+        if v["complete"]:
+            return {"completed": v}
+        if v["designations_left"] == 0:
+            return {"cancelled": v}
+        return None
 
     claimed = _wait_for_paused(client, _claimed, claim_timeout)
     took_ms = round((time.monotonic() - started) * 1000)
+    if isinstance(claimed, dict) and claimed.get("cancelled") is not None:
+        # G3 (S1, 2026-12-02): the game cancelled the claimed dig
+        # — this is NOT a slow claim, so the reason must not carry
+        # either claim-watch phrase (the planner blocks a cancelled
+        # site while a building overlaps it, and never blocks a
+        # slow claim). The pick census still rides along: a cancel
+        # with no pick held is a different fort state than a cancel
+        # with one held, and the detail says which.
+        cancelled = claimed["cancelled"]
+        census = _pick_census(client, timeout)
+        return ActionResult(
+            ok=False, action="dig_to_completion",
+            before={"dig_total": _dig_before},
+            after={"dig_total": _dig_after},
+            reason=(f"Dig job {job.get('id')} was "
+                    f"{digging.DIG_CANCELLED_REASON}: job and "
+                    f"designation both gone, terrain unchanged — "
+                    f"{cancelled['reason']} "
+                    f"{_census_text(census)}"),
+            error_kind="timeout", took_ms=took_ms,
+            detail={"box": list(box), "mode": mode,
+                    "job": job, "verify": cancelled, "picks": census,
+                    "cancelled": True})
     if claimed is None:
         # A failed census is "unknown", never zeros: the reason
         # must not claim "picks in play: 0" when the probe errored.
-        census = None
-        try:
-            probe = _run_helper(client, "probe_picks.lua",
-                                {"pick_subtype": digging.PICK_SUBTYPE},
-                                timeout=timeout)
-            census = digging.pick_census(probe.get("weapons"))
-        except Exception:  # noqa: BLE001 - a failed census is
-            # "unknown", never a reason to keep waiting
-            pass
-        census_txt = (
-            f"(picks in play: {census['in_play']}, on the "
-            f"ground: {census['on_ground']}, held by a "
-            f"citizen: {census['held_by_citizen']}, "
-            f"forbidden: {census['forbidden']})"
-            if census is not None else "(pick census unavailable)")
+        census = _pick_census(client, timeout)
+        census_txt = _census_text(census)
         cur = digging.verify_dig(client, box, mode)
         # Which reason the failure carries depends on the census:
         # "no miner holds a pick" is only true when no citizen
@@ -3585,6 +3642,16 @@ def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
     # it (dig_to_completion). The HTTP route sets it from the
     # daemon's cached dig site, overriding any model value.
     entrance = kwargs.pop("entrance", None)
+    # The state's buildings list (G3): the dig site check refuses
+    # a tile a building stands on, and the planner supplies it
+    # from the tick state. Forwarded only to the actions that
+    # accept it (dig_to_completion) — a stray value on any other
+    # action would raise TypeError instead of running. The HTTP
+    # route does NOT set it (the poller's last_state is lite, no
+    # buildings) — a model-driven dig runs the check without
+    # building data, and the claim watch still reports a game
+    # cancel as one (the backstop, not the pre-check).
+    buildings = kwargs.pop("buildings", None)
     import inspect
     _extra: dict[str, Any] = {}
     _sig = inspect.signature(fn)
@@ -3594,6 +3661,8 @@ def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
         _extra["from_pos"] = from_pos
     if "entrance" in _sig.parameters:
         _extra["entrance"] = entrance
+    if "buildings" in _sig.parameters:
+        _extra["buildings"] = buildings
     started = time.monotonic()
     # Read safety (world-model design §8): the whole action runs
     # under the pause-before-read gate. The action's read-backs

@@ -2833,6 +2833,37 @@ class DigSiteTests(unittest.TestCase):
             self.assertIsNone(daemon._derive_dig_site(self._state()))
             self._close(daemon)
 
+    def test_stair_moves_off_the_wagon_tile(self):
+        # G3 (S1, live 2026-12-02): the fort centre is the wagon
+        # tile — deriving it retries a doomed dig forever. With
+        # the wagon in the state's buildings the stair goes on the
+        # nearest building-free tile instead. Areas bbox 0..192
+        # centres the fort at (96, 96); the wagon covers
+        # 94..96 x 94..96, so ring 1's free tiles (97, 96) and
+        # (96, 97) tie at distance 1 and lowest x wins: (96, 97).
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(55)
+            wagon = {"id": 0, "type": "Wagon", "x1": 94, "y1": 94,
+                     "x2": 96, "y2": 96, "z": 55,
+                     "center": [95, 95, 55]}
+            state = {"buildings": {"list": [wagon]},
+                     "units": {"citizens": [{"pos": [95, 95, 55]}]}}
+            site = daemon._derive_dig_site(state)
+            self.assertIsNotNone(site)
+            self.assertEqual(site["stairs"], (96, 97, 55))
+            self.assertEqual(site["stage"], "stairs")
+            self.assertEqual(site["room"], (93, 94, 54, 99, 100, 54))
+            # Control: the same state with a centre-only entry (no
+            # rect — the old fixture shape) derives the centre.
+            state["buildings"] = {"list": [
+                {"center": [95, 95, 55]}]}
+            site = daemon._derive_dig_site(state)
+            self.assertIsNotNone(site)
+            self.assertEqual(site["stairs"], (96, 96, 55))
+            self._close(daemon)
+
     def test_upstairs_stage_when_stair_dug_soil_below(self):
         # Stair dug (passage), ground below still solid soil: the
         # next step carves the up-stair, not the room.

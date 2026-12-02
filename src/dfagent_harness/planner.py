@@ -2272,6 +2272,11 @@ def decide(state: dict[str, Any],
                  # cavern/dug space (2026-11-27, external review
                  # Table 5 row 6).
                  "surface_z": dig_site.get("surface_z"),
+                 # G3: the buildings list rides with the site so
+                 # the dig action's site check can refuse a tile a
+                 # building stands on (the wagon on the derived
+                 # stair tile).
+                 "buildings": s["buildings"],
                  # The planned entrance is the stair (x, y): the
                  # up-stair joins it from below, never a new hole
                  # to open sky (§7.2).
@@ -2291,6 +2296,9 @@ def decide(state: dict[str, Any],
                  # cavern/dug space (2026-11-27, external review
                  # Table 5 row 6).
                  "surface_z": dig_site.get("surface_z"),
+                 # G3: the buildings list rides with the site (see
+                 # the up-stair branch above).
+                 "buildings": s["buildings"],
                  # The planned entrance is the stair (x, y): the
                  # room is dug space reached through it, never a
                  # new hole to open sky (§7.2).
@@ -2309,6 +2317,9 @@ def decide(state: dict[str, Any],
                  # action's site check can tell surface from cavern/dug
                  # space (2026-11-27, external review Table 5 row 6).
                  "surface_z": dig_site.get("surface_z"),
+                 # G3: the buildings list rides with the site (see
+                 # the up-stair branch above).
+                 "buildings": s["buildings"],
                  # LP-1 (2026-11-29): the planned entrance rides with
                  # the dig, or the §7.2 gate fails closed every tick
                  # ("no planned entrance is known") — the dig IS the
@@ -2343,6 +2354,9 @@ def decide(state: dict[str, Any],
                 "dig_to_completion",
                 {"box": _deep["box"], "mode": _deep["mode"],
                  "surface_z": _deep["surface_z"],
+                 # G3: the buildings list rides with the site (see
+                 # the up-stair branch above).
+                 "buildings": s["buildings"],
                  "entrance": _deep["entrance"]},
                 goal_key="expansion:dig"))
     if has_b and s["building_summary"].get("Stockpile", 0) == 0 \
@@ -4025,6 +4039,11 @@ class Planner:
           action recovered to category >= 2 (LP-stress) — for a
           dig, MINE holders plus adults who could be given MINE;
           other actions fall back to all citizens.
+        - game-cancelled dig ("cancelled by the game"): the block
+          holds while a building still overlaps the site (G3 — the
+          embark wagon on the derived stair tile) and clears when
+          the building is gone; a missing / malformed / empty
+          buildings section fails closed.
         - no pick ("no miner holds a pick"): the block holds while
           no citizen holds a pick (2026-12-02, Udibendok — the dig
           job sat unclaimed for 90k+ ticks with a pick on the
@@ -4102,6 +4121,29 @@ class Planner:
                     candidates=_cands)
             return stress_block_holds(
                 str(record.get("reason")), s["citizen_list"])
+        # Game-cancelled dig (G3, S1 2026-12-02 — digging's
+        # DIG_CANCELLED_REASON, keep the phrase in sync): the game
+        # cancelled the claimed dig job, so the site itself is
+        # wrong (the S1 case is the embark wagon on the derived
+        # stair tile). The block holds while a building still
+        # overlaps the site and clears the tick the building is
+        # gone (wagon deconstructed) — the derivation then returns
+        # the tile, or a new site beside it. A missing / malformed
+        # / empty buildings section fails closed: an empty list
+        # would read as "no buildings" and clear a block whose
+        # cause is still standing (a fort always has at least the
+        # wagon, so an empty list is bad data, never a
+        # building-free fort). A non-spatial record (no site)
+        # fails closed the same way. This branch must come before
+        # the slow-claim branch below: the cancel reason must never
+        # read as a slow claim.
+        if "cancelled by the game" in reason:
+            if not site:
+                return True
+            buildings = s.get("buildings") or []
+            if not isinstance(buildings, list) or not buildings:
+                return True
+            return self._site_occupied(buildings, site)
         # No-pick (2026-12-02, Udibendok): a dig that failed because
         # no miner claimed the job (digging.NO_PICK_CLAIM_REASON)
         # stays blocked while no citizen holds a pick. The hold

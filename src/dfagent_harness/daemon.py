@@ -1393,10 +1393,14 @@ class Daemon:
         refused-unpause path can count/capture it. A flag that
         does not stick fails loudly here instead, and the LP-17
         detector sees a clean refusal. The known post-reload
-        flake (at most two stuck unpauses in a row) now surfaces
-        as counted failures rather than being Space-absorbed —
-        still below the LP-17 threshold of 3, so it cannot trip
-        the popup suspicion on its own.
+        flake was first seen at two stuck unpauses in a row, but
+        a later live observation was three in a row (live fort,
+        2026-12-01), so it is NOT bounded at two: three
+        consecutive counted failures on this path can be the
+        flake, and the counter cannot tell a flake from a
+        force-pause by count alone. (Space-fallback firings
+        inside an action's set_paused never reach this counter
+        at all — only refusals on this path are counted.)
         """
         if self._loop_paused:
             return

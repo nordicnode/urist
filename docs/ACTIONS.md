@@ -420,6 +420,13 @@ a transient post-load state. The action layer already handles it
 honestly: `set_paused` raises a verification failure and the action
 reports it rather than hanging. Do not add retries around it.
 
+Correction 2026-12-02: the flake is NOT bounded at two — a later
+live observation (live fort, 2026-12-01) was three Space-fallback
+firings in a row, after which the loop recovered on its own. Those
+firings were on an action's `set_paused` path (send_space=True), so
+they never reached the LP-17 stuck-unpause counter, which counts
+only refusals on the daemon's tick-end unpause path.
+
 ## How the daemon will call `act()` (phase 4)
 
 * Call `act(client, name, **kwargs)` once per decision; read

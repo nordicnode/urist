@@ -153,6 +153,38 @@ class TestConfigRoundTrip(unittest.TestCase):
             ok, _ = sd.write_scratch_config(state_dir, wanted)
             self.assertTrue(ok)
 
+    def test_matching_config_with_extra_keys_is_left_alone(self):
+        # G7 (2026-12-02): init used to rewrite the file with
+        # only the six owned keys whenever they matched, silently
+        # wiping decider (llm -> rule default) plus all
+        # intervals/thresholds minutes before a proof run. A
+        # config that already matches must now be left
+        # byte-for-byte alone, non-owned keys included.
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            state_dir.mkdir()
+            wanted = sd.scratch_config("/some/df")
+            existing = dict(wanted)
+            existing.update({
+                "decider": "llm",
+                "tick_interval_s": 30,
+                "thresholds": {"stress": 0.8, "drink": 10},
+                "notes": ["hand-tuned for the proof run"],
+            })
+            (state_dir / "config.json").write_text(
+                json.dumps(existing, indent=2) + "\n")
+            before = (state_dir / "config.json").read_bytes()
+            ok, msg = sd.write_scratch_config(state_dir, wanted)
+            self.assertTrue(ok, msg)
+            self.assertEqual(
+                (state_dir / "config.json").read_bytes(), before)
+            cfg = json.loads(
+                (state_dir / "config.json").read_text())
+            self.assertEqual(cfg["decider"], "llm")
+            self.assertEqual(cfg["tick_interval_s"], 30)
+            self.assertEqual(cfg["thresholds"],
+                             {"stress": 0.8, "drink": 10})
+
     def test_mismatching_config_refuses_without_force(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp) / "state"
@@ -162,9 +194,13 @@ class TestConfigRoundTrip(unittest.TestCase):
             mismatches = sd.config_mismatches(state_dir, other)
             self.assertTrue(
                 any("df_dir" in m for m in mismatches), mismatches)
+            before = (state_dir / "config.json").read_bytes()
             ok, msg = sd.write_scratch_config(state_dir, other)
             self.assertFalse(ok)
             self.assertIn("--force", msg)
+            # ... and the refusal leaves the file untouched.
+            self.assertEqual(
+                (state_dir / "config.json").read_bytes(), before)
             # ... and --force overwrites.
             ok, _ = sd.write_scratch_config(state_dir, other,
                                             force=True)
@@ -172,6 +208,61 @@ class TestConfigRoundTrip(unittest.TestCase):
             self.assertEqual(
                 json.loads((state_dir / "config.json").read_text()),
                 other)
+
+    def test_force_preserves_non_owned_keys(self):
+        # --force overrides only the owned-key mismatch refusal,
+        # never the merge: a forced overwrite must still keep
+        # decider and every other non-owned key.
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            state_dir.mkdir()
+            wanted = sd.scratch_config("/some/df")
+            existing = dict(wanted)
+            existing.update({
+                "decider": "llm",
+                "tick_interval_s": 30,
+                "thresholds": {"stress": 0.8},
+            })
+            (state_dir / "config.json").write_text(
+                json.dumps(existing, indent=2) + "\n")
+            other = sd.scratch_config("/other/df")
+            ok, _ = sd.write_scratch_config(state_dir, other,
+                                            force=True)
+            self.assertTrue(ok)
+            cfg = json.loads(
+                (state_dir / "config.json").read_text())
+            for key in sd.SCRATCH_CONFIG_KEYS:
+                self.assertEqual(cfg[key], other[key], key)
+            self.assertEqual(cfg["decider"], "llm")
+            self.assertEqual(cfg["tick_interval_s"], 30)
+            self.assertEqual(cfg["thresholds"], {"stress": 0.8})
+
+    def test_malformed_config_refuses_and_force_replaces(self):
+        # Malformed / non-dict: still refuses without --force
+        # (existing behavior), and the refusal leaves the file
+        # untouched; with --force there is nothing parseable
+        # to preserve, so the six owned keys are written fresh.
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            state_dir.mkdir()
+            wanted = sd.scratch_config("/some/df")
+            for bad in ("{not json", "[1, 2]"):
+                (state_dir / "config.json").write_text(bad)
+                before = (state_dir / "config.json").read_bytes()
+                ok, msg = sd.write_scratch_config(state_dir,
+                                                  wanted)
+                self.assertFalse(ok, bad)
+                self.assertIn("--force", msg)
+                self.assertEqual(
+                    (state_dir / "config.json").read_bytes(),
+                    before)
+                ok, _ = sd.write_scratch_config(state_dir, wanted,
+                                                force=True)
+                self.assertTrue(ok, bad)
+                self.assertEqual(
+                    json.loads(
+                        (state_dir / "config.json").read_text()),
+                    wanted)
 
     def test_malformed_config_is_a_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:

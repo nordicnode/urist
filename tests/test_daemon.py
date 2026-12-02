@@ -3810,6 +3810,93 @@ class TestQuicksaveVerification(unittest.TestCase):
             self._close(daemon)
 
 
+class TestGhostSeedFreshDir(unittest.TestCase):
+    """G2: the ghost seed must treat a missing events.jsonl as
+    'no ghosts yet', not an error. A fresh state dir has no
+    journal, and no ghosts exist on a fresh fort — the old code
+    logged a daemon_error on every first start. Other failures
+    (e.g. an unreadable journal) must still log."""
+
+    def _daemon(self, tmp):
+        df_dir = tmp / "df"
+        df_dir.mkdir(parents=True)
+        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir)),
+                        state_dir=tmp / "state")
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _events(self, daemon, kind):
+        return [e["detail"] for e in daemon.journal.recent_events()
+                if e["kind"] == kind]
+
+    def test_fresh_state_dir_seeds_no_ghosts_no_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(Path(tmp))
+            # Fresh state dir: Daemon.__init__ created it, but no
+            # events.jsonl exists yet (the bus only writes it
+            # once start() runs).
+            self.assertFalse(
+                (Path(tmp) / "state" / "events.jsonl").exists())
+            daemon._seed_ghost_names()
+            self.assertEqual(daemon._ghost_names, set())
+            self.assertEqual(self._events(daemon, "daemon_error"),
+                             [])
+            self.assertEqual(self._events(daemon, "ghosts_seeded"),
+                             [])
+            self._close(daemon)
+
+    def test_existing_journal_with_ghost_report_seeds_name(self):
+        # Report texts are live-grounded (test_lp13_slab.py):
+        # Lòr Mebzuthkin's rise announcement and a follow
+        # report from the 2026-11-29 journal.
+        lines = [
+            make_event("report", "notice", data={"text":
+                "Lòr Mebzuthkin, Ghostly Carpenter has risen "
+                "and is haunting the fortress!"}),
+            make_event("report", "notice", data={"text":
+                "Lòr Mebzuthkin, Ghostly Carpenter is following "
+                "Litast Aknûnònul, Planter!"}),
+            make_event("new_arrival", "notice",
+                       data={"unit_id": 1234}),
+            {"type": "report", "data": {"text": None}},
+            "this line is not json",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(tmp)
+            (tmp / "state" / "events.jsonl").write_text(
+                "\n".join(json.dumps(line) if not isinstance(
+                    line, str) else line for line in lines) + "\n",
+                encoding="utf-8")
+            daemon._seed_ghost_names()
+            self.assertEqual(daemon._ghost_names,
+                             {"Lòr Mebzuthkin"})
+            seeded = self._events(daemon, "ghosts_seeded")
+            self.assertEqual(len(seeded), 1, seeded)
+            self.assertIn("Lòr Mebzuthkin", seeded[0])
+            self.assertEqual(self._events(daemon, "daemon_error"),
+                             [])
+            self._close(daemon)
+
+    def test_unreadable_journal_still_logs_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(tmp)
+            # A directory where the journal file should be:
+            # open() raises IsADirectoryError, which is NOT a
+            # FileNotFoundError — the seed must still log.
+            (tmp / "state" / "events.jsonl").mkdir()
+            daemon._seed_ghost_names()
+            self.assertEqual(daemon._ghost_names, set())
+            errors = self._events(daemon, "daemon_error")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("ghost seed failed", errors[0])
+            self._close(daemon)
+
+
 class _CollisionClient(_SaveClient):
     """Fake DFHack client for VG-44 collision tests: answers the
     save-dir probe, the in-game date probe, and the focus probe;

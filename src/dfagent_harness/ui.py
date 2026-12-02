@@ -215,20 +215,27 @@ def df_window_id(display: str = ":99") -> Optional[str]:
     and leaves exactly the viewable game window.
 
     That class search is only the first step. On the scratch fort
-    (:98) the game window carries NO WM_CLASS at all (verified
-    2026-12-02 via python3-xlib: window 935, 1024x768, viewable,
-    WM_CLASS None, WM_NAME None; the helper 2097153 is 10x10
-    unmapped with class Dwarf_Fortress, and 2097154 is 1x1
-    unviewable with no class) — so ``--class Dwarf_Fortress``
-    matches only the helper, --onlyvisible filters it out, and
-    the lookup returns None even while the game is up. When the
-    class search finds nothing, the lookup falls back to listing
-    every visible window (``--class ".*"`` matches classless
-    windows too, verified live on :98) and picking the largest
-    one at least 100x100 — the game window fills the 1024x768
-    Xvfb screen, the helpers are 10x10 and 1x1, so geometry is
-    what tells them apart. A window id is only ever a digit
-    string from xdotool's own output; anything else is ignored.
+    (:98) the class search can find nothing while the game is up:
+    the game window 2097153 is 10x10 unmapped (class
+    Dwarf_Fortress), so --onlyvisible filters it out, and 2097154
+    is a 1x1 helper with no class. When the class search finds
+    nothing, the lookup falls back to listing every visible
+    window (``--class ".*"`` matches classless windows too,
+    verified live on :98) and picking the largest one at least
+    100x100 — the helpers are 10x10 and 1x1, so geometry is what
+    tells them apart. The X root window must never be that pick:
+    --onlyvisible lists it (it is always "visible"), it fills
+    the 1024x768 screen, and keys sent to it are silently lost.
+    (Verified live 2026-12-02: window 935 is the root, no
+    WM_CLASS, no WM_NAME, no key masks; ``xdotool key --window
+    935 n`` changed nothing. The mapped game window took no X
+    keys either — a DF/SDL problem no lookup can fix — so the
+    lookup must fail loud instead of keying the root.) The
+    fallback therefore requires each candidate to report an
+    owning process (``getwindowpid``, _NET_WM_PID, which SDL sets
+    on the game window whatever its class is); the root has none
+    and is skipped. A window id is only ever a digit string from
+    xdotool's own output; anything else is ignored.
 
     xdotool is resolved from the caller's PATH (shutil.which), not
     from a hardcoded PATH: after a VM replacement apt may be locked
@@ -306,19 +313,29 @@ def _parse_geometry_shell(text: str) -> Optional[tuple[int, int]]:
 def _largest_visible_window(xdotool: str, display: str,
                             env: dict[str, str]) -> Optional[str]:
     """Fallback for :func:`df_window_id`: the largest visible
-    window at least 100x100, or None.
+    window at least 100x100 with an owning process, or None.
 
     Used when the ``--class Dwarf_Fortress`` search finds nothing
-    — the scratch DF's game window has no WM_CLASS, so no class
-    query can ever match it. ``--class ".*"`` lists every visible
-    window (xdotool treats a missing class as an empty string,
-    which ``.*`` matches — verified live on :98), and each
-    candidate is measured with ``getwindowgeometry``. Helpers
-    (10x10, 1x1) fall below the minimum side and are excluded;
-    the game window (1024x768) wins on area. On an area tie the
-    later-listed window wins, mirroring the last-match rule of
-    the class search. A window whose geometry cannot be read
-    (raced away, malformed output) is skipped, never trusted.
+    — a classless game window can never match a class query.
+    ``--class ".*"`` lists every visible window (xdotool treats
+    a missing class as an empty string, which ``.*`` matches —
+    verified live on :98), and each candidate is measured with
+    ``getwindowgeometry``. Helpers (10x10, 1x1) fall below the
+    minimum side and are excluded; the game window (1024x768)
+    wins on area. On an area tie the later-listed window wins,
+    mirroring the last-match rule of the class search. A window
+    whose geometry cannot be read (raced away, malformed output)
+    is skipped, never trusted.
+
+    The X root window is listed too and fills the screen, so it
+    would win on area — and keys sent to it are silently lost
+    (verified live 2026-12-02 on :98: window 935 is the root;
+    ``xdotool key --window 935 n`` changed nothing). The root
+    has no owning process, so every candidate must also report
+    one via ``getwindowpid`` (_NET_WM_PID, which SDL sets on the
+    game window whatever its class is); a window with no pid is
+    skipped. Failing loud ("no DF window") beats keying the
+    root.
     """
     try:
         out = subprocess.run(
@@ -346,6 +363,26 @@ def _largest_visible_window(xdotool: str, display: str,
         width, height = size
         if (width < _MIN_GAME_WINDOW_SIDE
                 or height < _MIN_GAME_WINDOW_SIDE):
+            continue
+        # The X root window is listed by --onlyvisible (it is
+        # always "visible") and fills the screen, so it would win
+        # on area every time — and keys sent to it are silently
+        # lost, the game never sees them (verified live 2026-12-02
+        # on :98: window 935 is the root, 1024x768, no WM_CLASS,
+        # no WM_NAME, no key masks; xdotool keys to it changed
+        # nothing). The root has no owning process, so a candidate
+        # must report one via getwindowpid (_NET_WM_PID, which SDL
+        # sets on the game window whatever its class is). A window
+        # with no pid is skipped, never trusted — better to fail
+        # loud ("no DF window") than to key the root.
+        try:
+            pid = subprocess.run(
+                [xdotool, "getwindowpid", wid],
+                capture_output=True, text=True, timeout=10, env=env,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if not pid.stdout.strip().isdigit():
             continue
         if width * height >= best_area:
             best, best_area = wid, width * height

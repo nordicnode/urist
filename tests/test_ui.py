@@ -12,8 +12,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.ui import (DIALOG_KEYS, _parse_geometry_shell,
-                                df_window_id, dismiss_dialog,
-                                fort_loaded, fort_loaded_world)
+                                appoint_noble, df_window_id,
+                                dismiss_dialog, fort_loaded,
+                                fort_loaded_world)
 
 
 class TestFortLoaded(unittest.TestCase):
@@ -520,6 +521,157 @@ class TestParseGeometryShell(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(_parse_geometry_shell(text),
                                  expected)
+
+
+class TestAppointNoble(unittest.TestCase):
+    """VG-57: appoint_noble's focus guards.
+
+    The live failure (decision 4082, 2026-12-02): keys went out
+    while a textviewer (e.g. a berserk announcement) was up, the
+    nobles screen never opened, and the trailing Escape landed on
+    the map view — opening the Esc main menu (focus 'option',
+    daemon event 3347) — while the appointment never registered
+    (read-back {}).
+    The guards: (1) after 'n', probe that the nobles screen
+    actually opened before sending navigation keys; (2) after the
+    chooser Return, probe before the trailing Escape and skip it
+    when already on the map view.
+
+    The fakes are the existing ui-module seams (the same ones
+    TestDialogKeys / TestDfWindowId patch): df_window_id,
+    get_focus, _keys, _adult_citizens, probe_nobles — no new fake
+    harness. Focus strings are the live-observed ones:
+    "dwarfmode/Default", "layer_noblelist/List" (daemon event
+    2013), "textviewer". The citizen name is the live-observed
+    appointee (decisions 4082/4086); the unit id is arbitrary.
+    Manager is index 4 in NOBLES_SCREEN_ORDER, so the happy path
+    sends 4 Downs to the position, then 1 Down past "Leave Vacant"
+    to the single adult citizen in the chooser.
+    """
+
+    def _run(self, foci):
+        import unittest.mock as mock
+
+        keys_sent = []
+        foci_left = list(foci)
+
+        def fake_focus(client, timeout=None):
+            if not foci_left:
+                raise AssertionError("unexpected extra focus probe")
+            focus = foci_left.pop(0)
+            if isinstance(focus, BaseException):
+                raise focus
+            return {"ok": True, "focus": focus}
+
+        def fake_keys(wid, display, *keys, delay=None):
+            keys_sent.append(keys)
+
+        citizens = [{"id": 7, "name": "Minkot Seshrakust",
+                     "profession": "Miner"}]
+        nobles = {"ok": True, "nobles": {"MANAGE_PRODUCTION": {
+            "1": {"unit_id": 7, "name": "Minkot Seshrakust"}}}}
+        nobles_mock = mock.Mock(return_value=nobles)
+        patches = [
+            mock.patch("dfagent_harness.ui.df_window_id",
+                       return_value="12345"),
+            mock.patch("dfagent_harness.ui.get_focus",
+                       side_effect=fake_focus),
+            mock.patch("dfagent_harness.ui._keys",
+                       side_effect=fake_keys),
+            mock.patch("dfagent_harness.ui._adult_citizens",
+                       return_value=citizens),
+            mock.patch("dfagent_harness.ui.probe_nobles", nobles_mock),
+            mock.patch("time.sleep", lambda *a: None),
+        ]
+        for p in patches:
+            p.start()
+        try:
+            out = appoint_noble(object(), "manager", 7)
+        finally:
+            for p in reversed(patches):
+                p.stop()
+        flat = [k for keys in keys_sent for k in keys]
+        return out, flat, len(foci) - len(foci_left), nobles_mock
+
+    def test_happy_path_escapes_from_nobles_list(self):
+        # List -> Escape: after the chooser Return the game is
+        # back on the nobles list, so one trailing Escape closes
+        # it to the map — the pre-VG-57 behaviour, kept.
+        out, flat, probes, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List",
+             "layer_noblelist/List", "dwarfmode/Default"])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["appointed"]["unit_id"], 7)
+        self.assertIn("appointed manager", out["reason"])
+        self.assertEqual(
+            flat, ["n", "Down", "Down", "Down", "Down", "Return",
+                   "Down", "Return", "Escape"])
+        self.assertEqual(probes, 4)
+        nobles_mock.assert_called_once()
+
+    def test_trailing_escape_skipped_when_already_on_map(self):
+        # The 4082 regression: after the chooser Return the game
+        # is ALREADY on the map view (the keys closed everything
+        # early). The old code sent a blind trailing Escape, which
+        # opens the Esc main menu from dwarfmode. The new code
+        # probes first and sends no Escape at all.
+        out, flat, probes, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List",
+             "dwarfmode/Default", "dwarfmode/Default"])
+        self.assertTrue(out["ok"], out)
+        self.assertNotIn("Escape", flat)
+        self.assertEqual(probes, 4)
+        nobles_mock.assert_called_once()
+
+    def test_nobles_screen_never_opens_refuses_navigation_keys(self):
+        # The 4082 shape: a textviewer (berserk announcement) is up
+        # when 'n' is sent, so the nobles screen never opens. No
+        # navigation key may go out — Downs/Return into a textviewer
+        # would navigate whatever is actually open instead.
+        out, flat, probes, nobles_mock = self._run(
+            ["dwarfmode/Default", "textviewer"])
+        self.assertFalse(out["ok"])
+        self.assertIn("did not open the nobles screen", out["reason"])
+        self.assertIn("textviewer", out["reason"])
+        self.assertEqual(flat, ["n"])
+        self.assertEqual(probes, 2)
+        nobles_mock.assert_not_called()
+
+    def test_focus_probe_failure_after_n_refuses(self):
+        # A dead focus probe after 'n' is a refusal, never a guess:
+        # the caller retries next tick instead of keying blind.
+        out, flat, probes, nobles_mock = self._run(
+            ["dwarfmode/Default", RuntimeError("RPC down")])
+        self.assertFalse(out["ok"])
+        self.assertIn("probe failed", out["reason"])
+        self.assertEqual(flat, ["n"])
+        self.assertEqual(probes, 2)
+        nobles_mock.assert_not_called()
+
+    def test_focus_probe_failure_after_chooser_return_refuses(self):
+        # The same rule for the second guard probe: a failed probe
+        # after the chooser Return refuses before any Escape, so a
+        # blind Escape can never land on the map view.
+        out, flat, probes, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List",
+             RuntimeError("RPC down")])
+        self.assertFalse(out["ok"])
+        self.assertIn("probe failed", out["reason"])
+        self.assertNotIn("Escape", flat)
+        self.assertEqual(probes, 3)
+        nobles_mock.assert_not_called()
+
+    def test_unexpected_focus_after_chooser_return_gets_one_escape(self):
+        # Any other non-map focus still gets exactly one Escape —
+        # that is what the ensure_map_view backstop below would
+        # send anyway — and the appointment then verifies as usual.
+        out, flat, probes, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List",
+             "textviewer", "dwarfmode/Default"])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(flat.count("Escape"), 1)
+        self.assertEqual(probes, 4)
+        nobles_mock.assert_called_once()
 
 
 if __name__ == "__main__":

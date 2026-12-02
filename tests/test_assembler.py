@@ -607,6 +607,115 @@ class TestSuggest(unittest.TestCase):
         self.assertIsNone(suggest(st, []))
 
 
+class TestSuggestLive(unittest.TestCase):
+    """The live-loop suggestion variant (decider information,
+    2026-12-02): catalog actions with real ids, never a
+    composed task or a query — the live loop can run neither
+    (G6), and the old text told the model to "run the brew
+    task" on every low-drink tick, which the live validator
+    then rejected. The driver text is pinned by TestSuggest."""
+
+    def _drink_item(self):
+        return [{"priority": 2, "kind": "needs",
+                 "text": "Drink is low: 9 units left.",
+                 "unit_id": None, "pos": None,
+                 "at_baseline": False}]
+
+    def _food_item(self):
+        return [{"priority": 2, "kind": "needs",
+                 "text": "Food is low: 3 edible units.",
+                 "unit_id": None, "pos": None,
+                 "at_baseline": False}]
+
+    def _brewable_state(self, buildings):
+        st = _state(buildings=buildings)
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 9
+        st["stocks"]["empty_barrels"] = 2
+        st["stocks"]["by_material"] = list(
+            st["stocks"]["by_material"])
+        st["stocks"]["by_material"].append(
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 35})
+        return st
+
+    def test_live_threat_names_no_query(self):
+        items = [{"priority": 1, "kind": "threat",
+                  "text": "HOSTILE: a troll is at (38, 176, z124).",
+                  "unit_id": 5490, "pos": [38, 176, 124],
+                  "at_baseline": False}]
+        out = suggest(_state(), items, live=True)
+        self.assertNotIn("query unit", out)
+        self.assertIn("holds the game paused", out)
+        self.assertIn("no attack action", out)
+
+    def test_live_low_drink_names_queue_job_with_still_id(self):
+        st = self._brewable_state({
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 9, "type": "Workshop",
+                      "subtype": "Still",
+                      "construction_stage": 3}]})
+        out = suggest(st, self._drink_item(), live=True)
+        self.assertIn("queue_job brew at Still #9", out)
+        self.assertNotIn("task:", out)
+        self.assertNotIn("POST /v1/tasks", out)
+
+    def test_live_low_drink_no_still_names_build_then_brew(self):
+        st = self._brewable_state({
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 6, "type": "Workshop",
+                      "subtype": "Carpenters",
+                      "construction_stage": 3}]})
+        sites = {"workshop_sites": [(96, 105, 175)]}
+        out = suggest(st, self._drink_item(), sites=sites, live=True)
+        self.assertIn("NO STILL EXISTS", out)
+        self.assertIn("build_workshop kind=still at 96, 105, 175",
+                      out)
+        self.assertIn("queue_job brew at the new still", out)
+        self.assertNotIn("run the brew task", out)
+
+    def test_live_low_food_names_queue_job_with_kitchen_id(self):
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 9, "type": "Workshop",
+                      "subtype": "Kitchen",
+                      "construction_stage": 3}]})
+        out = suggest(st, self._food_item(), live=True)
+        self.assertIn("queue_job cook at Kitchen #9", out)
+        self.assertNotIn("task:", out)
+        self.assertNotIn("POST /v1/tasks", out)
+
+    def test_live_low_food_no_kitchen_names_build(self):
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 6, "type": "Workshop",
+                      "subtype": "Carpenters",
+                      "construction_stage": 3}]})
+        sites = {"workshop_sites": [(96, 105, 175)]}
+        out = suggest(st, self._food_item(), sites=sites, live=True)
+        self.assertIn("NO KITCHEN EXISTS", out)
+        self.assertIn("build_workshop kind=Kitchen at 96, 105, 175",
+                      out)
+        self.assertNotIn("run the cook task", out)
+
+    def test_live_proactive_farm_names_set_farm_crop(self):
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 9, "type": "Workshop",
+                      "subtype": "Still",
+                      "construction_stage": 3}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 120
+        st["stocks"]["category_stacks"] = {"SEEDS": 30}
+        sites = {"farm_site": (82, 82, 175)}
+        out = suggest(st, [], sites=sites, live=True)
+        self.assertIn("NO FARM PLOT EXISTS", out)
+        self.assertIn("build_farm_plot at 82, 82, 175", out)
+        self.assertIn("set_farm_crop on the new plot", out)
+        self.assertNotIn("POST /v1/tasks/farm", out)
+
+
 class TestBuildingsAndStocksVisibility(unittest.TestCase):
     # Mikey, 2026-11-26: M1 ticks 1 and 4 burned idle ticks asking
     # what the single existing building is, and by tick 6 three
@@ -683,6 +792,209 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
         snap = assemble(_state(), store=None, detector=_Detector())
         self.assertEqual(snap["date"], "125-06-02")
         self.assertNotIn("Population", snap["date"])
+
+
+class TestBuildingMap(unittest.TestCase):
+    """Decider information (2026-12-02): the Buildings section
+    is the building MAP — every building with its verified id,
+    type, and location. The old rendering listed workshops with
+    ids but every other type as a bare count, so a farm plot's
+    id never appeared and the model guessed #1-#4 for
+    set_farm_crop. Fixture values are the live S1 fort's:
+    Stockpile #1, Carpenters #6, Kitchen #9, FarmPlot #10."""
+
+    S1_BUILDINGS = {
+        "summary": [{"type": "Workshop", "count": 2},
+                    {"type": "Stockpile", "count": 1},
+                    {"type": "FarmPlot", "count": 1}],
+        "list": [
+            {"id": 1, "type": "Stockpile",
+             "center": [90, 90, 175]},
+            {"id": 6, "type": "Workshop", "subtype": "Carpenters",
+             "construction_stage": 3, "center": [95, 100, 175]},
+            {"id": 9, "type": "Workshop", "subtype": "Kitchen",
+             "construction_stage": 3, "center": [96, 101, 175]},
+            {"id": 10, "type": "FarmPlot",
+             "construction_stage": 3,
+             "x1": 82, "y1": 82, "x2": 84, "y2": 84, "z": 49,
+             "crop": "MUSHROOM_HELMET_PLUMP"},
+        ],
+    }
+
+    def test_s1_buildings_map(self):
+        text, short = _buildings(
+            _state(buildings=self.S1_BUILDINGS))
+        self.assertIn("Carpenters #6 (built) at (95,100,175)", text)
+        self.assertIn("Kitchen #9 (built) at (96,101,175)", text)
+        self.assertIn("Stockpile #1 at (90,90,175)", text)
+        self.assertIn(
+            "FarmPlot #10 (built) at (82,82,49)-(84,84,49), "
+            "crop: MUSHROOM_HELMET_PLUMP", text)
+        # The Still is named as absent (no Still in the list).
+        self.assertIn("Still: none", text)
+        # The short form (the diffed one-liner) carries the
+        # workshop ids AND the farm plot id + crop — the model
+        # needs both on unchanged ticks, not just on the first.
+        self.assertIn("Carpenters #6 (built)", short)
+        self.assertIn("FarmPlot #10 (MUSHROOM_HELMET_PLUMP)", short)
+
+    def test_fallow_plot_says_fallow(self):
+        buildings = {
+            "summary": [{"type": "FarmPlot", "count": 1}],
+            "list": [{"id": 10, "type": "FarmPlot",
+                      "construction_stage": 3,
+                      "x1": 82, "y1": 82, "x2": 84, "y2": 84,
+                      "z": 49, "crop_index": -1}],
+        }
+        text, short = _buildings(_state(buildings=buildings))
+        self.assertIn("FarmPlot #10 (built)", text)
+        self.assertIn("crop: fallow", text)
+        self.assertIn("FarmPlot #10 (fallow)", short)
+
+    def test_kitchen_none_when_absent(self):
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 7, "type": "Workshop",
+                      "subtype": "Carpenters",
+                      "construction_stage": 3}]})
+        text, short = _buildings(st)
+        self.assertIn("Kitchen: none", text)
+        self.assertIn("Kitchen: none", short)
+
+    def test_other_types_capped_with_more_line(self):
+        others = [{"id": 100 + i, "type": "Door",
+                   "center": [90 + i, 90, 175]}
+                  for i in range(12)]
+        st = _state(buildings={
+            "summary": [{"type": "Door", "count": 12}],
+            "list": others})
+        text, _short = _buildings(st)
+        self.assertIn("Door #100 at (90,90,175)", text)
+        self.assertIn("Door #109 at (99,90,175)", text)
+        self.assertNotIn("Door #110", text)
+        self.assertIn("... and 2 more", text)
+
+    def test_unreadable_position_is_never_guessed(self):
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 7, "type": "Workshop",
+                      "subtype": "Carpenters",
+                      "construction_stage": 3}]})
+        text, _short = _buildings(st)
+        self.assertIn("Carpenters #7 (built) at (?)", text)
+
+
+class TestDigSection(unittest.TestCase):
+    """Decider information (2026-12-02): the Dig section names
+    the derived dig site — stage, stair, room, deep stage — so
+    the model judges whether to dig from what the harness will
+    actually dig, not from a guess. Decision 416's reason
+    ("Clear a 3x3 area to prepare for a farm plot") described
+    work the harness never did: the rewrite dug one down-stair
+    at (92,94,54)."""
+
+    def test_no_site_says_do_not_dig(self):
+        from dfagent_harness.assembler import _dig
+        text, short = _dig(None)
+        self.assertIn("no derived dig site", text)
+        self.assertIn("Do not propose a dig", text)
+        self.assertEqual(short, "no site")
+
+    def test_stairs_stage(self):
+        from dfagent_harness.assembler import _dig
+        text, short = _dig({
+            "stairs": [92, 94, 54],
+            "room": [89, 91, 53, 95, 97, 53],
+            "surface_z": 54, "stage": "stairs",
+            "reason": "down-stair at (x92, y94, z54) on the "
+                      "Surface near the fort centre, room 7x7 "
+                      "one level below"})
+        self.assertIn("down-stair at (92,94,54)", text)
+        self.assertIn("propose designate_dig with no box or mode",
+                      text)
+        self.assertEqual(short, "down-stair")
+
+    def test_room_stage(self):
+        from dfagent_harness.assembler import _dig
+        text, short = _dig({
+            "stairs": [92, 94, 54],
+            "room": [89, 91, 53, 95, 97, 53],
+            "surface_z": 54, "stage": "room"})
+        self.assertIn("dig the room (89..95, 91..97, z53)", text)
+        self.assertEqual(short, "room")
+
+    def test_upstairs_stage(self):
+        from dfagent_harness.assembler import _dig
+        text, short = _dig({
+            "stairs": [92, 94, 54],
+            "room": [89, 91, 53, 95, 97, 53],
+            "surface_z": 54, "stage": "upstairs"})
+        self.assertIn("up-stair at (92,94,53)", text)
+        self.assertEqual(short, "up-stair")
+
+    def test_deep_stage(self):
+        from dfagent_harness.assembler import _dig
+        text, short = _dig({
+            "stairs": [92, 94, 54],
+            "room": [89, 91, 53, 95, 97, 53],
+            "surface_z": 54, "stage": "room", "deep": True,
+            "deep_stage": "deep_stairs", "deep_xy": [93, 95],
+            "deep_room": [89, 91, 52, 95, 97, 52]})
+        self.assertIn("deep", text)
+        self.assertIn("down-stair at (93,95)", text)
+        self.assertEqual(short, "deep down-stair")
+
+    def test_malformed_site_degrades_to_reason(self):
+        from dfagent_harness.assembler import _dig
+        text, _short = _dig({"reason": "down-stair somewhere",
+                             "stairs": "not a triple"})
+        self.assertIn("down-stair somewhere", text)
+
+
+class TestAssembleDigAndLive(unittest.TestCase):
+    """assemble() threads the dig site and the live flag: the
+    snapshot carries a Dig section, and the live suggestion
+    names catalog actions."""
+
+    DIG_SITE = {"stairs": [92, 94, 54],
+                "room": [89, 91, 53, 95, 97, 53],
+                "surface_z": 54, "stage": "stairs",
+                "reason": "down-stair at (x92, y94, z54)"}
+
+    def test_dig_section_in_snapshot(self):
+        snap = assemble(_state(), store=None,
+                        dig_site=self.DIG_SITE)
+        self.assertIn("down-stair at (92,94,54)",
+                      snap["sections"]["dig"])
+        snap = assemble(_state(), store=None)
+        self.assertIn("no derived dig site",
+                      snap["sections"]["dig"])
+
+    def test_live_snapshot_suggestion_names_catalog_action(self):
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 9, "type": "Workshop",
+                      "subtype": "Still",
+                      "construction_stage": 3}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 9
+        st["stocks"]["empty_barrels"] = 2
+        st["stocks"]["by_material"] = list(
+            st["stocks"]["by_material"])
+        st["stocks"]["by_material"].append(
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 35})
+        snap = assemble(st, store=None, live=True)
+        suggestion = snap["suggestion"]
+        self.assertIn("queue_job brew at Still #9", suggestion)
+        self.assertNotIn("task:", suggestion)
+        self.assertNotIn("POST /v1/tasks", suggestion)
+        self.assertNotIn("query", suggestion)
+        # The driver variant (live=False) keeps the task text.
+        snap = assemble(st, store=None, live=False)
+        self.assertIn("run the brew task",
+                      snap["suggestion"])
 
 
 class TestSampleDaily(unittest.TestCase):
@@ -1064,11 +1376,13 @@ class TestHistoryAndEventsWiring(unittest.TestCase):
         snap = assemble(_state(), store=None,
                         decisions=self._journal_decisions())
         history = snap["sections"]["history"]
-        # _history renders the LAST two decisions only.
+        # _history renders the LAST three decisions (MAX_HISTORY
+        # raised 2 -> 3 on 2026-12-02: the daemon already fetches
+        # three, the renderer used to drop the oldest).
+        self.assertIn("build a Still: ok", history)
         self.assertIn("queue brew x5: ok", history)
         self.assertIn("build a farm plot: failed: site not free",
                       history)
-        self.assertNotIn("build a Still", history)
 
     def test_history_ok_flag_without_result(self):
         # The journal stores ok as INTEGER 1/0 (log_decision

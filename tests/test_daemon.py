@@ -3250,8 +3250,9 @@ class RecordSnapshotHistoryEventsTests(unittest.TestCase):
     because no caller passed them (info-delivery review L1).
     recent_decisions() returns newest-first; the snapshot must
     receive chronological order, because _history renders the
-    LAST two. A journal failure degrades to the old empty
-    sections, never to a dead tick."""
+    LAST three (MAX_HISTORY, raised 2 -> 3 on 2026-12-02). A
+    journal failure degrades to the old empty sections, never
+    to a dead tick."""
 
     def _daemon(self, tmp):
         cfg = DaemonConfig()

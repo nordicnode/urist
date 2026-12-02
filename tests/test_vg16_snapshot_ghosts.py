@@ -27,8 +27,9 @@ snapshot route is hit for real and its JSON captured through a
 fake handler; a spy on assembler.build_attention records the
 ghosts kwarg the route actually passed, so the 11 per-ghost
 items are asserted on the list the route built — the rendered
-Attention text is capped at 8 items (MAX_ATTENTION_ITEMS), so
-only the first 6 ghost items can appear there, and the text
+Attention text is capped (P12 split: P0/P1 items always render
+in full, only P2/P3 items are capped at MAX_ATTENTION_ITEMS=8),
+so only the first 6 ghost items can appear there, and the text
 assertions say exactly that.
 """
 

@@ -254,6 +254,15 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             ghosts=ghosts, trading=trading_cache,
             decisions=decisions, events=events,
             deferred=deferred,
+            # The derived dig site (decider information,
+            # 2026-12-02): the daemon's cached site, so the M1
+            # model sees the same Dig section the live decider
+            # gets — a dig it cannot see is a dig it guesses.
+            # live=False (the default): the suggestion keeps
+            # the task/POST text the driver's stall fallback
+            # parses.
+            dig_site=getattr(ctx.daemon, "_dig_site", None)
+            if ctx.daemon is not None else None,
             # The attention's vertical-distance text ("174
             # levels below the fort") needs the fort's
             # surface z — without it _where returns "" and

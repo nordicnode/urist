@@ -286,5 +286,112 @@ class TestPreflightMain(unittest.TestCase):
             kill.assert_called_once()
 
 
+class TestWaitTitle(unittest.TestCase):
+    """wait_title: the intro movie must end before Space / load-save.
+
+    Live 2026-12-02: a reload that sends Space ~5 s after RPC-up
+    and loads ~2 s later collapses the SDL window to 10x10
+    unmapped with no key masks; waiting for the title screen first
+    leaves a 640x600 mapped window with the masks, and X keys then
+    reach the game.
+    """
+
+    def _focuses(self, focuses):
+        """A fake get_focus answering the given focus strings."""
+        it = iter(focuses)
+
+        def _fake(client, timeout=10.0):
+            return {"ok": True, "focus": next(it)}
+
+        return _fake
+
+    def test_title_after_movie_returns_true(self):
+        client = mock.Mock()
+        with mock.patch("dfagent_harness.ui.get_focus",
+                        self._focuses(["movieplayer", "movieplayer",
+                                       "title"])):
+            self.assertTrue(reload_fort.wait_title(
+                client, timeout=5.0, interval=0.01))
+
+    def test_already_on_title_returns_at_once(self):
+        client = mock.Mock()
+        fake = mock.Mock(return_value={"ok": True, "focus": "title"})
+        with mock.patch("dfagent_harness.ui.get_focus", fake):
+            self.assertTrue(reload_fort.wait_title(
+                client, timeout=5.0, interval=0.01))
+        fake.assert_called_once()
+
+    def test_timeout_returns_false_and_proceeds(self):
+        # The movie never ends (or the probe never reads "title"):
+        # fail open, never wedge the reload.
+        client = mock.Mock()
+        with mock.patch("dfagent_harness.ui.get_focus",
+                        self._focuses(["movieplayer"] * 100)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(reload_fort.wait_title(
+                client, timeout=0.05, interval=0.01))
+
+    def test_probe_failures_are_retried_not_raised(self):
+        # RPC hiccups and ok=False probes are "not yet", not fatal.
+        client = mock.Mock()
+        calls = {"n": 0}
+
+        def _flaky(_client, timeout=10.0):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("RPC hiccup")
+            if calls["n"] == 2:
+                return {"ok": False, "focus": None}
+            if calls["n"] == 3:
+                return {"ok": True}
+            return {"ok": True, "focus": "title"}
+
+        with mock.patch("dfagent_harness.ui.get_focus", _flaky):
+            self.assertTrue(reload_fort.wait_title(
+                client, timeout=5.0, interval=0.01))
+        self.assertEqual(calls["n"], 4)
+
+    def test_non_title_focus_keeps_waiting(self):
+        # A stable non-title focus (e.g. a menu) never counts.
+        client = mock.Mock()
+        with mock.patch("dfagent_harness.ui.get_focus",
+                        self._focuses(["dwarfmode/Default"] * 100)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(reload_fort.wait_title(
+                client, timeout=0.05, interval=0.01))
+
+
+class TestSendSpaceWaitsForTitle(unittest.TestCase):
+    """send_space waits for the title screen before the keypress."""
+
+    def test_waits_then_sends_down_and_up(self):
+        client = mock.Mock()
+        waited = []
+        with mock.patch.object(reload_fort, "wait_title",
+                               side_effect=lambda c: waited.append(c)
+                               or True):
+            reload_fort.send_space(client)
+        self.assertEqual(waited, [client])
+        self.assertEqual(client.call.call_count, 2)
+        first, second = client.call.call_args_list
+        # PassKeyboardEvent down (type 2, state 1) then up (3, 0),
+        # Space (sym 32).
+        self.assertEqual(first.args[0], "PassKeyboardEvent")
+        self.assertEqual(first.args[1].type, 2)
+        self.assertEqual(first.args[1].state, 1)
+        self.assertEqual(first.args[1].sym, 32)
+        self.assertEqual(second.args[1].type, 3)
+        self.assertEqual(second.args[1].state, 0)
+
+    def test_proceeds_when_title_wait_times_out(self):
+        # Fail-open: a title wait that returns False must not stop
+        # the Space from being sent.
+        client = mock.Mock()
+        with mock.patch.object(reload_fort, "wait_title",
+                               return_value=False):
+            reload_fort.send_space(client)
+        self.assertEqual(client.call.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

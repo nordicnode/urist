@@ -923,7 +923,7 @@ class TestQueueJob(unittest.TestCase):
         # LP-13 / GLM T2f: the action-level spec these lacked.
         before = _state(jobs=[])
         after = _state(jobs=[_job(201, type="ConstructSlab",
-                                  job_type=209)])
+                                  job_type=212)])
         out = verify("queue_job",
                      {"building_id": 9, "job": "make_slab",
                       "count": 1},
@@ -933,7 +933,7 @@ class TestQueueJob(unittest.TestCase):
     def test_engrave_slab_passes_by_name(self):
         before = _state(jobs=[])
         after = _state(jobs=[_job(202, type="EngraveSlab",
-                                  job_type=210)])
+                                  job_type=213)])
         out = verify("queue_job",
                      {"building_id": 9, "job": "engrave_slab",
                       "count": 1},

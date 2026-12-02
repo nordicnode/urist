@@ -235,8 +235,8 @@ already-queued copies against the same stock.
   (`cook`, `make_slab`, `engrave_slab`, `make_craft`) by the live
   job-type NAME from the `jobs` list, not by the number — a queue
   that lands under the wrong number fails loudly instead of
-  passing. `make_slab` (ConstructSlab 209) / `engrave_slab`
-  (EngraveSlab 210) are the LP-13 memorial specs (GLM T2f); the
+  passing. `make_slab` (ConstructSlab 212) / `engrave_slab`
+  (EngraveSlab 213) are the LP-13 memorial specs (GLM T2f); the
   memorial placement itself verifies via `build_furniture`
   kind `Slab`.
 * **`make_craft` (LP-26): UNVERIFIED claim.** A craft is the

@@ -655,9 +655,9 @@ than digging blind. No change to `digging.py` itself is needed:
 from `slab.SLAB_JOB_SPECS` verbatim:
 
 ```python
-"make_slab": {"job_type": 209, "reaction_name": None,
+"make_slab": {"job_type": 212, "reaction_name": None,
               "skill": "MASONRY"},
-"engrave_slab": {"job_type": 210, "reaction_name": None,
+"engrave_slab": {"job_type": 213, "reaction_name": None,
                  "skill": "DETAILSTONE"},
 ```
 

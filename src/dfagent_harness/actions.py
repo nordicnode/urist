@@ -238,11 +238,13 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                     "skill": "CARPENTRY"},
     # Mason (LP-13, 2026-11-29): memorial slabs for ghosts. Plain
     # job types (slab.SLAB_JOB_SPECS), NOT CustomReaction — same
-    # shape as cook (job_type 115). ConstructSlab 209, EngraveSlab
-    # 210, pinned from the 0.47.05 runtime enums by the LP-13 track.
-    "make_slab": {"job_type": 209, "reaction_name": None,
+    # shape as cook (job_type 115). ConstructSlab 212, EngraveSlab
+    # 213: LIVE values, probed 2026-12-01 (df.job_type forward
+    # lookup); the runtime-enums fixture said 209/210 and trusting
+    # it queued BringCrutch jobs instead of slabs for days.
+    "make_slab": {"job_type": 212, "reaction_name": None,
                   "skill": "MASONRY"},
-    "engrave_slab": {"job_type": 210, "reaction_name": None,
+    "engrave_slab": {"job_type": 213, "reaction_name": None,
                      "skill": "DETAILSTONE"},
     # LP-26: a stone craft at the craftsdwarf's workshop (plain
     # job MakeCrafts, fixture job_types[83] — fixture-derived and

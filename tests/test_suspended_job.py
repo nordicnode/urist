@@ -876,8 +876,8 @@ class TestTablesGrounded(unittest.TestCase):
             expected = skill_to_labor[skill]
             if reaction is None:
                 # Plain job (cook): keyed by type.
-                job_type = {115: "PrepareMeal", 209: "ConstructSlab",
-                            210: "EngraveSlab",
+                job_type = {115: "PrepareMeal", 212: "ConstructSlab",
+                            213: "EngraveSlab",
                             83: "MakeCrafts"}.get(spec["job_type"])
                 got = suspended_job._JOB_LABOR.get((job_type, None))
             else:
@@ -894,8 +894,8 @@ class TestTablesGrounded(unittest.TestCase):
         for name, spec in JOB_SPECS.items():
             reaction = spec.get("reaction_name")
             if reaction is None:
-                job_type = {115: "PrepareMeal", 209: "ConstructSlab",
-                            210: "EngraveSlab",
+                job_type = {115: "PrepareMeal", 212: "ConstructSlab",
+                            213: "EngraveSlab",
                             83: "MakeCrafts",
                             149: "PullLever"}.get(spec["job_type"])
                 mine = suspended_job._JOB_MATERIALS.get((job_type, None))
@@ -934,8 +934,8 @@ class TestTablesGrounded(unittest.TestCase):
 
         for name, alt_sets in JOB_MATERIAL_ALTERNATIVES.items():
             spec = JOB_SPECS[name]
-            job_type = {115: "PrepareMeal", 209: "ConstructSlab",
-                        210: "EngraveSlab",
+            job_type = {115: "PrepareMeal", 212: "ConstructSlab",
+                        213: "EngraveSlab",
                         83: "MakeCrafts",
                         149: "PullLever"}.get(spec["job_type"])
             mine = suspended_job._JOB_MATERIAL_ALTERNATIVES.get(job_type)
@@ -949,8 +949,8 @@ class TestTablesGrounded(unittest.TestCase):
                              f"{want_keys}")
         # And the reverse: every local alternatives row maps to a
         # JOB_SPECS job the materials table knows.
-        _type_by_num = {115: "PrepareMeal", 209: "ConstructSlab",
-                        210: "EngraveSlab", 83: "MakeCrafts",
+        _type_by_num = {115: "PrepareMeal", 212: "ConstructSlab",
+                        213: "EngraveSlab", 83: "MakeCrafts",
                         149: "PullLever"}
         _known_types = {_type_by_num[JOB_SPECS[name]["job_type"]]
                         for name in JOB_MATERIAL_ALTERNATIVES}

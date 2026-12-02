@@ -93,6 +93,21 @@ PICK_SUBTYPE = 7
 #: two in sync.
 NO_PICK_CLAIM_REASON = "no miner holds a pick"
 
+#: The marker phrase for a dig that failed because no miner claimed
+#: the job ALTHOUGH a citizen holds a pick. The claim is slow, not
+#: impossible: live on Udibendok 2026-12-02, a pick-holding miner
+#: took ~15-25k ticks to claim a posted down-stair while busy
+#: farming, and the 30 s claim watch fired first — twice (loop
+#: decision 3047, and a direct call the same hour, both with the
+#: census reading held_by_citizen: 1 while the reason still said
+#: "no miner holds a pick"). The two phrases must stay distinct:
+#: the no-pick phrase blocks the dig until a pick is held, while
+#: this one must NOT block — the dig is retried next tick. The
+#: planner's _cause_still_holds recognises this exact phrase — keep
+#: the two in sync.
+PICK_HELD_UNCLAIMED_REASON = (
+    "a citizen holds a pick but no miner claimed the job")
+
 
 def pick_census(weapons: Any) -> dict[str, int]:
     """Count picks in a probe_picks.lua ``weapons`` value.

@@ -2609,6 +2609,44 @@ class PlannerLoopInterventionTests(unittest.TestCase):
                     f"{bad!r} must fail closed")
             journal.close()
 
+    def test_cause_still_holds_slow_claim(self):
+        # 2026-12-02 (Udibendok): a dig that failed because no
+        # miner claimed the job ALTHOUGH a citizen holds a pick
+        # is NEVER blocked — the claim is slow, not impossible
+        # (live: a pick-holding miner took ~15-25k ticks to claim
+        # a posted down-stair while busy farming, and the 30 s
+        # claim watch fired first). The dig is retried next tick
+        # whatever the picks section says — the reason itself is
+        # the census. This branch must exist: without it the
+        # reason falls through to fail-closed and the dig blocks
+        # forever even though a pick is held.
+        state = load_state()
+        reason = (
+            "Dig job 5430 was not claimed by any miner within "
+            f"30.0s: {digging.PICK_HELD_UNCLAIMED_REASON} (picks "
+            "in play: 3, on the ground: 1, held by a citizen: 1, "
+            "forbidden: 1)")
+        record = {"reason": reason, "site": (95, 95, 50)}
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            # A pick is held: not blocked.
+            state["items"]["picks"] = {
+                "in_play": 3, "on_ground": 1, "held_by_citizen": 1,
+                "forbidden": 1}
+            self.assertFalse(
+                planner._cause_still_holds(record, state, None))
+            # Even a stale/missing picks section does not block:
+            # the reason itself says a pick was held at failure.
+            del state["items"]["picks"]
+            self.assertFalse(
+                planner._cause_still_holds(record, state, None))
+            state["items"]["picks"] = "x"
+            self.assertFalse(
+                planner._cause_still_holds(record, state, None))
+            journal.close()
+
     def test_summary_picks_passthrough(self):
         # The fixture predates the picks key: reads as unknown
         # ({}), never as zeros. A valid census passes through;

@@ -829,6 +829,17 @@ class TestPickSubtype(unittest.TestCase):
         self.assertEqual(digging.PICK_SUBTYPE, 7)
         self.assertEqual(digging.NO_PICK_CLAIM_REASON,
                          "no miner holds a pick")
+        # The slow-claim phrase must stay distinct from the
+        # no-pick phrase: the planner blocks on the no-pick
+        # phrase and never blocks on this one (2026-12-02,
+        # Udibendok — a pick-holding miner took ~15-25k ticks
+        # to claim, and the claim watch fired first with the
+        # census reading held_by_citizen: 1).
+        self.assertEqual(digging.PICK_HELD_UNCLAIMED_REASON,
+                         "a citizen holds a pick but no miner "
+                         "claimed the job")
+        self.assertNotIn(digging.NO_PICK_CLAIM_REASON,
+                         digging.PICK_HELD_UNCLAIMED_REASON)
 
     def test_lua_helpers_default_to_pick_subtype_seven(self):
         lua_dir = (Path(__file__).resolve().parent.parent
@@ -842,6 +853,20 @@ class TestPickSubtype(unittest.TestCase):
                              f"{name} must not filter subtype 6")
             self.assertNotIn("WEAPON, 6,", src,
                              f"{name} must not create subtype 6")
+
+    def test_act_dig_downstair_allows_stair_up(self):
+        # A stairwell extends downward by designating a down-stair
+        # on the up-stair below — the game converts it to an
+        # up/down stair and spawns a normal CarveDownwardStaircase
+        # job (proved live 2026-12-02, Udibendok job 12924). If
+        # act_dig.lua only allows DownStair on FLOOR, the descent
+        # stops after one level: the buried WALL below accepts the
+        # designation but the game never spawns a job for it.
+        lua_dir = (Path(__file__).resolve().parent.parent
+                   / "src" / "dfagent_harness" / "lua")
+        src = (lua_dir / "act_dig.lua").read_text()
+        self.assertIn("DownStair = {FLOOR = true, STAIR_UP = true}",
+                      src)
 
 
 class TestPickCensus(unittest.TestCase):

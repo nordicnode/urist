@@ -2164,7 +2164,7 @@ class TestWaitForPausedTransport(unittest.TestCase):
         client = mock.Mock()
         calls = {"set": 0}
 
-        def fake_set(c, paused):
+        def fake_set(c, paused, send_space=True):
             calls["set"] += 1
             if calls["set"] <= failures:
                 raise (error or TransportError("boom"))
@@ -2190,6 +2190,115 @@ class TestWaitForPausedTransport(unittest.TestCase):
         with self.assertRaises(RemoteError):
             self._run(1, [None, "done"],
                       error=RemoteError(-1, "refused"))
+
+
+class TestWaitForPausedNoSpace(unittest.TestCase):
+    """VG-46: _wait_for_paused never sends Space.
+
+    A modal can arrive mid-wait — a force-pause textviewer is
+    exactly where SetPauseState(False) is known not to stick —
+    so every set_paused call on this path passes
+    send_space=False (VG-42 shape): the burst unpause, the
+    re-pause, the pause-before-read, and the finally restore.
+    A flag that will not stick fails loudly (_Fail) instead of
+    injecting a keypress into the modal."""
+
+    def test_all_set_paused_calls_pass_send_space_false(self):
+        # Entry running, so every call shape fires: pause-before-
+        # read (True), burst unpause (False), re-pause (True),
+        # finally restore (False). Each must carry
+        # send_space=False.
+        client = mock.Mock()
+        paused_reads = iter([False, False, True, True])
+        recorded = []
+
+        def fake_get(c):
+            return next(paused_reads, True)
+
+        def fake_set(c, paused, send_space=True):
+            recorded.append((paused, send_space))
+
+        values = [None, "done"]
+        with mock.patch.object(actions, "get_paused",
+                               side_effect=fake_get), \
+            mock.patch.object(actions, "set_paused",
+                              side_effect=fake_set):
+            result = actions._wait_for_paused(
+                client, lambda: values.pop(0),
+                timeout=30.0, burst=0.01)
+        self.assertEqual(result, "done")
+        self.assertEqual(recorded, [
+            (True, False), (False, False),
+            (True, False), (False, False)])
+
+    def test_stuck_burst_unpause_fails_loudly_with_no_space(self):
+        # REAL set_paused against the toggle stub: SetPauseState
+        # never sticks, one Space would toggle it — but the burst
+        # unpause passes send_space=False, so the wait raises
+        # _Fail ("did not stick") and no keypress is ever sent.
+        client = _PauseToggleClient(paused=True)
+        before = actions.space_fallback_count()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(actions._Fail) as caught:
+                actions._wait_for_paused(
+                    client, lambda: None,
+                    timeout=30.0, burst=0.01)
+        self.assertIn("did not stick", str(caught.exception))
+        self.assertIn("Space fallback disabled",
+                      str(caught.exception))
+        self.assertEqual(actions.space_fallback_count(), before)
+        self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
+        self.assertIn("Space fallback suppressed", buf.getvalue())
+
+    def test_stuck_restore_unpause_fails_loudly_with_no_space(self):
+        # Entry running, pause sticks, predicate done — but the
+        # finally restore to running will not stick, and it too
+        # passes send_space=False: the _Fail escapes the finally
+        # instead of a Space being sent into whatever is up.
+        client = _PauseRestoreStuckClient(paused=False)
+        before = actions.space_fallback_count()
+        with self.assertRaises(actions._Fail) as caught:
+            actions._wait_for_paused(
+                client, lambda: "done",
+                timeout=30.0, burst=0.01)
+        self.assertIn("did not stick", str(caught.exception))
+        self.assertEqual(actions.space_fallback_count(), before)
+        self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
+
+    def test_wait_completes_with_no_space_when_flag_sticks(self):
+        # Positive control: a sticking flag runs the whole wait
+        # (pause, burst, re-pause, restore) with no keypress and
+        # no counter move.
+        client = _PauseStickyClient(paused=False)
+        before = actions.space_fallback_count()
+        values = [None, "done"]
+        result = actions._wait_for_paused(
+            client, lambda: values.pop(0),
+            timeout=30.0, burst=0.01)
+        self.assertEqual(result, "done")
+        self.assertEqual(actions.space_fallback_count(), before)
+        self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
+
+
+class _PauseRestoreStuckClient:
+    """Stub DFHackClient where SetPauseState(True) sticks but
+    SetPauseState(False) never does (a force-pause modal holding
+    the game paused while the wait's entry state was running)."""
+
+    def __init__(self, paused=False):
+        self.paused = paused
+        self.calls = []
+
+    def call(self, method, msg, output_cls=None, **kwargs):
+        self.calls.append(method)
+        if method == "GetPauseState":
+            return _SingleBool(self.paused), ""
+        if method == "SetPauseState":
+            if bool(msg.Value):
+                self.paused = True
+            return None, ""
+        raise AssertionError(f"unexpected RPC {method!r}")
 
 
 class TestSuspendResumeJob(unittest.TestCase):

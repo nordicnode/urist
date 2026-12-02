@@ -596,6 +596,22 @@ def _wait_for_paused(client: DFHackClient, predicate: Callable[[], Any],
     propagates — a dead game must still fail the wait, never hang
     it. Only transport errors are tolerated: a RemoteError (the
     server answered and refused) is a real answer, not a hiccup.
+
+    VG-46: every ``set_paused`` call here passes
+    ``send_space=False`` (VG-42 shape). A modal can arrive
+    mid-wait — a force-pause textviewer is exactly where
+    SetPauseState(False) is known not to stick — so the default
+    would send Space into the modal: into the burst unpause, or
+    into the finally restore when the entry state was running.
+    The pause (True) calls pass False too, for uniformity with
+    ``paused_read`` (VG-42): a modal force-pauses the game, so
+    True sticks there and the fallback cannot fire into one —
+    and a held report textviewer (which does NOT force-pause,
+    VG-51) is up while the game runs, so a True call that failed
+    to stick would otherwise inject Space into it. A flag that
+    does not stick fails loudly (_Fail) instead, and the wait
+    aborts — the modal is then the dialog advance / LP-17
+    path's problem on the next planner tick, not this wait's.
     """
     was_paused = get_paused(client)
     deadline = time.monotonic() + timeout
@@ -605,16 +621,16 @@ def _wait_for_paused(client: DFHackClient, predicate: Callable[[], Any],
             try:
                 # Read while paused (pause first if the game was running).
                 if not get_paused(client):
-                    set_paused(client, True)
+                    set_paused(client, True, send_space=False)
                 value = predicate()
                 if value:
                     return value
                 if time.monotonic() >= deadline:
                     return None
                 # Burst: let the game tick, then loop back to the paused read.
-                set_paused(client, False)
+                set_paused(client, False, send_space=False)
                 time.sleep(min(burst, max(0.0, deadline - time.monotonic())))
-                set_paused(client, True)
+                set_paused(client, True, send_space=False)
             except TransportError:
                 transport_failures += 1
                 if (transport_failures >= 3
@@ -625,7 +641,7 @@ def _wait_for_paused(client: DFHackClient, predicate: Callable[[], Any],
             transport_failures = 0
     finally:
         if get_paused(client) != was_paused:
-            set_paused(client, was_paused)
+            set_paused(client, was_paused, send_space=False)
 
 
 def _flag_process_dig(client: DFHackClient) -> None:

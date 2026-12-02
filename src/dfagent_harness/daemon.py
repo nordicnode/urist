@@ -2044,6 +2044,15 @@ class Daemon:
             _slab_site = None
         _from = self._placement_cache.get("from") \
             if self._placement_cache else None
+        # VG-35b: the resume gate for game-suspended
+        # constructions (rule 1e3) — one probe_site call per
+        # suspended construction, from the able dwarf to the
+        # workshop's footprint; skipped entirely when none is
+        # suspended. The set reaches planner.tick as
+        # suspended_reachable; an empty set means no resume
+        # fires this tick, and the block is still logged.
+        suspended_reachable = \
+            self._suspended_construction_reachable(state)
         records = self.planner.tick(
             state, list(self._recent_events),
             manager=manager, dig_site=self._derive_dig_site(state),
@@ -2053,7 +2062,8 @@ class Daemon:
             from_pos=tuple(_from) if _from else None,
             trends=_trends, ghost_name=_ghost_name,
             engraved_slabs=_engraved, slab_site=_slab_site,
-            depot_plan=(self._trading_cache or {}).get("depot_plan"))
+            depot_plan=(self._trading_cache or {}).get("depot_plan"),
+            suspended_reachable=suspended_reachable)
         self._check_goals(state)
         self._quicksave_if_due()
         # R2-8 tick timing: the "tick done" line carries the
@@ -5265,6 +5275,110 @@ class Daemon:
         # the center match lives in exactly one place.
         from .survival import _workshop_at_center
         return _workshop_at_center(records, pos)
+
+    def _suspended_construction_reachable(
+            self, state: dict[str, Any]) -> set[int]:
+        """Job ids of game-suspended constructions a path exists
+        to again (VG-35b, rule 1e3's resume gate).
+
+        For each game-suspended workshop construction this
+        tick's state reports (``survival.
+        suspended_workshop_constructions``), run probe_site
+        with from_* = the able dwarf's position — the first
+        sane citizen holding a construction labor, the same
+        predicate rule 1e3's ``able`` check uses — and the
+        rect = the workshop's footprint (x1/y1/x2/y2/z from
+        the buildings section). A job counts only when the
+        probe reads ``reachable`` True (canWalkBetween from
+        the dwarf to the site centre — verified live on the
+        scratch fort 2026-12-02: a standing workshop's centre
+        reads reachable from a citizen, 7/7 workshops).
+        Unknown state never resumes: no suspended
+        construction, no able dwarf (or no valid pos), a
+        malformed footprint, or a failed probe all read as
+        not reachable. One Lua call per suspended
+        construction per tick; no call at all when none is
+        suspended. Never raises: a probe failure degrades to
+        that job not reachable, never a dead tick.
+        """
+        try:
+            from .survival import (
+                CONSTRUCTION_LABORS,
+                suspended_workshop_constructions,
+                _workshop_at_center)
+            from .planner import _is_mood_insane
+            summary = state_summary(state)
+            suspended = suspended_workshop_constructions(
+                summary["citizen_list"], summary["jobs"],
+                summary["buildings"])
+            if not suspended or self.client is None:
+                return set()
+            from_pos: Optional[tuple[int, int, int]] = None
+            for citizen in summary["citizen_list"]:
+                if not isinstance(citizen, dict):
+                    continue
+                if _is_mood_insane(citizen):
+                    continue
+                labors = citizen.get("labors")
+                if not isinstance(labors, list):
+                    continue
+                if not any(labor in CONSTRUCTION_LABORS
+                           for labor in labors):
+                    continue
+                pos = citizen.get("pos")
+                if (isinstance(pos, (list, tuple))
+                        and len(pos) == 3
+                        and all(isinstance(v, int)
+                                and not isinstance(v, bool)
+                                for v in pos)):
+                    from_pos = (pos[0], pos[1], pos[2])
+                    break
+            if from_pos is None:
+                return set()
+            from .actions import _run_helper
+            reachable: set[int] = set()
+            for job in suspended:
+                try:
+                    building = _workshop_at_center(
+                        summary["buildings"], job.get("pos"))
+                    if building is None:
+                        continue
+                    x1 = building.get("x1")
+                    y1 = building.get("y1")
+                    x2 = building.get("x2")
+                    y2 = building.get("y2")
+                    z = building.get("z")
+                    if not all(isinstance(v, int)
+                               and not isinstance(v, bool)
+                               for v in (x1, y1, x2, y2, z)):
+                        continue
+                    if x2 < x1 or y2 < y1:
+                        continue
+                    probe = _run_helper(
+                        self.client, "probe_site.lua",
+                        {"x": x1, "y": y1, "z": z,
+                         "width": x2 - x1 + 1,
+                         "height": y2 - y1 + 1,
+                         "from_x": from_pos[0],
+                         "from_y": from_pos[1],
+                         "from_z": from_pos[2]})
+                    if isinstance(probe, dict) \
+                            and probe.get("reachable") is True:
+                        job_id = job.get("id")
+                        if isinstance(job_id, int) \
+                                and not isinstance(job_id, bool):
+                            reachable.add(job_id)
+                except Exception:  # noqa: BLE001 - one bad
+                    # probe never blocks the others, and an
+                    # unknown path never counts as reachable.
+                    continue
+            return reachable
+        except Exception as exc:  # noqa: BLE001 - the resume
+            # gate is advisory; a broken read degrades to no
+            # resume this tick, never a dead tick.
+            print(f"dfh planner: suspended-construction reachability "
+                  f"probe failed: {exc}", flush=True)
+            return set()
 
     def _sweep_traps(self, state: dict[str, Any]) -> None:
         """Trap maintenance sweep from a full state (R2-13).

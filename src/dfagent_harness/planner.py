@@ -1471,12 +1471,13 @@ def decide(state: dict[str, Any],
     # for a job in ``suspended_reachable`` (the reachability
     # probe's verdict that a path exists again — the diagnoser's
     # cause clearing; resuming without a path changes nothing,
-    # so unknown state never resumes). The daemon does not pass
-    # ``suspended_reachable`` yet (the probe_site wiring is the
-    # VG-35b live follow-up — see docs/integrations/
-    # INTEGRATION-VG35b-*.md), so the live loop logs the block
-    # and the resume stays a model decision via the diagnoser's
-    # suggestion until then. Gated on not-_last_dwarf_insane like
+    # so unknown state never resumes). The daemon passes
+    # ``suspended_reachable`` from its per-tick probe_site
+    # wiring (``Daemon._suspended_construction_reachable``),
+    # so the live loop resumes once a path exists again; a tick
+    # with no probe verdict logs the block, and the resume stays
+    # available as a model decision via the diagnoser's
+    # suggestion. Gated on not-_last_dwarf_insane like
     # 1e/1e2. Does not touch the gather gate: a suspended
     # construction cannot be taken at any boundary, so gather
     # jobs do not compete with it, and gating gather behind a

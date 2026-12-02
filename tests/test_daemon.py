@@ -713,6 +713,354 @@ class SuspendedJobTests(unittest.TestCase):
             daemon.journal.close()
 
 
+class SuspendedConstructionReachableTests(unittest.TestCase):
+    """VG-35b probe wiring: Daemon.
+    _suspended_construction_reachable runs probe_site from the
+    able dwarf to each game-suspended workshop's footprint and
+    returns the job ids whose centre reads reachable — the
+    resume gate for rule 1e3. Unknown state never resumes, and
+    a probe failure never ends the tick."""
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(),
+                        state_dir=Path(tmp))
+        daemon.client = object()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _citizen(self, uid=5073, pos=(90, 100, 175),
+                 labors=("CARPENTER",), mood_name="none"):
+        return {"id": uid, "pos": list(pos), "labors": list(labors),
+                "mood_name": mood_name}
+
+    def _workshop(self, bid=23, center=(95, 106, 175),
+                  x1=94, y1=105, x2=96, y2=107, z=175):
+        return {"id": bid, "type": "Workshop",
+                "subtype": "Craftsdwarfs",
+                "x1": x1, "y1": y1, "x2": x2, "y2": y2, "z": z,
+                "center": list(center)}
+
+    def _state(self, tick=100000, citizens=None, jobs=None,
+               buildings=None):
+        return {
+            "status": {"year_tick": tick},
+            "units": {"citizens": citizens if citizens is not None
+                      else [self._citizen()]},
+            "jobs": {"list": jobs if jobs is not None else [
+                {"id": 1, "type": "ConstructBuilding",
+                 "suspend": True, "pos": [95, 106, 175]}]},
+            "buildings": {"list": buildings if buildings is not None
+                          else [self._workshop()]},
+        }
+
+    def test_no_probe_when_nothing_suspended(self):
+        # No suspended construction: no Lua call at all (the
+        # common case costs zero RPC), empty set.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state(jobs=[
+                {"id": 1, "type": "ConstructBuilding",
+                 "suspend": False, "pos": [95, 106, 175]}])
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper") as run:
+                self.assertEqual(
+                    daemon._suspended_construction_reachable(state),
+                    set())
+                run.assert_not_called()
+            self._close(daemon)
+
+    def test_reachable_job_returned_with_footprint_params(self):
+        # The probe runs from the able dwarf to the workshop's
+        # footprint rect (top-left + size), and a reachable
+        # centre returns the job id.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value={"ok": True, "free": False,
+                                  "reachable": True,
+                                  "problems": ["building #23 "
+                                               "overlaps site"]}
+                    ) as run:
+                found = daemon._suspended_construction_reachable(
+                    self._state())
+            self.assertEqual(found, {1})
+            run.assert_called_once()
+            args, _kwargs = run.call_args
+            self.assertEqual(args[1], "probe_site.lua")
+            self.assertEqual(args[2], {
+                "x": 94, "y": 105, "z": 175,
+                "width": 3, "height": 3,
+                "from_x": 90, "from_y": 100, "from_z": 175})
+            self._close(daemon)
+
+    def test_unreachable_job_not_returned(self):
+        # The probe says no path: the job stays out of the set
+        # (a blind resume would change nothing).
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value={"ok": True, "free": False,
+                                  "reachable": False,
+                                  "problems": ["no path from "
+                                               "90,100,175 to site "
+                                               "centre 95,106,175"]}):
+                self.assertEqual(
+                    daemon._suspended_construction_reachable(
+                        self._state()),
+                    set())
+            self._close(daemon)
+
+    def test_probe_failure_not_reachable_and_no_raise(self):
+        # A transport failure on the probe reads as unknown,
+        # never as reachable, and never ends the tick.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    side_effect=ValueError("bad json")):
+                self.assertEqual(
+                    daemon._suspended_construction_reachable(
+                        self._state()),
+                    set())
+            self._close(daemon)
+
+    def test_malformed_probe_result_not_reachable(self):
+        # A helper-side failure (ok False, no reachable key)
+        # and a non-dict probe result both read as unknown,
+        # never as reachable, and never raise.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value={"ok": False,
+                                  "error": "boom"}):
+                self.assertEqual(
+                    daemon._suspended_construction_reachable(
+                        self._state()),
+                    set())
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value=["not-a-dict"]):
+                self.assertEqual(
+                    daemon._suspended_construction_reachable(
+                        self._state()),
+                    set())
+            self._close(daemon)
+
+    def test_no_client_no_probe(self):
+        # No RPC client: no probe is attempted at all.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = Daemon(config=DaemonConfig(),
+                            state_dir=Path(tmp))
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper") as run:
+                self.assertEqual(
+                    daemon._suspended_construction_reachable(
+                        self._state()),
+                    set())
+                run.assert_not_called()
+            self._close(daemon)
+
+    def test_no_able_dwarf_no_probe(self):
+        # No sane citizen holds a construction labor: there is
+        # no from-point, so nothing is probed and nothing
+        # resumes.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state(citizens=[
+                self._citizen(labors=("HERBALIST",))])
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper") as run:
+                self.assertEqual(
+                    daemon._suspended_construction_reachable(state),
+                    set())
+                run.assert_not_called()
+            self._close(daemon)
+
+    def test_insane_dwarf_is_not_the_from_point(self):
+        # The only construction-labor holder is melancholy: he
+        # is not able, so no probe runs from his position.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state(citizens=[
+                self._citizen(mood_name="Melancholy")])
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper") as run:
+                self.assertEqual(
+                    daemon._suspended_construction_reachable(state),
+                    set())
+                run.assert_not_called()
+            self._close(daemon)
+
+    def test_second_able_dwarf_used_when_first_has_no_pos(self):
+        # The first able dwarf has a malformed pos: the probe
+        # runs from the next able dwarf, not from nowhere.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            first = self._citizen(uid=1, pos=(90, 100, 175))
+            first["pos"] = "not-a-pos"
+            state = self._state(citizens=[
+                first, self._citizen(uid=2, pos=(91, 101, 175))])
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value={"ok": True, "reachable": True}
+                    ) as run:
+                self.assertEqual(
+                    daemon._suspended_construction_reachable(state),
+                    {1})
+                self.assertEqual(run.call_args[0][2]["from_x"], 91)
+                self.assertEqual(run.call_args[0][2]["from_y"], 101)
+            self._close(daemon)
+
+    def test_malformed_footprint_skipped_without_probe(self):
+        # The workshop record has no footprint: the job is
+        # skipped (unknown), and no probe fires for it.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            workshop = self._workshop()
+            del workshop["x1"]
+            state = self._state(buildings=[workshop])
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper") as run:
+                self.assertEqual(
+                    daemon._suspended_construction_reachable(state),
+                    set())
+                run.assert_not_called()
+            self._close(daemon)
+
+    def test_orphan_suspended_job_not_probed(self):
+        # A suspended ConstructBuilding at no workshop center
+        # is an orphan: suspended_workshop_constructions drops
+        # it, so no probe runs.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state(buildings=[])
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper") as run:
+                self.assertEqual(
+                    daemon._suspended_construction_reachable(state),
+                    set())
+                run.assert_not_called()
+            self._close(daemon)
+
+    def test_one_bad_probe_does_not_block_the_other(self):
+        # Two suspended constructions: a failing probe on the
+        # first still lets the second return reachable.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            jobs = [
+                {"id": 1, "type": "ConstructBuilding",
+                 "suspend": True, "pos": [95, 106, 175]},
+                {"id": 2, "type": "ConstructBuilding",
+                 "suspend": True, "pos": [105, 106, 175]}]
+            buildings = [self._workshop(),
+                         self._workshop(bid=24,
+                                        center=(105, 106, 175),
+                                        x1=104, y1=105,
+                                        x2=106, y2=107)]
+            state = self._state(jobs=jobs, buildings=buildings)
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    side_effect=[ValueError("bad json"),
+                                 {"ok": True, "reachable": True}]):
+                self.assertEqual(
+                    daemon._suspended_construction_reachable(state),
+                    {2})
+            self._close(daemon)
+
+    def test_malformed_state_reads_as_empty(self):
+        # A non-dict state never raises out of the gate: it
+        # degrades to no resume this tick.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self.assertEqual(
+                daemon._suspended_construction_reachable(None),
+                set())
+            self.assertEqual(
+                daemon._suspended_construction_reachable("nope"),
+                set())
+            self._close(daemon)
+
+    def _drive_tick(self, daemon, state, probe_result):
+        """One full _planner_tick on dwarfmode/Default with the
+        planner stubbed to capture its kwargs (mirrors
+        MenuStallTests._drive_map_tick, with a state argument)."""
+        import dfagent_harness.daemon as daemon_mod
+
+        captured = {}
+
+        class _FakePlanner:
+            ticks = 3
+
+            def tick(self, *args, **kwargs):
+                captured.update(kwargs)
+                return [{"ok": True}]
+
+        daemon.planner = _FakePlanner()
+        daemon.poller = mock.Mock()
+        daemon._compute_trading = lambda state: {}
+        daemon._record_snapshot = lambda state: None
+        daemon._manager_present = lambda: True
+        daemon._derive_sites = lambda state: []
+        daemon._derive_dig_site = lambda state: None
+        daemon._derive_gather_box = lambda state: None
+        daemon._diagnose_suspended_jobs = \
+            lambda state, recent_events=None: None
+        daemon._sweep_traps = lambda state: None
+        daemon._check_goals = lambda state: None
+        daemon._quicksave_if_due = lambda: None
+
+        def fake_paused_read(client, fn, restore=False):
+            return state
+
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True,
+                              "focus": "dwarfmode/Default"}), \
+                mock.patch("dfagent_harness.ui.fort_loaded",
+                           return_value=True), \
+                mock.patch(
+                    "dfagent_harness.read_safety.paused_read",
+                    side_effect=fake_paused_read), \
+                mock.patch.object(daemon_mod, "get_paused",
+                                  return_value=False), \
+                mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value=probe_result):
+            daemon._planner_tick()
+        return captured
+
+    def test_planner_tick_receives_reachable_set(self):
+        # End to end through _planner_tick: a suspended
+        # construction whose probe reads reachable arrives at
+        # planner.tick as suspended_reachable={job id}.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            captured = self._drive_tick(
+                daemon, self._state(),
+                {"ok": True, "reachable": True})
+            self.assertEqual(captured.get("suspended_reachable"),
+                             {1})
+            self._close(daemon)
+
+    def test_planner_tick_receives_empty_when_unreachable(self):
+        # Same drive with an unreachable probe: the tick still
+        # runs, with an empty reachable set (no resume fires).
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            captured = self._drive_tick(
+                daemon, self._state(),
+                {"ok": True, "reachable": False})
+            self.assertEqual(captured.get("suspended_reachable"),
+                             set())
+            self._close(daemon)
+
+
 class TrapSweepTests(unittest.TestCase):
     """R2-13 wiring: Daemon._sweep_traps journals a trap_attention
     event for each new or changed needs_attention diagnosis, never

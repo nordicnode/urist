@@ -3,8 +3,11 @@
 No game needed. Live grounding: Logem Uzolònul, sole citizen,
 stress 100000 category 0, CraftObject focus -70330, EatGoodMeal
 focus -28132 (coordinator-verified 2026-11-30, tick 158427).
-Pinned enum facts: job_types[83] MakeCrafts, unit_labors has
-STONE_CRAFT, workshop_types has Craftsdwarfs (verified against
+Pinned enum facts: MakeCrafts is live job_type 83 (fixture
+position 84 — the fixture's job_types list is 0-based-ordered
+with NONE first, live NONE is -1, and nulls mark the enum's
+gaps), unit_labors has STONE_CRAFT, workshop_types has
+Craftsdwarfs (verified against
 tests/fixtures/runtime-enums-0.47.05-r8.json).
 """
 
@@ -74,7 +77,7 @@ class TestPinnedEnums(unittest.TestCase):
     def test_make_craft_indices(self):
         enums = json.loads(
             (FIXTURES / "runtime-enums-0.47.05-r8.json").read_text())
-        self.assertEqual(enums["job_types"][83], "MakeCrafts")
+        self.assertEqual(enums["job_types"][84], "MakeCrafts")
         self.assertIn("STONE_CRAFT", enums["unit_labors"])
         self.assertIn("Craftsdwarfs", enums["workshop_types"])
         self.assertEqual(JOB_SPECS["make_craft"]["job_type"], 83)

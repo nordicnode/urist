@@ -1,12 +1,21 @@
 """LP-13 memorial slab route for Lòr Mebzuthkin's ghost. Pure
 functions only — no harness imports, no RPC, no live game.
 
-Pinned facts (0.47.05 runtime enums,
-tests/fixtures/runtime-enums-0.47.05-r8.json — indices verified
-in code, not from memory):
+Pinned facts (live 0.47.05 runtime enums, probed on the game —
+indices verified live, not from memory or the fixture):
 
-* ``job_types[209]`` = ConstructSlab, ``job_types[210]`` =
-  EngraveSlab; ``item_types[87]`` = SLAB.
+* Live (probed 2026-12-01 on the scratch fort, DFHack
+  0.47.05-r8, forward ``df.job_type`` name -> number lookup):
+  ``job_types[212]`` = ConstructSlab, ``job_types[213]`` =
+  EngraveSlab; ``df.item_type.SLAB`` = 86. The runtime-enums
+  fixture said 209/210/87 — a stale snapshot whose job_types
+  list compressed the enum's gaps (41, 112, 124, 150), shifting
+  every index from 42 on, so trusting it queued BringCrutch
+  (209) jobs instead of slabs for days (journal rows 2412-2559)
+  until the live probe corrected the indices. Never re-pin
+  these from the fixture: the fixture's slab entries are
+  corrected to the live values, and unprobed indices in it are
+  still stale.
 * A slab is built at the stoneworker's (mason's) workshop from a
   single stone (DF wiki: Slab; STONEWORKING.md §3.1: "Querns,
   slabs, and millstones can only be made here"), then engraved at
@@ -42,16 +51,15 @@ their live bars in docs/LP13_FORT_SURVIVAL.md):
    ``parse_ghost_announcement`` parses "<name>, Ghostly <prof>
    has risen and is haunting" out of a report — whether
    reports.lua surfaces that announcement is itself UNVERIFIED.
-2. Placement. actions.FURNITURE_ITEMS has no "Slab" entry and
-   queue_job's JOB_SPECS has no make_slab/engrave_slab entries, so
-   today the harness cannot queue either job or place a slab at
-   all. The JOB_SPECS additions are specified here (plain job
+2. Placement selection. The JOB_SPECS entries live in actions.py (plain job
    types, NOT CustomReaction — same shape as "cook", job_type 115,
-   reaction None). Whether build_furniture can select the ENGRAVED
-   slab for Lòr (rather than any blank slab) is UNVERIFIED: the
-   placement step gates on a caller-supplied engraved count, which
-   only the journal can supply (a completed EngraveSlab job),
-   because items_by_type SLAB cannot tell blank from engraved.
+   reaction None) and FURNITURE_ITEMS has a "Slab" entry, so the
+   harness can queue both jobs and place a slab. The open question is
+   whether build_furniture can select the ENGRAVED slab for Lòr (rather
+   than any blank slab) — UNVERIFIED: the placement step gates
+   on a caller-supplied engraved count, which only the journal
+   can supply (a completed EngraveSlab job), because
+   items_by_type SLAB cannot tell blank from engraved.
 """
 
 from __future__ import annotations
@@ -73,13 +81,20 @@ __all__ = [
     "next_slab_step",
 ]
 
-#: Pinned from runtime-enums-0.47.05-r8.json (job_types list).
-CONSTRUCT_SLAB_JOB_TYPE = 209
-ENGRAVE_SLAB_JOB_TYPE = 210
-#: Pinned from runtime-enums-0.47.05-r8.json (item_types list).
-SLAB_ITEM_TYPE = 87
+#: Live values (probed 2026-12-01, DFHack 0.47.05-r8, forward
+#: df.job_type lookup): ConstructSlab 212, EngraveSlab 213. The
+#: runtime-enums fixture said 209/210 — stale (its job_types
+#: list compressed the enum's gaps, so every index from 42 on
+#: is shifted); trusting it queued BringCrutch (209) jobs
+#: instead of slabs. Never re-pin these from the fixture.
+CONSTRUCT_SLAB_JOB_TYPE = 212
+ENGRAVE_SLAB_JOB_TYPE = 213
+#: Live value (probed 2026-12-01): df.item_type.SLAB == 86.
+#: The fixture's item_types list is 0-based-ordered, so SLAB
+#: sits at position 87 there — the live VALUE is 86.
+SLAB_ITEM_TYPE = 86
 
-#: The JOB_SPECS entries the coordinator adds to actions.py (see
+#: The JOB_SPECS entries in actions.py (see
 #: docs/integrations/INTEGRATION.md). Plain job types, not CustomReaction: Construct
 #: Slab / Engrave Slab are real df.job_type values, like cook's
 #: PrepareMeal (115). Skills from the enums' job_skills list:
@@ -225,7 +240,7 @@ def _count(value: Any) -> int:
 
 def count_jobs(jobs: Any, job_type: Any) -> int:
     """Jobs of one type in the jobs list. ``job_type`` is the job
-    name ("ConstructSlab") or its enum index (209): the jobs list
+    name ("ConstructSlab") or its enum index (212): the jobs list
     carries the name (jobs.lua emits tostring(df.job_type[...])).
     An unknown name or index matches nothing — never a silent
     count of malformed entries. Malformed entries are skipped; a

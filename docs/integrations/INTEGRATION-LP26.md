@@ -105,7 +105,7 @@ gated on the last dwarf not being insane).
   the name is the drift detector (test: a job with job_type 83
   but name MintCoins fails the make_craft check). Reaction jobs
   keep numeric+reaction matching. `_PLAIN_JOB_TYPE_NAMES` gains
-  209 ConstructSlab, 210 EngraveSlab, 83 MakeCrafts, so manager
+  212 ConstructSlab, 213 EngraveSlab, 83 MakeCrafts, so manager
   orders for slabs also name the right type.
 - No change to the slab rule itself: it already walks build
   mason → make slab → engrave → place, one step at a time, from
@@ -232,7 +232,7 @@ gated on the last dwarf not being insane).
 | `src/dfagent_harness/actions.py` | `WORKSHOP_CATALOG["craftsdwarf"]` (Craftsdwarfs, stone or wood); `JOB_SPECS["make_craft"]` (83, None, STONECRAFT) with drift warning |
 | `src/dfagent_harness/materials.py` | `JOB_MATERIALS["make_craft"]` (1 stone); `WORKSHOP_MATERIALS["craftsdwarf"]` (stone or wood) |
 | `src/dfagent_harness/suspended_job.py` | `_JOB_LABOR` MakeCrafts → STONE_CRAFT; `_TYPE_WORKSHOP` MakeCrafts → Craftsdwarfs; `_JOB_MATERIALS` MakeCrafts → 1 stone (drift-test grounding) |
-| `src/dfagent_harness/postcondition.py` | `_JOB_SPECS` + make_slab/engrave_slab/make_craft; `_PLAIN_JOB_TYPE_NAMES` + 209/210/83; `_FURNITURE_KINDS` + Slab; `_check_queue_job` matches plain jobs by NAME (drift detector) |
+| `src/dfagent_harness/postcondition.py` | `_JOB_SPECS` + make_slab/engrave_slab/make_craft; `_PLAIN_JOB_TYPE_NAMES` + 212/213/83; `_FURNITURE_KINDS` + Slab; `_check_queue_job` matches plain jobs by NAME (drift detector) |
 | `src/dfagent_harness/catalog.py` | `build_workshop` kinds + Craftsdwarf materials sentence |
 | `docs/PLANNER.md` | Rules 1f/1g section; priority table row; "does not do" updates (temple sub-gap with evidence, therapy-squad sub-gap) |
 | `docs/ACTIONS.md` | `build_workshop` craftsdwarf kind; new `queue_job` section (plain-job name matching, slab specs, make_craft UNVERIFIED claim) |

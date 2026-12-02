@@ -1,9 +1,16 @@
 """Offline tests for LP-13 memorial slab route (slab.py).
 
-No game needed. Pinned enum facts: job_types[209] ConstructSlab,
-job_types[210] EngraveSlab, item_types[87] SLAB (verified against
-tests/fixtures/runtime-enums-0.47.05-r8.json in
-test_slab_job_spec_indices).
+No game needed. Pinned enum facts (live values, probed
+2026-12-01 on the scratch fort, DFHack 0.47.05-r8, forward
+df.job_type / df.item_type lookup): ConstructSlab 212,
+EngraveSlab 213, SLAB 86. The fixture's job_types list is
+0-based-ordered with NONE first (live NONE is -1) and nulls at
+the enum's gaps, so a live value v sits at fixture position
+v+1: ConstructSlab at [213], EngraveSlab at [214]. The old
+209/210 came from the fixture's pre-realignment layout, which
+compressed the gaps and drifted every index from 42 on — it
+queued BringCrutch jobs instead of slabs (journal rows
+2412-2559). Never re-pin these from an unprobed index.
 """
 
 import json
@@ -52,17 +59,19 @@ class TestPinnedEnums(unittest.TestCase):
     def test_slab_job_spec_indices(self):
         enums = json.loads(
             (FIXTURES / "runtime-enums-0.47.05-r8.json").read_text())
-        self.assertEqual(enums["job_types"][209], "ConstructSlab")
-        self.assertEqual(enums["job_types"][210], "EngraveSlab")
+        # Fixture positions run one above live values (NONE first,
+        # live NONE is -1; nulls mark the enum's gaps).
+        self.assertEqual(enums["job_types"][213], "ConstructSlab")
+        self.assertEqual(enums["job_types"][214], "EngraveSlab")
         self.assertEqual(enums["item_types"][87], "SLAB")
-        self.assertEqual(CONSTRUCT_SLAB_JOB_TYPE, 209)
-        self.assertEqual(ENGRAVE_SLAB_JOB_TYPE, 210)
-        self.assertEqual(SLAB_ITEM_TYPE, 87)
-        self.assertEqual(SLAB_JOB_SPECS["make_slab"]["job_type"], 209)
+        self.assertEqual(CONSTRUCT_SLAB_JOB_TYPE, 212)
+        self.assertEqual(ENGRAVE_SLAB_JOB_TYPE, 213)
+        self.assertEqual(SLAB_ITEM_TYPE, 86)
+        self.assertEqual(SLAB_JOB_SPECS["make_slab"]["job_type"], 212)
         self.assertIsNone(
             SLAB_JOB_SPECS["make_slab"]["reaction_name"])
         self.assertEqual(SLAB_JOB_SPECS["engrave_slab"]["job_type"],
-                         210)
+                         213)
 
 
 class TestParseGhostAnnouncement(unittest.TestCase):
@@ -134,11 +143,11 @@ class TestFindGhosts(unittest.TestCase):
 
 class TestCountJobs(unittest.TestCase):
     def test_counts_by_name_and_index(self):
-        jobs = [{"type": "ConstructSlab"}, {"type": 209},
+        jobs = [{"type": "ConstructSlab"}, {"type": 212},
                 {"type": "EngraveSlab"}, {"type": "Dig"},
                 None, {"type": None}]
         self.assertEqual(count_jobs(jobs, "ConstructSlab"), 2)
-        self.assertEqual(count_jobs(jobs, 209), 2)
+        self.assertEqual(count_jobs(jobs, 212), 2)
         self.assertEqual(count_jobs(jobs, "EngraveSlab"), 1)
         self.assertEqual(count_jobs(None, "ConstructSlab"), 0)
 

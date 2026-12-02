@@ -114,16 +114,18 @@ _JOB_SPECS: dict[str, tuple[int, str | None]] = {
     "make_chest": (211, "MAKE WOODEN CHEST"),
     "make_cabinet": (211, "MAKE WOODEN CABINET"),
     # LP-13 (GLM T2f — the action-level specs these lacked):
-    # memorial slabs are plain jobs, ConstructSlab 209 /
-    # EngraveSlab 210 (runtime enums). LP-26: a stone craft is
+    # memorial slabs are plain jobs, ConstructSlab 212 /
+    # EngraveSlab 213 (LIVE values, probed 2026-12-01; the
+    # fixture said 209/210 and that drift queued BringCrutch
+    # jobs instead of slabs). LP-26: a stone craft is
     # the plain job MakeCrafts, fixture 83. The numbers are
     # fixture-derived and drift (PrepareMeal fixture 114 vs
     # live 115; PullLever fixture 147 vs live 149), so
     # _check_queue_job matches plain jobs by NAME (below), not
     # by these numbers — the numbers only gate the unknown-job
     # check and the manager-order naming.
-    "make_slab": (209, None),
-    "engrave_slab": (210, None),
+    "make_slab": (212, None),
+    "engrave_slab": (213, None),
     "make_craft": (83, None),
 }
 
@@ -134,8 +136,8 @@ _JOB_SPECS: dict[str, tuple[int, str | None]] = {
 #: fixture-derived and drifts — the 114/115 and 147/149 gaps).
 _PLAIN_JOB_TYPE_NAMES: dict[int, str] = {
     115: "PrepareMeal",
-    209: "ConstructSlab",
-    210: "EngraveSlab",
+    212: "ConstructSlab",
+    213: "EngraveSlab",
     83: "MakeCrafts",
 }
 
@@ -1358,11 +1360,11 @@ def _check_task_make_barrel(kwargs: dict[str, Any],
 def _check_task_make_slab(kwargs: dict[str, Any],
                           before: dict[str, Any],
                           after: dict[str, Any]) -> Verdict:
-    # LP-13: ConstructSlab is job_type 209, a plain job (no
+    # LP-13: ConstructSlab is job_type 212, a plain job (no
     # reaction). Same shape as make_bed: the queued job is the
     # effect, else the SLAB item count must have risen.
     _optional_int(kwargs, "count", 1)
-    if _task_job_present(after, 209, None):
+    if _task_job_present(after, 212, None):
         return _pass("make-slab job queued")
     slabs_before = _item_units(before, "SLAB")
     slabs_after = _item_units(after, "SLAB")
@@ -1380,13 +1382,13 @@ def _check_task_make_slab(kwargs: dict[str, Any],
 def _check_task_engrave_slab(kwargs: dict[str, Any],
                              before: dict[str, Any],
                              after: dict[str, Any]) -> Verdict:
-    # LP-13: EngraveSlab is job_type 210, a plain job. The queued
+    # LP-13: EngraveSlab is job_type 213, a plain job. The queued
     # job is the verifiable effect — the items section cannot tell
     # a blank slab from an engraved one, so a finished engraving
     # with no queued job is unverifiable here (the daemon counts
     # completed slab:engrave decisions from the journal instead).
     _optional_int(kwargs, "count", 1)
-    if _task_job_present(after, 210, None):
+    if _task_job_present(after, 213, None):
         return _pass("engrave-slab job queued")
     return _cannot(
         "engraved slabs cannot be read from state — the items "

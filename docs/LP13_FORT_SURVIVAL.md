@@ -165,10 +165,14 @@ the deep dig too.
 
 ### D. Memorial slab for Lòr
 
-Pinned from `tests/fixtures/runtime-enums-0.47.05-r8.json`
-(indices verified in code, in `tests/test_lp13_slab.py`):
-`job_types[209]` = ConstructSlab, `job_types[210]` =
-EngraveSlab, `item_types[87]` = SLAB. Route (DF wiki: Slab;
+Pinned live (probed 2026-12-01, DFHack 0.47.05-r8, forward
+`df.job_type` / `df.item_type` lookup — see `slab.py`):
+`df.job_type.ConstructSlab` = 212, `df.job_type.EngraveSlab` =
+213, `df.item_type.SLAB` = 86. The runtime-enums fixture said
+209/210/87 — a stale snapshot whose job_types list compressed
+the enum's gaps; its slab entries were realigned to the live
+values on 2026-12-01 (nulls mark the gaps; fixture positions
+run one above live values). Route (DF wiki: Slab;
 STONEWORKING.md §3.1): one stone at the mason's workshop →
 ConstructSlab → EngraveSlab at the SAME workshop (labor "Stone
 engraving", enums `unit_labors` DETAIL, skill DETAILSTONE) →
@@ -186,12 +190,11 @@ build mason → make slab → engrave slab → place memorial.
 Each step is a plain decision dict for `decide()` to lift
 verbatim. Two harness gaps it does NOT paper over:
 
-- `JOB_SPECS` has no `make_slab` / `engrave_slab` entries and
-  `FURNITURE_ITEMS` has no `"Slab"` entry — today the harness
-  cannot queue either job or place a slab at all. The specs are
-  given in the module (`SLAB_JOB_SPECS`: plain job types 209/210,
+- The specs live in `actions.JOB_SPECS` (from the module's
+  `SLAB_JOB_SPECS`: plain job types 212/213,
   `reaction_name` None — same shape as `cook`, job_type 115 — NOT
-  CustomReaction). The placement step uses `build_furniture`
+  CustomReaction), and `FURNITURE_ITEMS` has a `"Slab"` entry.
+  The placement step uses `build_furniture`
   kind `"Slab"` with a verified 1x1 site; whether that action can
   select the ENGRAVED slab for Lòr (rather than any blank slab)
   is UNVERIFIED — see mark D3.
@@ -276,7 +279,7 @@ the trend attention item is the only new numbers the model sees
 | --- | --- |
 | `src/dfagent_harness/survival.py` | `parse_trends`, `days_left`, `trend_tier`, `distress_signature`, `should_log_distress`, `trend_survival_actions`, `survival_attention_items`, `wounded_citizens`, `hospital_next_step`. Constants `FOOD/DRINK_DAYS_WARN 20`, `FOOD/DRINK_DAYS_CRITICAL 7`, `TICKS_PER_DAY 1200` |
 | `src/dfagent_harness/stone_dig.py` | `is_open`, `deep_room_box`, `deep_dig_plan`, `DEEP_STAGES`, `OPEN_CLASSES` |
-| `src/dfagent_harness/slab.py` | `parse_ghost_announcement`, `find_ghosts`, `count_jobs`, `next_slab_step`, `SLAB_JOB_SPECS`, pinned job/item indices 209/210/87 |
+| `src/dfagent_harness/slab.py` | `parse_ghost_announcement`, `find_ghosts`, `count_jobs`, `next_slab_step`, `SLAB_JOB_SPECS`, pinned job/item indices 212/213/86 |
 | `tests/test_lp13_survival.py`, `tests/test_lp13_stone_dig.py`, `tests/test_lp13_slab.py` | 51 tests, 65 subtests (incl. malformed-input tables for `parse_trends`, `days_left`, `deep_dig_plan`, `parse_ghost_announcement`, `find_ghosts`, `next_slab_step`) |
 
 ## 4. UNVERIFIED marks (each with its live-verification bar)

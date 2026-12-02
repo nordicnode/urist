@@ -4043,6 +4043,13 @@ class Planner:
           ground 194 steps away). A pick on the ground does NOT
           clear it; only a pick in a citizen's inventory does. A
           missing/malformed picks section fails closed.
+        - slow claim ("a citizen holds a pick but no miner claimed
+          the job"): the block NEVER holds — the claim is slow,
+          not impossible (2026-12-02, Udibendok: a pick-holding
+          miner took ~15-25k ticks to claim a posted down-stair
+          while busy farming, and the 30 s claim watch fired
+          first). The dig is retried next tick, whatever the
+          picks section says — the reason itself is the census.
         - anything else: fail closed — the cause is assumed to
           still hold. The block is keyed on the site, so a
           different derived site is never blocked; only the exact
@@ -4124,6 +4131,19 @@ class Planner:
             if not isinstance(held, int) or isinstance(held, bool):
                 return True
             return held == 0
+        # Slow claim (2026-12-02, Udibendok — digging's
+        # PICK_HELD_UNCLAIMED_REASON): a dig that failed because
+        # no miner claimed the job ALTHOUGH a citizen holds a pick
+        # is never blocked — the claim is slow, not impossible
+        # (live: ~15-25k ticks for a busy farmer-miner). The dig
+        # is retried next tick. This branch must come before the
+        # fail-closed fallthrough, and the phrase must stay in
+        # sync with digging.PICK_HELD_UNCLAIMED_REASON — the two
+        # phrases are distinct by design (the no-pick phrase
+        # blocks; this one does not), so a new reason phrase
+        # needs its own branch here or the dig blocks forever.
+        if "a citizen holds a pick but no miner claimed the job" in reason:
+            return False
         return True
 
     def _prune_suspended_map(self, suspended: dict[int, Any],

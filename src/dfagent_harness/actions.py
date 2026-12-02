@@ -319,11 +319,18 @@ DEFAULT_JOB_TIMEOUT = 60.0
 #: within a tick or two when a worker is available (claim precedes
 #: the fetch — a miner who will fetch a pick claims first), so 30 s
 #: of wall clock (~1000+ game ticks in bursts) is a generous bound
-#: for "a miner took this job". Past it the job is unclaimable, not
-#: slow: the live Udibendok case is a fort whose only working miner
-#: holds no pick, and the job sat unclaimed for 90k+ ticks. The
-#: watch fails fast instead of burning the full 180 s completion
-#: wait on a job nobody will ever work.
+#: for "a miner took this job" WHEN no miner holds a pick: past it
+#: the job is unclaimable, not slow — the live Udibendok case is a
+#: fort whose only working miner holds no pick, and the job sat
+#: unclaimed for 90k+ ticks. When a citizen DOES hold a pick the
+#: claim can be much slower (live 2026-12-02: a pick-holding miner
+#: took ~15-25k ticks to claim a posted down-stair while busy
+#: farming) — the watch still fires at 30 s, but the failure
+#: reason then says a pick is held (digging's
+#: PICK_HELD_UNCLAIMED_REASON) instead of claiming no pick is
+#: held, so the planner retries next tick instead of blocking.
+#: The watch fails fast instead of burning the full 180 s
+#: completion wait on a job nobody will ever work.
 CLAIM_TIMEOUT = 30.0
 
 
@@ -887,16 +894,22 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                 detail={"box": list(box), "mode": mode,
                         "site_check": check["reason"]})
     # 4b. Claim watch (2026-12-02, Udibendok): a posted dig job no
-    # miner claims is unclaimable — the live case is a fort whose
-    # only working miner holds no pick (the pick sits on the ground
-    # 194 steps away and no miner fetches it in 90k+ ticks; the
-    # other MINE holder is insane and the third is dead). Waiting
-    # the full completion timeout on an unclaimed job burns the
-    # tick and re-arms the loop detector, so fail fast with a
-    # RECOGNIZED reason (digging.NO_PICK_CLAIM_REASON) the
-    # planner's _cause_still_holds can release when a miner holds
-    # a pick. Claim precedes the fetch, so a miner who will fetch
-    # a pick claims first — the watch does not cut off a fetch.
+    # miner claims within the watch is unclaimable WHEN no miner
+    # holds a pick — the live case is a fort whose only working
+    # miner holds no pick (the pick sits on the ground 194 steps
+    # away and no miner fetches it in 90k+ ticks; the other MINE
+    # holder is insane and the third is dead). When a citizen DOES
+    # hold a pick the claim is slow, not impossible (live: a
+    # pick-holding miner took ~15-25k ticks to claim a posted
+    # down-stair while busy farming, and the watch fired first) —
+    # so the failure reason depends on the census (see below):
+    # the no-pick reason blocks the dig until a pick is held,
+    # the pick-held reason does not block and the dig is retried
+    # next tick. Waiting the full completion timeout on an
+    # unclaimed job burns the tick and re-arms the loop detector,
+    # so fail fast with a RECOGNIZED reason either way. Claim
+    # precedes the fetch, so a miner who will fetch a pick claims
+    # first — the watch does not cut off a fetch.
     # In the dedupe branch nothing was designated this call, so
     # the designation counts are None rather than a fresh read.
     _dig_before = des.before.get("dig_total") if des else None
@@ -934,13 +947,28 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
             f"forbidden: {census['forbidden']})"
             if census is not None else "(pick census unavailable)")
         cur = digging.verify_dig(client, box, mode)
+        # Which reason the failure carries depends on the census:
+        # "no miner holds a pick" is only true when no citizen
+        # holds one. When a citizen DOES hold a pick, the job is
+        # unclaimed-but-claimable — the claim is slow (live
+        # 2026-12-02, Udibendok: a pick-holding miner took
+        # ~15-25k ticks to claim a posted down-stair while busy
+        # farming) — so the reason says so, and the planner
+        # retries next tick instead of blocking on a false
+        # no-pick. A failed census is "unknown": it reads as the
+        # no-pick reason (the planner then fails closed on the
+        # missing picks), never as a held pick.
+        if census is not None and census.get("held_by_citizen", 0) > 0:
+            claim_reason = digging.PICK_HELD_UNCLAIMED_REASON
+        else:
+            claim_reason = digging.NO_PICK_CLAIM_REASON
         return ActionResult(
             ok=False, action="dig_to_completion",
             before={"dig_total": _dig_before},
             after={"dig_total": _dig_after},
             reason=(f"Dig job {job.get('id')} was not claimed by "
                     f"any miner within {claim_timeout}s: "
-                    f"{digging.NO_PICK_CLAIM_REASON} "
+                    f"{claim_reason} "
                     f"{census_txt}: "
                     f"{cur['reason']}"),
             error_kind="timeout", took_ms=took_ms,

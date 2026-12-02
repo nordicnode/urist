@@ -30,12 +30,22 @@ local ok, err = pcall(function()
     if dig_val == nil then error('unknown dig mode: ' .. tostring(mode)) end
   end
   -- Which tile shapes each mode may be designated on.
+  -- DownStair also allows STAIR_UP: designating a down-stair on
+  -- an existing up-stair is how a stairwell extends downward —
+  -- the game converts it to an up/down stair and spawns a normal
+  -- CarveDownwardStaircase job (proved live 2026-12-02 on
+  -- Udibendok: (95,95,49) was STAIR_UP, the designation spawned
+  -- job 12924, and the carve completed). Without this the
+  -- stairwell stops after one level: DownStair on the buried WALL
+  -- below is accepted by the shape table but the game never
+  -- spawns a job for it (no dwarf can reach a buried tile), and
+  -- the up-stair tile itself was rejected outright.
   local allowed = {
     Default = {WALL = true},
     Channel = {FLOOR = true},
     Ramp = {WALL = true, FLOOR = true},
     UpStair = {WALL = true},
-    DownStair = {FLOOR = true},
+    DownStair = {FLOOR = true, STAIR_UP = true},
     UpDownStair = {WALL = true, FLOOR = true},
   }
   if mode ~= 'clear' then

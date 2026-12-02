@@ -869,6 +869,57 @@ class TestDig(unittest.TestCase):
         self.assertNotIn("picks in play", r.reason)
         self.assertIsNone(r.detail["picks"])
 
+    def test_dig_to_completion_unclaimed_job_pick_held(self):
+        # The census-accurate reason (2026-12-02, Udibendok): a
+        # citizen holds a pick but no miner claimed the job in the
+        # watch — the failure must NOT say "no miner holds a pick"
+        # (the live loop decision 3047 and a direct call the same
+        # hour both carried the false phrase with the census
+        # reading held_by_citizen: 1). The held reason is what the
+        # planner's slow-claim branch keys on.
+        from dfagent_harness import digging
+        self.game.jobs.append(
+            {"id": 5430, "type": "CarveDownwardStaircase",
+             "pos": [95, 96, 41], "suspend": False})
+        # Live Udibendok shape after the HUNT-off fix: one pick
+        # held by the miner, one unforbidden pick on the ground,
+        # one forbidden pick on the ground, one crossbow that
+        # must not count.
+        self.game.picks = [
+            {"id": 1, "subtype": 7, "in_play": True, "forbid": False,
+             "on_ground": False, "holder_citizen": True},
+            {"id": 2, "subtype": 7, "in_play": True, "forbid": False,
+             "on_ground": True, "holder_citizen": False},
+            {"id": 3, "subtype": 7, "in_play": True, "forbid": True,
+             "on_ground": True, "holder_citizen": False},
+            {"id": 4, "subtype": 6, "in_play": True, "forbid": False,
+             "on_ground": True, "holder_citizen": False},
+        ]
+        box = (95, 96, 41, 95, 96, 41)
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(
+                    digging, "verify_dig",
+                    return_value={"complete": False,
+                                  "designations_left": 0,
+                                  "terrain_ok": False,
+                                  "reason": "still floor"}):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="down-stair",
+                            job_timeout=1.0, claim_timeout=0.5,
+                            complete_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertIn(digging.PICK_HELD_UNCLAIMED_REASON, r.reason)
+        self.assertNotIn(digging.NO_PICK_CLAIM_REASON, r.reason)
+        self.assertIn("picks in play: 3", r.reason)
+        self.assertIn("on the ground: 1", r.reason)
+        self.assertIn("held by a citizen: 1", r.reason)
+        self.assertEqual(r.detail["picks"], {
+            "in_play": 3, "on_ground": 1, "held_by_citizen": 1,
+            "forbidden": 1})
+        self.assertEqual(r.error_kind, "timeout")
+
     def test_dig_to_completion_job_vanishes_but_dig_completes(self):
         # The job disappeared between claim polls (a fast dwarf
         # finished the 1-tile stair inside the claim window): the

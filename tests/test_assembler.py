@@ -102,7 +102,7 @@ class TestAssemble(unittest.TestCase):
                         detector=_Detector())
         for name in ("header", "attention", "goals", "status",
                      "stocks", "units", "entities", "buildings",
-                     "jobs", "reports", "areas", "events",
+                     "jobs", "stuck", "reports", "areas", "events",
                      "history", "placement", "trade", "military",
                      "levers"):
             self.assertIn(name, snap["sections"], name)
@@ -1204,6 +1204,186 @@ class TestBlockedSection(unittest.TestCase):
         snap = assemble(self._blocked_state())
         self.assertIn("unavailable",
                       snap["sections"]["blocked"])
+
+
+class TestStuckSection(unittest.TestCase):
+    """Stuck-job visibility (2026-12-02): the Stuck jobs
+    section groups the diagnoser's stuck jobs by type with
+    count, oldest age, cause, and the idle labor that could
+    work them. Fixture values are the live S1 ones: GatherPlants
+    jobs 3300-3305 sat unassigned 9914 ticks (first seen tick
+    138205, flagged tick 148119) while Fikod Bâsenlorbam, Domas
+    Sarveshvucar, and Rigòth Etesdeduk stood idle with
+    HERBALIST — and the model re-designated the same gather box
+    four times (decisions 596/599/604/606) because the snapshot
+    showed none of it."""
+
+    HERBALISTS = ("Fikod Bâsenlorbam", "Domas Sarveshvucar",
+                  "Rigòth Etesdeduk")
+
+    def _herbalist(self, name, i):
+        return _citizen(i, name=name, profession="Herbalist",
+                        idle=True, job=None, labors=["HERBALIST"])
+
+    def _stuck_state(self):
+        st = _state(n_citizens=3)
+        st["units"]["citizens"] = [
+            self._herbalist(name, i)
+            for i, name in enumerate(self.HERBALISTS)]
+        return st
+
+    def _gather_diagnosis(self, job_id, pending=9914):
+        # The verdict shape diagnose_job returns for a
+        # not_taken GatherPlants job (see suspended_job.py):
+        # job id, type, cause, detail, pending ticks.
+        return {
+            "job_id": job_id, "job_type": "GatherPlants",
+            "reaction": None, "cause": "not_taken",
+            "detail": (
+                f"Job {job_id} (GatherPlants) has sat unassigned "
+                f"for {pending} ticks, but "
+                f"{', '.join(self.HERBALISTS)} have the HERBALIST "
+                "labor and is idle — the job is most likely "
+                "unreachable (no path), or the dwarf cannot "
+                "reach it."),
+            "suggestion": "Check the site is reachable.",
+            "pending_ticks": pending, "checks": []}
+
+    def test_none_is_unavailable(self):
+        from dfagent_harness.assembler import _stuck_jobs
+        text, short = _stuck_jobs(None, self._stuck_state())
+        self.assertIn("unavailable", text)
+        self.assertEqual(short, "unavailable")
+
+    def test_empty_is_nothing(self):
+        from dfagent_harness.assembler import _stuck_jobs
+        text, short = _stuck_jobs([], self._stuck_state())
+        self.assertEqual(
+            text,
+            "Stuck jobs: none — no job has sat unassigned past "
+            "the stuck threshold.")
+        self.assertEqual(short, "0 stuck")
+
+    def test_gather_not_taken_names_idle_herbalists(self):
+        from dfagent_harness.assembler import _stuck_jobs
+        stuck = [self._gather_diagnosis(job_id)
+                 for job_id in range(3300, 3306)]
+        text, short = _stuck_jobs(stuck, self._stuck_state())
+        self.assertIn("Stuck jobs: 6 stuck across 1 type(s) "
+                      "(oldest 9914 ticks).", text)
+        self.assertIn(
+            "GatherPlants: 6 stuck, oldest 9914 ticks "
+            "(not_taken) — Fikod Bâsenlorbam, Domas Sarveshvucar, "
+            "Rigòth Etesdeduk idle with HERBALIST.", text)
+        self.assertIn("These jobs are not running", text)
+        self.assertEqual(short, "6 stuck")
+
+    def test_no_worker_names_missing_labor(self):
+        from dfagent_harness.assembler import _stuck_jobs
+        stuck = [{"job_id": 41, "job_type": "FellTree",
+                  "reaction": None, "cause": "no_worker",
+                  "detail": "Job 41 (FellTree) needs a dwarf with "
+                            "the CUTWOOD labor, but no citizen has "
+                            "it enabled.",
+                  "suggestion": "Enable CUTWOOD.",
+                  "pending_ticks": 3303, "checks": []}]
+        text, _short = _stuck_jobs(stuck, self._stuck_state())
+        self.assertIn(
+            "FellTree: 1 stuck, oldest 3303 ticks (no_worker) — "
+            "no citizen has the CUTWOOD labor enabled.", text)
+
+    def test_laborless_type_renders_without_idle_clause(self):
+        from dfagent_harness.assembler import _stuck_jobs
+        stuck = [{"job_id": 5953, "job_type": "ConstructBuilding",
+                  "reaction": None, "cause": "suspended",
+                  "detail": "Construction job 5953 is suspended.",
+                  "suggestion": "Resume it.",
+                  "pending_ticks": 3065, "checks": []}]
+        text, _short = _stuck_jobs(stuck, self._stuck_state())
+        self.assertIn(
+            "ConstructBuilding: 1 stuck, oldest 3065 ticks "
+            "(suspended).", text)
+
+    def test_malformed_entries_skipped(self):
+        from dfagent_harness.assembler import _stuck_jobs
+        text, short = _stuck_jobs(
+            ["not a dict",
+             {"job_type": "GatherPlants"},
+             {"job_id": 3300, "job_type": "GatherPlants",
+              "cause": "not_taken", "pending_ticks": "9914"},
+             self._gather_diagnosis(3300)],
+            self._stuck_state())
+        # Three dict rows (one bare, one with a string age, one
+        # full): the string age degrades to 0, the full row
+        # carries 9914, the bare row counts with no age.
+        self.assertIn("3 stuck", text)
+        self.assertIn("oldest 9914 ticks", text)
+        self.assertEqual(short, "3 stuck")
+        # All-malformed rows still say how many are stuck.
+        text, short = _stuck_jobs([{"job_type": "GatherPlants"}],
+                                  self._stuck_state())
+        self.assertIn("Stuck jobs: 1 stuck", text)
+        self.assertEqual(short, "1 stuck")
+
+    def test_types_capped_with_more_line(self):
+        from dfagent_harness.assembler import _stuck_jobs
+        stuck = [{"job_id": 100 + i, "job_type": f"Job{i}",
+                  "reaction": None, "cause": "unknown",
+                  "detail": "?", "suggestion": "?",
+                  "pending_ticks": 3000 + i, "checks": []}
+                 for i in range(6)]
+        text, short = _stuck_jobs(stuck, self._stuck_state())
+        self.assertIn("Job0: 1 stuck", text)
+        self.assertIn("Job4: 1 stuck", text)
+        self.assertNotIn("Job5: 1 stuck", text)
+        self.assertIn("1 more stuck type(s) (1 jobs)", text)
+        self.assertEqual(short, "6 stuck")
+
+    def test_assemble_includes_stuck_section(self):
+        stuck = [self._gather_diagnosis(job_id)
+                 for job_id in range(3300, 3306)]
+        snap = assemble(self._stuck_state(), stuck=stuck)
+        self.assertIn("GatherPlants: 6 stuck, oldest 9914 ticks",
+                      snap["sections"]["stuck"])
+        self.assertIn("Fikod Bâsenlorbam", snap["sections"]["stuck"])
+        snap = assemble(self._stuck_state())
+        self.assertIn("unavailable", snap["sections"]["stuck"])
+
+    def test_live_gather_flood_through_real_diagnoser(self):
+        # End to end, no hand-built diagnoses: the real
+        # SuspendedJobDiagnoser observes the live-grounded
+        # state (jobs 3300-3305, first seen tick 138205, three
+        # idle herbalists) and, at tick 148119, diagnoses
+        # not_taken at 9914 ticks pending — the exact shape the
+        # live journal rows 1299-1304 carried. The renderer
+        # then shows the model what it could not see.
+        from dfagent_harness.suspended_job import (
+            SuspendedJobDiagnoser)
+        from dfagent_harness.assembler import _stuck_jobs
+        diagnoser = SuspendedJobDiagnoser()
+        state = self._stuck_state()
+        state["jobs"] = {
+            "list": [{"type": "GatherPlants", "id": job_id,
+                      "pos": [70, 70, 55]}
+                     for job_id in range(3300, 3306)],
+            "manager_orders": []}
+        state["status"] = dict(state["status"], year_tick=138205)
+        self.assertEqual(diagnoser.observe(state), [])
+        state["status"] = dict(state["status"], year_tick=148119)
+        new = diagnoser.observe(state)
+        self.assertEqual(len(new), 6)
+        self.assertTrue(all(d["cause"] == "not_taken"
+                            for d in new))
+        self.assertTrue(all(d["pending_ticks"] == 9914
+                            for d in new))
+        text, short = _stuck_jobs(diagnoser.stuck_now(), state)
+        self.assertIn("Stuck jobs: 6 stuck across 1 type(s) "
+                      "(oldest 9914 ticks).", text)
+        self.assertIn(
+            "GatherPlants: 6 stuck, oldest 9914 ticks "
+            "(not_taken) — Fikod Bâsenlorbam, Domas Sarveshvucar, "
+            "Rigòth Etesdeduk idle with HERBALIST.", text)
+        self.assertEqual(short, "6 stuck")
 
 
 class TestAssembleDigAndLive(unittest.TestCase):

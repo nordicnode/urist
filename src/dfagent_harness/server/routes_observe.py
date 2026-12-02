@@ -180,6 +180,7 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
         loops = None
         deferred = None
         blocked = None
+        stuck = None
         if ctx.daemon is not None:
             planner = getattr(ctx.daemon, "planner", None)
             if planner is not None:
@@ -208,6 +209,22 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
                     blocked = planner.blocked_goals()
                 except Exception:  # noqa: BLE001 - no backoff
                     blocked = None  # is "no backoff", not fatal
+            # Stuck-job visibility (2026-12-02): the diagnoser's
+            # currently-stuck jobs ride the snapshot as the Stuck
+            # jobs section, the same way the loop blocks, the
+            # deferred queue, and the backoff do — this route
+            # assembles fresh, so it must pass them too, or the
+            # model — which reads via this route — never sees
+            # that its jobs are stuck. A daemon without a
+            # diagnoser (before start) leaves the section
+            # unavailable, never a failed route.
+            try:
+                diagnoser = getattr(ctx.daemon, "_suspended_jobs",
+                                    None)
+                stuck = diagnoser.stuck_now() \
+                    if diagnoser is not None else None
+            except Exception:  # noqa: BLE001 - no diagnosis
+                stuck = None  # is "no diagnosis", not fatal
         # LP-13 (VG-16): the ghost list rides the snapshot the
         # same way the loop blocks do — the daemon's
         # _record_snapshot passes its _ghosts_cache, and this
@@ -265,7 +282,7 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             sites=sites, placement=placement, loops=loops,
             ghosts=ghosts, trading=trading_cache,
             decisions=decisions, events=events,
-            deferred=deferred, blocked=blocked,
+            deferred=deferred, blocked=blocked, stuck=stuck,
             # The derived dig site (decider information,
             # 2026-12-02): the daemon's cached site, so the M1
             # model sees the same Dig section the live decider

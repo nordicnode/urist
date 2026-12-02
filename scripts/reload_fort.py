@@ -291,7 +291,52 @@ def preserve_crash_evidence() -> None:
               f"{exc}", flush=True)
 
 
+def wait_title(client: DFHackClient, timeout: float = 120.0,
+               interval: float = 2.0) -> bool:
+    """Wait until the game shows the title screen, or False on timeout.
+
+    The intro movie reports focus ``"movieplayer"`` and the title
+    screen reports ``"title"``. Skipping the intro or loading a save
+    while the movie is still playing collapses the SDL window to
+    10x10 unmapped with no KeyPress/KeyRelease mask (verified live
+    2026-12-02 on the scratch fort, twice: the supervised reload
+    sends Space ~5 s after RPC-up and loads ~2 s later, and the
+    window came up 10x10 unmapped both times; a manual launch that
+    waited for the title screen before loading came up 640x600
+    mapped with the key masks both times, and X keys then reached
+    the game). DF runs on sdl12-compat here, not real SDL 1.2.
+
+    Any probe failure (RPC hiccup, ``ok`` False) is treated as "not
+    yet" and retried — a transient probe error must not fail a
+    reload. On timeout returns False and the caller proceeds with
+    the old behaviour (skip / load anyway): a slow movie must not
+    wedge a reload, and the supervisor's start timeout still
+    bounds the whole sequence.
+    """
+    from dfagent_harness.ui import get_focus
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            probe = get_focus(client, timeout=10.0)
+            if probe.get("ok") and probe.get("focus") == "title":
+                return True
+        except Exception:  # noqa: BLE001 - probe hiccup, keep waiting
+            pass
+        time.sleep(interval)
+    print(f"reload: title screen did not appear within {timeout}s; "
+          f"proceeding anyway", flush=True)
+    return False
+
+
 def send_space(client: DFHackClient) -> None:
+    """Skip the intro movie — but only once the title screen is up.
+
+    Waits for the title screen first (see wait_title): sending
+    Space or loading a save while the intro movie is still playing
+    collapses the SDL window to 10x10 unmapped with no key masks,
+    and no X key then reaches the game (verified live 2026-12-02).
+    """
+    wait_title(client)
     for ev_type, state in ((2, 1), (3, 0)):
         client.call("PassKeyboardEvent",
                     rfr.KeyboardEvent(type=ev_type, sym=32, state=state,
@@ -401,7 +446,8 @@ def main() -> int:
                      stdout=log, stderr=subprocess.STDOUT,
                      start_new_session=True, preexec_fn=_detach)
     client = wait_rpc()
-    print("RPC up; skipping intro ...", flush=True)
+    print("RPC up; waiting for the title screen before skipping "
+          "the intro ...", flush=True)
     time.sleep(5)
     send_space(client)
     time.sleep(2)

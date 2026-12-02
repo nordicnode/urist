@@ -328,6 +328,42 @@ NOT stop a hungry dwarf eating the plant raw.
   The action's own live proof is the coordinator's VG-52 gate
   (see INTEGRATION-VG52-KITCHEN.md §6).
 
+### `set_item_forbidden(item_id, enable=True)` (VG-35b)
+
+Forbid (or unforbid) one item in play by id, by setting
+`item.flags.forbid` directly — the game's own forbid flag (the
+one the look (`k`) screen's forbid toggle sets). There is no `forbid` console command
+and no item-forbid API in DFHack, so the Lua write is the only
+route. A forbidden item is one no dwarf will pick up, haul, or
+use; unforbidding returns it to normal use.
+
+* **Preconditions:** `item_id` is a non-negative int; `enable`
+  is a bool. The item must exist and be IN_PLAY (a member of
+  `df.global.world.items.other.IN_PLAY` — the same membership
+  test `probe_picks.lua` uses). A missing item or one outside
+  the in-play set is refused (precondition) before anything is
+  written.
+* **Postcondition:** `item.flags.forbid` reads as requested
+  after the write (the helper's own read-back; the observe
+  `items` section is aggregate by-type counts and cannot name
+  one item, so there is no Python-side re-read). Idempotent:
+  forbidding an already-forbidden item (or unforbidding an
+  unforbidden one) succeeds without writing.
+* **Design:** the flag is set IN PLACE — wherever the item is.
+  That is the only shape the flag supports, and it is what the
+  VG-35b trigger needs: a forbidden item lying on a workshop
+  site suspends the builder's ConstructBuilding job (the dwarf
+  cannot pick it up to clear the tile), and unforbidding is the
+  reversal. But the trigger still needs a loose item lying on
+  the chosen 3x3 site first, and no action moves an item onto a
+  site today — item-hauling is out of scope for this action.
+* **Live evidence:** none yet — offline only (FakeGame). Live
+  proof is the coordinator's VG-35b gate: forbid a loose item on
+  a 3x3 site, `build_workshop` craftsdwarf there, watch for
+  `construction_suspended` + a blocked decision within one tick,
+  unforbid, `resume_job` `ok=1`, workshop completes (see
+  INTEGRATION-forbid-item-action.md).
+
 ## Findings that shaped this layer
 
 ### The `process_dig` flag

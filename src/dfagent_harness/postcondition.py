@@ -46,6 +46,11 @@ Honest limits (the state cannot show everything):
   field, so the crop cannot be re-verified from state. Returns
   ``unverifiable``; the action's own ``plant_id`` read-back is the
   evidence for this action.
+* ``set_item_forbidden`` — the observe state carries no per-item
+  forbid field (the ``items`` section is aggregate by-type counts),
+  so one item's flag cannot be re-verified from state. Returns
+  ``unverifiable``; the action's own flag read-back is the evidence
+  for this action.
 * ``dig_to_completion`` — tile terrain is not carried in the observe
   state (the ``map`` section is cheap counts only). Returns
   ``unverifiable`` and points at ``digging.verify_dig`` (the
@@ -717,6 +722,25 @@ def _check_set_kitchen_exclusion(kwargs: dict[str, Any],
     return _fail(
         f"expected {plant} {exc_type} allowed, but the exclusion "
         f"is still listed in the kitchen section")
+
+
+def _check_set_item_forbidden(kwargs: dict[str, Any],
+                              before: dict[str, Any],
+                              after: dict[str, Any]) -> Verdict:
+    _require_int(kwargs, "item_id")
+    enable = kwargs.get("enable", True)
+    if enable is None:
+        enable = True
+    if not isinstance(enable, bool):
+        raise ValueError(
+            f"'enable' must be a bool, got {enable!r}")
+    # The observe state carries no per-item forbid field: the items
+    # section is aggregate by-type counts (stocks.lua), so no state
+    # could show one item's flag changed.
+    return _cannot(
+        "the observe state carries no per-item forbid field, so the "
+        "flag cannot be re-verified from state; the action's own "
+        "flag read-back is the evidence for set_item_forbidden")
 
 
 def _check_build_furniture(kwargs: dict[str, Any],
@@ -1513,6 +1537,7 @@ _CHECKS: dict[str, Any] = {
     "build_farm_plot": _check_build_farm_plot,
     "set_farm_crop": _check_set_farm_crop,
     "set_kitchen_exclusion": _check_set_kitchen_exclusion,
+    "set_item_forbidden": _check_set_item_forbidden,
     "build_furniture": _check_build_furniture,
     "deconstruct_building": _check_deconstruct_building,
     "create_stockpile": _check_create_stockpile,

@@ -88,8 +88,11 @@ def fort_loaded_world(client: DFHackClient,
 
     Runs ``probe_world_state.lua``: ``dfhack.isWorldLoaded()`` plus
     the gametype. True only when the world is loaded AND the
-    gametype is DWARF (fortress mode); False when the probe ran and
-    says otherwise (no world, or adventure/legends mode); None when
+    gametype is DWARF_MAIN (fortress mode — the exact string live
+    DFHack returns for ``df.game_type[df.global.gametype]``; the
+    bare "DWARF" string is not a real gametype and must never
+    match); False when the probe ran and says otherwise (no world,
+    or adventure/legends mode); None when
     the probe failed or the reply is malformed — unknown, never a
     guessed value. Never raises: a failed probe is the caller's
     "unknown", not a crash.
@@ -113,7 +116,7 @@ def fort_loaded_world(client: DFHackClient,
     gametype = out.get("gametype")
     if not isinstance(loaded, bool) or not isinstance(gametype, str):
         return None
-    return loaded and gametype == "DWARF"
+    return loaded and gametype == "DWARF_MAIN"
 
 
 def dismiss_dialog(client: DFHackClient, display: str = ":99",

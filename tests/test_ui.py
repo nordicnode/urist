@@ -40,7 +40,14 @@ class TestFortLoaded(unittest.TestCase):
 class TestFortLoadedWorld(unittest.TestCase):
     """VG-50: fort_loaded_world asks the world, not the focus — a
     DFHack menu focus must not read as "no fort" while the world
-    is loaded in dwarf mode."""
+    is loaded in dwarf mode.
+
+    The gametype string "DWARF_MAIN" is grounded in a live
+    observation, not assumed (standing gate rule, 2026-12-01):
+    on 2026-12-01 the coordinator probed the scratch fort while
+    the DFHack launcher menu was up and got isWorldLoaded()=true,
+    gametype=DWARF_MAIN. The bare "DWARF" string is not a real
+    gametype — see test_bare_dwarf_string_is_false."""
 
     def _client(self, result):
         class _FakeClient:
@@ -57,7 +64,7 @@ class TestFortLoadedWorld(unittest.TestCase):
 
     def test_loaded_dwarf_world_is_true(self):
         client = self._client({"ok": True, "world_loaded": True,
-                               "gametype": "DWARF"})
+                               "gametype": "DWARF_MAIN"})
         self.assertIs(fort_loaded_world(client), True)
         # The probe reads the world, not the focus: isWorldLoaded
         # + gametype, and no world walk (no units/buildings/items).
@@ -72,9 +79,20 @@ class TestFortLoadedWorld(unittest.TestCase):
                                "gametype": "ADVENTURE"})
         self.assertIs(fort_loaded_world(client), False)
 
+    def test_bare_dwarf_string_is_false(self):
+        # The old wrong string: live DFHack never returns bare
+        # "DWARF" — the fortress-mode gametype is "DWARF_MAIN".
+        # An exact match is required, so a reply carrying the old
+        # string must read as "no fort", never as loaded. This
+        # pins the exact string so the mock can never drift from
+        # reality again (VG-50 live repro, 2026-12-01).
+        client = self._client({"ok": True, "world_loaded": True,
+                               "gametype": "DWARF"})
+        self.assertIs(fort_loaded_world(client), False)
+
     def test_unloaded_world_is_false(self):
         client = self._client({"ok": True, "world_loaded": False,
-                               "gametype": "DWARF"})
+                               "gametype": "DWARF_MAIN"})
         self.assertIs(fort_loaded_world(client), False)
 
     def test_failed_probe_is_none(self):

@@ -39,9 +39,10 @@ Detection (two signals, cheapest first):
    but a popup is only suspected when unpause was REQUESTED and
    REFUSED. Threshold is 3: the known reload flake (ACTIONS.md)
    fails SetPauseState(False) at most twice in a row after a world
-   reload, and ``actions.set_paused`` already absorbs that with
-   its Space retry — so three consecutive tick-level failures is
-   not the flake, it is a force-pause. Cheap: one integer, checked
+   reload, and the tick-end unpause now surfaces that as counted
+   failures (VG-46: no Space retry on that path) — so three
+   consecutive tick-level failures is not the flake, it is a
+   force-pause. Cheap: one integer, checked
    every tick, no game reads.
 2. Announcement text via DFHack (``reports.lua``,
    ``df.global.world.status.announcements`` — the same source the

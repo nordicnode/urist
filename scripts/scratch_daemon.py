@@ -68,7 +68,11 @@ STATE_DIR_NAME = "df-agent-harness-scratch"
 #: The config keys init owns. A present config.json whose six
 #: keys all match is "already configured"; a mismatch refuses
 #: without --force (the scratch dir is cheap to rebuild, a
-#: silently-rewritten config is not).
+#: silently-rewritten config is not). Owning six keys means
+#: init may only SET those six: every other key already in
+#: the file (decider, intervals, thresholds, ...) is
+#: preserved by the merge in write_scratch_config — init
+#: must never be the thing that flips decider back to rule.
 SCRATCH_CONFIG_KEYS = ("http_port", "df_port", "display", "df_dir",
                        "diary_enabled", "loop_paused")
 
@@ -209,13 +213,40 @@ def config_mismatches(state_dir: Path | str,
     return out
 
 
+def _read_config_dict(path: Path) -> dict | None:
+    """The existing config.json as a dict, or None when it is
+    absent, unreadable, or not a JSON object. The caller has
+    already refused the malformed cases without --force via
+    :func:`config_mismatches`, so None here only means
+    "nothing to merge" (absent file, or a malformed file
+    being replaced under --force)."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def write_scratch_config(state_dir: Path | str, wanted: dict,
                          force: bool = False) -> tuple[bool, str]:
     """Write the scratch config.json. Returns (ok, message).
-    Refuses (ok=False) when a present config mismatches and
-    --force was not given. Never touches any other file in the
-    state dir (in particular never the token: a re-init must not
-    rotate the bearer token the coordinator already uses).
+
+    Merges, never clobbers: the six owned keys are set to
+    ``wanted`` and every other key already in the file is kept
+    as-is — decider, intervals, thresholds, anything else the
+    helper does not own. ``--force`` overrides only the
+    owned-key mismatch refusal, never the merge: even a forced
+    overwrite preserves the non-owned keys. A missing file is
+    written fresh with the six owned keys. A malformed or
+    non-dict file still refuses without --force; with --force
+    it is replaced by the six owned keys, since there is
+    nothing parseable to preserve. A config whose owned keys
+    already match is left byte-for-byte alone — there is
+    nothing to change, and rewriting it is how the old code
+    silently wiped decider (G7, 2026-12-02). Never touches
+    any other file in the state dir (in particular never the
+    token: a re-init must not rotate the bearer token the
+    coordinator already uses).
     """
     state = Path(state_dir)
     mismatches = config_mismatches(state, wanted)
@@ -223,16 +254,24 @@ def write_scratch_config(state_dir: Path | str, wanted: dict,
         return False, ("config.json already exists with different "
                        "scratch values: " + "; ".join(mismatches)
                        + " — re-run with --force to overwrite")
+    path = state / "config.json"
+    if not mismatches and path.exists():
+        # Already configured: nothing to change. Do not
+        # rewrite the file — a rewrite is what used to wipe
+        # the non-owned keys.
+        return True, f"config.json already configured: {path}"
+    existing = _read_config_dict(path)
+    merged = {**existing, **wanted} if existing is not None \
+        else dict(wanted)
     try:
         state.mkdir(parents=True, exist_ok=True)
-        (state / "config.json").write_text(
-            json.dumps(wanted, indent=2) + "\n")
+        path.write_text(json.dumps(merged, indent=2) + "\n")
     except OSError as exc:
-        return False, f"cannot write {state / 'config.json'}: {exc}"
+        return False, f"cannot write {path}: {exc}"
     if mismatches:
         return True, (f"config.json overwritten (--force): "
-                      f"{state / 'config.json'}")
-    return True, f"config.json written: {state / 'config.json'}"
+                      f"{path}")
+    return True, f"config.json written: {path}"
 
 
 def rpc_reachable(host: str, port: int,

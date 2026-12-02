@@ -111,8 +111,11 @@ local ok, err = pcall(function()
     return cur_b
   end
   -- Coarse class counts for one z-level over the rect (the level
-  -- above / below the slice): open = a dwarf can stand there
-  -- (floor, pebbles, brook bed, ramp, stair); solid = wall,
+  -- above / below the slice): open = open space — a dwarf can
+  -- stand there (floor, pebbles, brook bed, ramp, stair) or it is
+  -- open air (EMPTY: the sky above the surface counts as open,
+  -- not solid — 2026-12-02: the "above" counts read all-solid
+  -- over open ground before EMPTY was counted); solid = wall,
   -- fortification, boulder, tree, shrub, sapling; water / magma by
   -- flow_size; hidden tiles counted separately. The agent needs to
   -- know what is directly above and below before it digs.
@@ -137,7 +140,7 @@ local ok, err = pcall(function()
           if shape == 'FLOOR' or shape == 'PEBBLES'
             or shape == 'BROOK_BED' or shape == 'RAMP'
             or shape == 'STAIR_UP' or shape == 'STAIR_DOWN'
-            or shape == 'STAIR_UPDOWN' then
+            or shape == 'STAIR_UPDOWN' or shape == 'EMPTY' then
             c.open = c.open + 1
           else
             c.solid = c.solid + 1

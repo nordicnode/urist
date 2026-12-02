@@ -208,8 +208,11 @@ class TestLiveDigToCompletion(unittest.TestCase):
     def _miner_has_pick(self):
         """True when the miner (id 5407) holds a pick.
 
-        A pick is a WEAPON (df.item_type.WEAPON == 25, runtime enums)
-        with subtype 6 (the weapon raws: subtype 6 = PICK).
+        A pick is a WEAPON (``it:getType()`` returns 24 for WEAPON:
+        the item_type enum has NONE=-1, so the runtime value is one
+        less than the fixture list's index) with subtype
+        ``digging.PICK_SUBTYPE`` (7 = ITEM_WEAPON_PICK, verified
+        live 2026-12-02 on Udibendok — subtype 6 is a crossbow).
         """
         from dfagent_harness.actions import _run_helper
         out = _run_helper(self.client, "probe_picks.lua", {})
@@ -218,7 +221,8 @@ class TestLiveDigToCompletion(unittest.TestCase):
         invs = (list(miner.values()) if isinstance(miner, dict)
                 else list(miner))
         for inv in invs:
-            if inv.get("type") == 25 and inv.get("subtype") == 6:
+            if inv.get("type") == 24 \
+                    and inv.get("subtype") == digging.PICK_SUBTYPE:
                 return True
         return False
 
@@ -236,7 +240,9 @@ class TestLiveDigToCompletion(unittest.TestCase):
         # The fort ships no pick (verified live: the embark brought
         # none, and the miner held a halberd and a spear). A Dig job
         # needs a pick, so spawn one and equip the miner if he has
-        # none — the test sets up its own precondition.
+        # none — the test sets up its own precondition. (The pick
+        # subtype is 7 = ITEM_WEAPON_PICK, verified live 2026-12-02
+        # on Udibendok; the old subtype 6 is a crossbow.)
         from dfagent_harness.actions import _run_helper
         if not self._miner_has_pick():
             spawned = _run_helper(self.client, "spawn_pick.lua",

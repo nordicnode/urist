@@ -315,6 +315,16 @@ DEFAULT_BUILD_TIMEOUT = 120.0
 #: ~6s once, >30s once), so the bound is generous — the wait ends as
 #: soon as the job appears/vanishes.
 DEFAULT_JOB_TIMEOUT = 60.0
+#: Claim watch for dig_to_completion: the game claims a posted job
+#: within a tick or two when a worker is available (claim precedes
+#: the fetch — a miner who will fetch a pick claims first), so 30 s
+#: of wall clock (~1000+ game ticks in bursts) is a generous bound
+#: for "a miner took this job". Past it the job is unclaimable, not
+#: slow: the live Udibendok case is a fort whose only working miner
+#: holds no pick, and the job sat unclaimed for 90k+ ticks. The
+#: watch fails fast instead of burning the full 180 s completion
+#: wait on a job nobody will ever work.
+CLAIM_TIMEOUT = 30.0
 
 
 class _Fail(Exception):
@@ -760,6 +770,7 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                       mode: str = "dig",
                       job_timeout: float = DEFAULT_JOB_TIMEOUT,
                       complete_timeout: float = 180.0,
+                      claim_timeout: float = CLAIM_TIMEOUT,
                       timeout: float = 30.0,
                       surface_z: Optional[int] = None,
                       entrance: Optional[Any] = None,
@@ -789,7 +800,14 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
     duplicate CarveDownwardStaircase jobs at one tile, one per timed
     out tick). Completion is verified by digging.verify_dig, not by
     the job disappearing (Dig jobs can linger in the list after the
-    terrain changes).
+    terrain changes). Between spawn and completion runs the claim
+    watch (2026-12-02, Udibendok): a posted job no miner claims
+    within ``claim_timeout`` is unclaimable, not slow — the live
+    case is a fort whose only working miner holds no pick — so the
+    action fails fast with a RECOGNIZED reason (the pick census
+    rides in the detail) instead of burning the full completion
+    wait. The planner's _cause_still_holds recognises that reason
+    and unblocks the dig when a miner holds a pick again.
     """
     from . import digging
     started = time.monotonic()
@@ -868,6 +886,77 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                 error_kind="timeout", took_ms=took_ms,
                 detail={"box": list(box), "mode": mode,
                         "site_check": check["reason"]})
+    # 4b. Claim watch (2026-12-02, Udibendok): a posted dig job no
+    # miner claims is unclaimable — the live case is a fort whose
+    # only working miner holds no pick (the pick sits on the ground
+    # 194 steps away and no miner fetches it in 90k+ ticks; the
+    # other MINE holder is insane and the third is dead). Waiting
+    # the full completion timeout on an unclaimed job burns the
+    # tick and re-arms the loop detector, so fail fast with a
+    # RECOGNIZED reason (digging.NO_PICK_CLAIM_REASON) the
+    # planner's _cause_still_holds can release when a miner holds
+    # a pick. Claim precedes the fetch, so a miner who will fetch
+    # a pick claims first — the watch does not cut off a fetch.
+    # In the dedupe branch nothing was designated this call, so
+    # the designation counts are None rather than a fresh read.
+    _dig_before = des.before.get("dig_total") if des else None
+    _dig_after = des.after.get("dig_total") if des else None
+
+    def _claimed() -> Any:
+        cur = _run_helper(client, "probe_jobs_at.lua",
+                          {"tiles": tiles, "types": job_types},
+                          timeout=timeout)
+        for j in cur.get("jobs") or []:
+            if j.get("id") == job.get("id"):
+                return j if j.get("worker") is not None else None
+        # The job is gone: it may have completed between polls.
+        v = digging.verify_dig(client, box, mode)
+        return {"completed": v} if v["complete"] else None
+
+    claimed = _wait_for_paused(client, _claimed, claim_timeout)
+    took_ms = round((time.monotonic() - started) * 1000)
+    if claimed is None:
+        # A failed census is "unknown", never zeros: the reason
+        # must not claim "picks in play: 0" when the probe errored.
+        census = None
+        try:
+            probe = _run_helper(client, "probe_picks.lua",
+                                {"pick_subtype": digging.PICK_SUBTYPE},
+                                timeout=timeout)
+            census = digging.pick_census(probe.get("weapons"))
+        except Exception:  # noqa: BLE001 - a failed census is
+            # "unknown", never a reason to keep waiting
+            pass
+        census_txt = (
+            f"(picks in play: {census['in_play']}, on the "
+            f"ground: {census['on_ground']}, held by a "
+            f"citizen: {census['held_by_citizen']}, "
+            f"forbidden: {census['forbidden']})"
+            if census is not None else "(pick census unavailable)")
+        cur = digging.verify_dig(client, box, mode)
+        return ActionResult(
+            ok=False, action="dig_to_completion",
+            before={"dig_total": _dig_before},
+            after={"dig_total": _dig_after},
+            reason=(f"Dig job {job.get('id')} was not claimed by "
+                    f"any miner within {claim_timeout}s: "
+                    f"{digging.NO_PICK_CLAIM_REASON} "
+                    f"{census_txt}: "
+                    f"{cur['reason']}"),
+            error_kind="timeout", took_ms=took_ms,
+            detail={"box": list(box), "mode": mode,
+                    "job": job, "verify": cur, "picks": census})
+    if isinstance(claimed, dict) and claimed.get("completed") is not None:
+        done = claimed["completed"]
+        return ActionResult(
+            ok=True, action="dig_to_completion",
+            before={"dig_total": _dig_before},
+            after={"dig_total": _dig_after},
+            reason=(f"dug {mode} in {list(box)}: Dig job "
+                    f"{job.get('id')} spawned, {done['reason']}"),
+            took_ms=took_ms,
+            detail={"box": list(box), "mode": mode, "job": job,
+                    "verify": done})
     # 5. Wait for completion (designation gone + terrain changed).
     def _done() -> Any:
         v = digging.verify_dig(client, box, mode)
@@ -875,10 +964,6 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
 
     done = _wait_for_paused(client, _done, complete_timeout)
     took_ms = round((time.monotonic() - started) * 1000)
-    # In the dedupe branch nothing was designated this call, so the
-    # designation counts are None rather than a fresh read.
-    _dig_before = des.before.get("dig_total") if des else None
-    _dig_after = des.after.get("dig_total") if des else None
     if not done:
         cur = digging.verify_dig(client, box, mode)
         return ActionResult(

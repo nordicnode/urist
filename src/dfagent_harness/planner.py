@@ -203,6 +203,28 @@ class Decision:
 # Snapshot interpretation (pure functions over an observe state)
 # ----------------------------------------------------------------------
 
+def _picks_summary(raw: Any) -> dict[str, int]:
+    """Validate a stocks.lua ``items.picks`` value for the summary.
+
+    A missing/malformed value reads as {} ("unknown"), never as
+    zeros — the dig hold and the no-pick block check both fail
+    closed on it, so a collect predating the picks key never holds
+    the dig or clears a block by accident. Each count must be a
+    real int (bools are not ints here); a single bad count voids
+    the whole value rather than mixing good counts with a guessed
+    zero.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for key in ("in_play", "on_ground", "held_by_citizen", "forbidden"):
+        v = raw.get(key)
+        if not isinstance(v, int) or isinstance(v, bool):
+            return {}
+        out[key] = v
+    return out
+
+
 def _summary(state: dict[str, Any]) -> dict[str, Any]:
     """Headline numbers the rules read (all from the snapshot)."""
     status = state.get("status") or {}
@@ -286,6 +308,12 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         "manager_orders": jobs.get("manager_orders") or [],
         "items_by_type": {e.get("type"): e.get("units", 0)
                           for e in items.get("by_type") or []},
+        # Picks (stocks.lua, 2026-12-02): WEAPON subtype-7 counts in
+        # play. A malformed value reads as "unknown" ({}), never as
+        # zeros — the dig hold and the no-pick block check both fail
+        # closed on it, so a collect predating the picks key never
+        # holds the dig or clears a block by accident.
+        "picks": _picks_summary(items.get("picks")),
         "by_material": stocks.get("by_material") or [],
         "citizen_list": citizens,
         # VG-14 (LP-23): ghosts are NOT citizens. The collect
@@ -2207,8 +2235,35 @@ def decide(state: dict[str, Any],
             _dig_hold_reason,
             "log", {"message": _dig_hold_reason},
             goal_key="expansion:dig:held"))
+    # 2026-12-02 (Udibendok): the dig is also held when the fort
+    # has no pick at all — a posted dig job no miner claims, and
+    # the action would burn its claim timeout every tick. The hold
+    # fires only when the items collect actually reports picks (a
+    # missing picks key is "unknown", never "none" — an old collect
+    # must not hold the dig). The action-level claim watch is the
+    # backstop when picks exist but no miner holds one.
+    _picks = s.get("picks") or {}
+    _no_pick_at_all = (isinstance(_picks, dict)
+                       and _picks.get("in_play") == 0)
+    _pick_hold_reason = (
+        "no pick in the fort — no miner can dig until the fort "
+        "has one: forge a pick at a metalsmith's forge (needs "
+        "metal bars and an anvil) or trade for one at the depot")
+    _pick_hold_fires = (has_s and s["stone"] == 0
+                        and _citizens_present
+                        and _dig_allowed and _no_pick_at_all
+                        and not any(
+                            d.goal_key.startswith("drink:")
+                            and not _blocked(d.goal_key)
+                            for d in decisions))
+    if _pick_hold_fires:
+        decisions.append(Decision(
+            1, "needs", "dig held: no pick in the fort",
+            _pick_hold_reason,
+            "log", {"message": _pick_hold_reason},
+            goal_key="expansion:dig:held"))
     if has_s and s["stone"] == 0 and dig_site is not None \
-            and _dig_allowed \
+            and _dig_allowed and not _no_pick_at_all \
             and dig_site.get("deep") is not True and not any(
             d.goal_key.startswith("drink:") and not _blocked(d.goal_key)
             for d in decisions):
@@ -2282,7 +2337,7 @@ def decide(state: dict[str, Any],
     # block above and this one are mutually exclusive (a site is
     # either shallow-staged or deep).
     if has_s and s["stone"] == 0 and dig_site is not None \
-            and _dig_allowed \
+            and _dig_allowed and not _no_pick_at_all \
             and dig_site.get("deep") is True and not any(
             d.goal_key.startswith("drink:") and not _blocked(d.goal_key)
             for d in decisions):
@@ -3982,6 +4037,12 @@ class Planner:
           action recovered to category >= 2 (LP-stress) — for a
           dig, MINE holders plus adults who could be given MINE;
           other actions fall back to all citizens.
+        - no pick ("no miner holds a pick"): the block holds while
+          no citizen holds a pick (2026-12-02, Udibendok — the dig
+          job sat unclaimed for 90k+ ticks with a pick on the
+          ground 194 steps away). A pick on the ground does NOT
+          clear it; only a pick in a citizen's inventory does. A
+          missing/malformed picks section fails closed.
         - anything else: fail closed — the cause is assumed to
           still hold. The block is keyed on the site, so a
           different derived site is never blocked; only the exact
@@ -4046,6 +4107,23 @@ class Planner:
                     candidates=_cands)
             return stress_block_holds(
                 str(record.get("reason")), s["citizen_list"])
+        # No-pick (2026-12-02, Udibendok): a dig that failed because
+        # no miner claimed the job (digging.NO_PICK_CLAIM_REASON)
+        # stays blocked while no citizen holds a pick. The hold
+        # clears the tick a pick is in a citizen's inventory — the
+        # state the game demonstrably needs before it assigns a
+        # mining job. A pick lying on the ground does NOT clear it:
+        # the live fort had one 194 steps from the miner for 90k+
+        # ticks and the job was never claimed. A missing/malformed
+        # picks section fails closed (the block holds).
+        if "no miner holds a pick" in reason:
+            picks = s.get("picks") or {}
+            if not isinstance(picks, dict):
+                return True
+            held = picks.get("held_by_citizen")
+            if not isinstance(held, int) or isinstance(held, bool):
+                return True
+            return held == 0
         return True
 
     def _prune_suspended_map(self, suspended: dict[int, Any],

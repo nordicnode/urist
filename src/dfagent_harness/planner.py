@@ -2666,7 +2666,17 @@ class Journal:
         result TEXT,
         took_ms INTEGER,
         kwargs TEXT,
-        status TEXT
+        status TEXT,
+        -- LLM live play (step 2): who decided this tick.
+        -- decider is "rule" or "llm:<model id>"; fallback_reason
+        -- is NULL exactly when the LLM decided, and the
+        -- model-failure error class when the rule engine decided
+        -- because the model failed ("decider_rule" when the rule
+        -- engine is the configured decider and the model was
+        -- never attempted). A rule row with NULL fallback_reason
+        -- is a data bug — log_decision enforces it.
+        decider TEXT NOT NULL DEFAULT 'rule',
+        fallback_reason TEXT
     );
     CREATE INDEX IF NOT EXISTS decisions_tick ON decisions(tick);
     CREATE TABLE IF NOT EXISTS daemon_events (
@@ -2701,12 +2711,13 @@ class Journal:
         """Bring a pre-step-1 journal.db up to the current schema.
 
         Decision-log step 1 added the ``kwargs`` and ``status``
-        columns and the ``decisions_tick`` index. A fresh DB
-        already has them (SCHEMA); an existing DB gets them here
-        via ALTER TABLE — both columns nullable, so old rows keep
-        reading with kwargs=None and status=None ("not
-        recorded"). Idempotent: re-running on a migrated DB is a
-        no-op.
+        columns and the ``decisions_tick`` index. LLM live play
+        step 2 added ``decider`` and ``fallback_reason``: a fresh
+        DB already has them (SCHEMA); an existing DB gets them
+        here via ALTER TABLE — ``decider`` fills 'rule' and
+        ``fallback_reason`` fills 'decider_rule' for the old rows
+        (they were rule ticks by configuration). Idempotent:
+        re-running on a migrated DB is a no-op.
         """
         cols = {r[1] for r in self._db.execute(
             "PRAGMA table_info(decisions)").fetchall()}
@@ -2716,6 +2727,21 @@ class Journal:
         if "status" not in cols:
             self._db.execute(
                 "ALTER TABLE decisions ADD COLUMN status TEXT")
+        if "decider" not in cols:
+            self._db.execute(
+                "ALTER TABLE decisions ADD COLUMN decider TEXT "
+                "NOT NULL DEFAULT 'rule'")
+        if "fallback_reason" not in cols:
+            self._db.execute(
+                "ALTER TABLE decisions ADD COLUMN fallback_reason "
+                "TEXT")
+        # Backfill: every pre-step-2 row was a rule tick by
+        # configuration (the model never decided), so it reads
+        # decider_rule, not a failure. Idempotent: only rows
+        # still missing a reason are touched.
+        self._db.execute(
+            "UPDATE decisions SET fallback_reason = 'decider_rule' "
+            "WHERE decider = 'rule' AND fallback_reason IS NULL")
         self._db.execute(
             "CREATE INDEX IF NOT EXISTS decisions_tick "
             "ON decisions(tick)")
@@ -2723,11 +2749,12 @@ class Journal:
 
     _DECISION_COLUMNS = (
         "id, at, tick, year, priority, domain, decision, reason, "
-        "action, goal_key, ok, result, took_ms, kwargs, status")
+        "action, goal_key, ok, result, took_ms, kwargs, status, "
+        "decider, fallback_reason")
     _DECISION_KEYS = (
         "id", "at", "tick", "year", "priority", "domain", "decision",
         "reason", "action", "goal_key", "ok", "result", "took_ms",
-        "kwargs", "status")
+        "kwargs", "status", "decider", "fallback_reason")
 
     #: The domains decide() can assign (design §1.2). The read API
     #: rejects anything else as a 400 rather than serving an empty
@@ -2765,7 +2792,9 @@ class Journal:
                      year: Optional[int], ok: Optional[bool] = None,
                      result: Optional[str] = None,
                      took_ms: Optional[int] = None,
-                     status: Optional[str] = None) -> int:
+                     status: Optional[str] = None,
+                     decider: str = "rule",
+                     fallback_reason: Optional[str] = None) -> int:
         """Record one decision. ``status`` is executed / failed /
         logged / deferred / blocked / backoff (decision-log step
         1); when omitted it is derived from ``ok`` (True ->
@@ -2773,9 +2802,38 @@ class Journal:
         recorded). ``kwargs`` is stored as JSON — a value that
         cannot be serialised is stringified rather than failing
         the tick, and a still-unserialisable kwargs stores NULL.
+        ``decider`` is "rule" or "llm:<model id>" (LLM live play,
+        step 2); ``fallback_reason`` is NULL exactly when the LLM
+        decided, and the model-failure error class — or
+        "decider_rule" when the rule engine is the configured
+        decider — when the rule engine decided. A rule row with a
+        NULL fallback_reason is a data bug, and an LLM row with
+        one is too: both raise ValueError here, at the write,
+        instead of landing silently wrong in the journal.
         """
         if status is None and ok is not None:
             status = "executed" if ok else "failed"
+        if (not isinstance(decider, str) or not decider
+                or (decider != "rule"
+                    and not decider.startswith("llm:"))):
+            raise ValueError(
+                f"bad decider: {decider!r} (want 'rule' or "
+                f"'llm:<model id>')")
+        if decider == "rule" and fallback_reason is None:
+            raise ValueError(
+                "rule decision without fallback_reason: a rule row "
+                "must name why the rule engine decided "
+                "('decider_rule' when it is the configured decider, "
+                "else the model-failure error class)")
+        if decider != "rule" and fallback_reason is not None:
+            raise ValueError(
+                "LLM decision with fallback_reason set: an LLM row "
+                "must carry fallback_reason NULL")
+        if (fallback_reason is not None
+                and (not isinstance(fallback_reason, str)
+                     or not fallback_reason.strip())):
+            raise ValueError(
+                f"bad fallback_reason: {fallback_reason!r}")
         try:
             kwargs_json = json.dumps(decision.kwargs, default=str)
         except (TypeError, ValueError):
@@ -2783,13 +2841,14 @@ class Journal:
         cur = self._db.execute(
             "INSERT INTO decisions (at, tick, year, priority, domain, "
             "decision, reason, action, goal_key, ok, result, took_ms, "
-            "kwargs, status) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "kwargs, status, decider, fallback_reason) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (time.time(), tick, year, decision.priority, decision.domain,
              decision.decision, decision.reason, decision.action,
              decision.goal_key,
              None if ok is None else (1 if ok else 0),
-             result, took_ms, kwargs_json, status))
+             result, took_ms, kwargs_json, status, decider,
+             fallback_reason))
         self._db.commit()
         return cur.lastrowid
 
@@ -3181,9 +3240,27 @@ class Planner:
                  # Throughput step B: appended last so no existing
                  # positional arg shifts — the non-survival budget.
                  max_other_actions_per_tick: int = 1,
+                 # LLM live play (step 2): the model decider, or
+                 # None for rule-only ticks. Appended last like the
+                 # step-B budget, so no existing positional arg
+                 # shifts. The decider object is duck-typed
+                 # (decision_llm.ModelDecider): decide() returns a
+                 # ModelAttempt — decisions, or None for a rule
+                 # fallback. The daemon owns it and passes it in.
+                 model_decider: Any = None,
                  ) -> None:
         self.client = client
         self.journal = journal
+        self._model_decider = model_decider
+        # The decider + fallback reason for the tick in progress
+        # (LLM live play, step 2): set by _decide_tick before the
+        # execute loop, read by every log_decision below, so the
+        # journal row carries who decided. Defaults are the
+        # rule-configured values — a tick that never decides
+        # (decide() raised) journals nothing, so the defaults are
+        # never written for a tick that did not run.
+        self._tick_decider = "rule"
+        self._tick_fallback_reason: Optional[str] = "decider_rule"
         self.backoff_s = backoff_s
         self.max_actions_per_tick = _coerce_budget(
             max_actions_per_tick, "max_actions_per_tick")
@@ -3279,6 +3356,80 @@ class Planner:
         self.actions_ok = 0
         self.actions_failed = 0
 
+    # -- the decide dispatch (LLM live play, step 2) -----------------
+    def _decide_tick(
+            self, state: dict[str, Any],
+            events: Optional[list[dict[str, Any]]] = None,
+            *, tick: Optional[int] = None,
+            manager: Optional[bool] = None,
+            blocked: Any = frozenset(),
+            dig_site: Optional[dict[str, Any]] = None,
+            sites: Optional[dict[str, Any]] = None,
+            gather_box: Optional[tuple[int, ...]] = None,
+            trends: Optional[dict[str, Any]] = None,
+            ghost_name: Optional[str] = None,
+            engraved_slabs: int = 0,
+            slab_site: Optional[tuple[int, int, int]] = None,
+            depot_plan: Optional[dict[str, Any]] = None,
+            suspended_reachable: Optional[Any] = None,
+            now_tick: Any = None,
+            snapshot_text: Optional[str] = None,
+            buildings: Any = None
+            ) -> tuple[list[Decision], str, Optional[str]]:
+        """Decide one tick: the model when a decider is attached
+        and it returns decisions, else the rule engine.
+
+        Returns (decisions, decider, fallback_reason): decider is
+        "llm:<model>" with fallback_reason None when the model
+        decided, "rule" with the model-failure error class when
+        the model was attempted and failed, and "rule" with
+        "decider_rule" when no decider is attached. A decider
+        that raises is a model failure ("decider_error"), never a
+        dead tick — the rule engine decides instead. A rule
+        decide() failure still raises, for tick()'s existing
+        planner_error path: the fallback is per-tick, not a
+        catch-all for the rule engine itself.
+        """
+        attempt = None
+        fallback: Optional[str] = None
+        if self._model_decider is not None:
+            try:
+                attempt = self._model_decider.decide(
+                    snapshot_text, tick=tick, dig_site=dig_site,
+                    buildings=buildings)
+            except Exception as exc:  # noqa: BLE001 - fall back
+                self.journal.log_event(
+                    "model_failure",
+                    f"decider_error: {exc}"[:300], tick=tick)
+                fallback = "decider_error"
+            if attempt is not None \
+                    and attempt.decisions is not None:
+                return (attempt.decisions, attempt.decider, None)
+            if fallback is None and attempt is not None:
+                fallback = attempt.fallback_reason
+        decisions = decide(
+            state, events, manager=manager, blocked=blocked,
+            dig_site=dig_site, sites=sites,
+            gather_box=gather_box, trends=trends,
+            ghost_name=ghost_name,
+            engraved_slabs=engraved_slabs, slab_site=slab_site,
+            distress_sig=self._distress_sig,
+            distress_tick=self._distress_tick,
+            depot_plan=depot_plan,
+            eat_suspended=self._eat_suspended,
+            construction_suspended=self._construction_suspended,
+            logged_suspended_constructions=
+            self._suspended_construction_logged,
+            suspended_reachable=suspended_reachable,
+            deferred_first_seen=self._deferred_first_seen,
+            now_tick=now_tick)
+        if self._model_decider is not None:
+            # A decider that returns a fallback with no reason is
+            # itself a decider error — a rule row with a NULL
+            # fallback_reason must never reach the journal.
+            return decisions, "rule", fallback or "decider_error"
+        return decisions, "rule", "decider_rule"
+
     # -- one tick --------------------------------------------------------
     def tick(self, state: dict[str, Any],
              events: Optional[list[dict[str, Any]]] = None,
@@ -3293,7 +3444,12 @@ class Planner:
              engraved_slabs: int = 0,
              slab_site: Optional[tuple[int, int, int]] = None,
              depot_plan: Optional[dict[str, Any]] = None,
-             suspended_reachable: Optional[Any] = None
+             suspended_reachable: Optional[Any] = None,
+             # LLM live play (step 2): the tick's already-assembled
+             # snapshot text, from the daemon's _record_snapshot.
+             # None means the model cannot decide (no observation)
+             # and the tick falls back to the rule engine.
+             snapshot_text: Optional[str] = None
              ) -> list[dict[str, Any]]:
         """Decide + execute. Returns one journal-ready record per
         decision considered (executed, logged, or skipped).
@@ -3314,6 +3470,11 @@ class Planner:
         construction job ids a reachability probe says a path
         exists to again (VG-35b rule 1e3) — None means unknown,
         so no resume fires; forwarded to decide().
+        ``snapshot_text`` is the tick's already-assembled
+        snapshot text (LLM live play, step 2): the model decider
+        builds its prompt from it and never re-assembles. None
+        means the model cannot decide and the tick is a rule
+        tick.
         ``eat_suspended`` is not a tick() parameter: the VG-23
         resume map lives on the Planner (``self._eat_suspended``)
         and tick() threads it into decide() itself, updating it
@@ -3416,25 +3577,21 @@ class Planner:
                 f"prune suspended-construction log failed: {exc}",
                 tick=tick)
         try:
-            decisions = decide(state, events, manager=manager,
-                               blocked=blocked, dig_site=dig_site,
-                               sites=sites, gather_box=gather_box,
-                               trends=trends, ghost_name=ghost_name,
-                               engraved_slabs=engraved_slabs,
-                               slab_site=slab_site,
-                               distress_sig=self._distress_sig,
-                               distress_tick=self._distress_tick,
-                               depot_plan=depot_plan,
-                               eat_suspended=self._eat_suspended,
-                               construction_suspended=
-                               self._construction_suspended,
-                               logged_suspended_constructions=
-                               self._suspended_construction_logged,
-                               suspended_reachable=
-                               suspended_reachable,
-                               deferred_first_seen=
-                               self._deferred_first_seen,
-                               now_tick=now_tick)
+            decisions, _decider, _fallback = self._decide_tick(
+                state, events, tick=tick, manager=manager,
+                blocked=blocked, dig_site=dig_site,
+                sites=sites, gather_box=gather_box,
+                trends=trends, ghost_name=ghost_name,
+                engraved_slabs=engraved_slabs,
+                slab_site=slab_site,
+                depot_plan=depot_plan,
+                suspended_reachable=suspended_reachable,
+                now_tick=now_tick, snapshot_text=snapshot_text,
+                buildings=s.get("buildings"))
+            # The decider for THIS tick, for every journal row
+            # the execute loop writes below.
+            self._tick_decider = _decider
+            self._tick_fallback_reason = _fallback
         except Exception as exc:  # noqa: BLE001 - planner must not die
             self.journal.log_event(
                 "planner_error", f"decide() failed: {exc}", tick=tick)
@@ -3509,7 +3666,9 @@ class Planner:
                     result=(f"deferred: "
                             f"{'survival' if _survival
                               else 'non-survival'} budget cap "
-                            f"reached ({_budget} per tick)"))
+                            f"reached ({_budget} per tick)"),
+                    decider=self._tick_decider,
+                    fallback_reason=self._tick_fallback_reason)
                 first_seen = self._deferred_first_seen.get(d.goal_key)
                 if first_seen is None or now_tick < first_seen:
                     first_seen = now_tick
@@ -3532,7 +3691,9 @@ class Planner:
                     or "unknown cause"
                 self.journal.log_decision(
                     d, tick, year, ok=None, status="blocked",
-                    result=f"blocked: {_reason}")
+                    result=f"blocked: {_reason}",
+                    decider=self._tick_decider,
+                    fallback_reason=self._tick_fallback_reason)
                 records.append({**d.to_dict(), "status": "blocked",
                                 "ok": None})
                 continue
@@ -3542,7 +3703,9 @@ class Planner:
                 self.journal.log_decision(
                     d, tick, year, ok=None, status="backoff",
                     result=(f"backoff: {d.goal_key} failed "
-                            f"{round(now - last_fail)}s ago"))
+                            f"{round(now - last_fail)}s ago"),
+                    decider=self._tick_decider,
+                    fallback_reason=self._tick_fallback_reason)
                 records.append({**d.to_dict(), "status": "backoff",
                                 "ok": None})
                 continue
@@ -3550,7 +3713,10 @@ class Planner:
             if d.action == "log":
                 self.journal.log_decision(d, tick, year, ok=True,
                                           result="logged",
-                                          status="logged")
+                                          status="logged",
+                                          decider=self._tick_decider,
+                                          fallback_reason=
+                                          self._tick_fallback_reason)
                 records.append({**d.to_dict(), "status": "logged",
                                 "ok": True})
                 continue
@@ -3560,7 +3726,10 @@ class Planner:
                     set_paused(self.client, bool(d.kwargs.get("paused")))
                     self.journal.log_decision(d, tick, year, ok=True,
                                               result="paused",
-                                              status="executed")
+                                              status="executed",
+                                              decider=self._tick_decider,
+                                              fallback_reason=
+                                              self._tick_fallback_reason)
                     records.append({**d.to_dict(), "status": "executed",
                                     "ok": True})
                     _spend(d)
@@ -3568,7 +3737,10 @@ class Planner:
                     self._last_failure[d.goal_key] = now
                     self.journal.log_decision(d, tick, year, ok=False,
                                               result=str(exc),
-                                              status="failed")
+                                              status="failed",
+                                              decider=self._tick_decider,
+                                              fallback_reason=
+                                              self._tick_fallback_reason)
                     records.append({**d.to_dict(), "status": "failed",
                                     "ok": False})
                 continue
@@ -3701,7 +3873,9 @@ class Planner:
         self.journal.log_decision(
             d, tick, year, ok=effective_ok, result=recorded,
             took_ms=took_ms,
-            status="executed" if effective_ok else "failed")
+            status="executed" if effective_ok else "failed",
+            decider=self._tick_decider,
+            fallback_reason=self._tick_fallback_reason)
         record = {**d.to_dict(),
                   "status": "executed" if effective_ok else "failed",
                   "ok": effective_ok, "result": recorded}
@@ -4359,7 +4533,10 @@ class Planner:
                 took_ms: Optional[int] = None) -> None:
         self.journal.log_decision(d, tick, year, ok=ok, result=result,
                                   took_ms=took_ms,
-                                  status="executed" if ok else "failed")
+                                  status="executed" if ok else "failed",
+                                  decider=self._tick_decider,
+                                  fallback_reason=
+                                  self._tick_fallback_reason)
         records.append({**d.to_dict(),
                         "status": "executed" if ok else "failed",
                         "ok": ok, "result": result})

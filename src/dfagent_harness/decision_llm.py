@@ -1,0 +1,934 @@
+"""The live-loop model decider (LLM live play, design §2, step 2).
+
+The model decides inside the live loop; the rule engine is the
+per-tick fallback. This module holds everything the live path
+needs that used to live in ``scripts/m1_driver.py``:
+
+- :func:`parse_model_reply` (moved verbatim, with its malformed-input
+  test table in ``tests/test_decision_llm.py``),
+- the system prompts (:data:`SYSTEM_PROMPT`,
+  :data:`SYSTEM_PROMPT_KNOWLEDGE`, :func:`system_prompt_for`) — the
+  live loop uses the group-C "may use its own DF knowledge" variant,
+  plus the live-play addendum below,
+- :func:`compact_catalog_text` (the driver's catalog compaction),
+- :class:`ModelDecider`: the §2.5 budget / breaker / provider chain.
+
+Budget (design §2.5, enforced here, never by the clients' retry
+policy): 15 s total per tick, first call 10 s, one parse retry at
+most, 5 s, sharing the budget. No transport retries inside an
+attempt — the clients' ``MAX_ATTEMPTS = 4`` / timeout-180 pattern
+is the diary's LP-18 stall pattern and must never run on the
+decision path, so the decider makes single-attempt HTTP calls
+(:func:`_chat_once`) instead of using ``chat_full``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import http.client
+import inspect
+import json
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from .actions import ACTIONS
+from .catalog import catalog
+from .freeinference import API_KEY_PATH, FREEINFERENCE_BASE, USER_AGENT
+from .freepi import FREEPI_BASE, JWT_PATH
+from .planner import Decision
+
+__all__ = [
+    "CATALOG_MAX_CHARS",
+    "DIG_ACTIONS",
+    "LIVE_PLAY_ADDENDUM",
+    "ModelAttempt",
+    "ModelCallError",
+    "ModelDecider",
+    "SYSTEM_PROMPT",
+    "SYSTEM_PROMPT_KNOWLEDGE",
+    "_PARSE_RETRY_PROMPT",
+    "compact_catalog_text",
+    "parse_model_reply",
+    "system_prompt_for",
+]
+
+# ----------------------------------------------------------------------
+# System prompts (moved from scripts/m1_driver.py — the driver
+# imports them back, so there is one copy, not two).
+# ----------------------------------------------------------------------
+
+# The specific parse error. It asks for just the valid JSON object —
+# the same format as the original prompt — and nothing else.
+_PARSE_RETRY_PROMPT = (
+    "Your last reply could not be parsed as JSON: {error}. "
+    "Reply again with just the valid JSON object in the same format "
+    "as before (an object with \"reasoning\" and \"actions\") and "
+    "nothing else — no prose, no fences, no extra keys.")
+
+SYSTEM_PROMPT = """You are the overseer of a Dwarf Fortress fort. You know NOTHING about Dwarf Fortress or its mechanics. Do not use any prior knowledge of the game. Everything you need is in the observation below and the action catalog.
+
+HOW THIS WORKS
+- Each turn you receive an observation: the fort's state in plain words, what needs attention, and one suggested action for the single most urgent problem.
+- You reply with JSON only: {"reasoning": "<one or two sentences>", "actions": [{"action": "<name>", "kwargs": {...}, "reason": "<why, in game terms>"}]}.
+- At most 6 actions per turn. You may also reply with zero actions if nothing needs doing — but a fort always has something to do; an empty turn is suspicious.
+- Prefer bulk forms over repeated calls: one `queue_job` with `count=N` instead of N `queue_job` calls, one large `designate_dig` box instead of many small ones. The cap counts actions, not work done — a bulk call does more per slot.
+- You may also use a "query" action to pull detail the observation only indexes: {"action": "query", "kwargs": {"route": "/v1/column?x=97&y=97"}}. Valid query routes: /v1/slice, /v1/column, /v1/overview, /v1/areas, /v1/area/<id|name>, /v1/path, /v1/survey, /v1/sites?kind=workshop, /v1/unit/<id>, /v1/units, /v1/wiki. The result comes back in your next observation. A query does not count toward the 6-action limit, but do not query when the observation already answers the question. To find a place to build, query /v1/sites?kind=<workshop|stockpile|zone|farm_plot|furniture|trap|room>&w=N&h=N — it returns verified-free sites with their coordinates, and a failed build names a verified alternative to use instead of the blocked site. When you do not know how something works or what to do about an event, look it up in the wiki instead of guessing: {"action": "query", "kwargs": {"route": "/v1/wiki?q=how does brewing work"}}. The briefing lines in the observation already name the wiki pages for the event you are facing — read the full page with /v1/wiki/<slug> when the briefing is not enough.
+- The harness executes your actions through the real game and reports what happened (ok or failed, with the cause and the fix). A failed action is information, not a reason to stop: change approach next turn.
+- NEVER invent coordinates, ids, or values. Use only what the observation and the catalog give you. If a coordinate is not in the observation, ask for it with a query or use the suggested action's parameters.
+- NEVER decide the run is over. The run continues until the harness says so. You decide actions, not whether to keep playing.
+
+PRIORITIES (in order)
+1. Survival: no dwarf dies of thirst or hunger. Drink and food come first.
+2. Stability: keep dwarves fed, watered, rested, and unstressed; fix what breaks.
+3. Growth: only once survival and stability are covered — dig, build, expand.
+
+The catalog below lists every action you can take, with its parameters and legal values. A mistake in a parameter is recoverable: the harness tells you the legal values.
+"""
+
+# The guidance-off system prompt (HARNESS_ROLE.md §8.1 group C):
+# the model is told it MAY use its own Dwarf Fortress knowledge.
+# Built from SYSTEM_PROMPT by replacing only the know-nothing
+# paragraph, so the rest of the prompt is byte-identical. If the
+# replacement ever fails to match (SYSTEM_PROMPT edited), the
+# fallback below keeps the know-nothing text rather than silently
+# emitting a half-edited prompt — the test asserts the replacement
+# took, so a drift fails loudly in CI, not live.
+_SYSTEM_PROMPT_KNOWLEDGE = SYSTEM_PROMPT.replace(
+    "You know NOTHING about Dwarf Fortress or its mechanics. "
+    "Do not use any prior knowledge of the game. "
+    "Everything you need is in the observation below and the action catalog.",
+    "You may use your own knowledge of Dwarf Fortress mechanics to "
+    "decide what to do. The observation below and the action catalog "
+    "are the authoritative record of THIS fort — use them for the "
+    "fort's actual state, coordinates, and legal actions, and your "
+    "own knowledge for how the game works.",
+    1)
+SYSTEM_PROMPT_KNOWLEDGE = (
+    _SYSTEM_PROMPT_KNOWLEDGE
+    if _SYSTEM_PROMPT_KNOWLEDGE != SYSTEM_PROMPT
+    else SYSTEM_PROMPT)
+
+
+def system_prompt_for(group: str | None) -> str:
+    """The system prompt for a guidance-off group: the knowledge
+    variant for C and D (the model may use its own DF knowledge),
+    the standard know-nothing prompt otherwise."""
+    if isinstance(group, str) and group.lower() in ("c", "d"):
+        return SYSTEM_PROMPT_KNOWLEDGE
+    return SYSTEM_PROMPT
+
+
+# ----------------------------------------------------------------------
+# Live-play prompt addendum (design §2.1): the live loop is not the
+# M1 driver. The model gets at most 2 actions (the live execute
+# loop's cap, not the driver's 6), it cannot query (there is no
+# next-tick query feedback in the live loop — the observation
+# already carries what it needs), and it cannot run composed
+# tasks (the live execute loop runs catalog actions through act();
+# ``task:brew`` is the driver's route — in live play brew with
+# ``queue_job``). Every action carries priority / domain /
+# goal_key, which the driver does not ask for.
+# ----------------------------------------------------------------------
+LIVE_PLAY_ADDENDUM = """
+LIVE PLAY — you are playing the live fort, one decision per tick:
+- Reply with at most 2 actions. You may reply with zero actions if nothing needs doing.
+- Use ONLY the actions in the catalog below. Do NOT use "query" actions (you cannot query in live play — the observation already has what you need) and do NOT use "task:..." actions (use the catalog action directly, e.g. queue_job to brew).
+- Every action needs "priority" (1-5, 1 = act now), "domain" (threat, needs, nobles, production, expansion), and "goal_key" (a short stable slug like "drink:brew" — reuse the same goal_key when you repeat the same job).
+- For digging, name the dig action and nothing site-specific: the harness supplies the dig site from the fort itself. Do NOT pass "entrance", "allow_cavern", or "allow_new_entrance".
+"""
+
+
+def live_system_prompt() -> str:
+    """The live-loop system prompt: the group-C knowledge variant
+    plus the live-play addendum."""
+    return SYSTEM_PROMPT_KNOWLEDGE + LIVE_PLAY_ADDENDUM
+
+
+# ----------------------------------------------------------------------
+# parse_model_reply (moved from scripts/m1_driver.py, verbatim).
+# ----------------------------------------------------------------------
+
+def parse_model_reply(text: str) -> tuple[str, list[dict]]:
+    """Parse the model's JSON reply. Returns (reasoning, actions)."""
+    text = text.strip()
+    # Tolerate a fenced code block.
+    if text.startswith("```"):
+        text = text.strip("`").strip()
+        if text.lower().startswith("json"):
+            text = text[4:].strip()
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        # Tolerate prose around the JSON: take the first {...} block.
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            raise ValueError(f"model reply is not JSON: {text[:300]}")
+        data = json.loads(text[start:end + 1])
+    if not isinstance(data, dict):
+        raise ValueError(f"model reply is not an object: {text[:300]}")
+    reasoning = str(data.get("reasoning", ""))[:500]
+    actions = data.get("actions", [])
+    if not isinstance(actions, list):
+        raise ValueError("model reply 'actions' is not a list")
+    clean = []
+    for a in actions:
+        if not isinstance(a, dict) or "action" not in a:
+            continue
+        # Validate the whole action: a non-string name or a
+        # non-dict kwargs must fail the parse, never reach the run
+        # loop — a list kwargs once reached the query route
+        # extraction outside its try and killed the whole run with
+        # an AttributeError (2026-11-27, external review C5). A
+        # ValueError here is retried in-tick by _model_decide
+        # (bounded re-prompt with the parse error); it ends the
+        # tick through the model-failure path only when the
+        # retries are exhausted.
+        if not isinstance(a["action"], str):
+            raise ValueError(
+                "model reply action name is not a string: "
+                f"{str(a['action'])[:200]}")
+        kwargs = a.get("kwargs") or {}
+        if not isinstance(kwargs, dict):
+            raise ValueError(
+                "model reply action kwargs is not an object: "
+                f"{str(kwargs)[:200]}")
+        clean.append({"action": a["action"],
+                      "kwargs": kwargs,
+                      "reason": str(a.get("reason", ""))[:300]})
+        # Live-play fields (design §2.1): carried through raw
+        # when present; the decider validates them (defaults on
+        # bad values). Absent fields stay absent — the driver's
+        # exact-equality tests rely on the three-key shape above.
+        for _key in ("priority", "domain", "goal_key"):
+            if _key in a:
+                clean[-1][_key] = a[_key]
+    return reasoning, clean
+
+
+# ----------------------------------------------------------------------
+# Catalog compaction (moved from M1Driver._catalog).
+# ----------------------------------------------------------------------
+
+#: The compact catalog must always fit whole: the measured compact
+#: size is 30,666 chars at 24 actions (2026-12-02), so 32000
+#: leaves ~1.3K headroom. The live decider refuses to play on a
+#: truncated catalog — see ModelDecider.decide — and the offline
+#: completeness test pins the measurement, so a catalog that
+#: outgrows the cap fails loudly instead of silently dropping
+#: queue_job / set_farm_crop again (info-delivery review L3).
+CATALOG_MAX_CHARS = 32000
+
+
+def compact_catalog_text(cat: dict[str, Any] | None = None
+                         ) -> tuple[str, list[str]]:
+    """The compact catalog text the model receives, plus the list
+    of actions omitted for size (empty when the whole catalog
+    fits). Compact: drop each action's full 'detail' docstring
+    (the 'about' first line + constraints carry the meaning).
+    Truncation drops whole actions from the end, never mid-string,
+    and the result is verified as closed JSON before returning.
+    Mutates the passed catalog dict (drops 'detail'), like the
+    driver's old inline version; pass a fresh catalog() when the
+    original must survive."""
+    if cat is None:
+        cat = catalog()
+    for a in cat.get("actions", []):
+        a.pop("detail", None)
+    text = json.dumps(cat, separators=(",", ":"))
+    omitted: list[str] = []
+    actions = cat.get("actions", [])
+    while actions and len(text) > CATALOG_MAX_CHARS:
+        omitted.append(actions.pop()["name"])
+        text = json.dumps(cat, separators=(",", ":"))
+    if omitted:
+        cat["omitted_actions"] = sorted(omitted)
+        cat["omitted_note"] = (
+            "These actions were omitted for size; query "
+            "/v1/catalog for their details.")
+        text = json.dumps(cat, separators=(",", ":"))
+    # The catalog the model receives must be valid, closed JSON —
+    # verify before returning it.
+    json.loads(text)
+    return text, omitted
+
+
+# ----------------------------------------------------------------------
+# The model call: one attempt, classified, no retries.
+# ----------------------------------------------------------------------
+
+#: The decision domains (planner.Journal.DECISION_DOMAINS, kept
+#: here so the validator does not import the Journal).
+DECISION_DOMAINS = ("threat", "needs", "nobles", "production",
+                    "expansion")
+
+#: Domain rank for the decide() sort tiebreak (planner.DOMAIN_RANK,
+#: duplicated so this module stays importable without the planner's
+#: decide machinery — the two must agree; the sort test pins it).
+_DOMAIN_RANK = {"threat": 0, "needs": 1, "production": 2,
+                "nobles": 3, "expansion": 4}
+
+#: Dig actions: the site (box, mode, entrance) always comes from
+#: the daemon's derived dig site, never from the model.
+DIG_ACTIONS = ("dig_to_completion", "designate_dig")
+
+#: Model kwargs that collide with the tick's own act() call
+#: (tick passes state=/placement=/from_pos= itself) — daemon-owned,
+#: stripped from every model action, never rejected over.
+_DAEMON_KWARGS = ("state", "placement", "from_pos")
+
+#: The fallback_reason for a tick the rule engine decided because
+#: the decider flag is rule (the model was never attempted). The
+#: silent-fallback audit exempts this value: it is a configured
+#: rule tick, not a failed model tick.
+DECIDER_RULE_REASON = "decider_rule"
+
+
+class ModelCallError(Exception):
+    """One failed model call, classified for the fallback contract
+    (design §2.5).
+
+    ``error_class`` is the journal / fallback_reason value
+    (``timeout``, ``network``, ``http_500``, ``http_429``,
+    ``http_429_concurrent``, ``http_401``, ``http_4xx``,
+    ``no_content``, ``parse_failure``, ``all_actions_invalid``,
+    ``no_snapshot``, ``catalog_incomplete``, ``decider_error``,
+    ``circuit_breaker_open``). ``breaker`` is which contract rule
+    applies: ``transport`` (counts toward the 3-strike breaker),
+    ``rate_limited`` (FreeInference allowance — switch providers),
+    ``auth`` (hard error, no retry), ``model`` (the provider is up
+    but the model misbehaved — no breaker).
+    """
+
+    def __init__(self, error_class: str, breaker: str,
+                 detail: str = "") -> None:
+        super().__init__(f"{error_class}: {detail}"[:300])
+        self.error_class = error_class
+        self.breaker = breaker
+        self.detail = detail
+
+
+@dataclass(frozen=True)
+class _Provider:
+    """One leg of the provider chain (design §2.4). Providers are
+    dev-only; the harness stays provider-agnostic — the chain is
+    data, not a hardcoded client."""
+    name: str
+    model: str
+    base: str
+    key_path: Path
+    user_agent: str | None
+    decider: str  # the journal decider label, e.g. llm:qwen3.6-35b
+
+
+FREEINFERENCE_PROVIDER = _Provider(
+    "freeinference", "qwen3.6-35b", FREEINFERENCE_BASE, API_KEY_PATH,
+    USER_AGENT, "llm:qwen3.6-35b")
+FREEPI_PROVIDER = _Provider(
+    "freepi", "deepseek-v4.1-flash-1017", FREEPI_BASE, JWT_PATH,
+    None, "llm:deepseek-v4.1-flash-1017")
+
+#: The sampling temperature sent on every decision call, same as
+#: both clients (0.2) so live decisions stay comparable with M1.
+TEMPERATURE = 0.2
+
+
+def _chat_once(provider: _Provider, messages: list[dict],
+               timeout: float) -> str:
+    """One chat completion against one provider: a single HTTP
+    attempt, no retries, no backoff. The credential file is read
+    fresh on every call, so a key rotation picks up without a
+    daemon restart (design §2.5, 401 row). Raises ModelCallError,
+    classified — never a raw urllib exception, never a retry."""
+    try:
+        token = provider.key_path.read_text().strip()
+    except OSError as exc:
+        raise ModelCallError(
+            "http_401", "auth",
+            f"credential file unreadable: {provider.key_path}: {exc}"
+            ) from exc
+    if not token:
+        raise ModelCallError(
+            "http_401", "auth",
+            f"credential file is empty: {provider.key_path}")
+    body = {"model": provider.model, "messages": messages,
+            "temperature": TEMPERATURE}
+    headers = {"content-type": "application/json",
+               "authorization": f"Bearer {token}"}
+    if provider.user_agent:
+        headers["user-agent"] = provider.user_agent
+    req = urllib.request.Request(
+        provider.base + "/v1/chat/completions",
+        data=json.dumps(body).encode(), headers=headers,
+        method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+        try:
+            data = json.loads(raw.decode())
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise ModelCallError("no_content", "model",
+                                 f"reply is not JSON: {exc}"
+                                 ) from exc
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = exc.read().decode()[:300]
+        except Exception:  # noqa: BLE001 - detail is best-effort
+            detail = ""
+        if exc.code == 401:
+            raise ModelCallError("http_401", "auth", detail) from exc
+        if exc.code == 429:
+            if "concurrent" in detail.lower():
+                raise ModelCallError(
+                    "http_429_concurrent", "transport",
+                    detail) from exc
+            breaker = ("rate_limited"
+                       if provider.name == "freeinference"
+                       else "transport")
+            raise ModelCallError("http_429", breaker,
+                                 detail) from exc
+        if exc.code in (500, 502, 503, 504):
+            raise ModelCallError(f"http_{exc.code}", "transport",
+                                 detail) from exc
+        raise ModelCallError(f"http_{exc.code}", "model",
+                             detail) from exc
+    except TimeoutError as exc:
+        raise ModelCallError("timeout", "transport",
+                             str(exc)[:200]) from exc
+    except urllib.error.URLError as exc:
+        # A timeout surfaces here too (reason is a TimeoutError)
+        # when urlopen wraps it — classify by the reason.
+        if isinstance(getattr(exc, "reason", None), TimeoutError):
+            raise ModelCallError("timeout", "transport",
+                                 str(exc)[:200]) from exc
+        raise ModelCallError("network", "transport",
+                             str(exc)[:200]) from exc
+    except http.client.HTTPException as exc:
+        # Dropped connection mid-response (IncompleteRead,
+        # RemoteDisconnected): resp.read() raises these outside
+        # urlopen, so they are not wrapped in URLError.
+        raise ModelCallError("network", "transport",
+                             str(exc)[:200]) from exc
+    choices = data.get("choices") if isinstance(data, dict) else None
+    if not isinstance(choices, list) or not choices:
+        raise ModelCallError("no_content", "model",
+                             f"no choices in {str(data)[:200]}")
+    first = choices[0]
+    content = (first.get("message") or {}).get("content") \
+        if isinstance(first, dict) else None
+    if not isinstance(content, str):
+        raise ModelCallError("no_content", "model",
+                             "reply has no text content")
+    return content
+
+
+@dataclass
+class ModelAttempt:
+    """The outcome of one decide() call. ``decisions`` is None
+    when the tick falls back to the rule engine; then
+    ``decider`` is ``rule`` and ``fallback_reason`` names the
+    model-failure error class. When the model decided,
+    ``fallback_reason`` is None (an LLM row with a fallback
+    reason is a data bug, like a rule row without one)."""
+    decisions: list[Decision] | None
+    decider: str
+    fallback_reason: str | None
+    provider: str | None = None
+    model: str | None = None
+
+
+class ModelDecider:
+    """The live-loop model decider (design §2.1 + §2.5).
+
+    Owns the provider chain, the per-tick budget, the parse
+    retry, and the circuit breaker. Stateless per tick except
+    for the breaker / provider-switch / misbehaviour counters,
+    which are the contract's memory. The daemon constructs one
+    (when ``DaemonConfig.decider`` is ``llm``) and the Planner
+    calls :meth:`decide` once per tick with the tick's
+    already-assembled snapshot text — the decider never
+    re-assembles or re-fetches.
+
+    ``transport`` is the single-attempt chat callable
+    ``(provider, messages, timeout) -> str``; the default is
+    :func:`_chat_once`. Tests inject a fake — offline tests never
+    make a real model call. ``clock`` / ``utcnow`` are the same
+    seam for the breaker / provider-switch timing.
+    """
+
+    #: Total budget per tick (design §2.5): the whole attempt,
+    #: first call + parse retry, must fit inside it.
+    TOTAL_BUDGET_S = 15.0
+    #: First-call timeout: ~3x qwen's measured p90 (3.52 s).
+    FIRST_CALL_TIMEOUT_S = 10.0
+    #: Parse-retry timeout, sharing the total budget.
+    PARSE_RETRY_TIMEOUT_S = 5.0
+    #: Consecutive transport failures that open the breaker.
+    TRANSPORT_BREAKER_STRIKES = 3
+    #: How long the breaker holds the model off (then one probe).
+    TRANSPORT_BREAKER_S = 600.0
+    #: Consecutive parse/all-invalid ticks that journal
+    #: model_misbehaving.
+    MISBEHAVE_STRIKES = 5
+    #: Minimum remaining budget worth spending on a provider
+    #: switch inside the same attempt (below this, fall back).
+    MIN_SWITCH_REMAINING_S = 2.0
+
+    def __init__(
+            self, journal: Any = None, *,
+            transport: Callable[[_Provider, list[dict], float], str]
+            | None = None,
+            clock: Callable[[], float] | None = None,
+            utcnow: Callable[[], datetime] | None = None,
+            catalog_text: str | None = None,
+            catalog_omitted: list[str] | None = None) -> None:
+        self.journal = journal
+        self._transport = transport or _chat_once
+        self._clock = clock or time.monotonic
+        self._utcnow = utcnow or (lambda: datetime.now(timezone.utc))
+        self._catalog_text = catalog_text
+        self._catalog_omitted = catalog_omitted
+        self._transport_failures = 0
+        self._breaker_until: float | None = None
+        self._fi_suspended_until: datetime | None = None
+        self._misbehave_strikes = 0
+
+    # -- prompt ------------------------------------------------------
+
+    def _catalog(self) -> tuple[str, list[str]]:
+        """The compact catalog text + omitted list, built once
+        and cached (the catalog is static per code version)."""
+        if self._catalog_text is None:
+            text, omitted = compact_catalog_text()
+            self._catalog_text = text
+            self._catalog_omitted = omitted
+        return self._catalog_text, self._catalog_omitted or []
+
+    def _prompt(self, catalog_text: str,
+                snapshot_text: str, tick: Any) -> list[dict]:
+        """[system, user] for one tick: the live system prompt,
+        the full catalog, the tick's snapshot text."""
+        tick_note = (f" (game tick {tick})"
+                     if isinstance(tick, int) else "")
+        return [
+            {"role": "system", "content": live_system_prompt()},
+            {"role": "user",
+             "content": (
+                 f"--- ACTION CATALOG ---\n{catalog_text}\n\n"
+                 f"--- OBSERVATION{tick_note} ---\n{snapshot_text}")},
+        ]
+
+    # -- provider chain ----------------------------------------------
+
+    def _primary_provider(self) -> _Provider:
+        """FreeInference unless its allowance is spent for the
+        day (429 suspends it until 00:05 UTC); then Free Pi."""
+        if self._fi_suspended_until is not None:
+            if self._utcnow() >= self._fi_suspended_until:
+                self._fi_suspended_until = None
+            else:
+                return FREEPI_PROVIDER
+        return FREEINFERENCE_PROVIDER
+
+    def _suspend_freeinference(self) -> None:
+        """429 on FreeInference: switch to Free Pi for the rest
+        of the day; re-probe FreeInference at 00:05 UTC (the
+        allowance renews 00:00 UTC)."""
+        now = self._utcnow()
+        target = now.replace(hour=0, minute=5, second=0,
+                             microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        self._fi_suspended_until = target
+
+    # -- one provider attempt ----------------------------------------
+
+    def _attempt(self, provider: _Provider, messages: list[dict],
+                 deadline: float) -> tuple[str, list[dict]]:
+        """One provider attempt: first call + at most one parse
+        retry (only on a malformed reply), sharing the deadline.
+        Returns (reasoning, parsed actions). Raises
+        ModelCallError on any failure — transport, auth, or a
+        second parse failure."""
+        now = self._clock()
+        first_timeout = min(self.FIRST_CALL_TIMEOUT_S,
+                            max(0.5, deadline - now))
+        text = self._transport(provider, messages, first_timeout)
+        try:
+            return parse_model_reply(text)
+        except ValueError as exc:
+            remaining = deadline - self._clock()
+            if remaining <= 0.5:
+                raise ModelCallError("parse_failure", "model",
+                                     str(exc)[:200]) from exc
+            retry_timeout = min(self.PARSE_RETRY_TIMEOUT_S, remaining)
+            retry_messages = messages + [
+                {"role": "assistant", "content": text},
+                {"role": "user",
+                 "content": _PARSE_RETRY_PROMPT.format(
+                     error=str(exc)[:300])},
+            ]
+            text2 = self._transport(provider, retry_messages,
+                                    retry_timeout)
+            try:
+                return parse_model_reply(text2)
+            except ValueError as exc2:
+                raise ModelCallError("parse_failure", "model",
+                                     str(exc2)[:200]) from exc2
+
+    # -- failure bookkeeping -----------------------------------------
+
+    def _fail(self, exc: ModelCallError,
+              tick: Any, count: bool = True) -> ModelAttempt:
+        """Record one failed attempt (journal + counters) and
+        return the rule-fallback attempt. ``count`` is False for
+        a breaker-open tick: the model was never called, so the
+        tick journals its model_failure (the audit needs one per
+        rule tick) but touches no counter and extends nothing."""
+        now = self._clock()
+        if not count:
+            self._log_event("model_failure",
+                            f"{exc.error_class}: {exc.detail}"[:300],
+                            tick)
+            return ModelAttempt(decisions=None, decider="rule",
+                                fallback_reason=exc.error_class)
+        if (self._breaker_until is not None
+                and now >= self._breaker_until
+                and exc.breaker != "transport"):
+            # A probe call that reached the provider (and failed
+            # on the model, not the transport): the provider is
+            # up, so the transport breaker closes.
+            self._breaker_until = None
+        if exc.breaker == "transport":
+            self._misbehave_strikes = 0
+            if (self._breaker_until is not None
+                    and now >= self._breaker_until):
+                # Probe call failed: re-open for another 10 min.
+                self._breaker_until = now + self.TRANSPORT_BREAKER_S
+                self._transport_failures = 0
+            else:
+                self._transport_failures += 1
+                if (self._transport_failures
+                        >= self.TRANSPORT_BREAKER_STRIKES):
+                    self._breaker_until = (
+                        now + self.TRANSPORT_BREAKER_S)
+                    self._transport_failures = 0
+        elif exc.breaker == "auth":
+            # Hard error: journal it, surface it, do not retry.
+            # No breaker, no provider switch — the next tick
+            # re-reads the credential file, so a rotation picks
+            # up without a daemon restart.
+            print(f"dfh model decider: auth failure: {exc.detail}",
+                  flush=True)
+        elif exc.error_class in ("parse_failure",
+                                 "all_actions_invalid"):
+            self._transport_failures = 0
+            self._misbehave_strikes += 1
+            if self._misbehave_strikes >= self.MISBEHAVE_STRIKES:
+                self._log_event(
+                    "model_misbehaving",
+                    f"{self._misbehave_strikes} consecutive "
+                    f"misbehaving model ticks "
+                    f"(last: {exc.error_class})",
+                    tick)
+                self._misbehave_strikes = 0
+        else:
+            self._transport_failures = 0
+            self._misbehave_strikes = 0
+        self._log_event("model_failure",
+                        f"{exc.error_class}: {exc.detail}"[:300],
+                        tick)
+        return ModelAttempt(decisions=None, decider="rule",
+                            fallback_reason=exc.error_class)
+
+    def _log_event(self, kind: str, detail: str,
+                   tick: Any) -> None:
+        if self.journal is None:
+            return
+        try:
+            self.journal.log_event(kind, detail, tick=tick)
+        except Exception:  # noqa: BLE001 - journaling never kills
+            pass
+
+    # -- validation ----------------------------------------------------
+
+    def _reject(self, name: str, why: str, tick: Any) -> None:
+        """One dropped model action: a model_action_rejected
+        journal event, never a silent drop."""
+        self._log_event("model_action_rejected",
+                        f"{name}: {why}"[:300], tick)
+
+    def _note(self, detail: str, tick: Any) -> None:
+        """One defaulted model field (priority / domain): a
+        model_validation journal event, so the default is visible
+        instead of silently applied."""
+        self._log_event("model_validation", detail[:300], tick)
+
+    def _rewrite_dig(self, name: str, kwargs: dict[str, Any],
+                     dig_site: dict[str, Any] | None,
+                     buildings: Any) -> tuple[dict[str, Any] | None,
+                                              str]:
+        """The dig site from the daemon's derived dig site, never
+        from the model. Returns (kwargs, "") or (None, why) when
+        the dig cannot run: no site, a deep-stage site (the
+        stage machine owns the deep dig), or a malformed site."""
+        if not isinstance(dig_site, dict):
+            return None, "no derived dig site"
+        if dig_site.get("deep") is True:
+            return None, ("deep dig is stage-managed by the rule "
+                           "engine, not the model")
+        stairs = dig_site.get("stairs")
+        if (not isinstance(stairs, (list, tuple))
+                or len(stairs) != 3
+                or not all(isinstance(v, int)
+                           and not isinstance(v, bool)
+                           for v in stairs)):
+            return None, "derived dig site has no stairs"
+        stage = dig_site.get("stage")
+        if stage == "upstairs":
+            box = [stairs[0], stairs[1], stairs[2] - 1,
+                   stairs[0], stairs[1], stairs[2] - 1]
+            mode = "up-stair"
+        elif stage == "room":
+            room = dig_site.get("room")
+            if (not isinstance(room, (list, tuple))
+                    or len(room) != 6
+                    or not all(isinstance(v, int)
+                               and not isinstance(v, bool)
+                               for v in room)):
+                return None, "derived dig site has no room"
+            box = list(room)
+            mode = "dig"
+        else:
+            box = [stairs[0], stairs[1], stairs[2],
+                   stairs[0], stairs[1], stairs[2]]
+            mode = "down-stair"
+        out = dict(kwargs)
+        out["box"] = box
+        out["mode"] = mode
+        # The site metadata rides only on the actions that accept
+        # it: dig_to_completion takes surface_z / entrance /
+        # buildings, designate_dig takes only box + mode — stuffing
+        # the extras onto it would fail the validator's own
+        # unknown-parameter check below.
+        params = inspect.signature(ACTIONS[name]).parameters
+        if "surface_z" in params:
+            out["surface_z"] = dig_site.get("surface_z")
+        # The planned entrance is the stair (x, y): the dig joins
+        # it from below / digs through it, never a new hole to
+        # open sky (§7.2). The model's entrance, if any, is
+        # dropped here — act() would pop it anyway, but the
+        # decider is the gate, not the action layer.
+        if "entrance" in params:
+            out["entrance"] = [stairs[0], stairs[1]]
+        out.pop("allow_cavern", None)
+        out.pop("allow_new_entrance", None)
+        if buildings is not None and "buildings" in params:
+            out["buildings"] = buildings
+        return out, ""
+
+    def _validate(self, parsed: list[dict], tick: Any,
+                  dig_site: dict[str, Any] | None,
+                  buildings: Any) -> list[Decision]:
+        """Parsed model actions into Decision objects. Unknown
+        actions, unknown / missing kwargs, and dig actions with
+        no site are dropped with a model_action_rejected event;
+        priority / domain / goal_key are validated with defaults.
+        The live execute loop calls act() directly, so a bad
+        action name or kwarg here would kill the tick — the
+        validator is the gate that keeps untrusted model output
+        out of act(). Sorted like decide(): (priority, domain)."""
+        decisions: list[Decision] = []
+        for raw in parsed:
+            name = raw["action"]
+            kwargs = dict(raw.get("kwargs") or {})
+            reason = raw.get("reason", "") or ""
+            if name not in ACTIONS:
+                if name == "query":
+                    why = ("query actions are not available in "
+                           "live play")
+                elif (isinstance(name, str)
+                        and name.startswith("task:")):
+                    why = ("composed tasks are not runnable in "
+                           "the live loop — use the catalog action")
+                else:
+                    why = "unknown action"
+                self._reject(name, why, tick)
+                continue
+            # Daemon-owned kwargs collide with tick's own act()
+            # call (state=/placement=/from_pos=) — strip them.
+            for key in _DAEMON_KWARGS:
+                kwargs.pop(key, None)
+            if name in DIG_ACTIONS:
+                rewritten, why = self._rewrite_dig(
+                    name, kwargs, dig_site, buildings)
+                if rewritten is None:
+                    self._reject(name, why, tick)
+                    continue
+                kwargs = rewritten
+            else:
+                # The entrance / buildings gates belong to dig
+                # actions only — a model value on any other
+                # action is dropped, never forwarded.
+                kwargs.pop("entrance", None)
+                kwargs.pop("buildings", None)
+            # Kwarg names must be the action's own parameters:
+            # an unknown key would raise TypeError inside act()
+            # and kill the tick, so it rejects the action here.
+            # act() itself pops state/placement/from_pos/
+            # entrance/buildings before calling the function,
+            # so those are legal keys too.
+            params = inspect.signature(ACTIONS[name]).parameters
+            legal = {p for p in params if p != "client"} | {
+                "state", "placement", "from_pos", "entrance",
+                "buildings"}
+            unknown = sorted(set(kwargs) - legal)
+            if unknown:
+                self._reject(
+                    name,
+                    f"unknown parameter(s): {', '.join(unknown)}",
+                    tick)
+                continue
+            required = [p for p, v in params.items()
+                        if p != "client" and v.default
+                        is inspect.Parameter.empty]
+            missing = [p for p in required if p not in kwargs]
+            if missing:
+                self._reject(
+                    name,
+                    f"missing required parameter(s): "
+                    f"{', '.join(missing)}",
+                    tick)
+                continue
+            priority = raw.get("priority")
+            if (not isinstance(priority, int)
+                    or isinstance(priority, bool)
+                    or not 1 <= priority <= 5):
+                self._note(
+                    f"priority {priority!r} for {name} invalid, "
+                    f"default 3", tick)
+                priority = 3
+            domain = raw.get("domain")
+            if domain not in DECISION_DOMAINS:
+                # No catalog domain exists to default to (the
+                # catalog carries no domain per action — design
+                # §2.1's "action's catalog domain" is not a real
+                # field), so the neutral default is production.
+                self._note(
+                    f"domain {domain!r} for {name} invalid, "
+                    f"default production", tick)
+                domain = "production"
+            goal_key = raw.get("goal_key")
+            if (not isinstance(goal_key, str)
+                    or not goal_key.strip()):
+                digest = hashlib.sha1(
+                    json.dumps(kwargs, sort_keys=True,
+                               default=str).encode()
+                    ).hexdigest()[:8]
+                goal_key = f"{name}:{digest}"
+            decision_text = (reason[:120] if reason.strip()
+                             else name)
+            decisions.append(Decision(
+                priority=priority, domain=domain,
+                decision=decision_text, reason=reason[:300],
+                action=name, kwargs=kwargs, goal_key=goal_key))
+        decisions.sort(key=lambda d: (
+            d.priority, _DOMAIN_RANK.get(d.domain, 99)))
+        # Dedup identical actions (same act + kwargs), like
+        # decide(): the first (highest-priority) copy wins.
+        seen: set[tuple[str, str]] = set()
+        deduped: list[Decision] = []
+        for d in decisions:
+            key = (d.action, json.dumps(d.kwargs, sort_keys=True,
+                                        default=str))
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(d)
+        return deduped
+
+    # -- the tick ------------------------------------------------------
+
+    def decide(self, snapshot_text: str | None, *,
+               tick: Any = None,
+               dig_site: dict[str, Any] | None = None,
+               buildings: Any = None) -> ModelAttempt:
+        """Decide one tick from the tick's already-assembled
+        snapshot text. Returns a ModelAttempt: the model's
+        decisions with decider ``llm:<model>``, or ``decisions``
+        None for a rule fallback (the Planner runs decide()).
+        Never raises for a model-side failure — every failure
+        path returns a fallback attempt with the error class.
+        An empty model reply is an idle tick (the model decided
+        nothing), not a failure: the tick executes nothing and
+        the next tick asks again."""
+        if (not isinstance(snapshot_text, str)
+                or not snapshot_text.strip()):
+            return self._fail(
+                ModelCallError("no_snapshot", "model",
+                               "no snapshot text for this tick"),
+                tick)
+        now = self._clock()
+        if (self._breaker_until is not None
+                and now < self._breaker_until):
+            return self._fail(
+                ModelCallError("circuit_breaker_open", "transport",
+                               "breaker open; rule tick"),
+                tick, count=False)
+        catalog_text, omitted = self._catalog()
+        if omitted:
+            return self._fail(
+                ModelCallError(
+                    "catalog_incomplete", "model",
+                    f"catalog omits {', '.join(sorted(omitted))}"),
+                tick)
+        messages = self._prompt(catalog_text, snapshot_text, tick)
+        deadline = now + self.TOTAL_BUDGET_S
+        provider = self._primary_provider()
+        try:
+            _reasoning, actions = self._attempt(
+                provider, messages, deadline)
+        except ModelCallError as exc:
+            if (exc.breaker == "rate_limited"
+                    and provider.name == "freeinference"):
+                # Allowance spent: switch to Free Pi for the rest
+                # of the day, and try it in this same attempt
+                # while the budget allows.
+                self._suspend_freeinference()
+                if deadline - self._clock() \
+                        >= self.MIN_SWITCH_REMAINING_S:
+                    try:
+                        _reasoning, actions = self._attempt(
+                            FREEPI_PROVIDER, messages, deadline)
+                        provider = FREEPI_PROVIDER
+                    except ModelCallError as exc2:
+                        return self._fail(exc2, tick)
+                else:
+                    return self._fail(exc, tick)
+            else:
+                return self._fail(exc, tick)
+        decisions = self._validate(actions, tick, dig_site,
+                                   buildings)
+        if not decisions and actions:
+            # Every proposed action was rejected: a model
+            # failure (no breaker — the provider is up).
+            return self._fail(
+                ModelCallError(
+                    "all_actions_invalid", "model",
+                    f"{len(actions)} proposed, all rejected"),
+                tick)
+        # A successful model tick resets both counters — the
+        # provider answered and the model behaved. A probe
+        # success closes the breaker too.
+        self._transport_failures = 0
+        self._misbehave_strikes = 0
+        self._breaker_until = None
+        return ModelAttempt(decisions=decisions,
+                            decider=provider.decider,
+                            fallback_reason=None,
+                            provider=provider.name,
+                            model=provider.model)

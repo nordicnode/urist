@@ -1347,18 +1347,18 @@ class TestDecisionsRoute(_HttpCase):
         self.ids = []
         self.ids.append(self.journal.log_decision(
             d, tick=100, year=125, ok=True, result="queued",
-            status="executed"))
+            status="executed", fallback_reason="decider_rule"))
         self.ids.append(self.journal.log_decision(
             Decision(2, "needs", "gather plants", "food 10u",
                      "queue_job", {}, "food:gather"),
             tick=200, year=125, ok=None,
             result="deferred: action cap reached (2 per tick)",
-            status="deferred"))
+            status="deferred", fallback_reason="decider_rule"))
         self.ids.append(self.journal.log_decision(
             Decision(1, "threat", "flee", "hostile near", "pause",
                      {}, "threat:flee"),
             tick=300, year=125, ok=False, result="failed",
-            status="failed"))
+            status="failed", fallback_reason="decider_rule"))
 
         class _Daemon:
             pass

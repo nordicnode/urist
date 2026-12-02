@@ -96,61 +96,17 @@ MODEL_PARSE_RETRIES = 2  # bad JSON -> re-prompt in-tick, then fail
 # the tick (Mikey, 2026-11-27: an invalid model reply must not burn
 # the turn). Total model calls per tick: 1 + MODEL_PARSE_RETRIES.
 
-# Sent to the model after a malformed reply, in the same tick, with
-# the specific parse error. It asks for just the valid JSON object —
-# the same format as the original prompt — and nothing else.
-_PARSE_RETRY_PROMPT = (
-    "Your last reply could not be parsed as JSON: {error}. "
-    "Reply again with just the valid JSON object in the same format "
-    "as before (an object with \"reasoning\" and \"actions\") and "
-    "nothing else — no prose, no fences, no extra keys.")
+# The parse-retry prompt, the system prompts, and
+# parse_model_reply live in the harness package now
+# (dfagent_harness.decision_llm): the live-loop decider shares
+# them with the driver, so there is one copy, not two. The
+# driver's prompt is unchanged by the move — only the
+# definitions moved.
+from dfagent_harness.decision_llm import (  # noqa: E402
+    _PARSE_RETRY_PROMPT, parse_model_reply, system_prompt_for)
 # GUARD 3 — pre-flight drink floor. A run needs ~5 drink/day (measured
 # M1 burn); 10 is ~2 days of headroom. Refuse to start below it.
 MIN_DRINK = 10
-
-SYSTEM_PROMPT = """You are the overseer of a Dwarf Fortress fort. You know NOTHING about Dwarf Fortress or its mechanics. Do not use any prior knowledge of the game. Everything you need is in the observation below and the action catalog.
-
-HOW THIS WORKS
-- Each turn you receive an observation: the fort's state in plain words, what needs attention, and one suggested action for the single most urgent problem.
-- You reply with JSON only: {"reasoning": "<one or two sentences>", "actions": [{"action": "<name>", "kwargs": {...}, "reason": "<why, in game terms>"}]}.
-- At most 6 actions per turn. You may also reply with zero actions if nothing needs doing — but a fort always has something to do; an empty turn is suspicious.
-- Prefer bulk forms over repeated calls: one `queue_job` with `count=N` instead of N `queue_job` calls, one large `designate_dig` box instead of many small ones. The cap counts actions, not work done — a bulk call does more per slot.
-- You may also use a "query" action to pull detail the observation only indexes: {"action": "query", "kwargs": {"route": "/v1/column?x=97&y=97"}}. Valid query routes: /v1/slice, /v1/column, /v1/overview, /v1/areas, /v1/area/<id|name>, /v1/path, /v1/survey, /v1/sites?kind=workshop, /v1/unit/<id>, /v1/units, /v1/wiki. The result comes back in your next observation. A query does not count toward the 6-action limit, but do not query when the observation already answers the question. To find a place to build, query /v1/sites?kind=<workshop|stockpile|zone|farm_plot|furniture|trap|room>&w=N&h=N — it returns verified-free sites with their coordinates, and a failed build names a verified alternative to use instead of the blocked site. When you do not know how something works or what to do about an event, look it up in the wiki instead of guessing: {"action": "query", "kwargs": {"route": "/v1/wiki?q=how does brewing work"}}. The briefing lines in the observation already name the wiki pages for the event you are facing — read the full page with /v1/wiki/<slug> when the briefing is not enough.
-- The harness executes your actions through the real game and reports what happened (ok or failed, with the cause and the fix). A failed action is information, not a reason to stop: change approach next turn.
-- NEVER invent coordinates, ids, or values. Use only what the observation and the catalog give you. If a coordinate is not in the observation, ask for it with a query or use the suggested action's parameters.
-- NEVER decide the run is over. The run continues until the harness says so. You decide actions, not whether to keep playing.
-
-PRIORITIES (in order)
-1. Survival: no dwarf dies of thirst or hunger. Drink and food come first.
-2. Stability: keep dwarves fed, watered, rested, and unstressed; fix what breaks.
-3. Growth: only once survival and stability are covered — dig, build, expand.
-
-The catalog below lists every action you can take, with its parameters and legal values. A mistake in a parameter is recoverable: the harness tells you the legal values.
-"""
-
-# The guidance-off system prompt (HARNESS_ROLE.md §8.1 group C):
-# the model is told it MAY use its own Dwarf Fortress knowledge.
-# Built from SYSTEM_PROMPT by replacing only the know-nothing
-# paragraph, so the rest of the prompt is byte-identical. If the
-# replacement ever fails to match (SYSTEM_PROMPT edited), the
-# fallback below keeps the know-nothing text rather than silently
-# emitting a half-edited prompt — the test asserts the replacement
-# took, so a drift fails loudly in CI, not live.
-_SYSTEM_PROMPT_KNOWLEDGE = SYSTEM_PROMPT.replace(
-    "You know NOTHING about Dwarf Fortress or its mechanics. "
-    "Do not use any prior knowledge of the game. "
-    "Everything you need is in the observation below and the action catalog.",
-    "You may use your own knowledge of Dwarf Fortress mechanics to "
-    "decide what to do. The observation below and the action catalog "
-    "are the authoritative record of THIS fort — use them for the "
-    "fort's actual state, coordinates, and legal actions, and your "
-    "own knowledge for how the game works.",
-    1)
-SYSTEM_PROMPT_KNOWLEDGE = (
-    _SYSTEM_PROMPT_KNOWLEDGE
-    if _SYSTEM_PROMPT_KNOWLEDGE != SYSTEM_PROMPT
-    else SYSTEM_PROMPT)
-
 
 # Guidance-off groups (HARNESS_ROLE.md §8.1, EVALUATION.md Phase 6).
 # A: suggestion off — no suggestion in the snapshot; attention,
@@ -184,13 +140,6 @@ def guidance_stripped_sections(group: str | None) -> frozenset:
     return _GUIDANCE_STRIP.get(group.lower(), frozenset())
 
 
-def system_prompt_for(group: str | None) -> str:
-    """The system prompt for a guidance-off group: the knowledge
-    variant for C and D (the model may use its own DF knowledge),
-    the standard know-nothing prompt otherwise."""
-    if isinstance(group, str) and group.lower() in ("c", "d"):
-        return SYSTEM_PROMPT_KNOWLEDGE
-    return SYSTEM_PROMPT
 
 
 def dropped_actions_note(count: int) -> str:
@@ -347,56 +296,6 @@ from dfagent_harness.freeinference import (  # noqa: E402
 # is the only thing that can record them at run time.
 from dfagent_harness.evaluation import (  # noqa: E402
     PROTOCOL_VERSION, current_harness_commit)
-
-
-def parse_model_reply(text: str) -> tuple[str, list[dict]]:
-    """Parse the model's JSON reply. Returns (reasoning, actions)."""
-    text = text.strip()
-    # Tolerate a fenced code block.
-    if text.startswith("```"):
-        text = text.strip("`").strip()
-        if text.lower().startswith("json"):
-            text = text[4:].strip()
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        # Tolerate prose around the JSON: take the first {...} block.
-        start, end = text.find("{"), text.rfind("}")
-        if start < 0 or end <= start:
-            raise ValueError(f"model reply is not JSON: {text[:300]}")
-        data = json.loads(text[start:end + 1])
-    if not isinstance(data, dict):
-        raise ValueError(f"model reply is not an object: {text[:300]}")
-    reasoning = str(data.get("reasoning", ""))[:500]
-    actions = data.get("actions", [])
-    if not isinstance(actions, list):
-        raise ValueError("model reply 'actions' is not a list")
-    clean = []
-    for a in actions:
-        if not isinstance(a, dict) or "action" not in a:
-            continue
-        # Validate the whole action: a non-string name or a
-        # non-dict kwargs must fail the parse, never reach the run
-        # loop — a list kwargs once reached the query route
-        # extraction outside its try and killed the whole run with
-        # an AttributeError (2026-11-27, external review C5). A
-        # ValueError here is retried in-tick by _model_decide
-        # (bounded re-prompt with the parse error); it ends the
-        # tick through the model-failure path only when the
-        # retries are exhausted.
-        if not isinstance(a["action"], str):
-            raise ValueError(
-                "model reply action name is not a string: "
-                f"{str(a['action'])[:200]}")
-        kwargs = a.get("kwargs") or {}
-        if not isinstance(kwargs, dict):
-            raise ValueError(
-                "model reply action kwargs is not an object: "
-                f"{str(kwargs)[:200]}")
-        clean.append({"action": a["action"],
-                      "kwargs": kwargs,
-                      "reason": str(a.get("reason", ""))[:300]})
-    return reasoning, clean
 
 
 def parse_suggestion(text: str | None) -> tuple[str, str] | None:
@@ -980,43 +879,21 @@ class M1Driver:
     # omitted actions are named so the model can query for them.
     # The tasks section is never dropped: it is small, and a task
     # is the preferred way to act.
-    # NOTE: the design doc's P3 said raise the cap to 24000 on a
-    # measured compact size of 21,618 — stale. At this base the
-    # compact catalog is 27,707 chars, so 24000 would still drop
-    # queue_job and set_farm_crop (four actions dropped). 32000
-    # leaves ~4.3K headroom (roughly three more actions).
+    # The cap lives in dfagent_harness.decision_llm (shared with
+    # the live-loop decider); the measured compact size is 30,666
+    # chars at 24 actions (2026-12-02), so 32000 leaves ~1.3K
+    # headroom. The live decider refuses to play on a truncated
+    # catalog; the driver names the omissions instead.
     CATALOG_MAX_CHARS = 32000
 
     def _catalog(self) -> str:
         if self.catalog_text is None:
-            cat = self.daemon.catalog()
-            # Compact: drop each action's full 'detail' docstring
-            # (the 'about' first line + constraints carry the
-            # meaning). The full catalog was 16,950 chars and the
-            # old code hard-truncated it to 12,000 mid-JSON — the
-            # model received unclosed JSON cut off mid-word on
-            # every tick (2026-11-27 review).
-            for a in cat.get("actions", []):
-                a.pop("detail", None)
-            text = json.dumps(cat, separators=(",", ":"))
-            if len(text) > self.CATALOG_MAX_CHARS:
-                # Truncate at a JSON boundary: drop whole actions
-                # from the end until it fits. Never cut mid-string.
-                actions = cat.get("actions", [])
-                omitted: list[str] = []
-                while (actions and
-                       len(text) > self.CATALOG_MAX_CHARS):
-                    omitted.append(actions.pop()["name"])
-                    text = json.dumps(cat, separators=(",", ":"))
-                if omitted:
-                    cat["omitted_actions"] = sorted(omitted)
-                    cat["omitted_note"] = (
-                        "These actions were omitted for size; query "
-                        "/v1/catalog for their details.")
-                    text = json.dumps(cat, separators=(",", ":"))
-            # The catalog the model receives must be valid, closed
-            # JSON — verify before caching it.
-            json.loads(text)
+            from dfagent_harness.decision_llm import (
+                compact_catalog_text)
+            # One compaction for driver and live loop: the compact
+            # catalog, verified as closed JSON inside.
+            text, _omitted = compact_catalog_text(
+                self.daemon.catalog())
             self.catalog_text = text
         return self.catalog_text
 

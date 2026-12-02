@@ -20,9 +20,21 @@ drink that completed and raised the fort's drink stock. Day-tier runs score
 a mean of 89.9 (9 of 10 valid); a single comparison day on qwen3.6-35b
 scored 92.8.
 
-**S1 is verified:** two generated forts from seed 20261128 agree on every
-checked field (42 matches, 7 citizens, drink 60, year 1050). S2 through S6
-are not verified yet.
+**S1 is the live fort.** The earlier fort fell, so play moved to S1, a
+fresh fort from seed 20261128 (forested, flux and shallow metal): sixteen
+dwarves in year 1051, gathering and digging down through the soil toward
+stone. S1 was verified before it became the live fort — two generated
+forts from the seed agree on every checked field (42 matches, 7 citizens,
+drink 60, year 1050). S2 through S6 are not verified yet.
+
+**The model is being put in the live loop.** The flip was approved on
+2026-12-02: the model will decide every tick on the live fort,
+and the rule engine drops to fallback — it takes any tick the model
+fails, inside a 15-second budget, with a circuit breaker and a
+provider fallback (FreeInference Qwen, falling back to Free Pi DeepSeek).
+The M1 driver stays the controlled eval; the live fort is where the
+chosen model actually plays. The flip is being enabled now; until it
+lands, the rule engine plays.
 
 What is built, all verified against a live game:
 
@@ -33,16 +45,26 @@ What is built, all verified against a live game:
 - **Events** — a watcher inside the game fires on deaths, job completions,
   reports, invasions, and new arrivals, and streams them to the AI.
 - **Planner and daemon** — a goal-driven planner and a daemon that owns
-  the game loop, so the fort keeps playing tick after tick.
-- **Diary** — one AI-written entry per in-game day (see below).
+  the game loop, so the fort keeps playing tick after tick. The loop's
+  pending work is visible (counts, ages, top items per goal), verification
+  is batched to one postcondition collect per tick, and each goal domain
+  gets its own action budget with aging, so low-priority work cannot
+  starve.
+- **Diary** — one AI-written entry per in-game day (see below). Writing
+  is currently paused, so entries are frozen where they stand.
 - **Placement and material awareness** — scored build sites, and exact
   have/need numbers for every job, read fresh from the game.
-- **Dig gates** — a dig that would open a new surface entrance or breach
-  a cavern is refused unless the AI explicitly allows it.
+- **Digging that learns from the game** — the digger will not designate
+  a tile a building stands on (the embark wagon lands on the derived
+  stair tile, and the old tile is never retried). A dig that would open
+  a new surface entrance or breach a cavern is refused unless the AI
+  explicitly allows it.
 - **Dialog handling** — blocking modals are dismissed programmatically,
-  never by keystrokes. A modal that asks the player to decide something,
+  never by keystrokes, including the main menu and the nobles list. A modal that asks the player to decide something,
   a trade or a meeting, is refused and named, never answered for the
   player.
+- **Decisions page** — every decision the loop makes is listed with its
+  outcome and who decided it, at `GET /v1/decisions` and as a page.
 - **Wiki lookup** — the AI can ask the Dwarf Fortress wiki during a run.
 - **Embark** — seeded world generation to a verified fort, with seed
   screening (`scripts/embark.py`, `scripts/screen_seeds.py`,
@@ -53,6 +75,8 @@ What is built, all verified against a live game:
   (`systemd/`, `scripts/install-supervisor.sh`). After a VM replacement,
   `scripts/recover.sh` plus the install script restores it; that path
   has been exercised repeatedly. A plain reboot has not been tested yet.
+  The live fort currently runs on a machine that does not get replaced,
+  so the supervisor is the recovery path, not the daily driver.
 - **MCP server** — the same API as six tools (observe, act, query,
   catalog, wiki_search, journal) over stdio (`docs/MCP.md`,
   `scripts/dfh-mcp`).
@@ -63,7 +87,13 @@ intervention, over in-game years. That is the goal.
 Not yet proven live: trading, military, traps, fortress history, and the
 self-checks (loop detector, postcondition verifier, suspended-job
 diagnoser, watcher continuity) are written, but each still owes its live
-proof. Hospital and wells are written and waiting to merge.
+proof. Hospital and wells are written and waiting to merge. The same
+goes for the newest dig, construction and stock fixes — a dig the game
+cancels reported as a cancel, deep digging advancing on what the rock
+looks like, any idle dwarf taking a construction job, bed stock
+counting only placeable beds, stocks excluding built-in material, and
+forbidding and unforbidding items: written and deployed, live proof
+still owed.
 Lever linking works live in 0.47.05 — the `LinkBuildingToTrigger`
 job, worked by a mechanic with two mechanisms, linked a lever to
 a door on the scratch fort (2026-11-30) and two pulls moved the
@@ -81,7 +111,7 @@ Four layers:
 | **Observe** | Reads the game through DFHack RPC and returns the fort as JSON and readable text. Raw values are interpreted into plain state, stable lists are compressed to diffs, and what needs attention comes first. |
 | **Act** | A typed action catalog. Every action names its parameters, legal values, preconditions, and expected effects, and verifies the result in the game. |
 | **Events** | A watcher inside the game emits events as they happen. The AI is pinged instead of polling blindly, and the game pauses first on a threat. |
-| **Plan** | A daemon drives the loop: observe, decide, act, verify, repeat. Goals are ordered by survival first, and every decision is journaled. |
+| **Plan** | A daemon drives the loop: observe, decide, act, verify, repeat. The model decides each tick; the rule engine is the fallback that takes any tick the model fails. Goals are ordered by survival first, and every decision is journaled. |
 
 The AI never touches the game directly. It has no vision and no
 keystrokes: everything goes through the harness API.
@@ -102,6 +132,8 @@ to a recorded event, decision, or observation; an eventless day honestly
 says nothing happened. Entries live in `diary.md` in the daemon's state
 directory (`~/.config/df-agent-harness/diary.md`); `diary.html` next to
 it is a self-contained reader.
+
+Writing is currently paused, so no new entries are being added.
 
 ## Quickstart
 
@@ -204,8 +236,11 @@ logs/                  M1 run logs (m1-*.jsonl)
    budget.~~ **Done for 1-day runs** (`docs/SCORING.md`); longer runs
    are queued.
 4. ~~An MCP server over the same API.~~ **Done** (six tools).
-5. Verify scenarios S2 through S6 the same way S1 was verified.
-6. A fort that plays itself for in-game years: threats, trade, strange
+5. The model plays the live fort itself, with the rule engine as
+   fallback. **In progress** — the flip was approved 2026-12-02 and is
+   being enabled.
+6. Verify scenarios S2 through S6 the same way S1 was verified.
+7. A fort that plays itself for in-game years: threats, trade, strange
    moods, military, farming, and everything else fortress mode holds.
 
 ## License

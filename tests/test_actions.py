@@ -169,6 +169,12 @@ class FakeGame:
         self.spawn_jobs = True       # tier-2: game spawns FellTree/etc.
         self.suspend_noop = False  # True: act_job_suspend reports ok
         # without flipping the flag (read-back verification test).
+        # VG-35b: items for set_item_forbidden — (id, type, forbid,
+        # in_play, pos). Tests set this per case; the default fort
+        # has no loose items to forbid.
+        self.items = []
+        self.forbid_noop = False  # True: act_item_forbid reports ok
+        # without flipping the flag (read-back verification test).
         # VG-52: kitchen exclusions — (exc_type, plant_index) pairs
         # present in the fake fort's ui.kitchen vectors, keyed the
         # way the real helper reads them (off a live PLANT item).
@@ -523,6 +529,51 @@ class FakeGame:
                     "job_id": target["id"],
                     "job_type": target["type"],
                     "suspend": params["suspend"], "was": was}
+        if name == "act_item_forbid.lua":
+            # Mirrors the real helper: find the item by id, refuse
+            # a missing item or one outside the in-play set, set
+            # item.flags.forbid, read it back. Idempotent: already
+            # in the wanted state succeeds without writing.
+            iid = params.get("item_id")
+            enable = params.get("enable")
+            if (not isinstance(iid, int) or isinstance(iid, bool)
+                    or iid < 0 or not isinstance(enable, bool)):
+                return {"ok": False, "action": "item-forbid",
+                        "kind": "precondition",
+                        "error": "bad item-forbid params"}
+            target = next((it for it in self.items
+                           if it.get("id") == iid), None)
+            if target is None:
+                return {"ok": False, "action": "item-forbid",
+                        "kind": "precondition",
+                        "error": "no item #" f"{iid}"}
+            if target.get("in_play") is not True:
+                return {"ok": False, "action": "item-forbid",
+                        "kind": "precondition",
+                        "error": "item #" f"{iid} is not in play"}
+            was = target.get("forbid") is True
+            already = was == enable
+            if not already and not self.forbid_noop:
+                target["forbid"] = enable
+            after = target.get("forbid") is True
+            ok_out = {"ok": True, "action": "item-forbid",
+                      "item_id": iid, "forbid": after, "was": was,
+                      "already": already,
+                      "item_type": target.get("type"),
+                      "pos": list(target.get("pos") or [])}
+            if self.forbid_noop and not already:
+                # The lying-helper case: reports ok while the flag
+                # never moved. The Python side has no independent
+                # re-read for items (the observe items section is
+                # aggregate), so it must catch this from the
+                # helper's own reported flag — return ok=true
+                # with the TRUE (unmoved) flag value.
+                return ok_out
+            if after != enable:
+                return {"ok": False, "action": "item-forbid",
+                        "error": "item #" f"{iid} forbid flag did "
+                        "not stick"}
+            return ok_out
         if name == "act_job.lua":
             # The real helper (fixed 2026-11-27) calls
             # linkIntoWorld(job, true), which assigns the next id
@@ -632,7 +683,8 @@ class FakeClient:
                      "act_kitchen.lua",
                      "act_order.lua", "act_build.lua", "act_labor.lua",
                      "act_furniture.lua", "act_job.lua",
-                     "act_job_suspend.lua", "act_link_lever.lua"):
+                     "act_job_suspend.lua", "act_link_lever.lua",
+                     "act_item_forbid.lua"):
             if header.startswith(f"-- {name}"):
                 return self.game.run_helper(name, params)
         raise AssertionError("no helper marker found in Lua code")
@@ -2552,6 +2604,144 @@ class TestSuspendResumeJob(unittest.TestCase):
     def test_unknown_action_still_raises(self):
         self.assertIn("suspend_job", actions.ACTIONS)
         self.assertIn("resume_job", actions.ACTIONS)
+
+
+class TestSetItemForbidden(unittest.TestCase):
+    """VG-35b: set_item_forbidden sets/clears item.flags.forbid
+    in place, with the helper's read-back as the verification
+    (the observe items section is aggregate by-type counts and
+    cannot name one item, so there is no Python-side re-read).
+    Loose items are the Udibendok ones from the trigger design
+    doc: armor at (71,78,50), shoes at (92,93,49), a forbidden
+    seeds item at (106,70,50)."""
+
+    def setUp(self):
+        self.game = FakeGame()
+        self.game.items = [
+            {"id": 101, "type": "ARMOR", "forbid": False,
+             "in_play": True, "pos": [71, 78, 50]},
+            {"id": 102, "type": "SHOES", "forbid": False,
+             "in_play": True, "pos": [92, 93, 49]},
+            {"id": 103, "type": "SEEDS", "forbid": True,
+             "in_play": True, "pos": [106, 70, 50]},
+            # Trader-held: exists, but outside the in-play set.
+            {"id": 104, "type": "BAR", "forbid": False,
+             "in_play": False, "pos": [0, 0, 0]},
+        ]
+        self.client = _run_with_fake(self, self.game)
+
+    def _item(self, item_id):
+        return next(it for it in self.game.items
+                    if it["id"] == item_id)
+
+    def test_forbid_sets_flag_and_verifies(self):
+        r = actions.set_item_forbidden(self.client, 101)
+        self.assertTrue(r.ok, r.reason)
+        self.assertTrue(self._item(101)["forbid"])
+        self.assertEqual(r.before, {"forbidden": False})
+        self.assertEqual(r.after, {"forbidden": True})
+        self.assertEqual(r.detail["item_id"], 101)
+        self.assertEqual(r.detail["item_type"], "ARMOR")
+        self.assertEqual(r.detail["pos"], [71, 78, 50])
+        self.assertIn(("act_item_forbid.lua",
+                       {"item_id": 101, "enable": True}),
+                      self.game.calls)
+
+    def test_unforbid_clears_flag(self):
+        r = actions.set_item_forbidden(self.client, 103,
+                                       enable=False)
+        self.assertTrue(r.ok, r.reason)
+        self.assertFalse(self._item(103)["forbid"])
+        self.assertEqual(r.before, {"forbidden": True})
+        self.assertEqual(r.after, {"forbidden": False})
+
+    def test_forbid_is_idempotent(self):
+        r = actions.set_item_forbidden(self.client, 103)
+        self.assertTrue(r.ok, r.reason)
+        self.assertTrue(self._item(103)["forbid"])
+        self.assertTrue(r.detail["already"])
+        self.assertIn("already so", r.reason)
+
+    def test_unforbid_is_idempotent(self):
+        r = actions.set_item_forbidden(self.client, 101,
+                                       enable=False)
+        self.assertTrue(r.ok, r.reason)
+        self.assertFalse(self._item(101)["forbid"])
+        self.assertTrue(r.detail["already"])
+
+    def test_forbid_missing_item_is_precondition(self):
+        r = actions.act(self.client, "set_item_forbidden",
+                        item_id=9999)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("9999", r.reason)
+        self.assertIn(("act_item_forbid.lua",
+                       {"item_id": 9999, "enable": True}),
+                      self.game.calls)
+
+    def test_forbid_not_in_play_is_precondition(self):
+        r = actions.act(self.client, "set_item_forbidden",
+                        item_id=104)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("not in play", r.reason)
+        self.assertFalse(self._item(104)["forbid"])
+
+    def test_helper_ok_but_flag_unset_is_verification(self):
+        # The helper claimed ok but its own reported flag reads
+        # unmoved: the action's check on the returned flag must
+        # fail it, never report a forbid that did not happen.
+        # There is no independent re-read for items, so this is
+        # the only net for a lying helper.
+        self.game.forbid_noop = True
+        r = actions.set_item_forbidden(self.client, 101)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "verification")
+        self.assertFalse(self._item(101)["forbid"])
+
+    # Malformed-input tables: every row must fail closed as a
+    # precondition through act(), never raise, never touch the
+    # game (the helper is never called for a type failure).
+    def test_malformed_item_ids(self):
+        for bad in ("101", True, False, -1, 1.5, None, [101]):
+            with self.subTest(bad=bad):
+                before = [dict(it) for it in self.game.items]
+                r = actions.act(self.client, "set_item_forbidden",
+                                item_id=bad)
+                self.assertFalse(r.ok)
+                self.assertEqual(r.error_kind, "precondition")
+                self.assertEqual(self.game.items, before)
+                self.assertNotIn(
+                    ("act_item_forbid.lua",
+                     {"item_id": bad, "enable": True}),
+                    self.game.calls)
+
+    def test_missing_item_id_zero_is_precondition(self):
+        # 0 passes the type check (a real fort could hold item
+        # #0) but this fake has no such item, so the helper
+        # refuses it as a precondition — the same shape as the
+        # suspend_job table's 0 row.
+        r = actions.act(self.client, "set_item_forbidden",
+                        item_id=0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("0", r.reason)
+
+    def test_malformed_enable_values(self):
+        for bad in ("yes", 1, 0, None, [True]):
+            with self.subTest(bad=bad):
+                r = actions.act(self.client, "set_item_forbidden",
+                                item_id=101, enable=bad)
+                self.assertFalse(r.ok)
+                self.assertEqual(r.error_kind, "precondition")
+                self.assertFalse(self._item(101)["forbid"])
+                self.assertNotIn(
+                    ("act_item_forbid.lua",
+                     {"item_id": 101, "enable": bad}),
+                    self.game.calls)
+
+    def test_action_is_registered(self):
+        self.assertIn("set_item_forbidden", actions.ACTIONS)
 
 
 class TestSetPausedSpaceFallback(unittest.TestCase):

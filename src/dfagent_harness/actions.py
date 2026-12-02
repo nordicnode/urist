@@ -2676,6 +2676,70 @@ def set_kitchen_exclusion(client: DFHackClient, plant: str,
                 "before_row": before, "after_row": after})
 
 
+def set_item_forbidden(client: DFHackClient, item_id: int,
+                       enable: bool = True,
+                       timeout: float = 30.0) -> ActionResult:
+    """Forbid (or unforbid) one item in play by id.
+
+    Sets (or clears) ``item.flags.forbid`` on the item, IN PLACE —
+    wherever it currently is (on the ground, in a stockpile, held,
+    in a building). There is no move: this action cannot put an
+    item on a site, and the VG-35b trigger needs a loose item
+    already lying on the chosen 3x3 workshop site first (see
+    INTEGRATION-VG35b-trigger-design.md §4.1). Forbidding is what
+    makes a builder suspend a ConstructBuilding job when the item
+    lies on the site — a dwarf cannot pick up a forbidden item to
+    clear the tile — and unforbidding is the reversal that lets
+    the job resume.
+
+    Verification is the helper's own read-back (the flag must read
+    as requested after the write); the observe ``items`` section
+    is aggregate by-type counts and cannot name one item, so there
+    is no Python-side re-read. The action is idempotent: setting
+    a flag already in the wanted state succeeds without writing.
+    """
+    started = time.monotonic()
+    if not isinstance(item_id, int) or isinstance(item_id, bool) \
+            or item_id < 0:
+        raise _Fail("precondition",
+                    f"item_id must be a non-negative int, "
+                    f"got {item_id!r}")
+    if type(enable) is not bool:
+        raise _Fail("precondition",
+                    f"bad enable {enable!r} (want true to forbid, "
+                    f"false to unforbid)")
+    out = _helper_or_fail(
+        client, "act_item_forbid.lua",
+        {"item_id": item_id, "enable": enable},
+        timeout=timeout)
+    took_ms = round((time.monotonic() - started) * 1000)
+    after_flag = out.get("forbid")
+    was = out.get("was")
+    already = bool(out.get("already", False))
+    item_type = out.get("item_type")
+    pos = out.get("pos")
+    base = {"item_id": item_id, "enable": enable, "was": was,
+            "already": already, "item_type": item_type, "pos": pos}
+    if after_flag is not enable:
+        return ActionResult(
+            ok=False, action="set_item_forbidden",
+            before={"forbidden": was}, after={"forbidden": after_flag},
+            reason=(f"item #{item_id} not verified: wanted forbid "
+                    f"{'set' if enable else 'clear'}, helper "
+                    f"reported {after_flag!r}"),
+            error_kind="verification", took_ms=took_ms, detail=base)
+    verb = "forbidden" if enable else "unforbidden"
+    where = (f" at [{pos[0]}, {pos[1]}, {pos[2]}]"
+             if isinstance(pos, list) and len(pos) == 3 else "")
+    kind = f" ({item_type})" if isinstance(item_type, str) else ""
+    reason = (f"item #{item_id}{kind}{where} {verb}"
+              f"{' (already so — no write needed)' if already else ''}")
+    return ActionResult(
+        ok=True, action="set_item_forbidden",
+        before={"forbidden": was}, after={"forbidden": after_flag},
+        reason=reason, took_ms=took_ms, detail=base)
+
+
 def build_furniture(client: DFHackClient, kind: str,
                     pos: tuple[int, int, int],
                     build_timeout: float = DEFAULT_BUILD_TIMEOUT,
@@ -3477,6 +3541,7 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "build_farm_plot": build_farm_plot,
     "set_farm_crop": set_farm_crop,
     "set_kitchen_exclusion": set_kitchen_exclusion,
+    "set_item_forbidden": set_item_forbidden,
     "build_furniture": build_furniture,
     "deconstruct_building": deconstruct_building,
     "create_stockpile": create_stockpile,

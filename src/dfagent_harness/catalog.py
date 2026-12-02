@@ -440,6 +440,37 @@ NOTES: dict[str, dict[str, Any]] = {
         "example": {"plant": "MUSHROOM_HELMET_PLUMP",
                     "exc_type": "cook", "enable": True},
     },
+    "set_item_forbidden": {
+        "params": {
+            "item_id": "The item's id. Item ids are not in the "
+                     "snapshot — probe_picks.lua reports pick ids, "
+                     "and any other loose item's id comes from a "
+                     "read-only probe first.",
+            "enable": "true forbids the item, false unforbids it.",
+        },
+        "constraints": [
+            "Forbidding sets item.flags.forbid IN PLACE — wherever "
+            "the item is (on the ground, in a stockpile, held, in "
+            "a building). It does NOT move the item: the VG-35b "
+            "trigger needs a loose item already lying on the "
+            "chosen 3x3 workshop site first, and no action moves "
+            "an item onto a site.",
+            "The item must exist and be IN PLAY — a missing item "
+            "or one outside the in-play set (trader-held, slated "
+            "for removal) is refused before anything is written.",
+            "A forbidden item on a workshop site suspends the "
+            "builder's ConstructBuilding job (the dwarf cannot "
+            "pick it up to clear the tile); unforbidding is the "
+            "reversal that lets the job resume. Forbid only the "
+            "one loose item on the site, and unforbid it once the "
+            "suspension is observed — a forgotten forbid strands "
+            "the item where no dwarf will touch it.",
+            "Idempotent: forbidding an already-forbidden item "
+            "(or unforbidding an unforbidden one) succeeds "
+            "without writing.",
+        ],
+        "example": {"item_id": 101, "enable": True},
+    },
     "build_furniture": {
         "params": {
             "kind": "The furniture type, e.g. Bed, Table, Chair, "

@@ -589,6 +589,37 @@ class TestSetKitchenExclusion(unittest.TestCase):
                    _state(), _state())
 
 
+class TestSetItemForbidden(unittest.TestCase):
+    """VG-35b: the observe state carries no per-item forbid field
+    (the items section is aggregate by-type counts), so the flag
+    cannot be re-verified from state — unverifiable, never a
+    silent pass. The action's own flag read-back is the evidence."""
+
+    def test_unverifiable_either_way(self):
+        for enable in (True, False):
+            with self.subTest(enable=enable):
+                out = verify("set_item_forbidden",
+                             {"item_id": 101, "enable": enable},
+                             _state(), _state())
+                self.assertEqual(out.outcome, UNVERIFIABLE)
+                self.assertIn("forbid", out.reason)
+                self.assertIn("read-back", out.reason)
+
+    def test_malformed_kwargs_raise(self):
+        with self.assertRaises(ValueError):
+            verify("set_item_forbidden",
+                   {"item_id": "101", "enable": True},
+                   _state(), _state())
+        with self.assertRaises(ValueError):
+            verify("set_item_forbidden",
+                   {"item_id": True, "enable": True},
+                   _state(), _state())
+        with self.assertRaises(ValueError):
+            verify("set_item_forbidden",
+                   {"item_id": 101, "enable": "yes"},
+                   _state(), _state())
+
+
 class TestBuildFurniture(unittest.TestCase):
     def test_bed_that_appears_passes(self):
         bed = _building(12, "Bed", center=(100, 100, 175))
@@ -1192,6 +1223,7 @@ class TestCoverage(unittest.TestCase):
                           "plant": "PLUMP_HELMET"},
         "set_kitchen_exclusion": {"plant": "MUSHROOM_HELMET_PLUMP",
                                   "exc_type": "cook", "enable": True},
+        "set_item_forbidden": {"item_id": 101, "enable": True},
         "build_furniture": {"kind": "Bed", "pos": [100, 100, 175]},
         "deconstruct_building": {"building_id": 8},
         "create_stockpile": {"category": "food",

@@ -137,6 +137,9 @@ _JOB_SPECS: dict[str, tuple[int, str | None]] = {
 #: Job-type name for a plain (non-reaction) job, by numeric job_type.
 #: Used to name the expected manager order — and by
 #: :func:`_check_queue_job`, which matches plain jobs by this NAME
+#: (not by these numbers) because the numbers drift from live
+#: (PrepareMeal fixture 114 vs live 115; PullLever fixture 147
+#: vs live 149).
 #: (the jobs list carries the live name; the numeric id is
 #: fixture-derived and drifts — the 114/115 and 147/149 gaps).
 _PLAIN_JOB_TYPE_NAMES: dict[int, str] = {
@@ -145,6 +148,28 @@ _PLAIN_JOB_TYPE_NAMES: dict[int, str] = {
     213: "EngraveSlab",
     83: "MakeCrafts",
 }
+
+
+def job_spec_name(job_type: Any, reaction: Any) -> str | None:
+    """The JOB_SPECS name (``brew``, ``cook``, ...) for a queued
+    job's numeric job_type + reaction_name, or None when the pair
+    is not a queueable workshop job. The assembler names the
+    queued jobs it shows the model with this: the catalog speaks
+    JOB_SPECS names, not reaction codes or live type names, so
+    "brew x15" is what the model can act on. A reaction job
+    matches on both fields (CustomReaction 211 alone cannot tell
+    a brew from a bed); a plain job matches on job_type alone
+    (its reaction is None). A non-int job_type or a non-string
+    reaction degrades to None, never a raise — the jobs collect
+    carries whatever the game returned."""
+    if not isinstance(job_type, int) or isinstance(job_type, bool):
+        return None
+    if reaction is not None and not isinstance(reaction, str):
+        return None
+    for name, (jt, rx) in _JOB_SPECS.items():
+        if jt == job_type and rx == reaction:
+            return name
+    return None
 
 #: Reaction name -> the CustomReaction job-type name it appears under.
 _REACTION_JOB_TYPE_NAME = "CustomReaction"

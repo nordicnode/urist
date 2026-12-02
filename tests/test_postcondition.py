@@ -17,6 +17,7 @@ from dfagent_harness.postcondition import (  # noqa: E402
     PASS,
     UNVERIFIABLE,
     Verdict,
+    job_spec_name,
     verify,
 )
 
@@ -1185,6 +1186,38 @@ class TestSuspendResume(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify("resume_job", {"job_id": True},
                    _state(), _state())
+
+
+class TestJobSpecName(unittest.TestCase):
+    """job_spec_name(): the JOB_SPECS name for a queued job's
+    (job_type, reaction) — the assembler names queued jobs with
+    this, so the snapshot speaks the catalog's vocabulary.
+    Values are the live ones (actions.JOB_SPECS)."""
+
+    def test_reaction_jobs_need_both_fields(self):
+        self.assertEqual(
+            job_spec_name(211, "BREW_DRINK_FROM_PLANT"), "brew")
+        self.assertEqual(
+            job_spec_name(211, "BREW_DRINK_FROM_PLANT_GROWTH"),
+            "brew_fruit")
+        self.assertEqual(
+            job_spec_name(211, "MAKE WOODEN BED"), "make_bed")
+        # CustomReaction alone cannot tell a brew from a bed.
+        self.assertIsNone(job_spec_name(211, None))
+        self.assertIsNone(
+            job_spec_name(211, "MAKE UNKNOWN THING"))
+
+    def test_plain_jobs_match_on_job_type(self):
+        self.assertEqual(job_spec_name(115, None), "cook")
+        self.assertEqual(job_spec_name(212, None), "make_slab")
+        self.assertEqual(job_spec_name(83, None), "make_craft")
+        self.assertIsNone(job_spec_name(999, None))
+
+    def test_malformed_inputs_return_none(self):
+        self.assertIsNone(job_spec_name(True, None))
+        self.assertIsNone(job_spec_name("211", "BREW_DRINK_FROM_PLANT"))
+        self.assertIsNone(job_spec_name(211, 7))
+        self.assertIsNone(job_spec_name(None, None))
 
 
 class TestCoverage(unittest.TestCase):

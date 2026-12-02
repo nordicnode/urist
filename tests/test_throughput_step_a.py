@@ -536,5 +536,80 @@ class InterferenceTests(unittest.TestCase):
                 self.assertEqual(_action_targets(d), expected)
 
 
+class BlockedGoalsTests(unittest.TestCase):
+    """Decider-queued-backoff (2026-12-02): Planner.blocked_goals()
+    names the goals in backoff with the action + kwargs that
+    failed, so the snapshot's Blocked section can tell the model
+    what not to repeat — the goal_key alone is opaque for model
+    decisions (``queue_job:<digest>``)."""
+
+    def test_failed_tick_records_action_and_kwargs(self):
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, max_actions=2)
+            records = _tick(planner, state, [_brew(8)],
+                            act_result=_fail_act("shortage"))
+            self.assertEqual(records[0]["status"], "failed")
+            rec = planner._last_failure["drink:brew"]
+            self.assertEqual(rec["action"], "queue_job")
+            self.assertEqual(rec["kwargs"],
+                             {"job": "brew", "building_id": 8})
+            blocked = planner.blocked_goals()
+            self.assertEqual(len(blocked), 1)
+            self.assertEqual(blocked[0]["goal_key"], "drink:brew")
+            self.assertEqual(blocked[0]["action"], "queue_job")
+            self.assertEqual(blocked[0]["kwargs"],
+                             {"job": "brew", "building_id": 8})
+            self.assertTrue(1 <= blocked[0]["retry_in_s"] <= 60)
+            planner.journal.close()
+
+    def test_blocked_goals_sorted_soonest_first_and_expired_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, max_actions=2)
+            now = 1000000.0
+            planner._record_failure("a", now - 50, "queue_job",
+                                    {"job": "brew"})
+            planner._record_failure("b", now - 10, "queue_job",
+                                    {"job": "cook"})
+            # Expired (backoff_s is 60): skipped, not listed.
+            planner._record_failure("c", now - 61, "queue_job",
+                                    {"job": "brew"})
+            blocked = planner.blocked_goals(now=now)
+            self.assertEqual(
+                [e["goal_key"] for e in blocked], ["a", "b"])
+            self.assertEqual(blocked[0]["retry_in_s"], 10)
+            self.assertEqual(blocked[1]["retry_in_s"], 50)
+            planner.journal.close()
+
+    def test_blocked_goals_returns_copies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, max_actions=2)
+            planner._record_failure("a", 1000000.0, "queue_job",
+                                    {"job": "brew"})
+            blocked = planner.blocked_goals(now=1000000.0)
+            blocked[0]["kwargs"]["job"] = "cook"
+            blocked[0]["retry_in_s"] = 999
+            again = planner.blocked_goals(now=1000000.0)
+            self.assertEqual(again[0]["kwargs"], {"job": "brew"})
+            self.assertNotEqual(again[0]["retry_in_s"], 999)
+            planner.journal.close()
+
+    def test_failure_time_tolerates_bare_float_and_junk(self):
+        self.assertEqual(Planner._failure_time(123.0), 123.0)
+        self.assertEqual(Planner._failure_time({"t": 45.0}), 45.0)
+        self.assertEqual(Planner._failure_time({"t": "soon"}), 0.0)
+        self.assertEqual(Planner._failure_time(None), 0.0)
+        self.assertEqual(Planner._failure_time(True), 0.0)
+
+    def test_record_failure_degrades_malformed_action_kwargs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, max_actions=2)
+            planner._record_failure("a", 1000000.0, 7, ["x"])
+            rec = planner._last_failure["a"]
+            self.assertEqual(rec["action"], "")
+            self.assertEqual(rec["kwargs"], {})
+            planner.journal.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -871,6 +871,25 @@ class TestLiveSystemPrompt(unittest.TestCase):
         self.assertIn("this fort's level, the z the Buildings, "
                       "Placement, and Dig sections show", prompt)
 
+    def test_live_prompt_names_queued_counts_and_blocked(self):
+        # Decider-queued-backoff (2026-12-02): the model
+        # double-queued brews/cooks it could not see were
+        # already queued, and re-proposed goals in backoff.
+        # The snapshot now shows both; the addendum must tell
+        # the model to check them before queueing.
+        prompt = live_system_prompt()
+        self.assertIn("Jobs section's queued counts", prompt)
+        self.assertIn("do NOT queue more of a job that is "
+                      "already queued there", prompt)
+        # Scratch proof 2026-12-02: the model saw "Still #10:
+        # brew x15" and still asked brew x16 — it counted the
+        # 15 barrels as available instead of held by the queued
+        # brews. The arithmetic has to be spelled out.
+        self.assertIn("A queued brew already holds 1 empty "
+                      "barrel and 1 brewable plant", prompt)
+        self.assertIn("Do NOT propose an action the Blocked "
+                      "section lists", prompt)
+
     def test_m1_prompts_untouched(self):
         self.assertIn("At most 6 actions per turn", SYSTEM_PROMPT)
         self.assertIn('use a "query" action', SYSTEM_PROMPT)

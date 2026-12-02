@@ -951,6 +951,261 @@ class TestDigSection(unittest.TestCase):
         self.assertIn("down-stair somewhere", text)
 
 
+class TestQueuedAtWorkshops(unittest.TestCase):
+    """Decider-queued-backoff (2026-12-02): the Jobs section
+    names the queued workshop jobs per building, so the model
+    can do the arithmetic — S1 queued brew x20/x10/x18 and
+    cook x3/x3/x3 in quick succession because the By-type line
+    lumps every CustomReaction together and names no building.
+    Fixture values are the live ones: a brew is job_type 211 +
+    BREW_DRINK_FROM_PLANT, a cook is job_type 115, and a
+    workshop job's pos is its building's centre (act_job.lua
+    sets it so)."""
+
+    BUILDINGS = {
+        "summary": [{"type": "Workshop", "count": 3}],
+        "list": [
+            {"id": 10, "type": "Workshop", "subtype": "Still",
+             "construction_stage": 3, "center": [90, 90, 50]},
+            {"id": 9, "type": "Workshop", "subtype": "Kitchen",
+             "construction_stage": 3, "center": [92, 90, 50]},
+            {"id": 7, "type": "Workshop", "subtype": "Carpenters",
+             "construction_stage": 3, "center": [88, 92, 50]},
+        ],
+    }
+
+    @staticmethod
+    def _job(i, job_type, reaction, pos):
+        return {"id": i, "type": "CustomReaction",
+                "job_type": job_type, "reaction": reaction,
+                "pos": list(pos)}
+
+    def _jobs_state(self, jobs):
+        return _state(buildings=self.BUILDINGS,
+                      jobs={"list": jobs, "manager_orders": []})
+
+    def test_brew_cook_barrel_counts_per_building(self):
+        from dfagent_harness.assembler import _queued_at_workshops
+        jobs = ([self._job(i, 211, "BREW_DRINK_FROM_PLANT",
+                           (90, 90, 50)) for i in range(1, 16)]
+                + [self._job(i, 115, None, (92, 90, 50))
+                   for i in range(16, 25)]
+                + [self._job(25, 211, "MAKE WOODEN BARREL",
+                             (88, 92, 50))])
+        line, short = _queued_at_workshops(
+            self._jobs_state(jobs))
+        self.assertEqual(
+            line,
+            "  Queued at workshops: Still #10: brew x15; "
+            "Kitchen #9: cook x9; Carpenters #7: make_barrel x1.")
+        self.assertEqual(
+            short,
+            "Still #10: brew x15; Kitchen #9: cook x9; "
+            "Carpenters #7: make_barrel x1")
+
+    def test_non_workshop_jobs_not_attributed(self):
+        from dfagent_harness.assembler import (
+            _jobs, _queued_at_workshops)
+        jobs = ([self._job(1, 211, "BREW_DRINK_FROM_PLANT",
+                           (90, 90, 50))]
+                # A brew whose pos matches no building centre.
+                + [self._job(2, 211, "BREW_DRINK_FROM_PLANT",
+                             (10, 10, 50))]
+                # A CustomReaction no JOB_SPECS job names.
+                + [self._job(3, 211, "MAKE UNKNOWN THING",
+                             (90, 90, 50))]
+                # Not a workshop job at all.
+                + [{"id": 4, "type": "GatherPlants",
+                    "job_type": 42, "reaction": None,
+                    "pos": [10, 10, 50]}])
+        line, _short = _queued_at_workshops(
+            self._jobs_state(jobs))
+        self.assertEqual(line,
+                         "  Queued at workshops: "
+                         "Still #10: brew x1.")
+        # The By-type line still counts everything.
+        text, _s = _jobs(self._jobs_state(jobs))
+        self.assertIn("CustomReaction 3", text)
+        self.assertIn("GatherPlants 1", text)
+
+    def test_malformed_jobs_never_raise(self):
+        from dfagent_harness.assembler import _queued_at_workshops
+        jobs = [
+            {"id": 1, "type": "CustomReaction", "job_type": 211,
+             "reaction": "BREW_DRINK_FROM_PLANT"},
+            {"id": 2, "type": "CustomReaction", "job_type": 211,
+             "reaction": "BREW_DRINK_FROM_PLANT",
+             "pos": [90, 90]},
+            {"id": 3, "type": "CustomReaction", "job_type": True,
+             "reaction": "BREW_DRINK_FROM_PLANT",
+             "pos": [90, 90, 50]},
+            {"id": 4, "type": "CustomReaction", "job_type": 211,
+             "reaction": 7, "pos": [90, 90, 50]},
+            "not a job",
+            {"id": 5, "type": "CustomReaction", "job_type": 211,
+             "reaction": "BREW_DRINK_FROM_PLANT",
+             "pos": [90, 90, 50]},
+        ]
+        line, short = _queued_at_workshops(
+            self._jobs_state(jobs))
+        self.assertEqual(line,
+                         "  Queued at workshops: "
+                         "Still #10: brew x1.")
+        self.assertEqual(short, "Still #10: brew x1")
+        # No buildings at all: no join, no crash.
+        line, short = _queued_at_workshops(
+            _state(jobs={"list": jobs, "manager_orders": []}))
+        self.assertEqual((line, short), ("", ""))
+
+    def test_buildings_capped_with_more_line(self):
+        from dfagent_harness.assembler import _queued_at_workshops
+        subtypes = ["Still", "Kitchen", "Carpenters", "Masons",
+                    "Craftsdwarfs", "Bowyers", "Metalsmiths"]
+        buildings = {
+            "summary": [{"type": "Workshop", "count": 7}],
+            "list": [{"id": 10 + i, "type": "Workshop",
+                      "subtype": sub,
+                      "construction_stage": 3,
+                      "center": [90 + i, 90, 50]}
+                     for i, sub in enumerate(subtypes)],
+        }
+        jobs = [self._job(100 + i, 211, "BREW_DRINK_FROM_PLANT",
+                          (90 + i, 90, 50))
+                for i in range(7)]
+        line, _short = _queued_at_workshops(
+            _state(buildings=buildings,
+                   jobs={"list": jobs, "manager_orders": []}))
+        self.assertIn("1 more workshops with queued jobs", line)
+        # All seven queues are equal, so the alphabetical tail
+        # (Still #10) is the one the cap drops.
+        self.assertNotIn("Still #10", line)
+
+    def test_jobs_section_carries_queued_line_and_short(self):
+        from dfagent_harness.assembler import _jobs
+        jobs = ([self._job(i, 211, "BREW_DRINK_FROM_PLANT",
+                           (90, 90, 50)) for i in range(1, 16)]
+                + [self._job(i, 115, None, (92, 90, 50))
+                   for i in range(16, 25)])
+        text, short = _jobs(self._jobs_state(jobs))
+        self.assertIn(
+            "  Queued at workshops: Still #10: brew x15; "
+            "Kitchen #9: cook x9.", text)
+        # The short form (the diffed one-liner) carries the
+        # counts — an unchanged tick must not hide them.
+        self.assertIn("Still #10: brew x15", short)
+        self.assertIn("Kitchen #9: cook x9", short)
+
+
+class TestBlockedSection(unittest.TestCase):
+    """Decider-queued-backoff (2026-12-02): the Blocked section
+    lists the goals in backoff — S1 decision 544 (queue_job
+    cook) came back "backoff" because the same goal failed
+    179s earlier, and the model could not see it. Fixture
+    values are the live ones: Kitchen #9, Still #10."""
+
+    BUILDINGS = TestQueuedAtWorkshops.BUILDINGS
+
+    def _blocked_state(self):
+        return _state(buildings=self.BUILDINGS)
+
+    def test_none_is_unavailable(self):
+        from dfagent_harness.assembler import _blocked
+        text, short = _blocked(None, self._blocked_state())
+        self.assertIn("unavailable", text)
+        self.assertEqual(short, "unavailable")
+
+    def test_empty_is_nothing(self):
+        from dfagent_harness.assembler import _blocked
+        text, short = _blocked([], self._blocked_state())
+        self.assertEqual(text, "Blocked: nothing in backoff.")
+        self.assertEqual(short, "0 blocked")
+
+    def test_queue_job_entry_names_workshop_and_retry(self):
+        from dfagent_harness.assembler import _blocked
+        text, short = _blocked(
+            [{"goal_key": "queue_job:ab12cd34",
+              "action": "queue_job",
+              "kwargs": {"building_id": 9, "job": "cook",
+                         "count": 3},
+              "retry_in_s": 42}],
+            self._blocked_state())
+        self.assertEqual(
+            text,
+            "Blocked: queue_job cook x3 at Kitchen #9 "
+            "— retry in 42s.")
+        self.assertEqual(short, "1 blocked")
+
+    def test_unknown_building_id_renders_bare(self):
+        from dfagent_harness.assembler import _blocked
+        text, _short = _blocked(
+            [{"goal_key": "queue_job:ab12cd34",
+              "action": "queue_job",
+              "kwargs": {"building_id": 99, "job": "brew",
+                         "count": 20},
+              "retry_in_s": 118}],
+            self._blocked_state())
+        self.assertIn("queue_job brew x20 at building #99", text)
+
+    def test_generic_action_compacts_kwargs(self):
+        from dfagent_harness.assembler import _blocked
+        text, _short = _blocked(
+            [{"goal_key": "dig:x", "action": "designate_dig",
+              "kwargs": {}, "retry_in_s": 5},
+             {"goal_key": "chop:x", "action": "designate_chop",
+              "kwargs": {"box": [1, 2, 3, 4, 5, 6]},
+              "retry_in_s": 9}],
+            self._blocked_state())
+        self.assertIn("designate_dig — retry in 5s", text)
+        self.assertIn("designate_chop (box=[1, 2, 3, 4, 5, 6])",
+                      text)
+
+    def test_malformed_entries_skipped(self):
+        from dfagent_harness.assembler import _blocked
+        text, _short = _blocked(
+            ["not a dict",
+             {"goal_key": "x"},
+             {"goal_key": "queue_job:ab12cd34",
+              "action": "queue_job",
+              "kwargs": {"building_id": 9, "job": "cook",
+                         "count": 3},
+              "retry_in_s": 42}],
+            self._blocked_state())
+        self.assertEqual(
+            text,
+            "Blocked: queue_job cook x3 at Kitchen #9 "
+            "— retry in 42s.")
+        # All-malformed rows still say how many are blocked.
+        text, short = _blocked([{"goal_key": "x"}],
+                               self._blocked_state())
+        self.assertEqual(text, "Blocked: 1 in backoff.")
+        self.assertEqual(short, "1 blocked")
+
+    def test_entries_capped_with_more_line(self):
+        from dfagent_harness.assembler import _blocked
+        entries = [{"goal_key": f"g{i}", "action": f"act{i}",
+                    "kwargs": {}, "retry_in_s": 10 + i}
+                   for i in range(6)]
+        text, short = _blocked(entries, self._blocked_state())
+        self.assertIn("act0", text)
+        self.assertIn("act4", text)
+        self.assertNotIn("act5", text)
+        self.assertIn("1 more", text)
+        self.assertEqual(short, "6 blocked")
+
+    def test_assemble_includes_blocked_section(self):
+        blocked = [{"goal_key": "queue_job:ab12cd34",
+                    "action": "queue_job",
+                    "kwargs": {"building_id": 9, "job": "cook",
+                               "count": 3},
+                    "retry_in_s": 42}]
+        snap = assemble(self._blocked_state(), blocked=blocked)
+        self.assertIn("queue_job cook x3 at Kitchen #9",
+                      snap["sections"]["blocked"])
+        snap = assemble(self._blocked_state())
+        self.assertIn("unavailable",
+                      snap["sections"]["blocked"])
+
+
 class TestAssembleDigAndLive(unittest.TestCase):
     """assemble() threads the dig site and the live flag: the
     snapshot carries a Dig section, and the live suggestion

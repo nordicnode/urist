@@ -2845,6 +2845,22 @@ class Daemon:
                 deferred = self.planner.deferred_queue()
             except Exception:  # noqa: BLE001 - no queue
                 deferred = None
+        # Decider-queued-backoff (2026-12-02): the planner's
+        # backoff rides the snapshot as the Blocked section —
+        # the goals the execute loop will refuse with status
+        # "backoff", which the model kept proposing because it
+        # could not see them (S1 decision 544). Same previous-
+        # tick convention as the Work queue: the snapshot is
+        # recorded BEFORE planner.tick runs below. A missing
+        # planner (before start) means no backoff has been
+        # built and the section renders unavailable, never a
+        # failed tick.
+        blocked = None
+        if self.planner is not None:
+            try:
+                blocked = self.planner.blocked_goals()
+            except Exception:  # noqa: BLE001 - no backoff
+                blocked = None
         # LP-13: ghosts for the snapshot's attention items. Live
         # observation first (find_ghosts, needs the D1 profession
         # read); when it sees nothing, fall back to recent report
@@ -2927,7 +2943,7 @@ class Daemon:
                             loops=loops, surface_z=surface_z,
                             ghosts=self._ghosts_cache,
                             decisions=_decisions, events=_events,
-                            deferred=deferred,
+                            deferred=deferred, blocked=blocked,
                             placement=self._placement_cache,
                             sites=self._sites_cache,
                             dig_site=self._dig_site,

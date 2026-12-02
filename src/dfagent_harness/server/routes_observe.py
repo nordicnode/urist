@@ -179,6 +179,7 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
         # has been detected and the section is simply absent.
         loops = None
         deferred = None
+        blocked = None
         if ctx.daemon is not None:
             planner = getattr(ctx.daemon, "planner", None)
             if planner is not None:
@@ -196,6 +197,17 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
                     deferred = planner.deferred_queue()
                 except Exception:  # noqa: BLE001 - no queue
                     deferred = None  # is "no queue", not fatal
+                # Decider-queued-backoff (2026-12-02): the
+                # planner's backoff rides the snapshot as the
+                # Blocked section, the same way the loop blocks
+                # and the deferred queue do — this route
+                # assembles fresh, so it must pass it too, or
+                # the model — which reads via this route —
+                # never sees what the execute loop will refuse.
+                try:
+                    blocked = planner.blocked_goals()
+                except Exception:  # noqa: BLE001 - no backoff
+                    blocked = None  # is "no backoff", not fatal
         # LP-13 (VG-16): the ghost list rides the snapshot the
         # same way the loop blocks do — the daemon's
         # _record_snapshot passes its _ghosts_cache, and this
@@ -253,7 +265,7 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             sites=sites, placement=placement, loops=loops,
             ghosts=ghosts, trading=trading_cache,
             decisions=decisions, events=events,
-            deferred=deferred,
+            deferred=deferred, blocked=blocked,
             # The derived dig site (decider information,
             # 2026-12-02): the daemon's cached site, so the M1
             # model sees the same Dig section the live decider

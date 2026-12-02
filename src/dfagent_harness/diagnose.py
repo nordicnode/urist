@@ -66,6 +66,16 @@ def diagnose_failure(action: str, reason: str,
                     f"Drink: {drink}. {wood_txt}")
     # Digging.
     if "dig" in action_l:
+        if "cancelled" in reason_l:
+            # G3 (S1, 2026-12-02): the game cancelled the claimed
+            # dig — the site is wrong (a building stands on the
+            # tile, or the tile is not diggable), not the miner.
+            # Re-designating the same tile repeats the cancel.
+            return ("Fix: pick a different site — the game "
+                    "cancelled the dig (a building stands on the "
+                    "tile, or the tile is not diggable). Do not "
+                    "re-designate the same tile; derive a new site "
+                    "with digging.derive_dig_site.")
         if "reach" in reason_l or "unreachable" in reason_l:
             return ("Fix: pick a different site — this one has no "
                     "dwarf able to dig it (no floor to stand on, or "

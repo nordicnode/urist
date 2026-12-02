@@ -3119,7 +3119,17 @@ class Daemon:
             self._dig_site = None
             return None
         try:
-            site = digging.derive_dig_site(areas, centre, surface_z)
+            # G3: the buildings list rides along so the derivation
+            # skips tiles a building stands on — the clamped centre
+            # is the embark centre, where the wagon lands, and
+            # deriving the wagon tile retries a doomed dig forever.
+            # A missing / malformed buildings section is None (no
+            # building data): the old centre stands.
+            _bldgs = state.get("buildings")
+            _bldgs = _bldgs.get("list") \
+                if isinstance(_bldgs, dict) else None
+            site = digging.derive_dig_site(
+                areas, centre, surface_z, buildings=_bldgs)
         except Exception:  # noqa: BLE001 - no site is "no dig"
             self._dig_site = None
             return None

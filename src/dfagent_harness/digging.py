@@ -32,7 +32,11 @@ Checks (all paused reads — no game time, no drink):
   to stand where the digging happens — on the surface (open sky
   above) or in an area connected to the Surface. Returns a verdict,
   never a bare boolean: the reason names the hazard / the missing
-  access.
+  access. Building (G3, 2026-12-02): when the state's buildings
+  list is given, a tile a building stands on is refused — the game
+  cancels the dig there ("Inappropriate dig square"); the embark
+  wagon lands on the derived stair tile, so without this the
+  planner retries a doomed site forever.
 - ``verify_dig``: after the dig, the designation must be gone and
   every tile must read the mode's expected post-dig class (dig to
   floor, stairs/ramp to passage, channel to air — see
@@ -107,6 +111,20 @@ NO_PICK_CLAIM_REASON = "no miner holds a pick"
 #: the two in sync.
 PICK_HELD_UNCLAIMED_REASON = (
     "a citizen holds a pick but no miner claimed the job")
+
+#: The marker phrase for a dig that failed because the game
+#: CANCELLED the job after it was claimed (G3, S1 2026-12-02):
+#: the job and its designation are both gone while the terrain is
+#: unchanged — a never-claimed job keeps both, so this triple is
+#: the cancel signature, not a slow claim. Live: Fikod claimed
+#: Carve Downward Staircase jobs 107/232/289 at (95, 95, 55) and
+#: the game cancelled each ("Inappropriate dig square") because
+#: the embark wagon stands on the tile. The planner's
+#: _cause_still_holds recognises this exact phrase — keep the two
+#: in sync. It must never contain either claim-watch phrase above:
+#: a cancelled dig is blocked while a building overlaps the site,
+#: while a slow claim is never blocked.
+DIG_CANCELLED_REASON = "cancelled by the game"
 
 
 def pick_census(weapons: Any) -> dict[str, int]:
@@ -311,13 +329,75 @@ def _open_above(col: dict[str, Any], z: int) -> bool:
                    "cavern space", "open sky")
 
 
+def _building_covering(buildings: Any, x: int, y: int,
+                       z: int) -> Optional[dict[str, Any]]:
+    """The building whose rect covers (x, y, z), or None.
+
+    The state's buildings list carries x1/y1/x2/y2/z (+ type/id)
+    per entry; a malformed entry never counts as a cover. ``None``
+    (or not a list) means "unknown" — no cover, never a refusal:
+    the gate only fires on buildings it can see. The game cancels
+    a dig designation on a tile a building stands on (G3: the
+    embark wagon on the derived stair tile, "Inappropriate dig
+    square"), so a covered tile is refused before anything is
+    designated."""
+    if not isinstance(buildings, list):
+        return None
+    for b in buildings:
+        if not isinstance(b, dict):
+            continue
+        try:
+            x1, y1, x2, y2, bz = (b["x1"], b["y1"], b["x2"],
+                                  b["y2"], b["z"])
+        except (KeyError, TypeError):
+            continue
+        if any(isinstance(v, bool) or not isinstance(v, int)
+               for v in (x1, y1, x2, y2, bz)):
+            continue
+        if bz == z and x1 <= x <= x2 and y1 <= y <= y2:
+            return b
+    return None
+
+
+def _nearest_uncovered_tile(bbox: dict[str, Any], cx: int, cy: int,
+                            z: int, buildings: Any
+                            ) -> Optional[tuple[int, int]]:
+    """The building-free tile in the bbox nearest (cx, cy, z).
+
+    Chebyshev rings out from the centre; ties inside a ring go by
+    Euclidean distance, then x, then y (deterministic: the same
+    buildings give the same tile every tick). None when every tile
+    in the bbox is covered."""
+    x0 = bbox.get("x0", 0)
+    y0 = bbox.get("y0", 0)
+    x1 = bbox.get("x1", 191)
+    y1 = bbox.get("y1", 191)
+    max_ring = max(x1 - x0, y1 - y0)
+    for r in range(max_ring + 1):
+        cands: list[tuple[int, int, int]] = []
+        for dx in range(-r, r + 1):
+            for dy in range(-r, r + 1):
+                if max(abs(dx), abs(dy)) != r:
+                    continue
+                x, y = cx + dx, cy + dy
+                if not (x0 <= x <= x1 and y0 <= y <= y1):
+                    continue
+                if _building_covering(buildings, x, y, z) is None:
+                    cands.append((dx * dx + dy * dy, x, y))
+        if cands:
+            cands.sort()
+            return (cands[0][1], cands[0][2])
+    return None
+
+
 def check_dig_site(client: DFHackClient, x: int, y: int, z: int,
                    mode: str,
                    areas: Optional[dict[str, Any]] = None,
                    surface_z: Optional[int] = None,
                    entrance: Optional[Any] = None,
                    allow_new_entrance: bool = False,
-                   allow_cavern: bool = False) -> dict[str, Any]:
+                   allow_cavern: bool = False,
+                   buildings: Optional[Any] = None) -> dict[str, Any]:
     """Check one dig site before anything is designated.
 
     ``mode`` is a DIG_MODES key ('dig', 'channel', 'ramp',
@@ -337,12 +417,42 @@ def check_dig_site(client: DFHackClient, x: int, y: int, z: int,
     With no entrance known the gate fails closed: every surface
     dig is refused until the daemon derives one. ``allow_cavern``
     is the deliberate, guarded cavern access (§7.3), per dig.
+    ``buildings`` is the state's buildings list (rects with
+    type/id): a tile a building stands on is refused — the game
+    cancels the dig there ("Inappropriate dig square"). None
+    means the check has no building data and does not refuse on
+    that ground (the claim watch is then the backstop).
     """
     try:
         col = column_mod.read_column(client, x, y)
     except Exception as exc:  # noqa: BLE001 - column failure is "unknown"
         return {"ok": False, "reachable": None, "hazards": [],
                 "reason": f"column read failed: {exc}", "detail": {}}
+    # G3: a building on the tile — the game cancels the dig
+    # ("Inappropriate dig square"). The embark wagon lands on the
+    # derived stair tile, so this fires on the fort centre of a
+    # fresh fort until the wagon is deconstructed or the site
+    # moves. A missing buildings list is "unknown", never a
+    # refusal: the gate only fires on buildings it can see.
+    covering = _building_covering(buildings, x, y, z)
+    if covering is not None:
+        btype = covering.get("type")
+        btype = btype if isinstance(btype, str) and btype else "building"
+        bid = covering.get("id")
+        bname = (f"{btype} #{bid}" if isinstance(bid, int)
+                 and not isinstance(bid, bool) else btype)
+        return {"ok": False, "reachable": False,
+                "hazards": [f"tile (x{x}, y{y}, z{z}) is occupied "
+                            f"by {bname}"],
+                "reason": (f"tile (x{x}, y{y}, z{z}) is occupied "
+                           f"by {bname} — the game cancels a dig "
+                           "designation on a tile a building stands "
+                           "on"),
+                "detail": {"tile_class": _class_at(col, z),
+                           "building": {"type": btype, "id": bid
+                                        if isinstance(bid, int)
+                                        and not isinstance(bid, bool)
+                                        else None}}}
     # The planned entrance, normalised to (x, y); anything
     # malformed is no entrance at all (fail closed).
     ent: Optional[tuple[int, int]] = None
@@ -514,14 +624,16 @@ def check_dig_box(client: DFHackClient,
                   surface_z: Optional[int] = None,
                   entrance: Optional[Any] = None,
                   allow_new_entrance: bool = False,
-                  allow_cavern: bool = False
+                  allow_cavern: bool = False,
+                  buildings: Optional[Any] = None
                   ) -> dict[str, Any]:
     """Check every tile in a dig box (for the horizontal modes the
     reachability needs a neighbouring open tile at the same z, so
     the box check reads the neighbours too). Returns the same shape
     as check_dig_site, with the first failing tile named.
-    ``entrance`` / ``allow_new_entrance`` / ``allow_cavern`` are
-    passed through to check_dig_site per tile (see its docstring).
+    ``entrance`` / ``allow_new_entrance`` / ``allow_cavern`` /
+    ``buildings`` are passed through to check_dig_site per tile
+    (see its docstring).
     """
     x0, y0, z0, x1, y1, z1 = box
     if z0 != z1:
@@ -542,7 +654,8 @@ def check_dig_box(client: DFHackClient,
                                      entrance=entrance,
                                      allow_new_entrance=(
                                          allow_new_entrance),
-                                     allow_cavern=allow_cavern)
+                                     allow_cavern=allow_cavern,
+                                     buildings=buildings)
                 all_hazards.extend(one["hazards"])
                 if one["reachable"] is None:
                     seen_unknown = True
@@ -758,7 +871,8 @@ def derive_room_box(client: DFHackClient,
 
 def derive_dig_site(areas: dict[str, Any],
                     fort_centre: tuple[int, int],
-                    surface_z: int) -> dict[str, Any]:
+                    surface_z: int,
+                    buildings: Optional[Any] = None) -> dict[str, Any]:
     """Derive the planner's dig site from the areas (never hardcoded
     coordinates): a down-stair on the Surface inside / nearest the
     fort centre, and a room box one z-level below it. Returns
@@ -766,7 +880,14 @@ def derive_dig_site(areas: dict[str, Any],
     "surface_z": <the embark level, so the dig action's site check
     can tell surface from cavern/dug space>, "reason"}. The room is
     7x7 around the stairs. Raises ValueError when there is no
-    Surface area to derive from."""
+    Surface area to derive from, or when every tile near the centre
+    is covered by a building. ``buildings`` is the state's buildings
+    list: the stair goes on the nearest tile no building covers —
+    the clamped centre is the embark centre, where the wagon lands,
+    and the game cancels a dig on the wagon tile ("Inappropriate
+    dig square", G3), so deriving the wagon tile retries a doomed
+    site forever. None means no building data: the old centre
+    stands."""
     area_list = areas.get("areas") or []
     surface = None
     for a in area_list:
@@ -780,11 +901,25 @@ def derive_dig_site(areas: dict[str, Any],
     b = surface.get("bbox") or {}
     tx = min(max(fort_centre[0], b.get("x0", 0)), b.get("x1", 191))
     ty = min(max(fort_centre[1], b.get("y0", 0)), b.get("y1", 191))
+    moved = False
+    if isinstance(buildings, list) and buildings:
+        nearest = _nearest_uncovered_tile(b, tx, ty, surface_z,
+                                          buildings)
+        if nearest is None:
+            raise ValueError(
+                "no building-free tile on the Surface near the "
+                "fort centre — cannot derive a dig site")
+        moved = nearest != (tx, ty)
+        tx, ty = nearest
     stairs = (tx, ty, surface_z)
     room = (tx - 3, ty - 3, surface_z - 1,
             tx + 3, ty + 3, surface_z - 1)
+    reason = (f"down-stair at (x{tx}, y{ty}, z{surface_z}) "
+              f"on the Surface near the fort centre "
+              f"(x{fort_centre[0]}, y{fort_centre[1]}), "
+              f"room 7x7 one level below")
+    if moved:
+        reason += ("; the tile nearest the centre is under a "
+                   "building, so the stair moved off it")
     return {"stairs": stairs, "room": room, "surface_z": surface_z,
-            "reason": (f"down-stair at (x{tx}, y{ty}, z{surface_z}) "
-                       f"on the Surface near the fort centre "
-                       f"(x{fort_centre[0]}, y{fort_centre[1]}), "
-                       f"room 7x7 one level below")}
+            "reason": reason}

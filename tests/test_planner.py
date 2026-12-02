@@ -2647,6 +2647,67 @@ class PlannerLoopInterventionTests(unittest.TestCase):
                 planner._cause_still_holds(record, state, None))
             journal.close()
 
+    def test_cause_still_holds_cancelled_dig(self):
+        # G3 (S1, live 2026-12-02): Fikod claimed job 107 at
+        # (95, 95, 55) and the game cancelled it — the embark wagon
+        # stands on the tile. The block holds while a building
+        # overlaps the site and clears the tick the building is
+        # gone (the derivation then returns the tile, or a new site
+        # beside it). Missing / malformed / empty buildings fail
+        # closed. The reason must never read as a slow claim: the
+        # slow-claim branch would unblock it next tick and the
+        # planner would retry the doomed site forever.
+        state = load_state()
+        reason = (
+            "Dig job 107 was "
+            f"{digging.DIG_CANCELLED_REASON}: job and designation "
+            "both gone, terrain unchanged — box [95, 95, 55, 95, "
+            "95, 55] down-stair: designation gone but terrain "
+            "unchanged — (x95, y95, z55) still floor, want passage "
+            "(picks in play: 2, on the ground: 0, held by a "
+            "citizen: 1, forbidden: 0)")
+        self.assertNotIn(digging.PICK_HELD_UNCLAIMED_REASON, reason)
+        self.assertNotIn(digging.NO_PICK_CLAIM_REASON, reason)
+        record = {"reason": reason,
+                  "site": (95, 95, 55, 95, 95, 55)}
+        wagon = {"id": 0, "type": "Wagon", "type_id": 32,
+                 "x1": 94, "y1": 94, "x2": 96, "y2": 96, "z": 55,
+                 "center": [95, 95, 55]}
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            # The wagon still stands on the site: holds.
+            state["buildings"]["list"] = [wagon]
+            self.assertTrue(
+                planner._cause_still_holds(record, state, None))
+            # The wagon is deconstructed: clears.
+            state["buildings"]["list"] = [
+                {"id": 1, "type": "Stockpile",
+                 "x1": 93, "y1": 82, "x2": 97, "y2": 86, "z": 55}]
+            self.assertFalse(
+                planner._cause_still_holds(record, state, None))
+            # Empty buildings (bad data, never a building-free
+            # fort — the wagon always stands at embark): holds.
+            state["buildings"]["list"] = []
+            self.assertTrue(
+                planner._cause_still_holds(record, state, None))
+            # Missing buildings section: holds.
+            del state["buildings"]
+            self.assertTrue(
+                planner._cause_still_holds(record, state, None))
+            # Malformed buildings: holds.
+            state["buildings"] = {"list": "x"}
+            self.assertTrue(
+                planner._cause_still_holds(record, state, None))
+            # A non-spatial record: holds.
+            state["buildings"] = {"list": [wagon]}
+            record_nosite = {"reason": reason, "site": ()}
+            self.assertTrue(
+                planner._cause_still_holds(record_nosite, state,
+                                           None))
+            journal.close()
+
     def test_summary_picks_passthrough(self):
         # The fixture predates the picks key: reads as unknown
         # ({}), never as zeros. A valid census passes through;

@@ -54,20 +54,55 @@ def _areas():
     }
 
 
+def _s1_wagon():
+    """The S1 embark wagon, live 2026-12-02 (probe g3_probe2):
+    Wagon #0, x94..96, y94..96, z55 — exactly over the derived
+    dig site (95, 95, 55)."""
+    return {"id": 0, "type": "Wagon", "type_id": 32,
+            "x1": 94, "y1": 94, "x2": 96, "y2": 96, "z": 55,
+            "center": [95, 95, 55]}
+
+
+def _s1_col():
+    """The S1 dig column, live 2026-12-02: GrassDarkFloor4 at z55,
+    SoilWall at z54, OpenSpace at z56."""
+    return _col(95, 95, [
+        {"z0": 56, "z1": 196, "class": "air"},
+        {"z0": 55, "z1": 55, "class": "floor"},
+        {"z0": 54, "z1": 54, "class": "soil"},
+        {"z0": 0, "z1": 53, "class": "stone"},
+    ])
+
+
+def _s1_areas():
+    """S1-shaped areas: Surface bbox around the fort centre at z55."""
+    return {
+        "areas": [
+            {"id": "area_0001", "name": "Surface", "kind": "surface",
+             "bbox": {"x0": 80, "y0": 80, "z0": 50,
+                      "x1": 111, "y1": 111, "z1": 60},
+             "blocks": 585},
+        ],
+        "surface_z": 55,
+        "graph": {"area_0001": []},
+    }
+
+
 class TestCheckDigSite(unittest.TestCase):
     def setUp(self):
         self.client = mock.Mock()
 
     def _check(self, col, x=97, y=97, z=175, mode="down-stair",
                areas=None, surface_z=None, entrance=None,
-               allow_new_entrance=False, allow_cavern=False):
+               allow_new_entrance=False, allow_cavern=False,
+               buildings=None):
         with mock.patch.object(digging.column_mod, "read_column",
                                return_value=col):
             return digging.check_dig_site(
                 self.client, x, y, z, mode, areas=areas,
                 surface_z=surface_z, entrance=entrance,
                 allow_new_entrance=allow_new_entrance,
-                allow_cavern=allow_cavern)
+                allow_cavern=allow_cavern, buildings=buildings)
 
     def test_down_stair_on_surface_is_ok(self):
         # The dig IS the planned entrance, so the §7.2 new-surface
@@ -228,6 +263,58 @@ class TestCheckDigSite(unittest.TestCase):
         self.assertTrue(out["reachable"])
         out = self._check(_surface_col(), z=175, surface_z=175)
         self.assertTrue(out["reachable"])
+
+    def test_down_stair_on_wagon_tile_is_refused(self):
+        # G3 (S1, live 2026-12-02): the derived stair tile
+        # (95, 95, 55) is a clean floor with solid soil below and
+        # open sky above — every column check passes — but the
+        # embark wagon stands on it, and the game cancels the dig
+        # ("Inappropriate dig square"). The site check refuses it
+        # naming the wagon, before anything is designated.
+        out = self._check(_s1_col(), x=95, y=95, z=55,
+                          surface_z=55, entrance=(95, 95),
+                          buildings=[_s1_wagon()])
+        self.assertFalse(out["ok"])
+        self.assertFalse(out["reachable"])
+        self.assertIn("Wagon #0", out["reason"])
+        self.assertIn("occupied", out["reason"])
+        self.assertEqual(out["detail"]["building"],
+                         {"type": "Wagon", "id": 0})
+
+    def test_down_stair_on_wagon_tile_ok_without_buildings(self):
+        # The gate only fires on buildings it can see: with no
+        # buildings list the same tile passes (the pre-G3
+        # behaviour), and the claim watch is the backstop.
+        out = self._check(_s1_col(), x=95, y=95, z=55,
+                          surface_z=55, entrance=(95, 95))
+        self.assertTrue(out["ok"], out["reason"])
+        self.assertTrue(out["reachable"])
+
+    def test_malformed_building_entries_are_skipped(self):
+        # A building entry without a rect, a non-dict entry, and a
+        # rect with a non-int z never count as a cover — a bad
+        # collect must not refuse every dig.
+        bad = [{"id": 0, "type": "Wagon"},
+               "junk",
+               {"id": 1, "type": "Wagon", "x1": 94, "y1": 94,
+                "x2": 96, "y2": 96, "z": "55"}]
+        out = self._check(_s1_col(), x=95, y=95, z=55,
+                          surface_z=55, entrance=(95, 95),
+                          buildings=bad)
+        self.assertTrue(out["ok"], out["reason"])
+        # A building on another level does not cover the tile.
+        other_z = [dict(_s1_wagon(), z=54)]
+        out = self._check(_s1_col(), x=95, y=95, z=55,
+                          surface_z=55, entrance=(95, 95),
+                          buildings=other_z)
+        self.assertTrue(out["ok"], out["reason"])
+        # A stockpile beside the tile does not cover it either.
+        beside = [{"id": 1, "type": "Stockpile",
+                   "x1": 93, "y1": 82, "x2": 97, "y2": 86, "z": 55}]
+        out = self._check(_s1_col(), x=95, y=95, z=55,
+                          surface_z=55, entrance=(95, 95),
+                          buildings=beside)
+        self.assertTrue(out["ok"], out["reason"])
 
 
 class TestNewSurfaceGate(unittest.TestCase):
@@ -437,6 +524,27 @@ class TestCheckDigBox(unittest.TestCase):
         self.assertFalse(out["ok"])
         self.assertFalse(out["reachable"])
 
+    def test_dig_box_on_wagon_tile_is_refused(self):
+        # G3: the box check threads the buildings list through to
+        # the per-tile check — the S1 wagon tile is refused naming
+        # the wagon, while the tile beside the wagon passes.
+        with mock.patch.object(digging.column_mod, "read_column",
+                               return_value=_s1_col()):
+            out = digging.check_dig_box(
+                self.client, (95, 95, 55, 95, 95, 55), "down-stair",
+                surface_z=55, entrance=(95, 95),
+                buildings=[_s1_wagon()])
+        self.assertFalse(out["ok"])
+        self.assertIn("Wagon #0", out["reason"])
+        self.assertEqual(out["detail"]["tile"], [95, 95, 55])
+        with mock.patch.object(digging.column_mod, "read_column",
+                               return_value=_s1_col()):
+            out = digging.check_dig_box(
+                self.client, (93, 95, 55, 93, 95, 55), "down-stair",
+                surface_z=55, entrance=(93, 95),
+                buildings=[_s1_wagon()])
+        self.assertTrue(out["ok"], out["reason"])
+
 
 class TestVerifyDig(unittest.TestCase):
     def setUp(self):
@@ -587,6 +695,41 @@ class TestDeriveDigSite(unittest.TestCase):
     def test_no_surface_raises(self):
         with self.assertRaises(ValueError):
             digging.derive_dig_site({"areas": []}, (97, 97), 175)
+
+    def test_derives_off_the_wagon_tile(self):
+        # G3 (S1, live 2026-12-02): the fort centre (95, 95) is
+        # the wagon tile — deriving it retries a doomed dig
+        # forever. With the buildings list the stair goes on the
+        # nearest building-free tile: ring 2, (93, 95, 55) (the
+        # live probe shows it FLOOR, no plant, no building, no
+        # items), with the 7x7 room one level below it.
+        out = digging.derive_dig_site(_s1_areas(), (95, 95), 55,
+                                      buildings=[_s1_wagon()])
+        self.assertEqual(out["stairs"], (93, 95, 55))
+        self.assertEqual(out["room"], (90, 92, 54, 96, 98, 54))
+        self.assertEqual(out["surface_z"], 55)
+        self.assertIn("moved off", out["reason"])
+
+    def test_derives_centre_without_buildings(self):
+        # No buildings data: the old centre stands (the pre-G3
+        # behaviour — the claim watch is the backstop).
+        out = digging.derive_dig_site(_s1_areas(), (95, 95), 55)
+        self.assertEqual(out["stairs"], (95, 95, 55))
+        self.assertEqual(out["room"], (92, 92, 54, 98, 98, 54))
+
+    def test_no_free_tile_raises(self):
+        # Every tile in the Surface bbox is covered: no site to
+        # derive (the daemon reads this as "no dig", never a
+        # blind designation on a covered tile).
+        areas = {"areas": [
+            {"id": "area_0001", "name": "Surface", "kind": "surface",
+             "bbox": {"x0": 94, "y0": 94, "z0": 55,
+                      "x1": 96, "y1": 96, "z1": 55},
+             "blocks": 9}],
+            "surface_z": 55, "graph": {"area_0001": []}}
+        with self.assertRaises(ValueError):
+            digging.derive_dig_site(areas, (95, 95), 55,
+                                    buildings=[_s1_wagon()])
 
 
 class TestPlannerUsesDerivedSite(unittest.TestCase):

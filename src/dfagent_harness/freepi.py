@@ -38,6 +38,28 @@ BACKOFF_MAX_S = 30.0
 RETRY_AFTER_MAX_S = 60.0
 RETRYABLE_STATUS = (429, 500, 502, 503, 504)
 
+#: Max completion tokens sent on every chat completion — the
+#: runaway guard (2026-12-02). A live S1 decider call streamed
+#: 251,400 output tokens over 1501 s because nothing bounded
+#: the generation: urlopen's timeout is per-read, so steady
+#: token streaming defeats it, and the 90 s / 75 s budget is
+#: only consulted between calls. max_tokens is the bound that
+#: makes a streaming runaway impossible, not the timeout.
+#: Sized for a reasoning model with thinking ON (thinking
+#: stays on — Mikey, 2026-12-02): a reasoning trace of ~7000
+#: tokens plus a reply reserve of ~1000. Measured non-thinking
+#: replies are 100-300 tokens out at 115-167 tok/s, so a
+#: healthy call is nowhere near the cap; a trace longer than
+#: ~7000 eats the reply (finish_reason "length", truncated
+#: JSON) and the call fails safe to parse_failure -> rule
+#: fallback for one tick. One definition, shared by both
+#: clients and the live decider (decision_llm imports it), so
+#: the cap cannot be missed on one leg. Verified live
+#: 2026-12-02: a max_tokens=10 probe truncates on both
+#: providers (Free Pi: completion_tokens 10, finish "length";
+#: FreeInference: same).
+MAX_COMPLETION_TOKENS = 8192
+
 
 def _retry_wait(exc: object, attempt: int) -> float:
     """Seconds to wait before the next attempt: the server's
@@ -70,23 +92,35 @@ class FreePiClient:
         self.base = FREEPI_BASE
         self.token = JWT_PATH.read_text().strip()
 
-    def chat(self, messages: list[dict], timeout: int = 180) -> str:
+    def chat(self, messages: list[dict], timeout: int = 180,
+             max_tokens: int = MAX_COMPLETION_TOKENS) -> str:
         """The reply text only. Use chat_full when the caller
-        needs the usage counts (the driver logs them per call)."""
-        return self.chat_full(messages, timeout=timeout)["content"]
+        needs the usage counts (the driver logs them per call).
+        ``max_tokens`` defaults to the runaway-guard cap
+        (:data:`MAX_COMPLETION_TOKENS`) — pass it explicitly
+        only to tighten it, never to remove it."""
+        return self.chat_full(messages, timeout=timeout,
+                              max_tokens=max_tokens)["content"]
 
     def chat_full(self, messages: list[dict],
-                  timeout: int = 180) -> dict:
+                  timeout: int = 180,
+                  max_tokens: int = MAX_COMPLETION_TOKENS) -> dict:
         """The full completion: reply text plus the response
         metadata the driver logs per model call. Returns
-        {"content": str, "model": str | None, "usage": dict | None,
-        "temperature": float}. ``usage`` is the API's token counts
-        (verified live 2026-11-27: Free Pi returns usage with
-        prompt_tokens / completion_tokens / total_tokens); it is
-        None when the API omits it, never invented. ``model`` is
-        the response's model field (authoritative) or None."""
+        {"content": str, "model": str | None, "id": str | None,
+        "usage": dict | None, "temperature": float}. ``usage``
+        is the API's token counts (verified live 2026-11-27:
+        Free Pi returns usage with prompt_tokens /
+        completion_tokens / total_tokens); it is None when the
+        API omits it, never invented. ``model`` is the
+        response's model field (authoritative) or None. ``id``
+        is the response id (the provider-log key: a later
+        provider-log anomaly matches an exact local call by
+        this id instead of by duration) or None when the API
+        omits it, never invented."""
         body = {"model": self.model, "messages": messages,
-                "temperature": self.TEMPERATURE}
+                "temperature": self.TEMPERATURE,
+                "max_tokens": max_tokens}
         req = urllib.request.Request(
             self.base + "/v1/chat/completions",
             data=json.dumps(body).encode(),
@@ -96,6 +130,14 @@ class FreePiClient:
         last_exc: Exception | None = None
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
+                # NOTE: urlopen's timeout is per-read, not a
+                # total deadline — steady token streaming
+                # defeats it (a live call streamed 251,400
+                # tokens over 1501 s under a 20 s timeout,
+                # 2026-12-02). max_tokens in the body above
+                # is the bound that makes a streaming runaway
+                # impossible; the timeout only bounds a stalled
+                # read. Do not rely on the timeout alone.
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     data = json.loads(resp.read().decode())
                 break
@@ -135,8 +177,11 @@ class FreePiClient:
         if not choices:
             raise RuntimeError(f"Free Pi chat: no choices in {data}")
         usage = data.get("usage")
+        response_id = data.get("id")
         return {"content": choices[0]["message"]["content"],
                 "model": data.get("model"),
+                "id": response_id if isinstance(response_id, str)
+                else None,
                 "usage": usage if isinstance(usage, dict) else None,
                 "temperature": self.TEMPERATURE}
 

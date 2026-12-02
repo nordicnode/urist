@@ -1103,11 +1103,11 @@ class M1Driver:
         """One model call attempt, timed and logged as a
         ``model_call`` record (EVALUATION.md driver emission spec):
         prompt/completion/cached tokens from the API's usage
-        field, latency, model, temperature. The record is per
-        ATTEMPT — a parse retry is a second call with its own
-        record. The usage counts are the API's (verified live
-        2026-11-27); when the API omits usage the tokens are
-        None, never invented. ``cached_tokens`` is the
+        field, latency, model, temperature, response id. The
+        record is per ATTEMPT — a parse retry is a second call
+        with its own record. The usage counts are the API's
+        (verified live 2026-11-27); when the API omits usage the
+        tokens are None, never invented. ``cached_tokens`` is the
         FreeInference usage count (top-level, or under
         ``prompt_tokens_details``); a provider that does not
         report it logs None. On FreeInference the call's $ cost
@@ -1146,8 +1146,15 @@ class M1Driver:
         temperature = None
         if isinstance(res, dict):
             temperature = res.get("temperature")
+        # The response id: the provider-log key, so a later
+        # provider-log anomaly matches this exact call by id
+        # instead of by duration (runaway guard, 2026-12-02).
+        response_id = None
+        if isinstance(res, dict):
+            response_id = res.get("id")
         self._log("model_call",
                   model=model_id, temperature=temperature,
+                  response_id=response_id,
                   prompt_tokens=prompt_tokens,
                   completion_tokens=completion_tokens,
                   cached_tokens=cached_tokens,

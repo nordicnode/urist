@@ -48,7 +48,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from .freepi import MAX_ATTEMPTS, RETRYABLE_STATUS, _retry_wait
+from .freepi import (MAX_ATTEMPTS, MAX_COMPLETION_TOKENS,
+                     RETRYABLE_STATUS, _retry_wait)
 
 API_KEY_PATH = Path.home() / ".freeinference" / "api_key.txt"
 FREEINFERENCE_BASE = "https://freeinference.org"
@@ -162,21 +163,33 @@ class FreeInferenceClient:
         self.base = FREEINFERENCE_BASE
         self.token = API_KEY_PATH.read_text().strip()
 
-    def chat(self, messages: list[dict], timeout: int = 180) -> str:
+    def chat(self, messages: list[dict], timeout: int = 180,
+             max_tokens: int = MAX_COMPLETION_TOKENS) -> str:
         """The reply text only. Use chat_full when the caller
-        needs the usage counts (the driver logs them per call)."""
-        return self.chat_full(messages, timeout=timeout)["content"]
+        needs the usage counts (the driver logs them per call).
+        ``max_tokens`` defaults to the runaway-guard cap
+        (:data:`freepi.MAX_COMPLETION_TOKENS`) — pass it
+        explicitly only to tighten it, never to remove it."""
+        return self.chat_full(messages, timeout=timeout,
+                              max_tokens=max_tokens)["content"]
 
     def chat_full(self, messages: list[dict],
-                  timeout: int = 180) -> dict:
+                  timeout: int = 180,
+                  max_tokens: int = MAX_COMPLETION_TOKENS) -> dict:
         """The full completion: reply text plus the response
         metadata the driver logs per model call. Returns
-        {"content": str, "model": str | None, "usage": dict | None,
-        "temperature": float}. ``usage`` is the API's token counts;
-        it is None when the API omits it, never invented. ``model``
-        is the response's model field (authoritative) or None."""
+        {"content": str, "model": str | None, "id": str | None,
+        "usage": dict | None, "temperature": float}. ``usage``
+        is the API's token counts; it is None when the API
+        omits it, never invented. ``model`` is the response's
+        model field (authoritative) or None. ``id`` is the
+        response id (the provider-log key: a later
+        provider-log anomaly matches an exact local call by
+        this id instead of by duration) or None when the API
+        omits it, never invented."""
         body = {"model": self.model, "messages": messages,
-                "temperature": self.TEMPERATURE}
+                "temperature": self.TEMPERATURE,
+                "max_tokens": max_tokens}
         req = urllib.request.Request(
             self.base + "/v1/chat/completions",
             data=json.dumps(body).encode(),
@@ -190,8 +203,11 @@ class FreeInferenceClient:
             raise RuntimeError(
                 f"FreeInference chat: no choices in {data}")
         usage = data.get("usage")
+        response_id = data.get("id")
         return {"content": choices[0]["message"]["content"],
                 "model": data.get("model"),
+                "id": response_id if isinstance(response_id, str)
+                else None,
                 "usage": usage if isinstance(usage, dict) else None,
                 "temperature": self.TEMPERATURE}
 
@@ -223,6 +239,14 @@ class FreeInferenceClient:
         last_exc: Exception | None = None
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
+                # NOTE: urlopen's timeout is per-read, not a
+                # total deadline — steady token streaming
+                # defeats it (a live call streamed 251,400
+                # tokens over 1501 s under a 20 s timeout,
+                # 2026-12-02). max_tokens in the request body
+                # is the bound that makes a streaming runaway
+                # impossible; the timeout only bounds a stalled
+                # read. Do not rely on the timeout alone.
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     return json.loads(resp.read().decode())
             except urllib.error.HTTPError as e:

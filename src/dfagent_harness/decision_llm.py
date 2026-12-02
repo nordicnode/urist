@@ -19,16 +19,20 @@ needs that used to live in ``scripts/m1_driver.py``:
   changes the fallback contract.
 
 Budget (design §2.5, enforced here, never by the clients' retry
-policy): 30 s total per tick, first call 20 s, one parse retry at
-most, 10 s, sharing the budget — raised from 15/10/5 on
-2026-12-02 so a reasoning model (~20 s/call) fits instead of
-timing out every tick; qwen's p90 (3.52 s) is ~6x under the new
-first-call timeout, so its behaviour is unchanged. No transport
-retries inside an attempt — the clients' ``MAX_ATTEMPTS = 4`` /
-timeout-180 pattern is the diary's LP-18 stall pattern and must
-never run on the decision path, so the decider makes
-single-attempt HTTP calls (:func:`_chat_once`) instead of using
-``chat_full``.
+policy): 90 s total per tick, first call 75 s, one parse retry at
+most, 15 s, sharing the budget — raised from 30/20/10 on
+2026-12-02 by the runaway guard, which also caps every call at
+``MAX_COMPLETION_TOKENS`` output tokens (see the guard block at
+:class:`ModelDecider`): a live S1 call streamed 251,400 tokens
+over 1501 s under the old 20 s timeout because urlopen's timeout
+is per-read and steady streaming defeats it, so the timeout was
+never the bound — max_tokens is. Worst case at the cap is ~71 s
+at the conservative 115 tok/s, so 75 s covers it with TTFT /
+prefill margin. No transport retries inside an attempt — the
+clients' ``MAX_ATTEMPTS = 4`` / timeout-180 pattern is the
+diary's LP-18 stall pattern and must never run on the decision
+path, so the decider makes single-attempt HTTP calls
+(:func:`_chat_once`) instead of using ``chat_full``.
 """
 
 from __future__ import annotations
@@ -48,7 +52,7 @@ from typing import Any, Callable
 from .actions import ACTIONS
 from .catalog import catalog
 from .freeinference import API_KEY_PATH, FREEINFERENCE_BASE, USER_AGENT
-from .freepi import FREEPI_BASE, JWT_PATH
+from .freepi import FREEPI_BASE, JWT_PATH, MAX_COMPLETION_TOKENS
 from .planner import Decision
 from .stone_dig import DEEP_STAGES
 
@@ -57,6 +61,7 @@ __all__ = [
     "CATALOG_MAX_CHARS",
     "DIG_ACTIONS",
     "LIVE_PLAY_ADDENDUM",
+    "MAX_COMPLETION_TOKENS",
     "ModelAttempt",
     "ModelCallError",
     "ModelDecider",
@@ -623,12 +628,19 @@ TEMPERATURE = 0.2
 
 
 def _chat_once(provider: _Provider, messages: list[dict],
-               timeout: float) -> str:
+               timeout: float) -> tuple[str, str | None]:
     """One chat completion against one provider: a single HTTP
     attempt, no retries, no backoff. The credential file is read
     fresh on every call, so a key rotation picks up without a
-    daemon restart (design §2.5, 401 row). Raises ModelCallError,
-    classified — never a raw urllib exception, never a retry."""
+    daemon restart (design §2.5, 401 row). Returns (content,
+    response id): the id is the provider-log key — the next
+    provider-log anomaly matches an exact local call by id
+    instead of by duration (the 2026-12-02 runaway had to be
+    matched by duration because the client discarded it) — or
+    None when the API omits it. The body carries
+    ``max_tokens`` (:data:`freepi.MAX_COMPLETION_TOKENS`): the
+    runaway guard. Raises ModelCallError, classified — never a
+    raw urllib exception, never a retry."""
     try:
         token = provider.key_path.read_text().strip()
     except OSError as exc:
@@ -641,7 +653,8 @@ def _chat_once(provider: _Provider, messages: list[dict],
             "http_401", "auth",
             f"credential file is empty: {provider.key_path}")
     body = {"model": provider.model, "messages": messages,
-            "temperature": TEMPERATURE}
+            "temperature": TEMPERATURE,
+            "max_tokens": MAX_COMPLETION_TOKENS}
     headers = {"content-type": "application/json",
                "authorization": f"Bearer {token}"}
     if provider.user_agent:
@@ -651,6 +664,17 @@ def _chat_once(provider: _Provider, messages: list[dict],
         data=json.dumps(body).encode(), headers=headers,
         method="POST")
     try:
+        # NOTE: urlopen's timeout is per-read, not a total
+        # deadline — steady token streaming defeats it (a live
+        # call streamed 251,400 tokens over 1501 s under a 20 s
+        # timeout, 2026-12-02). max_tokens in the body above is
+        # the bound that makes a streaming runaway impossible;
+        # the timeout only bounds a stalled read. Do not rely
+        # on the timeout alone, and do not add a threaded
+        # hard-deadline read unless a provider is verified to
+        # ignore max_tokens (both providers honour it — probe
+        # 2026-12-02: max_tokens=10 truncates with
+        # finish_reason "length" on Free Pi and FreeInference).
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
         try:
@@ -708,7 +732,9 @@ def _chat_once(provider: _Provider, messages: list[dict],
     if not isinstance(content, str):
         raise ModelCallError("no_content", "model",
                              "reply has no text content")
-    return content
+    response_id = data.get("id") if isinstance(data, dict) else None
+    return content, response_id if isinstance(response_id, str) \
+        else None
 
 
 @dataclass
@@ -739,33 +765,69 @@ class ModelDecider:
     re-assembles or re-fetches.
 
     ``transport`` is the single-attempt chat callable
-    ``(provider, messages, timeout) -> str``; the default is
-    :func:`_chat_once`. Tests inject a fake — offline tests never
-    make a real model call. ``clock`` / ``utcnow`` are the same
-    seam for the breaker / provider-switch timing.
+    ``(provider, messages, timeout) -> (str, str | None)`` —
+    (reply text, response id); the default is :func:`_chat_once`.
+    Tests inject a fake — offline tests never make a real model
+    call. ``clock`` / ``utcnow`` are the same seam for the
+    breaker / provider-switch timing.
     """
 
-    #: Total budget per tick (design §2.5, raised 2026-12-02
-    #: for reasoning models): the whole attempt, first call +
-    #: parse retry, must fit inside it. 15 s was sized for
-    #: qwen's speed (p90 3.52 s, first live point 3.19 s); a
-    #: reasoning model at ~20 s/call timed out on every tick
-    #: under it and opened the breaker, so the live loop could
-    #: never run one. 30 s fits a ~20 s reasoning call with a
-    #: 10 s parse retry inside it, and the live tick wall is
-    #: already 63-116 s, so a 30 s worst-case call does not
-    #: break tick completion — the tick completes, just slower.
-    #: The fallback contract itself is untouched: one parse
-    #: retry, no transport retries, breaker / 429 / 401 as §2.5.
-    #: Worst case a timed-out tick now costs 20 s instead of
-    #: 10 s before the rule fallback; a healthy qwen tick
-    #: costs nothing extra (calls return in ~3 s).
-    TOTAL_BUDGET_S = 30.0
-    #: First-call timeout: ~6x qwen's measured p90 (3.52 s),
-    #: and room for a ~20 s reasoning call.
-    FIRST_CALL_TIMEOUT_S = 20.0
+    #: --- The runaway guard (2026-12-02): one block, every
+    #: number the guard needs. A live S1 decider call streamed
+    #: 251,400 output tokens over 1501 s because nothing
+    #: bounded the generation — urlopen's timeout is per-read,
+    #: so steady streaming defeats it, and the budget below is
+    #: only consulted between calls. The bound is the output
+    #: cap, not the timeout:
+    #:
+    #: * ``MAX_COMPLETION_TOKENS`` (imported from freepi, where
+    #:   it is defined once for both standalone clients and
+    #:   this decider — decision_llm imports freepi, so the
+    #:   definition cannot live here without a cycle): 8192
+    #:   output tokens — a reasoning trace of ~7000 plus a
+    #:   ~1000-token reply reserve, thinking ON. A trace longer
+    #:   than ~7000 eats the reply (finish_reason "length",
+    #:   truncated JSON) -> parse_failure -> capped retry ->
+    #:   rule fallback for one tick. That is the intended
+    #:   fail-safe, not a bug.
+    #: * ``TOTAL_BUDGET_S`` / ``FIRST_CALL_TIMEOUT_S`` /
+    #:   ``PARSE_RETRY_TIMEOUT_S`` below: 90 / 75 / 15 s.
+    #:   Worst case at the cap is ~71 s at the conservative
+    #:   115 tok/s, so 75 s covers a full-cap generation with
+    #:   TTFT / prefill margin; the 15 s retry shares the 90 s
+    #:   budget. Do not lower the first-call timeout below
+    #:   the cap's worst case, or a legitimately long reasoning
+    #:   call times out after the server already did the work.
+    #:   No threaded hard-deadline read: both providers were
+    #:   verified live to honour max_tokens (2026-12-02 probe,
+    #:   max_tokens=10 truncates with finish_reason "length").
+    #:   If a provider ever stops honouring it, that is when a
+    #:   hard deadline earns its complexity — not before.
+    #:   The cap reaches both provider call paths: this
+    #:   decider's :func:`_chat_once` and the standalone
+    #:   clients' ``chat_full`` (freepi / freeinference, which
+    #:   the M1 driver and diary use) — same constant, same
+    #:   value, on the primary leg and the DeepSeek fallback
+    #:   leg alike.
+    #:
+    #: Total budget per tick (design §2.5, raised from 30 on
+    #: 2026-12-02 by the runaway guard): the whole attempt,
+    #: first call + parse retry, must fit inside it. The old
+    #: 30 s was raised from 15/10/5 on 2026-12-02 so a
+    #: reasoning model (~20 s/call) fits instead of timing out
+    #: every tick; the guard raises it again because a
+    #: full-cap call legitimately takes ~71 s. The fallback
+    #: contract itself is untouched: one parse retry, no
+    #: transport retries, breaker / 429 / 401 as §2.5. A
+    #: healthy qwen tick costs nothing extra (calls return in
+    #: ~3 s); a timed-out tick now costs at most 75 s before
+    #: the rule fallback.
+    TOTAL_BUDGET_S = 90.0
+    #: First-call timeout: a full-cap generation (~71 s at the
+    #: conservative 115 tok/s) plus TTFT / prefill margin.
+    FIRST_CALL_TIMEOUT_S = 75.0
     #: Parse-retry timeout, sharing the total budget.
-    PARSE_RETRY_TIMEOUT_S = 10.0
+    PARSE_RETRY_TIMEOUT_S = 15.0
     #: Consecutive transport failures that open the breaker.
     TRANSPORT_BREAKER_STRIKES = 3
     #: How long the breaker holds the model off (then one probe).
@@ -779,8 +841,9 @@ class ModelDecider:
 
     def __init__(
             self, journal: Any = None, *,
-            transport: Callable[[_Provider, list[dict], float], str]
-            | None = None,
+            transport: Callable[
+                [_Provider, list[dict], float],
+                tuple[str, str | None]] | None = None,
             clock: Callable[[], float] | None = None,
             utcnow: Callable[[], datetime] | None = None,
             catalog_text: str | None = None,
@@ -855,12 +918,18 @@ class ModelDecider:
     def _record_timing(self, provider: _Provider, kind: str,
                        leg: str, started: float,
                        started_at: datetime, outcome: str,
-                       timeout: float, tick: Any) -> None:
+                       timeout: float, tick: Any,
+                       response_id: str | None = None) -> None:
         """Record one timed model call: a daemon log line and a
         ``model_call_timing`` journal event (JSON detail, so a
         p90 over durations can be computed from the journal
-        later). Timing never raises — a failed call still records
-        its timing, and a journal failure never kills the tick."""
+        later). ``response_id`` is the provider's response id
+        for the call (None when the call never got one): the
+        provider-log key, so the next provider-log anomaly
+        matches an exact local call by id instead of by
+        duration. Timing never raises — a failed call still
+        records its timing, and a journal failure never kills
+        the tick."""
         try:
             ended = self._clock()
             duration_ms = max(
@@ -875,6 +944,7 @@ class ModelDecider:
                 "duration_ms": duration_ms,
                 "timeout_s": timeout,
                 "outcome": outcome,
+                "response_id": response_id,
             }, sort_keys=True)
             print(f"dfh model_call_timing: {detail}", flush=True)
             self._log_event("model_call_timing", detail, tick)
@@ -895,10 +965,11 @@ class ModelDecider:
         started = self._clock()
         started_at = self._utcnow()
         outcome = "ok"
+        response_id: str | None = None
         try:
             try:
-                text = self._transport(provider, messages,
-                                       timeout)
+                text, response_id = self._transport(
+                    provider, messages, timeout)
             except ModelCallError as exc:
                 outcome = exc.error_class
                 raise
@@ -917,7 +988,7 @@ class ModelDecider:
         finally:
             self._record_timing(provider, kind, leg, started,
                                 started_at, outcome, timeout,
-                                tick)
+                                tick, response_id)
 
     def _attempt(self, provider: _Provider, messages: list[dict],
                  deadline: float, tick: Any = None,

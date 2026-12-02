@@ -918,8 +918,9 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
     before_jobs = before.get("jobs") or []
     before_ids = {j["id"] for j in before_jobs}
     # 2b. Dedupe (LP-13, 2026-11-29, live): four CarveDownwardStaircase
-    # jobs (5430/5459/5476/5505) piled up at [95,96,174] because every
-    # timed-out dig_to_completion re-designated the same tile. If a
+    # jobs (5430/5459/5476/5505) piled up at the deep down-stair
+    # tile [95, 96] (room level) because every timed-out
+    # dig_to_completion re-designated the same tile. If a
     # non-suspended job of the right type already covers the tiles,
     # do NOT designate again — wait on that job instead. A suspended
     # job (suspend True) does not count: the game will not work it,

@@ -413,7 +413,7 @@ def describe_lever(record: Any) -> dict[str, Any]:
 def describe_lever_for_model(record: Any) -> str:
     """One line naming a lever for the model prompt.
 
-    ``Lever #12 'Main Gate' at [34, 23, 174]: off, linked to
+    ``Lever #12 'Main Gate' at [34, 23, 54]: off, linked to
     Floodgate #41 (closed), Bridge #55 (normal)``. Unknown fields
     are named, never guessed: ``state unknown (not read yet)``.
     """

@@ -9,12 +9,13 @@ completion tracking; the planner designated one hardcoded down-stair
 level).
 
 Geometry (verified live 2026-11-26 on Erushtathtat): a dwarf stands
-on the FLOOR at the surface (z175 at the fort centre); the solid
-earth below is soil (z174) then stone. A down-stair / channel is
+on the FLOOR at the surface (surface_z at the fort centre); the solid
+earth below is soil (one level down) then stone. A down-stair / channel is
 designated on the FLOOR tile (the surface a dwarf stands on); a
 regular dig / up-stair is designated on a WALL tile. Designating a
-down-stair on buried soil (z174) sets the bits but the game never
-turns it into a Dig job — no dwarf can reach a buried tile — and
+down-stair on buried soil (one level below the surface) sets the bits
+but the game never turns it into a Dig job — no dwarf can reach a
+buried tile — and
 ``act_dig.lua`` used to reject the correct floor location (it
 required WALL for every mode). Both are fixed: the shape check is
 per-mode now, and this module refuses unreachable / hazardous sites
@@ -515,9 +516,9 @@ def check_dig_site(client: DFHackClient, x: int, y: int, z: int,
         # with no floor) has no dwarf able to dig it — that is
         # the designation that never spawns a job. The passage
         # case is how a stairwell is extended: the deep down-stair
-        # (LP-13) stands on the up-stair landing at z174, which
-        # reads "passage", not "floor" — refusing it strands the
-        # fort at stone 0 (found live 2026-11-29: decision 1005
+        # (LP-13) stands on the up-stair landing at the room level,
+        # which reads "passage", not "floor" — refusing it strands
+        # the fort at stone 0 (found live 2026-11-29: decision 1005
         # refused exactly there). Once on a floor/passage, it must
         # be on the surface (open sky above) or inside a reachable
         # area (a dug room).

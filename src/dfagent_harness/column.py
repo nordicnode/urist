@@ -95,8 +95,9 @@ def ground_level(strata: list[dict[str, Any]],
     """The ground surface at this column: the level a dwarf stands
     on. That is one above the top solid run (soil, stone, mineral,
     aquifer) — the floor a dwarf stands on sits on top of the solid
-    ground below it. (At the fort centre the top solid is soil
-    z174, so the ground is z175, where the dwarves stand.)"""
+    ground below it. (At the fort centre the top solid is soil one
+    level down, so the ground is the surface level, where the
+    dwarves stand.)"""
     merged = merge_strata(strata, surface_z)
     for run in merged:
         if run["class"] in ("soil", "stone", "mineral", "aquifer"):
@@ -111,8 +112,8 @@ def describe_column(col: dict[str, Any],
 
     Returns {"profile", "runs", "hazards"} where ``runs`` is the
     merged strata list and ``profile`` is one readable sentence per
-    run, top to bottom. ``surface_z`` is the embark level (175 on
-    Erushtathtat); without it, open runs above the ground are
+    run, top to bottom. ``surface_z`` is the embark level (55 on
+    the S1 fort); without it, open runs above the ground are
     called "open space" instead of "open sky".
     """
     x, y = col["x"], col["y"]

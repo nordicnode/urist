@@ -14,8 +14,7 @@ open) — the existing three-stage dig (down-stair at the surface,
 up-stair one level down, room one level down; LP-10, FARMING.md
 sequence) has run out of fort to dig. The room is soil, so stone
 should be one level down: the embark has deep metal/flux (per the
-LP-10 follow-up). (The z174/z173 levels in this docstring are the
-Udibendok-era fort; the code is level-relative — ``room_z`` is the
+LP-10 follow-up). (The code is level-relative — ``room_z`` is the
 dug room's level on whatever fort it runs on. S1, live 2026-12-02:
 room at z54, deep room at z53.)
 
@@ -38,7 +37,7 @@ the designation itself refuses it — "not all tiles are a valid
 shape for DownStair" — because the landing is the up-stair, not
 a floor. A down-stair is designated through a FLOOR, so the deep
 column stands on a floor tile in the room (live column probe:
-(95, 96, 174) and (96, 96, 174) read "floor"; (95, 95, 174)
+(95, 96) and (96, 96) read "floor" at the room level; (95, 95)
 reads "passage"). ``deep_column_tile`` picks that tile; the
 daemon derives it once when the site goes deep and keeps it for
 the whole deep dig.
@@ -67,7 +66,7 @@ Each plan dict carries exactly the kwargs dig_to_completion needs
 (box, mode, surface_z, entrance) plus the stage name and a reason,
 so the coordinator can lift it into decide()'s §5 expansion rule.
 The reasons name the ACTUAL room level (room_z), never a stale
-fort's level: on S1 the reason says "the z54 room", not "z174".
+fort's level: on S1 the reason says "the z54 room".
 """
 
 from __future__ import annotations

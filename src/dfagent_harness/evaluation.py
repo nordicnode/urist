@@ -465,7 +465,7 @@ def milestones_v2_from_log(run: dict[str, Any],
     # First siege survived: a hostile_spawn / siege / invasion event
     # in the run window, the fort lasted its planned duration, and
     # no dwarf died in combat. A 'threat' poll-diff alone does not
-    # count — it can be a cavern demon 175 levels down.
+    # count — it can be a cavern demon deep below the fort.
     siege_seen = False
     if events_path is not None:
         try:

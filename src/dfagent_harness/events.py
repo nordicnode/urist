@@ -26,7 +26,7 @@ Event envelope (PROTOCOL.md §5.3, plus ``urgency``):
      "severity": "critical", "urgency": "immediate",
      "tick": 123456, "year": 306, "at": 1764020123,
      "source": "eventful", "dedup_key": "threat:88",
-     "data": {"unit_id": 88, "name": "Goblin thief", "pos": [98, 102, 174]}}
+     "data": {"unit_id": 88, "name": "Goblin thief", "pos": [98, 102, 54]}}
 
 ``severity`` is ``info`` | ``notice`` | ``warning`` | ``critical``.
 ``urgency`` is derived from severity (``critical`` → ``immediate``,

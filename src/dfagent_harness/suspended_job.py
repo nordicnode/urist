@@ -195,16 +195,17 @@ STUCK_AFTER_TICKS = 2400
 #: labor"); PlantSeeds -> PLANT (docs/LABOR.md: PLANT is farming);
 #: the CustomReaction rows come from actions.JOB_SPECS (skill
 #: BREWING -> labor BREWER, CARPENTRY -> CARPENTER, COOK -> COOK).
-#: ConstructBuilding is deliberately absent, but NOT because it
-#: has no labor gate — VG-33 corrected that: a ConstructBuilding
-#: job needs the labor for its MATERIAL (wood -> CARPENTER,
-#: stone -> MASON; actions.CONSTRUCTION_LABOR_BY_ITEM_TYPE).
-#: It is absent because the job record carries no material, so
-#: this table cannot attribute the labor from the job alone —
-#: the guard for an unworkable construction is build_workshop's
-#: fail-fast precondition (VG-33), not the no-worker diagnosis
-#: here. Every labor here is in the live runtime fixture
-#: (tests/fixtures/runtime-enums-0.47.05-r8.json, unit_labors).
+#: ConstructBuilding is deliberately absent, because it has NO
+#: labor gate (VG-55, 2026-12-02, live Udibendok: a labor-less
+#: dwarf built workshops #21-#24, the last with no citizen
+#: holding CARPENTER, MASON or BUILD_CONSTRUCTION) — any idle
+#: dwarf takes the job, so there is no labor for this table to
+#: name. The no-worker diagnosis still cannot attribute a
+#: ConstructBuilding job to a missing labor; a pending
+#: unworked construction is an idle-boundary problem (rule
+#: 1e2), not a labor problem. Every labor here is in the live
+#: runtime fixture (tests/fixtures/runtime-enums-0.47.05-r8.json,
+#: unit_labors).
 _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     ("Dig", None): "MINE",
     ("FellTree", None): "CUTWOOD",

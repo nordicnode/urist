@@ -12,11 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from dfagent_harness.actions import (  # noqa: E402
-    CONSTRUCTION_LABOR_BY_ITEM_TYPE,
-)
+from dfagent_harness import survival as survival_mod  # noqa: E402
 from dfagent_harness.survival import (  # noqa: E402
-    CONSTRUCTION_LABORS,
     EAT_NEVER_SUSPEND_JOBS,
     EAT_SUSPENDABLE_JOBS,
     HUNGER_EAT_RESUME,
@@ -747,21 +744,35 @@ class TestConstructionBoundary(unittest.TestCase):
                 self.assertEqual(len(got), 1, job_type)
                 self.assertEqual(got[0]["action"], "suspend_job")
 
-    def test_no_suspend_when_able_citizen_idle(self):
-        # An idle CARPENTER-holder takes the construction job at
-        # the next boundary — the boundary already exists.
-        idle = _construction_citizen(uid=5074, name="Idun Idle",
-                                     job=None)
-        busy = _construction_citizen(job=_pickup())
-        got = construction_boundary_actions(
-            [busy, idle], [_pickup_job(), _construction_job()],
-            [_craftsdwarf_workshop()])
-        self.assertEqual(got, [])
+    def test_no_suspend_when_any_citizen_idle(self):
+        # VG-55: an idle dwarf takes the construction job at the
+        # next boundary — the boundary already exists. The idle
+        # citizen need hold NO construction labor: Kogan, who
+        # holds neither CARPENTER nor MASON, built workshops
+        # #21-#24 live on Udibendok.
+        for labors in (("CARPENTER",), ("MINE", "BREWER")):
+            with self.subTest(labors=labors):
+                idle = _construction_citizen(
+                    uid=5074, name="Idun Idle", labors=labors,
+                    job=None)
+                busy = _construction_citizen(job=_pickup())
+                got = construction_boundary_actions(
+                    [busy, idle], [_pickup_job(), _construction_job()],
+                    [_craftsdwarf_workshop()])
+                self.assertEqual(got, [])
 
-    def test_no_suspend_without_construction_labor(self):
+    def test_suspends_without_construction_labor(self):
+        # VG-55: the labor never gated uptake, so a dwarf
+        # WITHOUT it is suspended all the same — the rule
+        # suspends whoever is on the long job. Live: Kogan
+        # (neither CARPENTER nor MASON) built workshop #21
+        # while Minkot, the sole labor-holder, was mid-job.
         got = self._live(citizen=_construction_citizen(
             labors=("MINE", "BREWER"), job=_pickup()))
-        self.assertEqual(got, [])
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["action"], "suspend_job")
+        self.assertEqual(got[0]["kwargs"],
+                         {"job_id": 5754, "unit": 5073})
 
     def test_no_suspend_on_non_suspendable_job(self):
         # Dig reaches a boundary on its own (VG-29 conservative
@@ -1093,15 +1104,14 @@ class TestConstructionBoundary(unittest.TestCase):
                 self.assertEqual(len(got), 1)
                 self.assertEqual(got[0]["action"], "suspend_job")
 
-    def test_construction_labor_set_agrees_with_actions(self):
-        # The planner-side set is the values of the action-side
-        # map (VG-33): a change to one fails loudly here instead
-        # of silently drifting.
-        self.assertEqual(
-            CONSTRUCTION_LABORS,
-            set(CONSTRUCTION_LABOR_BY_ITEM_TYPE.values()))
-        self.assertEqual(CONSTRUCTION_LABORS,
-                         {"CARPENTER", "MASON"})
+    def test_no_construction_labor_set_survives(self):
+        # VG-55 removed the planner-side set with the premise
+        # it encoded: no CONSTRUCTION_LABORS name may survive
+        # in survival.py (the action-side map
+        # CONSTRUCTION_LABOR_BY_ITEM_TYPE is kept for the
+        # stress-relief labor-enable steps only).
+        self.assertFalse(
+            hasattr(survival_mod, "CONSTRUCTION_LABORS"))
 
     def test_eat_rule_skips_construction_suspended_unit(self):
         # VG-34 cross-rule: a dwarf suspended for a construction

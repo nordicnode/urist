@@ -164,12 +164,11 @@ would make the LP-26 relief rules (planner 1f/1g,
 `stress_relief.py`) dead code. VG-33 extends the exception by
 one more toggle, scoped to the workshop-build step only: the
 CONSTRUCTION labor for the build material (CARPENTER for a
-wood build, MASON for a stone build). The workshop itself can
-only be constructed by a dwarf holding that labor
-(`actions.CONSTRUCTION_LABOR_BY_ITEM_TYPE`), and
-`build_workshop` fails fast without one — so without the
-construction toggle the craft rule would stall at its first
-step, the build, and the relief chain would never advance. The
+wood build, MASON for a stone build). VG-55: the toggle is
+NOT required to build — no labor gates ConstructBuilding
+uptake (a labor-less dwarf built workshops #21-#24 live on
+Udibendok) — it is retained as a sequencing step so the
+live-proved relief flow is not rewired. The
 exception is scoped to exactly these labors (STONE_CRAFT, COOK,
 plus the construction labor for the one workshop build the
 craft rule orders), one toggle per tick per rule, and does NOT
@@ -197,16 +196,16 @@ below for these labors only.
   ConstructBuilding job is never taken (live: workshop #22 sat
   unbuilt ~16,000 ticks with the labor held). Planner rule 1e2
   (the construction boundary, `survival.py`) creates the idle
-  boundary by suspending the able dwarf's current suspendable
-  job while a workshop construction is pending, and resumes it
+  boundary by suspending any sane citizen's current suspendable
+  job while a workshop construction is pending (VG-55: "able"
+  is any sane citizen — no labor gates uptake), and resumes it
   once the construction clears; `build_workshop` waits on a
   workshop already under construction instead of placing a
   second one, and the craft rule does not queue on a stage-0
   workshop. This is not a labor exception (no new labor is
   toggled) and does not change the §2.5 scope above.
 - UNVERIFIED (VG-34): the craftsdwarf's workshop placed by the
-  relief rule reaches construction_stage 1+ with the
-  construction labor held; no second workshop is placed while
+  relief rule reaches construction_stage 1+; no second workshop is placed while
   one is pending; the suspended job resumes once the
   construction clears; hunger/drink lines are respected while
   the construction runs (rule 1e still fires at hunger 30,000).
@@ -220,20 +219,20 @@ step of the named route, never general candidacy:
   deeply unmet, from either material (stone or wood — a
   kitchen builds from Block/Stone/Wood, DF wiki 23a), and the
   construction labor for that build (CARPENTER for wood, MASON
-  for stone) is toggled first under the same VG-33 clause. The
+  for stone) is toggled first under the same VG-33 clause
+  (retained as sequencing under VG-55, not required). The
   production rule skips the kitchen build while the need is
   deep, so the fort never orders two kitchens; it keeps the
-  build otherwise, with its own MASON toggle when nobody holds
-  MASON (a stress-aware pick, like rules 1b/1c — a breaking
-  dwarf is excluded there; the relief route's own toggle covers
-  him while his need is deep).
+  build otherwise, with no labor gate (VG-55: the build fires
+  directly whether or not anybody holds MASON).
 - **Slab chain.** MASON and DETAIL are relief labors for the
   named-ghost slab route only (`slab.next_slab_step`): MASON
   before the mason's build, before make_slab, and before the
-  memorial placement; DETAIL before engrave_slab. Without them
-  the chain stalls at its first step on a fort where nobody
-  holds the labor — `build_workshop` fails fast (VG-33) and
-  the slab/engraving jobs sit unworked. MASON doubles as the
+  memorial placement; DETAIL before engrave_slab. The
+  make_slab / engraving / placement toggles are required —
+  those workshop jobs need their labors — but the MASON-before-
+  build toggle is retained sequencing (VG-55: no labor gates
+  ConstructBuilding uptake). MASON doubles as the
   mason's-workshop construction labor (already covered by the
   VG-33 clause) and as the make_slab / placement working
   labor; DETAIL is the engrave working labor. The toggles fire

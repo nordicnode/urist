@@ -3601,11 +3601,16 @@ class DecideConstructionBoundaryTests(unittest.TestCase):
             [d for d in decide(state, manager=True, sites=_sites())
              if d.action == "suspend_job"], [])
 
-    def test_no_suspend_without_construction_labor(self):
+    def test_suspends_without_construction_labor(self):
+        # VG-55: the labor never gated ConstructBuilding uptake,
+        # so a sole citizen without it is suspended all the same
+        # — the rule suspends whoever is on the long job.
         state = _construction_state(labors=["MINE", "HAUL_STONE"])
-        self.assertEqual(
-            [d for d in decide(state, manager=True, sites=_sites())
-             if d.action == "suspend_job"], [])
+        got = [d for d in decide(state, manager=True, sites=_sites())
+               if d.action == "suspend_job"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].kwargs,
+                         {"job_id": 5754, "unit": 15196})
 
     def test_no_suspend_when_last_dwarf_insane(self):
         state = _construction_state()
@@ -3705,15 +3710,17 @@ class DecideConstructionBoundaryTests(unittest.TestCase):
 
 class DecideConstructionGatherGateTests(unittest.TestCase):
     """VG-35 gather gate through decide(): while a workshop
-    construction is pending and the able dwarf is the only sane
-    worker, no new designate_gather decision goes out — the
+    construction is pending and the sole sane citizen is the
+    only worker, no new designate_gather decision goes out — the
     planner stops refilling the competing-job pool. A fort with
-    another sane citizen, a sole citizen without the labor, or
-    no pending construction keeps gathering; brew/cook queueing
-    is never gated."""
+    another sane citizen or no pending construction keeps
+    gathering; brew/cook queueing is never gated. VG-55: the
+    "sole able" is the sole sane citizen, not a labor-holder —
+    a sole citizen without the labor is the builder too, so the
+    gate protects him as well."""
 
     def _gather_state(self, **kw):
-        # Sole fed CARPENTER citizen, craftsdwarf's workshop
+        # Sole fed citizen, craftsdwarf's workshop
         # under construction, drink critical (0u), a Still, no
         # brewable plants — rule 2 would gather for brewing.
         state = _construction_state(**kw)
@@ -3758,13 +3765,14 @@ class DecideConstructionGatherGateTests(unittest.TestCase):
         self.assertEqual(len(got), 1)
         self.assertEqual(got[0].goal_key, "drink:gather")
 
-    def test_gather_fires_when_sole_citizen_lacks_labor(self):
-        # The sole citizen cannot construct at all: the gate's
-        # "able dwarf" condition fails, so gathering continues.
+    def test_gate_drops_gather_when_sole_citizen_lacks_labor(self):
+        # VG-55: the sole citizen can build without the labor —
+        # any idle dwarf takes a ConstructBuilding job — so the
+        # gate's "sole able" is the sole sane citizen, and
+        # gathering stops for him too.
         state = self._gather_state(labors=["MINE", "HAUL_STONE"])
         got = self._gathers(state)
-        self.assertEqual(len(got), 1)
-        self.assertEqual(got[0].goal_key, "drink:gather")
+        self.assertEqual(got, [])
 
     def test_gate_drops_food_gather_too(self):
         # Rule 2b's food gather (no kitchen, edible food
@@ -4176,11 +4184,12 @@ class DecideStressReliefTests(unittest.TestCase):
                 or d.goal_key == "food:cook"]
 
     def test_enables_carpenter_before_wood_workshop_build(self):
-        # VG-33: live fort shape — stone 0, wood 3 (fixture),
-        # Logem holding neither CARPENTER nor MASON. The craft
-        # rule's first step is the construction-labor toggle,
-        # not the build: build_workshop would fail fast without
-        # a dwarf who can construct the wood workshop.
+        # VG-33, retained under VG-55: live fort shape — stone 0,
+        # wood 3 (fixture), Logem holding neither CARPENTER nor
+        # MASON. The craft rule's first step is the
+        # construction-labor toggle, not the build (the toggle is
+        # a sequencing step, not a requirement — no labor gates
+        # ConstructBuilding uptake).
         state = self._relief_state()
         got = self._relief(state)
         self.assertEqual(len(got), 1)
@@ -4318,8 +4327,10 @@ class DecideStressReliefTests(unittest.TestCase):
         self.assertEqual(got[0].domain, "needs")
 
     def test_enables_carpenter_before_wood_kitchen_build(self):
-        # VG-33, meal side: nobody holds CARPENTER, so the
-        # toggle is the step (the build would fail fast).
+        # VG-33, meal side, retained under VG-55: nobody holds
+        # CARPENTER, so the toggle is the step (the toggle is a
+        # sequencing step, not a requirement — no labor gates
+        # ConstructBuilding uptake).
         state = self._relief_state(craft_focus=100)
         got = self._relief(state)
         self.assertEqual(len(got), 1)
@@ -4346,26 +4357,24 @@ class DecideStressReliefTests(unittest.TestCase):
         self.assertEqual(len(builds), 1)
         self.assertEqual(builds[0].action, "build_workshop")
 
-    def test_production_kitchen_toggles_mason_first(self):
-        # VG-33, production side: stone on hand, no kitchen,
+    def test_production_kitchen_builds_without_mason(self):
+        # VG-55, production side: stone on hand, no kitchen,
         # meal need NOT deep (so the relief route does not own
-        # the build), nobody holds MASON — the toggle is this
-        # tick's step and no build fires.
+        # the build), nobody holds MASON — the build fires
+        # directly now; no labor gates ConstructBuilding uptake,
+        # so there is no toggle-first step any more.
         state = self._relief_state(
             craft_focus=100, meal_focus=100, category=2, stone=3)
         decisions = decide(state, manager=True, sites=_sites())
-        toggles = [d for d in decisions
-                   if d.goal_key == "labor:MASON:15196"]
-        self.assertEqual(len(toggles), 1)
-        self.assertEqual(toggles[0].action, "labor_toggle")
-        self.assertEqual(toggles[0].kwargs,
-                         {"unit": 15196, "labor": "MASON",
-                          "on": True})
-        self.assertEqual(toggles[0].priority, 4)
-        self.assertEqual(toggles[0].domain, "production")
         self.assertEqual(
             [d for d in decisions
-             if d.goal_key == "production:kitchen"], [])
+             if d.goal_key == "labor:MASON:15196"], [])
+        builds = [d for d in decisions
+                  if d.goal_key == "production:kitchen"]
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(builds[0].action, "build_workshop")
+        self.assertEqual(builds[0].kwargs,
+                         {"kind": "kitchen", "pos": [98, 96, 175]})
 
     def test_production_kitchen_builds_when_meal_not_deep(self):
         # The old behaviour, preserved: meal need not deep,

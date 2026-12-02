@@ -130,15 +130,17 @@ that could unblock it.
   CARPENTER labor held sat unbuilt ~16,000 ticks while Logem
   stayed on PickupEquipment — the job persisted, material and
   site were fine, the labor was held; he simply never went idle.
-  So rule 1e2 suspends the able dwarf's current suspendable job
-  (priority 2, `suspend_job` — below the eat suspend at 1, so
-  hunger still wins the tick, above the relief steps at 4) while
-  a workshop construction is pending and no able dwarf is idle,
-  and resumes it (priority 2, `resume_job`) once no workshop
-  construction is pending. "Able" means holding a construction
-  labor (CARPENTER or MASON — the job record carries no material,
-  so the rule uses the set, not one labor; see
-  `survival.CONSTRUCTION_LABORS`). Same guards as 1e: only the
+  So rule 1e2 suspends the current suspendable job of any sane
+  citizen (priority 2, `suspend_job` — below the eat suspend at
+  1, so hunger still wins the tick, above the relief steps at 4)
+  while a workshop construction is pending and no sane citizen
+  is idle, and resumes it (priority 2, `resume_job`) once no
+  workshop construction is pending. VG-55 (2026-12-02): "able"
+  is any sane citizen, not a construction-labor holder — no
+  labor gates ConstructBuilding uptake (a labor-less dwarf
+  built workshops #21-#24 live on Udibendok), so the rule
+  suspends whoever is on the long job and abstains whenever any
+  dwarf is idle. Same guards as 1e: only the
   VG-29 allowlist (PickupEquipment, GatherPlants, the hauling
   family, StoreItemInStockpile) is suspendable; need jobs and
   hospital jobs are never suspended; a suspended construction
@@ -157,8 +159,8 @@ that could unblock it.
   construction #5828), the rule suspends the new job too, and
   resumes ALL suspended jobs once no construction is pending —
   no suspended job is ever lost. VG-35 gather gate: while a
-  workshop construction is pending and the able dwarf is the
-  only sane worker, decide() drops every `designate_gather`
+  workshop construction is pending and the sole sane citizen is
+  the only worker, decide() drops every `designate_gather`
   decision (rules 2/2b/2b2) — the daemon re-derives the gather
   box every tick from unmarked shrubs, so each designation is
   fresh supply (live decision 1701 designated 15 more shrubs
@@ -192,15 +194,16 @@ that could unblock it.
   naming the dwarf and the kinds. There is no hospital yet, so the
   decision is a log + a pointer to drink/food (the usual cause).
 
-### Needs: stress relief (LP-26; VG-33 construction labor; LP-26 stress fix)
+### Needs: stress relief (LP-26; VG-55 construction labor; LP-26 stress fix)
 - When a citizen's CraftObject or EatGoodMeal need is deeply unmet
   (focus ≤ −20000 — live Logem: CraftObject −70330, EatGoodMeal
   −28132), rules 1f/1g fire one relief step at a time, priority 4,
   domain `needs` (`src/dfagent_harness/stress_relief.py`, pure):
   enable the construction labor for the build material (VG-33:
-  CARPENTER for a wood build, MASON for a stone build — the
-  workshop can only be constructed by a dwarf holding it, and
-  `build_workshop` fails fast without one), build the
+  CARPENTER for a wood build, MASON for a stone build — retained
+  as a sequencing step under VG-55, NOT required to build: no
+  labor gates ConstructBuilding uptake, so the build would
+  proceed without it), build the
   craftsdwarf's workshop (stone or wood; first free workshop
   site, same claim dance as the slab rule) or the kitchen (LP-26
   stress fix: the meal route owns the kitchen build while the
@@ -229,14 +232,15 @@ that could unblock it.
   but STONE_CRAFT / COOK are relief labors — the labor IS the
   relief, and the sole citizen could otherwise never work the job.
   VG-33 adds the construction labor as a second, separate toggle,
-  scoped to the workshop-build step only (without it the craft
-  rule stalls at the build: `build_workshop`'s fail-fast
-  precondition refuses a build no dwarf can construct). The
+  scoped to the workshop-build step only (VG-55: retained as a
+  sequencing step, not required — no labor gates
+  ConstructBuilding uptake). The
   LP-26 stress fix extends it the same way to the meal route's
   kitchen build and to the slab chain (MASON before the mason's
   build / make_slab / memorial placement, DETAIL before the
-  engraving — without them the chain stalls at its first step on
-  a fort where nobody holds the labor). Scoped to exactly these
+  engraving — the make_slab / engraving / placement toggles are
+  required, those workshop jobs need their labors; the
+  mason's-build toggle is retained sequencing, VG-55). Scoped to exactly these
   labors, only when the matching need is deeply unmet (craft /
   meal) or a named ghost's slab is being worked (slab chain).
   The dig gate and rules 1b/1c are unchanged.

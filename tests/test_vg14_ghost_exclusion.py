@@ -405,9 +405,9 @@ class PlannerLastDwarfTests(unittest.TestCase):
         # Stone 1 + a ghost name + workshop sites: the slab route
         # is the lever, named in the 1d2 log, and rule 4a queues
         # it this same tick. LP-26 stress fix: the first step is
-        # the MASON toggle (nobody on the fort holds MASON, so
-        # the mason's build would fail fast without it) — the
-        # build follows once the labor lands.
+        # the MASON toggle (nobody on the fort holds MASON — the
+        # toggle is a retained sequencing step under VG-55, not
+        # a requirement) — the build follows once the labor lands.
         state = _state_0703_with_ghosts()
         state["stocks"]["stone_units"] = 1
         decisions = decide(state, manager=True, dig_site=DEEP_SITE,

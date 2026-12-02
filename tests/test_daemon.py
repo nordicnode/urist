@@ -715,11 +715,12 @@ class SuspendedJobTests(unittest.TestCase):
 
 class SuspendedConstructionReachableTests(unittest.TestCase):
     """VG-35b probe wiring: Daemon.
-    _suspended_construction_reachable runs probe_site from the
-    able dwarf to each game-suspended workshop's footprint and
+    _suspended_construction_reachable runs probe_site from a
+    sane citizen to each game-suspended workshop's footprint and
     returns the job ids whose centre reads reachable — the
-    resume gate for rule 1e3. Unknown state never resumes, and
-    a probe failure never ends the tick."""
+    resume gate for rule 1e3. VG-55: the origin is any sane
+    citizen, not a construction-labor holder. Unknown state
+    never resumes, and a probe failure never ends the tick."""
 
     def _daemon(self, tmp):
         daemon = Daemon(config=DaemonConfig(),
@@ -773,7 +774,7 @@ class SuspendedConstructionReachableTests(unittest.TestCase):
             self._close(daemon)
 
     def test_reachable_job_returned_with_footprint_params(self):
-        # The probe runs from the able dwarf to the workshop's
+        # The probe runs from a sane citizen to the workshop's
         # footprint rect (top-left + size), and a reachable
         # centre returns the job id.
         with tempfile.TemporaryDirectory() as tmp:
@@ -866,14 +867,33 @@ class SuspendedConstructionReachableTests(unittest.TestCase):
                 run.assert_not_called()
             self._close(daemon)
 
-    def test_no_able_dwarf_no_probe(self):
-        # No sane citizen holds a construction labor: there is
-        # no from-point, so nothing is probed and nothing
-        # resumes.
+    def test_probe_runs_from_sane_citizen_without_labor(self):
+        # VG-55: no construction labor is needed to work a
+        # ConstructBuilding job, so a sane citizen who holds no
+        # CARPENTER/MASON is still a probe origin — the probe
+        # runs from his position and a reachable centre returns
+        # the job id.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             state = self._state(citizens=[
                 self._citizen(labors=("HERBALIST",))])
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value={"ok": True, "reachable": True}
+                    ) as run:
+                self.assertEqual(
+                    daemon._suspended_construction_reachable(state),
+                    {1})
+                self.assertEqual(run.call_args[0][2]["from_x"], 90)
+                self.assertEqual(run.call_args[0][2]["from_y"], 100)
+            self._close(daemon)
+
+    def test_no_sane_citizen_no_probe(self):
+        # No sane citizen at all: there is no from-point, so
+        # nothing is probed and nothing resumes.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state(citizens=[])
             with mock.patch(
                     "dfagent_harness.actions._run_helper") as run:
                 self.assertEqual(
@@ -883,8 +903,8 @@ class SuspendedConstructionReachableTests(unittest.TestCase):
             self._close(daemon)
 
     def test_insane_dwarf_is_not_the_from_point(self):
-        # The only construction-labor holder is melancholy: he
-        # is not able, so no probe runs from his position.
+        # The only citizen is melancholy: he is not sane, so no
+        # probe runs from his position.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             state = self._state(citizens=[
@@ -897,9 +917,9 @@ class SuspendedConstructionReachableTests(unittest.TestCase):
                 run.assert_not_called()
             self._close(daemon)
 
-    def test_second_able_dwarf_used_when_first_has_no_pos(self):
-        # The first able dwarf has a malformed pos: the probe
-        # runs from the next able dwarf, not from nowhere.
+    def test_second_sane_citizen_used_when_first_has_no_pos(self):
+        # The first sane citizen has a malformed pos: the probe
+        # runs from the next sane citizen, not from nowhere.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             first = self._citizen(uid=1, pos=(90, 100, 175))

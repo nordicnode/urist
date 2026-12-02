@@ -117,9 +117,10 @@ GHOST_PROFESSION_PREFIX = "Ghostly "
 #: the mason's workshop, works make_slab (MASONRY), and
 #: constructs the placed stone memorial; DETAIL engraves the slab
 #: (DETAILSTONE). LP-26 stress fix: the chain needs these toggles
-#: because the route's work steps would otherwise stall — a
-#: mason's build fails fast without a MASON holder (VG-33), and
-#: a slab/engraving job with no holder sits unworked. The toggles
+#: because the route's work steps would otherwise stall — the
+#: MASON-before-build toggle is retained sequencing under VG-55
+#: (no labor gates ConstructBuilding uptake), and a
+#: slab/engraving job with no holder sits unworked. The toggles
 #: are relief labors under STRESS.md §2.5 (extended): they fire
 #: only as steps of the named-ghost slab route, one per tick,
 #: only when the work step they enable would fire. They do NOT
@@ -339,14 +340,29 @@ def _labor_step(citizens: Any, labor: str, ghost_name: str,
     if citizen is None:
         return None
     name = citizen.get("name") or f"#{citizen.get('id')}"
+    # VG-55: only the mason's-workshop BUILD step is exempt —
+    # no labor gates ConstructBuilding uptake, so the MASON
+    # toggle before the build is a retained sequencing step,
+    # not a requirement. The other work steps (slab making,
+    # engraving, placement) are workshop jobs that DO need
+    # their labors, so their reason keeps the "cannot be
+    # worked without it" claim.
+    if work == "mason's workshop build":
+        why = (f"nobody holds {labor} — enable it first "
+               f"(STRESS.md §2.5 exception: the construction "
+               f"labor is part of the relief build; VG-55: the "
+               f"labor is not required to build, the toggle is "
+               f"retained so the chain is unchanged)")
+    else:
+        why = (f"nobody holds {labor} — the {work} cannot be "
+               f"worked without it (STRESS.md §2.5 exception: "
+               f"the slab-chain labor IS the relief)")
     return {
         "priority": 4, "domain": "production",
         "decision": f"enable {labor} on {name} "
                     f"(memorial for {ghost_name} — {work})",
         "reason": (f"ghost {ghost_name} haunts the fort and "
-                   f"nobody holds {labor} — the {work} cannot be "
-                   f"worked without it (STRESS.md §2.5 exception: "
-                   f"the slab-chain labor IS the relief)"),
+                   f"{why}"),
         "action": "labor_toggle",
         "kwargs": {"unit": citizen.get("id"),
                    "labor": labor, "on": True},
@@ -380,9 +396,12 @@ def next_slab_step(summary: Any, ghost_name: Any, jobs: Any,
     by a labor_toggle step for that labor (LP-26 stress fix):
     MASON before the mason's build, MASON before make_slab,
     DETAIL before engrave_slab, MASON before the memorial
-    placement. Without them the chain stalls at its first step
-    on a fort where nobody holds the labor — build_workshop
-    fails fast (VG-33) and the slab/engraving jobs sit unworked.
+    placement. The make_slab / engrave_slab / placement toggles
+    are required — those workshop jobs need their labors — but
+    the MASON-before-build toggle is not: no labor gates
+    ConstructBuilding uptake (VG-55, live Udibendok), so the
+    build would proceed without it; it is retained as a
+    sequencing step so the live-proved chain is not rewired.
     The toggles are relief labors under STRESS.md §2.5: they fire
     only as steps of this named-ghost route, one per tick, and
     the work step fires instead as soon as a holder exists.

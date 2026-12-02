@@ -41,11 +41,10 @@ second, separate toggle, scoped to the workshop-build step
 only. A craft / cooked meal can only satisfy its need when a
 dwarf works the job, and the job can only be worked by a dwarf
 holding the labor — with a sole citizen at category 0, the
-exclusion would make both rules dead code; and the workshop
-itself can only be built by a dwarf holding the construction
-labor, so without the construction toggle the craft rule would
-stall at its first step (the build would fail fast under
-actions.build_workshop's VG-33 precondition). The exception is
+exclusion would make both rules dead code. The construction
+toggle is retained as a sequencing step under VG-55 (it is NOT
+required to build — no labor gates ConstructBuilding uptake),
+so the relief flow is not rewired. The exception is
 scoped to exactly these labors, only when the matching need is
 deeply unmet, one toggle per tick per rule, and it does NOT
 re-enable general labor candidacy: rank_candidates is
@@ -268,9 +267,11 @@ def craft_step(summary: Any, workshop_sites: Any
     The construction-labor toggle fires only when the build
     itself would fire (material + site present) and no citizen
     holds the labor for the material the build will use (stone
-    first, like the catalog): without it, build_workshop's
-    VG-33 precondition would refuse the build every tick and
-    the relief chain would stall at its first step. The queue
+    first, like the catalog). VG-55: the toggle is NOT required
+    to build — no labor gates ConstructBuilding uptake — it is
+    retained as a sequencing step so the live-proved relief
+    flow is not rewired; the build would proceed without it.
+    The queue
     step gates on stone >= 1 OR wood >= 1 (LP-26 stress fix:
     a craft is stone or wood — materials
     .JOB_MATERIAL_ALTERNATIVES — and the queue is the live
@@ -325,15 +326,16 @@ def craft_step(summary: Any, workshop_sites: Any
             material)
         if construction_labor is not None and not _has_labor(
                 citizens, construction_labor):
-            # VG-33: the workshop the build step orders can only
-            # be constructed by a dwarf holding this labor, and
-            # build_workshop fails fast without one — so the
-            # labor toggle is the build step for this tick, on
-            # the neediest dwarf lacking it (same selection as
-            # the STONE_CRAFT toggle below). A second, separate
-            # toggle, scoped to the workshop build (STRESS.md
-            # §2.5): it enables only this labor, never general
-            # candidacy.
+            # VG-33, retained under VG-55: the labor toggle is
+            # the build step for this tick, on the neediest
+            # dwarf lacking it (same selection as the
+            # STONE_CRAFT toggle below). It is NOT required to
+            # build — no labor gates ConstructBuilding uptake
+            # (VG-55) — it is kept as a sequencing step so the
+            # live-proved relief flow is not rewired. A second,
+            # separate toggle, scoped to the workshop build
+            # (STRESS.md §2.5): it enables only this labor,
+            # never general candidacy.
             neediest = _neediest_without_labor(
                 citizens, CRAFT_NEED, construction_labor)
             if neediest is None:
@@ -346,11 +348,13 @@ def craft_step(summary: Any, workshop_sites: Any
                             f"build)",
                 "reason": (f"{name}'s CraftObject need is deeply "
                            f"unmet (focus {focus}) and nobody "
-                           f"holds {construction_labor} — the "
-                           f"{material} workshop cannot be built "
-                           f"without it (STRESS.md §2.5 "
+                           f"holds {construction_labor} — enable "
+                           f"it first (STRESS.md §2.5 "
                            f"exception: the construction labor "
-                           f"is part of the relief build)"),
+                           f"is part of the relief build; VG-55: "
+                           f"the labor is not required to build, "
+                           f"the toggle is retained so the relief "
+                           f"flow is unchanged)"),
                 "action": "labor_toggle",
                 "kwargs": {"unit": neediest.get("id"),
                            "labor": construction_labor, "on": True},
@@ -489,12 +493,14 @@ def cook_step(summary: Any, workshop_sites: Any = None
             material)
         if construction_labor is not None and not _has_labor(
                 citizens, construction_labor):
-            # VG-33, same shape as craft_step: the kitchen the
-            # build step orders can only be constructed by a
-            # dwarf holding this labor, and build_workshop fails
-            # fast without one — so the labor toggle is the build
-            # step for this tick (STRESS.md §2.5 exception: the
+            # VG-33, same shape as craft_step, retained under
+            # VG-55: the labor toggle is the build step for
+            # this tick (STRESS.md §2.5 exception: the
             # construction labor is part of the relief build).
+            # It is NOT required to build — no labor gates
+            # ConstructBuilding uptake — it is kept as a
+            # sequencing step so the live-proved relief flow
+            # is not rewired.
             neediest = _neediest_without_labor(
                 citizens, MEAL_NEED, construction_labor)
             if neediest is None:
@@ -506,11 +512,13 @@ def cook_step(summary: Any, workshop_sites: Any = None
                             f"{name} (meal relief — kitchen build)",
                 "reason": (f"{name}'s EatGoodMeal need is deeply "
                            f"unmet (focus {focus}) and nobody "
-                           f"holds {construction_labor} — the "
-                           f"{material} kitchen cannot be built "
-                           f"without it (STRESS.md §2.5 "
+                           f"holds {construction_labor} — enable "
+                           f"it first (STRESS.md §2.5 "
                            f"exception: the construction labor "
-                           f"is part of the relief build)"),
+                           f"is part of the relief build; VG-55: "
+                           f"the labor is not required to build, "
+                           f"the toggle is retained so the relief "
+                           f"flow is unchanged)"),
                 "action": "labor_toggle",
                 "kwargs": {"unit": neediest.get("id"),
                            "labor": construction_labor, "on": True},

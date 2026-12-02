@@ -167,7 +167,11 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
 #: Build material (df.item_type, as probe_material.lua returns it)
 #: -> the df.unit_labor a dwarf needs to work the workshop's
 #: ConstructBuilding job. The labor is MATERIAL-determined, not
-#: workshop-type-determined. Grounding (VG-33):
+#: workshop-type-determined. Grounding (VG-33, SUPERSEDED by
+#: VG-55 — the wiki claims below are what the game was assumed
+#: to do; live 2026-12-02 on Udibendok a labor-less dwarf built
+#: workshops #21-#24, so no labor gates ConstructBuilding
+#: uptake and this map no longer guards any build):
 #:
 #: * DF wiki, Building designer (v0.34, the mechanic is unchanged
 #:   in 0.47.05): a building is built in two stages — the first by
@@ -188,7 +192,9 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
 #: * Live (VG-33, 2026-11-30 ~13:20 UTC): a wood craftsdwarf's
 #:   workshop (#22) sat at construction_stage 0 with its
 #:   ConstructBuilding job pending for the full 120 s timeout
-#:   while the sole citizen held neither CARPENTRY nor MASON.
+#:   while the sole citizen held neither CARPENTRY nor MASON —
+#:   read then as a labor gate; VG-55 re-reads it as an idle
+#:   boundary (the sole citizen never went idle, VG-34).
 #: * Both tokens are in the fixture unit_labors
 #:   (tests/fixtures/runtime-enums-0.47.05-r8.json).
 #:
@@ -196,13 +202,17 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
 #: (BOULDER, WOOD) — no workshop builds from metal, so there is
 #: no BAR row; build_depot's metal case is the same shape but a
 #: separate action and is NOT covered here (see INTEGRATION.md).
-#: An unmapped material skips the check (fail open, old
-#: behaviour) rather than refusing a build the map cannot judge.
+#: An unmapped material reads as no step (fail open, old
+#: behaviour) rather than blocking a build the map cannot judge.
 #: The suspended_job.py claim that ConstructBuilding "has no
-#: labor gate" was wrong and is corrected there; the no-worker
-#: diagnosis still cannot attribute a ConstructBuilding job
-#: because the job record carries no material — the fail-fast
-#: here is the guard, not the diagnosis.
+#: labor gate" was corrected by VG-33 and corrected BACK by
+#: VG-55 (2026-12-02, live Udibendok: a labor-less dwarf built
+#: workshops #21-#24) — it has no labor gate after all, and
+#: build_workshop no longer fails fast on a missing labor. The
+#: map survives only for the stress-relief labor-enable steps,
+#: which enable the construction labor as a sequencing step
+#: before a relief build (the build would proceed without it);
+#: survival.CONSTRUCTION_LABORS, the planner-side set, is gone.
 CONSTRUCTION_LABOR_BY_ITEM_TYPE: dict[str, str] = {
     "BOULDER": "MASON",
     "WOOD": "CARPENTER",
@@ -1489,22 +1499,24 @@ def build_workshop(client: DFHackClient, kind: str,
     Preconditions: the kind is known, the site is free, at least one
     accessible unit of the required material exists (an item inside a
     building — e.g. the embark wagon — does not count: jobs cannot use
-    it), and at least one living citizen holds the construction labor
-    for the material that will be used (CARPENTER for a wood build,
-    MASON for a stone build — CONSTRUCTION_LABOR_BY_ITEM_TYPE). A
-    workshop placed without its construction labor can never be
-    built: the ConstructBuilding job sits unworked until the timeout
-    (VG-33: wood craftsdwarf's #22, 120 s burned, sole citizen
-    holding neither labor). The labor check fails fast, before
-    anything is placed, so a failed build costs a read, not a
-    placement plus a timeout. The building appears in the buildings
-    list immediately with a ConstructBuilding job; the game is then
-    unpaused (if it was paused) and the action waits, bounded, for
-    that job to finish. Completion is judged by the job disappearing
-    while the building remains — the construction_stage value is
-    recorded as evidence, not assumed. If the building vanishes
-    instead, the game cancelled the job; the reason is taken from
-    the newest announcement when one matches.
+    it). NO construction-labor precondition (VG-55, 2026-12-02): the
+    VG-33 premise that a ConstructBuilding job needs the labor for
+    its material is false live — a labor-less dwarf built
+    craftsdwarf's workshops #21-#24 on Udibendok, #24 with no
+    citizen holding CARPENTER, MASON or BUILD_CONSTRUCTION — so a
+    missing labor never refuses a build. What can still strand a
+    build is no dwarf ever going idle (VG-34/35: a dwarf chained
+    on long jobs never hits the boundary at which the game assigns
+    the job); rule 1e2 addresses that by suspending, and the wait
+    below reports the timeout if it never clears. The building
+    appears in the buildings list immediately with a ConstructBuilding
+    job; the game is then unpaused (if it was paused) and the action
+    waits, bounded, for that job to finish. Completion is judged by
+    the job disappearing while the building remains — the
+    construction_stage value is recorded as evidence, not assumed.
+    If the building vanishes instead, the game cancelled the job;
+    the reason is taken from the newest announcement when one
+    matches.
 
     VG-34: when a workshop of this kind is ALREADY under
     construction (an unsuspended ConstructBuilding job at a
@@ -1642,26 +1654,14 @@ def build_workshop(client: DFHackClient, kind: str,
             "precondition",
             f"no accessible material for a {kind} workshop "
             f"(needs {labels}) — {fixes}")
-    # VG-33: fail fast on a missing construction LABOR, not just a
-    # missing material. The probe loop above picked the material
-    # the build WILL use (first accessible in the catalog order),
-    # and its ConstructBuilding job needs the matching labor —
-    # without a holder the placed workshop can never be built and
-    # the wait below would burn the whole timeout. Checked before
-    # placement, so a refusal places nothing.
-    labor = CONSTRUCTION_LABOR_BY_ITEM_TYPE.get(
-        mat.get("item_type") if isinstance(mat, dict) else None)
-    if labor is not None:
-        units = _read_section(client, "units", timeout=timeout)
-        if not _any_citizen_holds_labor(units, labor):
-            item_type = mat.get("item_type")
-            label = "wood" if item_type == "WOOD" else "stone"
-            raise _Fail(
-                "precondition",
-                f"no citizen holds {labor} — a {kind} workshop "
-                f"built from {label} needs a dwarf with the "
-                f"{labor} labor to work its construction job; "
-                f"enable {labor} on a dwarf (labor_toggle) first")
+    # VG-55: NO construction-labor fail-fast here any more. The
+    # VG-33 check (refuse the build when no citizen holds the
+    # labor for the material) was removed 2026-12-02: live on
+    # Udibendok a labor-less dwarf built workshops #21-#24, so
+    # the labor never gates ConstructBuilding uptake and the
+    # check refused builds the game would complete. What can
+    # still strand a build is no idle dwarf (VG-34/35), which
+    # rule 1e2 addresses — not a labor.
     before = _read_section(client, "buildings", timeout=timeout)
     out = _helper_or_fail(client, "act_build.lua",
                           {"type": spec["type"], "subtype": spec["subtype"],
@@ -1992,32 +1992,6 @@ def _find_citizen(units_section: dict[str, Any],
         if isinstance(unit, str) and c.get("name") == unit:
             return c
     return None
-
-
-def _any_citizen_holds_labor(units_section: Any, labor: str) -> bool:
-    """True when a living citizen in a units section holds ``labor``.
-
-    Malformed input fails closed (False): a non-dict section, a
-    non-list citizens list, a non-dict citizen, or a missing /
-    non-list labors list never reads as "holds it". Only the
-    living citizens count — visitors, livestock, ghosts and the
-    dead cannot take fort jobs, and the units section already
-    partitions them out (units.lua). A citizen who holds the
-    labor but cannot work (insane, busy) still counts: this is
-    the "can anyone work it" gate, not a willingness check.
-    """
-    if not isinstance(units_section, dict):
-        return False
-    citizens = units_section.get("citizens")
-    if not isinstance(citizens, list):
-        return False
-    for citizen in citizens:
-        if not isinstance(citizen, dict):
-            continue
-        labors = citizen.get("labors")
-        if isinstance(labors, list) and labor in labors:
-            return True
-    return False
 
 
 def _wait_construction(client: DFHackClient, building_id: int,

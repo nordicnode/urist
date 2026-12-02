@@ -1085,39 +1085,9 @@ class Daemon:
             # is per unit id.
             for death in backfilled:
                 self._deaths_recorded.add(death.unit_id)
-        # LP-13: seed known ghost names from the bus journal, so
-        # the slab route can name the ghost even before the Lua
-        # profession read (D1) observes it live. Ghost-rise
-        # announcements are report events ("<name>, Ghostly <job>
-        # is following ..."); the names come from the game's own
-        # reports, never a hardcoded string. Best-effort: a corrupt
-        # journal line must not kill daemon start.
-        try:
-            from .slab import parse_ghost_announcement
-            import json as _json
-            with open(self.state_dir / "events.jsonl",
-                      encoding="utf-8", errors="replace") as _fh:
-                for _line in _fh:
-                    try:
-                        _ev = _json.loads(_line)
-                    except Exception:  # noqa: BLE001 - skip bad line
-                        continue
-                    if not isinstance(_ev, dict) \
-                            or _ev.get("type") != "report":
-                        continue
-                    _name = parse_ghost_announcement(
-                        (_ev.get("data") or {}).get("text"))
-                    if _name:
-                        self._ghost_names.add(_name)
-        except Exception as exc:  # noqa: BLE001 - best-effort seed
-            self.journal.log_event(
-                "daemon_error", f"ghost seed failed: {exc}")
-        else:
-            if self._ghost_names:
-                self.journal.log_event(
-                    "ghosts_seeded",
-                    f"{len(self._ghost_names)} ghost name(s) from "
-                    f"journal: {', '.join(sorted(self._ghost_names))}")
+        # LP-13: seed known ghost names from the bus journal (see
+        # _seed_ghost_names).
+        self._seed_ghost_names()
         self.poller = EventPoller(
             self.client, self.bus, drainer=drainer,
             fast_interval=self.config.fast_interval,
@@ -2621,6 +2591,49 @@ class Daemon:
             "history_season",
             f"season tracker seeded from partial record: "
             f"{earliest['season']} {earliest['year']}")
+
+    def _seed_ghost_names(self) -> None:
+        """Seed known ghost names from the bus journal (LP-13), so
+        the slab route can name the ghost even before the Lua
+        profession read (D1) observes it live. Ghost-rise
+        announcements are report events ("<name>, Ghostly <job>
+        is following ..."); the names come from the game's own
+        reports, never a hardcoded string. Best-effort: a corrupt
+        journal line must not kill daemon start. A missing
+        journal is a fresh state dir — no ghosts exist on a fresh
+        fort, so FileNotFoundError is "no ghosts yet", not an
+        error (G2: the old code logged it as a daemon_error on
+        every first start). Any other failure still logs.
+        """
+        try:
+            from .slab import parse_ghost_announcement
+            import json as _json
+            with open(self.state_dir / "events.jsonl",
+                      encoding="utf-8", errors="replace") as _fh:
+                for _line in _fh:
+                    try:
+                        _ev = _json.loads(_line)
+                    except Exception:  # noqa: BLE001 - skip bad line
+                        continue
+                    if not isinstance(_ev, dict) \
+                            or _ev.get("type") != "report":
+                        continue
+                    _name = parse_ghost_announcement(
+                        (_ev.get("data") or {}).get("text"))
+                    if _name:
+                        self._ghost_names.add(_name)
+        except FileNotFoundError:
+            # Fresh state dir: no journal yet, no ghosts yet.
+            return
+        except Exception as exc:  # noqa: BLE001 - best-effort seed
+            self.journal.log_event(
+                "daemon_error", f"ghost seed failed: {exc}")
+            return
+        if self._ghost_names:
+            self.journal.log_event(
+                "ghosts_seeded",
+                f"{len(self._ghost_names)} ghost name(s) from "
+                f"journal: {', '.join(sorted(self._ghost_names))}")
 
     def _write_season_if_ended(self, state: dict[str, Any]) -> None:
         """Season-boundary write (wiring point 1): after the full

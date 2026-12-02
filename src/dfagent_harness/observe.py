@@ -27,6 +27,7 @@ and RunCommand("lua", ...) reads.
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -107,6 +108,203 @@ def _load_lua(name: str) -> str:
     prelude = (_LUA_DIR / "json.lua").read_text()
     helper = (_LUA_DIR / name).read_text()
     return prelude + "\n" + helper
+
+
+def _require_int(value: Any, field: str) -> int:
+    """An int field that is not a bool (JSON bools are ints in
+    Python — a ``true`` where a count belongs is malformed, not
+    1). Raises TypeError."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise TypeError(f"{field} must be an int, got "
+                        f"{type(value).__name__}")
+    return value
+
+
+def _opt_int(value: Any, field: str) -> Optional[int]:
+    if value is None:
+        return None
+    return _require_int(value, field)
+
+
+def _opt_str(value: Any, field: str) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{field} must be a string, got "
+                        f"{type(value).__name__}")
+    return value
+
+
+def _opt_bool(value: Any, field: str) -> Optional[bool]:
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise TypeError(f"{field} must be a bool, got "
+                        f"{type(value).__name__}")
+    return value
+
+
+def _require_str(value: Any, field: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{field} must be a string, got "
+                        f"{type(value).__name__}")
+    return value
+
+
+def _require_bool(value: Any, field: str) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError(f"{field} must be a bool, got "
+                        f"{type(value).__name__}")
+    return value
+
+
+def _require_pos(value: Any, field: str) -> list[int]:
+    if (not isinstance(value, (list, tuple)) or len(value) != 3
+            or not all(isinstance(v, int) and not isinstance(v, bool)
+                       for v in value)):
+        raise TypeError(f"{field} must be a 3-int position, got "
+                        f"{value!r:.80}")
+    return [int(v) for v in value]
+
+
+def parse_job_claim_probe(data: Any) -> dict[str, Any]:
+    """Parse the job-claim probe's JSON output into a normalised
+    dict (``{"tick", "year", "by_type", "gather", "citizens"}``).
+
+    ``data`` is the decoded JSON object the probe prints
+    (``{"ok": True, "probe": "job_claim", ...}``) or a JSON
+    string holding one. An empty ``gather`` list is valid (no
+    GatherPlants jobs queued); an empty ``by_type`` list is valid
+    (no jobs at all). ``ok: False`` or any malformed shape raises
+    ValueError/TypeError loudly — a half-read claim census is
+    never presented as whole. (Pattern mirrors
+    ``valuation.parse_item_values_probe``.)
+
+    Normalisation: a missing ``worker`` on a gather job reads as
+    None (unclaimed — the Lua encoder omits nil fields, so an
+    unclaimed job carries no ``worker`` key at all); ``claimed``
+    never exceeds ``total`` per type; a citizen's missing
+    ``job`` reads as None (idle).
+    """
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"job-claim probe is not valid JSON: "
+                             f"{exc}") from exc
+    if not isinstance(data, dict):
+        raise TypeError("job-claim probe must be a JSON object, got "
+                        f"{type(data).__name__}")
+    if data.get("ok") is not True:
+        raise ValueError("job-claim probe failed: "
+                         f"{data.get('error', 'ok is not true')!r}")
+    if data.get("probe") not in (None, "job_claim"):
+        raise ValueError("job-claim probe has the wrong probe tag: "
+                         f"{data.get('probe')!r}")
+    by_type_raw = data.get("by_type")
+    if not isinstance(by_type_raw, list):
+        raise TypeError("job-claim probe by_type must be a list, got "
+                        f"{type(by_type_raw).__name__}")
+    by_type: list[dict[str, Any]] = []
+    for i, raw in enumerate(by_type_raw):
+        if not isinstance(raw, dict):
+            raise TypeError(f"job-claim by_type record {i} must be "
+                            f"an object, got {type(raw).__name__}")
+        total = _require_int(raw.get("total"), f"by_type[{i}].total")
+        claimed = _require_int(raw.get("claimed"),
+                               f"by_type[{i}].claimed")
+        if total < 0 or claimed < 0 or claimed > total:
+            raise ValueError(
+                f"by_type[{i}] has impossible counts: total={total} "
+                f"claimed={claimed}")
+        workers = raw.get("worker_ids")
+        if not isinstance(workers, list):
+            raise TypeError(f"by_type[{i}].worker_ids must be a "
+                            f"list, got {type(workers).__name__}")
+        by_type.append({
+            "type": _require_str(raw.get("type"),
+                                 f"by_type[{i}].type"),
+            "total": total, "claimed": claimed,
+            "worker_ids": [_require_int(w, f"by_type[{i}].worker_ids")
+                           for w in workers],
+        })
+    gather_raw = data.get("gather")
+    if not isinstance(gather_raw, list):
+        raise TypeError("job-claim probe gather must be a list, got "
+                        f"{type(gather_raw).__name__}")
+    gather: list[dict[str, Any]] = []
+    for i, raw in enumerate(gather_raw):
+        if not isinstance(raw, dict):
+            raise TypeError(f"job-claim gather record {i} must be "
+                            f"an object, got {type(raw).__name__}")
+        gather.append({
+            "id": _require_int(raw.get("id"), f"gather[{i}].id"),
+            "pos": _require_pos(raw.get("pos"), f"gather[{i}].pos"),
+            "suspend": _opt_bool(raw.get("suspend"),
+                                 f"gather[{i}].suspend"),
+            "worker": _opt_int(raw.get("worker"),
+                               f"gather[{i}].worker"),
+            "plant_present": _opt_bool(raw.get("plant_present"),
+                                       f"gather[{i}].plant_present"),
+            "species": _opt_str(raw.get("species"),
+                                f"gather[{i}].species"),
+            "brewable": _opt_bool(raw.get("brewable"),
+                                  f"gather[{i}].brewable"),
+            "designated": _opt_bool(raw.get("designated"),
+                                    f"gather[{i}].designated"),
+        })
+    citizens_raw = data.get("citizens")
+    if not isinstance(citizens_raw, list):
+        raise TypeError("job-claim probe citizens must be a list, "
+                        f"got {type(citizens_raw).__name__}")
+    citizens: list[dict[str, Any]] = []
+    for i, raw in enumerate(citizens_raw):
+        if not isinstance(raw, dict):
+            raise TypeError(f"job-claim citizen record {i} must be "
+                            f"an object, got {type(raw).__name__}")
+        labors = raw.get("labors")
+        if not isinstance(labors, list) or not all(
+                isinstance(l, str) for l in labors):
+            raise TypeError(f"citizens[{i}].labors must be a list "
+                            f"of strings, got {labors!r:.80}")
+        citizens.append({
+            "id": _require_int(raw.get("id"), f"citizens[{i}].id"),
+            "name": _require_str(raw.get("name"),
+                                 f"citizens[{i}].name"),
+            "job": _opt_str(raw.get("job"), f"citizens[{i}].job"),
+            "job_id": _opt_int(raw.get("job_id"),
+                               f"citizens[{i}].job_id"),
+            "idle": _require_bool(raw.get("idle"),
+                                  f"citizens[{i}].idle"),
+            "stress_category": _opt_int(raw.get("stress_category"),
+                                        f"citizens[{i}]."
+                                        "stress_category"),
+            "labors": list(labors),
+        })
+    return {"tick": _require_int(data.get("tick"), "tick"),
+            "year": _require_int(data.get("year"), "year"),
+            "by_type": by_type, "gather": gather,
+            "citizens": citizens}
+
+
+def run_job_claim_probe(client: DFHackClient,
+                        timeout: float = 30.0) -> dict[str, Any]:
+    """Run the job-claim probe (probe_job_claim.lua) and parse it.
+
+    Returns ``{"ok": True, "claim": <parsed>}`` or
+    ``{"ok": False, "error": ...}`` (never raises) when the probe
+    fails or its output is malformed. A probe failure is a collect
+    error, not a silent empty census. Mirrors
+    :func:`run_caravan_dump`; an on-demand read (diagnosis), never
+    a FAST_SECTION — the per-tick claim state comes from the
+    ``worker`` field jobs.lua already carries.
+    """
+    try:
+        code = _load_lua("probe_job_claim.lua")
+        raw = client.run_lua_json(code, timeout=timeout)
+        return {"ok": True, "claim": parse_job_claim_probe(raw)}
+    except Exception as exc:  # noqa: BLE001 - surfaced as section error
+        return {"ok": False, "error": str(exc)}
 
 
 def run_caravan_dump(client: DFHackClient,

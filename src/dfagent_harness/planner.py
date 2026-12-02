@@ -79,6 +79,21 @@ FOOD_CRITICAL = 5
 #: ~2 days of brewing. Zero is rule 2's gather, not this rule's.
 KITCHEN_BUFFER = 5
 
+#: LP-26 Run B: the GatherPlants backlog caps. One designate_gather
+#: box marks ~15 shrubs; the gate (below) drops every new
+#: designate_gather while GATHER_BACKLOG_CAP or more GatherPlants
+#: jobs are already queued — the queue must drain before more work
+#: joins it. The HERBALIST want rises from 2 to 4 while the backlog
+#: is at least GATHER_HERBALIST_BACKLOG (one full box waiting): two
+#: herbalists who also farm, cook and brew work one gather at a
+#: time, so a box-deep queue with idle dwarves standing by means
+#: more hands, not more designations. Live 2026-12-02: 220 queued
+#: GatherPlants jobs (182 of them duplicates on 13 shrubs), 2
+#: herbalists, 8 idle dwarves, 1 gather in progress.
+GATHER_BACKLOG_CAP = 20
+GATHER_HERBALIST_BACKLOG = 15
+HERBALIST_WANT_BACKLOG = 4
+
 #: Professions that cannot hold labors or offices: children and
 #: babies. LP-13, 2026-11-29 (live, decision at tick 277777): the
 #: miner rule toggled MINE on Kikrost, a baby — the exclusion only
@@ -1016,8 +1031,20 @@ def decide(state: dict[str, Any],
         # LP-11: one brewer per Still (capped at 2) — a second
         # Still brews nothing without a second brewer to work it.
         # With 1 Still the want is 1, as before.
+        # LP-26 Run B: the HERBALIST want scales with the queued
+        # GatherPlants backlog. Two herbalists who also farm, cook
+        # and brew work one gather at a time — live 2026-12-02,
+        # 220 queued jobs with 8 idle dwarves standing by while
+        # the want sat at 2 (met) and the rule stayed silent. A
+        # box-deep backlog means more hands, not more designations
+        # (the backlog gate below stops the designations). The
+        # want falls back to 2 when the queue drains; labors are
+        # never stripped, so the extra hands keep the labor.
         _still_count = len(_workshops(s, "Still"))
-        _labor_wants = (("HERBALIST", 2, None),
+        _herbalist_want = (HERBALIST_WANT_BACKLOG
+                           if _count_jobs(s, "GatherPlants")
+                           >= GATHER_HERBALIST_BACKLOG else 2)
+        _labor_wants = (("HERBALIST", _herbalist_want, None),
                         ("PLANT", 2, None),
                         ("BREWER", min(2, _still_count), "Still"),
                         ("COOK", 1, "Kitchen"))
@@ -2480,6 +2507,28 @@ def decide(state: dict[str, Any],
                 _citizens_present, s["jobs"], s["buildings"]):
             decisions = [d for d in decisions
                          if d.action != "designate_gather"]
+
+    # -- LP-26 Run B gather backlog gate -------------------------
+    # The VG-35 gate stops gather only while a construction is
+    # pending on a one-dwarf fort. The Run B stall was the wider
+    # shape: the box derivation re-marked the same shrubs because
+    # the game clears a gather designation when the job spawns
+    # (12 designations of one box, 182 duplicate jobs on 13
+    # shrubs, 220 GatherPlants queued while 2 herbalists worked
+    # one at a time). The box fix (daemon _derive_gather_box
+    # excludes jobbed shrubs) stops the re-marking; this gate is
+    # the backstop for when jobs data is present but a box is
+    # still derived (fresh shrubs elsewhere): while a backlog at
+    # or above GATHER_BACKLOG_CAP is queued, no new
+    # designate_gather goes out from any rule — the queue drains
+    # before more work joins it. queue_job brew/cook are NOT
+    # gated (bounded supply, same as VG-35). Model-initiated
+    # gathers (the daemon's model path, not decide()) are outside
+    # this gate, as with VG-35. A missing jobs section counts 0
+    # and the gate stays open (fail open toward gathering).
+    if _count_jobs(s, "GatherPlants") >= GATHER_BACKLOG_CAP:
+        decisions = [d for d in decisions
+                     if d.action != "designate_gather"]
 
     # Throughput step B: sort by (effective priority, domain
     # rank). Aging reads the Planner's first-seen map (step E's

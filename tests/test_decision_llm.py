@@ -8,6 +8,8 @@ budget / breaker / provider-chain behaviour is pinned with a
 fake clock and fake UTC time.
 """
 
+import contextlib
+import io
 import json
 import sqlite3
 import sys
@@ -840,6 +842,163 @@ class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
         attempt = decider.decide(SNAPSHOT, tick=3)
         self.assertEqual(attempt.decider, "llm:qwen3.6-35b")
         self.assertEqual(decider._transport_failures, 0)
+
+
+class TestModelCallTiming(unittest.TestCase):
+    """Per-call timing: every model-call attempt records a
+    ``model_call_timing`` journal event (JSON detail) and a
+    daemon log line — provider, kind, leg, wall timestamps,
+    duration, outcome — so the live p90 is measurable from the
+    journal. Timing never raises and never changes the §2.5
+    contract: a failed call still records its timing."""
+
+    def _timings(self, journal):
+        return [json.loads(e["detail"])
+                for e in journal.kinds("model_call_timing")]
+
+    def test_successful_call_records_timing(self):
+        journal = FakeJournal()
+        clock = FakeClock()
+
+        def behaviour(provider, messages, timeout):
+            clock.advance(2.5)
+            return _reply(_action(
+                "queue_job",
+                kwargs={"building_id": 3, "job": "brew"},
+                priority=2, domain="needs", goal_key="drink:brew"))
+
+        transport = FakeTransport(behaviour)
+        decider = _decider(journal, transport, clock)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            attempt = decider.decide(SNAPSHOT, tick=1000)
+        self.assertEqual(attempt.decider, "llm:qwen3.6-35b")
+        timings = self._timings(journal)
+        self.assertEqual(len(timings), 1)
+        event = timings[0]
+        self.assertEqual(event["provider"], "freeinference")
+        self.assertEqual(event["model"], "qwen3.6-35b")
+        self.assertEqual(event["kind"], "first")
+        self.assertEqual(event["leg"], "primary")
+        self.assertEqual(event["outcome"], "ok")
+        self.assertEqual(event["duration_ms"], 2500)
+        self.assertEqual(event["timeout_s"], 10.0)
+        self.assertIn("started_at", event)
+        self.assertIn("ended_at", event)
+        # The journal event carries the tick, and the same
+        # record is a daemon log line.
+        self.assertEqual(
+            journal.kinds("model_call_timing")[0]["tick"], 1000)
+        self.assertIn("model_call_timing", out.getvalue())
+        self.assertIn('"duration_ms": 2500', out.getvalue())
+
+    def test_timed_out_call_still_records_timing(self):
+        journal = FakeJournal()
+        clock = FakeClock()
+
+        def behaviour(provider, messages, timeout):
+            clock.advance(10.0)
+            raise ModelCallError("timeout", "transport",
+                                 "timed out")
+
+        transport = FakeTransport(behaviour)
+        decider = _decider(journal, transport, clock)
+        attempt = decider.decide(SNAPSHOT, tick=7)
+        self.assertEqual(attempt.fallback_reason, "timeout")
+        timings = self._timings(journal)
+        self.assertEqual(len(timings), 1)
+        self.assertEqual(timings[0]["outcome"], "timeout")
+        self.assertEqual(timings[0]["duration_ms"], 10000)
+        self.assertEqual(timings[0]["kind"], "first")
+        self.assertEqual(timings[0]["leg"], "primary")
+        self.assertEqual(len(journal.kinds("model_failure")), 1)
+
+    def test_parse_retry_records_each_call(self):
+        journal = FakeJournal()
+        clock = FakeClock()
+        calls = {"n": 0}
+
+        def behaviour(provider, messages, timeout):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                clock.advance(1.0)
+                return "not json at all"
+            clock.advance(2.0)
+            return _reply()
+
+        transport = FakeTransport(behaviour)
+        decider = _decider(journal, transport, clock)
+        attempt = decider.decide(SNAPSHOT, tick=9)
+        self.assertEqual(attempt.decider, "llm:qwen3.6-35b")
+        timings = self._timings(journal)
+        self.assertEqual(len(timings), 2)
+        self.assertEqual(
+            [(t["kind"], t["outcome"], t["duration_ms"])
+             for t in timings],
+            [("first", "parse_failure", 1000),
+             ("parse_retry", "ok", 2000)])
+        self.assertTrue(all(t["leg"] == "primary"
+                            for t in timings))
+
+    def test_provider_fallback_leg_records_its_own_timing(self):
+        journal = FakeJournal()
+        clock = FakeClock()
+        utcnow = FakeUtcnow(datetime(2026, 12, 2, 12, 0,
+                                     tzinfo=timezone.utc))
+
+        def behaviour(provider, messages, timeout):
+            if provider.name == "freeinference":
+                clock.advance(0.5)
+                raise ModelCallError(
+                    "http_429", "rate_limited",
+                    "allowance exhausted")
+            clock.advance(3.0)
+            return _reply()
+
+        transport = FakeTransport(behaviour)
+        decider = _decider(journal, transport, clock,
+                           utcnow=utcnow)
+        attempt = decider.decide(SNAPSHOT, tick=11)
+        self.assertEqual(attempt.decider,
+                         "llm:deepseek-v4.1-flash-1017")
+        timings = self._timings(journal)
+        self.assertEqual(len(timings), 2)
+        self.assertEqual(
+            [(t["provider"], t["kind"], t["leg"], t["outcome"],
+              t["duration_ms"]) for t in timings],
+            [("freeinference", "first", "primary", "http_429",
+              500),
+             ("freepi", "fallback", "fallback", "ok", 3000)])
+
+    def test_timing_never_raises_when_journal_fails(self):
+        class BreakingJournal(FakeJournal):
+            def log_event(self, kind, detail="", tick=None):
+                raise RuntimeError("journal down")
+
+        clock = FakeClock()
+        transport = FakeTransport(
+            ModelCallError("timeout", "transport", "timed out"))
+        decider = _decider(BreakingJournal(), transport, clock)
+        attempt = decider.decide(SNAPSHOT, tick=3)
+        self.assertEqual(attempt.fallback_reason, "timeout")
+
+    def test_unexpected_transport_error_records_truthful_outcome(self):
+        journal = FakeJournal()
+        clock = FakeClock()
+
+        def behaviour(provider, messages, timeout):
+            clock.advance(0.25)
+            raise RuntimeError("boom")
+
+        transport = FakeTransport(behaviour)
+        decider = _decider(journal, transport, clock)
+        with self.assertRaises(RuntimeError):
+            decider.decide(SNAPSHOT, tick=5)
+        timings = self._timings(journal)
+        self.assertEqual(len(timings), 1)
+        self.assertEqual(timings[0]["outcome"],
+                         "error:RuntimeError")
+        self.assertEqual(timings[0]["duration_ms"], 250)
 
 
 class TestJournalDeciderSchema(unittest.TestCase):

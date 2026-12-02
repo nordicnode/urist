@@ -12,6 +12,11 @@ needs that used to live in ``scripts/m1_driver.py``:
   plus the live-play addendum below,
 - :func:`compact_catalog_text` (the driver's catalog compaction),
 - :class:`ModelDecider`: the §2.5 budget / breaker / provider chain.
+  Every model-call attempt is timed (provider, kind, leg, wall
+  timestamps, duration, outcome) as a daemon log line and a
+  ``model_call_timing`` journal event, so the live p90 is
+  measurable from the journal — timing never raises and never
+  changes the fallback contract.
 
 Budget (design §2.5, enforced here, never by the clients' retry
 policy): 15 s total per tick, first call 10 s, one parse retry at
@@ -378,6 +383,17 @@ class ModelCallError(Exception):
         self.detail = detail
 
 
+class _ParseFailure(ValueError):
+    """A model reply that failed to parse, carrying the raw text
+    so the caller can re-prompt with it (the parse-retry leg).
+    Raised by :meth:`ModelDecider._call_and_parse` only."""
+
+    def __init__(self, exc: ValueError, text: str) -> None:
+        super().__init__(str(exc))
+        self.parse_exc = exc
+        self.text = text
+
+
 @dataclass(frozen=True)
 class _Provider:
     """One leg of the provider chain (design §2.4). Providers are
@@ -613,38 +629,120 @@ class ModelDecider:
 
     # -- one provider attempt ----------------------------------------
 
+    def _record_timing(self, provider: _Provider, kind: str,
+                       leg: str, started: float,
+                       started_at: datetime, outcome: str,
+                       timeout: float, tick: Any) -> None:
+        """Record one timed model call: a daemon log line and a
+        ``model_call_timing`` journal event (JSON detail, so a
+        p90 over durations can be computed from the journal
+        later). Timing never raises — a failed call still records
+        its timing, and a journal failure never kills the tick."""
+        try:
+            ended = self._clock()
+            duration_ms = max(
+                0, int(round((ended - started) * 1000)))
+            detail = json.dumps({
+                "provider": provider.name,
+                "model": provider.model,
+                "kind": kind,
+                "leg": leg,
+                "started_at": started_at.isoformat(),
+                "ended_at": self._utcnow().isoformat(),
+                "duration_ms": duration_ms,
+                "timeout_s": timeout,
+                "outcome": outcome,
+            }, sort_keys=True)
+            print(f"dfh model_call_timing: {detail}", flush=True)
+            self._log_event("model_call_timing", detail, tick)
+        except Exception:  # noqa: BLE001 - timing never raises
+            pass
+
+    def _call_and_parse(
+            self, provider: _Provider, messages: list[dict],
+            timeout: float, kind: str, leg: str,
+            tick: Any) -> tuple[tuple[str, list[dict]], str]:
+        """One timed transport call plus its parse: returns
+        ((reasoning, actions), raw text). Records a timing event
+        for the call whatever happens — outcome ``ok`` when the
+        reply parsed, the :class:`ModelCallError` error class
+        when the transport failed, ``parse_failure`` when the
+        reply did not parse. Transport failures propagate as
+        ModelCallError; parse failures as _ParseFailure."""
+        started = self._clock()
+        started_at = self._utcnow()
+        outcome = "ok"
+        try:
+            try:
+                text = self._transport(provider, messages,
+                                       timeout)
+            except ModelCallError as exc:
+                outcome = exc.error_class
+                raise
+            except Exception as exc:
+                # Out of contract (the real transport only
+                # raises ModelCallError): still record the call
+                # truthfully, then let it propagate as before.
+                outcome = f"error:{type(exc).__name__}"
+                raise
+            try:
+                parsed = parse_model_reply(text)
+            except ValueError as exc:
+                outcome = "parse_failure"
+                raise _ParseFailure(exc, text) from exc
+            return parsed, text
+        finally:
+            self._record_timing(provider, kind, leg, started,
+                                started_at, outcome, timeout,
+                                tick)
+
     def _attempt(self, provider: _Provider, messages: list[dict],
-                 deadline: float) -> tuple[str, list[dict]]:
+                 deadline: float, tick: Any = None,
+                 leg: str = "primary"
+                 ) -> tuple[str, list[dict]]:
         """One provider attempt: first call + at most one parse
         retry (only on a malformed reply), sharing the deadline.
         Returns (reasoning, parsed actions). Raises
         ModelCallError on any failure — transport, auth, or a
-        second parse failure."""
+        second parse failure. ``leg`` is ``primary`` for the
+        first provider in the chain and ``fallback`` for the
+        provider-switch leg, so each leg's calls are timed under
+        their own kind (``first`` / ``parse_retry`` on the
+        primary leg, ``fallback`` / ``fallback_parse_retry``
+        on the switch leg)."""
         now = self._clock()
         first_timeout = min(self.FIRST_CALL_TIMEOUT_S,
                             max(0.5, deadline - now))
-        text = self._transport(provider, messages, first_timeout)
+        first_kind = "first" if leg == "primary" else "fallback"
+        retry_kind = ("parse_retry" if leg == "primary"
+                      else "fallback_parse_retry")
         try:
-            return parse_model_reply(text)
-        except ValueError as exc:
+            parsed, text = self._call_and_parse(
+                provider, messages, first_timeout, first_kind,
+                leg, tick)
+            return parsed
+        except _ParseFailure as exc:
             remaining = deadline - self._clock()
             if remaining <= 0.5:
                 raise ModelCallError("parse_failure", "model",
-                                     str(exc)[:200]) from exc
+                                     str(exc.parse_exc)[:200]
+                                     ) from exc
             retry_timeout = min(self.PARSE_RETRY_TIMEOUT_S, remaining)
             retry_messages = messages + [
-                {"role": "assistant", "content": text},
+                {"role": "assistant", "content": exc.text},
                 {"role": "user",
                  "content": _PARSE_RETRY_PROMPT.format(
-                     error=str(exc)[:300])},
+                     error=str(exc.parse_exc)[:300])},
             ]
-            text2 = self._transport(provider, retry_messages,
-                                    retry_timeout)
             try:
-                return parse_model_reply(text2)
-            except ValueError as exc2:
+                parsed, _text2 = self._call_and_parse(
+                    provider, retry_messages, retry_timeout,
+                    retry_kind, leg, tick)
+                return parsed
+            except _ParseFailure as exc2:
                 raise ModelCallError("parse_failure", "model",
-                                     str(exc2)[:200]) from exc2
+                                     str(exc2.parse_exc)[:200]
+                                     ) from exc2
 
     # -- failure bookkeeping -----------------------------------------
 
@@ -984,7 +1082,8 @@ class ModelDecider:
         provider = self._primary_provider()
         try:
             _reasoning, actions = self._attempt(
-                provider, messages, deadline)
+                provider, messages, deadline, tick=tick,
+                leg="primary")
         except ModelCallError as exc:
             if (exc.breaker == "rate_limited"
                     and provider.name == "freeinference"):
@@ -996,7 +1095,8 @@ class ModelDecider:
                         >= self.MIN_SWITCH_REMAINING_S:
                     try:
                         _reasoning, actions = self._attempt(
-                            FREEPI_PROVIDER, messages, deadline)
+                            FREEPI_PROVIDER, messages, deadline,
+                            tick=tick, leg="fallback")
                         provider = FREEPI_PROVIDER
                     except ModelCallError as exc2:
                         return self._fail(exc2, tick)

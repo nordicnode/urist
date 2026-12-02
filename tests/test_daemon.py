@@ -3339,6 +3339,112 @@ class RecordSnapshotHistoryEventsTests(unittest.TestCase):
             self.assertIsNone(asm.call_args.kwargs["events"])
 
 
+class RecordSnapshotStuckTests(unittest.TestCase):
+    """Stuck-job visibility (2026-12-02): _record_snapshot
+    passes the diagnoser's currently-stuck jobs into
+    assemble() — the Stuck jobs section was dead in production
+    because no caller passed them, so the model kept
+    re-designating the same gather box (S1 decisions 596/599/
+    604/606) while 239 GatherPlants sat unassigned. Same
+    previous-tick convention as the Work queue and Blocked:
+    the snapshot is recorded BEFORE _diagnose_suspended_jobs
+    runs, so the stuck set is the previous tick's. A
+    diagnoser failure degrades to the unavailable section,
+    never to a dead tick."""
+
+    HERBALISTS = ("Fikod Bâsenlorbam", "Domas Sarveshvucar",
+                  "Rigòth Etesdeduk")
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def _state(self, tick):
+        citizens = []
+        for i, name in enumerate(self.HERBALISTS):
+            citizens.append({
+                "id": 100 + i, "name": name,
+                "profession": "Herbalist", "sex": "female",
+                "age": 40, "pos": [97, 97, 175], "idle": True,
+                "job": None, "mood": None,
+                "stress": {"level": 0, "category": 3},
+                "counters": {"hunger": 1000, "thirst": 1000,
+                             "sleepiness": 1000},
+                "needs": [], "skills": [], "labors": ["HERBALIST"],
+                "wounds": []})
+        return {"status": {"year_tick": tick, "year": 125,
+                           "season": 0, "fort_name": "Test",
+                           "population": 3},
+                "units": {"citizens": citizens},
+                "buildings": {"list": []},
+                "jobs": {"list": [
+                    {"type": "GatherPlants", "id": job_id,
+                     "pos": [70, 70, 55]}
+                    for job_id in range(3300, 3306)],
+                    "manager_orders": []}}
+
+    def _snap(self):
+        return {"text": "", "sections": {}, "tokens": 0,
+                "wire_tokens": 0, "tick": 1000, "cuts": [],
+                "suggestion": "", "cost": {}}
+
+    def test_tick_snapshot_passes_stuck_jobs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = None
+            daemon.poller = None
+            daemon.planner = None
+            # Live-grounded ticks: jobs 3300-3305 first seen
+            # tick 138205, flagged tick 148119 at 9914 ticks
+            # pending with three herbalists idle.
+            daemon._suspended_jobs.observe(self._state(138205))
+            daemon._suspended_jobs.observe(self._state(148119))
+            try:
+                with mock.patch(
+                        "dfagent_harness.assembler.assemble",
+                        return_value=self._snap()) as asm, \
+                        mock.patch(
+                            "dfagent_harness.assembler."
+                            "sample_daily_days",
+                            return_value=[]):
+                    daemon._record_snapshot(self._state(148119))
+            finally:
+                daemon.journal.close()
+                daemon.store.close()
+            stuck = asm.call_args.kwargs["stuck"]
+            self.assertEqual(len(stuck), 6)
+            self.assertTrue(all(d["cause"] == "not_taken"
+                                for d in stuck))
+            self.assertTrue(all(d["pending_ticks"] == 9914
+                                for d in stuck))
+            self.assertEqual(
+                sorted(d["job_id"] for d in stuck),
+                [3300, 3301, 3302, 3303, 3304, 3305])
+
+    def test_diagnoser_failure_leaves_unavailable_section(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = None
+            daemon.poller = None
+            daemon.planner = None
+            daemon._suspended_jobs = mock.Mock()
+            daemon._suspended_jobs.stuck_now.side_effect = \
+                Exception("diagnoser down")
+            try:
+                with mock.patch(
+                        "dfagent_harness.assembler.assemble",
+                        return_value=self._snap()) as asm, \
+                        mock.patch(
+                            "dfagent_harness.assembler."
+                            "sample_daily_days",
+                            return_value=[]):
+                    daemon._record_snapshot(self._state(148119))
+            finally:
+                daemon.journal.close()
+                daemon.store.close()
+            self.assertIsNone(asm.call_args.kwargs["stuck"])
+
+
 class DiaryCatchUpWiringTests(unittest.TestCase):
     """LP-8 wiring: _record_snapshot loops over every ended day
     from sample_daily_days (oldest first), deriving each day's

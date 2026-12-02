@@ -2861,6 +2861,22 @@ class Daemon:
                 blocked = self.planner.blocked_goals()
             except Exception:  # noqa: BLE001 - no backoff
                 blocked = None
+        # Stuck-job visibility (2026-12-02): the diagnoser's
+        # currently-stuck jobs ride the snapshot as the Stuck
+        # jobs section — the model kept re-designating the same
+        # gather box (S1 decisions 596/599/604/606) believing
+        # the GatherPlants jobs were working, because it could
+        # not see job_stuck. Same previous-tick convention as
+        # the Work queue and Blocked: the snapshot is recorded
+        # BEFORE _diagnose_suspended_jobs runs below, so this
+        # is the previous tick's stuck set. A missing diagnoser
+        # means no diagnosis has been made and the section
+        # renders unavailable, never a failed tick.
+        stuck = None
+        try:
+            stuck = self._suspended_jobs.stuck_now()
+        except Exception:  # noqa: BLE001 - no diagnosis
+            stuck = None
         # LP-13: ghosts for the snapshot's attention items. Live
         # observation first (find_ghosts, needs the D1 profession
         # read); when it sees nothing, fall back to recent report
@@ -2947,6 +2963,7 @@ class Daemon:
                             placement=self._placement_cache,
                             sites=self._sites_cache,
                             dig_site=self._dig_site,
+                            stuck=stuck,
                             live=True)
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",

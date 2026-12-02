@@ -58,7 +58,8 @@ __all__ = [
     "MAX_WORK_QUEUE_ITEMS",
     "MAX_REPORTS", "MAX_EVENTS", "MAX_AREAS", "MAX_HISTORY",
     "MAX_OTHER_BUILDINGS", "MAX_QUEUED_BUILDINGS",
-    "MAX_BLOCKED_ENTRIES",
+    "MAX_BLOCKED_ENTRIES", "MAX_STUCK_TYPES",
+    "MAX_STUCK_IDLE_NAMES",
 ]
 
 # Token budgets (research doc §6).
@@ -103,6 +104,14 @@ MAX_QUEUED_BUILDINGS = 6
 # Blocked goals named per entry in the Blocked section — the
 # section must not grow with the planner's failure memory.
 MAX_BLOCKED_ENTRIES = 5
+# Stuck job types named per entry in the Stuck jobs section —
+# the section must not grow with the stuck-job count (S1
+# 2026-12-02: 239 GatherPlants stuck at once).
+MAX_STUCK_TYPES = 5
+# Idle labor holders named per stuck type — the names are the
+# evidence the jobs are unreachable, not unstaffed; more than
+# three adds nothing.
+MAX_STUCK_IDLE_NAMES = 3
 
 # Sections that are never cut, in any order.
 NEVER_CUT = ("attention", "header", "status", "suggestion")
@@ -1163,6 +1172,103 @@ def _blocked(blocked: Optional[list[dict[str, Any]]],
             f"{len(rows)} blocked")
 
 
+def _stuck_pending(entry: dict[str, Any]) -> int:
+    """A stuck-job diagnosis's pending ticks, or 0 when it
+    carries none (a malformed or hand-built row ages from now,
+    never from a negative or string age)."""
+    pending = entry.get("pending_ticks")
+    if isinstance(pending, int) and not isinstance(pending, bool) \
+            and pending >= 0:
+        return pending
+    return 0
+
+
+def _stuck_jobs(stuck: Optional[list[dict[str, Any]]],
+                state: dict[str, Any]) -> tuple[str, str]:
+    """The stuck jobs, for the snapshot (stuck-job visibility,
+    2026-12-02): the jobs the diagnoser says no dwarf has taken
+    past the stuck threshold, grouped by type with count, oldest
+    age, cause, and the idle labor that could work them. ``stuck``
+    is SuspendedJobDiagnoser.stuck_now(): one diagnosis dict per
+    currently-stuck job (job_id, job_type, reaction, cause,
+    detail, pending_ticks — see suspended_job.diagnose_job).
+    None means no diagnosis was on hand (unknown, not empty);
+    an empty list means nothing is stuck. The model kept
+    re-designating the same gather box (S1 decisions 596/599/
+    604/606) believing \"the existing GatherPlants jobs are
+    working\" — they were not: 239 GatherPlants sat unassigned
+    up to 9914 ticks while three herbalists stood idle, and
+    the snapshot carried no trace of it. The idle-labor clause
+    is the point: a stuck job with idle holders is unreachable,
+    not unstaffed, so re-designating the same area cannot fix
+    it. Capped at MAX_STUCK_TYPES, largest first; idle names
+    capped at MAX_STUCK_IDLE_NAMES per type. A malformed entry
+    degrades to its type (or \"?\") with no age, never a raise."""
+    if stuck is None:
+        return ("Stuck jobs: unavailable (no stuck-job diagnosis "
+                "on hand).", "unavailable")
+    rows = [e for e in stuck if isinstance(e, dict)]
+    if not rows:
+        return ("Stuck jobs: none — no job has sat unassigned "
+                "past the stuck threshold.", "0 stuck")
+    from .suspended_job import _labor_for, _labor_holders
+    by_type: dict[tuple[str, Optional[str]], list[dict[str, Any]]] = {}
+    for entry in rows:
+        job_type = entry.get("job_type")
+        job_type = job_type if isinstance(job_type, str) \
+            and job_type else "?"
+        reaction = entry.get("reaction")
+        reaction = reaction if isinstance(reaction, str) else None
+        by_type.setdefault((job_type, reaction), []).append(entry)
+    total = len(rows)
+    oldest = max((_stuck_pending(e) for e in rows), default=0)
+    lines = [f"Stuck jobs: {total} stuck across "
+             f"{len(by_type)} type(s) (oldest {oldest} ticks)."]
+    ordered = sorted(by_type.items(),
+                     key=lambda kv: (-len(kv[1]),
+                                     kv[0][0], kv[0][1] or ""))
+    for (job_type, reaction), entries in \
+            ordered[:MAX_STUCK_TYPES]:
+        label = job_type
+        if reaction:
+            label += f" / {reaction}"
+        causes = sorted({str(e.get("cause")) for e in entries
+                         if isinstance(e.get("cause"), str)})
+        cause_txt = (f" ({', '.join(causes)})" if causes else "")
+        age = max((_stuck_pending(e) for e in entries), default=0)
+        line = (f"  {label}: {len(entries)} stuck, oldest "
+                f"{age} ticks{cause_txt}")
+        labor = _labor_for({"type": job_type,
+                            "reaction": reaction})
+        if labor is not None:
+            holders = _labor_holders(labor, state)
+            idle = [h for h in holders if h.get("idle")]
+            if not holders:
+                line += (f" — no citizen has the {labor} labor "
+                         f"enabled")
+            elif idle:
+                names = ", ".join(
+                    str(h.get("name") or h.get("id"))
+                    for h in idle[:MAX_STUCK_IDLE_NAMES])
+                if len(idle) > MAX_STUCK_IDLE_NAMES:
+                    names += (f" +{len(idle) - MAX_STUCK_IDLE_NAMES} "
+                              f"more")
+                line += f" — {names} idle with {labor}"
+            else:
+                line += (f" — {len(holders)} with {labor}, "
+                         f"none idle")
+        lines.append(line + ".")
+    if len(ordered) > MAX_STUCK_TYPES:
+        rest = sum(len(entries)
+                   for _key, entries in ordered[MAX_STUCK_TYPES:])
+        lines.append(f"  ... and {len(ordered) - MAX_STUCK_TYPES} "
+                     f"more stuck type(s) ({rest} jobs).")
+    lines.append("These jobs are not running — do not re-designate "
+                 "the same area expecting them to run; re-site the "
+                 "job somewhere reachable, or unmark the area.")
+    return "\n".join(lines), f"{total} stuck"
+
+
 def _dig(dig_site: Optional[dict[str, Any]]) -> tuple[str, str]:
     """The derived dig site (decider information, 2026-12-02):
     what the harness will dig next — stage, stair, room box,
@@ -2033,6 +2139,7 @@ def assemble(state: dict[str, Any],
              ghosts: Optional[list[dict[str, Any]]] = None,
              dig_site: Optional[dict[str, Any]] = None,
              blocked: Optional[list[dict[str, Any]]] = None,
+             stuck: Optional[list[dict[str, Any]]] = None,
              live: bool = False,
              accountant: Optional[TokenAccountant] = None
              ) -> dict[str, Any]:
@@ -2065,7 +2172,16 @@ def assemble(state: dict[str, Any],
     (Planner.blocked_goals, the previous tick's — the same
     convention as History and the Work queue): the Blocked
     section lists the goals the execute loop will refuse, so
-    the model stops proposing them. ``live`` is the live-loop variant:
+    the model stops proposing them. ``stuck`` is the
+    diagnoser's currently-stuck jobs
+    (SuspendedJobDiagnoser.stuck_now, the previous tick's —
+    the same convention as History, the Work queue, and
+    Blocked: the snapshot is assembled before the daemon
+    diagnoses this tick's state): the Stuck jobs section
+    groups them by type with count, oldest age, cause, and
+    the idle labor that could work them, so the model stops
+    re-designating an area whose jobs are unreachable.
+    ``live`` is the live-loop variant:
     the suggestion names catalog actions instead of composed
     tasks and never names a query (G6) — the M1 driver keeps
     live=False.
@@ -2155,6 +2271,11 @@ def assemble(state: dict[str, Any],
     # goals in their 180s backoff, or "nothing in backoff".
     blocked_text, blocked_short = _blocked(blocked, state)
 
+    # The stuck jobs (stuck-job visibility, 2026-12-02): the
+    # diagnoser's currently-stuck jobs, or "none" when nothing
+    # is stuck.
+    stuck_text, stuck_short = _stuck_jobs(stuck, state)
+
     # The suggestion comes from the top attention item. The sites
     # (probe-verified free workshop sites, derived by the daemon)
     # give it a concrete build coordinate when it recommends a
@@ -2185,6 +2306,8 @@ def assemble(state: dict[str, Any],
                  cut=lambda: dig_text.split("\n")[0]),
         _section("jobs", jobs_text, jobs_short, 55,
                  cut=lambda: _jobs(state)[0].split("\n")[0]),
+        _section("stuck", stuck_text, stuck_short, 60,
+                 cut=lambda: stuck_text.split("\n")[0]),
         _section("blocked", blocked_text, blocked_short, 85,
                  cut=lambda: blocked_text.split("\n")[0]),
         _section("workqueue", work_queue_text, work_queue_short, 50,

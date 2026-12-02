@@ -20,6 +20,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from dfagent_harness import actions  # noqa: E402
 from dfagent_harness.daemon import (  # noqa: E402
     Daemon,
     DaemonConfig,
@@ -4966,13 +4967,17 @@ class TestDialogAdvanceNoUnpause(unittest.TestCase):
                     return_value=True), \
                     mock.patch(
                         "dfagent_harness.daemon.set_paused",
-                        side_effect=lambda c, p: sets.append(p)):
+                        side_effect=lambda c, p, send_space=True:
+                        sets.append((p, send_space))):
                 printed = self._drive_tick(daemon, "textviewer",
                                            _pending)
             self.assertIsNone(_pending.kwargs["prev_tick"])
             daemon.planner.tick.assert_not_called()
-            # The tick-end unpause ran: set_paused(False) once.
-            self.assertEqual(sets, [False])
+            # The tick-end unpause ran: set_paused(False) once,
+            # with send_space=False (VG-46 — the dismiss-pending
+            # path unpauses while the textviewer may still be
+            # held, so no Space may be sent into it).
+            self.assertEqual(sets, [(False, False)])
             self.assertIn("verified next tick", printed)
             # The baseline was stored for the next tick.
             self.assertEqual(daemon._dialog_tick_focus, "textviewer")
@@ -5027,6 +5032,192 @@ class TestDialogAdvanceNoUnpause(unittest.TestCase):
             self._drive_tick(daemon, "dwarfmode/Default", advance_mock)
             advance_mock.assert_not_called()
             self.assertIsNone(daemon._dialog_tick_value)
+            self._close(daemon)
+
+
+class _VG46Bool:
+    """Minimal SingleBool stand-in for the VG-46 stub client."""
+
+    def __init__(self, value):
+        self.Value = value
+
+
+class _VG46PauseToggleClient:
+    """Stub DFHackClient where SetPauseState never sticks and one
+    Space keypress toggles the pause flag (the real game's
+    behaviour). A reintroduced Space would make the flag stick,
+    so the no-Space test would fail on its _Fail assertion as
+    well as on the PassKeyboardEvent count — never silently pass."""
+
+    def __init__(self, paused=True):
+        self.paused = paused
+        self.calls = []
+        self._space_sent = False
+
+    def call(self, method, msg, output_cls=None, **kwargs):
+        self.calls.append(method)
+        if method == "GetPauseState":
+            return _VG46Bool(self.paused), ""
+        if method == "SetPauseState":
+            return None, ""
+        if method == "PassKeyboardEvent":
+            if not self._space_sent:
+                self._space_sent = True
+                self.paused = not self.paused
+            return None, ""
+        raise AssertionError(f"unexpected RPC {method!r}")
+
+
+class TestUnpauseAtTickEndNoSpace(unittest.TestCase):
+    """VG-46: _unpause_at_tick_end never sends Space.
+
+    The tick-end unpause runs after the dialog advance returns,
+    while a textviewer can still be held (dismiss-pending) or a
+    fresh announcement can have arrived — a force-pause textviewer
+    is exactly where SetPauseState(False) is known not to stick.
+    It passes send_space=False (VG-42 shape), so a refused
+    unpause reaches the LP-17 detector as a clean refusal: counted
+    below threshold, captured + dismissed at threshold, and the
+    exception still propagates when the resolve does not clear
+    it — with no keypress sent into the modal first."""
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(df_dir=str(Path(tmp) / "df")),
+                        state_dir=Path(tmp))
+        daemon.client = mock.Mock()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def test_unpause_passes_send_space_false(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            recorded = []
+
+            def fake_set(client, paused, send_space=True):
+                recorded.append((paused, send_space))
+
+            with mock.patch("dfagent_harness.daemon.get_paused",
+                            return_value=True), \
+                mock.patch("dfagent_harness.daemon.set_paused",
+                           side_effect=fake_set):
+                daemon._unpause_at_tick_end()
+            self.assertEqual(recorded, [(False, False)])
+            self.assertEqual(daemon._popup_detector.counter.count, 0)
+            self._close(daemon)
+
+    def test_unpause_skipped_when_already_running(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            with mock.patch("dfagent_harness.daemon.get_paused",
+                            return_value=False), \
+                mock.patch("dfagent_harness.daemon.set_paused") \
+                    as fake_set:
+                daemon._unpause_at_tick_end()
+            fake_set.assert_not_called()
+            self.assertEqual(daemon._popup_detector.counter.count, 0)
+            self._close(daemon)
+
+    def test_loop_paused_never_touches_pause(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._loop_paused = True
+            with mock.patch("dfagent_harness.daemon.get_paused",
+                            side_effect=AssertionError(
+                                "loop-paused tick must not read pause")), \
+                mock.patch("dfagent_harness.daemon.set_paused") \
+                    as fake_set:
+                daemon._unpause_at_tick_end()
+            fake_set.assert_not_called()
+            self._close(daemon)
+
+    def test_refused_unpause_counts_and_propagates_below_threshold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            fail = actions._Fail("verification",
+                                 "pause flag did not stick")
+            with mock.patch("dfagent_harness.daemon.get_paused",
+                            return_value=True), \
+                mock.patch("dfagent_harness.daemon.set_paused",
+                           side_effect=fail), \
+                mock.patch.object(
+                    daemon, "_resolve_announcement_popup") as resolve:
+                with self.assertRaises(actions._Fail):
+                    daemon._unpause_at_tick_end()
+            resolve.assert_not_called()
+            self.assertEqual(daemon._popup_detector.counter.count, 1)
+            self._close(daemon)
+
+    def test_refused_unpause_at_threshold_resolves_and_returns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._popup_detector.counter.count = 2
+            fail = actions._Fail("verification",
+                                 "pause flag did not stick")
+            with mock.patch("dfagent_harness.daemon.get_paused",
+                            return_value=True), \
+                mock.patch("dfagent_harness.daemon.set_paused",
+                           side_effect=fail), \
+                mock.patch.object(
+                    daemon, "_resolve_announcement_popup",
+                    return_value=True) as resolve:
+                daemon._unpause_at_tick_end()
+            resolve.assert_called_once_with()
+            self.assertEqual(daemon._popup_detector.counter.count, 3)
+            self._close(daemon)
+
+    def test_refused_unpause_at_threshold_unresolved_propagates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._popup_detector.counter.count = 2
+            fail = actions._Fail("verification",
+                                 "pause flag did not stick")
+            with mock.patch("dfagent_harness.daemon.get_paused",
+                            return_value=True), \
+                mock.patch("dfagent_harness.daemon.set_paused",
+                           side_effect=fail), \
+                mock.patch.object(
+                    daemon, "_resolve_announcement_popup",
+                    return_value=False) as resolve:
+                with self.assertRaises(actions._Fail):
+                    daemon._unpause_at_tick_end()
+            resolve.assert_called_once_with()
+            self.assertEqual(daemon._popup_detector.counter.count, 3)
+            self._close(daemon)
+
+    def test_success_resets_counter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._popup_detector.counter.count = 2
+            with mock.patch("dfagent_harness.daemon.get_paused",
+                            return_value=True), \
+                mock.patch("dfagent_harness.daemon.set_paused",
+                           return_value=False):
+                daemon._unpause_at_tick_end()
+            self.assertEqual(daemon._popup_detector.counter.count, 0)
+            self._close(daemon)
+
+    def test_refused_unpause_sends_no_space_with_real_set_paused(self):
+        # REAL set_paused against the toggle stub: the flag will
+        # not stick and one Space would toggle it — but the
+        # tick-end unpause passes send_space=False, so the LP-17
+        # detector counts a clean refusal and no keypress is sent.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            client = _VG46PauseToggleClient(paused=True)
+            daemon.client = client
+            before = actions.space_fallback_count()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with self.assertRaises(actions._Fail) as caught:
+                    daemon._unpause_at_tick_end()
+            self.assertIn("did not stick", str(caught.exception))
+            self.assertEqual(actions.space_fallback_count(), before)
+            self.assertEqual(client.calls.count("PassKeyboardEvent"),
+                             0)
+            self.assertEqual(daemon._popup_detector.counter.count, 1)
             self._close(daemon)
 
 

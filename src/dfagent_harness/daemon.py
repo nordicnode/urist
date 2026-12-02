@@ -1383,13 +1383,27 @@ class Daemon:
         a fresh threat read — as the old in-dismiss unpause did —
         because the tick was skipped before the collect that
         would have read one.
+
+        VG-46: the unpause passes ``send_space=False`` (VG-42
+        shape). A force-pause textviewer is exactly where
+        SetPauseState(False) is known not to stick, and this runs
+        after the advance returns — while a textviewer can still
+        be held or a fresh announcement can have arrived — so the
+        default would send Space into the modal before the LP-17
+        refused-unpause path can count/capture it. A flag that
+        does not stick fails loudly here instead, and the LP-17
+        detector sees a clean refusal. The known post-reload
+        flake (at most two stuck unpauses in a row) now surfaces
+        as counted failures rather than being Space-absorbed —
+        still below the LP-17 threshold of 3, so it cannot trip
+        the popup suspicion on its own.
         """
         if self._loop_paused:
             return
         with self.lock:
             if get_paused(self.client):
                 try:
-                    set_paused(self.client, False)
+                    set_paused(self.client, False, send_space=False)
                 except Exception:
                     # LP-17: a refused unpause may be an
                     # in-dwarfmode announcement popup (force-pause;

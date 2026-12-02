@@ -530,10 +530,12 @@ a jeweler's bench unless the facts say so.
 
 ### 4.3 The harness can see stone, but gems are invisible inside it
 
-- `stocks.lua` counts `stone_units` as BOULDER plus ROUGH plus
-  BLOCKS units, and `stone_stacks` the same way. Rough gems are
-  inside the stone number. A fort with 142 stone and 11 rough
-  gems reports "stone 142" and the agent cannot tell.
+- `stocks.lua` counts `stone_units` as usable BOULDER plus ROUGH
+  plus BLOCKS units (construction material — `in_building` items
+  a dwarf cannot pick up — is excluded), and `stone_stacks` the
+  same way. Rough gems are inside the stone number. A fort with
+  142 stone and 11 rough gems reports "stone 142" and the agent
+  cannot tell.
 - `stocks.lua` builds a `by_material` breakdown, but only for
   DRINK, FOOD, MEAT, FISH, PLANT, SEEDS, BAR, WOOD, CLOTH, and
   THREAD item types. ROUGH, SMALLGEM, and GEM items never enter

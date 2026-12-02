@@ -275,11 +275,15 @@ class TestDfWindowId(unittest.TestCase):
                          ["xdotool", "search", "--onlyvisible",
                           "--class", "Dwarf_Fortress"])
 
-    def test_fallback_finds_classless_game_window(self):
-        # The :98/scratch shape (verified live 2026-12-02): the
-        # class search finds nothing — the game window 935 has no
-        # WM_CLASS — and the fallback must pick it (1024x768)
-        # over the 1x1 helper 2097154, never the helper.
+    def test_fallback_never_returns_root_window(self):
+        # The :98/scratch shape, corrected 2026-12-02: window 935
+        # is NOT a classless game window, it is the X root window
+        # (verified via python3-xlib: parent 0, no WM_CLASS, no
+        # WM_NAME, only StructureNotifyMask). --onlyvisible lists
+        # it, it fills the 1024x768 screen, and keys sent to it
+        # are silently lost — the game never sees them. The root
+        # has no owning process, so the fallback must skip it and
+        # return None rather than a window id keys go nowhere on.
         import subprocess
         import unittest.mock as mock
 
@@ -298,6 +302,10 @@ class TestDfWindowId(unittest.TestCase):
                 self.assertEqual(argv[-1], ".*")
                 return subprocess.CompletedProcess(
                     argv, 0, stdout="935\n2097154\n")
+            if argv[1] == "getwindowpid":
+                # The root window has no _NET_WM_PID.
+                return subprocess.CompletedProcess(argv, 0,
+                                                 stdout="")
             self.assertEqual(argv[1], "getwindowgeometry")
             return subprocess.CompletedProcess(
                 argv, 0, stdout=geometries[argv[-1]])
@@ -306,7 +314,43 @@ class TestDfWindowId(unittest.TestCase):
                         return_value="xdotool"), \
                 mock.patch("dfagent_harness.ui.subprocess.run",
                            fake_run):
-            self.assertEqual(df_window_id(":98"), "935")
+            self.assertIsNone(df_window_id(":98"))
+
+    def test_fallback_picks_classless_game_window_over_root(self):
+        # A real classless game window (1024x768, owned by a
+        # process) is still picked over the root window, which is
+        # the same size but has no owning process. The fallback's
+        # purpose survives; only the root is excluded.
+        import subprocess
+        import unittest.mock as mock
+
+        geometries = {
+            "935": ("WINDOW=935\nX=0\nY=0\nWIDTH=1024\n"
+                    "HEIGHT=768\nSCREEN=0\n"),
+            "200": ("WINDOW=200\nX=0\nY=0\nWIDTH=1024\n"
+                    "HEIGHT=768\nSCREEN=0\n"),
+        }
+        pids = {"935": "", "200": "2932362\n"}
+
+        def fake_run(argv, **kwargs):
+            if argv[1] == "search" and argv[-1] == "Dwarf_Fortress":
+                return subprocess.CompletedProcess(argv, 1,
+                                                 stdout="")
+            if argv[1] == "search":
+                return subprocess.CompletedProcess(
+                    argv, 0, stdout="935\n200\n")
+            if argv[1] == "getwindowpid":
+                return subprocess.CompletedProcess(
+                    argv, 0, stdout=pids[argv[-1]])
+            self.assertEqual(argv[1], "getwindowgeometry")
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=geometries[argv[-1]])
+
+        with mock.patch("dfagent_harness.ui.shutil.which",
+                        return_value="xdotool"), \
+                mock.patch("dfagent_harness.ui.subprocess.run",
+                           fake_run):
+            self.assertEqual(df_window_id(":98"), "200")
 
     def test_fallback_helpers_only_is_none(self):
         # Only helper windows visible (10x10 and 1x1): both fall
@@ -359,6 +403,9 @@ class TestDfWindowId(unittest.TestCase):
             if argv[1] == "search":
                 return subprocess.CompletedProcess(
                     argv, 0, stdout="100\n200\n")
+            if argv[1] == "getwindowpid":
+                return subprocess.CompletedProcess(argv, 0,
+                                                 stdout="1234\n")
             return subprocess.CompletedProcess(
                 argv, 0, stdout=geometries[argv[-1]])
 
@@ -387,6 +434,9 @@ class TestDfWindowId(unittest.TestCase):
             if argv[1] == "search":
                 return subprocess.CompletedProcess(
                     argv, 0, stdout="100\n200\n")
+            if argv[1] == "getwindowpid":
+                return subprocess.CompletedProcess(argv, 0,
+                                                 stdout="1234\n")
             return subprocess.CompletedProcess(
                 argv, 0, stdout=geometries[argv[-1]])
 

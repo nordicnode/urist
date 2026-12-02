@@ -214,6 +214,22 @@ def df_window_id(display: str = ":99") -> Optional[str]:
     finds both windows; --onlyvisible excludes the unmapped helper
     and leaves exactly the viewable game window.
 
+    That class search is only the first step. On the scratch fort
+    (:98) the game window carries NO WM_CLASS at all (verified
+    2026-12-02 via python3-xlib: window 935, 1024x768, viewable,
+    WM_CLASS None, WM_NAME None; the helper 2097153 is 10x10
+    unmapped with class Dwarf_Fortress, and 2097154 is 1x1
+    unviewable with no class) — so ``--class Dwarf_Fortress``
+    matches only the helper, --onlyvisible filters it out, and
+    the lookup returns None even while the game is up. When the
+    class search finds nothing, the lookup falls back to listing
+    every visible window (``--class ".*"`` matches classless
+    windows too, verified live on :98) and picking the largest
+    one at least 100x100 — the game window fills the 1024x768
+    Xvfb screen, the helpers are 10x10 and 1x1, so geometry is
+    what tells them apart. A window id is only ever a digit
+    string from xdotool's own output; anything else is ignored.
+
     xdotool is resolved from the caller's PATH (shutil.which), not
     from a hardcoded PATH: after a VM replacement apt may be locked
     and recover.sh falls back to an extracted xdotool under
@@ -228,12 +244,12 @@ def df_window_id(display: str = ":99") -> Optional[str]:
     xdotool = shutil.which("xdotool")
     if xdotool is None:
         return None
+    env = {"DISPLAY": display, "PATH": "/usr/bin:/bin"}
     try:
         out = subprocess.run(
             [xdotool, "search", "--onlyvisible", "--class",
              "Dwarf_Fortress"],
-            capture_output=True, text=True, timeout=10,
-            env={"DISPLAY": display, "PATH": "/usr/bin:/bin"},
+            capture_output=True, text=True, timeout=10, env=env,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -243,7 +259,97 @@ def df_window_id(display: str = ":99") -> Optional[str]:
     # and the newest window is the live DF. Returning the first
     # match picked the stale one and every key send failed with
     # BadWindow (observed 2026-11-28 on a desktop Xvfb).
-    return lines[-1] if lines else None
+    ids = [ln for ln in lines if ln.isdigit()]
+    if ids:
+        return ids[-1]
+    return _largest_visible_window(xdotool, display, env)
+
+
+#: Minimum game-window side for the geometry fallback in
+#: :func:`df_window_id`. The game window fills the 1024x768 Xvfb
+#: screen; the DF helper windows are 10x10 and 1x1. Anything below
+#: this cannot be the game, whatever its class or name says.
+_MIN_GAME_WINDOW_SIDE = 100
+
+
+def _parse_geometry_shell(text: str) -> Optional[tuple[int, int]]:
+    """Parse ``xdotool getwindowgeometry --shell`` output to
+    ``(width, height)``, or None when it is missing or malformed.
+
+    The output is ``KEY=value`` lines (WINDOW, X, Y, WIDTH,
+    HEIGHT, SCREEN). Only WIDTH/HEIGHT matter here; anything else
+    is ignored. A non-integer, negative, or absent WIDTH/HEIGHT
+    makes the whole result unusable — never a guessed size, since
+    a wrong size could make the fallback pick a helper window.
+    """
+    width: Optional[int] = None
+    height: Optional[int] = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("WIDTH="):
+            try:
+                width = int(line.split("=", 1)[1].strip())
+            except ValueError:
+                return None
+        elif line.startswith("HEIGHT="):
+            try:
+                height = int(line.split("=", 1)[1].strip())
+            except ValueError:
+                return None
+    if width is None or height is None:
+        return None
+    if width < 0 or height < 0:
+        return None
+    return (width, height)
+
+
+def _largest_visible_window(xdotool: str, display: str,
+                            env: dict[str, str]) -> Optional[str]:
+    """Fallback for :func:`df_window_id`: the largest visible
+    window at least 100x100, or None.
+
+    Used when the ``--class Dwarf_Fortress`` search finds nothing
+    — the scratch DF's game window has no WM_CLASS, so no class
+    query can ever match it. ``--class ".*"`` lists every visible
+    window (xdotool treats a missing class as an empty string,
+    which ``.*`` matches — verified live on :98), and each
+    candidate is measured with ``getwindowgeometry``. Helpers
+    (10x10, 1x1) fall below the minimum side and are excluded;
+    the game window (1024x768) wins on area. On an area tie the
+    later-listed window wins, mirroring the last-match rule of
+    the class search. A window whose geometry cannot be read
+    (raced away, malformed output) is skipped, never trusted.
+    """
+    try:
+        out = subprocess.run(
+            [xdotool, "search", "--onlyvisible", "--class", ".*"],
+            capture_output=True, text=True, timeout=10, env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    best: Optional[str] = None
+    best_area = 0
+    for line in out.stdout.splitlines():
+        wid = line.strip()
+        if not wid.isdigit():
+            continue
+        try:
+            geo = subprocess.run(
+                [xdotool, "getwindowgeometry", "--shell", wid],
+                capture_output=True, text=True, timeout=10, env=env,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        size = _parse_geometry_shell(geo.stdout)
+        if size is None:
+            continue
+        width, height = size
+        if (width < _MIN_GAME_WINDOW_SIDE
+                or height < _MIN_GAME_WINDOW_SIDE):
+            continue
+        if width * height >= best_area:
+            best, best_area = wid, width * height
+    return best
 
 
 def _keys(wid: str, display: str, *keys: str,

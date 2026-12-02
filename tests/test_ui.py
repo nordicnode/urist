@@ -11,9 +11,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from dfagent_harness.ui import (DIALOG_KEYS, df_window_id,
-                                dismiss_dialog, fort_loaded,
-                                fort_loaded_world)
+from dfagent_harness.ui import (DIALOG_KEYS, _parse_geometry_shell,
+                                df_window_id, dismiss_dialog,
+                                fort_loaded, fort_loaded_world)
 
 
 class TestFortLoaded(unittest.TestCase):
@@ -250,6 +250,208 @@ class TestDfWindowId(unittest.TestCase):
                 mock.patch("dfagent_harness.ui.subprocess.run",
                            fake_run):
             self.assertIsNone(df_window_id(":99"))
+
+    def test_class_search_hit_never_runs_fallback(self):
+        # The :99/live shape: --class Dwarf_Fortress finds the
+        # game window, so the geometry fallback must not run at
+        # all (one xdotool call, no ".*" search, no geometry).
+        import subprocess
+        import unittest.mock as mock
+
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0,
+                                             stdout="4194312\n")
+
+        with mock.patch("dfagent_harness.ui.shutil.which",
+                        return_value="xdotool"), \
+                mock.patch("dfagent_harness.ui.subprocess.run",
+                           fake_run):
+            self.assertEqual(df_window_id(":99"), "4194312")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0],
+                         ["xdotool", "search", "--onlyvisible",
+                          "--class", "Dwarf_Fortress"])
+
+    def test_fallback_finds_classless_game_window(self):
+        # The :98/scratch shape (verified live 2026-12-02): the
+        # class search finds nothing — the game window 935 has no
+        # WM_CLASS — and the fallback must pick it (1024x768)
+        # over the 1x1 helper 2097154, never the helper.
+        import subprocess
+        import unittest.mock as mock
+
+        geometries = {
+            "935": ("WINDOW=935\nX=0\nY=0\nWIDTH=1024\n"
+                    "HEIGHT=768\nSCREEN=0\n"),
+            "2097154": ("WINDOW=2097154\nX=9\nY=9\nWIDTH=1\n"
+                        "HEIGHT=1\nSCREEN=0\n"),
+        }
+
+        def fake_run(argv, **kwargs):
+            if argv[1] == "search" and argv[-1] == "Dwarf_Fortress":
+                return subprocess.CompletedProcess(argv, 1,
+                                                 stdout="")
+            if argv[1] == "search":
+                self.assertEqual(argv[-1], ".*")
+                return subprocess.CompletedProcess(
+                    argv, 0, stdout="935\n2097154\n")
+            self.assertEqual(argv[1], "getwindowgeometry")
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=geometries[argv[-1]])
+
+        with mock.patch("dfagent_harness.ui.shutil.which",
+                        return_value="xdotool"), \
+                mock.patch("dfagent_harness.ui.subprocess.run",
+                           fake_run):
+            self.assertEqual(df_window_id(":98"), "935")
+
+    def test_fallback_helpers_only_is_none(self):
+        # Only helper windows visible (10x10 and 1x1): both fall
+        # below the 100x100 minimum, so the lookup is None rather
+        # than a helper id keys would go nowhere on.
+        import subprocess
+        import unittest.mock as mock
+
+        geometries = {
+            "2097153": ("WINDOW=2097153\nX=10\nY=10\nWIDTH=10\n"
+                        "HEIGHT=10\nSCREEN=0\n"),
+            "2097154": ("WINDOW=2097154\nX=9\nY=9\nWIDTH=1\n"
+                        "HEIGHT=1\nSCREEN=0\n"),
+        }
+
+        def fake_run(argv, **kwargs):
+            if argv[1] == "search" and argv[-1] == "Dwarf_Fortress":
+                return subprocess.CompletedProcess(argv, 1,
+                                                 stdout="")
+            if argv[1] == "search":
+                return subprocess.CompletedProcess(
+                    argv, 0, stdout="2097153\n2097154\n")
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=geometries[argv[-1]])
+
+        with mock.patch("dfagent_harness.ui.shutil.which",
+                        return_value="xdotool"), \
+                mock.patch("dfagent_harness.ui.subprocess.run",
+                           fake_run):
+            self.assertIsNone(df_window_id(":98"))
+
+    def test_fallback_picks_largest_window(self):
+        # Two windows above the minimum: the largest by area
+        # wins (the game fills the screen; anything else visible
+        # is smaller).
+        import subprocess
+        import unittest.mock as mock
+
+        geometries = {
+            "100": ("WINDOW=100\nX=0\nY=0\nWIDTH=800\n"
+                    "HEIGHT=600\nSCREEN=0\n"),
+            "200": ("WINDOW=200\nX=0\nY=0\nWIDTH=1024\n"
+                    "HEIGHT=768\nSCREEN=0\n"),
+        }
+
+        def fake_run(argv, **kwargs):
+            if argv[1] == "search" and argv[-1] == "Dwarf_Fortress":
+                return subprocess.CompletedProcess(argv, 1,
+                                                 stdout="")
+            if argv[1] == "search":
+                return subprocess.CompletedProcess(
+                    argv, 0, stdout="100\n200\n")
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=geometries[argv[-1]])
+
+        with mock.patch("dfagent_harness.ui.shutil.which",
+                        return_value="xdotool"), \
+                mock.patch("dfagent_harness.ui.subprocess.run",
+                           fake_run):
+            self.assertEqual(df_window_id(":98"), "200")
+
+    def test_fallback_skips_malformed_geometry(self):
+        # A window whose geometry output is garbage is skipped,
+        # never trusted — and the next valid window still wins.
+        import subprocess
+        import unittest.mock as mock
+
+        geometries = {
+            "100": "this is not geometry at all\n",
+            "200": ("WINDOW=200\nX=0\nY=0\nWIDTH=1024\n"
+                    "HEIGHT=768\nSCREEN=0\n"),
+        }
+
+        def fake_run(argv, **kwargs):
+            if argv[1] == "search" and argv[-1] == "Dwarf_Fortress":
+                return subprocess.CompletedProcess(argv, 1,
+                                                 stdout="")
+            if argv[1] == "search":
+                return subprocess.CompletedProcess(
+                    argv, 0, stdout="100\n200\n")
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=geometries[argv[-1]])
+
+        with mock.patch("dfagent_harness.ui.shutil.which",
+                        return_value="xdotool"), \
+                mock.patch("dfagent_harness.ui.subprocess.run",
+                           fake_run):
+            self.assertEqual(df_window_id(":98"), "200")
+
+    def test_fallback_ignores_non_numeric_ids(self):
+        # xdotool output is parsed, not trusted blindly: a junk
+        # line in either search result can never become a window
+        # id (or a geometry argument).
+        import subprocess
+        import unittest.mock as mock
+
+        def fake_run(argv, **kwargs):
+            if argv[1] == "search" and argv[-1] == "Dwarf_Fortress":
+                return subprocess.CompletedProcess(
+                    argv, 0, stdout="junk\n4194312\n")
+            if argv[1] == "search":
+                self.fail("fallback must not run on a class hit")
+            self.fail("geometry must not run on a class hit")
+
+        with mock.patch("dfagent_harness.ui.shutil.which",
+                        return_value="xdotool"), \
+                mock.patch("dfagent_harness.ui.subprocess.run",
+                           fake_run):
+            self.assertEqual(df_window_id(":99"), "4194312")
+
+
+class TestParseGeometryShell(unittest.TestCase):
+    # Malformed-input table for the getwindowgeometry --shell
+    # parser: the fallback trusts its output to choose which
+    # window gets keystrokes, so every bad shape must yield None
+    # (or the right size), never a guessed size or a crash.
+    CASES = [
+        # (input, expected)
+        ("", None),
+        ("WINDOW=935\nX=0\nY=0\nSCREEN=0\n", None),  # no size
+        ("WINDOW=935\nX=0\nY=0\nWIDTH=1024\nSCREEN=0\n",
+         None),  # no HEIGHT
+        ("WINDOW=935\nX=0\nY=0\nHEIGHT=768\nSCREEN=0\n",
+         None),  # no WIDTH
+        ("WIDTH=abc\nHEIGHT=768\n", None),  # non-integer WIDTH
+        ("WIDTH=1024\nHEIGHT=768x\n", None),  # non-integer HEIGHT
+        ("WIDTH=1024x768\nHEIGHT=768\n", None),  # glued size
+        ("WIDTH=-1\nHEIGHT=768\n", None),  # negative WIDTH
+        ("WIDTH=1024\nHEIGHT=-5\n", None),  # negative HEIGHT
+        ("WIDTH=\nHEIGHT=768\n", None),  # empty WIDTH
+        ("WIDTH=1024\nHEIGHT=768\n", (1024, 768)),  # minimal
+        ("WINDOW=935\nX=0\nY=0\nWIDTH=1024\nHEIGHT=768\n"
+         "SCREEN=0\n", (1024, 768)),  # full output
+        ("WIDTH= 1024 \nHEIGHT= 768 \n", (1024, 768)),  # padding
+        ("garbage line\nWIDTH=1024\nHEIGHT=768\nEXTRA=1\n",
+         (1024, 768)),  # junk lines ignored
+        ("WIDTH=0\nHEIGHT=0\n", (0, 0)),  # degenerate but parseable
+        ("WIDTH=1\nHEIGHT=1\n", (1, 1)),  # helper size parses
+    ]
+
+    def test_table(self):
+        for text, expected in self.CASES:
+            with self.subTest(text=text):
+                self.assertEqual(_parse_geometry_shell(text),
+                                 expected)
 
 
 if __name__ == "__main__":

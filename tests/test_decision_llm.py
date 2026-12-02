@@ -21,10 +21,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.daemon import Daemon, DaemonConfig  # noqa: E402
 from dfagent_harness.decision_llm import (  # noqa: E402
+    SYSTEM_PROMPT,
+    SYSTEM_PROMPT_KNOWLEDGE,
     ModelAttempt,
     ModelCallError,
     ModelDecider,
     compact_catalog_text,
+    live_system_prompt,
     parse_model_reply,
 )
 from dfagent_harness.decisions import _row_view  # noqa: E402
@@ -449,15 +452,147 @@ class TestModelDeciderDig(unittest.TestCase):
         self.assertEqual(
             len(journal.kinds("model_action_rejected")), 1)
 
-    def test_deep_dig_rejected(self):
-        site = {"stairs": (97, 97, 170), "surface_z": 175,
-                "deep": True}
-        attempt, journal = self._decide(self._dig_reply(), site)
-        self.assertEqual(attempt.fallback_reason,
-                         "all_actions_invalid")
-        self.assertIn("deep dig",
-                      journal.kinds("model_action_rejected")
-                      [0]["detail"])
+    # The S1 deep site, live 2026-12-02 (gap register G4: the
+    # deep dig decisions 202/205/210): deep_xy (91, 95), the dug
+    # room at z54, the deep room [88, 92, 53, 90, 98, 53]. The
+    # shallow room box is the same footprint one level up (the
+    # deep room was derived one level below it); the stair column
+    # follows the shallow-machine convention (one level above the
+    # room, inside its footprint).
+    def _deep_site(self, deep_stage, **overrides):
+        site = {"stairs": (90, 95, 55),
+                "room": [88, 92, 54, 90, 98, 54],
+                "surface_z": 175, "deep": True,
+                "deep_stage": deep_stage,
+                "deep_xy": (91, 95),
+                "deep_room": [88, 92, 53, 90, 98, 53]}
+        site.update(overrides)
+        return site
+
+    def test_deep_dig_down_stair_stage(self):
+        # G5: deep_stairs -> down-stair at deep_xy, room_z
+        # (S1 decision 202: [91, 95, 54] ok=1).
+        attempt, _j = self._decide(
+            self._dig_reply(), self._deep_site("deep_stairs"))
+        self.assertEqual(len(attempt.decisions), 1)
+        kwargs = attempt.decisions[0].kwargs
+        self.assertEqual(kwargs["box"], [91, 95, 54, 91, 95, 54])
+        self.assertEqual(kwargs["mode"], "down-stair")
+        self.assertEqual(kwargs["entrance"], [90, 95])
+        self.assertEqual(kwargs["surface_z"], 175)
+        self.assertNotIn("allow_cavern", kwargs)
+        self.assertNotIn("allow_new_entrance", kwargs)
+
+    def test_deep_dig_upstairs_stage(self):
+        # G5: deep_upstairs -> up-stair at deep_xy, room_z - 1
+        # (S1 decision 205: [91, 95, 53] ok=1).
+        attempt, _j = self._decide(
+            self._dig_reply(), self._deep_site("deep_upstairs"))
+        self.assertEqual(len(attempt.decisions), 1)
+        kwargs = attempt.decisions[0].kwargs
+        self.assertEqual(kwargs["box"], [91, 95, 53, 91, 95, 53])
+        self.assertEqual(kwargs["mode"], "up-stair")
+
+    def test_deep_dig_room_stage(self):
+        # G5: deep_room -> dig the deep_room box (S1 decision
+        # 210: [88, 92, 53, 90, 98, 53] ok=1).
+        attempt, _j = self._decide(
+            self._dig_reply(), self._deep_site("deep_room"))
+        self.assertEqual(len(attempt.decisions), 1)
+        kwargs = attempt.decisions[0].kwargs
+        self.assertEqual(kwargs["box"], [88, 92, 53, 90, 98, 53])
+        self.assertEqual(kwargs["mode"], "dig")
+        self.assertEqual(kwargs["entrance"], [90, 95])
+        self.assertEqual(kwargs["surface_z"], 175)
+
+    def test_deep_designate_dig_gets_only_box_and_mode(self):
+        # designate_dig takes only box + mode, like the shallow
+        # room stage: the rewrite must not stuff surface_z /
+        # entrance onto it.
+        reply = _reply(_action(
+            "designate_dig",
+            kwargs={"box": [1, 1, 1, 9, 9, 1], "mode": "channel"},
+            priority=5, domain="expansion", goal_key="expansion:dig"))
+        attempt, _j = self._decide(
+            reply, self._deep_site("deep_room"))
+        self.assertEqual(len(attempt.decisions), 1)
+        kwargs = attempt.decisions[0].kwargs
+        self.assertEqual(kwargs["box"], [88, 92, 53, 90, 98, 53])
+        self.assertEqual(kwargs["mode"], "dig")
+        self.assertNotIn("surface_z", kwargs)
+        self.assertNotIn("entrance", kwargs)
+
+    def test_deep_dig_malformed_site_rejected(self):
+        # Malformed-input table (AGENTS.md): every malformed
+        # deep site fails closed with a model_action_rejected
+        # event — never a blind dig.
+        missing_stage = self._deep_site("deep_stairs")
+        del missing_stage["deep_stage"]
+        cases = [
+            ("missing deep_stage", missing_stage),
+            ("unknown deep_stage",
+             self._deep_site("deep_cellars")),
+            ("deep_stage None",
+             self._deep_site(None)),
+            ("deep_xy too short",
+             self._deep_site("deep_stairs", deep_xy=(91,))),
+            ("deep_xy non-int",
+             self._deep_site("deep_stairs", deep_xy=("91", 95))),
+            ("deep_xy bool",
+             self._deep_site("deep_stairs", deep_xy=(91, True))),
+            ("deep_xy missing",
+             self._deep_site("deep_stairs", deep_xy=None)),
+            ("deep_room too short",
+             self._deep_site("deep_room",
+                             deep_room=[88, 92, 53, 90, 98])),
+            ("deep_room non-int",
+             self._deep_site("deep_room",
+                             deep_room=[88, 92, 53, 90, 98, "53"])),
+            ("deep_room bool",
+             self._deep_site("deep_room",
+                             deep_room=[88, 92, 53, 90, 98, True])),
+            ("deep_room missing",
+             self._deep_site("deep_room", deep_room=None)),
+            ("shallow room too short for a stair stage",
+             self._deep_site("deep_stairs",
+                             room=[88, 92, 54, 90, 98])),
+            ("shallow room missing for a stair stage",
+             self._deep_site("deep_upstairs", room=None)),
+        ]
+        for label, site in cases:
+            with self.subTest(label):
+                attempt, journal = self._decide(self._dig_reply(),
+                                                site)
+                self.assertEqual(attempt.fallback_reason,
+                                 "all_actions_invalid")
+                self.assertEqual(
+                    len(journal.kinds("model_action_rejected")), 1)
+
+
+class TestLiveSystemPrompt(unittest.TestCase):
+    """live_system_prompt() strips the M1-driver lines that
+    contradict the live-play addendum; the M1 prompts stay
+    byte-identical."""
+
+    def test_live_prompt_has_no_6_action_cap_or_query(self):
+        prompt = live_system_prompt()
+        self.assertNotIn("6 actions", prompt)
+        self.assertNotIn("6-action limit", prompt)
+        self.assertNotIn('use a "query" action', prompt)
+        self.assertNotIn("/v1/wiki", prompt)
+        self.assertNotIn("ask for it with a query", prompt)
+        # The addendum still carries the live rules.
+        self.assertIn("at most 2 actions", prompt)
+        self.assertIn('Do NOT use "query" actions', prompt)
+
+    def test_m1_prompts_untouched(self):
+        self.assertIn("At most 6 actions per turn", SYSTEM_PROMPT)
+        self.assertIn('use a "query" action', SYSTEM_PROMPT)
+        self.assertIn("ask for it with a query", SYSTEM_PROMPT)
+        self.assertIn("At most 6 actions per turn",
+                      SYSTEM_PROMPT_KNOWLEDGE)
+        self.assertIn('use a "query" action',
+                      SYSTEM_PROMPT_KNOWLEDGE)
 
 
 class TestModelDeciderBudgetAndBreaker(unittest.TestCase):

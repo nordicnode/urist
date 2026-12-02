@@ -24,6 +24,15 @@ local ok, err = pcall(function()
               -- tell a live job from one the game will never work.
               -- Field source: jobs.lua:31 (job.flags.suspend).
               suspend = dfh_try(function() return job.flags.suspend end, nil),
+              -- 2026-12-02 (Udibendok): the claiming worker's unit
+              -- id (nil when no dwarf has taken the job) — the
+              -- claim watch in dig_to_completion needs it to tell
+              -- an unclaimable dig job from one a miner is working.
+              -- Same source as jobs.lua: the UNIT_WORKER ref.
+              worker = dfh_try(function()
+                local w = dfhack.job.getWorker(job)
+                return w and w.id or nil
+              end, nil),
             }
           end
         end

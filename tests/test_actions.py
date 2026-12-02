@@ -194,6 +194,12 @@ class FakeGame:
         self.pending_mat = {}  # building id -> (mat_type, mat_index)
         self.process_dig_requested = False
         self.calls = []              # (helper, params) for call counting
+        # Picks probe_picks.lua reports (weapon records): tests set
+        # this to the fort's pick census (Udibendok-shaped by
+        # default: none). picks_fail makes the probe raise, for the
+        # census-unavailable path.
+        self.picks = []
+        self.picks_fail = False
 
     # -- shape of the observe sections the actions read --------------------
     def section(self, name):
@@ -313,6 +319,14 @@ class FakeGame:
                      and tuple(j["pos"]) in tiles]
             return {"ok": True, "probe": "jobs_at", "jobs": found,
                     "count": len(found)}
+        if name == "probe_picks.lua":
+            if self.picks_fail:
+                raise RuntimeError("probe failed")
+            # Mirrors the real helper: the pick census over the
+            # fort's picks (subtype 7). The fake's records are used
+            # as-is (digging.pick_census validates them).
+            return {"ok": True, "weapons": [dict(p) for p in self.picks],
+                    "miner": {}}
         if name == "probe_material.lua":
             m = self.material.get(params["item_type"],
                                   {"total": 0, "accessible": 0})
@@ -612,6 +626,7 @@ class FakeClient:
                 break
         for name in ("probe_dig.lua", "act_dig.lua", "probe_plants.lua",
                      "act_plants.lua", "probe_jobs_at.lua",
+                     "probe_picks.lua",
                      "probe_material.lua", "probe_site.lua",
                      "probe_bldg_mat.lua", "probe_crop.lua",
                      "act_kitchen.lua",
@@ -703,7 +718,7 @@ class TestDig(unittest.TestCase):
         from dfagent_harness import digging
         self.game.jobs.append(
             {"id": 5430, "type": "CarveDownwardStaircase",
-             "pos": [95, 96, 41], "suspend": False})
+             "pos": [95, 96, 41], "suspend": False, "worker": 5407})
         box = (95, 96, 41, 95, 96, 41)
         with mock.patch.object(
                 digging, "check_dig_box",
@@ -751,7 +766,7 @@ class TestDig(unittest.TestCase):
         from dfagent_harness import digging
         self.game.jobs.append(
             {"id": 5430, "type": "CarveDownwardStaircase",
-             "pos": [95, 96, 41]})
+             "pos": [95, 96, 41], "worker": 5407})
         box = (95, 96, 41, 95, 96, 41)
         with mock.patch.object(
                 digging, "check_dig_box",
@@ -768,6 +783,120 @@ class TestDig(unittest.TestCase):
         self.assertTrue(r.ok, r.reason)
         self.assertNotIn("act_dig.lua",
                          [c[0] for c in self.game.calls])
+
+    def test_dig_to_completion_unclaimed_job_fails_fast(self):
+        # 2026-12-02 (Udibendok): job 9880 sat unclaimed for 90k+
+        # ticks while the only working miner held no pick. A posted
+        # job no miner claims within the claim timeout is
+        # unclaimable, not slow: fail fast with the RECOGNIZED
+        # no-pick reason (and the pick census) instead of burning
+        # the full completion wait. The completion timeout is long
+        # on purpose (30 s) — the action must return well inside it.
+        from dfagent_harness import digging
+        self.game.jobs.append(
+            {"id": 5430, "type": "CarveDownwardStaircase",
+             "pos": [95, 96, 41], "suspend": False})
+        # Udibendok-shaped census: one forbidden pick on the
+        # ground, one unforbidden pick on the ground, one pick held
+        # by a non-citizen — and a crossbow that must not count.
+        self.game.picks = [
+            {"id": 1, "subtype": 7, "in_play": True, "forbid": True,
+             "on_ground": True, "holder_citizen": False},
+            {"id": 2, "subtype": 7, "in_play": True, "forbid": False,
+             "on_ground": True, "holder_citizen": False},
+            {"id": 3, "subtype": 7, "in_play": True, "forbid": False,
+             "on_ground": False, "holder_citizen": False},
+            {"id": 4, "subtype": 6, "in_play": True, "forbid": False,
+             "on_ground": True, "holder_citizen": False},
+        ]
+        box = (95, 96, 41, 95, 96, 41)
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(
+                    digging, "verify_dig",
+                    return_value={"complete": False,
+                                  "designations_left": 0,
+                                  "terrain_ok": False,
+                                  "reason": "still floor"}):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="down-stair",
+                            job_timeout=1.0, claim_timeout=0.5,
+                            complete_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertIn(digging.NO_PICK_CLAIM_REASON, r.reason)
+        self.assertIn("picks in play: 3", r.reason)
+        self.assertIn("on the ground: 1", r.reason)
+        self.assertIn("held by a citizen: 0", r.reason)
+        self.assertEqual(r.detail["picks"], {
+            "in_play": 3, "on_ground": 1, "held_by_citizen": 0,
+            "forbidden": 1})
+        self.assertEqual(r.error_kind, "timeout")
+        # Well inside the completion timeout: the completion wait
+        # never ran.
+        self.assertLess(r.took_ms, 10000)
+        # The dedupe still holds: no re-designation.
+        self.assertNotIn("act_dig.lua",
+                         [c[0] for c in self.game.calls])
+
+    def test_dig_to_completion_unclaimed_job_census_unavailable(self):
+        # A failed pick census is "unknown", never zeros: the
+        # fail-fast reason must not claim "picks in play: 0" when
+        # the probe errored — the recognized reason is still there,
+        # so the planner's block check still works.
+        from dfagent_harness import digging
+        self.game.jobs.append(
+            {"id": 5430, "type": "CarveDownwardStaircase",
+             "pos": [95, 96, 41], "suspend": False})
+        self.game.picks_fail = True
+        box = (95, 96, 41, 95, 96, 41)
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(
+                    digging, "verify_dig",
+                    return_value={"complete": False,
+                                  "designations_left": 0,
+                                  "terrain_ok": False,
+                                  "reason": "still floor"}):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="down-stair",
+                            job_timeout=1.0, claim_timeout=0.5,
+                            complete_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertIn(digging.NO_PICK_CLAIM_REASON, r.reason)
+        self.assertIn("(pick census unavailable)", r.reason)
+        self.assertNotIn("picks in play", r.reason)
+        self.assertIsNone(r.detail["picks"])
+
+    def test_dig_to_completion_job_vanishes_but_dig_completes(self):
+        # The job disappeared between claim polls (a fast dwarf
+        # finished the 1-tile stair inside the claim window): the
+        # verify read says complete, so the action succeeds instead
+        # of failing fast on a job that is simply gone.
+        from dfagent_harness import digging
+        self.game.jobs.append(
+            {"id": 5430, "type": "CarveDownwardStaircase",
+             "pos": [95, 96, 41], "suspend": False})
+        # The real game drops a finished job from world.jobs.list
+        # on a tick; the fake drops pending removals on unpause.
+        self.game.pending_removal_ids = {5430}
+        box = (95, 96, 41, 95, 96, 41)
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(
+                    digging, "verify_dig",
+                    return_value={"complete": True,
+                                  "designations_left": 0,
+                                  "terrain_ok": True,
+                                  "reason": "dug"}):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="down-stair",
+                            job_timeout=1.0, claim_timeout=5.0,
+                            complete_timeout=1.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertIn("5430", r.reason)
 
     def test_dig_to_completion_clear_is_precondition(self):
         # H7 (2026-11-27, external review): mode='clear' has no

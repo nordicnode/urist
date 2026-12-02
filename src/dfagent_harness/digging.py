@@ -73,6 +73,67 @@ from .actions import _run_helper
 #: How far below a down-stair / channel to look for hazards (levels).
 HAZARD_LOOKAHEAD = 3
 
+#: WEAPON subtype of a pick (df.item_type.WEAPON subtype: the index
+#: into the weapon raws). Verified live 2026-12-02 on Udibendok:
+#: ``df.global.world.raws.itemdefs.weapons[7]`` is ITEM_WEAPON_PICK
+#: by direct raw-index read, and the three subtype-7 items in the
+#: fort describe as copper picks — while subtype 6 is
+#: ITEM_WEAPON_CROSSBOW (all 13 subtype-6 items describe as
+#: crossbows). The old "subtype 6 = PICK" came from printing (i-1)
+#: over a 0-based ipairs walk of the weapon raws, and it made
+#: probe_picks / equip_pick / spawn_pick select crossbows. The Lua
+#: helpers take this as PARAMS.pick_subtype (default 7); keep the
+#: two in sync — the offline test pins both.
+PICK_SUBTYPE = 7
+
+#: The marker phrase for a dig that failed because no miner claimed
+#: the job (actions.dig_to_completion fails fast on it). The
+#: planner's _cause_still_holds recognises this exact phrase, so a
+#: blocked dig unblocks when a miner holds a pick again — keep the
+#: two in sync.
+NO_PICK_CLAIM_REASON = "no miner holds a pick"
+
+
+def pick_census(weapons: Any) -> dict[str, int]:
+    """Count picks in a probe_picks.lua ``weapons`` value.
+
+    Returns ``{"in_play", "on_ground", "held_by_citizen",
+    "forbidden"}`` over IN_PLAY picks only — an off-site pick is
+    not the fort's. ``on_ground`` counts unforbidden picks lying
+    on the ground; ``held_by_citizen`` counts picks in a citizen's
+    inventory; ``forbidden`` counts forbidden picks (a forbidden
+    pick is not fetchable, so it is never also on_ground/held).
+    Records of any other subtype (a wrong-subtype list from an old
+    helper — the subtype-6 crossbow list) are skipped, never
+    counted as picks. A malformed value (not a list/dict, records
+    not dicts) counts as no picks: a bad probe reads as "unknown",
+    never as "plenty". The Lua JSON encoder returns arrays as
+    string-keyed dicts, so both shapes are accepted.
+    """
+    counts = {"in_play": 0, "on_ground": 0, "held_by_citizen": 0,
+              "forbidden": 0}
+    if isinstance(weapons, dict):
+        records = list(weapons.values())
+    elif isinstance(weapons, list):
+        records = weapons
+    else:
+        return counts
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("subtype") != PICK_SUBTYPE:
+            continue
+        if rec.get("in_play") is not True:
+            continue
+        counts["in_play"] += 1
+        if rec.get("forbid") is True:
+            counts["forbidden"] += 1
+        elif rec.get("holder_citizen") is True:
+            counts["held_by_citizen"] += 1
+        elif rec.get("on_ground") is True:
+            counts["on_ground"] += 1
+    return counts
+
 #: CLI dig mode -> the column class a tile must read AFTER the dig
 #: completes (column.lua's classifier: FLOOR shape -> 'floor',
 #: RAMP / STAIR_* shapes -> 'passage', open space -> 'air'). The

@@ -17,6 +17,17 @@ local ok, err = pcall(function()
   local total_stacks, total_units = 0, 0
   local mat_breakdown = {}
   local empty_barrels = 0
+  -- Picks (WEAPON subtype 7 = ITEM_WEAPON_PICK, verified live
+  -- 2026-12-02 on Udibendok: weapons[7] is PICK by direct
+  -- raw-index read; subtype 6 is CROSSBOW — the old "subtype 6 =
+  -- PICK" was an off-by-one from a 0-based ipairs walk). The dig
+  -- rule needs to see pick availability: a posted dig job no miner
+  -- claims is the live Udibendok failure (job 9880 unclaimed for
+  -- 90k+ ticks while the only working miner held a crossbow, not a
+  -- pick). Counts are IN_PLAY only (trader-held items are skipped
+  -- above, so a merchant's pick never counts as the fort's).
+  local picks_in_play, picks_on_ground = 0, 0
+  local picks_held, picks_forbidden = 0, 0
   -- Empty barrels (for brewing): a BARREL item with no contained
   -- items. Total barrels is NOT the brewing check — the fort had 15
   -- barrels with only 3 empty (2026-11-27), so a brew x5 against
@@ -126,6 +137,23 @@ local ok, err = pcall(function()
     e.units = e.units + qty
     total_stacks = total_stacks + 1
     total_units = total_units + qty
+    if t == df.item_type.WEAPON and it:getSubtype() == 7 then
+      picks_in_play = picks_in_play + 1
+      -- Order matches digging.pick_census (forbid, then holder,
+      -- then on_ground): the two paths feed the same planner
+      -- fields and must agree by construction. An item cannot be
+      -- both on the ground and in a dwarf's hands, so the order
+      -- only matters for corrupt state — but it should not be a
+      -- coin flip between the two sources.
+      local holder = dfhack.items.getHolderUnit(it)
+      if it.flags.forbid then
+        picks_forbidden = picks_forbidden + 1
+      elseif holder ~= nil and dfhack.units.isCitizen(holder) then
+        picks_held = picks_held + 1
+      elseif it.flags.on_ground then
+        picks_on_ground = picks_on_ground + 1
+      end
+    end
     if t == df.item_type.DRINK or t == df.item_type.FOOD
       or t == df.item_type.MEAT or t == df.item_type.FISH
       or t == df.item_type.PLANT or t == df.item_type.SEEDS
@@ -215,6 +243,12 @@ local ok, err = pcall(function()
     items = {
       total_stacks = total_stacks, total_units = total_units,
       by_type = items,
+      picks = {
+        in_play = picks_in_play,
+        on_ground = picks_on_ground,
+        held_by_citizen = picks_held,
+        forbidden = picks_forbidden,
+      },
     },
   }
 end)

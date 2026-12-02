@@ -25,6 +25,7 @@ from dfagent_harness.planner import (  # noqa: E402
     decide,
     state_summary,
 )
+from dfagent_harness import digging  # noqa: E402
 from dfagent_harness.daemon import evaluate_goal  # noqa: E402
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "observe-athelunol.json"
@@ -2558,6 +2559,71 @@ class PlannerLoopInterventionTests(unittest.TestCase):
                 planner._cause_still_holds(record, state, None))
             journal.close()
 
+    def test_cause_still_holds_no_pick(self):
+        # 2026-12-02 (Udibendok): job 9880 sat unclaimed for 90k+
+        # ticks because no miner held a pick. The block holds while
+        # no citizen holds one — a pick on the ground does NOT
+        # clear it — and clears the tick a pick is in a citizen's
+        # inventory. Missing/malformed picks fail closed.
+        state = load_state()
+        reason = (
+            "Dig job 5430 was not claimed by any miner within "
+            f"30.0s: {digging.NO_PICK_CLAIM_REASON} (picks in play: "
+            "3, on the ground: 1, held by a citizen: 0, "
+            "forbidden: 1)")
+        record = {"reason": reason, "site": (95, 95, 50)}
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            # The live Udibendok census: picks exist, none held.
+            state["items"]["picks"] = {
+                "in_play": 3, "on_ground": 1, "held_by_citizen": 0,
+                "forbidden": 1}
+            self.assertTrue(
+                planner._cause_still_holds(record, state, None))
+            # No pick in the fort at all: still holds.
+            state["items"]["picks"] = {
+                "in_play": 0, "on_ground": 0, "held_by_citizen": 0,
+                "forbidden": 0}
+            self.assertTrue(
+                planner._cause_still_holds(record, state, None))
+            # A citizen now holds a pick: the block clears.
+            state["items"]["picks"] = {
+                "in_play": 1, "on_ground": 0, "held_by_citizen": 1,
+                "forbidden": 0}
+            self.assertFalse(
+                planner._cause_still_holds(record, state, None))
+            # Missing picks (a collect predating the key): fails
+            # closed.
+            del state["items"]["picks"]
+            self.assertTrue(
+                planner._cause_still_holds(record, state, None))
+            # Malformed picks: fails closed, never clears by
+            # accident.
+            for bad in ("x", ["picks"], {"held_by_citizen": "1"},
+                        {"held_by_citizen": True}):
+                state["items"]["picks"] = bad
+                self.assertTrue(
+                    planner._cause_still_holds(record, state, None),
+                    f"{bad!r} must fail closed")
+            journal.close()
+
+    def test_summary_picks_passthrough(self):
+        # The fixture predates the picks key: reads as unknown
+        # ({}), never as zeros. A valid census passes through;
+        # a malformed value reads as unknown.
+        state = load_state()
+        self.assertEqual(state_summary(state)["picks"], {})
+        state["items"]["picks"] = {
+            "in_play": 3, "on_ground": 1, "held_by_citizen": 0,
+            "forbidden": 1}
+        self.assertEqual(state_summary(state)["picks"], {
+            "in_play": 3, "on_ground": 1, "held_by_citizen": 0,
+            "forbidden": 1})
+        state["items"]["picks"] = "x"
+        self.assertEqual(state_summary(state)["picks"], {})
+
     def test_different_site_not_blocked(self):
         state = load_state()
         self._add_bed_at(state, (94, 101, 175))
@@ -3103,6 +3169,50 @@ class StressWiringTests(unittest.TestCase):
         self.assertEqual(digs[0].goal_key, "expansion:dig")
         self.assertFalse([d for d in decisions
                           if d.goal_key == "expansion:dig:held"])
+
+    def test_dig_held_when_no_pick_in_fort(self):
+        # 2026-12-02 (Udibendok): with no pick in the fort at all
+        # the dig rule logs a hold instead of burning a 180 s
+        # completion wait on a job no miner can ever claim.
+        state = load_state()
+        state["items"]["picks"] = {
+            "in_play": 0, "on_ground": 0, "held_by_citizen": 0,
+            "forbidden": 0}
+        decisions = decide(state, dig_site=self._dig_site())
+        self.assertFalse([d for d in decisions
+                          if d.action == "dig_to_completion"])
+        held = [d for d in decisions
+                if d.goal_key == "expansion:dig:held"]
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0].action, "log")
+        self.assertIn("no pick", held[0].reason)
+
+    def test_dig_proceeds_when_picks_exist_but_none_held(self):
+        # The rule-level hold fires only for no pick in the fort
+        # at all. Picks on the ground (the live Udibendok shape)
+        # still let the dig run: the action-level claim watch
+        # owns that case and fails fast with the recognized
+        # reason if no miner claims the job.
+        state = load_state()
+        state["items"]["picks"] = {
+            "in_play": 3, "on_ground": 1, "held_by_citizen": 0,
+            "forbidden": 1}
+        decisions = decide(state, dig_site=self._dig_site())
+        digs = [d for d in decisions
+                if d.action == "dig_to_completion"]
+        self.assertEqual(len(digs), 1)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "expansion:dig:held"])
+
+    def test_dig_proceeds_when_picks_unknown(self):
+        # A collect predating the picks key (the fixture) must not
+        # hold the dig: unknown is not "no pick".
+        state = load_state()
+        self.assertNotIn("picks", state["items"])
+        decisions = decide(state, dig_site=self._dig_site())
+        digs = [d for d in decisions
+                if d.action == "dig_to_completion"]
+        self.assertEqual(len(digs), 1)
 
     # -- stress-cause failure block ----------------------------------
     def test_block_records_stress_cause_for_breaking_miner(self):

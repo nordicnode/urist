@@ -811,6 +811,99 @@ class TestDeriveRoomBox(unittest.TestCase):
                                side_effect=self._check(refused)):
             self.assertIsNone(digging.derive_room_box(
                 mock.Mock(), (95, 95, 175), 175, entrance=(95, 95)))
+class TestPickSubtype(unittest.TestCase):
+    """The pick is WEAPON subtype 7 (ITEM_WEAPON_PICK).
+
+    Verified live 2026-12-02 on Udibendok: weapons[7] is PICK by
+    direct raw-index read and the three subtype-7 items describe as
+    copper picks, while subtype 6 is ITEM_WEAPON_CROSSBOW (all 13
+    subtype-6 items describe as crossbows). The old "subtype 6 =
+    PICK" came from printing (i-1) over a 0-based ipairs walk of
+    the weapon raws, and it made probe_picks / equip_pick /
+    spawn_pick select crossbows — the region2 "no pick" premise was
+    built on the same error. These tests pin the value in both
+    places so the off-by-one cannot come back silently.
+    """
+
+    def test_pick_subtype_is_seven(self):
+        self.assertEqual(digging.PICK_SUBTYPE, 7)
+        self.assertEqual(digging.NO_PICK_CLAIM_REASON,
+                         "no miner holds a pick")
+
+    def test_lua_helpers_default_to_pick_subtype_seven(self):
+        lua_dir = (Path(__file__).resolve().parent.parent
+                   / "src" / "dfagent_harness" / "lua")
+        for name in ("probe_picks.lua", "equip_pick.lua",
+                     "spawn_pick.lua"):
+            src = (lua_dir / name).read_text()
+            self.assertIn("pick_subtype or 7", src,
+                          f"{name} must default to subtype 7")
+            self.assertNotIn("getSubtype() == 6", src,
+                             f"{name} must not filter subtype 6")
+            self.assertNotIn("WEAPON, 6,", src,
+                             f"{name} must not create subtype 6")
+
+
+class TestPickCensus(unittest.TestCase):
+    """digging.pick_census over probe_picks.lua output."""
+
+    def _rec(self, subtype=7, in_play=True, forbid=False,
+             on_ground=False, holder_citizen=False):
+        return {"id": 1, "subtype": subtype, "in_play": in_play,
+                "forbid": forbid, "on_ground": on_ground,
+                "holder_citizen": holder_citizen}
+
+    def test_live_udibendok_census(self):
+        # The live 2026-12-02 census: three copper picks in play —
+        # one forbidden on the ground, one unforbidden on the
+        # ground, one held by a non-citizen — plus crossbows that
+        # must not count.
+        weapons = [
+            self._rec(forbid=True, on_ground=True),
+            self._rec(on_ground=True),
+            {"id": 3, "subtype": 7, "in_play": True,
+             "holder_citizen": False, "in_inventory": True},
+            self._rec(subtype=6, on_ground=True),
+            self._rec(subtype=6, in_play=False),
+        ]
+        self.assertEqual(digging.pick_census(weapons), {
+            "in_play": 3, "on_ground": 1, "held_by_citizen": 0,
+            "forbidden": 1})
+
+    def test_held_pick_counts(self):
+        weapons = [self._rec(holder_citizen=True),
+                   self._rec(holder_citizen=True, on_ground=True)]
+        # A held pick counts as held even when the flags also say
+        # on_ground (the holder wins: it is in a dwarf's hands).
+        self.assertEqual(digging.pick_census(weapons), {
+            "in_play": 2, "on_ground": 0, "held_by_citizen": 2,
+            "forbidden": 0})
+
+    def test_off_site_picks_do_not_count(self):
+        weapons = [self._rec(in_play=False, on_ground=True),
+                   self._rec(in_play=False, holder_citizen=True)]
+        self.assertEqual(digging.pick_census(weapons), {
+            "in_play": 0, "on_ground": 0, "held_by_citizen": 0,
+            "forbidden": 0})
+
+    def test_string_keyed_dict_shape(self):
+        # The Lua JSON encoder returns arrays as string-keyed dicts.
+        weapons = {"1": self._rec(on_ground=True),
+                   "2": self._rec(subtype=6, on_ground=True)}
+        self.assertEqual(digging.pick_census(weapons), {
+            "in_play": 1, "on_ground": 1, "held_by_citizen": 0,
+            "forbidden": 0})
+
+    def test_malformed_input_counts_as_no_picks(self):
+        # Malformed-input table: a bad probe reads as "unknown",
+        # never as "plenty" and never raises.
+        for bad in (None, 7, "picks", True,
+                    [None, "x", 42, {"subtype": "7"},
+                     {"subtype": 7, "in_play": "yes"}]):
+            with self.subTest(bad=bad):
+                self.assertEqual(digging.pick_census(bad), {
+                    "in_play": 0, "on_ground": 0,
+                    "held_by_citizen": 0, "forbidden": 0})
 
 
 if __name__ == "__main__":

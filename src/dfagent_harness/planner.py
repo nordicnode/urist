@@ -1420,13 +1420,18 @@ def decide(state: dict[str, Any],
     # labor held sat unbuilt ~16,000 ticks while Logem stayed on
     # PickupEquipment — the job persisted, the material and site
     # were fine, the labor was held; he simply never went idle.
-    # This rule suspends the able dwarf's current suspendable job
-    # (priority 2, needs domain — below the eat suspend at 1, so
-    # hunger still wins the tick, above the relief steps at 4, so
-    # the workshop gets built before the craft is queued) while
-    # a workshop construction is pending and no able dwarf is
-    # idle, and resumes it (priority 2) once no workshop
-    # construction is pending. VG-35: the resume map is unit ->
+    # This rule suspends the current suspendable job of any sane
+    # citizen (priority 2, needs domain — below the eat suspend
+    # at 1, so hunger still wins the tick, above the relief steps
+    # at 4, so the workshop gets built before the craft is
+    # queued) while a workshop construction is pending and no
+    # sane citizen is idle, and resumes it (priority 2) once no
+    # workshop construction is pending. VG-55: "able" is any sane
+    # citizen, not a construction-labor holder — no labor gates
+    # ConstructBuilding uptake (a labor-less dwarf built
+    # workshops #21-#24 live on Udibendok), so the rule suspends
+    # whoever is on the long job and abstains whenever any dwarf
+    # is idle. VG-35: the resume map is unit ->
     # SET of job ids, because the dwarf can take a NEW long job
     # at the boundary the first suspend creates (live 2026-11-30:
     # PickupEquipment #5830 suspended, #5846 taken instead of the
@@ -1517,12 +1522,13 @@ def decide(state: dict[str, Any],
     # because the labor IS the relief and the sole citizen could
     # otherwise never work the job — plus the construction labor
     # (CARPENTER / MASON) as a second, separate toggle scoped to
-    # the workshop build, because build_workshop fails fast
-    # without a dwarf who can construct it and the craft rule
-    # would otherwise stall at its first step. Gated on
-    # not-_last_dwarf_insane like rules 2/2b: an insane dwarf
-    # will not craft or eat, and the slab route (4a) remains the
-    # lever there.
+    # the workshop build. VG-55: that toggle is NOT required to
+    # build (no labor gates ConstructBuilding uptake); it is
+    # retained as a sequencing step so the live-proved relief
+    # flow is not rewired, and the build would proceed without
+    # it. Gated on not-_last_dwarf_insane like rules 2/2b: an
+    # insane dwarf will not craft or eat, and the slab route (4a)
+    # remains the lever there.
     if not _last_dwarf_insane:
         from .stress_relief import cook_step as _cook_step_fn
         from .stress_relief import craft_step as _craft_step_fn
@@ -2029,12 +2035,12 @@ def decide(state: dict[str, Any],
     # need is deeply unmet — it builds from either material,
     # with the construction toggle — so this production build
     # stays out of its way in that case (the two never order
-    # two kitchens on one tick). VG-33, production side: a
-    # stone kitchen can only be constructed by a MASON holder,
-    # so when nobody holds it the toggle is this tick's step
-    # (stress-aware ranking, like rules 1b/1c — a breaking dwarf
-    # is excluded here; the relief route's own toggle covers
-    # him while his need is deep).
+    # two kitchens on one tick). VG-55: no MASON gate here any
+    # more — a stone kitchen can be built by any dwarf (a
+    # labor-less dwarf built workshops #21-#24 live on
+    # Udibendok), so the build fires directly whether or not
+    # anybody holds MASON; the old toggle-first step only
+    # delayed it a tick.
     if has_b and has_s and kitchen is None and s["stone"] >= 1 \
             and len(workshop_sites) > 2:
         from .stress_relief import MEAL_NEED as _meal_need
@@ -2044,50 +2050,14 @@ def decide(state: dict[str, Any],
         _relief_owns_kitchen = (
             _meal_focus is not None and _meal_focus <= _need_deep)
         if not _relief_owns_kitchen:
-            _mason_holders = [c for c in s["citizen_list"]
-                              if isinstance(c, dict)
-                              and isinstance(c.get("labors"), list)
-                              and "MASON" in c["labors"]]
-            if not _mason_holders:
-                _mason_cands = [c for c in s["citizen_list"]
-                                if isinstance(c, dict)
-                                and isinstance(c.get("id"), int)
-                                and not isinstance(c.get("id"), bool)
-                                and isinstance(c.get("labors"), list)
-                                and "MASON" not in c["labors"]
-                                and c.get("profession")
-                                not in _NONWORKING_PROFESSIONS]
-                try:
-                    from .stress import rank_candidates as _rank_fn
-                    _mason_cands = _rank_fn(_mason_cands)
-                except TypeError:
-                    _mason_cands = []
-                if _mason_cands:
-                    _chosen = _mason_cands[0]
-                    _name = _chosen.get("name") or f"#{_chosen['id']}"
-                    decisions.append(Decision(
-                        4, "production",
-                        f"enable MASON on {_name} (kitchen build)",
-                        "no kitchen and no citizen holds MASON — "
-                        "the stone kitchen cannot be built without "
-                        "it (VG-33: the construction labor is part "
-                        "of the build step)",
-                        "labor_toggle",
-                        {"unit": _chosen["id"], "labor": "MASON",
-                         "on": True},
-                        goal_key=f"labor:MASON:{_chosen['id']}"))
-                # No candidate (all breaking, or no citizens):
-                # silent this tick — the build would fail fast,
-                # and the relief route covers the breaking case.
-            else:
-                decisions.append(Decision(
-                    4, "production", "build a kitchen",
-                    f"no kitchen; stone {s['stone']}u — needed to "
-                    f"cook meals",
-                    "build_workshop",
-                    {"kind": "kitchen",
-                     "pos": list(workshop_sites[2])},
-                    goal_key="production:kitchen"))
+            decisions.append(Decision(
+                4, "production", "build a kitchen",
+                f"no kitchen; stone {s['stone']}u — needed to "
+                f"cook meals",
+                "build_workshop",
+                {"kind": "kitchen",
+                 "pos": list(workshop_sites[2])},
+                goal_key="production:kitchen"))
 
     # -- 4a. Memorial slab (LP-13) --------------------------------------
     # One step at a time (build mason -> make slab -> engrave ->
@@ -2532,34 +2502,33 @@ def decide(state: dict[str, Any],
     # box — live decision 1701 designated 15 more shrubs at tick
     # 188154, while the construction was pending and the dwarf
     # was mid-PickupEquipment #5846. While a workshop
-    # construction is pending and the able dwarf is the ONLY
-    # sane worker, drop every designate_gather decision: no new
+    # construction is pending and the sole sane citizen is the
+    # ONLY worker, drop every designate_gather decision: no new
     # GatherPlants jobs may join the pool the construction job
     # has to win at the next boundary. Narrowly scoped — a fort
     # with two or more sane citizens keeps gathering (another
     # dwarf does it while the builder builds), and queue_job
     # brew/cook are NOT gated (bounded supply: one decision per
     # idle Still/Kitchen with an empty queue, unlike the
-    # re-designating gather box). The construction window is one
-    # job; drink/food do not meaningfully worsen across it, and
-    # the eat rule still fires. The gate reads the same pending
-    # list as rule 1e2 (survival.pending_workshop_constructions),
-    # so the two cannot disagree about whether a construction is
-    # pending. Model-initiated gathers (the daemon's model path,
-    # not decide()) are outside this gate — the live-proof watch
+    # re-designating gather box). VG-55: the "sole able" is the
+    # sole sane citizen, not a labor-holder — any idle dwarf
+    # takes a ConstructBuilding job, so a sole citizen without
+    # the labor is the builder too and the gate protects him.
+    # The construction window is one job; drink/food do not
+    # meaningfully worsen across it, and the eat rule still
+    # fires. The gate reads the same pending list as rule 1e2
+    # (survival.pending_workshop_constructions), so the two
+    # cannot disagree about whether a construction is pending.
+    # Model-initiated gathers (the daemon's model path, not
+    # decide()) are outside this gate — the live-proof watch
     # must check the journal for them during the window.
     if not _last_dwarf_insane:
-        from .survival import CONSTRUCTION_LABORS as _VG35_LABORS
         from .survival import pending_workshop_constructions \
             as _vg35_pending
         _vg35_sane = [c for c in _citizens_present
                       if not _is_mood_insane(c)]
-        _vg35_sole_able = (
-            len(_vg35_sane) == 1
-            and isinstance(_vg35_sane[0].get("labors"), list)
-            and any(labor in _VG35_LABORS
-                    for labor in _vg35_sane[0]["labors"]))
-        if _vg35_sole_able and _vg35_pending(
+        _vg35_sole = len(_vg35_sane) == 1
+        if _vg35_sole and _vg35_pending(
                 _citizens_present, s["jobs"], s["buildings"]):
             decisions = [d for d in decisions
                          if d.action != "designate_gather"]

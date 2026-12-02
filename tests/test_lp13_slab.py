@@ -281,8 +281,9 @@ class TestSlabLaborToggles(unittest.TestCase):
 
     def test_child_never_takes_the_toggle(self):
         # The only citizen is a child: no toggle fires (the work
-        # step fires instead — it will fail fast at the action,
-        # which is the honest outcome, not a labor on a child).
+        # step fires instead — the build places and waits for an
+        # adult to work it, which is the honest outcome, not a
+        # labor on a child).
         step = next_slab_step(
             _summary(stone=1, mason=False, citizens=[CHILD]),
             GHOST, [], {}, [[90, 90, 174]],
@@ -301,8 +302,9 @@ class TestSlabLaborToggles(unittest.TestCase):
 
     def test_no_citizens_fires_work_step(self):
         # No citizen list (old summaries): the toggle cannot pick
-        # anyone, so the work step fires as before — the
-        # VG-33 fail-fast at the action names the missing labor.
+        # anyone, so the work step fires as before — the build
+        # places and the wait reports the timeout when nobody
+        # works it (VG-55: no labor fail-fast any more).
         step = next_slab_step(_summary(stone=1, mason=False),
                               GHOST, [], {}, [[90, 90, 174]])
         self.assertEqual(step["goal_key"], "slab:mason")

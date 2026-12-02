@@ -171,17 +171,14 @@ kitchen's own wood build is UNVERIFIED live).
   a building does not count: all 3 embark logs sit inside the wagon
   (`flags.in_building=true`), and jobs cannot use them — the live test
   deconstructs the wagon first as setup when no accessible wood
-  exists. And (VG-33) at least one living citizen holds the
-  construction labor for the material that will be used
-  (CARPENTER for a wood build, MASON for a stone build — the
-  labor is material-determined: DF wiki Building designer /
-  Workshop, in-repo CERAMICS.md §6.1). A workshop placed
-  without its construction labor can never be built — the
-  ConstructBuilding job sits unworked until the timeout (live:
-  wood craftsdwarf's #22, 120 s, sole citizen holding neither
-  labor) — so the build fails fast on the missing labor before
-  anything is placed, naming the labor and the fix
-  (`labor_toggle` it on first).
+  exists. No construction-labor precondition (VG-55, 2026-12-02):
+  the VG-33 premise that a build needs the labor for its material
+  (CARPENTER for wood, MASON for stone) is false live — a
+  labor-less dwarf built craftsdwarf's workshops #21-#24 on
+  Udibendok, #24 with no citizen holding CARPENTER, MASON or
+  BUILD_CONSTRUCTION — so the build never refuses on a missing
+  labor. What can still strand a build is no dwarf ever going
+  idle (VG-34/35), which rule 1e2 addresses by suspending.
 * **Pending construction (VG-34):** when a workshop of the
   requested kind is already under construction (an unsuspended
   ConstructBuilding job at a standing workshop's center), no

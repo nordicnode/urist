@@ -1201,37 +1201,34 @@ class TestBuild(unittest.TestCase):
         self.assertEqual(r.error_kind, "timeout")
         self.assertTrue(self.game.paused)
 
-    def test_build_no_construction_labor_fails_fast(self):
-        # VG-33: a wood build with no dwarf holding CARPENTRY is
-        # refused BEFORE placement — the ConstructBuilding job
-        # could never be worked, and the old code burned the
-        # whole 120 s timeout on it (live: wood craftsdwarf's
-        # #22, sole citizen holding neither CARPENTER nor MASON).
+    def test_build_no_construction_labor_builds_anyway(self):
+        # VG-55: the VG-33 fail-fast is gone — a wood build with
+        # no dwarf holding CARPENTRY places and completes. Live
+        # 2026-12-02 on Udibendok: a labor-less dwarf built
+        # craftsdwarf's workshops #21-#24, #24 with no citizen
+        # holding CARPENTER, MASON or BUILD_CONSTRUCTION. The
+        # labor never gates ConstructBuilding uptake, so the
+        # build does not refuse on a missing labor.
         self.game.citizens[1]["labors"] = []
         r = actions.act(self.client, "build_workshop", kind="carpenter",
-                        pos=(85, 85, 42), build_timeout=2.0)
-        self.assertFalse(r.ok)
-        self.assertEqual(r.error_kind, "precondition")
-        self.assertIn("CARPENTER", r.reason)
-        self.assertIn("labor_toggle", r.reason)
-        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
-        self.assertNotIn("act_build.lua",
-                         [c[0] for c in self.game.calls])
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["building"]["construction_stage"], 2)
+        self.assertIn("act_build.lua",
+                      [c[0] for c in self.game.calls])
 
-    def test_build_stone_no_mason_fails_fast(self):
-        # Same gate, stone side: a still builds from stone first,
-        # so it needs a MASON.
+    def test_build_stone_no_mason_builds_anyway(self):
+        # Same gate, stone side (VG-55): a still builds from
+        # stone first, and it completes with nobody holding
+        # MASON.
         self.game.material["BOULDER"] = {"total": 5, "accessible": 3,
                                          "mat_type": 0, "mat_index": 0}
         r = actions.act(self.client, "build_workshop", kind="still",
-                        pos=(85, 85, 42), build_timeout=2.0)
-        self.assertFalse(r.ok)
-        self.assertEqual(r.error_kind, "precondition")
-        self.assertIn("MASON", r.reason)
-        self.assertIn("stone", r.reason)
-        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
-        self.assertNotIn("act_build.lua",
-                         [c[0] for c in self.game.calls])
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["building"]["construction_stage"], 2)
+        self.assertIn("act_build.lua",
+                      [c[0] for c in self.game.calls])
 
     def test_build_stone_with_mason_completes(self):
         self.game.material["BOULDER"] = {"total": 5, "accessible": 3,
@@ -1410,30 +1407,6 @@ class TestPendingWorkshopConstruction(unittest.TestCase):
         jobs["list"][0]["pos"] = [50, 50, 175]
         self.assertIsNone(actions._pending_workshop_construction(
             buildings, jobs, "Craftsdwarfs"))
-
-
-class TestAnyCitizenHoldsLabor(unittest.TestCase):
-    """VG-33: the construction-labor gate's reader never raises
-    on malformed units sections — it fails closed (False)."""
-
-    def test_holder_found(self):
-        section = {"citizens": [
-            {"id": 1, "labors": ["MINE"]},
-            {"id": 2, "labors": ["CARPENTER"]}]}
-        self.assertTrue(
-            actions._any_citizen_holds_labor(section, "CARPENTER"))
-        self.assertFalse(
-            actions._any_citizen_holds_labor(section, "MASON"))
-
-    def test_malformed_input_is_false(self):
-        for bad in (None, "state", [], {},
-                    {"citizens": "nope"},
-                    {"citizens": [None, "nope", {"id": 1}]},
-                    {"citizens": [{"id": 1, "labors": "MINE"}]},
-                    {"citizens": [{"id": 1}]}):
-            with self.subTest(bad=bad):
-                self.assertFalse(
-                    actions._any_citizen_holds_labor(bad, "MASON"))
 
 
 class TestBuildDepot(unittest.TestCase):

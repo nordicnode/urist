@@ -2046,7 +2046,7 @@ class Daemon:
             if self._placement_cache else None
         # VG-35b: the resume gate for game-suspended
         # constructions (rule 1e3) — one probe_site call per
-        # suspended construction, from the able dwarf to the
+        # suspended construction, from a sane citizen to the
         # workshop's footprint; skipped entirely when none is
         # suspended. The set reaches planner.tick as
         # suspended_reachable; an empty set means no resume
@@ -5284,26 +5284,25 @@ class Daemon:
         For each game-suspended workshop construction this
         tick's state reports (``survival.
         suspended_workshop_constructions``), run probe_site
-        with from_* = the able dwarf's position — the first
-        sane citizen holding a construction labor, the same
-        predicate rule 1e3's ``able`` check uses — and the
-        rect = the workshop's footprint (x1/y1/x2/y2/z from
-        the buildings section). A job counts only when the
-        probe reads ``reachable`` True (canWalkBetween from
-        the dwarf to the site centre — verified live on the
-        scratch fort 2026-12-02: a standing workshop's centre
-        reads reachable from a citizen, 7/7 workshops).
-        Unknown state never resumes: no suspended
-        construction, no able dwarf (or no valid pos), a
-        malformed footprint, or a failed probe all read as
-        not reachable. One Lua call per suspended
-        construction per tick; no call at all when none is
-        suspended. Never raises: a probe failure degrades to
-        that job not reachable, never a dead tick.
+        with from_* = the first sane citizen's position (VG-55:
+        any sane citizen can work a ConstructBuilding job, so
+        the probe origin is any sane citizen, not a
+        construction-labor holder) and the rect = the
+        workshop's footprint (x1/y1/x2/y2/z from the buildings
+        section). A job counts only when the probe reads
+        ``reachable`` True (canWalkBetween from the dwarf to the
+        site centre — verified live on the scratch fort
+        2026-12-02: a standing workshop's centre reads
+        reachable from a citizen, 7/7 workshops). Unknown state
+        never resumes: no suspended construction, no sane
+        citizen (or no valid pos), a malformed footprint, or a
+        failed probe all read as not reachable. One Lua call per
+        suspended construction per tick; no call at all when
+        none is suspended. Never raises: a probe failure
+        degrades to that job not reachable, never a dead tick.
         """
         try:
             from .survival import (
-                CONSTRUCTION_LABORS,
                 suspended_workshop_constructions,
                 _workshop_at_center)
             from .planner import _is_mood_insane
@@ -5318,12 +5317,6 @@ class Daemon:
                 if not isinstance(citizen, dict):
                     continue
                 if _is_mood_insane(citizen):
-                    continue
-                labors = citizen.get("labors")
-                if not isinstance(labors, list):
-                    continue
-                if not any(labor in CONSTRUCTION_LABORS
-                           for labor in labors):
                     continue
                 pos = citizen.get("pos")
                 if (isinstance(pos, (list, tuple))

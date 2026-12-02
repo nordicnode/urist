@@ -75,7 +75,6 @@ __all__ = [
     "should_log_distress",
     "trend_survival_actions",
     "eat_boundary_actions",
-    "CONSTRUCTION_LABORS",
     "construction_boundary_actions",
     "pending_workshop_constructions",
     "survival_attention_items",
@@ -220,29 +219,26 @@ EAT_NEVER_SUSPEND_JOBS = frozenset({"GiveWater", "RecoverWounded"})
 #: Drink2 is the second Drink variant (same need, same guard).
 NEED_JOB_TYPES = frozenset({"Eat", "Drink", "Drink2", "Sleep"})
 
-#: Construction labors: the labors a dwarf needs to work a
-#: ConstructBuilding job for the harness's own workshop builds.
-#: The labor is MATERIAL-determined (VG-33: BOULDER -> MASON,
-#: WOOD -> CARPENTER, actions.CONSTRUCTION_LABOR_BY_ITEM_TYPE) —
-#: but the planner cannot attribute ONE labor to a pending
-#: construction job, because the job record carries no material
-#: (jobs.lua: id, type, pos, suspend — no material) and neither
-#: does the building record (buildings.lua: no material —
-#: build_workshop reads it through probe_bldg_mat.lua). So the
-#: construction-boundary rule (VG-34, below) uses the SET: any
-#: dwarf holding CARPENTER or MASON counts as able. Post-VG-33
-#: every placed workshop has at least one holder of the CORRECT
-#: labor (build_workshop fails fast without one), so the set
-#: never suspends for a build nobody can work — but it can
-#: suspend the holder of the WRONG labor while the correct
-#: holder is busy on a non-suspendable job, a wasted suspend
-#: that self-corrects (it resumes when the construction clears).
-#: A drift test pins this set to the values of
-#: actions.CONSTRUCTION_LABOR_BY_ITEM_TYPE, so a change to the
-#: action-side map fails loudly here instead of silently
-#: drifting. Every labor here is in the live runtime fixture
-#: (tests/fixtures/runtime-enums-0.47.05-r8.json, unit_labors).
-CONSTRUCTION_LABORS = frozenset({"CARPENTER", "MASON"})
+#: Construction labors — REMOVED (VG-55, 2026-12-02): there is
+#: no such gate. The set used to be frozenset({"CARPENTER",
+#: "MASON"}) on the VG-33 premise that a ConstructBuilding job
+#: needs the labor for its material (WOOD -> CARPENTER, BOULDER
+#: -> MASON). Live on Udibendok that premise is false: Kogan
+#: Zimdoren — who holds neither labor — built craftsdwarf's
+#: workshops #21 (VG-35 attempt 4), #22, #23 and #24, the last
+#: with no citizen holding CARPENTER, MASON or BUILD_CONSTRUCTION
+#: at all (the CB job was verified unclaimed after the labors
+#: were stripped, tick frozen, and it was claimed and completed
+#: under the stripped state). Any idle dwarf takes a
+#: ConstructBuilding job, so the construction-boundary rule
+#: (VG-34, below) gates on any sane citizen being idle, not on a
+#: labor-holder, and build_workshop no longer fails fast on a
+#: missing labor. actions.CONSTRUCTION_LABOR_BY_ITEM_TYPE is
+#: kept for the stress-relief labor-enable steps (which enable
+#: the labor as a sequencing step, not a gate) — the planner-side
+#: set had no other user, so it is gone rather than left to
+#: drift. A test pins that no CONSTRUCTION_LABORS name survives
+#: in this module.
 
 #: Metrics the trend plumbing carries. Anything else is dropped by
 #: parse_trends (fail closed: an unknown metric never drives a rule).
@@ -916,7 +912,7 @@ def suspended_construction_actions(
     nothing (the catalog's resume_job constraint), so the resume
     fires only for a job id in ``reachable`` — the set the
     caller fills from a reachability probe (probe_site's
-    canWalkBetween, from the able dwarf to the site centre:
+    canWalkBetween, from a sane citizen to the site centre:
     the live signal that the cause has cleared). Unknown state
     is never read as reachable: a missing or malformed
     ``reachable`` means no resume fires at all. Every other
@@ -968,15 +964,17 @@ def suspended_construction_actions(
             continue
         if _is_mood_insane(citizen):
             continue
-        labors = citizen.get("labors")
-        if not isinstance(labors, list):
-            continue
-        if any(labor in CONSTRUCTION_LABORS for labor in labors):
-            able = True
-            break
-    able_txt = ("an able dwarf holds a construction labor"
+        # VG-55: "able" is any sane citizen — no construction
+        # labor is needed to work a ConstructBuilding job (a
+        # labor-less dwarf built workshops #21-#24 live on
+        # Udibendok), so the text only records whether a dwarf
+        # exists who could build once the job is resumed.
+        able = True
+        break
+    able_txt = ("a sane dwarf is available to build once the "
+                "construction is resumed"
                 if able else
-                "no sane citizen holds a construction labor")
+                "no sane citizen is available to build")
     out: list[dict[str, Any]] = []
     for job in suspended_workshop_constructions(citizens, jobs,
                                                 buildings):
@@ -999,7 +997,7 @@ def suspended_construction_actions(
                            f"suspended by the game ('Could not find "
                            f"path'), but a path exists again — the "
                            f"reachability probe reaches the site "
-                           f"from the able dwarf, so resuming "
+                           f"from a sane citizen, so resuming "
                            f"changes something (VG-35b: never "
                            f"resume blind — without a path the "
                            f"game re-suspends at once) — resume it "
@@ -1076,18 +1074,18 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     the eat rule owns its resume). Non-dict maps read as empty;
     malformed entries are dropped, never raised over.
 
-    Suspend (priority 2): a sane citizen holding a construction
-    labor (CONSTRUCTION_LABORS — CARPENTER or MASON; the job
-    record carries no material, so the rule uses the set, not
-    one labor) whose current job is a suspendable long job
-    (EAT_SUSPENDABLE_JOBS — PickupEquipment and GatherPlants
-    proven live to hold a dwarf past a threshold, plus the
-    hauling family and StoreItemInStockpile, all pure
-    walk-carry-drop, trivially resumable), while a workshop
-    ConstructBuilding job is pending — unsuspended, with no
-    worker assigned, its pos a Workshop building's center — and
-    no able citizen is idle (an idle labor-holder would take the
-    job at the next boundary, so nothing is suspended). One
+    Suspend (priority 2): any sane citizen whose current job
+    is a suspendable long job (EAT_SUSPENDABLE_JOBS —
+    PickupEquipment and GatherPlants proven live to hold a
+    dwarf past a threshold, plus the hauling family and
+    StoreItemInStockpile, all pure walk-carry-drop, trivially
+    resumable), while a workshop ConstructBuilding job is
+    pending — unsuspended, with no worker assigned, its pos a
+    Workshop building's center — and no sane citizen is idle
+    (VG-55: ANY idle dwarf takes a ConstructBuilding job — no
+    construction labor gates uptake, so "able" is any sane
+    citizen, not a CARPENTER/MASON holder; an idle dwarf takes
+    the job at the next boundary, so nothing is suspended). One
     suspend decision per citizen per tick; a citizen already in
     ``construction_suspended`` whose current job is a NEW
     suspendable job (not one already in his set) gets that job
@@ -1111,10 +1109,10 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     record instead), and none when the citizen is gone or
     insane (an insane dwarf will not construct — VG-14).
 
-    Never fires: an idle able citizen exists (no suspension
-    needed), the able dwarf is on a need job (Eat/Drink/Drink2/
+    Never fires: an idle sane citizen exists (no suspension
+    needed), the dwarf is on a need job (Eat/Drink/Drink2/
     Sleep) or a never-suspend hospital job (GiveWater/
-    RecoverWounded), the able dwarf is on any other job type
+    RecoverWounded), the dwarf is on any other job type
     (short jobs reach a boundary on their own, and unproven
     long-looking types stay out until live evidence shows they
     hold a dwarf past a threshold — the VG-29 conservative rule),
@@ -1135,7 +1133,7 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     drains it. Each suspend removes one job from the pool, and
     the VG-35 gather gate stops the planner designating new
     GatherPlants jobs while a construction is pending and the
-    able dwarf is the only worker — but the game itself still
+    sole sane citizen is the only worker — but the game itself still
     creates jobs the planner cannot refuse (the PickupEquipment
     ground-gear chain: the planner never assigns those, VG-23),
     and the live evidence cannot tell whether job #5846 was the
@@ -1185,19 +1183,16 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     # resumed, so it is not a starvation this rule can fix.
     pending = pending_workshop_constructions(citizens, jobs,
                                              buildings)
-    # An idle able citizen takes the job at the next boundary —
-    # no suspension is needed (and none is made). Able means
-    # living, sane, holding a construction labor.
+    # An idle sane citizen takes the job at the next boundary —
+    # no suspension is needed (and none is made). VG-55: any
+    # idle dwarf takes a ConstructBuilding job — the labor does
+    # not gate uptake — so "able" is any sane citizen, not a
+    # labor-holder.
     idle_able = False
     for citizen in citizens:
         if not isinstance(citizen, dict):
             continue
         if _is_mood_insane(citizen):
-            continue
-        labors = citizen.get("labors")
-        if not isinstance(labors, list):
-            continue
-        if not any(labor in CONSTRUCTION_LABORS for labor in labors):
             continue
         if citizen.get("job") is None:
             idle_able = True
@@ -1255,14 +1250,8 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
             continue  # suspended for a meal (rule 1e): the eat
             # rule owns that suspension and its resume
         if idle_able:
-            continue  # an idle labor-holder takes the job — the
+            continue  # an idle dwarf takes the job — the
             # boundary already exists, so suspending gains nothing
-        labors = citizen.get("labors")
-        if not isinstance(labors, list):
-            continue
-        if not any(labor in CONSTRUCTION_LABORS for labor in labors):
-            continue  # no construction labor: he cannot take the
-            # job however idle he goes
         current = citizen.get("job")
         if not isinstance(current, dict):
             continue  # idle: the game assigns the construction
@@ -1294,8 +1283,8 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
             "decision": (f"suspend {job_type} so {name} can build"),
             "reason": (f"a workshop construction job "
                        f"({pending_ids}) is pending unworked and "
-                       f"no able dwarf is idle — {name} holds a "
-                       f"construction labor but is mid-{job_type} "
+                       f"no sane citizen is idle — {name} "
+                       f"is mid-{job_type} "
                        f"job {job_id}, a long job the game never "
                        f"preempts (VG-34: workshop #22 sat "
                        f"unbuilt ~16,000 ticks across a "

@@ -157,13 +157,15 @@ class TestWorstNeedFocus(unittest.TestCase):
 
 class TestCraftStep(unittest.TestCase):
     def test_enables_carpenter_before_wood_build(self):
-        # VG-33: live fort shape — stone 0, wood 85, Logem holding
-        # neither CARPENTER nor MASON. The workshop itself can be
-        # wood, but only a carpenter can construct it, and
-        # build_workshop fails fast without one — so the
-        # construction-labor toggle is the build step for this
-        # tick, not the build. Only the construction labor is
-        # toggled (not STONE_CRAFT, not general candidacy).
+        # VG-33, retained under VG-55: live fort shape — stone 0,
+        # wood 85, Logem holding neither CARPENTER nor MASON.
+        # The construction-labor toggle is the build step for
+        # this tick, not the build (VG-55: the toggle is NOT
+        # required to build — no labor gates ConstructBuilding
+        # uptake — it is retained as a sequencing step so the
+        # live-proved relief flow is not rewired). Only the
+        # construction labor is toggled (not STONE_CRAFT, not
+        # general candidacy).
         step = craft_step(_summary([_citizen()]),
                           [(97, 96, 175)])
         self.assertIsNotNone(step)
@@ -208,7 +210,7 @@ class TestCraftStep(unittest.TestCase):
         # The planner-side map (keyed by the material name the
         # step picks) and the action-side map (keyed by
         # df.item_type) must say the same thing, or the relief
-        # rule would enable a labor the build then refuses.
+        # rule would enable a labor the build does not use.
         self.assertEqual(CONSTRUCTION_LABOR_BY_MATERIAL,
                          {"stone": "MASON", "wood": "CARPENTER"})
         self.assertEqual(CONSTRUCTION_LABOR_BY_ITEM_TYPE,
@@ -446,8 +448,10 @@ class TestCookStep(unittest.TestCase):
         self.assertIn("stone 3u", step["reason"])
 
     def test_enables_carpenter_before_wood_kitchen_build(self):
-        # VG-33, meal side: nobody holds CARPENTER, so the
-        # toggle is the step (the build would fail fast).
+        # VG-33, meal side, retained under VG-55: nobody holds
+        # CARPENTER, so the toggle is the step (the toggle is a
+        # sequencing step, not a requirement — no labor gates
+        # ConstructBuilding uptake).
         step = cook_step(_summary([_citizen()], stone=0, wood=85),
                          [(97, 96, 175)])
         self.assertIsNotNone(step)

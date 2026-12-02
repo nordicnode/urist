@@ -1,4 +1,14 @@
 # INTEGRATION — VG-33: build_workshop fails fast on a missing construction labor; LP-26 relief rule enables it
+#
+# NOTE (VG-55, 2026-12-02): the labor premise this track is built
+# on is FALSE live — a labor-less dwarf built workshops #21-#24
+# on Udibendok, #24 with no citizen holding CARPENTER, MASON or
+# BUILD_CONSTRUCTION. The fail-fast was removed, rule 1e2's
+# "able dwarf" was redefined to any sane citizen, and the
+# relief/slab labor toggles are retained as sequencing steps
+# only. This file is the historical record of the VG-33 track;
+# its "can never complete" and "that claim is wrong" passages
+# below describe what was believed then, not the game.
 
 Track: `vg33-workshop-construction-labor`, from `fdbaf75`.
 Offline-only track: no daemon, no live tests, no RPC, no game

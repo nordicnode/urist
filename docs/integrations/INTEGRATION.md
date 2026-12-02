@@ -602,14 +602,17 @@ None, set `site["deep"] = True` and keep returning the site
 known — everything the deep dig needs). Track `deep_stage` in
 the cached `self._dig_site` dict (same cache that already holds
 the derived `room`): initialise `deep_stage` to None on first
-deep entry; advance it when the current stage's dig job leaves
-the jobs list (read `state["jobs"]["list"]` in
-`_planner_tick` — the same end-effect check `TASK_DEFS` uses;
-a job that disappears was worked, a job still listed is still
-running). Advance order: None → `deep_stairs` (job queued) →
-job gone → `deep_upstairs` → job gone → `deep_room` → room
-centre at z173 reads open → exhausted (return None again, and
-clear the cache so a later stone shortage re-derives cleanly).
+deep entry; derive it fresh every tick from the tile classes at
+the deep column (G4, 2026-12-02 — the first version advanced it
+when the stage's dig job left the jobs list, which deadlocks on
+a fast fort where a dig completes inside one daemon tick, so the
+job never appears in any snapshot; see
+docs/integrations/INTEGRATION-G4-deep-dig-stage-stuck.md).
+Advance order: "deep_stairs" (room-level tile still "floor") →
+"deep_upstairs" (room level "passage", tile below solid) →
+"deep_room" (both "passage") → room centre one level down reads
+open → exhausted (return None again, and clear the cache so a
+later stone shortage re-derives cleanly).
 The z173 room box comes from `digging.derive_room_box(client,
 (stairs_x, stairs_y, 174), surface_z, entrance=(x, y))`
 (`digging.py:591`) — the same call as the z174 room, one level
@@ -627,7 +630,7 @@ None ...` block, add the deep branch (same guard shape, plus
 from .stone_dig import deep_dig_plan
 _deep = deep_dig_plan(dig_site, dig_site.get("deep_stage"),
                       deep_room=dig_site.get("deep_room"),
-                      room_173_centre_class=dig_site.get(
+                      deep_room_centre_class=dig_site.get(
                           "deep_room_centre_class"))
 if _deep is not None:
     decisions.append(Decision(

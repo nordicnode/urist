@@ -139,10 +139,10 @@ class TestDeepDigPlan(unittest.TestCase):
     def test_room_done_when_centre_open(self):
         self.assertIsNone(deep_dig_plan(
             DIG_SITE, "deep_room", deep_room=DEEP_ROOM,
-            room_173_centre_class="passage"))
+            deep_room_centre_class="passage"))
         self.assertIsNone(deep_dig_plan(
             DIG_SITE, "deep_room", deep_room=DEEP_ROOM,
-            room_173_centre_class="open space"))
+            deep_room_centre_class="open space"))
 
     def test_room_without_box_is_none(self):
         self.assertIsNone(deep_dig_plan(DIG_SITE, "deep_room"))
@@ -179,7 +179,36 @@ class TestDeepDigPlan(unittest.TestCase):
             with self.subTest(site=site, stage=stage):
                 self.assertIsNone(
                     deep_dig_plan(site, stage, deep_room=room,
-                                  room_173_centre_class=cls))
+                                  deep_room_centre_class=cls))
+
+    def test_reason_names_actual_room_z(self):
+        # G4 (S1, live 2026-12-02, decisions 147/150): the room
+        # is at z54, the deep column at (92, 95, 54), surface_z
+        # 55, entrance (93, 95). The reason must name z54, never
+        # the Udibendok-era "z174" — the journal carried the stale
+        # label while the fort dug at z54.
+        s1_site = {"stairs": (93, 95, 55),
+                   "room": (90, 92, 54, 92, 98, 54),
+                   "stage": "room", "surface_z": 55,
+                   "deep_xy": (92, 95)}
+        plan = deep_dig_plan(s1_site, None)
+        self.assertEqual(plan["box"], [92, 95, 54, 92, 95, 54])
+        self.assertIn("z54 room", plan["reason"])
+        self.assertIn("(92, 95, 54)", plan["reason"])
+        self.assertNotIn("z174", plan["reason"])
+
+    def test_deep_room_reason_names_level_below(self):
+        # Same S1 site: the deep room is at z53, one level below
+        # the z54 room — the reason names z53, never "z173".
+        s1_site = {"stairs": (93, 95, 55),
+                   "room": (90, 92, 54, 92, 98, 54),
+                   "stage": "room", "surface_z": 55,
+                   "deep_xy": (92, 95)}
+        plan = deep_dig_plan(s1_site, "deep_room",
+                             deep_room=(90, 92, 53, 92, 98, 53))
+        self.assertEqual(plan["box"], [90, 92, 53, 92, 98, 53])
+        self.assertIn("z53", plan["reason"])
+        self.assertNotIn("z173", plan["reason"])
 
 
 if __name__ == "__main__":

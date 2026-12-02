@@ -1,5 +1,5 @@
 """LP-13 deeper-stone dig: the stage machine that takes the fort
-from the dug-out z174 soil room to stone at z173. Pure functions
+from the dug-out soil room to stone one level down. Pure functions
 only — no harness imports, no RPC, no live game.
 
 Why this module exists (live fort Erushtathtat, verified by the
@@ -8,26 +8,31 @@ stone >= 1 (planner.py:812-819) and the mason's workshop needs a
 boulder (actions.WORKSHOP_CATALOG "mason": BOULDER), so with no
 stone there is no kitchen (cooking, the food multiplier,
 unreachable), no mason's (no slabs, no stone crafts), and no stone
-constructions. The z174 room is dug and the dig site is exhausted
+constructions. The dug room is dug and the dig site is exhausted
 (daemon._derive_dig_site returns None once the room centre reads
-open) — the existing three-stage dig (down-stair at z175, up-stair
-at z174, room at z174; LP-10, FARMING.md sequence) has run out of
-fort to dig. The room is soil, so stone should be one level down:
-the embark has deep metal/flux (per the LP-10 follow-up).
+open) — the existing three-stage dig (down-stair at the surface,
+up-stair one level down, room one level down; LP-10, FARMING.md
+sequence) has run out of fort to dig. The room is soil, so stone
+should be one level down: the embark has deep metal/flux (per the
+LP-10 follow-up). (The z174/z173 levels in this docstring are the
+Udibendok-era fort; the code is level-relative — ``room_z`` is the
+dug room's level on whatever fort it runs on. S1, live 2026-12-02:
+room at z54, deep room at z53.)
 
 The deep dig reuses the same three stages, one level down, on a
 room-floor tile beside the stair column (``deep_xy``) — NOT on the
 stair column itself:
 
-    deep_stairs   down-stair at (dx, dy, 174) — a floor tile in
-                  the z174 room, beside the stair
-    deep_upstairs up-stair   at (dx, dy, 173) — a down-stair does
-                  NOT open the tile below (LP-10)
-    deep_room     dig the room at z173 (derive_room_box off the
-                  (dx, dy, 174) tile, same call as the z174 room)
+    deep_stairs   down-stair at (dx, dy, room_z) — a floor tile in
+                  the dug room, beside the stair
+    deep_upstairs up-stair   at (dx, dy, room_z - 1) — a down-stair
+                  does NOT open the tile below (LP-10)
+    deep_room     dig the room at room_z - 1 (derive_room_box off
+                  the (dx, dy, room_z) tile, same call as the dug
+                  room)
 
 CORRECTION 2026-11-29 (live, decision 1034): the first version
-put the deep down-stair on the stair column (sx, sy, 174). The
+put the deep down-stair on the stair column (sx, sy, room_z). The
 gate was fixed to accept a "passage" landing as standable, but
 the designation itself refuses it — "not all tiles are a valid
 shape for DownStair" — because the landing is the up-stair, not
@@ -38,20 +43,31 @@ reads "passage"). ``deep_column_tile`` picks that tile; the
 daemon derives it once when the site goes deep and keeps it for
 the whole deep dig.
 
-Stage advance is by JOB COMPLETION, not by tile class: the z174
-landing tile already reads "passage" (it is the up-stair landing),
-so its class cannot tell "down-stair designated" from "down-stair
-dug" — the same class signal that stages the surface dig
-(floor -> passage) does not exist one level down. The daemon
-therefore tracks ``deep_stage`` in its cached dig-site dict and
-advances it when the stage's dig job leaves the jobs list (the
-same end-effect check TASK_DEFS uses: a job that disappears was
-worked). This module is the pure transition table; the daemon owns
-the state (see docs/integrations/INTEGRATION.md).
+Stage advance is by TILE CLASS, like the shallow machine (G4,
+2026-12-02). The first version advanced by JOB COMPLETION — the
+stage's Dig job had to be SEEN in the snapshot jobs list and
+then leave it — on the theory that the stair column's class
+cannot tell "down-stair designated" from "down-stair dug".
+That theory was about the STAIR column, not the deep column:
+at ``deep_xy`` the classes are unambiguous (a dug down-stair
+reads "passage", the undug room floor reads "floor"; a dug
+up-stair reads "passage", the solid tile below reads "soil" /
+"stone"). And job observation deadlocks on a fast fort:
+``dig_to_completion`` spawns the job and waits for completion
+INSIDE one daemon tick, so the job never appears in any
+snapshot's jobs list — the stage never advances and the planner
+retries the already-dug tile forever (S1, live 2026-12-02,
+decisions 150/152/158). The daemon therefore derives the stage
+fresh every tick from one column read at ``deep_xy`` (see
+daemon._deep_advance); this module stays the pure transition
+table and the daemon owns the state (see
+docs/integrations/INTEGRATION-G4-deep-dig-stage-stuck.md).
 
 Each plan dict carries exactly the kwargs dig_to_completion needs
 (box, mode, surface_z, entrance) plus the stage name and a reason,
 so the coordinator can lift it into decide()'s §5 expansion rule.
+The reasons name the ACTUAL room level (room_z), never a stale
+fort's level: on S1 the reason says "the z54 room", not "z174".
 """
 
 from __future__ import annotations
@@ -127,7 +143,7 @@ def deep_column_tile(room: Any, stairs: Any, class_at: Any
     """The deep down-stair tile: the room-floor tile nearest the
     stair column, excluding the stair tile itself.
 
-    ``room`` is the z174 room box [x0, y0, z, x1, y1, z];
+    ``room`` is the dug room box [x0, y0, z, x1, y1, z];
     ``stairs`` is (sx, sy, sz); ``class_at`` is a callable
     (x, y, z) -> column.lua tile class (or None). Candidates are
     the room's tiles in order of increasing Manhattan distance
@@ -166,14 +182,14 @@ def deep_column_tile(room: Any, stairs: Any, class_at: Any
 
 
 def deep_room_box(room_box: Any) -> Optional[tuple[int, ...]]:
-    """Shift a dug room box one level down: the z174 room box
-    becomes the z173 room box. Validates the input (6 ints, flat:
-    z0 == z1) and returns None when malformed. The daemon normally
-    derives the z173 room fresh with digging.derive_room_box off
-    the (sx, sy, 174) stair (the §7.2-clean rectangle beside the
-    stair, same call as the z174 room); this is the arithmetic
-    check that a daemon-supplied box is actually one level below
-    the room it claims to extend."""
+    """Shift a dug room box one level down: the dug room box
+    becomes the room box one level below it. Validates the input
+    (6 ints, flat: z0 == z1) and returns None when malformed. The
+    daemon normally derives the deep room fresh with
+    digging.derive_room_box off the (dx, dy, room_z) stair (the
+    §7.2-clean rectangle beside the stair, same call as the dug
+    room); this is the arithmetic check that a daemon-supplied box
+    is actually one level below the room it claims to extend."""
     room = _ints(room_box, 6)
     if room is None or room[2] != room[5]:
         return None
@@ -183,12 +199,12 @@ def deep_room_box(room_box: Any) -> Optional[tuple[int, ...]]:
 
 def deep_dig_plan(dig_site: Any, deep_stage: Any,
                   deep_room: Any = None,
-                  room_173_centre_class: Any = None
+                  deep_room_centre_class: Any = None
                   ) -> Optional[dict[str, Any]]:
     """The next deep-dig plan, or None when there is none.
 
     ``dig_site`` is the daemon's current dig site (stairs at the
-    surface, room at z174, stage "room" — the deep dig only starts
+    surface, room at room_z, stage "room" — the deep dig only starts
     once that room is dug, which the caller establishes from the
     room-centre class before calling). ``deep_stage`` is the
     daemon-tracked stage (None means "start the deep dig").
@@ -197,10 +213,11 @@ def deep_dig_plan(dig_site: Any, deep_stage: Any,
     dict) — the deep_stairs box is that tile, NOT the stair
     column: the column reads "passage" and a down-stair
     designation refuses it (live, decision 1034). ``deep_room``
-    is the derive_room_box result at z173 (needed only for the
-    deep_room stage). ``room_173_centre_class`` is the column.lua
-    class at the deep room's centre: when it reads open, the deep
-    room is dug and the site is exhausted (None).
+    is the derive_room_box result one level below the dug room
+    (needed only for the deep_room stage).
+    ``deep_room_centre_class`` is the column.lua class at the deep
+    room's centre: when it reads open, the deep room is dug and
+    the site is exhausted (None).
 
     Returns {"stage", "box", "mode", "surface_z", "entrance",
     "reason"} — the dig_to_completion kwargs — or None for an
@@ -226,9 +243,9 @@ def deep_dig_plan(dig_site: Any, deep_stage: Any,
             "mode": "down-stair",
             "surface_z": surface_z,
             "entrance": entrance,
-            "reason": ("stone 0u and the z174 room is dug out — "
-                       "carry the stair column one level down: "
-                       f"down-stair on the room floor at "
+            "reason": (f"stone 0u and the z{room_z} room is dug "
+                       "out — carry the stair column one level "
+                       "down: down-stair on the room floor at "
                        f"({dx}, {dy}, {room_z})"),
         }
     if deep_stage == "deep_upstairs":
@@ -244,7 +261,7 @@ def deep_dig_plan(dig_site: Any, deep_stage: Any,
                        "tile below)"),
         }
     # deep_room.
-    if is_open(room_173_centre_class):
+    if is_open(deep_room_centre_class):
         return None
     room = _ints(deep_room, 6)
     if room is None or room[2] != room[5] \
@@ -256,6 +273,6 @@ def deep_dig_plan(dig_site: Any, deep_stage: Any,
         "mode": "dig",
         "surface_z": surface_z,
         "entrance": entrance,
-        "reason": ("stone 0u — stair column open to z173, dig the "
-                   "room out below it for stone"),
+        "reason": (f"stone 0u — stair column open to z{room_z - 1}, "
+                   "dig the room out below it for stone"),
     }

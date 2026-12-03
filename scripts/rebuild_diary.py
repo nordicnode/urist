@@ -498,6 +498,15 @@ def rebuild(state_dir: Path, log_dir: Path,
             if phrases or run_decs:
                 diary.merge_driver_record(
                     summary, decisions=phrases + run_decs)
+            # Day-window re-reporting (334-01-09, S2): the trend
+            # ledger spans two days' samples, so a move first
+            # observed in the gap is reported on both days.
+            # Flatten the finished (merged) summary against the
+            # most recent move the diary already published before
+            # this date — the day is flat when its ledger repeats
+            # that move. The first telling keeps the move.
+            diary._flatten_duplicate_ledger(
+                summary, diary._last_published_moves(state_dir, date))
             if ai:
                 # AI rewrite: the feed is built from the same
                 # summary + the Store's per-dwarf samples (the feed

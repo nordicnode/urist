@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from dfagent_harness.clock import absolute_tick  # noqa: E402
 from dfagent_harness.day_events import read_day_events
 
 DAY = 100800  # 125-04-01
@@ -674,3 +675,155 @@ class TestReadWorkshopMap(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class FakeStore:
+    """Minimal Store stand-in: unit history only."""
+
+    def __init__(self):
+        self._units = {}
+
+    def add_unit(self, uid, tick, **fields):
+        sample = {"tick": tick, "unit_id": uid}
+        sample.update(fields)
+        self._units.setdefault(uid, []).append(sample)
+
+    def unit_history(self, uid, limit=None):
+        rows = sorted(self._units.get(uid, []),
+                      key=lambda s: s["tick"])
+        return list(rows[-limit:] if limit else rows)
+
+
+class TestBirthRedating(unittest.TestCase):
+    """A birth is first OBSERVED days after it happened
+    (334-01-07/08, S2: Kib Logemabras): the sampler back-dates
+    the observation to the missed day's end while the bus stamps
+    the live detection tick, so the same birth lands in two days'
+    feeds. The reader re-dates the citizen_new arrival and the
+    birth report to the baby's first Store sample."""
+
+    MOTHER = 101
+    BABY = 201
+    BIRTH_TEXT = ("Bëmbul Test, Fish Cleaner has given birth "
+                  "to a girl.")
+
+    def _store(self, baby_first=100799, child_rels=True,
+               older_child_first=None):
+        store = FakeStore()
+        # The mother's samples: before the birth (no child) and
+        # at the end of the day before DAY (carrying the child).
+        store.add_unit(self.MOTHER, absolute_tick(125, 99600),
+                       name="Bëmbul Test", relations=[])
+        rels = []
+        if child_rels:
+            rels.append({"unit_id": self.BABY, "type": "child",
+                         "name": "Kib Testbaby", "in_fort": True})
+        if older_child_first is not None:
+            rels.append({"unit_id": 202, "type": "child",
+                         "name": "Old Testbaby", "in_fort": True})
+        store.add_unit(self.MOTHER, absolute_tick(125, 100799),
+                       name="Bëmbul Test", relations=rels)
+        # The baby's first sample (the missed day's end).
+        store.add_unit(self.BABY, absolute_tick(125, baby_first),
+                       name="Kib Testbaby")
+        if older_child_first is not None:
+            store.add_unit(202,
+                           absolute_tick(125, older_child_first),
+                           name="Old Testbaby")
+        return store
+
+    def _events(self):
+        return [
+            _event("citizen_new", 101000, unit_id=self.BABY,
+                   name="Kib Testbaby", profession="Dwarven Baby"),
+            _event("report", 101001, text=self.BIRTH_TEXT),
+        ]
+
+    def _names(self):
+        return {self.MOTHER: "Bëmbul Test"}
+
+    def test_citizen_new_redated_to_first_sample_day(self):
+        path = _write(self._events())
+        store = self._store()
+        day = read_day_events(path, 125, DAY, names=self._names(),
+                              store=store)
+        self.assertEqual(day["arrivals"], [])
+        prev = read_day_events(path, 125, 99600,
+                               names=self._names(), store=store)
+        self.assertEqual(prev["arrivals"], [
+            {"name": "Kib Testbaby", "profession": "Dwarven Baby"}])
+
+    def test_birth_report_redated_to_first_sample_day(self):
+        path = _write(self._events())
+        store = self._store()
+        day = read_day_events(path, 125, DAY, names=self._names(),
+                              store=store)
+        self.assertEqual(day["reports"], [])
+        prev = read_day_events(path, 125, 99600,
+                               names=self._names(), store=store)
+        self.assertEqual(prev["reports"], [self.BIRTH_TEXT])
+
+    def test_genuine_same_day_arrival_unchanged(self):
+        # First sample on the detection day: the arrival stays.
+        path = _write(self._events())
+        store = self._store(baby_first=101000)
+        day = read_day_events(path, 125, DAY, names=self._names(),
+                              store=store)
+        self.assertEqual(day["arrivals"], [
+            {"name": "Kib Testbaby", "profession": "Dwarven Baby"}])
+
+    def test_birth_report_without_child_keeps_tick_day(self):
+        # No child in the Store: the mother never resolves to a
+        # baby, so the report keeps its tick day.
+        path = _write(self._events())
+        store = self._store(child_rels=False)
+        day = read_day_events(path, 125, DAY, names=self._names(),
+                              store=store)
+        self.assertEqual(day["reports"], [self.BIRTH_TEXT])
+
+    def test_birth_report_older_sibling_keeps_tick_day(self):
+        # Same-day birth+death: the newborn was never sampled, so
+        # the youngest resolved child is an older sibling — its
+        # first sample is far before the report, outside the
+        # legitimate lag, so the re-date is refused.
+        path = _write(self._events())
+        store = self._store(child_rels=False,
+                            older_child_first=50000)
+        day = read_day_events(path, 125, DAY, names=self._names(),
+                              store=store)
+        self.assertEqual(day["reports"], [self.BIRTH_TEXT])
+
+    def test_no_store_keeps_tick_day(self):
+        # Fail-open: without a Store there is no first sample to
+        # re-date from.
+        path = _write(self._events())
+        day = read_day_events(path, 125, DAY, names=self._names())
+        self.assertEqual(day["arrivals"], [
+            {"name": "Kib Testbaby", "profession": "Dwarven Baby"}])
+        self.assertEqual(day["reports"], [self.BIRTH_TEXT])
+
+    def test_non_dict_data_is_skipped_not_a_crash(self):
+        path = _write([
+            {"type": "report", "tick": 100900, "year": 125,
+             "data": "not a dict"},
+            _event("report", 100901, text="A caravan has arrived."),
+        ])
+        out = read_day_events(path, 125, DAY)
+        self.assertEqual(out["reports"], ["A caravan has arrived."])
+
+    def test_non_string_report_text_is_skipped_not_a_crash(self):
+        # A report (or cancellation) whose text is not a string
+        # must be skipped, not crash: the birth re-date reads the
+        # text before the day window, so an out-of-day one would
+        # crash there, and an in-day one in the report branch.
+        path = _write([
+            {"type": "report", "tick": 99600, "year": 125,
+             "data": {"text": 12345}},
+            {"type": "report", "tick": 100901, "year": 125,
+             "data": {"text": ["not", "a", "string"]}},
+            {"type": "job_cancelled", "tick": 100902, "year": 125,
+             "data": {"text": {"not": "a string"}}},
+            _event("report", 100903, text="A caravan has arrived."),
+        ])
+        out = read_day_events(path, 125, DAY)
+        self.assertEqual(out["reports"], ["A caravan has arrived."])
+        self.assertEqual(out["cancellations"], [])

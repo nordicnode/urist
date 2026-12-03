@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import diary  # noqa: E402
+from dfagent_harness.clock import absolute_tick  # noqa: E402
 
 
 class FakeStore:
@@ -111,12 +112,30 @@ class TestBuildDailySummary(unittest.TestCase):
 
     def test_deaths_in_range_only(self):
         store = FakeStore()
-        store.add_death(169500, 42, "died of thirst")
-        store.add_death(171000, 43, "died of hunger")  # next day
+        # LP-14: the Store's death ticks are absolute, so the
+        # test uses absolute_tick like the real Store.
+        store.add_death(absolute_tick(125, 169500), 42,
+                        "died of thirst")
+        store.add_death(absolute_tick(125, 171000), 43,
+                        "died of hunger")  # next day
         s = _day_summary(store=store)
         self.assertEqual(len(s["deaths"]), 1)
         self.assertEqual(s["deaths"][0]["unit_id"], 42)
         self.assertEqual(s["deaths"][0]["cause"], "died of thirst")
+
+    def test_deaths_from_other_years_excluded(self):
+        # The deaths table is shared across forts and years: a
+        # death from year 240 whose year_tick falls in the day
+        # must not leak into a year-125 diary (live 334-01-07:
+        # 4 deaths, all years 239-243, none from 334).
+        store = FakeStore()
+        store.add_death(absolute_tick(240, 169500), 42,
+                        "died of thirst")
+        store.add_death(absolute_tick(125, 169500), 43,
+                        "died of hunger")
+        s = _day_summary(store=store)
+        self.assertEqual(len(s["deaths"]), 1)
+        self.assertEqual(s["deaths"][0]["unit_id"], 43)
 
     def test_decisions_and_events_in_range_only(self):
         journal = FakeJournal()
@@ -318,7 +337,8 @@ class TestRenderEntry(unittest.TestCase):
 
     def test_death_entry_names_cause(self):
         store = FakeStore()
-        store.add_death(169500, 42, "died of thirst")
+        store.add_death(absolute_tick(125, 169500), 42,
+                        "died of thirst")
         s = _day_summary(store=store)
         entry = diary.render_entry(s)
         self.assertIn("died of thirst", entry)

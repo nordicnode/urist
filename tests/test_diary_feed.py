@@ -3569,3 +3569,152 @@ class TestFeedFreshPerDwarf(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestDuplicateLedger(unittest.TestCase):
+    """Day-window re-reporting (334-01-07..11, S2): the trend
+    ledger spans two days' samples, so a move first observed in
+    the gap is reported on both days — 01-08 and 01-09 both read
+    Drink 22 -> 15 / Food 46 -> 42, while the trends prove 01-09
+    was flat. The feed flattens a day whose ledger repeats the
+    most recent move the diary already published; the first
+    telling keeps the move."""
+
+    def _s2_store(self):
+        # The live S2 trend samples (absolute ticks, year 334):
+        # drink 28 (days 4-6), 22 (days 7-8), 15 (days 9-10),
+        # 33 (days 11-13), 46 (day 14); food 42, 46, 42, 36, 33.
+        store = FakeStore()
+        for yt, drink, food in [
+                (4799, 28, 42), (5999, 28, 42), (6213, 28, 42),
+                (8399, 22, 46), (8737, 22, 46),
+                (10799, 15, 42), (11820, 15, 42),
+                (13199, 33, 36), (14399, 33, 36),
+                (14894, 33, 36), (16300, 46, 33)]:
+            t = absolute_tick(334, yt)
+            store.add_trend("drink", t, drink)
+            store.add_trend("food", t, food)
+        return store
+
+    def _write_diary(self, state, entries):
+        # entries: [(date, ledger line)].
+        text = "# Diary of Erushtathtat\n\n"
+        for date, ledger in entries:
+            text += f"## {date} — {date}\n\n{ledger}\n\n"
+        (state / "diary.md").write_text(text)
+
+    def _ledger(self, day_start, state):
+        feed = diary.build_diary_feed(
+            self._s2_store(), FakeJournal(), day_start,
+            "Erushtathtat", 334, state_dir=state)
+        s = feed["summary"]
+        return ((s["stocks_start"]["drink"], s["stocks_end"]["drink"]),
+                (s["stocks_start"]["food"], s["stocks_end"]["food"]))
+
+    def test_first_telling_keeps_the_move(self):
+        # 01-07: no earlier entry (01-06 was never written), so
+        # the 28 -> 22 / 42 -> 46 move stands.
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(
+                self._ledger(7200, Path(tmp)),
+                ((28, 22), (42, 46)))
+
+    def test_second_day_keeps_its_own_move(self):
+        # 01-08: its ledger differs from 01-07's published move.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self._write_diary(state, [
+                ("334-01-07", "Drink: 28 -> 22 Food: 42 -> 46")])
+            self.assertEqual(
+                self._ledger(8400, state),
+                ((22, 15), (46, 42)))
+
+    def test_duplicate_day_is_flat(self):
+        # 01-09: its computed ledger repeats 01-08's published
+        # move, so it is flat.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self._write_diary(state, [
+                ("334-01-07", "Drink: 28 -> 22 Food: 42 -> 46"),
+                ("334-01-08", "Drink: 22 -> 15 Food: 46 -> 42")])
+            self.assertEqual(
+                self._ledger(9600, state),
+                ((15, 15), (42, 42)))
+
+    def test_flat_day_is_skipped_in_the_scan_back(self):
+        # 01-10: the most recent published move is still 01-08's
+        # (01-09 is flat), and 01-10's ledger differs from it.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self._write_diary(state, [
+                ("334-01-07", "Drink: 28 -> 22 Food: 42 -> 46"),
+                ("334-01-08", "Drink: 22 -> 15 Food: 46 -> 42"),
+                ("334-01-09", "Drink: 15 Food: 42")])
+            self.assertEqual(
+                self._ledger(10800, state),
+                ((15, 33), (42, 36)))
+
+    def test_second_duplicate_is_flat(self):
+        # 01-11: repeats 01-10's published move.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self._write_diary(state, [
+                ("334-01-07", "Drink: 28 -> 22 Food: 42 -> 46"),
+                ("334-01-08", "Drink: 22 -> 15 Food: 46 -> 42"),
+                ("334-01-09", "Drink: 15 Food: 42"),
+                ("334-01-10", "Drink: 15 -> 33 Food: 42 -> 36")])
+            self.assertEqual(
+                self._ledger(12000, state),
+                ((33, 33), (36, 36)))
+
+    def test_duplicate_chain_is_caught_past_a_flat_day(self):
+        # The published move is two days back (01-08 is flat in
+        # this diary): the scan-back skips the flat ledger and
+        # still flattens 01-09.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self._write_diary(state, [
+                ("334-01-07", "Drink: 22 -> 15 Food: 46 -> 42"),
+                ("334-01-08", "Drink: 15 Food: 42")])
+            self.assertEqual(
+                self._ledger(9600, state),
+                ((15, 15), (42, 42)))
+
+    def test_float_trend_values_still_flatten(self):
+        # The live Store's trend values are floats (22.0) while
+        # the ledger parses back as ints (22) — the flatten must
+        # match across the two, or no live day ever flattens.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self._write_diary(state, [
+                ("334-01-07", "Drink: 28 -> 22 Food: 42 -> 46"),
+                ("334-01-08", "Drink: 22 -> 15 Food: 46 -> 42")])
+            store = FakeStore()
+            for yt, drink, food in [
+                    (4799, 28.0, 42.0), (5999, 28.0, 42.0),
+                    (6213, 28.0, 42.0), (8399, 22.0, 46.0),
+                    (8737, 22.0, 46.0), (10799, 15.0, 42.0),
+                    (11820, 15.0, 42.0)]:
+                t = absolute_tick(334, yt)
+                store.add_trend("drink", t, drink)
+                store.add_trend("food", t, food)
+            feed = diary.build_diary_feed(
+                store, FakeJournal(), 9600, "Erushtathtat", 334,
+                state_dir=state)
+            s = feed["summary"]
+            self.assertEqual(
+                (s["stocks_start"]["drink"], s["stocks_end"]["drink"]),
+                (15.0, 15.0))
+            self.assertEqual(
+                (s["stocks_start"]["food"], s["stocks_end"]["food"]),
+                (42.0, 42.0))
+
+    def test_malformed_diary_is_fail_open(self):
+        # A diary with no parseable entries flattens nothing and
+        # never fails the feed.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "diary.md").write_text(
+                "not a diary\nno headings here\n")
+            self.assertEqual(
+                self._ledger(9600, state),
+                ((22, 15), (46, 42)))

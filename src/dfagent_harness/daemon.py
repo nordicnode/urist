@@ -52,7 +52,9 @@ from .events import (
     WatcherDrainer,
     install_watcher,
     known_arrival_ids_from_journal,
+    known_completed_jobs_from_journal,
     make_event,
+    same_fort_save,
     watcher_status,
 )
 from .history import SeasonTracker
@@ -215,6 +217,38 @@ def _backup_stems(save_dir: str) -> tuple[str, ...]:
     if len(save_dir) > BACKUP_STEM_MAX_LEN:
         return (save_dir, save_dir[:BACKUP_STEM_MAX_LEN])
     return (save_dir,)
+
+
+#: The state-dir file holding the loaded fort's save-dir name
+#: (``{"fort": "<save_dir>"}``) — the record the next daemon run
+#: compares against, so a fort change across a restart is caught
+#: even though the detector itself is fresh. Same small-JSON-file
+#: precedent as drain-offset.json / watcher-continuity.json.
+FORT_IDENTITY_FILE = "fort-identity.json"
+
+
+def _read_fort_identity(path: Path | str) -> Optional[str]:
+    """The fort recorded in an identity file, or None when the
+    file is missing, corrupt, or holds no usable name. Best
+    effort — a bad file is "unknown", never a dead start."""
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    name = data.get("fort")
+    return name if isinstance(name, str) and name else None
+
+
+def _write_fort_identity(path: Path | str, name: str) -> None:
+    """Record the loaded fort's save-dir name. Best effort — a
+    failed write leaves the previous record, never a dead tick."""
+    try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps({"fort": name}))
+    except OSError:
+        pass
 
 
 def _dated_backup_name(save_dir: str, year: int,
@@ -1213,6 +1247,12 @@ class Daemon:
         # LP-13: seed known ghost names from the bus journal (see
         # _seed_ghost_names).
         self._seed_ghost_names()
+        # M7 residuals: restart-baseline seed for the job
+        # accounting + fort-change reset across the restart (see
+        # _accounting_restart_seed). The poller's per-collect
+        # fort check is the backstop for a change mid-run.
+        fort_name, known_live, known_done = \
+            self._accounting_restart_seed()
         self.poller = EventPoller(
             self.client, self.bus, drainer=drainer,
             fast_interval=self.config.fast_interval,
@@ -1225,7 +1265,11 @@ class Daemon:
             # M7: the Store is the job-accounting sink — the
             # detector records appearances / disappearances at
             # diff time, and the snapshot renders the tallies.
-            accounting=self.store)
+            accounting=self.store,
+            known_live_job_ids=known_live,
+            known_completed_jobs=known_done,
+            fort_name=fort_name,
+            on_fort_change=self._on_fort_change)
         self.planner = Planner(
             self.client, self.journal,
             backoff_s=self.config.backoff_s,
@@ -3027,6 +3071,118 @@ class Daemon:
                 "ghosts_seeded",
                 f"{len(self._ghost_names)} ghost name(s) from "
                 f"journal: {', '.join(sorted(self._ghost_names))}")
+
+    def _accounting_restart_seed(
+            self) -> tuple[Optional[str], Optional[set[int]],
+                           Optional[set[tuple[int, str]]]]:
+        """Restart-baseline seed for the job accounting (M7
+        residuals): ``(fort_name, known_live_ids,
+        known_completed_jobs)`` for the detector.
+
+        ``fort_name`` is the loaded save dir the seeds belong
+        to: the live read (``_vg36c_save_dir``, set by the
+        start-time save-dir baseline) when DF answered, else
+        the fort recorded in the identity file. The seeds are
+        the previous run's live job ids (the Store's
+        job_first_seen table) and the (job_id, job_type) pairs
+        it already published as completed (the bus journal).
+        A missing/corrupt persisted baseline degrades to empty
+        seeds — corroborate-only, never a raise, never a guess:
+        a failed Store read journals and seeds empty, a missing
+        journal seeds empty (the journal reader already skips
+        corrupt lines).
+
+        Fort change across the restart: when the live fort and
+        the recorded fort are both known and are DIFFERENT
+        forts (``same_fort_save``), the Store's per-fort tables
+        are wiped here — the fresh detector needs no in-memory
+        reset, but its seeds would be the old fort's — and the
+        reset is journaled. The seeds come back as None
+        (unseeded), not empty: the downtime backlog may mix
+        old-fort completions (jobs that finished while the
+        daemon was down, before the reload) with new-fort ones,
+        and no persisted state can tell them apart — so the
+        detector corroborates every pre-baseline completion
+        until its first baseline, instead of counting a mixed
+        backlog as the new fort's. A same-fort reload (base <->
+        dated backup) does NOT wipe: the seeds are the same
+        fort's. When either side is unknown the fort is assumed
+        the same (a first run with the identity file has no
+        record to compare against, and the Store holds the
+        current fort's data) — the poller's per-collect fort
+        check is the backstop: it resets the moment a collect
+        shows a different fort loaded. The identity file is
+        written whenever the live fort is known and the record
+        is missing or different.
+        """
+        current = self._vg36c_save_dir
+        identity_path = self.state_dir / FORT_IDENTITY_FILE
+        recorded = _read_fort_identity(identity_path)
+        if current is not None and recorded is not None \
+                and not same_fort_save(recorded, current):
+            try:
+                self.store.reset_job_accounting()
+            except Exception as exc:  # noqa: BLE001 - the
+                # detector still starts clean; the Store side
+                # stays stale and is journaled (the poller's fort
+                # check cannot retry it — the detector already
+                # names the new fort, so no change fires).
+                self.journal.log_event(
+                    "daemon_error",
+                    f"fort-change accounting reset failed: {exc}")
+            self.journal.log_event(
+                "fort_changed_reset",
+                f"fort changed {recorded} -> {current} across "
+                f"restart; job accounting reset (baseline, "
+                f"counted ids, ages)")
+            _write_fort_identity(identity_path, current)
+            return current, None, None
+        try:
+            known_live = self.store.known_live_job_ids()
+        except Exception as exc:  # noqa: BLE001 - degrade to
+            # corroborate-only, never kill start.
+            self.journal.log_event(
+                "daemon_error",
+                f"accounting seed unavailable: {exc}")
+            known_live = set()
+        known_done = known_completed_jobs_from_journal(
+            self.state_dir / "events.jsonl")
+        fort = current if current is not None else recorded
+        if current is not None and recorded is None:
+            _write_fort_identity(identity_path, current)
+        self.journal.log_event(
+            "accounting_seeded",
+            f"{len(known_live)} live job ids, "
+            f"{len(known_done)} completed pairs from journal; "
+            f"fort {fort or 'unknown'}")
+        return fort, known_live, known_done
+
+    def _on_fort_change(self, old: str, new: str) -> None:
+        """Fort-change reset, from the poller's per-collect fort
+        check (called on the poller thread, under the RPC lock).
+
+        The detector already reset its in-memory per-fort state
+        before this runs; this is the Store side — wipe the old
+        fort's tallies and live-job seed so the new fort starts
+        clean — plus the identity file and the journal row. Never
+        raises: the poller calls it mid-poll, and a failing Store
+        wipe must not kill the poll or the diff that follows.
+        """
+        try:
+            self.store.reset_job_accounting()
+        except Exception as exc:  # noqa: BLE001 - journal it
+            # and carry on: the detector is already clean, and
+            # the next collect re-seeds the tables from the new
+            # fort's baseline.
+            self.journal.log_event(
+                "daemon_error",
+                f"fort-change accounting reset failed: {exc}")
+        _write_fort_identity(
+            self.state_dir / FORT_IDENTITY_FILE, new)
+        self.journal.log_event(
+            "fort_changed_reset",
+            f"fort changed {old} -> {new}; job accounting "
+            f"reset (baseline, counted ids, ages)")
 
     def _write_season_if_ended(self, state: dict[str, Any]) -> None:
         """Season-boundary write (wiring point 1): after the full

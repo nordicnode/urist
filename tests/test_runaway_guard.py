@@ -397,7 +397,7 @@ class TestChatOnceTransport(unittest.TestCase):
         self.assertEqual(conn.headers["user-agent"],
                          "Urist/1.0 (Dwarf Fortress harness)")
         body = json.loads(conn.body.decode())
-        self.assertEqual(body["model"], "glm-5.3-flash")
+        self.assertEqual(body["model"], "deepseek-v4-flash")
         self.assertEqual(body["max_tokens"], 8192)
         self.assertEqual(
             conn.headers["content-length"],
@@ -603,7 +603,7 @@ class TestCappedTraceFailsSafe(unittest.TestCase):
         transport = FakeTransport(behaviour)
         decider = self._decider(journal, transport)
         attempt = decider.decide(SNAPSHOT, tick=1000)
-        self.assertEqual(attempt.decider, "llm:glm-5.3-flash")
+        self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
         self.assertEqual(len(attempt.decisions), 1)
 
 
@@ -629,7 +629,7 @@ class TestResponseIdCaptured(unittest.TestCase):
         out = io.StringIO()
         with mock.patch("sys.stdout", out):
             attempt = decider.decide(SNAPSHOT, tick=1000)
-        self.assertEqual(attempt.decider, "llm:glm-5.3-flash")
+        self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
         timings = self._timings(journal)
         self.assertEqual(len(timings), 1)
         self.assertEqual(timings[0]["response_id"],
@@ -642,7 +642,7 @@ class TestResponseIdCaptured(unittest.TestCase):
         decider = ModelDecider(journal, transport=transport,
                                clock=FakeClock())
         attempt = decider.decide(SNAPSHOT, tick=1000)
-        self.assertEqual(attempt.decider, "llm:glm-5.3-flash")
+        self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
         timings = self._timings(journal)
         self.assertEqual(len(timings), 1)
         self.assertIn("response_id", timings[0])

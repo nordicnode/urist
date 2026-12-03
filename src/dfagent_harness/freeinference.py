@@ -22,7 +22,10 @@ listed only qwen3.6-35b, deepseek-v4-flash and bge-m3, and a
 glm-5.3-flash chat call answered 404 "Model 'glm-5.3-flash' not
 found". That limitation is gone: GET /v1/models on 2026-12-03
 lists glm-5.3-flash, and Mikey switched the live decider to it
-the same day for its 1.0M-token context window.)
+the same day for its 1.0M-token context window — then switched
+back to deepseek-v4-flash the same day (~15:31 PT) because GLM
+was consistently ~20x slower (9 first-call samples 22.8–64.3 s,
+median ~42 s, vs DeepSeek 1.3–2.9 s).)
 
 Terms cautions (docs, 2026-11-28): do not submit sensitive,
 confidential or secret data — prompts/responses may be logged for
@@ -55,8 +58,10 @@ FREEINFERENCE_BASE = "https://freeinference.org"
 #: mean 89.9, and qwen is ~5x cheaper per token). glm-5.3-flash
 #: is on this key since 2026-12-03 (verified live: GET
 #: /v1/models lists glm-5.3-flash, qwen3.6-35b,
-#: deepseek-v4-flash, bge-m3) and is the live decider since then
-#: (decision_llm.FREEINFERENCE_PROVIDER); the client default
+#: deepseek-v4-flash, bge-m3); it was the live decider for ~35
+#: minutes that day (decision_llm.FREEINFERENCE_PROVIDER) until
+#: Mikey switched back to deepseek-v4-flash for GLM's latency
+#: (median ~42 s per call vs DeepSeek ~2 s). The client default
 #: stays qwen — the decider and the diary both pass their model
 #: explicitly.
 DEFAULT_MODEL = "qwen3.6-35b"
@@ -87,7 +92,8 @@ RATES = {
 
 #: Model ids with known rates (the models this key can use for
 #: chat). glm-5.3-flash joined the list 2026-12-03, when it
-#: appeared on the key and became the live decider.
+#: appeared on the key; it was the live decider for ~35 minutes
+#: that day before the switch back to deepseek-v4-flash.
 FREEINFERENCE_MODEL_IDS = frozenset(RATES)
 
 

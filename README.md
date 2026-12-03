@@ -74,7 +74,7 @@ intervention. That last part is the goal, and it is not done yet.
 ## Status
 
 The model plays a live fort: it decides every tick; the rule engine is
-only the fallback. The live model is GLM 5.3 Flash through
+only the fallback. The live model is DeepSeek V4 Flash through
 FreeInference, falling back to Free Pi DeepSeek V4.1 Flash.
 
 The live fort is S2, Mörulthad, an aquifer site in year 334: two dozen

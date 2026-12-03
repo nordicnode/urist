@@ -254,7 +254,7 @@ class TestModelDeciderValidation(unittest.TestCase):
             "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
             reason="drink low", priority=2, domain="needs",
             goal_key="drink:brew")))
-        self.assertEqual(attempt.decider, "llm:glm-5.3-flash")
+        self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
         self.assertIsNone(attempt.fallback_reason)
         self.assertEqual(len(attempt.decisions), 1)
         d = attempt.decisions[0]
@@ -389,7 +389,7 @@ class TestModelDeciderValidation(unittest.TestCase):
     def test_empty_reply_is_idle_not_failure(self):
         attempt, journal, _t = self._decide(
             _reply())
-        self.assertEqual(attempt.decider, "llm:glm-5.3-flash")
+        self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
         self.assertEqual(attempt.decisions, [])
         self.assertIsNone(attempt.fallback_reason)
         self.assertEqual(journal.kinds("model_failure"), [])
@@ -1054,10 +1054,10 @@ class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
         clock.advance(601)
         transport.behaviour = _reply()
         attempt = decider.decide(SNAPSHOT, tick=8)
-        self.assertEqual(attempt.decider, "llm:glm-5.3-flash")
+        self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
         self.assertEqual(len(transport.calls), 5)
         attempt = decider.decide(SNAPSHOT, tick=9)
-        self.assertEqual(attempt.decider, "llm:glm-5.3-flash")
+        self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
         self.assertEqual(len(transport.calls), 6)
 
     def test_five_hundred_counts_as_transport(self):
@@ -1165,7 +1165,7 @@ class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
         transport = FakeTransport(behaviour)
         decider = _decider(FakeJournal(), transport, FakeClock())
         attempt = decider.decide(SNAPSHOT, tick=1)
-        self.assertEqual(attempt.decider, "llm:glm-5.3-flash")
+        self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
         self.assertEqual(calls, [75.0, 15.0])
 
     def test_second_parse_failure_ends_attempt_no_breaker(self):
@@ -1235,7 +1235,7 @@ class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
         self.assertEqual(decider._transport_failures, 2)
         transport.behaviour = _reply()
         attempt = decider.decide(SNAPSHOT, tick=3)
-        self.assertEqual(attempt.decider, "llm:glm-5.3-flash")
+        self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
         self.assertEqual(decider._transport_failures, 0)
 
 
@@ -1267,12 +1267,12 @@ class TestModelCallTiming(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             attempt = decider.decide(SNAPSHOT, tick=1000)
-        self.assertEqual(attempt.decider, "llm:glm-5.3-flash")
+        self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
         timings = self._timings(journal)
         self.assertEqual(len(timings), 1)
         event = timings[0]
         self.assertEqual(event["provider"], "freeinference")
-        self.assertEqual(event["model"], "glm-5.3-flash")
+        self.assertEqual(event["model"], "deepseek-v4-flash")
         self.assertEqual(event["kind"], "first")
         self.assertEqual(event["leg"], "primary")
         self.assertEqual(event["outcome"], "ok")
@@ -1324,7 +1324,7 @@ class TestModelCallTiming(unittest.TestCase):
         transport = FakeTransport(behaviour)
         decider = _decider(journal, transport, clock)
         attempt = decider.decide(SNAPSHOT, tick=9)
-        self.assertEqual(attempt.decider, "llm:glm-5.3-flash")
+        self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
         timings = self._timings(journal)
         self.assertEqual(len(timings), 2)
         self.assertEqual(

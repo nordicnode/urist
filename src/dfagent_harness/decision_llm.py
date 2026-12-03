@@ -683,12 +683,18 @@ class _Provider:
 #: 2026-12-03 lists glm-5.3-flash, qwen3.6-35b,
 #: deepseek-v4-flash, bge-m3 — the 2026-11-28 "not on his key"
 #: limitation is gone) and its 1.0M-token context window is the
-#: reason for the switch. The Free Pi leg stays
+#: reason for the switch. Switched BACK the same day, 2026-12-03
+#: ~15:31 PT, on Mikey's call ("if GLM is very slow, switch
+#: back"): GLM was consistently ~20x DeepSeek, not a cold start
+#: — 9 first-call samples 22.8–64.3 s (median ~42 s) over ~35
+#: min, plus a 64 s parse_failure and a 15 s parse_retry timeout
+#: at 23:06–23:07 UTC; DeepSeek over the same period ran
+#: 1.3–2.9 s per call. The Free Pi leg stays
 #: deepseek-v4.1-flash-1017 as the fallback.
 FREEINFERENCE_PROVIDER = _Provider(
-    "freeinference", "glm-5.3-flash", FREEINFERENCE_BASE,
+    "freeinference", "deepseek-v4-flash", FREEINFERENCE_BASE,
     API_KEY_PATH,
-    USER_AGENT, "llm:glm-5.3-flash")
+    USER_AGENT, "llm:deepseek-v4-flash")
 FREEPI_PROVIDER = _Provider(
     "freepi", "deepseek-v4.1-flash-1017", FREEPI_BASE, JWT_PATH,
     None, "llm:deepseek-v4.1-flash-1017")

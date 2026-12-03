@@ -610,6 +610,90 @@ class BlockedGoalsTests(unittest.TestCase):
             self.assertEqual(rec["kwargs"], {})
             planner.journal.close()
 
+    def test_record_failure_stores_reason(self):
+        # M5: the cause rides the record, and blocked_goals()
+        # carries it — as a copy, like the kwargs.
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, max_actions=2)
+            planner._record_failure("a", 1000000.0, "queue_job",
+                                    {"job": "brew"},
+                                    fail_reason="only 8 barrels")
+            rec = planner._last_failure["a"]
+            self.assertEqual(rec["reason"], "only 8 barrels")
+            blocked = planner.blocked_goals(now=1000000.0)
+            self.assertEqual(blocked[0]["reason"], "only 8 barrels")
+            blocked[0]["reason"] = "changed"
+            again = planner.blocked_goals(now=1000000.0)
+            self.assertEqual(again[0]["reason"], "only 8 barrels")
+            planner.journal.close()
+
+    def test_record_failure_without_reason_leaves_no_reason_key(self):
+        # Old callers that pass no reason leave the record
+        # exactly as before — no empty reason key to render.
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, max_actions=2)
+            planner._record_failure("a", 1000000.0, "queue_job",
+                                    {"job": "brew"})
+            self.assertNotIn("reason", planner._last_failure["a"])
+            blocked = planner.blocked_goals(now=1000000.0)
+            self.assertNotIn("reason", blocked[0])
+            planner.journal.close()
+
+    def test_record_failure_degrades_malformed_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, max_actions=2)
+            for bad in (7, "   ", ""):
+                planner._record_failure("a", 1000000.0, "queue_job",
+                                        {"job": "brew"},
+                                        fail_reason=bad)
+                self.assertNotIn("reason",
+                                 planner._last_failure["a"])
+            planner.journal.close()
+
+    def test_postcondition_failure_records_verdict_reason(self):
+        # M5+M6 end to end: a brew whose postcondition fails
+        # with a limiting-factor reason lands that reason — the
+        # verdict's reason alone, not the action's reason with
+        # the "[postcondition failed: ...]" suffix — in the
+        # backoff record and the Blocked entry.
+        state = load_state()
+        verdict_reason = (
+            "expected 10 new brew job(s) on building #5 "
+            "(job_type 211, reaction BREW_DRINK_FROM_PLANT), but "
+            "matching jobs went 0 -> 8 (delta 8); 2 short — only "
+            "8 empty barrels in stock")
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, max_actions=2)
+            with mock.patch.object(
+                    Planner, "_collect_batch_state",
+                    return_value={"stocks": {}}), \
+                    mock.patch.object(
+                        Planner, "_verify_against",
+                        return_value=Verdict("fail", verdict_reason)):
+                records = _tick(planner, state, [_brew(5)])
+            self.assertEqual(records[0]["status"], "failed")
+            self.assertEqual(
+                planner._last_failure["drink:brew"]["reason"],
+                verdict_reason)
+            blocked = planner.blocked_goals()
+            self.assertEqual(len(blocked), 1)
+            self.assertEqual(blocked[0]["reason"], verdict_reason)
+            planner.journal.close()
+
+    def test_plain_failure_records_action_reason(self):
+        # A plain action failure (no postcondition — VG-47)
+        # records the action's own reason.
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, max_actions=2)
+            records = _tick(planner, state, [_brew(8)],
+                            act_result=_fail_act("shortage"))
+            self.assertEqual(records[0]["status"], "failed")
+            self.assertEqual(
+                planner._last_failure["drink:brew"]["reason"],
+                "shortage")
+            planner.journal.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -40,6 +40,12 @@ queued job that already completed, drink that thirsty dwarves
 already drank). The reason names the numbers, so a false failure is
 recognisable as one.
 
+M6 (error surfacing): a queue_job shortfall names its limiting
+factor, not just the delta — the stocks in ``state_after`` are
+checked against the whole ask (see ``_queue_shortfall_suffix``).
+When the stocks cover the ask, the reason says so with the
+numbers instead of blaming a material that is plentiful.
+
 Honest limits (the state cannot show everything):
 
 * ``set_farm_crop`` — the observe state carries no farm-plot crop
@@ -1203,6 +1209,191 @@ def _check_labor_toggle(kwargs: dict[str, Any],
         f"{'on' if has else 'off'}")
 
 
+#: queue_job material rows, by JOB_SPECS name. Each job maps to a
+#: tuple of ALTERNATIVES; each alternative is a tuple of rows
+#: (stocks-section key, per-job need, label), all of which must hold
+#: for that alternative to cover the ask. Copied from
+#: materials.JOB_MATERIALS / JOB_MATERIAL_ALTERNATIVES, which are
+#: the source of truth — if those tables grow, this one must grow
+#: with them. The label is the stock as the model sees it ("empty
+#: barrels", "brewable plants"); the per-job need qualifies it when
+#: it is not 1 ("2 food stacks per job"). "brewable_plants" is the
+#: computed key (PLANT units whose raw defines a DRINK — see
+#: _brewable_plant_units); "empty_barrels" falls back to total
+#: barrels on an old collect, the same rule as
+#: materials.stock_count.
+_QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
+                                            ...], ...]] = {
+    "brew": ((("brewable_plants", 1, "brewable plants"),
+              ("empty_barrels", 1, "empty barrels")),),
+    "brew_fruit": ((("brewable_plants", 1, "brewable plants"),
+                    ("empty_barrels", 1, "empty barrels")),),
+    "cook": ((("food_stacks", 2, "food stacks"),),),
+    "make_bed": ((("wood_units", 1, "wood"),),),
+    "make_table": ((("wood_units", 1, "wood"),),),
+    "make_chair": ((("wood_units", 1, "wood"),),),
+    "make_door": ((("wood_units", 1, "wood"),),),
+    "make_barrel": ((("wood_units", 1, "wood"),),),
+    "make_bucket": ((("wood_units", 1, "wood"),),),
+    "make_bin": ((("wood_units", 1, "wood"),),),
+    "make_chest": ((("wood_units", 1, "wood"),),),
+    "make_cabinet": ((("wood_units", 1, "wood"),),),
+    "make_slab": ((("stone_units", 1, "stone"),),),
+    # LP-26: a craft is 1 stone OR 1 wood (see
+    # materials.JOB_MATERIAL_ALTERNATIVES). The primary (stone)
+    # row is listed first; either alternative covering the ask
+    # means the stocks do not explain the shortfall.
+    "make_craft": ((("stone_units", 1, "stone"),),
+                   (("wood_units", 1, "wood"),)),
+    # LP-13: "SLAB" is not a stocks-section key (slabs live in
+    # items_by_type), so this row always reads unknown and the
+    # clause never fires for engrave_slab — the row documents
+    # the need, and the drift test keeps the tables in step.
+    "engrave_slab": ((("SLAB", 1, "slabs"),),),
+    # A lever pull needs no items.
+    "pull_lever": (),
+}
+
+
+def _is_brewable_entry(entry: dict[str, Any]) -> bool:
+    """True when one by_material entry counts as a brewable plant.
+
+    Mirrors materials.is_brewable_entry: stocks.lua marks PLANT
+    entries with ``brewable`` (true iff the plant raw defines a
+    DRINK material); entries from an older collect carry no flag
+    and fall back to the item type. Brewed drink is never
+    counted: a DRINK entry is not a PLANT entry."""
+    if not isinstance(entry, dict):
+        return False
+    flag = entry.get("brewable")
+    if flag is not None:
+        return flag is True
+    return entry.get("type") == "PLANT"
+
+
+def _brewable_plant_units(state: dict[str, Any]) -> int | None:
+    """Brewable plant units in the stocks section, or None when
+    the section carries no by_material table (unknown, never 0).
+    Mirrors materials.brewable_plants; a malformed units value
+    degrades to unknown for that entry, never a raise."""
+    stocks = _stocks(state)
+    if stocks is None:
+        return None
+    entries = stocks.get("by_material")
+    if not isinstance(entries, list):
+        return None
+    total = 0
+    for entry in entries:
+        if not _is_brewable_entry(entry):
+            continue
+        units = entry.get("units")
+        if isinstance(units, int) and not isinstance(units, bool):
+            total += units
+    return total
+
+
+def _queue_stock(state: dict[str, Any], key: str) -> int | None:
+    """Units on hand for one queue_job requirement key, or None
+    when unknown (missing section/key, non-int, or bool — a
+    failed collect must not invent a shortage or a surplus).
+    "brewable_plants" is computed from by_material (see
+    _brewable_plant_units); "empty_barrels" falls back to total
+    barrels on an old collect (same rule as
+    materials.stock_count)."""
+    if key == "brewable_plants":
+        return _brewable_plant_units(state)
+    stocks = _stocks(state)
+    if stocks is None:
+        return None
+    if key == "empty_barrels" and "empty_barrels" not in stocks:
+        value = stocks.get("barrels")
+        return value if isinstance(value, int) \
+            and not isinstance(value, bool) else None
+    value = stocks.get(key)
+    return value if isinstance(value, int) \
+        and not isinstance(value, bool) else None
+
+
+def _queue_shortfall_suffix(job: str, count: int, delta: int,
+                            after: dict[str, Any]) -> str:
+    """The limiting-factor clause for a queue_job shortfall
+    (M6), appended to the delta-only fail reason — or "" when
+    the stocks cannot name one.
+
+    The ask is ``count`` copies; ``delta`` landed, so
+    ``count - delta`` are missing. A requirement row binds when
+    its stock cannot cover the whole ask (have < per_job *
+    count): the tightest such row is named ("2 short — only 8
+    empty barrels in stock"), so the correct fix follows from
+    the cause (make barrels / gather plants). When every row of
+    some alternative covers the whole ask, the stocks do NOT
+    explain the shortfall — the clause says so with the numbers
+    ("stocks do not explain it (57 brewable plants, 8 empty
+    barrels in stock)"), so the model does not chase a material
+    that is plentiful; the jobs left the queue instead (the M7
+    vanishing shape — live decision 437: brew x5 reported 5 job
+    ids, the verifier counted 1). A row whose stock is unknown
+    can neither bind nor clear: the alternative is skipped, and
+    when no alternative is fully known the clause is "" — never
+    a guess.
+
+    Honest limit: brewable plants are counted in UNITS (the
+    harness's established semantics — the fail-fast and the
+    snapshot use the same number), but one brew job consumes one
+    plant STACK, so units overstate the brews the plants support
+    when one stack holds many units. The clause never claims
+    more than the unit count supports; a shortfall the units
+    cannot explain lands in the "stocks do not explain it"
+    branch with the numbers, and a true brewable-stack headline
+    needs a stocks.lua field (separate work).
+    """
+    shortfall = count - delta
+    if shortfall <= 0:
+        return ""
+    alternatives = _QUEUE_JOB_MATERIALS.get(job)
+    if not alternatives:
+        return ""
+    # The covering alternative's rows, when one covers the ask
+    # (for the "stocks do not explain it" numbers); the
+    # tightest known row otherwise (for the limiter).
+    covering: list[tuple[int, int, str]] | None = None
+    tightest: tuple[int, int, str] | None = None
+    for rows in alternatives:
+        known: list[tuple[int, int, str]] = []
+        unknown = False
+        for key, per_job, label in rows:
+            have = _queue_stock(after, key)
+            if have is None:
+                unknown = True
+                break
+            known.append((have, per_job, label))
+        if unknown or not known:
+            continue
+        if all(have >= per_job * count
+               for have, per_job, _label in known):
+            covering = known
+            break
+        # The tightest row of this alternative is its bottleneck;
+        # across alternatives the best bottleneck wins (an OR
+        # alternative with more headroom is the better chance).
+        alt_tightest = min(
+            known, key=lambda r: r[0] // r[1])
+        if tightest is None or (alt_tightest[0] // alt_tightest[1]
+                                > tightest[0] // tightest[1]):
+            tightest = alt_tightest
+    if covering is not None:
+        stocks_txt = ", ".join(f"{have} {label}"
+                               for have, _per_job, label in covering)
+        return (f"; stocks do not explain it ({stocks_txt} "
+                f"in stock)")
+    if tightest is None:
+        return ""
+    have, per_job, label = tightest
+    per_job_txt = (f" ({per_job} per job)" if per_job != 1 else "")
+    return (f"; {shortfall} short — only {have} {label} in stock"
+            f"{per_job_txt}")
+
+
 def _check_queue_job(kwargs: dict[str, Any],
                      before: dict[str, Any],
                      after: dict[str, Any]) -> Verdict:
@@ -1245,7 +1436,8 @@ def _check_queue_job(kwargs: dict[str, Any],
                 f"expected {count} new {job} job(s) "
                 f"({plain_name}) on building "
                 f"#{kwargs['building_id']}, but {plain_name} jobs "
-                f"went {n_before} -> {n_after} (delta {delta})")
+                f"went {n_before} -> {n_after} (delta {delta})"
+                f"{_queue_shortfall_suffix(job, count, delta, after)}")
     n_before = _count_jobs(before, job_type, reaction)
     n_after = _count_jobs(after, job_type, reaction)
     if n_before is None or n_after is None:
@@ -1265,7 +1457,8 @@ def _check_queue_job(kwargs: dict[str, Any],
         f"#{kwargs['building_id']} (job_type {job_type}"
         f"{', reaction ' + reaction if reaction else ''}), but "
         f"matching jobs went {n_before} -> {n_after} "
-        f"(delta {delta})")
+        f"(delta {delta})"
+        f"{_queue_shortfall_suffix(job, count, delta, after)}")
 
 
 def _check_job_suspended(kwargs: dict[str, Any],

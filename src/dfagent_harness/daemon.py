@@ -87,6 +87,15 @@ DEFAULT_DISPLAY = ":99"
 # safe: discarding means "assume blocked", never "proceed".
 _DIALOG_TICK_MAX_AGE_S = 90.0
 
+# VG-46: consecutive failed Space retries on the tick-end unpause
+# path before the retry stops. The live recoveries all needed
+# exactly ONE Space (one set_paused(False) with send_space=True
+# after a reload), and ACTIONS.md documents SetPauseState failing
+# to stick at most twice in a row — so 3 is 3x the observed need
+# and still a hard cap: past it the flag genuinely will not stick
+# and the tick fails loudly as before, with no further keypress.
+VG46_MAX_SPACE_RETRIES = 3
+
 
 def default_state_dir() -> Path:
     """``~/.config/df-agent-harness`` (or ``$XDG_CONFIG_HOME/...``)."""
@@ -1009,6 +1018,11 @@ class Daemon:
         # key (one daemon run; see announcement_popup.py).
         from .announcement_popup import AnnouncementPopupDetector
         self._popup_detector = AnnouncementPopupDetector()
+        # VG-46: consecutive failed Space retries on the tick-end
+        # unpause path (see _unpause_at_tick_end). Reset on any
+        # unpause that sticks; past VG46_MAX_SPACE_RETRIES the
+        # retry stops and the tick fails loudly.
+        self._vg46_space_retries = 0
         # Fortress history (docs/HISTORY.md): one season tracker per
         # daemon, the previous season's end stocks/population (the
         # next record's start values), and the last full collect
@@ -1452,6 +1466,27 @@ class Daemon:
         force-pause by count alone. (Space-fallback firings
         inside an action's set_paused never reach this counter
         at all — only refusals on this path are counted.)
+
+        VG-46 Space retry (2026-12-03): the post-reload flake
+        recurred three times (S3 stand-up, S2 stand-up, VM
+        recovery 2026-12-03 ~12:00 UTC, daemon_events row 577)
+        with the reports section COMPLETELY EMPTY — no popup
+        exists for LP-17 to capture, so the detector could only
+        count failures while the game stayed paused. On a refused
+        unpause this path now retries ONCE per tick with a Space
+        (``set_paused(False, send_space=True)`` — the proven live
+        recovery, one Space + one re-set), but ONLY when the
+        focus is dwarfmode/Default AND the reports section
+        provably holds no announcement: with no announcement at
+        all, no announcement popup can be up, so the Space
+        cannot land in a modal and the VG-42 concern does not
+        apply. A malformed or failed reports read, a non-map
+        focus, or any announcement text blocks the retry. At
+        most VG46_MAX_SPACE_RETRIES consecutive failed Space
+        retries per episode (reset on any unpause that sticks);
+        past that the tick fails loudly as before. A retry that
+        succeeds resets the LP-17 counter, so a recovered flake
+        leaves no counted failures behind.
         """
         if self._loop_paused:
             return
@@ -1460,6 +1495,16 @@ class Daemon:
                 try:
                     set_paused(self.client, False, send_space=False)
                 except Exception:
+                    # VG-46: the post-reload flake has no popup to
+                    # capture (reports empty), so LP-17 alone can
+                    # never clear it. Retry once with Space when
+                    # the guard proves no modal can be up; on any
+                    # guard or retry failure fall through to the
+                    # LP-17 count + loud raise below.
+                    if self._vg46_space_retry():
+                        self._popup_detector.note_unpause_success()
+                        self._vg46_space_retries = 0
+                        return
                     # LP-17: a refused unpause may be an
                     # in-dwarfmode announcement popup (force-pause;
                     # focus stays dwarfmode/Default, so
@@ -1472,6 +1517,51 @@ class Daemon:
                             return
                     raise
                 self._popup_detector.note_unpause_success()
+                self._vg46_space_retries = 0
+
+    def _vg46_space_retry(self) -> bool:
+        """VG-46: one bounded Space retry of the tick-end unpause.
+
+        Returns True only when the retry was attempted AND the
+        flag now sticks False. Returns False (no Space sent, or
+        a Space sent that still did not stick) when: the client
+        is missing, the per-episode retry budget is spent
+        (``_vg46_space_retries`` reached
+        ``VG46_MAX_SPACE_RETRIES``), the focus is not
+        dwarfmode/Default, the reports read fails, or the
+        reports section holds any announcement text. Every
+        failure mode returns False instead of raising — the
+        caller falls through to the LP-17 count and the loud
+        raise, so a genuinely stuck flag still fails loudly.
+        The budget counts only Space retries that were actually
+        attempted and failed; a blocked guard costs no budget.
+        """
+        if self.client is None:
+            return False
+        if self._vg46_space_retries >= VG46_MAX_SPACE_RETRIES:
+            return False
+        try:
+            from . import dialogs
+            from .announcement_popup import (
+                read_reports,
+                reports_have_no_announcement,
+            )
+            if dialogs.current_focus(self.client) != "dwarfmode/Default":
+                return False
+            if not reports_have_no_announcement(read_reports(self.client)):
+                return False
+        except Exception:  # noqa: BLE001 - a failed guard read is
+            # "do not send Space", never a crash: the caller fails
+            # loudly on the original refusal instead.
+            return False
+        try:
+            set_paused(self.client, False, send_space=True)
+        except Exception:  # noqa: BLE001 - the retry did not stick:
+            # spend one unit of the per-episode budget, then let
+            # the caller count the failure and raise loudly.
+            self._vg46_space_retries += 1
+            return False
+        return True
 
     def _planner_tick(self) -> None:
         if self._fort_ended:

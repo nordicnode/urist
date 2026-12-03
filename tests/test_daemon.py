@@ -24,6 +24,7 @@ from dfagent_harness import actions  # noqa: E402
 from dfagent_harness.daemon import (  # noqa: E402
     Daemon,
     DaemonConfig,
+    VG46_MAX_SPACE_RETRIES,
     _parse_autosave_request,
     _rss_mb,
     format_dialog_advance_failure,
@@ -6415,6 +6416,267 @@ class TestUnpauseAtTickEndNoSpace(unittest.TestCase):
             self.assertEqual(client.calls.count("PassKeyboardEvent"),
                              0)
             self.assertEqual(daemon._popup_detector.counter.count, 1)
+            self._close(daemon)
+
+
+class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
+    """VG-46 Space retry: the post-reload flake has NO announcement
+    (reports empty), so LP-17 can never capture it — the tick-end
+    unpause retries once per tick with Space, but ONLY when the
+    focus is dwarfmode/Default AND the reports section provably
+    holds no announcement. A modal up (reports non-empty, wrong
+    focus, unreadable reports) must still fail loudly with no
+    keypress — the VG-42 hole stays closed there. At most
+    VG46_MAX_SPACE_RETRIES consecutive failed Space retries per
+    episode, then loud failure with no further Space."""
+
+    _EMPTY_REPORTS = {"announcements": [], "announcement_count": 0}
+    _POPUP_REPORTS = {"announcements": [
+        {"text": "Something happened.", "year": 125, "time": 1000}],
+        "announcement_count": 1}
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(df_dir=str(Path(tmp) / "df")),
+                        state_dir=Path(tmp))
+        daemon.client = mock.Mock()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _guard(self, focus="dwarfmode/Default", reports=None,
+               read_reports_error=None):
+        """Patch the VG-46 guard reads; returns the (focus_patch,
+        reports_patch) context managers to nest."""
+
+        focus_patch = mock.patch(
+            "dfagent_harness.dialogs.current_focus",
+            return_value=focus)
+        if read_reports_error is not None:
+            reports_patch = mock.patch(
+                "dfagent_harness.announcement_popup.read_reports",
+                side_effect=read_reports_error)
+        else:
+            reports_patch = mock.patch(
+                "dfagent_harness.announcement_popup.read_reports",
+                return_value=(self._EMPTY_REPORTS if reports is None
+                              else reports))
+        return focus_patch, reports_patch
+
+    def test_flake_recovered_by_one_space_retry(self):
+        # Reproduces the flake offline: the flag does not stick
+        # on the send_space=False attempt, reports are empty, and
+        # the single Space retry recovers — no daemon_error, no
+        # counted LP-17 failure.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            recorded = []
+            fail = actions._Fail("verification",
+                                 "pause flag did not stick")
+
+            def fake_set(client, paused, send_space=True):
+                recorded.append((paused, send_space))
+                if not send_space:
+                    raise fail
+                return False
+
+            focus_patch, reports_patch = self._guard()
+            with mock.patch("dfagent_harness.daemon.get_paused",
+                            return_value=True), \
+                mock.patch("dfagent_harness.daemon.set_paused",
+                           side_effect=fake_set), \
+                focus_patch, reports_patch:
+                daemon._unpause_at_tick_end()
+            self.assertEqual(recorded, [(False, False), (False, True)])
+            self.assertEqual(daemon._popup_detector.counter.count, 0)
+            self.assertEqual(daemon._vg46_space_retries, 0)
+            self._close(daemon)
+
+    def test_flake_recovered_with_real_set_paused(self):
+        # REAL set_paused against the toggle stub: the flag will
+        # not stick without Space, and exactly one Space (down +
+        # up) toggles it so the retry sticks.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            client = _VG46PauseToggleClient(paused=True)
+            daemon.client = client
+            before = actions.space_fallback_count()
+            focus_patch, reports_patch = self._guard()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with focus_patch, reports_patch:
+                    daemon._unpause_at_tick_end()
+            self.assertEqual(actions.space_fallback_count(), before + 1)
+            self.assertEqual(client.calls.count("PassKeyboardEvent"), 2)
+            self.assertEqual(daemon._popup_detector.counter.count, 0)
+            self.assertEqual(daemon._vg46_space_retries, 0)
+            self._close(daemon)
+
+    def test_reports_nonempty_fails_loudly_no_space(self):
+        # VG-42 case: an announcement exists, so a popup may be
+        # up — no Space is sent and the _Fail propagates.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            client = _VG46PauseToggleClient(paused=True)
+            daemon.client = client
+            before = actions.space_fallback_count()
+            focus_patch, reports_patch = self._guard(
+                reports=self._POPUP_REPORTS)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with self.assertRaises(actions._Fail) as caught, \
+                    focus_patch, reports_patch:
+                    daemon._unpause_at_tick_end()
+            self.assertIn("did not stick", str(caught.exception))
+            self.assertEqual(actions.space_fallback_count(), before)
+            self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
+            self.assertEqual(daemon._popup_detector.counter.count, 1)
+            self._close(daemon)
+
+    def test_wrong_focus_fails_loudly_no_space(self):
+        # A non-map focus means some other screen is up: no Space,
+        # even with empty reports.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            client = _VG46PauseToggleClient(paused=True)
+            daemon.client = client
+            before = actions.space_fallback_count()
+            focus_patch, reports_patch = self._guard(
+                focus="dwarfmode/UnitList")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with self.assertRaises(actions._Fail), \
+                    focus_patch, reports_patch:
+                    daemon._unpause_at_tick_end()
+            self.assertEqual(actions.space_fallback_count(), before)
+            self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
+            self.assertEqual(daemon._popup_detector.counter.count, 1)
+            self._close(daemon)
+
+    def test_reports_read_failure_fails_loudly_no_space(self):
+        # An unreadable reports section is NOT an empty one: the
+        # guard fails safe and no Space is sent.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            client = _VG46PauseToggleClient(paused=True)
+            daemon.client = client
+            before = actions.space_fallback_count()
+            focus_patch, reports_patch = self._guard(
+                read_reports_error=RuntimeError("RPC dropped"))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with self.assertRaises(actions._Fail), \
+                    focus_patch, reports_patch:
+                    daemon._unpause_at_tick_end()
+            self.assertEqual(actions.space_fallback_count(), before)
+            self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
+            self.assertEqual(daemon._popup_detector.counter.count, 1)
+            self._close(daemon)
+
+    def test_flag_sticks_first_try_reads_nothing_extra(self):
+        # Negative case: no failure, so the guard never runs — no
+        # focus probe, no reports read, no Space, no extra calls.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            recorded = []
+
+            def fake_set(client, paused, send_space=True):
+                recorded.append((paused, send_space))
+                return False
+
+            with mock.patch("dfagent_harness.daemon.get_paused",
+                            return_value=True), \
+                mock.patch("dfagent_harness.daemon.set_paused",
+                           side_effect=fake_set), \
+                mock.patch("dfagent_harness.dialogs.current_focus",
+                           side_effect=AssertionError(
+                               "guard must not run on success")) as focus, \
+                mock.patch(
+                    "dfagent_harness.announcement_popup.read_reports",
+                    side_effect=AssertionError(
+                        "guard must not run on success")) as reports:
+                daemon._unpause_at_tick_end()
+            self.assertEqual(recorded, [(False, False)])
+            focus.assert_not_called()
+            reports.assert_not_called()
+            self.assertEqual(daemon._popup_detector.counter.count, 0)
+            self.assertEqual(daemon._vg46_space_retries, 0)
+            self._close(daemon)
+
+    def test_space_retries_capped_then_loud(self):
+        # A flag that genuinely will not stick: at most
+        # VG46_MAX_SPACE_RETRIES Space retries per episode, then
+        # the tick fails loudly with no further keypress — never
+        # an unbounded retry loop.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            recorded = []
+            fail = actions._Fail("verification",
+                                 "pause flag did not stick")
+
+            def fake_set(client, paused, send_space=True):
+                recorded.append((paused, send_space))
+                raise fail
+
+            focus_patch, reports_patch = self._guard()
+            with mock.patch("dfagent_harness.daemon.get_paused",
+                            return_value=True), \
+                mock.patch("dfagent_harness.daemon.set_paused",
+                           side_effect=fake_set), \
+                mock.patch.object(daemon, "_resolve_announcement_popup",
+                                  return_value=False) as resolve, \
+                focus_patch, reports_patch:
+                for _ in range(4):
+                    with self.assertRaises(actions._Fail):
+                        daemon._unpause_at_tick_end()
+            space_calls = [c for c in recorded if c[1] is True]
+            self.assertEqual(VG46_MAX_SPACE_RETRIES, 3)
+            self.assertEqual(len(space_calls), VG46_MAX_SPACE_RETRIES)
+            self.assertEqual(daemon._vg46_space_retries,
+                             VG46_MAX_SPACE_RETRIES)
+            # The 4th tick sent no Space at all (budget spent).
+            self.assertEqual(recorded[-1:], [(False, False)])
+            # LP-17 still counted every failure and fired at
+            # threshold (ticks 3 and 4).
+            self.assertEqual(daemon._popup_detector.counter.count, 4)
+            self.assertEqual(resolve.call_count, 2)
+            self._close(daemon)
+
+    def test_success_resets_space_retry_budget(self):
+        # One failed Space retry spends budget; the next tick's
+        # sticking unpause resets it, so a later flake gets a
+        # fresh budget instead of a permanently spent one.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            fail = actions._Fail("verification",
+                                 "pause flag did not stick")
+            calls = {"n": 0}
+
+            def fake_set(client, paused, send_space=True):
+                calls["n"] += 1
+                if calls["n"] <= 2:
+                    raise fail
+                return False
+
+            focus_patch, reports_patch = self._guard()
+            with mock.patch("dfagent_harness.daemon.get_paused",
+                            return_value=True), \
+                mock.patch("dfagent_harness.daemon.set_paused",
+                           side_effect=fake_set), \
+                focus_patch, reports_patch:
+                with self.assertRaises(actions._Fail):
+                    daemon._unpause_at_tick_end()
+            self.assertEqual(daemon._vg46_space_retries, 1)
+            self.assertEqual(daemon._popup_detector.counter.count, 1)
+            with mock.patch("dfagent_harness.daemon.get_paused",
+                            return_value=True), \
+                mock.patch("dfagent_harness.daemon.set_paused",
+                           side_effect=fake_set), \
+                focus_patch, reports_patch:
+                daemon._unpause_at_tick_end()
+            self.assertEqual(daemon._vg46_space_retries, 0)
+            self.assertEqual(daemon._popup_detector.counter.count, 0)
             self._close(daemon)
 
 

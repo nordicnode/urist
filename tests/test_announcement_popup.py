@@ -25,6 +25,7 @@ from dfagent_harness.announcement_popup import (  # noqa: E402
     AnnouncementPopupDetector,
     StuckUnpauseCounter,
     extract_newest_announcement,
+    reports_have_no_announcement,
     resolve_popup,
     verify_cleared,
 )
@@ -358,3 +359,43 @@ def test_detector_counter_and_capture_share_state():
     assert detector.note_unpause_failure() is True
     detector.note_unpause_success()
     assert detector.counter.count == 0
+
+
+# -- VG-46: reports-have-no-announcement predicate --------------------------
+
+# Malformed input is "not provably empty" (False): a failed or
+# partial reports read must never green-light a Space keypress —
+# a modal could be up but unreadable. Only a present list with
+# no text-bearing entry counts as empty.
+VG46_EMPTY_REPORTS = [
+    # Genuinely empty: the live flake shape (0 reports, 0
+    # announcements) — Space is safe, no popup can be up.
+    ({"announcements": [], "announcement_count": 0}, True),
+    ({"announcements": []}, True),
+    # Text-free entries only: nothing capturable, nothing to
+    # dismiss — still empty for the Space guard.
+    ({"announcements": [{"text": ""}]}, True),
+    ({"announcements": [{"text": "   "}]}, True),
+    ({"announcements": [{"text": None}]}, True),
+    ({"announcements": [None, "junk", 7]}, True),
+    ({"announcements": [{"year": 125}]}, True),
+    # Any text-bearing entry blocks the retry, even a stale one:
+    # a popup may be up for it.
+    ({"announcements": [{"text": METFEVRIES}]}, False),
+    (_reports("Older announcement."), False),
+    ({"announcements": [{"text": ""}, {"text": METFEVRIES}]}, False),
+    # Malformed: not provably empty — fail safe, no Space.
+    (None, False),
+    ("reports", False),
+    (42, False),
+    ([], False),
+    ({}, False),
+    ({"announcements": "nope"}, False),
+    ({"announcements": None}, False),
+    ({"announcement_count": 0}, False),
+]
+
+
+@pytest.mark.parametrize("reports,expected", VG46_EMPTY_REPORTS)
+def test_reports_have_no_announcement_table(reports, expected):
+    assert reports_have_no_announcement(reports) is expected

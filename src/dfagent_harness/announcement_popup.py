@@ -220,6 +220,45 @@ def extract_newest_announcement(
     }}
 
 
+def reports_have_no_announcement(reports: Any) -> bool:
+    """True only when the reports section provably holds no announcement.
+
+    VG-46 (post-reload pause flake): after a world reload
+    ``SetPauseState(False)`` sometimes fails to stick while the
+    reports section is COMPLETELY EMPTY (0 announcements) — there
+    is no popup to clear, so the LP-17 capture path can never
+    resolve it. The tick-end unpause may then retry with a Space
+    keypress, but ONLY when this returns True: no announcement
+    exists, so no announcement popup (the only force-pause
+    textviewer) can be up and the Space cannot land in a modal
+    (VG-42).
+
+    The bar is deliberately strict, and fails safe (False) on
+    anything uncertain: ``reports`` must be a dict WITH an
+    ``announcements`` list, and no entry in that list may carry
+    non-empty text. A missing/malformed list is a failed or
+    partial read, not an empty one — a modal could be up but
+    unreadable, so no Space. Any text-bearing entry (even a stale
+    one) also blocks the retry: the caller fails loudly as before.
+    This mirrors :func:`extract_newest_announcement`'s notion of
+    "nothing to capture" but distinguishes "list present and
+    text-free" from "list missing", which the capture reason
+    strings do not.
+    """
+    if not isinstance(reports, dict):
+        return False
+    anns = reports.get("announcements")
+    if not isinstance(anns, list):
+        return False
+    for entry in anns:
+        if not isinstance(entry, dict):
+            continue
+        text = entry.get("text")
+        if isinstance(text, str) and text.strip():
+            return False
+    return True
+
+
 def read_reports(client: DFHackClient) -> dict[str, Any]:
     """Read the ``reports`` section while the game is paused.
 

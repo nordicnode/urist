@@ -194,15 +194,41 @@ def _read_game_date(client: Any) -> Optional[tuple[int, int]]:
     return _parse_game_date(out)
 
 
+#: DF truncates the autobackup stem to this many characters: a
+#: save folder longer than this backs up under its first 20
+#: chars, not its full name. Live evidence (2026-12-03): S2's
+#: folder gen2-region7-00332-01-15 (24 chars) backs up as
+#: gen2-region7-00332-0-YYYYY-MM-DD — the first 20 chars, cut
+#: mid-token ("01" -> "0"). The same constant lives in
+#: reload_fort.py and fort_watch.py; keep the three in sync.
+BACKUP_STEM_MAX_LEN = 20
+
+
+def _backup_stems(save_dir: str) -> tuple[str, ...]:
+    """Stems DF may use for ``save_dir``'s autobackups: the full
+    folder name, plus its first ``BACKUP_STEM_MAX_LEN`` chars
+    when it is longer (DF truncates the stem — see the
+    constant). A short name has exactly one stem. The last stem
+    is the one DF writes under. Same rule as
+    reload_fort._backup_stems and fort_watch._backup_stems;
+    keep the three in sync."""
+    if len(save_dir) > BACKUP_STEM_MAX_LEN:
+        return (save_dir, save_dir[:BACKUP_STEM_MAX_LEN])
+    return (save_dir,)
+
+
 def _dated_backup_name(save_dir: str, year: int,
                        year_tick: int) -> str:
     """Dated-backup dir name for a save dir + in-game date (VG-44).
 
-    DF names an autosave backup ``<save_dir>-<YYYYY>-<MM>-<DD>``
+    DF names an autosave backup ``<stem>-<YYYYY>-<MM>-<DD>``
     (five-digit year — see reload_fort._DATE_RE), the date being
     the CURRENT in-game date: 1,200 ticks per day, 28 days per
     month (same math as attention._date_for_tick, which formats
-    the year unpadded). Raises ValueError on a non-str/empty
+    the year unpadded). ``stem`` is the save-dir name — or its
+    first 20 chars when longer (see :func:`_backup_stems`):
+    callers must pass the write stem, not the raw dir name, for
+    long names. Raises ValueError on a non-str/empty
     save_dir, a non-int half, a bool, ``year < 1``, or a
     year_tick outside 0..403199 — the caller validates with
     _parse_game_date first; a bad input here is a programming
@@ -4469,32 +4495,61 @@ class Daemon:
             return None
         return _parse_autosave_request(out)
 
+    def _valid_save_dir_name(self, name: Any) -> bool:
+        """True when a Lua-read save-dir name names a real save
+        dir: a non-empty plain dir name (no separators, not
+        ``.``/``..``) that exists under the save root. The
+        guard's purpose is to reject garbage from the Lua read,
+        not to whitelist ``region*`` names — a gen2 fort dir is
+        a valid save dir, and a name that names nothing on disk
+        is not. Never raises: an unreadable or malformed name
+        is invalid, never a dead tick."""
+        if not isinstance(name, str) or not name:
+            return False
+        if name in (".", "..") or "/" in name or "\\" in name:
+            return False
+        try:
+            return (self.df_dir / "data" / "save" / name).is_dir()
+        except (OSError, ValueError):
+            return False
+
     def _vg36c_resolve_save_dir(self) -> Optional[str]:
-        """Loaded region dir (e.g. ``"region2-00125-04-12"``)
+        """Loaded region dir (e.g. ``"region2-00125-04-12"``,
+        or the S2 fort's ``"gen2-region7-00332-01-15"``)
         from ``cur_savegame.save_dir``; when the read fails (DF
         dead) the last-known dir from when DF was alive, or
-        None when no dir was ever read. VG-36e: NEVER the bare
-        ``"region2"`` — crash-6 journal row 8848 carried the
-        mtime of the stale migrated ``region2/world.sav``
-        (1795807341.0744312), not the pinned save's, because
-        this resolver fell back to "region2" when run_lua
-        raised; the same stale mtime reappeared in fall-19 row
-        10354 and fall-20 row 11123. On a migrated install
-        "region2" is that stale save; on a fresh install it is
-        nothing. Either way a guessed dir makes the failure-row
-        mtime describe the wrong save, so an unknown dir reads
-        as None and the snapshot reports absent. Probed fresh
-        each call (same pattern as _quicksave_if_due): a reload
-        can move the fort to another region mid-run, so a
-        cached name would watch the wrong dir. A successful
-        live read refreshes the last-known dir. Never raises."""
+        None when no dir was ever read. The live read is
+        validated by existence, not by name: the old
+        ``startswith("region")`` guard rejected the gen2 dir,
+        so the resolver never resolved the S2 fort and the
+        quicksave verification watched the stale bare
+        ``"region2"`` instead (2026-12-03: 5 attempts, 0
+        verified). A name is accepted when it is a real dir
+        under the save root — that accepts any genuine fort
+        dir and rejects garbage, empty, and missing-dir reads,
+        which fall back to the last-known dir. VG-36e: NEVER a
+        guessed bare ``"region2"`` — crash-6 journal row 8848
+        carried the mtime of the stale migrated
+        ``region2/world.sav`` (1795807341.0744312), not the
+        pinned save's, because this resolver fell back to
+        "region2" when run_lua raised; the same stale mtime
+        reappeared in fall-19 row 10354 and fall-20 row 11123.
+        On a migrated install "region2" is that stale save; on
+        a fresh install it is nothing. Either way a guessed dir
+        makes the failure-row mtime describe the wrong save, so
+        an unknown dir reads as None and the snapshot reports
+        absent. Probed fresh each call (same pattern as
+        _quicksave_if_due): a reload can move the fort to
+        another region mid-run, so a cached name would watch
+        the wrong dir. A successful live read refreshes the
+        last-known dir. Never raises."""
         if self.client is not None:
             try:
                 out = self.client.run_lua(
                     "print(df.global.world.cur_savegame.save_dir)")
                 tokens = (out or "").strip().split()
                 name = tokens[-1] if tokens else ""
-                if name.startswith("region"):
+                if self._valid_save_dir_name(name):
                     self._vg36c_save_dir = name
                     return name
             except Exception:  # noqa: BLE001 - fall to last-known
@@ -4507,9 +4562,13 @@ class Daemon:
         loaded region. The mtime is None when world.sav is absent
         — or when no save dir is known at all (DF dead and no
         baseline: VG-36e, never the stale bare-region2 mtime).
-        Stat calls only, no walks beyond the save_root.iterdir()
-        pattern _quicksave_if_due already uses. Never raises: an
-        unreadable save dir is an unknown snapshot."""
+        Backup dirs match any stem DF may write under (see
+        _backup_stems), not just the full save-dir name — a
+        long-named save's dated backups sit under the truncated
+        stem. Stat calls only, no walks beyond the
+        save_root.iterdir() pattern _quicksave_if_due already
+        uses. Never raises: an unreadable save dir is an
+        unknown snapshot."""
         try:
             save_dir = self._vg36c_resolve_save_dir()
             if save_dir is None:
@@ -4518,9 +4577,11 @@ class Daemon:
             save_path = save_root / save_dir / "world.sav"
             mtime = (save_path.stat().st_mtime
                      if save_path.exists() else None)
+            stems = _backup_stems(save_dir)
             backups = frozenset(
                 p.name for p in save_root.iterdir()
-                if p.is_dir() and p.name.startswith(save_dir))
+                if p.is_dir()
+                and any(p.name.startswith(s) for s in stems))
             return mtime, backups
         except Exception:  # noqa: BLE001 - unknown snapshot
             return None, frozenset()
@@ -4862,7 +4923,15 @@ class Daemon:
         if parsed is None:
             return None
         try:
-            return _dated_backup_name(save_dir, parsed[0], parsed[1])
+            # DF writes the backup under the truncated stem when
+            # the save-dir name is long (the last stem), the full
+            # name otherwise — the full name would name a dir DF
+            # never writes, and the collision pre-check would be
+            # blind for long-named saves (S2's would be
+            # gen2-region7-00332-01-15-...; DF writes
+            # gen2-region7-00332-0-...).
+            return _dated_backup_name(
+                _backup_stems(save_dir)[-1], parsed[0], parsed[1])
         except ValueError:
             return None
 
@@ -4879,23 +4948,37 @@ class Daemon:
         # quicksave check kept watching region1/world.sav after the
         # fort moved to region2, so it reported failure even when
         # region2 saved fine — and the save was never verified.
-        # df.global.world.cur_savegame.save_dir names the loaded
-        # region (e.g. "region2").
-        save_dir = "region2"
-        try:
-            out = self.client.run_lua(
-                "print(df.global.world.cur_savegame.save_dir)")
-            name = (out or "").strip().split()[-1] if out else ""
-            if name.startswith("region"):
-                save_dir = name
-        except Exception:  # noqa: BLE001 - fall back to region2
-            pass
+        # The shared VG-36c resolver reads
+        # df.global.world.cur_savegame.save_dir and validates the
+        # name by existence under the save root (never a
+        # startswith("region") whitelist: the S2 fort's
+        # gen2-region7-00332-01-15 was rejected by it, so the
+        # verification watched the stale bare "region2" and
+        # every 2026-12-03 S2 attempt failed unverified). An
+        # unknown dir is a loud failure, not a guessed one: no
+        # save is attempted against a dir that may not exist,
+        # and the 90 s poll is not burned on it.
+        save_dir = self._vg36c_resolve_save_dir()
+        if save_dir is None:
+            self.journal.log_event(
+                "daemon_error",
+                "QUICKSAVE FAILED: save dir unknown — the Lua "
+                "probe failed and no save dir was ever read, so "
+                "there is no dir to verify a save against; the "
+                "save was not attempted")
+            return
         save_root = self.df_dir / "data" / "save"
         save_path = save_root / save_dir / "world.sav"
         before_mtime = (save_path.stat().st_mtime
                         if save_path.exists() else 0.0)
+        # Backup dirs match any stem DF may write under (the
+        # truncated stem when the name is long — see
+        # _backup_stems), not just the full save-dir name.
+        stems = _backup_stems(save_dir)
         before_backups = {p.name for p in save_root.iterdir()
-                          if p.is_dir() and p.name.startswith(save_dir)}
+                          if p.is_dir()
+                          and any(p.name.startswith(s)
+                                  for s in stems)}
         # VG-44 tripwire baseline: the world.sav mtime of each
         # pre-existing backup (the base dir itself excluded — its
         # world.sav is MEANT to advance). The old verification
@@ -4999,7 +5082,8 @@ class Daemon:
                     time.sleep(5)
                     now_backups = {p.name for p in save_root.iterdir()
                                    if p.is_dir()
-                                   and p.name.startswith(save_dir)}
+                                   and any(p.name.startswith(s)
+                                           for s in stems)}
                     after_mtime = (save_path.stat().st_mtime
                                    if save_path.exists() else 0.0)
                     if now_backups - before_backups:

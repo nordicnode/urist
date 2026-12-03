@@ -40,6 +40,7 @@ a burn rate from a single snapshot.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Optional
 
 from .attention import build_attention
@@ -62,6 +63,8 @@ __all__ = [
     "MAX_STUCK_IDLE_NAMES",
     "LOOP_PATTERN_THRESHOLD", "LOOP_PATTERN_WINDOW",
     "LOOP_PATTERN_RECENCY", "MAX_LOOP_PATTERNS",
+    "MAX_REJECTED_LINES", "MODEL_EVENT_WINDOW",
+    "recent_rejected_actions", "previous_tick_fallback",
 ]
 
 # Token budgets (research doc §6).
@@ -144,6 +147,19 @@ LOOP_PATTERN_THRESHOLD = 3
 LOOP_PATTERN_WINDOW = 100
 LOOP_PATTERN_RECENCY = 20
 MAX_LOOP_PATTERNS = 5
+# Error surfacing M3 (rejected-action lines): only the most
+# recent tick's rejections render, capped at 2 lines — the
+# validator's why already names what was wrong, so two lines
+# are enough for the model to correct the shape; older ticks
+# are history, not nagging. M4 (fallback notice): one line,
+# only when the previous tick fell back.
+MAX_REJECTED_LINES = 2
+# Journal daemon_events rows the daemon / HTTP route fetch per
+# snapshot for M3 + M4 (Journal.recent_events, newest-first).
+# Rejections are rare and the previous tick's events are the
+# newest few rows; 100 covers ~40 ticks at the observed event
+# rate, so the fetch window cannot miss the previous tick.
+MODEL_EVENT_WINDOW = 100
 # Idle labor holders named per stuck type — the names are the
 # evidence the jobs are unreachable, not unstaffed; more than
 # three adds nothing.
@@ -2279,18 +2295,274 @@ def _futile_loop_patterns(
         return []
 
 
+def recent_rejected_actions(
+        events: Optional[list[dict[str, Any]]],
+        tick: Any) -> list[dict[str, Any]]:
+    """The previous tick's rejected model actions (M3, error
+    surfacing), parsed from journal daemon_events rows.
+
+    ``events`` is ``Journal.recent_events`` output
+    (newest-first); ``tick`` is the previous tick — the latest
+    decision row's tick, per the previous-tick convention
+    (design §6). Returns [{"action", "why", "tick"}] for the
+    ``model_action_rejected`` rows at exactly that tick, in
+    chronological order, capped at MAX_REJECTED_LINES (the
+    last ones — the design's "last 1-2"). A rejection from
+    any older tick renders nothing: a stale error never nags.
+    The event detail is the validator's own string
+    ("{action}: {why}", decision_llm._reject) — parsed here,
+    never re-decided. Malformed rows are skipped, never a
+    raise — a bad journal row must not kill the tick's
+    snapshot.
+    """
+    if (not events or not isinstance(tick, int)
+            or isinstance(tick, bool)):
+        return []
+    out: list[dict[str, Any]] = []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("kind") != "model_action_rejected":
+            continue
+        ev_tick = ev.get("tick")
+        if (not isinstance(ev_tick, int)
+                or isinstance(ev_tick, bool) or ev_tick != tick):
+            continue
+        detail = ev.get("detail")
+        if not isinstance(detail, str) or not detail.strip():
+            continue
+        action, sep, why = detail.partition(": ")
+        if not sep or not action.strip() or not why.strip():
+            continue
+        out.append({"action": action.strip(),
+                    "why": why.strip(), "tick": tick})
+    out.reverse()
+    return out[-MAX_REJECTED_LINES:]
+
+
+def previous_tick_fallback(
+        decisions: Optional[list[dict[str, Any]]],
+        events: Optional[list[dict[str, Any]]]
+        ) -> Optional[dict[str, Any]]:
+    """The previous tick's model failure (M4, error surfacing),
+    or None when the previous tick did not fall back.
+
+    The anchor is the latest decision row: decider "rule" with
+    a fallback_reason that is a model-failure error class
+    proves the tick fell back from the model (a "decider_rule"
+    row means the rule engine is the configured decider and
+    the model was never attempted — not a failure, no notice;
+    an "llm:..." row means the model decided). The detail
+    comes from the tick-matched ``model_failure`` event
+    ("{error_class}: {detail}", decision_llm._fail); when no
+    event matches (fetch window, or a tick the journal never
+    logged), the class from the decision row still renders —
+    the row alone proves the fallback, the detail is a
+    nice-to-have. Malformed rows are skipped, never a raise.
+    """
+    rows = ([d for d in decisions if isinstance(d, dict)]
+            if decisions else [])
+    if not rows:
+        return None
+    latest = rows[-1]
+    if latest.get("decider") != "rule":
+        return None
+    reason = latest.get("fallback_reason")
+    if (not isinstance(reason, str) or not reason.strip()
+            or reason == "decider_rule"):
+        return None
+    tick = latest.get("tick")
+    detail = ""
+    if (events and isinstance(tick, int)
+            and not isinstance(tick, bool)):
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("kind") != "model_failure":
+                continue
+            ev_tick = ev.get("tick")
+            if (not isinstance(ev_tick, int)
+                    or isinstance(ev_tick, bool)
+                    or ev_tick != tick):
+                continue
+            raw = ev.get("detail")
+            if not isinstance(raw, str) or not raw.strip():
+                break
+            cls, sep, det = raw.strip().partition(": ")
+            if sep and cls.strip() == reason:
+                detail = det.strip()
+            break
+    return {"error_class": reason, "detail": detail, "tick": tick}
+
+
+#: A wrong-building rejection's why, as the validator writes it
+#: (decision_llm._bad_building_id): "building #N is a {type},
+#: not a {want}".
+_BUILDING_REJECTION_RE = re.compile(
+    r"^building #(\d+) is a (.+), not a (.+)$")
+
+
+def _rejected_guidance(why: str,
+                       buildings: Any) -> str:
+    """The correct-form clause for one rejection why (M3): what
+    the model should do instead, in the snapshot's own terms.
+    Most validator whys already carry their correct form
+    ("use the catalog action", "use an id from the snapshot's
+    Buildings section") and get nothing appended; the ones that
+    only state the problem get the fix. A wrong-building why
+    names the correct id when the fort has exactly one building
+    of the wanted type (the S1 shape: set_farm_crop on #1, a
+    Stockpile, while the only FarmPlot is #10) — with several
+    candidates, or none, it points at the Buildings section
+    instead of guessing. An unrecognised why gets "" — the why
+    renders verbatim, never a guessed fix.
+    """
+    match = _BUILDING_REJECTION_RE.match(why)
+    if match is not None:
+        want = match.group(3)
+        ids: list[int] = []
+        if isinstance(buildings, list):
+            for b in buildings:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") != want:
+                    continue
+                bid = b.get("id")
+                if isinstance(bid, int) and not isinstance(
+                        bid, bool):
+                    ids.append(bid)
+        if len(ids) == 1:
+            return f"; the {want} is #{ids[0]}. Use that id."
+        return (f" — use a {want} id from the Buildings "
+                f"section.")
+    if why.startswith(
+            "query actions are not available in live play"):
+        return " Use a catalog action instead."
+    if why.startswith(
+            "composed tasks are not runnable in the live loop"):
+        return ""
+    if why == "unknown action":
+        return (" Use only the catalog actions listed in the "
+                "prompt.")
+    if why.startswith("unknown parameter(s)"):
+        return (" Use only the parameters the catalog lists "
+                "for this action.")
+    if why.startswith("missing required parameter(s)"):
+        return (" Include the missing parameter(s) from the "
+                "catalog entry for this action.")
+    if (why.startswith("no derived dig site")
+            or why.startswith("derived dig site has no")
+            or why.startswith("deep dig site has no")):
+        return (" Dig only when the Dig section shows a derived "
+                "site; propose designate_dig with no box.")
+    return ""
+
+
+def _rejected_action_line(rejected: dict[str, Any],
+                          buildings: Any = None) -> str:
+    """One REJECTED line for one rejected action (M3): what
+    (the action), why (the validator's why), and the correct
+    form (the guidance clause). A malformed rejection renders
+    as "" (skipped by _history), never a raise.
+    """
+    if not isinstance(rejected, dict):
+        return ""
+    action = rejected.get("action")
+    why = rejected.get("why")
+    if (not isinstance(action, str) or not action.strip()
+            or not isinstance(why, str) or not why.strip()):
+        return ""
+    why_text = why.strip()
+    guidance = _rejected_guidance(why_text, buildings)
+    # Sentence guidance (" Use a catalog action instead.")
+    # needs a full stop after the why; clause guidance ("; the
+    # FarmPlot is #10 ...", " — use a FarmPlot id ...")
+    # attaches directly to it.
+    if (guidance.startswith(" ")
+            and not guidance.startswith(" —")
+            and not why_text.endswith((".", "!", "?", "—"))):
+        why_text += "."
+    return (f"  REJECTED: {action.strip()} — {why_text}"
+            f"{guidance}")
+
+
+def _fallback_notice_line(fallback: dict[str, Any]) -> str:
+    """The one-line fallback notice (M4): what happened last
+    tick, why, and the correct form. A parse failure or an
+    all-actions-invalid tick is the model's own error, so the
+    line tells it the reply shape to fix; a transport / auth /
+    harness-side failure is not the model's fault, so the line
+    says so — the model must not try to "fix" a reply that
+    was never the problem. A malformed fallback renders as ""
+    (skipped by _history), never a raise.
+    """
+    if not isinstance(fallback, dict):
+        return ""
+    error_class = fallback.get("error_class")
+    if (not isinstance(error_class, str)
+            or not error_class.strip()):
+        return ""
+    detail = fallback.get("detail")
+    detail = detail.strip() if isinstance(detail, str) else ""
+    if error_class == "parse_failure":
+        what = "your reply failed to parse"
+        if detail:
+            what += f" ({detail})"
+        return (f"  Last tick fell back to the rule engine: "
+                f"{what}. Reply with {{reasoning, actions}} "
+                f"as JSON.")
+    if error_class == "all_actions_invalid":
+        what = "all of your proposed actions were rejected"
+        if detail:
+            what += f" ({detail})"
+        return (f"  Last tick fell back to the rule engine: "
+                f"{what}. Reply with only catalog actions and "
+                f"their listed parameters.")
+    what = f"the model call failed ({error_class}"
+    if detail:
+        what += f": {detail}"
+    what += ")"
+    return (f"  Last tick fell back to the rule engine: {what}. "
+            f"Nothing to fix in your reply — decide normally "
+            f"next tick.")
+
+
 def _history(decisions: Optional[list[dict[str, Any]]],
              patterns: Optional[list[dict[str, Any]]] = None,
-             gather_box: Any = None
+             gather_box: Any = None,
+             rejected: Optional[list[dict[str, Any]]] = None,
+             fallback: Optional[dict[str, Any]] = None,
+             buildings: Any = None
              ) -> tuple[str, str]:
     rows = ([d for d in decisions if isinstance(d, dict)]
             if decisions else [])
-    if not rows and not patterns:
+    rejected_lines = []
+    for r in (rejected or []):
+        line = _rejected_action_line(r, buildings)
+        if line:
+            rejected_lines.append(line)
+    fallback_line = (_fallback_notice_line(fallback)
+                     if fallback else "")
+    if (not rows and not patterns and not rejected_lines
+            and not fallback_line):
         return "Recent history: no decisions recorded yet.", "0"
     lines = ["Recent decisions (did they work?):"]
     for d in rows[-MAX_HISTORY:]:
         lines.append(f"  - {_decision_summary(d)}: "
                      f"{_decision_outcome(d)}")
+    # M4 (error surfacing): the fallback notice explains the
+    # latest row when it is a rule fallback — it goes first,
+    # before the rejected actions that (for an all-invalid
+    # tick) are the reason it fell back.
+    if fallback_line:
+        lines.append(fallback_line)
+    # M3 (error surfacing): the previous tick's rejected
+    # actions — the validator dropped them, so without these
+    # lines the model never learns what it proposed wrong.
+    # Capped at MAX_REJECTED_LINES by recent_rejected_actions;
+    # they render even when the three-row fetch failed, like
+    # the LOOP lines below.
+    lines.extend(rejected_lines)
     # M1 (error surfacing): the loop-pattern lines ride the
     # History section — the pattern IS cross-tick history, a
     # summary over the recent decisions the three rows above
@@ -2663,6 +2935,7 @@ def assemble(state: dict[str, Any],
              patterns: Optional[list[dict[str, Any]]] = None,
              gather_box: Optional[Any] = None,
              suppressed: Optional[list[dict[str, Any]]] = None,
+             model_events: Optional[list[dict[str, Any]]] = None,
              live: bool = False,
              accountant: Optional[TokenAccountant] = None,
              accounting_consume: bool = True
@@ -2730,6 +3003,18 @@ def assemble(state: dict[str, Any],
     previous-tick convention): the Stuck jobs section gains a
     Suppressed line per suppressed group, and a suppressed job
     is never counted in the stuck total (U-7).
+    ``model_events`` is the journal's recent daemon_events rows
+    (Journal.recent_events, newest-first, the previous tick's
+    events among the newest few): M3 reads the
+    model_action_rejected rows — the previous tick's rejected
+    actions render as REJECTED lines in History, capped at
+    MAX_REJECTED_LINES; M4 reads the model_failure rows — when
+    the previous tick's decision row is a rule fallback, the
+    tick-matched failure renders as the one-line fallback
+    notice. Both are pure functions over these rows
+    (recent_rejected_actions, previous_tick_fallback), so a
+    fetch failure degrades to no lines, never a dead tick —
+    the same contract as the decisions fetch.
     ``live`` is the live-loop variant:
     the suggestion names catalog actions instead of composed
     tasks and never names a query (G6) — the M1 driver keeps
@@ -2795,9 +3080,26 @@ def assemble(state: dict[str, Any],
     # M1 futility half: the count-only patterns are gated on
     # the live jobs + ages from this same collect before they
     # reach History — a draining queue renders no line.
+    # M3 + M4 (error surfacing): the previous tick is the
+    # latest decision row's tick — the same anchor History
+    # itself uses, so a rejection or failure from any older
+    # tick renders nothing. The buildings list rides the
+    # REJECTED lines so a wrong-building why can name the
+    # correct id (the S1 shape: the only FarmPlot is #10).
+    _latest_rows = ([d for d in decisions
+                     if isinstance(d, dict)] if decisions else [])
+    _prev_tick = (_latest_rows[-1].get("tick")
+                  if _latest_rows else None)
+    _rejected = recent_rejected_actions(model_events, _prev_tick)
+    _fallback = previous_tick_fallback(decisions, model_events)
+    _bldg_state = (state.get("buildings")
+                   if isinstance(state, dict) else None)
+    _bldg_list = (_bldg_state.get("list")
+                  if isinstance(_bldg_state, dict) else None)
     history_text, history_short = _history(
         decisions, _futile_loop_patterns(patterns, state, ages),
-        gather_box)
+        gather_box, rejected=_rejected, fallback=_fallback,
+        buildings=_bldg_list)
     # Placement (verified free + reachable sites, compact): a few
     # named options per kind with what makes each one good — not a
     # dump of every free tile. The full detail lives behind

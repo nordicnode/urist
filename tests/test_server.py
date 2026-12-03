@@ -1468,6 +1468,61 @@ class TestSnapshotLoopWarnings(_HttpCase):
                          list(reversed(newest_first)))
         self.assertEqual(captured.get("events"), bus_events)
 
+    def test_snapshot_passes_model_events(self):
+        # M3 + M4 (error surfacing): GET /v1/snapshot passes
+        # the journal's recent daemon events to assemble, so
+        # the route's snapshot carries the same REJECTED lines
+        # and fallback notice the live decider gets. A journal
+        # without recent_events (an old stub) degrades to None,
+        # never a failed route — covered by
+        # test_snapshot_passes_decisions_and_events, whose
+        # _Journal has no recent_events method.
+        journal_events = [
+            {"at": 0.0, "tick": 1000,
+             "kind": "model_action_rejected",
+             "detail": "query: query actions are not available "
+             "in live play"},
+            {"at": 0.0, "tick": 1000, "kind": "model_failure",
+             "detail": "network: boom"},
+        ]
+
+        class _Journal:
+            def recent_decisions(self, limit=100):
+                return []
+
+            def recent_events(self, limit=100):
+                return list(journal_events)
+
+        class _Daemon:
+            def __init__(self):
+                self.planner = None
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+                self.journal = _Journal()
+                self._recent_events = []
+
+        captured = {}
+
+        def fake_assemble(state, **kw):
+            captured.update(kw)
+            return {"text": "snap", "tokens": 1, "sections": {},
+                    "wire_tokens": 1, "tick": 1000, "cuts": [],
+                    "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(captured.get("model_events"),
+                         journal_events)
+
     def test_snapshot_without_journal_has_no_decisions(self):
         # No journal yet (before start): the route still serves
         # the snapshot, with decisions/events None — the old

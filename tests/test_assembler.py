@@ -2595,6 +2595,300 @@ class TestLoopPatternFutility(unittest.TestCase):
             assembler._futile_loop_patterns(patterns, {}), [])
 
 
+class TestRejectedActions(unittest.TestCase):
+    """M3 (error surfacing): the previous tick's rejected model
+    actions render as REJECTED lines in History — what + why +
+    correct form. Fixtures are the live shapes: the S1
+    set_farm_crop rejections (design §3 M3: #1 is a Stockpile,
+    #2-#4 do not exist, the real plot is #10) and the
+    validator's why strings (decision_llm._validate)."""
+
+    def _row(self, tick, decider="llm:deepseek-v4-flash",
+             fallback_reason=None, action="queue_job"):
+        return {"decision": f"{action} tick {tick}",
+                "action": action, "ok": 1, "tick": tick,
+                "decider": decider,
+                "fallback_reason": fallback_reason}
+
+    def _ev(self, tick, detail, kind="model_action_rejected"):
+        return {"at": 0.0, "tick": tick, "kind": kind,
+                "detail": detail}
+
+    def _history(self, decisions, model_events, buildings=None):
+        state = _state()
+        if buildings is not None:
+            state["buildings"] = buildings
+        snap = assemble(state, store=None, decisions=decisions,
+                        model_events=model_events)
+        return snap["sections"]["history"]
+
+    def test_s1_wrong_building_names_correct_plot(self):
+        # Live S1 shape: set_farm_crop on #1 (a Stockpile)
+        # rejected; the fort has exactly one FarmPlot, #10 —
+        # the line names it, so the model stops guessing #1-#4.
+        buildings = {"summary": [], "list": [
+            {"id": 1, "type": "Stockpile"},
+            {"id": 5, "type": "Workshop", "subtype": "Still"},
+            {"id": 10, "type": "FarmPlot"}]}
+        history = self._history(
+            [self._row(1000)], [self._ev(
+                1000, "set_farm_crop: building #1 is a "
+                "Stockpile, not a FarmPlot")],
+            buildings=buildings)
+        self.assertIn(
+            "REJECTED: set_farm_crop — building #1 is a "
+            "Stockpile, not a FarmPlot; the FarmPlot is #10. "
+            "Use that id.",
+            history)
+
+    def test_each_validator_why_gets_its_guidance(self):
+        # (action, why, expected tail of the line). Whys that
+        # already carry their correct form get nothing added;
+        # the ones that only state the problem get the fix.
+        cases = [
+            ("query",
+             "query actions are not available in live play",
+             "query actions are not available in live play. "
+             "Use a catalog action instead."),
+            ("task:brew",
+             "composed tasks are not runnable in the live loop "
+             "— use the catalog action",
+             "composed tasks are not runnable in the live loop "
+             "— use the catalog action"),
+            ("teleport", "unknown action",
+             "unknown action. Use only the catalog actions "
+             "listed in the prompt."),
+            ("queue_job",
+             "unknown parameter(s): frobnicate",
+             "unknown parameter(s): frobnicate. Use only the "
+             "parameters the catalog lists for this action."),
+            ("queue_job",
+             "missing required parameter(s): amount",
+             "missing required parameter(s): amount. Include "
+             "the missing parameter(s) from the catalog entry "
+             "for this action."),
+            ("designate_dig", "no derived dig site",
+             "no derived dig site. Dig only when the Dig "
+             "section shows a derived site; propose "
+             "designate_dig with no box."),
+            ("queue_job",
+             "no building #7 exists — use an id from the "
+             "snapshot's Buildings section",
+             "no building #7 exists — use an id from the "
+             "snapshot's Buildings section"),
+        ]
+        for action, why, tail in cases:
+            with self.subTest(action=action, why=why):
+                history = self._history(
+                    [self._row(1000, action="queue_job")],
+                    [self._ev(1000, f"{action}: {why}")])
+                self.assertIn(f"REJECTED: {action} — {tail}",
+                              history)
+
+    def test_several_plots_point_at_buildings_section(self):
+        # Two FarmPlots: no unique correct id, so the line
+        # points at the Buildings section instead of guessing.
+        buildings = {"summary": [], "list": [
+            {"id": 1, "type": "Stockpile"},
+            {"id": 10, "type": "FarmPlot"},
+            {"id": 11, "type": "FarmPlot"}]}
+        history = self._history(
+            [self._row(1000)], [self._ev(
+                1000, "set_farm_crop: building #1 is a "
+                "Stockpile, not a FarmPlot")],
+            buildings=buildings)
+        self.assertIn(
+            "REJECTED: set_farm_crop — building #1 is a "
+            "Stockpile, not a FarmPlot — use a FarmPlot id "
+            "from the Buildings section.",
+            history)
+
+    def test_stale_rejection_renders_no_line(self):
+        # The rejection is from an older tick than the latest
+        # decision row: the model already moved on, so the
+        # line must not nag.
+        history = self._history(
+            [self._row(1000)],
+            [self._ev(900, "query: query actions are not "
+                           "available in live play")])
+        self.assertNotIn("REJECTED:", history)
+
+    def test_cap_two_lines(self):
+        # Three rejections on the previous tick: only the last
+        # two render (the design's "last 1-2").
+        events = [self._ev(1000, f"act{i}: unknown action")
+                  for i in (3, 2, 1)]
+        history = self._history([self._row(1000)], events)
+        self.assertNotIn("REJECTED: act1", history)
+        self.assertIn("REJECTED: act2", history)
+        self.assertIn("REJECTED: act3", history)
+        self.assertEqual(history.count("REJECTED:"), 2)
+
+    def test_no_rejection_renders_no_line(self):
+        history = self._history([self._row(1000)], [])
+        self.assertNotIn("REJECTED:", history)
+        history = self._history([self._row(1000)], None)
+        self.assertNotIn("REJECTED:", history)
+
+    def test_malformed_events_skipped(self):
+        # A bad journal row must not kill the tick's snapshot:
+        # non-dict rows, a missing kind/detail, a detail with
+        # no ": " separator, a non-int tick — all skipped, and
+        # the one good row still renders.
+        events = [
+            "not an event",
+            {"kind": "model_action_rejected", "tick": 1000},
+            {"kind": "model_action_rejected", "tick": 1000,
+             "detail": "no separator here"},
+            {"kind": "model_action_rejected", "tick": "1000",
+             "detail": "query: query actions are not "
+             "available in live play"},
+            {"kind": "model_failure", "tick": 1000,
+             "detail": "network: boom"},
+            self._ev(1000, "query: query actions are not "
+                           "available in live play"),
+        ]
+        self.assertEqual(
+            len(assembler.recent_rejected_actions(events, 1000)),
+            1)
+        history = self._history([self._row(1000)], events)
+        self.assertIn("REJECTED: query", history)
+        self.assertEqual(history.count("REJECTED:"), 1)
+        self.assertEqual(
+            assembler.recent_rejected_actions(None, 1000), [])
+        self.assertEqual(
+            assembler.recent_rejected_actions(events, None), [])
+        self.assertEqual(
+            assembler.recent_rejected_actions(events, True), [])
+
+
+class TestFallbackNotice(unittest.TestCase):
+    """M4 (error surfacing): when the previous tick fell back
+    to the rule engine, the next snapshot's History carries a
+    one-line fallback notice — what happened, why, and the
+    correct form. Fixtures are the live shapes: the S2
+    model_failure event id 1235 (tick 262532, network) and
+    the parse-failure detail the design names."""
+
+    def _row(self, tick, decider="rule",
+             fallback_reason="network"):
+        return {"decision": f"rule brew tick {tick}",
+                "action": "queue_job", "ok": 1, "tick": tick,
+                "decider": decider,
+                "fallback_reason": fallback_reason}
+
+    def _ev(self, tick, detail, kind="model_failure"):
+        return {"at": 0.0, "tick": tick, "kind": kind,
+                "detail": detail}
+
+    def _history(self, decisions, model_events):
+        snap = assemble(_state(), store=None,
+                        decisions=decisions,
+                        model_events=model_events)
+        return snap["sections"]["history"]
+
+    def test_parse_failure_renders_notice(self):
+        # The design's example, verbatim: the parse detail is
+        # the _ParseFailure message (parse_model_reply).
+        history = self._history(
+            [self._row(500, fallback_reason="parse_failure")],
+            [self._ev(500, "parse_failure: model reply "
+                           "'actions' is not a list")])
+        self.assertIn(
+            "Last tick fell back to the rule engine: your reply "
+            "failed to parse (model reply 'actions' is not a "
+            "list). Reply with {reasoning, actions} as JSON.",
+            history)
+
+    def test_all_actions_invalid_renders_notice(self):
+        history = self._history(
+            [self._row(500, fallback_reason="all_actions_invalid")],
+            [self._ev(500, "all_actions_invalid: 2 proposed, "
+                           "all rejected")])
+        self.assertIn(
+            "Last tick fell back to the rule engine: all of your "
+            "proposed actions were rejected (2 proposed, all "
+            "rejected). Reply with only catalog actions and "
+            "their listed parameters.",
+            history)
+
+    def test_live_network_failure_renders_notice(self):
+        # Live S2 shape (journal daemon_events id 1235, tick
+        # 262532): a transport failure is not the model's
+        # fault, so the line says so — the model must not try
+        # to "fix" a reply that was never the problem.
+        history = self._history(
+            [self._row(262532, fallback_reason="network")],
+            [self._ev(262532, "network: Remote end closed "
+                              "connection without response")])
+        self.assertIn(
+            "Last tick fell back to the rule engine: the model "
+            "call failed (network: Remote end closed connection "
+            "without response). Nothing to fix in your reply — "
+            "decide normally next tick.",
+            history)
+
+    def test_stale_event_renders_class_only(self):
+        # The decision row proves the fallback; the event is
+        # from an older tick, so no detail is claimed — the
+        # class alone still renders.
+        history = self._history(
+            [self._row(500, fallback_reason="network")],
+            [self._ev(400, "network: Remote end closed "
+                           "connection without response")])
+        self.assertIn(
+            "Last tick fell back to the rule engine: the model "
+            "call failed (network). Nothing to fix in your "
+            "reply — decide normally next tick.",
+            history)
+
+    def test_decider_rule_renders_no_notice(self):
+        # The rule engine is the configured decider and the
+        # model was never attempted: not a failure, no notice.
+        history = self._history(
+            [self._row(500, fallback_reason="decider_rule")], [])
+        self.assertNotIn("Last tick fell back", history)
+
+    def test_llm_row_renders_no_notice(self):
+        # The model decided the previous tick: nothing fell
+        # back, even with a failure event in the window.
+        history = self._history(
+            [self._row(500, decider="llm:deepseek-v4-flash",
+                       fallback_reason=None)],
+            [self._ev(500, "network: Remote end closed "
+                           "connection without response")])
+        self.assertNotIn("Last tick fell back", history)
+
+    def test_no_decisions_renders_no_notice(self):
+        # No decision rows, no previous-tick anchor: the
+        # events alone prove nothing about the previous tick.
+        history = self._history(
+            None,
+            [self._ev(500, "parse_failure: model reply "
+                           "'actions' is not a list")])
+        self.assertNotIn("Last tick fell back", history)
+        self.assertNotIn("REJECTED:", history)
+
+    def test_malformed_fallback_never_raises(self):
+        self.assertIsNone(
+            assembler.previous_tick_fallback(None, None))
+        self.assertIsNone(
+            assembler.previous_tick_fallback([], []))
+        self.assertIsNone(
+            assembler.previous_tick_fallback(
+                ["not a row"], None))
+        self.assertIsNone(
+            assembler.previous_tick_fallback(
+                [{"decider": "rule"}], None))
+        self.assertEqual(
+            assembler._fallback_notice_line({}), "")
+        self.assertEqual(
+            assembler._fallback_notice_line(
+                {"error_class": " "}), "")
+        self.assertEqual(
+            assembler._fallback_notice_line("not a dict"), "")
+
+
 class TestSuppressedSection(unittest.TestCase):
     """Part (b) v1 Suppressed line (design §6.4, U-7): the
     snapshot names the suppressed (type, workshop, reaction)

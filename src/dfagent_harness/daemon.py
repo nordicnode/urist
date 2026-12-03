@@ -3137,6 +3137,7 @@ class Daemon:
         """
         from .assembler import (LOOP_PATTERN_WINDOW, assemble,
                                 detect_loop_patterns,
+                                MODEL_EVENT_WINDOW,
                                 sample_daily_days)
         areas = None
         survey_data = None
@@ -3280,6 +3281,20 @@ class Daemon:
                             limit=LOOP_PATTERN_WINDOW))
                 except Exception:  # noqa: BLE001 - no patterns
                     _patterns = None
+            # M3 + M4 (error surfacing): the journal's recent
+            # daemon events ride the snapshot as the History
+            # section's REJECTED lines + fallback notice — the
+            # same fetch shape as the decisions above
+            # (newest-first, the assembler filters by kind and
+            # tick). A fetch failure degrades to None (no
+            # lines), never to a dead tick.
+            _model_events = None
+            if _journal is not None:
+                try:
+                    _model_events = _journal.recent_events(
+                        limit=MODEL_EVENT_WINDOW)
+                except Exception:  # noqa: BLE001 - no lines
+                    _model_events = None
             _recent = getattr(self, "_recent_events", None)
             _events = list(_recent) if _recent else None
             # Decider information (2026-12-02): the live snapshot
@@ -3314,6 +3329,7 @@ class Daemon:
                             gather_box=self._gather_box,
                             stuck=stuck,
                             patterns=_patterns,
+                            model_events=_model_events,
                             # Part (b) v1: the suppression
                             # registry rides the snapshot as the
                             # Suppressed line, the same

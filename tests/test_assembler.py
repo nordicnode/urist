@@ -3705,16 +3705,20 @@ class TestSectionGuard(unittest.TestCase):
         self.assertIn("Attention (most urgent first):",
                       snap["sections"]["attention"])
 
-    def test_malformed_citizens_degrades_three_sections(self):
-        # The same shape, on the other side: a citizens value
-        # that is not a list breaks the attention, status, and
-        # units builders — all three iterate it — and the
-        # snapshot still assembles.
+    def test_malformed_citizens_degrades_two_sections(self):
+        # A citizens value that is not a list breaks the status
+        # and units builders — both iterate it — and the snapshot
+        # still assembles. Attention no longer degrades on this
+        # shape: the events per-value coercion reads a non-list
+        # citizens as empty, so it renders (with no citizens)
+        # instead of raising.
         snap = assemble(_state(units={"citizens": 5,
                                       "hostiles": []}))
         self.assertEqual(
             {e["section"] for e in snap["section_errors"]},
-            {"attention", "status", "units"})
+            {"status", "units"})
+        self.assertIn("Attention (most urgent first):",
+                      snap["sections"]["attention"])
         self.assertIn("Stocks: drink 9",
                       snap["sections"]["stocks"])
         self.assertIn("Jobs: 2 active",

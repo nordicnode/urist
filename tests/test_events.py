@@ -853,6 +853,40 @@ class TestDiffDetectorJobAccounting(unittest.TestCase):
         self.det.note_completed(None)
         self.det.note_completed(7)
 
+    def test_preparemeal_540_window_reconciles(self):
+        # Live gap, S3 2026-12-03: PrepareMeal job 540 was queued
+        # by decision 22 at tick 59496 and completed per the
+        # watcher at tick 62234, but accounting never saw it — the
+        # only detector samples were the tick-59496 collect (jobs
+        # 354, 355 live; 540 not yet created) and the tick-63010
+        # collect (all three gone). A post-tick sample of the
+        # batch-end state — 355 and 540 live, 354 already
+        # completed mid-tick (its completion drained first, so it
+        # corroborates) — must count 540 queued and 354 completed,
+        # and the window must reconcile once all three leave.
+        live = [{"id": 354, "type": "PrepareMeal"},
+                {"id": 355, "type": "PrepareMeal"}]
+        self.det.detect(self._jobs_state(live))
+        self.det.note_completed([354])
+        batch = [{"id": 355, "type": "PrepareMeal"},
+                 {"id": 540, "type": "PrepareMeal"}]
+        found = self.det.detect(self._jobs_state(batch))
+        self.assertEqual(by_type(found, "job_completed"), [])
+        self.assertEqual(by_type(found, "job_vanished"), [])
+        self.det.note_completed([355, 540])
+        found = self.det.detect(self._jobs_state([]))
+        self.assertEqual(by_type(found, "job_completed"), [])
+        self.assertEqual(by_type(found, "job_vanished"), [])
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["PrepareMeal"],
+                         {"queued": 3, "completed": 3,
+                          "cancelled": 0, "vanished": 0})
+        for key, d in deltas.items():
+            self.assertEqual(
+                d["queued"],
+                d["completed"] + d["cancelled"] + d["vanished"],
+                key)
+
     def test_no_accounting_sink_changes_nothing(self):
         # Without a sink the detector still emits job_vanished for
         # an uncorroborated vanishing (the event shape is the fix),

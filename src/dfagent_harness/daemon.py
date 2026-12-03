@@ -2253,10 +2253,54 @@ class Daemon:
         # the same post-tick, outside-the-timed-span terms — a
         # render failure can never kill the tick.
         self._refresh_spectator_html(state)
+        # Post-tick detector sample (PrepareMeal job 540, S3,
+        # 2026-12-03): the detector only ever sees the poller's
+        # collects — one sample per planner tick — so a job a
+        # tick's action creates and that completes before the next
+        # tick's collect never appears in any diffed state, and M7
+        # accounting counts it nowhere (PrepareMeal: 77 watcher
+        # completions in year 332, 71 counted). The tick's actions
+        # drive the game in bursts, so jobs can complete mid-tick;
+        # the batch collect already takes a post-action sample for
+        # postconditions, but it is never fed to the detector. One
+        # poller pass now — drain first (so a mid-tick completion
+        # is corroborated before the diff sees the job vanish),
+        # then collect + diff while still paused — makes the
+        # post-action world a detector sample. Only when an action
+        # was attempted (a record with ok not None —
+        # deferred/blocked rows have ok None and ran nothing, so
+        # the world cannot have changed): a tick with no attempted
+        # action would diff identical states. Cost: one lite
+        # collect per action tick. Best-effort: poll_once raises
+        # nothing, and a running game makes it drain-only, so a
+        # failure here can never kill the tick.
+        self._post_tick_sample(records)
         # Leave the game running between ticks (VG-36c: extracted
         # to _unpause_at_tick_end — the dismiss-pending path needs
         # the same unpause so a marked screen's removal lands).
         self._unpause_at_tick_end()
+
+    def _post_tick_sample(self, records: Any) -> None:
+        """One poller pass after a planner tick, while the game is
+        still paused: the post-action world becomes a detector
+        sample (see _planner_tick). No-op when no poller exists,
+        when nothing was attempted this tick, or when the pass
+        itself fails — the tick's unpause must never depend on it.
+        """
+        poller = getattr(self, "poller", None)
+        if poller is None:
+            return
+        if not isinstance(records, list):
+            return
+        if not any(isinstance(r, dict) and r.get("ok") is not None
+                   for r in records):
+            return
+        try:
+            poller.poll_once()
+        except Exception as exc:  # noqa: BLE001 - never kill the
+            # tick for a post-tick sample.
+            print(f"dfh planner: post-tick sample failed: {exc}",
+                  flush=True)
 
     def _refresh_decisions_html(self, state: dict[str, Any]) -> None:
         """Regenerate decisions.html when the journal gained

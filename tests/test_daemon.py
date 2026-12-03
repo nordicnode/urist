@@ -1282,6 +1282,174 @@ class ThreatHoldTests(unittest.TestCase):
             self._close(daemon)
 
 
+class PostTickSampleTests(unittest.TestCase):
+    """Post-tick detector sample (PrepareMeal job 540, S3
+    2026-12-03): a tick's action can create a job that completes
+    before the next tick's collect, so the detector — which only
+    ever sees the poller's collects — never sees it, and M7
+    accounting counts it nowhere. _planner_tick takes one poller
+    pass after the tick's actions, while the game is still paused
+    and before the end-of-tick unpause, so the post-action world
+    becomes a detector sample."""
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(),
+                        state_dir=Path(tmp))
+        daemon.client = object()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _state(self):
+        return {
+            "status": {"year_tick": 59496},
+            "units": {"citizens": [{"id": 5073, "pos": [90, 100, 54]}],
+                      "hostiles": []},
+            "jobs": {"list": []},
+            "buildings": {"list": []},
+        }
+
+    def _drive_tick(self, daemon, state, records, poller):
+        """One full _planner_tick with a fake planner returning
+        ``records`` and a recording poller. Returns
+        (set_paused_calls, paused_at_end)."""
+        import dfagent_harness.daemon as daemon_mod
+
+        paused = {"v": True}
+        set_calls = []
+
+        class _FakePlanner:
+            ticks = 3
+
+            def tick(self, *args, **kwargs):
+                return records
+
+        daemon.planner = _FakePlanner()
+        daemon.poller = poller
+        daemon._compute_trading = lambda state: {}
+        daemon._record_snapshot = lambda state: None
+        daemon._manager_present = lambda: True
+        daemon._derive_sites = lambda state: []
+        daemon._derive_dig_site = lambda state: None
+        daemon._derive_gather_box = lambda state: None
+        daemon._diagnose_suspended_jobs = \
+            lambda state, recent_events=None: None
+        daemon._sweep_traps = lambda state: None
+        daemon._check_goals = lambda state: None
+        daemon._quicksave_if_due = lambda: None
+
+        def fake_paused_read(client, fn, restore=False):
+            return state
+
+        def fake_set_paused(client, value, send_space=True):
+            set_calls.append((value, send_space))
+            paused["v"] = value
+
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True,
+                              "focus": "dwarfmode/Default"}), \
+                mock.patch("dfagent_harness.ui.fort_loaded",
+                           return_value=True), \
+                mock.patch(
+                    "dfagent_harness.read_safety.paused_read",
+                    side_effect=fake_paused_read), \
+                mock.patch.object(daemon_mod, "get_paused",
+                                  side_effect=lambda c: paused["v"]), \
+                mock.patch.object(daemon_mod, "set_paused",
+                                  side_effect=fake_set_paused), \
+                mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value={"ok": True, "reachable": False}):
+            daemon._planner_tick()
+        return set_calls, paused["v"]
+
+    class _RecordingPoller:
+        def __init__(self, fail=False):
+            self.calls = 0
+            self.fail = fail
+
+        def poll_once(self):
+            self.calls += 1
+            if self.fail:
+                raise RuntimeError("poller boom")
+            return []
+
+    def test_samples_after_action_tick(self):
+        # An executed action means the world may have changed
+        # (bursts advanced the game, jobs were created): one
+        # post-tick poller pass, before the unpause.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            poller = self._RecordingPoller()
+            self._drive_tick(
+                daemon, self._state(),
+                [{"ok": True, "status": "executed"}], poller)
+            self.assertEqual(poller.calls, 1)
+            self._close(daemon)
+
+    def test_failed_action_still_samples(self):
+        # Decision 22's shape: the queue_job action failed its
+        # postcondition, but it HAD created job 540 — the sample
+        # must run for failed actions too, not just ok ones.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            poller = self._RecordingPoller()
+            self._drive_tick(
+                daemon, self._state(),
+                [{"ok": False, "status": "failed"}], poller)
+            self.assertEqual(poller.calls, 1)
+            self._close(daemon)
+
+    def test_no_sample_when_nothing_attempted(self):
+        # Deferred/blocked rows have ok None and ran nothing, so
+        # the world cannot have changed: no extra collect.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            poller = self._RecordingPoller()
+            self._drive_tick(
+                daemon, self._state(),
+                [{"ok": None, "status": "deferred"}], poller)
+            self.assertEqual(poller.calls, 0)
+            self._close(daemon)
+
+    def test_no_sample_when_no_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            poller = self._RecordingPoller()
+            self._drive_tick(daemon, self._state(), [], poller)
+            self.assertEqual(poller.calls, 0)
+            self._close(daemon)
+
+    def test_sample_failure_never_kills_tick(self):
+        # A failing poller pass must not kill the tick or block
+        # the end-of-tick unpause.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            poller = self._RecordingPoller(fail=True)
+            set_calls, paused_end = self._drive_tick(
+                daemon, self._state(),
+                [{"ok": True, "status": "executed"}], poller)
+            self.assertEqual(poller.calls, 1)
+            self.assertIn((False, False), set_calls, set_calls)
+            self.assertFalse(paused_end)
+            self._close(daemon)
+
+    def test_no_poller_is_a_noop(self):
+        # Directly: _post_tick_sample with no poller returns
+        # quietly. (Through _planner_tick this is unreachable —
+        # a tick with no poller is skipped before decide — but
+        # the helper must not assume one exists.)
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.poller = None
+            daemon._post_tick_sample(
+                [{"ok": True, "status": "executed"}])
+            self._close(daemon)
+
+
 class TrapSweepTests(unittest.TestCase):
     """R2-13 wiring: Daemon._sweep_traps journals a trap_attention
     event for each new or changed needs_attention diagnosis, never

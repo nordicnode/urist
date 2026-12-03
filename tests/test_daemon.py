@@ -7691,6 +7691,44 @@ class TestFortEnded(unittest.TestCase):
                         "SELECT kind FROM daemon_events")]
                 self.assertNotIn("quicksave_skipped", kinds)
 
+    def test_stop_logs_stop_phase_timings(self):
+        # 2026-12-03: four stops were SIGKILLed at
+        # TimeoutStopSec=120 with no quicksave outcome logged,
+        # so the overrun could only be inferred after the fact.
+        # stop() journals its entry and the stop-time quicksave
+        # start, so a future overrun decomposes off the journal:
+        # entry -> season record, record -> quicksave start
+        # (fort probe), quicksave start -> outcome (poll).
+        import sqlite3
+
+        class _FocusClient:
+            def run_lua_json(self, code, timeout=None):
+                return {"ok": True, "focus": "dwarfmode/Default"}
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = Daemon(config=DaemonConfig(),
+                            state_dir=Path(tmp))
+            daemon.client = _FocusClient()
+            daemon.planner = object()
+            daemon._quicksave_if_due = mock.Mock()
+            daemon.stop()
+            rows = list(sqlite3.connect(
+                str(Path(tmp) / "journal.db")).execute(
+                    "SELECT kind, detail FROM daemon_events "
+                    "ORDER BY id"))
+            stopping = [d for k, d in rows if k == "daemon_stopping"]
+            self.assertEqual(len(stopping), 2)
+            self.assertEqual(stopping[0], "graceful stop started")
+            self.assertRegex(
+                stopping[1],
+                r"stop-time quicksave starting \(\d+\.\ds "
+                r"after stop entry\)")
+            self.assertIn("daemon_stopped",
+                          [k for k, _d in rows])
+
     def test_format_fort_ended_detail_malformed_inputs(self):
         # Malformed-input table for the fort_ended detail
         # builder: every row degrades to a string, never raises.

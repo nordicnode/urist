@@ -5050,5 +5050,47 @@ class PlannerConstructionSuspensionTests(unittest.TestCase):
             planner.journal.close()
 
 
+class TestDistressDrinkClause(unittest.TestCase):
+    """M8 (error surfacing): the planner's distress-log
+    decision — the journalled copy of the Attention distress
+    item — carries the same drink reconciliation."""
+
+    def _distress(self, drink_units):
+        state = load_state()
+        _set_stock(state, drink_units=drink_units)
+        state["units"]["citizens"][0]["counters"]["thirst"] = 30000
+        decisions = decide(state)
+        found = [d for d in decisions
+                 if d.goal_key == "needs:distress"]
+        self.assertEqual(len(found), 1)
+        return found[0].reason
+
+    def test_thirsty_drink_zero_says_brew(self):
+        self.assertIn("1 thirsty and drink is 0 — brew",
+                      self._distress(0))
+
+    def test_thirsty_drink_in_stock_is_transient(self):
+        self.assertIn(
+            "1 thirsty, but drink 49 is in stock — thirst is "
+            "transient, they will drink",
+            self._distress(49))
+
+    def test_no_thirsty_renders_no_clause(self):
+        # A starving-only citizen fires the distress log, but
+        # the clause is about thirst vs drink — so the reason
+        # keeps its old shape with nothing appended.
+        state = load_state()
+        _set_stock(state, drink_units=0)
+        state["units"]["citizens"][0]["counters"]["hunger"] = 50000
+        decisions = decide(state)
+        found = [d for d in decisions
+                 if d.goal_key == "needs:distress"]
+        self.assertEqual(len(found), 1)
+        self.assertNotIn("transient", found[0].reason)
+        self.assertNotIn("brew", found[0].reason)
+        self.assertIn("check drink/food stocks first",
+                      found[0].reason)
+
+
 if __name__ == "__main__":
     unittest.main()

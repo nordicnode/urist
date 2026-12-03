@@ -502,6 +502,22 @@ def _ints(value: Any, length: int) -> tuple[int, ...] | None:
     return tuple(value)
 
 
+def _derived_site_label(box: Any) -> str:
+    """The derived dig site as the model reads it (M10, error
+    surfacing): "(x,y,z)" for a single-tile designation, the
+    room range "(x0..x1, y0..y1, z)" for a room box — the same
+    shapes assembler._dig renders. A malformed box degrades
+    to "the derived site", never a raise."""
+    site = _ints(box, 6)
+    if site is None:
+        return "the derived site"
+    if site[0] == site[3] and site[1] == site[4] \
+            and site[2] == site[5]:
+        return f"({site[0]},{site[1]},{site[2]})"
+    return (f"({site[0]}..{site[3]}, {site[1]}..{site[4]}, "
+            f"z{site[2]})")
+
+
 #: (action, id kwarg, required building type or None for
 #: "any type, must exist") for the building-id check in
 #: _validate. pull_lever's lever and link_lever's lever end
@@ -1356,6 +1372,38 @@ class ModelDecider:
                 if rewritten is None:
                     self._reject(name, why, tick)
                     continue
+                # M10 (error surfacing): _rewrite_dig replaces
+                # the model's box/mode with the derived site —
+                # silently, so the model's reason can describe
+                # work that never happened (decision 416
+                # precedent). When the model actually proposed
+                # a box or mode and it was replaced by something
+                # different, journal it: the next snapshot's Dig
+                # section names the derived site. Proposing no
+                # box/mode is the instructed form (the harness
+                # fills it in), and proposing the derived site
+                # itself is not a rewrite — neither logs.
+                _model_box = kwargs.get("box")
+                _model_mode = kwargs.get("mode")
+                if (_model_box is not None
+                        or _model_mode is not None):
+                    _box_diff = False
+                    if _model_box is not None:
+                        _box = (list(_model_box)
+                                if isinstance(
+                                    _model_box, (list, tuple))
+                                else _model_box)
+                        _box_diff = _box != rewritten["box"]
+                    _mode_diff = (
+                        _model_mode is not None
+                        and _model_mode != rewritten["mode"])
+                    if _box_diff or _mode_diff:
+                        self._log_event(
+                            "dig_rewritten",
+                            (f"{name} re-sited to "
+                             f"{_derived_site_label(rewritten['box'])} "
+                             f"({rewritten['mode']})")[:300],
+                            tick)
                 kwargs = rewritten
             else:
                 # The entrance / buildings gates belong to dig

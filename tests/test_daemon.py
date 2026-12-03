@@ -6588,20 +6588,42 @@ class TestUnpauseAtTickEndNoSpace(unittest.TestCase):
 
 
 class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
-    """VG-46 Space retry: the post-reload flake has NO announcement
-    (reports empty), so LP-17 can never capture it — the tick-end
-    unpause retries once per tick with Space, but ONLY when the
-    focus is dwarfmode/Default AND the reports section provably
-    holds no announcement. A modal up (reports non-empty, wrong
-    focus, unreadable reports) must still fail loudly with no
-    keypress — the VG-42 hole stays closed there. At most
+    """VG-46 Space retry: the post-reload flake has NO live popup,
+    so LP-17 can never capture it — the tick-end unpause retries
+    once per tick with Space, but ONLY when the focus is
+    dwarfmode/Default AND no live popup can be up: either the
+    reports section provably holds no announcement, or its newest
+    announcement is provably STALE (older than the current game
+    clock — a live popup freezes the clock at its firing tick).
+    A fresh announcement, a wrong focus, an unreadable reports
+    section, or an unreadable game clock must still fail loudly
+    with no keypress — the VG-42 hole stays closed there. At most
     VG46_MAX_SPACE_RETRIES consecutive failed Space retries per
     episode, then loud failure with no further Space."""
 
     _EMPTY_REPORTS = {"announcements": [], "announcement_count": 0}
+    # A FRESH langur interruption (age 0 against the patched
+    # clock): the true live-popup shape — the retry must block.
+    _LANGUR_TEXT = ("Iden Lisatkikrost, Farmer cancels : Interrupted "
+                    "by a gray langur.")
     _POPUP_REPORTS = {"announcements": [
-        {"text": "Something happened.", "year": 125, "time": 1000}],
+        {"text": _LANGUR_TEXT, "year": 333, "time": 38539}],
         "announcement_count": 1}
+    # The live post-reload shape (journal daemon_events rows
+    # 847/851/855/856): 20 stale entries — a yak birth, skill
+    # gains, a brew cancel — newest the langur interruption fired
+    # at 333/38539, first observed at tick 38790 (age 251). No
+    # popup was up for any of them: the game ran on past every
+    # firing tick.
+    _STALE_20_REPORTS = {"announcements": [
+        {"text": "A yak calf has been born.",
+         "year": 333, "time": 38100},
+        *[{"text": f"A dwarf has gained a skill ({i}).",
+           "year": 333, "time": 38101 + i} for i in range(17)],
+        {"text": "Needs unrotten DRINK_MAT-producing plants",
+         "year": 333, "time": 38538},
+        {"text": _LANGUR_TEXT, "year": 333, "time": 38539}],
+        "announcement_count": 20}
 
     def _daemon(self, tmp):
         daemon = Daemon(config=DaemonConfig(df_dir=str(Path(tmp) / "df")),
@@ -6614,9 +6636,11 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
         daemon.store.close()
 
     def _guard(self, focus="dwarfmode/Default", reports=None,
-               read_reports_error=None):
+               read_reports_error=None, now=(333, 38790)):
         """Patch the VG-46 guard reads; returns the (focus_patch,
-        reports_patch) context managers to nest."""
+        reports_patch, clock_patch) context managers to nest.
+        ``now`` is the patched game clock (year, year_tick); None
+        patches it unreadable."""
 
         focus_patch = mock.patch(
             "dfagent_harness.dialogs.current_focus",
@@ -6630,7 +6654,10 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
                 "dfagent_harness.announcement_popup.read_reports",
                 return_value=(self._EMPTY_REPORTS if reports is None
                               else reports))
-        return focus_patch, reports_patch
+        clock_patch = mock.patch(
+            "dfagent_harness.daemon._read_game_date",
+            return_value=now)
+        return focus_patch, reports_patch, clock_patch
 
     def test_flake_recovered_by_one_space_retry(self):
         # Reproduces the flake offline: the flag does not stick
@@ -6649,12 +6676,12 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
                     raise fail
                 return False
 
-            focus_patch, reports_patch = self._guard()
+            focus_patch, reports_patch, clock_patch = self._guard()
             with mock.patch("dfagent_harness.daemon.get_paused",
                             return_value=True), \
                 mock.patch("dfagent_harness.daemon.set_paused",
                            side_effect=fake_set), \
-                focus_patch, reports_patch:
+                focus_patch, reports_patch, clock_patch:
                 daemon._unpause_at_tick_end()
             self.assertEqual(recorded, [(False, False), (False, True)])
             self.assertEqual(daemon._popup_detector.counter.count, 0)
@@ -6670,10 +6697,10 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
             client = _VG46PauseToggleClient(paused=True)
             daemon.client = client
             before = actions.space_fallback_count()
-            focus_patch, reports_patch = self._guard()
+            focus_patch, reports_patch, clock_patch = self._guard()
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                with focus_patch, reports_patch:
+                with focus_patch, reports_patch, clock_patch:
                     daemon._unpause_at_tick_end()
             self.assertEqual(actions.space_fallback_count(), before + 1)
             self.assertEqual(client.calls.count("PassKeyboardEvent"), 2)
@@ -6682,19 +6709,97 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
             self._close(daemon)
 
     def test_reports_nonempty_fails_loudly_no_space(self):
-        # VG-42 case: an announcement exists, so a popup may be
-        # up — no Space is sent and the _Fail propagates.
+        # VG-42 case: the newest announcement is FRESH (age 0
+        # against the patched clock — the true live-popup shape),
+        # so a popup may be up — no Space is sent and the _Fail
+        # propagates.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             client = _VG46PauseToggleClient(paused=True)
             daemon.client = client
             before = actions.space_fallback_count()
-            focus_patch, reports_patch = self._guard(
-                reports=self._POPUP_REPORTS)
+            focus_patch, reports_patch, clock_patch = self._guard(
+                reports=self._POPUP_REPORTS, now=(333, 38539))
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 with self.assertRaises(actions._Fail) as caught, \
-                    focus_patch, reports_patch:
+                    focus_patch, reports_patch, clock_patch:
+                    daemon._unpause_at_tick_end()
+            self.assertIn("did not stick", str(caught.exception))
+            self.assertEqual(actions.space_fallback_count(), before)
+            self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
+            self.assertEqual(daemon._popup_detector.counter.count, 1)
+            self._close(daemon)
+
+    def test_stale_reports_fire_space_retry(self):
+        # VG-46 follow-up: replays the live post-reload shape
+        # (journal rows 847/851/855/856) — 20 stale entries, no
+        # live popup — so the Space retry fires and the tick
+        # recovers instead of failing loudly.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            recorded = []
+            fail = actions._Fail("verification",
+                                 "pause flag did not stick")
+
+            def fake_set(client, paused, send_space=True):
+                recorded.append((paused, send_space))
+                if not send_space:
+                    raise fail
+                return False
+
+            focus_patch, reports_patch, clock_patch = self._guard(
+                reports=self._STALE_20_REPORTS)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with mock.patch("dfagent_harness.daemon.get_paused",
+                                return_value=True), \
+                    mock.patch("dfagent_harness.daemon.set_paused",
+                               side_effect=fake_set), \
+                    focus_patch, reports_patch, clock_patch:
+                    daemon._unpause_at_tick_end()
+            self.assertEqual(recorded, [(False, False), (False, True)])
+            self.assertEqual(daemon._popup_detector.counter.count, 0)
+            self.assertEqual(daemon._vg46_space_retries, 0)
+            self.assertIn("dfh vg46", buf.getvalue())
+            self._close(daemon)
+
+    def test_stale_reports_recovered_with_real_set_paused(self):
+        # REAL set_paused against the toggle stub, on the live
+        # 20-stale-entries shape: exactly one Space (down + up)
+        # toggles the flag so the retry sticks.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            client = _VG46PauseToggleClient(paused=True)
+            daemon.client = client
+            before = actions.space_fallback_count()
+            focus_patch, reports_patch, clock_patch = self._guard(
+                reports=self._STALE_20_REPORTS)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with focus_patch, reports_patch, clock_patch:
+                    daemon._unpause_at_tick_end()
+            self.assertEqual(actions.space_fallback_count(), before + 1)
+            self.assertEqual(client.calls.count("PassKeyboardEvent"), 2)
+            self.assertEqual(daemon._popup_detector.counter.count, 0)
+            self.assertEqual(daemon._vg46_space_retries, 0)
+            self.assertIn("dfh vg46", buf.getvalue())
+            self._close(daemon)
+
+    def test_stale_reports_clock_unreadable_fails_loudly_no_space(self):
+        # Stale log, unreadable game clock: staleness cannot be
+        # proven, so the guard fails safe — no Space, loud _Fail.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            client = _VG46PauseToggleClient(paused=True)
+            daemon.client = client
+            before = actions.space_fallback_count()
+            focus_patch, reports_patch, clock_patch = self._guard(
+                reports=self._STALE_20_REPORTS, now=None)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with self.assertRaises(actions._Fail) as caught, \
+                    focus_patch, reports_patch, clock_patch:
                     daemon._unpause_at_tick_end()
             self.assertIn("did not stick", str(caught.exception))
             self.assertEqual(actions.space_fallback_count(), before)
@@ -6710,12 +6815,12 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
             client = _VG46PauseToggleClient(paused=True)
             daemon.client = client
             before = actions.space_fallback_count()
-            focus_patch, reports_patch = self._guard(
+            focus_patch, reports_patch, clock_patch = self._guard(
                 focus="dwarfmode/UnitList")
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 with self.assertRaises(actions._Fail), \
-                    focus_patch, reports_patch:
+                    focus_patch, reports_patch, clock_patch:
                     daemon._unpause_at_tick_end()
             self.assertEqual(actions.space_fallback_count(), before)
             self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
@@ -6730,12 +6835,12 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
             client = _VG46PauseToggleClient(paused=True)
             daemon.client = client
             before = actions.space_fallback_count()
-            focus_patch, reports_patch = self._guard(
+            focus_patch, reports_patch, clock_patch = self._guard(
                 read_reports_error=RuntimeError("RPC dropped"))
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 with self.assertRaises(actions._Fail), \
-                    focus_patch, reports_patch:
+                    focus_patch, reports_patch, clock_patch:
                     daemon._unpause_at_tick_end()
             self.assertEqual(actions.space_fallback_count(), before)
             self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
@@ -6787,14 +6892,14 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
                 recorded.append((paused, send_space))
                 raise fail
 
-            focus_patch, reports_patch = self._guard()
+            focus_patch, reports_patch, clock_patch = self._guard()
             with mock.patch("dfagent_harness.daemon.get_paused",
                             return_value=True), \
                 mock.patch("dfagent_harness.daemon.set_paused",
                            side_effect=fake_set), \
                 mock.patch.object(daemon, "_resolve_announcement_popup",
                                   return_value=False) as resolve, \
-                focus_patch, reports_patch:
+                focus_patch, reports_patch, clock_patch:
                 for _ in range(4):
                     with self.assertRaises(actions._Fail):
                         daemon._unpause_at_tick_end()
@@ -6827,12 +6932,12 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
                     raise fail
                 return False
 
-            focus_patch, reports_patch = self._guard()
+            focus_patch, reports_patch, clock_patch = self._guard()
             with mock.patch("dfagent_harness.daemon.get_paused",
                             return_value=True), \
                 mock.patch("dfagent_harness.daemon.set_paused",
                            side_effect=fake_set), \
-                focus_patch, reports_patch:
+                focus_patch, reports_patch, clock_patch:
                 with self.assertRaises(actions._Fail):
                     daemon._unpause_at_tick_end()
             self.assertEqual(daemon._vg46_space_retries, 1)
@@ -6841,7 +6946,7 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
                             return_value=True), \
                 mock.patch("dfagent_harness.daemon.set_paused",
                            side_effect=fake_set), \
-                focus_patch, reports_patch:
+                focus_patch, reports_patch, clock_patch:
                 daemon._unpause_at_tick_end()
             self.assertEqual(daemon._vg46_space_retries, 0)
             self.assertEqual(daemon._popup_detector.counter.count, 0)

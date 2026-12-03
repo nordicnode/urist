@@ -171,6 +171,29 @@ def _parse_game_date(text: Any) -> Optional[tuple[int, int]]:
     return year, year_tick
 
 
+def _read_game_date(client: Any) -> Optional[tuple[int, int]]:
+    """Fresh ``(year, year_tick)`` via one Lua read, or None.
+
+    VG-46 follow-up: the tick-end Space guard compares the newest
+    announcement's age against the CURRENT game clock, so it needs
+    a read taken at guard time — not the poller's last_state, which
+    may predate a reload to an older save (a stale clock could
+    overstate the age). One Lua read of ``df.global.cur_year`` /
+    ``df.global.cur_year_tick`` plus :func:`_parse_game_date`;
+    :meth:`Daemon._expected_backup_name` (VG-44) shares this
+    helper. Never raises: an unreachable DF or an unparseable read
+    is "unknown" and the caller fails safe (no Space).
+    """
+    if client is None:
+        return None
+    try:
+        out = client.run_lua(
+            "print(df.global.cur_year, df.global.cur_year_tick)")
+    except Exception:  # noqa: BLE001 - unknown, fail safe
+        return None
+    return _parse_game_date(out)
+
+
 def _dated_backup_name(save_dir: str, year: int,
                        year_tick: int) -> str:
     """Dated-backup dir name for a save dir + in-game date (VG-44).
@@ -1476,17 +1499,23 @@ class Daemon:
         unpause this path now retries ONCE per tick with a Space
         (``set_paused(False, send_space=True)`` — the proven live
         recovery, one Space + one re-set), but ONLY when the
-        focus is dwarfmode/Default AND the reports section
-        provably holds no announcement: with no announcement at
-        all, no announcement popup can be up, so the Space
-        cannot land in a modal and the VG-42 concern does not
-        apply. A malformed or failed reports read, a non-map
-        focus, or any announcement text blocks the retry. At
-        most VG46_MAX_SPACE_RETRIES consecutive failed Space
-        retries per episode (reset on any unpause that sticks);
-        past that the tick fails loudly as before. A retry that
-        succeeds resets the LP-17 counter, so a recovered flake
-        leaves no counted failures behind.
+        focus is dwarfmode/Default AND no live announcement popup
+        can be up: either the reports section provably holds no
+        announcement, or its newest announcement is provably
+        STALE — older than the current game clock by more than
+        STALE_ANNOUNCEMENT_MIN_AGE_TICKS (a live popup freezes
+        the clock at its firing tick, so a stale newest entry
+        proves no popup is up for it or for any older entry; see
+        ``newest_announcement_is_stale``). A fresh newest
+        announcement, a malformed or failed reports read, an
+        unreadable game clock, or a non-map focus blocks the
+        retry. At most VG46_MAX_SPACE_RETRIES consecutive failed
+        Space retries per episode (reset on any unpause that
+        sticks); past that the tick fails loudly as before. A
+        retry that succeeds resets the LP-17 counter, so a
+        recovered flake leaves no counted failures behind, and
+        prints one ``dfh vg46`` line so the recovery is visible
+        in the daemon log.
         """
         if self._loop_paused:
             return
@@ -1502,6 +1531,9 @@ class Daemon:
                     # guard or retry failure fall through to the
                     # LP-17 count + loud raise below.
                     if self._vg46_space_retry():
+                        print("dfh vg46: tick-end unpause stuck; "
+                              "Space retry cleared it (no live popup)",
+                              flush=True)
                         self._popup_detector.note_unpause_success()
                         self._vg46_space_retries = 0
                         return
@@ -1528,13 +1560,25 @@ class Daemon:
         is missing, the per-episode retry budget is spent
         (``_vg46_space_retries`` reached
         ``VG46_MAX_SPACE_RETRIES``), the focus is not
-        dwarfmode/Default, the reports read fails, or the
-        reports section holds any announcement text. Every
+        dwarfmode/Default, the reports read fails, the reports
+        section holds a FRESH announcement (age 0 against the
+        current game clock — the true live-popup shape), or the
+        game clock itself is unreadable. A STALE newest
+        announcement (see ``newest_announcement_is_stale``) is
+        NOT a block: the reports list is a log, and a newest
+        entry the clock has advanced past proves no popup is up
+        for it or for any older entry — the live post-reload
+        failures (journal rows 847/851: 20 stale entries, newest
+        251 ticks old) stalled exactly because the first VG-46
+        guard treated any log entry as a live popup. Every
         failure mode returns False instead of raising — the
         caller falls through to the LP-17 count and the loud
         raise, so a genuinely stuck flag still fails loudly.
         The budget counts only Space retries that were actually
         attempted and failed; a blocked guard costs no budget.
+        The clock is read fresh here (``_read_game_date``) rather
+        than taken from the poller's last_state, which may predate
+        a reload to an older save and so overstate the age.
         """
         if self.client is None:
             return False
@@ -1543,13 +1587,22 @@ class Daemon:
         try:
             from . import dialogs
             from .announcement_popup import (
+                newest_announcement_is_stale,
                 read_reports,
                 reports_have_no_announcement,
             )
             if dialogs.current_focus(self.client) != "dwarfmode/Default":
                 return False
-            if not reports_have_no_announcement(read_reports(self.client)):
-                return False
+            reports = read_reports(self.client)
+            if not reports_have_no_announcement(reports):
+                # Non-empty log: only a provably stale newest
+                # announcement clears the retry. A fresh newest
+                # announcement, or an unreadable clock, blocks it
+                # — a popup may be up for the fresh entry.
+                now = _read_game_date(self.client)
+                if now is None or not newest_announcement_is_stale(
+                        reports, now[0], now[1]):
+                    return False
         except Exception:  # noqa: BLE001 - a failed guard read is
             # "do not send Space", never a crash: the caller fails
             # loudly on the original refusal instead.
@@ -4783,13 +4836,7 @@ class Daemon:
         """
         if self.client is None:
             return None
-        try:
-            out = self.client.run_lua(
-                "print(df.global.cur_year, "
-                "df.global.cur_year_tick)")
-        except Exception:  # noqa: BLE001 - unknown, proceed
-            return None
-        parsed = _parse_game_date(out)
+        parsed = _read_game_date(self.client)
         if parsed is None:
             return None
         try:

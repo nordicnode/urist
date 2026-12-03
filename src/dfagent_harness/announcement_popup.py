@@ -39,11 +39,13 @@ Detection (two signals, cheapest first):
    but a popup is only suspected when unpause was REQUESTED and
    REFUSED. Threshold is 3: the known reload flake (ACTIONS.md)
    fails SetPauseState(False) at most twice in a row after a world
-   reload, and the tick-end unpause now surfaces that as counted
-   failures (VG-46: no Space retry on that path) — so three
-   consecutive tick-level failures is not the flake, it is a
-   force-pause. Cheap: one integer, checked
-   every tick, no game reads.
+   reload, and the tick-end unpause surfaces refusals that stay
+   blocked as counted failures (VG-46 retries once with Space
+   when no live popup can be up — empty log or provably stale
+   newest announcement — so a flake that the retry clears never
+   reaches this counter) — so three consecutive tick-level
+   failures is not the flake, it is a force-pause. Cheap: one
+   integer, checked every tick, no game reads.
 2. Announcement text via DFHack (``reports.lua``,
    ``df.global.world.status.announcements`` — the same source the
    event poller's DiffDetector already diffs). The popup displays
@@ -239,7 +241,10 @@ def reports_have_no_announcement(reports: Any) -> bool:
     non-empty text. A missing/malformed list is a failed or
     partial read, not an empty one — a modal could be up but
     unreadable, so no Space. Any text-bearing entry (even a stale
-    one) also blocks the retry: the caller fails loudly as before.
+    one) makes this return False: the VG-46 follow-up consults
+    :func:`newest_announcement_is_stale` separately for the stale
+    case, so this predicate keeps its strict "provably empty"
+    meaning.
     This mirrors :func:`extract_newest_announcement`'s notion of
     "nothing to capture" but distinguishes "list present and
     text-free" from "list missing", which the capture reason
@@ -257,6 +262,91 @@ def reports_have_no_announcement(reports: Any) -> bool:
         if isinstance(text, str) and text.strip():
             return False
     return True
+
+
+# VG-46 follow-up: minimum age (game ticks) of the newest
+# announcement for the tick-end Space retry to treat the reports
+# log as stale rather than a live popup. A live popup freezes the
+# clock at its firing tick, so its age is at most a frame or two
+# of display latency (the game advances one tick per frame); 10
+# ticks is several times that bound, while the live stale cases
+# are 251 and 16678 ticks old (see
+# :func:`newest_announcement_is_stale`).
+STALE_ANNOUNCEMENT_MIN_AGE_TICKS = 10
+
+
+def newest_announcement_is_stale(reports: Any, now_year: Any,
+                                 now_year_tick: Any, *,
+                                 min_age_ticks: int =
+                                 STALE_ANNOUNCEMENT_MIN_AGE_TICKS
+                                 ) -> bool:
+    """True only when the newest announcement provably predates any
+    live popup — the reports log is stale, not a modal.
+
+    VG-46 follow-up (2026-12-03): the first VG-46 guard blocked
+    the tick-end Space retry on ANY text-bearing reports entry,
+    but the reports list is a LOG, not a list of open popups. The
+    live post-reload failures (journal ``daemon_events`` rows
+    847/851) had 20 stale entries — a yak birth, skill gains, a
+    brew cancel — and the retry never fired. The age of the
+    NEWEST announcement against the CURRENT game clock tells a
+    stale log from a live popup:
+
+    * An announcement's ``year``/``time`` is ``cur_year`` /
+      ``cur_year_tick`` at firing, the same clock as the status
+      ``year_tick`` (5,410 bus events checked: none with a
+      ``time`` after its observation tick).
+    * A live announcement popup force-pauses the game, freezing
+      that clock at the firing tick — so a live popup's
+      announcement is ~0 ticks old.
+    * If the newest announcement is older than now by more than
+      ``min_age_ticks``, the clock advanced past its firing, so no
+      popup can be up for it — and none can be up for any OLDER
+      entry either: a popup for an older announcement would have
+      frozen the clock at ITS firing, so nothing newer could
+      exist. (The list is chronological; the newest entry is the
+      last text-bearing one, per :func:`extract_newest_announcement`.)
+
+    Live grounding: the gray-langur interruption (rows 855/856)
+    fired at year 333, time 38539 and was first observed at tick
+    38790 — age 251, the game having run on past it, so no popup
+    was up for it then either (LP-17's Enter there was a no-op
+    into the map view; the flake cleared on the third attempt).
+    The same shape recurred hours earlier (rows 230/234/238/239:
+    a "has become a Farmer" announcement, age 16678). A fresh
+    announcement (age 0) still blocks — that is the true
+    live-popup shape, and the Space must never go near it.
+
+    Fails safe (False) on anything uncertain: no text-bearing
+    announcement, a missing/non-integer year or time on it or on
+    the clock, an announcement from the future (negative age), or
+    an invalid ``min_age_ticks``. The empty-log case is NOT stale
+    by this predicate — it has no newest announcement — and stays
+    with :func:`reports_have_no_announcement`.
+    """
+    if not isinstance(min_age_ticks, int) \
+            or isinstance(min_age_ticks, bool) or min_age_ticks < 0:
+        return False
+    if not isinstance(now_year, int) or isinstance(now_year, bool):
+        return False
+    if not isinstance(now_year_tick, int) \
+            or isinstance(now_year_tick, bool):
+        return False
+    capture = extract_newest_announcement(reports)
+    if not capture.get("ok"):
+        return False
+    rec = capture.get("record")
+    if not isinstance(rec, dict):
+        return False
+    ann_year = rec.get("year")
+    ann_time = rec.get("time")
+    try:
+        from .clock import absolute_tick
+        age = absolute_tick(now_year, now_year_tick) - absolute_tick(
+            ann_year, ann_time)
+    except (TypeError, ValueError):
+        return False
+    return age > min_age_ticks
 
 
 def read_reports(client: DFHackClient) -> dict[str, Any]:

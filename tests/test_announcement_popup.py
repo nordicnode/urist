@@ -21,10 +21,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from dfagent_harness.announcement_popup import (  # noqa: E402
     ENTER_SYM,
     MAX_DISMISS_ATTEMPTS,
+    STALE_ANNOUNCEMENT_MIN_AGE_TICKS,
     STUCK_UNPAUSE_THRESHOLD,
     AnnouncementPopupDetector,
     StuckUnpauseCounter,
     extract_newest_announcement,
+    newest_announcement_is_stale,
     reports_have_no_announcement,
     resolve_popup,
     verify_cleared,
@@ -399,3 +401,101 @@ VG46_EMPTY_REPORTS = [
 @pytest.mark.parametrize("reports,expected", VG46_EMPTY_REPORTS)
 def test_reports_have_no_announcement_table(reports, expected):
     assert reports_have_no_announcement(reports) is expected
+
+
+# -- VG-46 follow-up: newest-announcement staleness -------------------------
+
+LANGUR = ("Iden Lisatkikrost, Farmer cancels : Interrupted by a "
+          "gray langur.")
+FARMER = "Iden Lisatkikrost has become a Farmer."
+
+# (reports, now, min_age_ticks, expected). "now" is (year,
+# year_tick). Live grounding (journal daemon_events, S2 2026-12-03):
+# the langur interruption fired at 333/38539 and was first
+# observed at tick 38790 (rows 847/851/855/856, age 251); the
+# Farmer announcement fired at 332/116334 and was captured at
+# 332/133012 (rows 230/234/238/239, age 16678). In both cases the
+# game ran on after the announcement fired, so no popup was up.
+# A fresh announcement (age 0) is the true live-popup shape and
+# must still block.
+VG46_STALE_REPORTS = [
+    # Live stale shapes: age far past the margin.
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": 38539}],
+      "announcement_count": 1}, (333, 38790),
+     STALE_ANNOUNCEMENT_MIN_AGE_TICKS, True),
+    ({"announcements": [{"text": FARMER, "year": 332, "time": 116334}],
+      "announcement_count": 1}, (332, 133012),
+     STALE_ANNOUNCEMENT_MIN_AGE_TICKS, True),
+    # Margin boundary: age == margin blocks, age == margin + 1
+    # allows (default margin is STALE_ANNOUNCEMENT_MIN_AGE_TICKS).
+    (_reports(METFEVRIES), (125, 1000),
+     STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),  # age 0: live popup
+    (_reports(METFEVRIES), (125, 1001),
+     STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),  # age 1
+    (_reports(METFEVRIES), (125, 1010),
+     STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),  # age == margin
+    (_reports(METFEVRIES), (125, 1011),
+     STALE_ANNOUNCEMENT_MIN_AGE_TICKS, True),  # age == margin + 1
+    # A custom margin moves the boundary with it.
+    (_reports(METFEVRIES), (125, 1011), 20, False),
+    (_reports(METFEVRIES), (125, 1011), 5, True),
+    # Year boundary: absolute ticks, never a raw wrap.
+    ({"announcements": [{"text": LANGUR, "year": 332, "time": 403190}],
+      "announcement_count": 1}, (333, 5),
+     STALE_ANNOUNCEMENT_MIN_AGE_TICKS, True),  # age 15
+    ({"announcements": [{"text": LANGUR, "year": 332, "time": 403199}],
+      "announcement_count": 1}, (333, 0),
+     STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),  # age 1
+    # An announcement from the future is not stale — fail safe.
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": 39000}],
+      "announcement_count": 1}, (333, 38790),
+     STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),
+    ({"announcements": [{"text": LANGUR, "year": 334, "time": 100}],
+      "announcement_count": 1}, (333, 38790),
+     STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),
+    # Text-free trailing entries do not hide a stale newest: the
+    # newest TEXT-BEARING entry is what counts.
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": 38539},
+                        {"text": ""}, {"text": None}],
+      "announcement_count": 3}, (333, 38790),
+     STALE_ANNOUNCEMENT_MIN_AGE_TICKS, True),
+    # Malformed: no newest to age — fail safe, never stale.
+    ({"announcements": [], "announcement_count": 0}, (333, 38790),
+     STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),
+    ({"announcements": [{"text": ""}]}, (333, 38790),
+     STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),
+    (None, (333, 38790), STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),
+    ({"announcements": "nope"}, (333, 38790),
+     STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),
+    ({"announcements": [{"text": LANGUR, "year": None, "time": 38539}]},
+     (333, 38790), STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": "soon"}]},
+     (333, 38790), STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),
+    ({"announcements": [{"text": LANGUR, "year": True, "time": 38539}]},
+     (333, 38790), STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),
+    ({"announcements": [{"text": LANGUR, "year": 333,
+                         "time": 403200}]},
+     (333, 38790), STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),
+    # Malformed clock: not an int pair, never stale.
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": 38539}]},
+     (None, 38790), STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": 38539}]},
+     ("333", 38790), STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": 38539}]},
+     (333, True), STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": 38539}]},
+     (333, 403200), STALE_ANNOUNCEMENT_MIN_AGE_TICKS, False),
+    # Invalid margin: fail safe, never stale.
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": 38539}]},
+     (333, 38790), -1, False),
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": 38539}]},
+     (333, 38790), "10", False),
+]
+
+
+@pytest.mark.parametrize("reports,now,min_age,expected",
+                         VG46_STALE_REPORTS)
+def test_newest_announcement_is_stale_table(reports, now, min_age,
+                                            expected):
+    assert newest_announcement_is_stale(reports, now[0], now[1],
+                                        min_age_ticks=min_age) is expected

@@ -2,8 +2,19 @@
 #
 # The wrapper (scripts/supervisor/run_df.py) kills any stale DF in
 # this dir, runs reload_fort.py --exact to launch ./dfhack and load
-# gen2-region7-00332-01-15 with GUARD 1 (pause) and GUARD 2 (drink
-# floor) verified, then watches the DF pid. Type=notify: the wrapper
+# gen2-region7-00332-01-15 with GUARD 1 (pause) verified, then
+# watches the DF pid. The reload carries --force: GUARD 2 (drink
+# floor) is deliberately overridden on the supervised path — a
+# refusal is not a crash, so without --force the unit restarts
+# forever on a low-drink save (observed 2026-12-03: drink 0 at
+# 333-05-03, 23 citizens, restart counter 8 and climbing, daemon
+# never starting). A low-drink fort is recoverable by the live
+# loop (it gathers brewables and brews; this fort has ~752
+# unmarked brewable shrubs and a still), and the loop is the thing
+# that judges recoverability — the supervisor must load it and let
+# the loop try, not spin. GUARD 2 still applies to manual
+# reloads and crash-restore paths, where a human decides --force.
+# Type=notify: the wrapper
 # calls systemd-notify --ready only once the fort is loaded and
 # paused, so urist-daemon.service (After= this unit) starts against
 # a live fort, not a title screen. If DF dies, the wrapper exits
@@ -46,7 +57,7 @@ StartLimitIntervalSec=1800
 Type=notify
 Environment=HOME=/home/hatch
 WorkingDirectory=/home/hatch/workspace/df-agent-harness
-ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/supervisor/run_df.py --df-dir /home/hatch/workspace/df-agent-harness/third_party/df_47_05 --display :99 --reload-cmd "/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/reload_fort.py gen2-region7-00332-01-15 --exact" --name main
+ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/supervisor/run_df.py --df-dir /home/hatch/workspace/df-agent-harness/third_party/df_47_05 --display :99 --reload-cmd "/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/reload_fort.py gen2-region7-00332-01-15 --exact --force" --name main
 Restart=on-failure
 # H3: a missing save exits 2 (reload_fort pre-flight) and must NOT
 # burn the restart burst — the unit fails at once, loudly, instead

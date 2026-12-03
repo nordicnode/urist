@@ -3,9 +3,13 @@
 VG-9 (2026-11-29): step 2 only checked whether urist-stack.target
 was active, so a partially-failed stack — df-main failed on
 start-limit-hit while the target still read active — made the
-script exit 0 and repair nothing. Step 2 must now check all six
+script exit 0 and repair nothing. Step 2 must now check all four
 units: healthy stack -> no-op; partially-failed stack -> repair
 just the non-active units in place; inactive target -> handover.
+
+The S2 stack (2026-12-03) is four units: xvfb-main, df-main,
+daemon, fort-watch. The scratch units are not supervised and
+never appear here.
 
 No game, no systemd, no root needed: the script is driven with a
 fake systemctl/id/pgrep on PATH (the established fake-binary
@@ -26,11 +30,9 @@ from pathlib import Path
 SCRIPT = (Path(__file__).resolve().parent.parent
           / "scripts" / "install-supervisor.sh")
 
-SIX = (
+FOUR = (
     "urist-xvfb-main.service",
-    "urist-xvfb-scratch.service",
     "urist-df-main.service",
-    "urist-df-scratch.service",
     "urist-daemon.service",
     "urist-fort-watch.service",
 )
@@ -109,7 +111,7 @@ esac
 
 
 def _all_active(**overrides):
-    units = {name: "active" for name in SIX}
+    units = {name: "active" for name in FOUR}
     units.update(overrides)
     return {"target": "active", "units": units, "broken": []}
 
@@ -173,7 +175,7 @@ class TestInstallSupervisorStep2(unittest.TestCase):
         self.assertEqual(self._calls_starting(calls, "start"), [])
         self.assertEqual(self.pgrep_file.read_text(), "")
         self.assertEqual(final["units"],
-                         {name: "active" for name in SIX})
+                         {name: "active" for name in FOUR})
 
     def test_failed_unit_repaired_in_place(self):
         # The VG-9 incident: df-main failed, target still active.
@@ -183,7 +185,7 @@ class TestInstallSupervisorStep2(unittest.TestCase):
         self.assertIn("REPAIR-OK", proc.stdout)
         self.assertIn("reset-failed urist-df-main.service", calls)
         self.assertIn("start urist-df-main.service", calls)
-        # Only the failed unit was touched; the five healthy
+        # Only the failed unit was touched; the three healthy
         # units were never reset or started, and the handover
         # (which would kill healthy supervised processes) was
         # not taken: no target start, no pgrep at all.
@@ -193,7 +195,7 @@ class TestInstallSupervisorStep2(unittest.TestCase):
                          ["start urist-df-main.service"])
         self.assertEqual(self.pgrep_file.read_text(), "")
         self.assertEqual(final["units"],
-                         {name: "active" for name in SIX})
+                         {name: "active" for name in FOUR})
 
     def test_two_failed_units_both_repaired(self):
         state = _all_active(
@@ -211,7 +213,7 @@ class TestInstallSupervisorStep2(unittest.TestCase):
             ["start urist-df-main.service",
              "start urist-daemon.service"])
         self.assertEqual(final["units"],
-                         {name: "active" for name in SIX})
+                         {name: "active" for name in FOUR})
 
     def test_inactive_unit_started_without_reset(self):
         # Inactive is not failed: no reset-failed, just a start.
@@ -259,7 +261,7 @@ class TestInstallSupervisorStep2(unittest.TestCase):
         # path is proven entered by step 3 refusing on a live
         # M1 run (exit 3) — before any unit is reset or started.
         state = {"target": "inactive",
-                 "units": {name: "inactive" for name in SIX},
+                 "units": {name: "inactive" for name in FOUR},
                  "broken": []}
         proc, calls, _ = self._run(state, m1=True)
         self.assertEqual(proc.returncode, 3)
@@ -271,7 +273,7 @@ class TestInstallSupervisorStep2(unittest.TestCase):
 
     def test_install_only_exits_before_step_2(self):
         state = {"target": "inactive",
-                 "units": {name: "inactive" for name in SIX},
+                 "units": {name: "inactive" for name in FOUR},
                  "broken": []}
         proc, calls, _ = self._run(state, argv=("--install-only",))
         self.assertEqual(proc.returncode, 0)

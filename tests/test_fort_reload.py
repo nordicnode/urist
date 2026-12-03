@@ -679,9 +679,11 @@ class TestResetAndStatusCommands(unittest.TestCase):
         # subcommand) — the watcher crash-looped with exit 2
         # until a coordinator caught it live. The unit's
         # ExecStart args must parse under the real parser.
-        # The unit targets the S1 scratch fort on Mikey's
-        # machine (H4): user units, scratch DF dir/save dir,
-        # port 8766 — NOT the retired region2 main fort.
+        # The unit targets the live S2 fort on the VM (2026-12-03
+        # repoint): system unit, VM repo paths, port 8766, state
+        # dir df-agent-harness-scratch-s2 — NOT the retired
+        # region2 main fort and NOT the S1 user unit on Mikey's
+        # machine it replaced.
         unit = (Path(__file__).resolve().parent.parent
                 / "systemd" / "urist-fort-watch.service")
         execstart = None
@@ -692,21 +694,27 @@ class TestResetAndStatusCommands(unittest.TestCase):
         args = execstart.split()[2:]  # drop interpreter + script
         parsed = fw.build_parser().parse_args(args)
         self.assertEqual(parsed.command, "run")
-        self.assertEqual(parsed.save, "region6-01050-01-15")
-        self.assertTrue(parsed.user)
+        self.assertEqual(parsed.save, "gen2-region7-00332-01-15")
+        self.assertFalse(parsed.user)
         self.assertEqual(parsed.df_unit,
-                         "urist-df-scratch.service")
+                         "urist-df-main.service")
         self.assertEqual(parsed.daemon_unit,
-                         "urist-daemon-scratch.service")
+                         "urist-daemon.service")
         self.assertEqual(parsed.base_url, "http://127.0.0.1:8766")
         self.assertEqual(parsed.df_dir,
-                         "/home/mikey/urist/scratch/m2-embark/df")
+                         "/home/hatch/workspace/df-agent-harness"
+                         "/third_party/df_47_05")
         self.assertEqual(
             parsed.save_dir,
-            "/home/mikey/urist/scratch/m2-embark/df/data/save")
+            "/home/hatch/workspace/df-agent-harness"
+            "/third_party/df_47_05/data/save")
         self.assertEqual(
             parsed.state_dir,
-            "/home/mikey/.config/df-agent-harness-scratch-s1")
+            "/home/hatch/.config/df-agent-harness-scratch-s2")
+        self.assertEqual(
+            parsed.reload_request,
+            "/home/hatch/.config/df-agent-harness-scratch-s2"
+            "/reload-request")
 
     def test_run_before_save_is_rejected(self):
         # The order the old unit used: argparse puts --save

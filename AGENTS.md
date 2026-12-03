@@ -76,35 +76,51 @@ Log everything there. GOAL.md in the same goal dir is the design record.
   cwd and sets the deblibs LD_LIBRARY_PATH itself (fixed 2026-11-27,
   cb47dcc).
 - **The daemon:** `.venv/bin/python scripts/dfh.py start|stop|status`.
-  HTTP API on `127.0.0.1:8765`, bearer token in
-  `~/.config/df-agent-harness/token` (0600). `/v1/health` needs no auth.
+  HTTP API on `127.0.0.1:8765` by default (the live S2 daemon is on
+  8766, state dir `~/.config/df-agent-harness-scratch-s2`), bearer
+  token in `~/.config/df-agent-harness/token` (0600) — the S2 token
+  lives in the S2 state dir. `/v1/health` needs no auth.
   The daemon keeps dying when the exec service restarts; restart it with
   `dfh.py start`. After a restart the `/v1/status` cache is stale —
   trust the live snapshot (`GET /v1/snapshot`), not `/v1/status`.
   `dfh.py stop` can claim "no daemon running" when the pid file is stale;
   SIGTERM the pid directly.
-- **The supervisor (boot auto-recovery, 2026-11-27):** the stack is
-  supervised by systemd so a reboot brings it back with no human in
-  the loop. Units live in the repo (`systemd/urist-*.service`,
-  `urist-stack.target`); install with
+- **The supervisor (boot auto-recovery, 2026-11-27; repointed to S2
+  2026-12-03):** the stack is supervised by systemd so a reboot
+  brings it back with no human in the loop. Units live in the repo
+  (`systemd/urist-*.service`, `urist-stack.target`); install with
   `bash scripts/install-supervisor.sh` (copies units to
   /etc/systemd/system, enables the target, stops the manual stack,
   starts the target). Status: `systemctl status urist-stack.target`,
   `systemctl is-active urist-df-main.service urist-daemon.service`.
   `systemctl stop/start urist-stack.target` stops/starts the whole
   stack in dependency order (daemon first on stop, so its stop-time
-  quicksave lands while DF is still up). Main DF loads
-  `region2-00125-04-12 --exact` (pinned: a bare region2 would resolve
-  to the drink-0 125-07-01 backup); scratch loads region5. **Do not
-  start the target while manual Xvfb/DF/daemon processes are running**
-  — the units would fight them for :99/:98 and RPC 5000. Run the
-  install script (it hands over) or stop the manual processes first.
-  **Requested reloads:** the eval suite may ask the supervisor to
-  load a different save for ONE restart (e.g. the S0 anchor for a
-  benchmark tier) instead of the pinned save: write one line holding
-  the full reload command (argv, no shell) to
-  `~/.config/df-agent-harness/reload-request` (atomically, temp +
-  rename), then `systemctl restart urist-df-main.service`. run_df
+  quicksave lands while DF is still up). The stack is the live S2
+  fort only — four units (xvfb-main, df-main, daemon, fort-watch).
+  Main DF loads `gen2-region7-00332-01-15 --exact` (pinned: the
+  live loop runs that base folder, and a bare reload must never
+  silently resolve elsewhere — once the dated-backup rule learns
+  the S2 stem it would resolve to the newest dated backup,
+  00333-01-01, instead of the base);
+  the daemon runs on 8766 with RPC 5000 and state dir
+  `~/.config/df-agent-harness-scratch-s2`; the watcher watches that
+  save/state dir. The scratch units (df-scratch, daemon-scratch,
+  xvfb-scratch) are NOT in the target — scratch work is manual.
+  **HANDOVER RULE: after a VM replacement EITHER the supervisor
+  brings the stack up OR the coordinator runs the manual recovery
+  — never both.** They would fight for :99 / RPC 5000 / port 8766.
+  The supervisor is the default; the manual path (recover.sh +
+  reload_fort.py + dfh.py start) is the fallback only, for when the
+  target is inactive AND the supervisor cannot bring the stack up.
+  **Do not start the target while manual Xvfb/DF/daemon processes
+  are running** — the units would fight them for :99 and RPC 5000.
+  Run the install script (it hands over) or stop the manual
+  processes first. **Requested reloads:** the eval suite may ask the
+  supervisor to load a different save for ONE restart (e.g. the S0
+  anchor for a benchmark tier) instead of the pinned save: write one
+  line holding the full reload command (argv, no shell) to
+  `~/.config/df-agent-harness-scratch-s2/reload-request` (atomically,
+  temp + rename), then `systemctl restart urist-df-main.service`. run_df
   consumes the request once (delete on read) and ignores it when
   stale (>30 min), so a later crash recovery always falls back to
   the pinned save. Never kill DF behind the supervisor to load

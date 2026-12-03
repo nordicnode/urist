@@ -1,4 +1,4 @@
-# urist-fort-watch — S1 fort-fall / DF-death watcher (LP-19 + VG-10,
+# urist-fort-watch — S2 fort-fall / DF-death watcher (LP-19 + VG-10,
 # reliability hardening H4/H5/H6).
 #
 # When the fort falls the DF process does NOT die (title screen),
@@ -12,47 +12,65 @@
 # guard (max 3 from the same save; the 4th fall trips the guard
 # and restarts stop until a coordinator deliberately resets it).
 #
-# User unit on Mikey's machine (H4): the S1 stack runs as user
-# units, so the watcher calls `systemctl --user` (--user flag)
-# and passes explicit --df-dir / --save-dir for the S1 scratch
-# DF (the repo default third_party/df_47_05 is wrong here).
-# It never kills DF itself and never touches the game: it reads
-# the journal, runs systemctl, and talks to the daemon's HTTP API.
-# PartOf the stack target, so stopping the stack stops the
-# watcher. Stop this unit during eval runs: an eval anchor fall
-# must not be resurrected or counted against the pinned save.
+# System unit on the VM (repointed 2026-12-03 from the S1 user
+# unit on Mikey's machine to the live S2 fort here): plain
+# `systemctl` (no --user), HOME=/home/hatch, the VM repo paths,
+# state dir ~/.config/df-agent-harness-scratch-s2, save
+# gen2-region7-00332-01-15, DF unit urist-df-main.service,
+# daemon unit urist-daemon.service, base URL port 8766.
+# --reload-request is explicit: the fort_watch default points at
+# ~/.config/df-agent-harness/reload-request (the retired main
+# state dir), not the S2 state dir. It never kills DF itself and
+# never touches the game: it reads the journal, runs systemctl,
+# and talks to the daemon's HTTP API. PartOf the stack target,
+# so stopping the stack stops the watcher. Stop this unit during
+# eval runs: an eval anchor fall must not be resurrected or
+# counted against the pinned save.
 #
 # INSTALL PREREQUISITES (coordinator-owned — do NOT enable
 # blindly, verify each one live first):
-#  1. urist-daemon-scratch.service installed (the S1 daemon unit
-#     — the crash path restarts it explicitly; the main daemon
-#     unit is the retired region2 stack and must NOT be named
-#     here).
-#  2. The DF unit named below must load the S1 save. As shipped,
-#     urist-df-scratch.service's reload-cmd loads region5, NOT
-#     region6-01050-01-15. Repoint it (or add a dedicated S1 DF
-#     unit) BEFORE enabling this watcher, or a watcher-triggered
-#     restart loads the wrong fort.
-#  3. ~/.config/df-agent-harness-scratch-s1/dead-saves.txt exists
-#     (empty + comments is fine — S1 has no known dead ends yet;
-#     the region2 names 129-07-03 / 129-07-13 do NOT apply to S1).
-#     Only a human edits its contents.
-#  4. Token at ~/.config/df-agent-harness-scratch-s1/token.
-#  5. AUTOBACKUP:YES in the scratch DF's d_init.txt (H1,
+#  1. urist-daemon.service installed (the S2 daemon unit — the
+#     crash path restarts it explicitly; the daemon does NOT
+#     auto-start on a DF restart, VG-10b).
+#  2. The DF unit named below must load the S2 save:
+#     urist-df-main.service's reload-cmd loads
+#     gen2-region7-00332-01-15 --exact. A watcher-triggered
+#     restart loads whatever that unit pins — repoint the unit,
+#     never this watcher, to change the save.
+#  3. ~/.config/df-agent-harness-scratch-s2/dead-saves.txt exists
+#     (empty + comments is fine — S2 has no known dead ends yet;
+#     the region2 names 129-07-03 / 129-07-13 and the S1 names do
+#     NOT apply to S2). Only a human edits its contents.
+#  4. Token at ~/.config/df-agent-harness-scratch-s2/token.
+#  5. AUTOBACKUP:YES in the VM DF's d_init.txt (H1,
 #     coordinator-owned) — without it no dated backup exists to
-#     restore from.
+#     restore from. AUTOSAVE stays NONE (LP-22): the harness
+#     saves on demand; never set AUTOSAVE:SEASONAL.
+#
+# KNOWN LIMITATION (2026-12-03, owed to a follow-up track): S2's
+# dated backups are named gen2-region7-00332-0-<date> (e.g.
+# gen2-region7-00332-0-00333-01-01), NOT <save>-<date> — DF
+# derived the backup stem differently for this world — so the
+# shared <base>-YYYYY-MM-DD matching rule in reload_fort.py /
+# fort_watch.py finds NO dated backup for S2 (verified live:
+# newest_intact_backup returns None). The watcher's DF-death
+# crash path therefore refuses loudly ("no dated backup") instead
+# of restoring — fail-safe, never a wrong restore — until that
+# rule learns the S2 stem. The game_over restart path is
+# unaffected: it reloads the pinned base folder via --exact.
+# Do NOT hand-rename the backup folders to fit the rule.
 [Unit]
-Description=Urist S1 fort watcher (auto-reload + crash restore, user unit)
-After=urist-daemon-scratch.service
+Description=Urist S2 fort watcher (auto-reload + crash restore)
+After=urist-daemon.service
 PartOf=urist-stack.target
 
 [Service]
 Type=simple
-Environment=HOME=/home/mikey
-WorkingDirectory=/home/mikey/urist
-ExecStart=/home/mikey/urist/.venv/bin/python /home/mikey/urist/scripts/fort_watch.py --user --state-dir /home/mikey/.config/df-agent-harness-scratch-s1 --save region6-01050-01-15 --df-unit urist-df-scratch.service --daemon-unit urist-daemon-scratch.service --base-url http://127.0.0.1:8766 --df-dir /home/mikey/urist/scratch/m2-embark/df --save-dir /home/mikey/urist/scratch/m2-embark/df/data/save --reload-request /home/mikey/.config/df-agent-harness-scratch-s1/reload-request run
+Environment=HOME=/home/hatch
+WorkingDirectory=/home/hatch/workspace/df-agent-harness
+ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/fort_watch.py --state-dir /home/hatch/.config/df-agent-harness-scratch-s2 --save gen2-region7-00332-01-15 --df-unit urist-df-main.service --daemon-unit urist-daemon.service --base-url http://127.0.0.1:8766 --df-dir /home/hatch/workspace/df-agent-harness/third_party/df_47_05 --save-dir /home/hatch/workspace/df-agent-harness/third_party/df_47_05/data/save --reload-request /home/hatch/.config/df-agent-harness-scratch-s2/reload-request run
 Restart=on-failure
 RestartSec=30
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target

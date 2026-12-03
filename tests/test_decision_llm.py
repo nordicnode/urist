@@ -673,6 +673,90 @@ class TestModelDeciderDig(unittest.TestCase):
         self.assertNotIn("allow_cavern", kwargs)
         self.assertNotIn("allow_new_entrance", kwargs)
 
+    # M10 (error surfacing): when the model's box/mode is
+    # replaced by the derived site, the validator journals a
+    # dig_rewritten event — the next snapshot's Dig section
+    # names the site. Grounding (live): the journal carries
+    # no rewrite record at all (zero dig events), and the
+    # LLM designate_dig rows 2/5/81 store post-rewrite kwargs
+    # only, so the model cannot tell whether its box was
+    # replaced; decision 416's reason described work that
+    # never happened.
+    def test_dig_rewrite_logged_when_box_replaced(self):
+        site = {"stairs": (97, 97, 175), "room": (94, 94, 174, 100,
+                                                    100, 174),
+                "surface_z": 175, "stage": "room"}
+        _attempt, journal = self._decide(self._dig_reply(), site)
+        events = journal.kinds("dig_rewritten")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["tick"], 1000)
+        self.assertEqual(
+            events[0]["detail"],
+            "dig_to_completion re-sited to "
+            "(94..100, 94..100, z174) (dig)")
+
+    def test_no_dig_rewrite_when_no_box_proposed(self):
+        # Proposing no box/mode is the instructed form — the
+        # harness fills the site in, nothing is replaced.
+        site = {"stairs": (97, 97, 175), "surface_z": 175,
+                "stage": "room",
+                "room": (94, 94, 174, 100, 100, 174)}
+        reply = _reply(_action(
+            "designate_dig", kwargs={},
+            priority=5, domain="expansion", goal_key="expansion:dig"))
+        attempt, journal = self._decide(reply, site)
+        self.assertEqual(len(attempt.decisions), 1)
+        self.assertEqual(journal.kinds("dig_rewritten"), [])
+
+    def test_no_dig_rewrite_when_proposed_site_matches(self):
+        # The model proposed the derived site itself: no
+        # replacement, no event.
+        site = {"stairs": (97, 97, 175), "surface_z": 175}
+        reply = _reply(_action(
+            "designate_dig",
+            kwargs={"box": [97, 97, 175, 97, 97, 175],
+                    "mode": "down-stair"},
+            priority=5, domain="expansion", goal_key="expansion:dig"))
+        attempt, journal = self._decide(reply, site)
+        self.assertEqual(len(attempt.decisions), 1)
+        self.assertEqual(journal.kinds("dig_rewritten"), [])
+
+    def test_dig_rewrite_logged_when_mode_only_replaced(self):
+        # A mode-only proposal that differs from the derived
+        # mode is a rewrite too; a matching mode is not.
+        site = {"stairs": (97, 97, 175), "surface_z": 175}
+        reply = _reply(_action(
+            "designate_dig", kwargs={"mode": "channel"},
+            priority=5, domain="expansion", goal_key="expansion:dig"))
+        _attempt, journal = self._decide(reply, site)
+        events = journal.kinds("dig_rewritten")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(
+            events[0]["detail"],
+            "designate_dig re-sited to (97,97,175) (down-stair)")
+        reply = _reply(_action(
+            "designate_dig", kwargs={"mode": "down-stair"},
+            priority=5, domain="expansion", goal_key="expansion:dig"))
+        _attempt, journal = self._decide(reply, site)
+        self.assertEqual(journal.kinds("dig_rewritten"), [])
+
+    def test_dig_rewrite_logged_when_box_malformed(self):
+        # A malformed model box is still a replacement — the
+        # harness digs the derived site, never the bad box —
+        # so it logs, never raises.
+        site = {"stairs": (97, 97, 175), "surface_z": 175}
+        reply = _reply(_action(
+            "designate_dig",
+            kwargs={"box": "nowhere", "mode": "dig"},
+            priority=5, domain="expansion", goal_key="expansion:dig"))
+        attempt, journal = self._decide(reply, site)
+        self.assertEqual(len(attempt.decisions), 1)
+        events = journal.kinds("dig_rewritten")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(
+            events[0]["detail"],
+            "designate_dig re-sited to (97,97,175) (down-stair)")
+
     def test_dig_down_stair_stage(self):
         site = {"stairs": (97, 97, 175), "surface_z": 175}
         attempt, _j = self._decide(self._dig_reply(), site)

@@ -72,6 +72,7 @@ __all__ = [
     "days_left",
     "trend_tier",
     "distress_signature",
+    "distress_drink_clause",
     "should_log_distress",
     "trend_survival_actions",
     "eat_boundary_actions",
@@ -348,6 +349,48 @@ def distress_signature(distressed: Any) -> tuple:
                              if isinstance(k, str)))
         out.append((uid, clean))
     return tuple(sorted(out))
+
+
+def distress_drink_clause(distressed: Any,
+                            drink_level: Any) -> str:
+    """One-clause reconciliation for the distress item (M8,
+    error surfacing): thirsty citizens against the drink
+    stock, so the model does not have to cross-reference the
+    Units and Stocks sections and infer whether thirst is
+    transient or structural.
+
+    ``distressed`` is the planner._distressed shape (dicts
+    with a ``kinds`` list); ``drink_level`` is the drink
+    stock in units (the trend level, or the planner
+    summary's drink count). Returns "" when no citizen is
+    thirsty, or when the drink level is unknown — the item
+    then stands on its old text, never on a guessed stock.
+    Drink 0 is the structural case ("brew"); drink in stock
+    is the transient case ("they will drink"). No trailing
+    period: callers end the sentence. Malformed input
+    degrades to "", never a raise.
+    """
+    if not isinstance(distressed, list):
+        return ""
+    thirsty = 0
+    for d in distressed:
+        if not isinstance(d, dict):
+            continue
+        kinds = d.get("kinds")
+        if isinstance(kinds, list) and "thirsty" in kinds:
+            thirsty += 1
+    if thirsty == 0:
+        return ""
+    if (isinstance(drink_level, bool)
+            or not isinstance(drink_level, (int, float))
+            or drink_level != drink_level or drink_level < 0
+            or drink_level == float("inf")):
+        return ""
+    if drink_level == 0:
+        return f"{thirsty} thirsty and drink is 0 — brew"
+    return (f"{thirsty} thirsty, but drink {drink_level:.0f} "
+            f"is in stock — thirst is transient, they will "
+            f"drink")
 
 
 def should_log_distress(distressed: Any,
@@ -1409,11 +1452,22 @@ def survival_attention_items(summary: Any, trends: Any,
         extra = len(names) - _MAX_DISTRESS_NAMES
         if extra > 0:
             shown += f", and {extra} more"
+        # M8 (error surfacing): reconcile the distress with
+        # the drink stock in the item itself — thirsty
+        # citizens + drink in stock is transient, thirsty +
+        # drink 0 is structural (brew). The level comes from
+        # the parsed trends (the same numbers the trend items
+        # above render); an unknown level renders no clause.
+        _drink_level = (trends.get("drink") or {}).get("level")
+        _clause = distress_drink_clause(distressed, _drink_level)
+        _text = (f"{len(sig)} citizen(s) past a distress line: "
+                 f"{shown} — check drink/food stocks first "
+                 f"(the usual cause).")
+        if _clause:
+            _text += f" {_clause}."
         items.append({
             "priority": 2, "kind": "distress",
-            "text": (f"{len(sig)} citizen(s) past a distress line: "
-                     f"{shown} — check drink/food stocks first "
-                     f"(the usual cause)."),
+            "text": _text,
             "unit_id": None, "pos": None, "at_baseline": False,
             "tick": None, "briefing_kind": None})
     if isinstance(ghosts, list):

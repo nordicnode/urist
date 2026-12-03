@@ -20,6 +20,7 @@ from dfagent_harness.survival import (  # noqa: E402
     HUNGER_EAT_SUSPEND,
     construction_boundary_actions,
     days_left,
+    distress_drink_clause,
     distress_signature,
     eat_boundary_actions,
     hospital_next_step,
@@ -258,6 +259,81 @@ class TestSurvivalAttention(unittest.TestCase):
         self.assertIn("D0", distress["text"])
         self.assertIn("and 2 more", distress["text"])
         self.assertEqual(distress["priority"], 2)
+
+    def test_distress_thirsty_drink_in_stock_is_transient(self):
+        # M8 (error surfacing): the design's live case, tick
+        # 249664 — 7 thirsty citizens, drink 49 in stock. The
+        # item reconciles instead of saying "check stocks".
+        distressed = [
+            {"id": 1, "name": "A", "kinds": ["thirsty"]},
+            {"id": 2, "name": "B", "kinds": ["thirsty"]},
+            {"id": 3, "name": "C", "kinds": ["starving"]}]
+        trends = {"drink": {"level": 49, "burn_rate": 0.3,
+                            "days_left": 100.0}}
+        items = survival_attention_items(
+            LIVE_SUMMARY, trends, distressed, [])
+        distress = next(i for i in items if i["kind"] == "distress")
+        self.assertIn(
+            "2 thirsty, but drink 49 is in stock — thirst is "
+            "transient, they will drink",
+            distress["text"])
+
+    def test_distress_thirsty_drink_zero_says_brew(self):
+        # M8: the structural case — the journal's decision 646
+        # window (tick 329961, Tosid Kolîd starving/thirsty,
+        # brewable plants 0 -> a single plant): thirsty
+        # citizens and no drink means brew.
+        distressed = [{"id": 1, "name": "Tosid Kolîd",
+                       "kinds": ["starving", "thirsty"]}]
+        trends = {"drink": {"level": 0, "burn_rate": 0.3,
+                            "days_left": 0.0}}
+        items = survival_attention_items(
+            LIVE_SUMMARY, trends, distressed, [])
+        distress = next(i for i in items if i["kind"] == "distress")
+        self.assertIn("1 thirsty and drink is 0 — brew",
+                      distress["text"])
+
+    def test_distress_no_thirsty_renders_no_clause(self):
+        # M8: starving/stressed citizens only — the clause is
+        # about thirst vs drink, so nothing is appended.
+        items = survival_attention_items(
+            LIVE_SUMMARY, LIVE_TRENDS, LIVE_DISTRESSED, [])
+        distress = next(i for i in items if i["kind"] == "distress")
+        self.assertNotIn("transient", distress["text"])
+        self.assertNotIn("brew", distress["text"])
+
+    def test_distress_thirsty_unknown_drink_renders_no_clause(self):
+        # M8: thirsty citizens but no drink trend — unknown is
+        # never read as a stock: the item stands on its old
+        # text, never a guessed clause.
+        distressed = [{"id": 1, "name": "A",
+                       "kinds": ["thirsty"]}]
+        items = survival_attention_items(
+            LIVE_SUMMARY, {}, distressed, [])
+        distress = next(i for i in items if i["kind"] == "distress")
+        self.assertNotIn("transient", distress["text"])
+        self.assertNotIn("brew", distress["text"])
+
+    def test_distress_drink_clause_malformed_inputs(self):
+        # Malformed-input table: every row degrades to "" —
+        # never a raise, never a clause on bad data.
+        for distressed, level in (
+                (None, 49), ("x", 49), ([], 49),
+                ([{"id": 1, "name": "A"}], 49),
+                ([{"id": 1, "name": "A", "kinds": "thirsty"}], 49),
+                ([{"id": 1, "name": "A", "kinds": ["thirsty"]}],
+                 None),
+                ([{"id": 1, "name": "A", "kinds": ["thirsty"]}],
+                 "49"),
+                ([{"id": 1, "name": "A", "kinds": ["thirsty"]}],
+                 True),
+                ([{"id": 1, "name": "A", "kinds": ["thirsty"]}],
+                 -1),
+                ([{"id": 1, "name": "A", "kinds": ["thirsty"]}],
+                 float("nan"))):
+            with self.subTest(distressed=distressed, level=level):
+                self.assertEqual(
+                    distress_drink_clause(distressed, level), "")
 
     def test_ghost_item_is_priority_1(self):
         items = survival_attention_items(

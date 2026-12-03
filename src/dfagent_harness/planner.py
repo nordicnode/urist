@@ -2015,17 +2015,27 @@ def decide(state: dict[str, Any],
     # Fires on a set change or once per in-game day; the Planner
     # keeps the last signature + tick (tick() updates them after
     # decide() returns, since decide() is pure).
-    from .survival import should_log_distress
+    from .survival import distress_drink_clause, should_log_distress
     distressed = _distressed(s)
     if distressed and should_log_distress(
             distressed, distress_sig, distress_tick, s["tick"]):
         names = ", ".join(
             f"{d['name']} ({'/'.join(d['kinds'])})" for d in distressed)
+        # M8 (error surfacing): the same reconciliation as the
+        # Attention distress item (survival_attention_items) —
+        # the log decision is the journalled copy of that item,
+        # so it carries the same clause (thirsty + drink in
+        # stock is transient, thirsty + drink 0 means brew).
+        # s["drink"] is the summary's drink count.
+        _clause = distress_drink_clause(distressed, s["drink"])
+        _reason = (f"{len(distressed)} citizen(s) past a "
+                   f"distress line: {names} — check drink/food "
+                   f"stocks first (the usual cause)")
+        if _clause:
+            _reason += f". {_clause}"
+        _reason += "; no hospital zone exists yet (see PLANNER.md)"
         decisions.append(Decision(
-            1, "needs", "a dwarf is in distress",
-            f"{len(distressed)} citizen(s) past a distress line: "
-            f"{names} — check drink/food stocks first (the usual "
-            f"cause); no hospital zone exists yet (see PLANNER.md)",
+            1, "needs", "a dwarf is in distress", _reason,
             "log", {"message": f"distress: {names}"},
             goal_key="needs:distress"))
 

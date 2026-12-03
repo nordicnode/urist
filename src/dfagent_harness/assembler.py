@@ -65,6 +65,7 @@ __all__ = [
     "LOOP_PATTERN_RECENCY", "MAX_LOOP_PATTERNS",
     "MAX_REJECTED_LINES", "MODEL_EVENT_WINDOW",
     "recent_rejected_actions", "previous_tick_fallback",
+    "previous_tick_dig_rewrite",
 ]
 
 # Token budgets (research doc §6).
@@ -2466,6 +2467,77 @@ def previous_tick_fallback(
     return {"error_class": reason, "detail": detail, "tick": tick}
 
 
+def previous_tick_dig_rewrite(
+        events: Optional[list[dict[str, Any]]],
+        tick: Any) -> Optional[dict[str, Any]]:
+    """The previous tick's dig rewrite (M10, error surfacing),
+    or None when the previous tick's dig was not rewritten.
+
+    ``events`` is ``Journal.recent_events`` output
+    (newest-first); ``tick`` is the previous tick — the
+    latest decision row's tick, the same anchor M3/M4 use.
+    Returns {"action", "site", "mode", "tick"} for the
+    ``dig_rewritten`` row at exactly that tick, or None. The
+    event detail is the validator's own string
+    ("{action} re-sited to {site} ({mode})",
+    decision_llm._validate) — parsed here, never re-decided.
+    A rewrite from any older tick renders nothing: a stale
+    note never nags. Malformed rows are skipped, never a
+    raise — a bad journal row must not kill the tick's
+    snapshot.
+    """
+    if (not events or not isinstance(tick, int)
+            or isinstance(tick, bool)):
+        return None
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("kind") != "dig_rewritten":
+            continue
+        ev_tick = ev.get("tick")
+        if (not isinstance(ev_tick, int)
+                or isinstance(ev_tick, bool) or ev_tick != tick):
+            continue
+        detail = ev.get("detail")
+        if not isinstance(detail, str) or not detail.strip():
+            continue
+        action, sep, rest = detail.strip().partition(
+            " re-sited to ")
+        if not sep or not action.strip() or not rest.strip():
+            continue
+        if not rest.endswith(")"):
+            continue
+        site, _, mode = rest[:-1].rpartition(" (")
+        if not site.strip() or not mode.strip():
+            continue
+        return {"action": action.strip(), "site": site.strip(),
+                "mode": mode.strip(), "tick": tick}
+    return None
+
+
+def _dig_rewrite_line(rewrite: dict[str, Any]) -> str:
+    """The one-line dig-rewrite note (M10): what happened
+    (the model's dig was re-sited), why (the harness owns
+    the dig plan), and the correct form (propose
+    designate_dig with no box, read the Dig section). The
+    derived site rides the line so the model can see what
+    WILL happen — the same site the Dig section shows. A
+    malformed rewrite renders as "" (skipped by assemble),
+    never a raise.
+    """
+    if not isinstance(rewrite, dict):
+        return ""
+    site = rewrite.get("site")
+    mode = rewrite.get("mode")
+    if (not isinstance(site, str) or not site.strip()
+            or not isinstance(mode, str) or not mode.strip()):
+        return ""
+    return (f"  Your dig was re-sited to the derived site "
+            f"{site.strip()} ({mode.strip()}) — the harness "
+            f"owns the dig plan; propose designate_dig with "
+            f"no box and read the Dig section.")
+
+
 #: A wrong-building rejection's why, as the validator writes it
 #: (decision_llm._bad_building_id): "building #N is a {type},
 #: not a {want}".
@@ -2596,6 +2668,41 @@ def _fallback_notice_line(fallback: dict[str, Any]) -> str:
     return (f"  Last tick fell back to the rule engine: {what}. "
             f"Nothing to fix in your reply — decide normally "
             f"next tick.")
+
+
+def _history_short_form(
+        decisions: Optional[list[dict[str, Any]]]) -> str:
+    """The one-line History short form (M9, error surfacing):
+    what fit() keeps when the full History section is cut.
+
+    History is priority 30 — the lowest, cut first — and the
+    old cut dropped the section entirely, so under pressure
+    the model lost its whole failure memory, the section this
+    track depends on. The short form keeps the ok/failed
+    counts over the same last MAX_HISTORY rows the full
+    section shows, plus the most recent failure's outcome
+    (the cause the model needs to not repeat it). One line,
+    capped: the outcome parenthetical is at most 100 chars.
+    No rows renders "none recorded"; a row with no ok flag
+    counts in neither column. Malformed rows are skipped,
+    never a raise.
+    """
+    rows = ([d for d in decisions if isinstance(d, dict)]
+            if decisions else [])[-MAX_HISTORY:]
+    if not rows:
+        return "Recent decisions: none recorded."
+    ok_n = sum(1 for d in rows
+               if d.get("ok") is True or d.get("ok") == 1)
+    failed_n = sum(1 for d in rows
+                   if d.get("ok") is False or d.get("ok") == 0)
+    text = (f"Recent decisions: {ok_n} ok, {failed_n} failed")
+    for d in reversed(rows):
+        if d.get("ok") is False or d.get("ok") == 0:
+            outcome = _decision_outcome(d)
+            if outcome not in ("failed", "unknown", "ok"):
+                text += f" ({outcome[:100]})"
+            break
+    return text + "."
 
 
 def _history(decisions: Optional[list[dict[str, Any]]],
@@ -3082,10 +3189,14 @@ def assemble(state: dict[str, Any],
     MAX_REJECTED_LINES; M4 reads the model_failure rows — when
     the previous tick's decision row is a rule fallback, the
     tick-matched failure renders as the one-line fallback
-    notice. Both are pure functions over these rows
-    (recent_rejected_actions, previous_tick_fallback), so a
-    fetch failure degrades to no lines, never a dead tick —
-    the same contract as the decisions fetch.
+    notice; M10 reads the dig_rewritten rows — when the
+    previous tick's dig was re-sited, the tick-matched rewrite
+    renders as a one-line note in the Dig section. All three
+    are pure functions over these rows
+    (recent_rejected_actions, previous_tick_fallback,
+    previous_tick_dig_rewrite), so a fetch failure degrades
+    to no lines, never a dead tick — the same contract as the
+    decisions fetch.
     ``live`` is the live-loop variant:
     the suggestion names catalog actions instead of composed
     tasks and never names a query (G6) — the M1 driver keeps
@@ -3203,8 +3314,19 @@ def assemble(state: dict[str, Any],
     # The dig site (decider information, 2026-12-02): the
     # daemon's derived site, or "no derived dig site" when
     # there is none. The model decides whether to dig from
-    # this, not from a guess.
+    # this, not from a guess. M10 (error surfacing): when
+    # the previous tick's dig was re-sited (the validator
+    # replaced the model's box/mode with the derived site),
+    # a one-line note names the derived site — the Dig
+    # section already shows what WILL happen, the note says
+    # the model's proposal was replaced, and why.
     dig_text, dig_short = _dig(dig_site)
+    _dig_rewrite = previous_tick_dig_rewrite(model_events,
+                                             _prev_tick)
+    if _dig_rewrite is not None:
+        _rewrite_line = _dig_rewrite_line(_dig_rewrite)
+        if _rewrite_line:
+            dig_text += "\n" + _rewrite_line
 
     # The backoff (decider-queued-backoff, 2026-12-02): the
     # goals in their 180s backoff, or "nothing in backoff".
@@ -3267,8 +3389,14 @@ def assemble(state: dict[str, Any],
                  cut=lambda: levers_text.split("\n")[0]),
         _section("events", events_text, events_short, 75,
                  cut=lambda: ""),
+        # M9 (error surfacing): History is the lowest-priority
+        # section, cut first — but the cut keeps a one-line
+        # short form (ok/failed counts + the latest failure's
+        # outcome) instead of dropping the section entirely,
+        # so the failure memory survives under pressure. The
+        # cut order and History's priority are unchanged.
         _section("history", history_text, history_short, 30,
-                 cut=lambda: ""),
+                 cut=lambda: _history_short_form(decisions)),
     ]
 
     # Diffing: an unchanged section renders as a one-liner. The

@@ -407,8 +407,15 @@ class TestAccountant(unittest.TestCase):
         self.assertIn("attention", snap["sections"])
         self.assertIn("header", snap["sections"])
         self.assertIn("status", snap["sections"])
-        # History (lowest priority) is dropped first.
-        self.assertNotIn("history", snap["sections"])
+        # History (lowest priority) is cut first — but M9
+        # (error surfacing) keeps a one-line short form
+        # (ok/failed counts + the latest failure's outcome)
+        # instead of dropping the section entirely, so the
+        # failure memory survives under pressure.
+        self.assertIn("history", snap["sections"])
+        self.assertTrue(
+            snap["sections"]["history"].startswith(
+                "Recent decisions:"))
         # The cuts brought the total down (from 761 uncut), but
         # the never-cut floor (header + attention + status +
         # compacted sections + the suggestion, which names the
@@ -3149,6 +3156,186 @@ class TestFallbackNotice(unittest.TestCase):
                 {"error_class": " "}), "")
         self.assertEqual(
             assembler._fallback_notice_line("not a dict"), "")
+
+
+class TestHistoryShortForm(unittest.TestCase):
+    """M9 (error surfacing): when fit() cuts the History
+    section, a one-line short form survives — ok/failed
+    counts over the same last MAX_HISTORY rows the full
+    section shows, plus the most recent failure's outcome.
+    The cut order and History's priority (30, lowest) are
+    unchanged: the short form IS the cut, not a reprieve."""
+
+    def _rows(self):
+        # 2 ok, 1 failed — the design's example shape
+        # ("Recent decisions: 2 ok, 1 failed (brew x10 queued
+        # 8 of 10)").
+        return [
+            {"decision": "build a Still", "action": "build_workshop",
+             "ok": 1, "tick": 100, "result": "ok"},
+            {"decision": "queue brew x5", "action": "queue_job",
+             "ok": 1, "tick": 200, "result": "ok"},
+            {"decision": "queue brew x10", "action": "queue_job",
+             "ok": 0, "tick": 300,
+             "result": "expected 10 new brew jobs, got 8"},
+        ]
+
+    def _cut_history(self, decisions):
+        # A tiny budget forces the History cut (priority 30,
+        # cut first); the short form is what survives it.
+        snap = assemble(_state(), store=None, decisions=decisions,
+                        accountant=TokenAccountant(target=100))
+        return snap["sections"]["history"]
+
+    def test_cut_keeps_short_form_with_counts_and_failure(self):
+        history = self._cut_history(self._rows())
+        self.assertEqual(
+            history,
+            "Recent decisions: 2 ok, 1 failed "
+            "(expected 10 new brew jobs, got 8).")
+
+    def test_no_cut_keeps_full_history(self):
+        # Under the normal budget the full section renders and
+        # no short form appears.
+        snap = assemble(_state(), store=None,
+                        decisions=self._rows())
+        history = snap["sections"]["history"]
+        self.assertIn("build a Still: ok", history)
+        self.assertIn("queue brew x10: expected 10 new brew "
+                      "jobs, got 8", history)
+        self.assertNotIn("Recent decisions: 2 ok", history)
+
+    def test_all_ok_has_no_parenthetical(self):
+        rows = [dict(r, ok=1, result="ok") for r in self._rows()]
+        self.assertEqual(self._cut_history(rows),
+                         "Recent decisions: 3 ok, 0 failed.")
+
+    def test_no_decisions_short_form(self):
+        self.assertEqual(self._cut_history([]),
+                         "Recent decisions: none recorded.")
+        self.assertEqual(self._cut_history(None),
+                         "Recent decisions: none recorded.")
+
+    def test_flag_only_failure_has_no_parenthetical(self):
+        # A failed row with no outcome text renders just
+        # "failed" — a parenthetical of "(failed)" says
+        # nothing, so it is skipped.
+        rows = [dict(r, ok=1, result="ok") for r in self._rows()]
+        rows[2] = {"decision": "build a farm plot",
+                   "action": "build_farm_plot", "ok": 0,
+                   "tick": 300}
+        self.assertEqual(self._cut_history(rows),
+                         "Recent decisions: 2 ok, 1 failed.")
+
+    def test_short_form_never_raises(self):
+        self.assertEqual(
+            assembler._history_short_form("not a list"),
+            "Recent decisions: none recorded.")
+        self.assertEqual(
+            assembler._history_short_form(["not a row"]),
+            "Recent decisions: none recorded.")
+
+
+class TestDigRewriteNote(unittest.TestCase):
+    """M10 (error surfacing): when the previous tick's dig
+    was re-sited, the Dig section gains a one-line note
+    naming the derived site — what happened, why, and the
+    correct form. The note appears on a rewrite tick and not
+    otherwise. Fixture site is the design's decision 416
+    precedent: the derived single down-stair at (92,94,54)."""
+
+    DIG_SITE = {"stairs": [92, 94, 54],
+                "room": [89, 91, 53, 95, 97, 53],
+                "surface_z": 54, "stage": "stairs"}
+
+    def _row(self, tick):
+        return {"decision": "dig", "action": "designate_dig",
+                "ok": 1, "tick": tick}
+
+    def _ev(self, tick, detail, kind="dig_rewritten"):
+        return {"at": 0.0, "tick": tick, "kind": kind,
+                "detail": detail}
+
+    def _dig(self, decisions, model_events):
+        snap = assemble(_state(), store=None,
+                        decisions=decisions,
+                        dig_site=self.DIG_SITE,
+                        model_events=model_events)
+        return snap["sections"]["dig"]
+
+    def test_rewrite_tick_names_derived_site(self):
+        dig = self._dig(
+            [self._row(1000)],
+            [self._ev(1000, "designate_dig re-sited to (92,94,54) "
+                            "(down-stair)")])
+        self.assertIn("down-stair at (92,94,54)", dig)
+        self.assertIn(
+            "Your dig was re-sited to the derived site (92,94,54) "
+            "(down-stair) — the harness owns the dig plan; "
+            "propose designate_dig with no box and read the Dig "
+            "section.",
+            dig)
+
+    def test_room_box_site_renders_as_range(self):
+        dig = self._dig(
+            [self._row(1000)],
+            [self._ev(1000, "designate_dig re-sited to "
+                            "(94..100, 94..100, z174) (dig)")])
+        self.assertIn(
+            "re-sited to the derived site "
+            "(94..100, 94..100, z174) (dig)",
+            dig)
+
+    def test_stale_rewrite_renders_no_note(self):
+        dig = self._dig(
+            [self._row(1000)],
+            [self._ev(900, "designate_dig re-sited to (92,94,54) "
+                           "(down-stair)")])
+        self.assertNotIn("re-sited", dig)
+
+    def test_no_rewrite_renders_no_note(self):
+        dig = self._dig([self._row(1000)], [])
+        self.assertNotIn("re-sited", dig)
+        dig = self._dig([self._row(1000)], None)
+        self.assertNotIn("re-sited", dig)
+
+    def test_malformed_events_skipped(self):
+        # A bad journal row must not kill the tick's snapshot:
+        # non-dict rows, a missing kind/detail, a detail with
+        # no " re-sited to " separator, a site with no mode,
+        # a non-int tick — all skipped, and the one good row
+        # still renders.
+        events = [
+            "not an event",
+            {"kind": "dig_rewritten", "tick": 1000},
+            {"kind": "dig_rewritten", "tick": 1000,
+             "detail": "no separator here"},
+            {"kind": "dig_rewritten", "tick": 1000,
+             "detail": "designate_dig re-sited to (92,94,54)"},
+            {"kind": "dig_rewritten", "tick": "1000",
+             "detail": "designate_dig re-sited to (92,94,54) "
+                       "(down-stair)"},
+            {"kind": "model_action_rejected", "tick": 1000,
+             "detail": "query: query actions are not available "
+                       "in live play"},
+            self._ev(1000, "designate_dig re-sited to (92,94,54) "
+                           "(down-stair)"),
+        ]
+        self.assertEqual(
+            assembler.previous_tick_dig_rewrite(events, 1000),
+            {"action": "designate_dig", "site": "(92,94,54)",
+             "mode": "down-stair", "tick": 1000})
+        dig = self._dig([self._row(1000)], events)
+        self.assertEqual(dig.count("re-sited"), 1)
+        self.assertIsNone(
+            assembler.previous_tick_dig_rewrite(None, 1000))
+        self.assertIsNone(
+            assembler.previous_tick_dig_rewrite(events, None))
+        self.assertIsNone(
+            assembler.previous_tick_dig_rewrite(events, True))
+        self.assertEqual(assembler._dig_rewrite_line({}), "")
+        self.assertEqual(
+            assembler._dig_rewrite_line("not a dict"), "")
 
 
 class TestSuppressedSection(unittest.TestCase):

@@ -1445,6 +1445,36 @@ class TestDaemonConfigDecider(unittest.TestCase):
             DaemonConfig.from_dict({"decider": "LLM"})
 
 
+class TestDaemonConfigQuicksaveInterval(unittest.TestCase):
+    """Reliability H2 (2026-12-03): the quicksave interval stays
+    3600.0 s — HELD, not shortened to 1800.0. Live measurement
+    from the S2 journal (2026-12-03, 06:36-17:53 UTC): every
+    quicksave attempt burns the full 90 s poll (5 attempts, 0
+    verified successes) because the save-dir probe's
+    ``startswith("region")`` guard rejects the gen2 fort dir, so
+    the tick carrying a save runs ~184-194 s vs a ~63 s median
+    tick. A 2-minute stall per attempt is the brief's hold
+    condition; 1800 s waits for the probe-guard fix, when a
+    successful save's stall can actually be measured. The
+    override tests pin the deploy-time semantics the coordinator
+    needs: a config.json value always wins over this default."""
+
+    def test_default_is_3600(self):
+        self.assertEqual(DaemonConfig().quicksave_interval, 3600.0)
+
+    def test_from_dict_1800_wins_over_default(self):
+        cfg = DaemonConfig.from_dict({"quicksave_interval": 1800.0})
+        self.assertEqual(cfg.quicksave_interval, 1800.0)
+
+    def test_from_dict_3600_wins_over_default(self):
+        cfg = DaemonConfig.from_dict({"quicksave_interval": 3600.0})
+        self.assertEqual(cfg.quicksave_interval, 3600.0)
+
+    def test_from_dict_absent_key_keeps_default(self):
+        cfg = DaemonConfig.from_dict({"decider": "llm"})
+        self.assertEqual(cfg.quicksave_interval, 3600.0)
+
+
 class _FakeDecider:
     """A ModelDecider double: returns the canned attempt."""
 

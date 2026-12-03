@@ -21,9 +21,9 @@ a mean of 89.9 (9 of 10 valid); a single comparison day on qwen3.6-35b
 scored 92.8.
 
 **S1 is the live fort.** The earlier fort fell, so play moved to S1, a
-fresh fort from seed 20261128 (forested, flux and shallow metal): seventeen
-dwarves in year 1052, gathering and digging down through the soil toward
-stone. S1 was verified before it became the live fort — two generated
+fresh fort from seed 20261128 (forested, flux and shallow metal): seven
+dwarves in year 1052, after a human invasion killed eight, gathering and
+digging down through the soil toward stone. S1 was verified before it became the live fort — two generated
 forts from the seed agree on every checked field (42 matches, 7 citizens,
 drink 60, year 1050). S2 through S6 are not verified yet.
 
@@ -167,7 +167,8 @@ Put a DF 0.47.05 install with DFHack r8 in `third_party/df_47_05/`
 Any model can drive it. Pick a provider and model with the driver's
 `--provider` and `--model` flags (see `.venv/bin/python
 scripts/m1_driver.py --help`); nothing in the harness depends on one
-provider.
+provider. The live default is DeepSeek V4 Flash through FreeInference
+(free), falling back to Free Pi DeepSeek V4.1 Flash.
 
 ## The agent protocol
 
@@ -238,8 +239,8 @@ logs/                  M1 run logs (m1-*.jsonl)
    are queued.
 4. ~~An MCP server over the same API.~~ **Done** (six tools).
 5. The model plays the live fort itself, with the rule engine as
-   fallback. **In progress** — the flip was approved 2026-12-02 and is
-   being enabled.
+   fallback. **Live** — the flip landed 2026-12-02: the model decides
+   every tick on S1, with the rule engine as fallback.
 6. Verify scenarios S2 through S6 the same way S1 was verified.
 7. A fort that plays itself for in-game years: threats, trade, strange
    moods, military, farming, and everything else fortress mode holds.

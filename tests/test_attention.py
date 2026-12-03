@@ -385,6 +385,94 @@ class TestBuildAttention(WikiFixtureMixin, unittest.TestCase):
         self.assertEqual(items, [])
 
 
+class TestMalformedLowStock(unittest.TestCase):
+    """Malformed stock values never raise and never alarm.
+
+    Pre-fix control (repro /tmp/repro_coercion.py, 2026-12-03):
+    drink_units=True rendered a false low_drink CRITICAL (bool is
+    an int), and a non-dict stocks/units section raised
+    AttributeError out of build_attention. A malformed stock
+    degrades to no low-stock item; a genuine 0 still fires.
+    """
+
+    def _kinds(self, state):
+        return [it["kind"]
+                for it in at.build_attention(state, StubDetector([]),
+                                             surface_z=175)]
+
+    def test_malformed_drink_never_alarms(self):
+        for bad in (True, "30", 5.5, None, [30], {"n": 30}):
+            with self.subTest(drink_units=bad):
+                state = _state(citizens=_TWO_CITIZENS)
+                state["stocks"] = {"drink_units": bad,
+                                   "food_units": 30}
+                self.assertNotIn("low_drink", self._kinds(state))
+
+    def test_malformed_food_never_alarms(self):
+        for bad in (True, "30", 5.5, None, [30], {"n": 30}):
+            with self.subTest(food_units=bad):
+                state = _state(citizens=_TWO_CITIZENS)
+                state["stocks"] = {"drink_units": 30,
+                                   "food_units": bad}
+                self.assertNotIn("low_food", self._kinds(state))
+
+    def test_genuine_zero_still_fires(self):
+        state = _state(citizens=_TWO_CITIZENS)
+        state["stocks"] = {"drink_units": 0, "food_units": 0}
+        kinds = self._kinds(state)
+        self.assertIn("low_drink", kinds)
+        self.assertIn("low_food", kinds)
+
+    def test_genuine_one_still_fires_critical(self):
+        state = _state(citizens=_TWO_CITIZENS)
+        state["stocks"] = {"drink_units": 1, "food_units": 30}
+        items = at.build_attention(state, StubDetector([]),
+                                   surface_z=175)
+        item = [it for it in items if it["kind"] == "low_drink"][0]
+        self.assertIn("CRITICAL", item["text"])
+        self.assertIn("1 units", item["text"])
+
+    def test_malformed_sections_never_raise(self):
+        for mutate in (
+                lambda s: s.update(stocks="x"),
+                lambda s: s.update(stocks=5),
+                lambda s: s.update(units="x"),
+                lambda s: s.update(status="x"),
+                lambda s: s["units"].update(citizens=5),
+                lambda s: s["units"].update(hostiles=5)):
+            with self.subTest(mutate=mutate):
+                state = _state(citizens=_TWO_CITIZENS)
+                state["stocks"] = {"drink_units": 30,
+                                   "food_units": 30}
+                mutate(state)
+                self.assertEqual(
+                    at.build_attention(state, StubDetector([]),
+                                       surface_z=175), [])
+
+    def test_malformed_loops_and_arrivals_never_raise(self):
+        state = _state(citizens=_TWO_CITIZENS)
+        state["stocks"] = {"drink_units": 30, "food_units": 30}
+        self.assertEqual(
+            at.build_attention(state, StubDetector([]),
+                               surface_z=175, loops=5), [])
+        self.assertEqual(
+            at.build_attention(state, StubDetector([]),
+                               surface_z=175, loops=["x"]), [])
+        self.assertEqual(
+            at.build_attention(
+                state, StubDetector(arrivals=["x"]),
+                surface_z=175), [])
+        items = at.build_attention(
+            state,
+            StubDetector(arrivals=[{
+                "tick": "x",
+                "data": {"kind": "visitor", "race": "TROLL",
+                         "pos": [148, 65, 123]}}]),
+            surface_z=175)
+        self.assertEqual([it["kind"] for it in items],
+                         ["new_arrival"])
+
+
 class TestBreakingDwarfItem(unittest.TestCase):
     """LP-stress: a dwarf at breaking point gets a P1 attention
     item so the model sees WHY nothing is proposed for them."""

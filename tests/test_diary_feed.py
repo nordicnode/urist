@@ -25,8 +25,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from dfagent_harness import diary  # noqa: E402
 from dfagent_harness.clock import absolute_tick  # noqa: E402
 from dfagent_harness.dwarves import (  # noqa: E402
-    _is_link_family_relation, _real_relations, diff_unit_samples,
-    dwarf_record, is_minor)
+    _is_link_family_relation, _needs_by_name, _real_relations,
+    _relations_by_key, _wound_ids, diff_unit_samples,
+    dwarf_record, is_minor, recent_emotions, record_citizens,
+    social_ties)
 
 
 class FakeStore:
@@ -3565,6 +3567,192 @@ class TestFeedFreshPerDwarf(unittest.TestCase):
         writable, why = diary.feed_is_writable(feed)
         self.assertFalse(writable)
         self.assertTrue(why.startswith("feed too thin"))
+
+
+class TestMalformedDwarfRecords(unittest.TestCase):
+    """Malformed dwarf samples never raise out of the record
+    builders, and a malformed counter never reaches the Store.
+
+    Pre-fix control (repro /tmp/repro_coercion.py, 2026-12-03):
+    record_citizens passed a str hunger straight into
+    store.record_unit_history (store.diagnose_death then raised
+    on the comparison); _wound_ids/_needs_by_name/
+    _relations_by_key raised TypeError on a non-list field;
+    social_ties raised on a str love; recent_emotions raised
+    sorting mixed str/int years; dwarf_record raised on
+    skills/changes/social as bare ints.
+    """
+
+    def test_wound_need_relation_helpers_malformed(self):
+        for bad in (5, True, "abc", {"a": 1}, [1], 5.5):
+            with self.subTest(bad=bad):
+                self.assertEqual(_wound_ids({"wounds": bad}), set())
+                self.assertEqual(_needs_by_name({"needs": bad}), {})
+                self.assertEqual(
+                    _relations_by_key({"relations": bad}), {})
+
+    def test_social_ties_malformed_love(self):
+        sample = {"social": [{"name": "Urist", "love": "high",
+                              "meet_count": 5, "in_fort": True}]}
+        ties, outside = social_ties(sample)
+        self.assertEqual(len(ties), 1)
+        self.assertEqual(ties[0]["love"], "high")
+
+    def test_recent_emotions_mixed_year_types(self):
+        sample = {"emotions": [
+            {"type": "joy", "year": "126", "year_tick": 2},
+            {"type": "annoyance", "year": 126, "year_tick": 1}]}
+        out = recent_emotions(sample)
+        self.assertEqual(len(out), 2)
+
+    def test_dwarf_record_malformed_lists(self):
+        sample = {"name": "Urist", "stress_category": 3}
+        for key in ("skills", "changes", "social"):
+            with self.subTest(key=key):
+                rec = dwarf_record({**sample, key: 5})
+                self.assertIsInstance(rec, dict)
+        rec = dwarf_record({**sample, "goal": "x"})
+        self.assertEqual(rec["goal"], "")
+
+    def test_group_counts_malformed(self):
+        rec = {"name": "Urist", "wounds": 0, "job": "",
+               "mood": "none", "needs": [],
+               "stress": {"category": 1}}
+        groups = diary._group_counts([rec])
+        stressed = [g for g in groups if g["key"] == "stressed"][0]
+        self.assertEqual(stressed["count"], 1)
+        for bad in ("x", 5):
+            with self.subTest(stress=bad):
+                groups = diary._group_counts([{**rec, "stress": bad}])
+                self.assertIsInstance(groups, list)
+        groups = diary._group_counts([{**rec, "needs": 5}])
+        self.assertIsInstance(groups, list)
+        no_needs = {k: v for k, v in rec.items() if k != "needs"}
+        groups = diary._group_counts([no_needs])
+        self.assertIsInstance(groups, list)
+
+
+class _CapturingStore:
+    """record_unit_history stand-in that keeps what it was given."""
+
+    def __init__(self):
+        self.rows = []
+
+    def record_unit_history(self, tick, uid, **fields):
+        self.rows.append((tick, uid, fields))
+
+
+class TestRecordCitizensMalformed(unittest.TestCase):
+    def test_malformed_counters_never_reach_the_store(self):
+        store = _CapturingStore()
+        record_citizens(store, 100, [{
+            "id": 1, "counters": "x", "stress": "x",
+            "wounds": 5, "needs": 5, "relations": 5,
+            "social": 5, "traits": 5, "emotions": 5}])
+        self.assertEqual(len(store.rows), 1)
+        fields = store.rows[0][2]
+        self.assertEqual(fields["hunger"], 0)
+        self.assertEqual(fields["thirst"], 0)
+        self.assertEqual(fields["stress"], 0)
+        self.assertEqual(fields["wounds"], [])
+        self.assertEqual(fields["needs"], [])
+        self.assertEqual(fields["relations"], [])
+
+    def test_str_hunger_never_passes_through(self):
+        store = _CapturingStore()
+        record_citizens(store, 100, [{
+            "id": 1,
+            "counters": {"hunger": "60000", "thirst": 0,
+                         "sleepiness": 0}}])
+        self.assertEqual(store.rows[0][2]["hunger"], 0)
+        store = _CapturingStore()
+        record_citizens(store, 100, [{
+            "id": 1,
+            "counters": {"hunger": 50000, "thirst": 0,
+                         "sleepiness": 0}}])
+        self.assertEqual(store.rows[0][2]["hunger"], 50000)
+
+    def test_malformed_citizens_list_never_raises(self):
+        store = _CapturingStore()
+        record_citizens(store, 100, 5)
+        record_citizens(store, 100, ["x"])
+        self.assertEqual(store.rows, [])
+
+
+class TestMalformedPrompt(unittest.TestCase):
+    """diary_prompt never raises on a malformed feed section.
+
+    Pre-fix control (repro /tmp/repro_coercion.py, 2026-12-03):
+    events='x' raised in the events section, workshops=['x']
+    raised building the workshop map, a missing stocks_start
+    raised KeyError in the ledger, and str-element arrivals /
+    cancellations / completions / deaths / distress /
+    stock_alerts / threats / reports raised in their loops.
+    A malformed section renders nothing for that section.
+    """
+
+    def _feed(self, **over):
+        feed = {
+            "summary": {"date": "125-04-01",
+                        "date_words": "1st Granite",
+                        "season": "Spring",
+                        "fort_name": "Erushtathtat",
+                        "stocks_start": {"drink": 30},
+                        "stocks_end": {"drink": 28},
+                        "decisions": [], "observations": [],
+                        "deaths": []},
+            "events": {}, "dwarves": [], "threads": [],
+            "group_counts": [], "workshops": [],
+            "recent_entries": [],
+        }
+        feed.update(over)
+        return feed
+
+    def test_prompt_control(self):
+        messages = diary.diary_prompt(self._feed())
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertIn("Erushtathtat", messages[0]["content"])
+
+    def test_prompt_malformed_sections(self):
+        for over in ({"events": "x"}, {"workshops": ["x"]},
+                     {"summary": "x"}, {"dwarves": "x"},
+                     {"threads": "x"}, {"group_counts": ["x"]},
+                     {"recent_entries": "x"},
+                     {"unknown_dates": 5},
+                     {"migrants_named": ["x"]}):
+            with self.subTest(over=over):
+                messages = diary.diary_prompt(self._feed(**over))
+                self.assertEqual(len(messages), 2)
+
+    def test_prompt_malformed_event_lists(self):
+        events = {"has_events": True, "arrivals": ["x"],
+                  "departures": ["x"], "cancellations": ["x"],
+                  "completions": ["x"], "deaths": ["x"],
+                  "distress": ["x"], "stock_alerts": ["x"],
+                  "threats": ["x"], "reports": 5, "weather": 5}
+        messages = diary.diary_prompt(self._feed(events=events))
+        self.assertEqual(len(messages), 2)
+        self.assertIn("What happened today", messages[1]["content"])
+
+    def test_prompt_missing_stocks_keys(self):
+        feed = self._feed()
+        feed["summary"].pop("stocks_start")
+        messages = diary.diary_prompt(feed)
+        self.assertEqual(len(messages), 2)
+        feed = self._feed()
+        feed["summary"]["stocks_start"] = "x"
+        messages = diary.diary_prompt(feed)
+        self.assertEqual(len(messages), 2)
+
+    def test_prompt_malformed_dwarf_record(self):
+        rec = {"name": "Urist", "profession": "Miner",
+               "mood": "none", "stress": "x", "wounds": "x",
+               "needs": 5, "changes": 5, "relations": 5,
+               "social": 5, "traits": 5, "emotions": 5,
+               "skills": 5, "job": ""}
+        messages = diary.diary_prompt(self._feed(dwarves=[rec]))
+        self.assertEqual(len(messages), 2)
+        self.assertIn("Urist", messages[1]["content"])
 
 
 if __name__ == "__main__":

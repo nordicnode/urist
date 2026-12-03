@@ -23,6 +23,7 @@ from dfagent_harness.planner import (  # noqa: E402
     Planner,
     _bed_sites,
     _cook_affordable,
+    _distressed,
     decide,
     state_summary,
 )
@@ -1584,6 +1585,108 @@ class DecideMissingSectionTests(unittest.TestCase):
         self.assertNotIn("threat", domains)
 
 
+class DecideMalformedStocksTests(unittest.TestCase):
+    """A malformed stock value means "unknown", never a raise and
+    never a false shortage.
+
+    Pre-fix control (repro /tmp/repro_coercion.py, 2026-12-03):
+    drink_units="30" raised TypeError on the first '<=' in the
+    survival rules, and drink_units=True read as 1 and fired a
+    false-critical brew/still/gather. Malformed drink/food/wood/
+    stone/seeds/barrels now read as None in the summary and the
+    rules abstain; a genuine 0 still fires the critical rules.
+    """
+
+    def _decisions(self, **stocks):
+        state = load_state()
+        _set_stock(state, **stocks)
+        return decide(state)
+
+    def test_malformed_drink_never_fires_drink_rules(self):
+        for bad in (True, "30", 5.5, None, [30], {"n": 30}):
+            with self.subTest(drink_units=bad):
+                decisions = self._decisions(drink_units=bad)
+                self.assertIsInstance(decisions, list)
+                keys = {d.goal_key for d in decisions}
+                self.assertFalse(
+                    {k for k in keys if k.startswith("drink:")},
+                    keys)
+
+    def test_malformed_food_never_fires_food_rules(self):
+        for bad in (True, "30", 5.5, None, [30], {"n": 30}):
+            with self.subTest(food_units=bad):
+                decisions = self._decisions(food_units=bad)
+                self.assertIsInstance(decisions, list)
+                keys = {d.goal_key for d in decisions}
+                self.assertFalse(
+                    {k for k in keys
+                     if k.startswith(("food:", "needs:meal"))},
+                    keys)
+
+    def test_malformed_wood_stone_seeds_barrels_never_raise(self):
+        for key in ("wood_units", "stone_units", "seeds_units",
+                    "barrels"):
+            for bad in (True, "30", 5.5, None):
+                with self.subTest(**{key: bad}):
+                    decisions = self._decisions(**{key: bad})
+                    self.assertIsInstance(decisions, list)
+
+    def test_malformed_sections_never_raise(self):
+        state = load_state()
+        state["stocks"] = "x"
+        self.assertIsInstance(decide(state), list)
+        # NOTE: a non-list citizens section still raises out of
+        # decide() via military._require_list — that is military's
+        # fail-loud contract (like suspended_job.diagnose_job's
+        # documented ValueError), not a _summary read, so it is
+        # out of this track's scope; the summary-level coercion
+        # is covered by test_summary_malformed_stocks_are_unknown.
+
+    def test_genuine_zero_still_fires_critical(self):
+        decisions = self._decisions(drink_units=0)
+        self.assertTrue(decisions)
+
+    def test_summary_malformed_stocks_are_unknown(self):
+        for bad in ("30", True, 5.5, None, [30]):
+            with self.subTest(drink_units=bad):
+                state = load_state()
+                _set_stock(state, drink_units=bad)
+                self.assertIsNone(state_summary(state)["drink"])
+        state = load_state()
+        _set_stock(state, drink_units=30)
+        self.assertEqual(state_summary(state)["drink"], 30)
+        state = load_state()
+        state["stocks"] = "x"
+        s = state_summary(state)
+        self.assertIsNone(s["drink"])
+        self.assertEqual(s["citizens"], 7)
+        state = load_state()
+        state["units"]["citizens"] = 5
+        self.assertEqual(state_summary(state)["citizens"], 0)
+
+    def test_distressed_malformed_counters_never_raise(self):
+        self.assertEqual(
+            _distressed({"citizen_list": [
+                {"id": 1, "counters": {"hunger": "60000"}}]}),
+            [])
+        self.assertEqual(
+            _distressed({"citizen_list": [
+                {"id": 1, "counters": {"hunger": True}}]}),
+            [])
+        distressed = _distressed({"citizen_list": [
+            {"id": 1, "counters": {"hunger": 60000}}]})
+        self.assertEqual([d["kinds"] for d in distressed],
+                         [["starving"]])
+        self.assertEqual(
+            _distressed({"citizen_list": [
+                {"id": 1, "stress": {"category": True}}]}),
+            [])
+        self.assertEqual(
+            _distressed({"citizen_list": [
+                {"id": 1, "stress": {"category": "x"}}]}),
+            [])
+
+
 class StateSummaryTests(unittest.TestCase):
     def test_summary_counts(self):
         s = state_summary(load_state())
@@ -2164,6 +2267,23 @@ class EvaluateGoalTests(unittest.TestCase):
         self.assertFalse(evaluate_goal("threats > 0", state))
         self.assertIsNone(evaluate_goal("drink ~= 40", state))
         self.assertIsNone(evaluate_goal("DROP TABLE goals", state))
+
+    def test_malformed_stock_has_no_verdict(self):
+        # Pre-fix: a str drink raised TypeError on the comparison,
+        # and a bool drink returned a wrong verdict (True != 40).
+        # An unknown level has no verdict — never a raise, never
+        # a verdict on a value the collect never measured.
+        for bad in ("30", True, 5.5, None):
+            with self.subTest(drink_units=bad):
+                state = load_state()
+                _set_stock(state, drink_units=bad)
+                self.assertIsNone(
+                    evaluate_goal("drink >= 40", state))
+                self.assertIsNone(
+                    evaluate_goal("drink != 40", state))
+        state = load_state()
+        _set_stock(state, drink_units=30)
+        self.assertFalse(evaluate_goal("drink >= 40", state))
 
 
 class PlannerTickTests(unittest.TestCase):

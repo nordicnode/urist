@@ -65,6 +65,22 @@ DF_PALETTE = {
 }
 
 
+def _as_dict(value: Any) -> dict[str, Any]:
+    """A dict read, or {} when the value is not a dict. A
+    malformed feed/summary section reads as empty — the entry
+    degrades (that section renders nothing) instead of raising
+    out of the diary write."""
+
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value: Any) -> list[Any]:
+    """A list read, or [] when the value is not a list. A
+    malformed feed list reads as empty, never a raise."""
+
+    return value if isinstance(value, list) else []
+
+
 def date_of_tick(tick: int, year: int = 0) -> tuple[int, int, int]:
     """(year, month, day) for a year_tick. ``tick`` is the tick
     within the current year (0..403199); ``year`` is the calendar
@@ -274,10 +290,16 @@ def _completion_phrase(job: str, pos, workshop_map,
     a list (or None); a job id is never used here — ids are
     reused across types and days, so they cannot name a job."""
     ws = None
-    if pos is not None:
+    if isinstance(pos, (list, tuple)) \
+            and isinstance(workshop_map, dict):
         ws = workshop_map.get(tuple(pos))
+        if not isinstance(ws, dict):
+            ws = None
     if job == "CustomReaction" and ws is not None:
-        kinds = queue_kinds.get(ws["id"]) or set()
+        kinds = (queue_kinds.get(ws.get("id"))
+                 if isinstance(queue_kinds, dict) else None)
+        if not isinstance(kinds, (set, list, tuple)):
+            kinds = set()
         if len(kinds) == 1:
             return _queue_job_phrase(next(iter(kinds)))
         if len(kinds) > 1:
@@ -318,7 +340,9 @@ def _queue_groups_and_phrases(summary: dict[str, Any]
     dec_phrases: list[str] = []
     queue_groups: dict[str, list[tuple[str, int, str]]] = {}
     queue_order: list[str] = []
-    for dec in summary.get("decisions") or []:
+    for dec in _as_list(summary.get("decisions")):
+        if not isinstance(dec, dict):
+            continue
         phrase = clean_diary_text(
             dec.get("decision") or dec.get("action") or "")
         if not phrase:
@@ -380,6 +404,7 @@ def _queue_materials_bit(jobs: list[tuple[str, int, str]],
     day-start stock when the summary carries it; a material with
     no summary count renders its need with no have."""
     needs: dict[str, int] = {}
+    stocks = _as_dict(stocks)
     for job, count, _outcome in jobs:
         for req in JOB_MATERIALS.get(job) or []:
             stock = req.get("stock") or ""
@@ -444,7 +469,9 @@ def _finalize_decisions(decisions: list[dict[str, Any]]
     observations: list[str] = []
     queue_groups: dict[tuple, dict[str, Any]] = {}
     queue_counts: dict[tuple, int] = {}
-    for dec in decisions or []:
+    for dec in _as_list(decisions):
+        if not isinstance(dec, dict):
+            continue
         action = dec.get("action") or ""
         if action in LOG_ACTIONS:
             obs = parse_distress(dec.get("reason") or "")
@@ -612,7 +639,12 @@ def build_daily_summary(store: Any, journal: Any,
         pts = store.trend_samples(metric)
         start = None
         end = None
-        for tick, val in pts:
+        for pt in pts:
+            if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+                continue
+            tick, val = pt
+            if not isinstance(tick, int):
+                continue
             yt = year_tick_of(tick)
             if yt <= first and (start is None or tick > start[0]):
                 start = (tick, val)
@@ -620,8 +652,12 @@ def build_daily_summary(store: Any, journal: Any,
                     end is None or tick > end[0]):
                 end = (tick, val)
         if start is None:
-            for tick, val in pts:
-                if first <= year_tick_of(tick) <= last:
+            for pt in pts:
+                if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+                    continue
+                tick, val = pt
+                if isinstance(tick, int) \
+                        and first <= year_tick_of(tick) <= last:
                     start = (tick, val)
                     break
         if start is not None:
@@ -632,6 +668,8 @@ def build_daily_summary(store: Any, journal: Any,
     # LP-14 form M: the Store tick is absolute; reduce it modulo
     # the year against the year-local day bounds.
     for death in store.deaths():
+        if not isinstance(death, dict):
+            continue
         tick = death.get("tick")
         if isinstance(tick, int) and first <= year_tick_of(tick) <= last:
             summary["deaths"].append({
@@ -645,6 +683,8 @@ def build_daily_summary(store: Any, journal: Any,
     # into Erushtathtat's year-125 diary). Daemon events have no
     # year column, so they filter by tick range only.
     for dec in journal.recent_decisions(limit=10000):
+        if not isinstance(dec, dict):
+            continue
         tick = dec.get("tick")
         if not isinstance(tick, int) or not (first <= tick <= last):
             continue
@@ -659,6 +699,8 @@ def build_daily_summary(store: Any, journal: Any,
             "result": dec.get("result"),
         })
     for ev in journal.recent_events(limit=10000):
+        if not isinstance(ev, dict):
+            continue
         tick = ev.get("tick")
         if not isinstance(tick, int) or not (first <= tick <= last):
             continue
@@ -695,9 +737,17 @@ def build_daily_summary(store: Any, journal: Any,
 
 def _stock_line(start: dict[str, Any], end: dict[str, Any],
                 metric: str, label: str) -> str:
-    """'Drink: 9 -> 8' (or 'Drink: 9' when only one sample)."""
+    """'Drink: 9 -> 8' (or 'Drink: 9' when only one sample). A
+    malformed endpoint (not a dict) or a non-numeric stock value
+    reads as no sample for that end, never a raise."""
+    start = _as_dict(start)
+    end = _as_dict(end)
     s = start.get(metric)
     e = end.get(metric)
+    s = s if isinstance(s, (int, float)) and not isinstance(s, bool) \
+        else None
+    e = e if isinstance(e, (int, float)) and not isinstance(e, bool) \
+        else None
     if s is None and e is None:
         return ""
     if s is not None and e is not None and s != e:
@@ -719,8 +769,8 @@ def _stock_crisis_lines(summary: dict[str, Any]) -> list[str]:
     wrong; the event-dated form lives in the prompt's event list,
     where the stock_low event itself carries the date."""
     lines = []
-    start = summary.get("stocks_start") or {}
-    end = summary.get("stocks_end") or {}
+    start = _as_dict(summary.get("stocks_start"))
+    end = _as_dict(summary.get("stocks_end"))
     for metric, label in (("drink", "drink"), ("food", "food")):
         s = start.get(metric)
         e = end.get(metric)
@@ -776,8 +826,8 @@ def render_entry(summary: dict[str, Any]) -> str:
     result is tool output; the outcome is only "It worked." /
     "It did not work.", from the recorded ok flag."""
     lines: list[str] = []
-    date = summary["date_words"]
-    season = summary["season"]
+    date = summary.get("date_words") or ""
+    season = summary.get("season") or ""
     lines.append(f"The {date}, {season}.")
     lines.append("")
     # The ledger: the numbers stay, as a ledger line.
@@ -790,23 +840,30 @@ def render_entry(summary: dict[str, Any]) -> str:
     # Stock crises first — they are the day's weight when they happen.
     story.extend(_stock_crisis_lines(summary))
     # Deaths.
-    for death in summary["deaths"]:
+    for death in _as_list(summary.get("deaths")):
+        if not isinstance(death, dict):
+            continue
         cause = death.get("cause") or "an unknown cause"
         story.append(f"A dwarf died today: {cause}.")
     # Arrivals and threats.
-    if summary["arrivals"]:
-        n = summary["arrivals"]
+    arrivals = summary.get("arrivals")
+    if isinstance(arrivals, int) and arrivals:
+        n = arrivals
         story.append(f"{n} new {'dwarf' if n == 1 else 'dwarves'} "
                      f"joined the fort today.")
-    if summary["threats"]:
+    if summary.get("threats"):
         story.append("Something hostile came too close today; "
                      "the fort held its breath.")
     # Distress observations (parsed from the planner's diagnostics).
-    for obs in summary.get("observations") or []:
+    for obs in _as_list(summary.get("observations")):
+        if not isinstance(obs, str):
+            continue
         story.append(obs)
     # Decisions, as one flowing paragraph.
     dec_sentences = []
-    for dec in summary["decisions"]:
+    for dec in _as_list(summary.get("decisions")):
+        if not isinstance(dec, dict):
+            continue
         phrase = clean_diary_text(
             dec.get("decision") or dec.get("action") or "")
         if not phrase:
@@ -824,7 +881,9 @@ def render_entry(summary: dict[str, Any]) -> str:
     # Notable fort events only (the allowlist in
     # RENDERABLE_EVENT_KINDS) — daemon operations never render.
     event_lines = []
-    for ev in summary["events"]:
+    for ev in _as_list(summary.get("events")):
+        if not isinstance(ev, dict):
+            continue
         if ev.get("kind") not in RENDERABLE_EVENT_KINDS:
             continue
         detail = clean_diary_text(ev.get("detail") or "")
@@ -881,20 +940,21 @@ def merge_driver_record(summary: dict[str, Any],
         # tick range are from previous playthroughs of the same
         # date (the daemon loop was paused for this run, so the
         # Journal holds nothing from it).
-        combined = list(decisions)
+        combined = list(decisions) if isinstance(decisions, list) \
+            else []
         # The driver's decisions are raw action records: run them
         # through the same boundary as the Journal's (dedup repeats,
         # split diagnostics) so the entry does not repeat a decision
         # once per tick.
         final, new_obs = _finalize_decisions(combined)
         summary["decisions"] = final
-        existing_obs = summary.get("observations") or []
+        existing_obs = _as_list(summary.get("observations"))
         summary["observations"] = existing_obs + [
             o for o in new_obs if o not in existing_obs]
     for key, val in (("stocks_start", stocks_start),
                      ("stocks_end", stocks_end)):
-        if val:
-            merged = dict(summary.get(key) or {})
+        if isinstance(val, dict) and val:
+            merged = dict(_as_dict(summary.get(key)))
             for metric, v in val.items():
                 if v is not None:
                     merged[metric] = v
@@ -1070,7 +1130,7 @@ def _dead_uids(store: Any, abs_day_end: int) -> set[int]:
     if not callable(getter):
         return set()
     dead: set[int] = set()
-    for d in getter() or []:
+    for d in _as_list(getter()):
         if not isinstance(d, dict):
             continue
         tick = d.get("tick")
@@ -1097,7 +1157,7 @@ def _is_full_sample(sample: dict[str, Any] | None) -> bool:
     with genuinely no relations or needs still has a name, so
     the name is the primary marker; relations/needs are
     belt-and-braces for a record that somehow lost its name."""
-    if not sample:
+    if not isinstance(sample, dict):
         return False
     return bool(sample.get("name")
                 or sample.get("relations")
@@ -1179,6 +1239,8 @@ def open_threads(store: Any, day_start_tick: int,
     if earliest_tick is None:
         for _uid in store.unit_ids():
             for _s in store.unit_history(_uid):
+                if not isinstance(_s, dict):
+                    continue
                 _t = _s.get("tick")
                 if isinstance(_t, int) and (
                         earliest_tick is None or _t < earliest_tick):
@@ -1188,7 +1250,8 @@ def open_threads(store: Any, day_start_tick: int,
         if uid in dead:
             continue
         samples = [s for s in store.unit_history(uid)
-                   if isinstance(s.get("tick"), int)
+                   if isinstance(s, dict)
+                   and isinstance(s.get("tick"), int)
                    and year_tick_of(s["tick"]) <= last]
         if not samples:
             continue
@@ -1263,7 +1326,7 @@ def open_threads(store: Any, day_start_tick: int,
                 return (None, False)
             return (since if isinstance(since, int) else None, True)
 
-        wounds = curr.get("wounds") or []
+        wounds = _as_list(curr.get("wounds"))
         if wounds:
             # Wound dates are first sightings of THIS wound id,
             # never taking-dates and never the start of an earlier
@@ -1290,7 +1353,7 @@ def open_threads(store: Any, day_start_tick: int,
                 t, _first = _since(
                     lambda s, wid=wid: any(
                         isinstance(x, dict) and x.get("id") == wid
-                        for x in s.get("wounds") or []))
+                        for x in _as_list(s.get("wounds"))))
                 if t is None:
                     pre_record = True
                 else:
@@ -1337,7 +1400,7 @@ def open_threads(store: Any, day_start_tick: int,
                 "detail": curr.get("mood_name") or "a strange mood",
                 "since": date_str(year_tick_of(since), year) if since else None,
                 "first_sighting": first_sighting})
-        for n in curr.get("needs") or []:
+        for n in _as_list(curr.get("needs")):
             if not isinstance(n, dict):
                 continue
             focus = n.get("focus")
@@ -1370,39 +1433,44 @@ def _group_counts(dwarves: list[dict[str, Any]]
     total = len(dwarves)
 
     def _stressed(rec: dict[str, Any]) -> bool:
-        cat = (rec.get("stress") or {}).get("category")
+        stress = rec.get("stress")
+        cat = stress.get("category") if isinstance(stress, dict) \
+            else None
         return (isinstance(cat, int) and cat != -1 and cat <= 1)
 
     def _thirsty(rec: dict[str, Any]) -> bool:
-        return any("drink" in (n.get("need") or "")
-                   for n in rec["needs"])
+        return any(isinstance(n, dict)
+                   and "drink" in (n.get("need") or "")
+                   for n in _as_list(rec.get("needs")))
 
     def _hungry(rec: dict[str, Any]) -> bool:
-        return any(any(w in (n.get("need") or "")
-                       for w in ("eat", "food", "meal"))
-                   for n in rec["needs"])
+        return any(isinstance(n, dict)
+                   and any(w in (n.get("need") or "")
+                           for w in ("eat", "food", "meal"))
+                   for n in _as_list(rec.get("needs")))
 
     groups = [
         ("wounded", "Wounded", "Not wounded",
-         lambda r: r["wounds"] > 0),
+         lambda r: isinstance(r.get("wounds"), int)
+         and r["wounds"] > 0),
         ("idle", "Idle", "Working",
-         lambda r: not r["job"]),
+         lambda r: not r.get("job")),
         ("stressed", "Stressed", "Not stressed", _stressed),
         ("mood", "In a mood", "Not in a mood",
-         lambda r: r["mood"] != "none"),
+         lambda r: r.get("mood") != "none"),
         ("unmet_needs", "Going without something", "Needs met",
-         lambda r: bool(r["needs"])),
+         lambda r: bool(_as_list(r.get("needs")))),
         ("thirsty", "Thirsty", "Not thirsty", _thirsty),
         ("hungry", "Hungry", "Not hungry", _hungry),
     ]
     out = []
     for key, label, complement, pred in groups:
-        names = [r["name"] for r in dwarves if pred(r)]
+        names = [r.get("name") or "" for r in dwarves if pred(r)]
         entry: dict[str, Any] = {
             "key": key, "label": label, "complement": complement,
             "count": len(names), "total": total,
             "names": names,
-            "not_names": [r["name"] for r in dwarves
+            "not_names": [r.get("name") or "" for r in dwarves
                           if not pred(r)],
         }
         if key == "wounded":
@@ -1472,6 +1540,8 @@ def _day_has_full_samples(store: Any, day_start: int,
         if uid in dead_uids:
             continue
         for s in store.unit_history(uid):
+            if not isinstance(s, dict):
+                continue
             tick = s.get("tick")
             if (isinstance(tick, int)
                     and day_start <= year_tick_of(tick) <= day_end
@@ -1527,6 +1597,8 @@ def _lite_dwarf_feed(store: Any, day_start: int, population: int,
         latest = None
         prev = None
         for s in samples:
+            if not isinstance(s, dict):
+                continue
             tick = s.get("tick")
             # LP-14 form M: Store ticks are absolute; the day
             # bounds are year-local, so the bound comparison
@@ -1643,7 +1715,7 @@ def feed_is_writable(feed: dict[str, Any]) -> tuple[bool, str]:
     from the recent entries. Returns (True, "") or
     (False, reason); the reason always starts "feed too thin"
     so the route's existing contract holds."""
-    summary = feed.get("summary") or {}
+    summary = _as_dict(feed.get("summary"))
     stocks_ok = summary.get("stocks_source") in (
         "run", "fresh", "ledger")
     has_fresh_dwarves = bool(feed.get("feed_fresh")
@@ -1675,7 +1747,7 @@ def feed_gap_detail(feed: dict[str, Any]) -> str:
     ones failed instead of only "too thin". A feed with
     nothing missing reports that; the caller decides whether
     that is a marker or a mistake."""
-    summary = feed.get("summary") or {}
+    summary = _as_dict(feed.get("summary"))
     stocks_ok = summary.get("stocks_source") in (
         "run", "fresh", "ledger")
     missing: list[str] = []
@@ -1813,7 +1885,9 @@ def apply_snapshot_counts(feed: dict[str, Any],
     label/complement from _group_counts' table."""
     labels = {"wounded": ("Wounded", "Not wounded"),
               "idle": ("Idle", "Working")}
-    existing = {g["key"]: g for g in feed.get("group_counts") or []}
+    end = _as_dict(end)
+    existing = {g["key"]: g for g in _as_list(feed.get("group_counts"))
+                if isinstance(g, dict)}
     new_counts = []
     changed = False
     for key in ("wounded", "idle"):
@@ -1825,12 +1899,12 @@ def apply_snapshot_counts(feed: dict[str, Any],
             changed = True
         else:
             label, complement = old["label"], old["complement"]
-            if (old["count"] != end[key]
-                    or old["total"] != end["population"]):
+            if (old.get("count") != end[key]
+                    or old.get("total") != end.get("population")):
                 changed = True
         new_counts.append({
             "key": key, "label": label, "complement": complement,
-            "count": end[key], "total": end["population"],
+            "count": end[key], "total": end.get("population"),
             "names": [], "not_names": []})
     if changed:
         feed["group_counts"] = new_counts
@@ -1858,10 +1932,10 @@ def _reconcile_stock_alerts(
     (not a dict, no stock kind, non-int units) are dropped and
     recorded, never rendered: the prompt must not show a stock
     claim with no stock in it."""
-    end = summary.get("stocks_end") or {}
+    end = _as_dict(summary.get("stocks_end"))
     kept: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
-    for alert in alerts or []:
+    for alert in _as_list(alerts):
         if not isinstance(alert, dict):
             dropped.append({"alert": alert,
                             "reason": "malformed alert"})
@@ -1977,12 +2051,14 @@ def build_diary_feed(store: Any, journal: Any,
     # Join them here (the harness joins, never the model), so the
     # prompt renders one death line with both — and the events
     # section can skip deaths the summary already names.
-    for d in summary.get("deaths") or []:
+    deaths = [d for d in _as_list(summary.get("deaths"))
+              if isinstance(d, dict)]
+    for d in deaths:
         uid = d.get("unit_id")
         if isinstance(uid, int) and uid in store_names:
             d["name"] = store_names[uid]
     featured_ids: set[int] = set()
-    for d in summary["deaths"]:
+    for d in deaths:
         if isinstance(d.get("unit_id"), int):
             featured_ids.add(d["unit_id"])
     dwarves: list[dict[str, Any]] = []
@@ -1994,7 +2070,9 @@ def build_diary_feed(store: Any, journal: Any,
             continue
         changes = diff_unit_samples(prev, curr)
         related: dict[int, dict[str, Any]] = {}
-        for r in curr.get("relations") or []:
+        for r in _as_list(curr.get("relations")):
+            if not isinstance(r, dict):
+                continue
             ruid = r.get("unit_id")
             if isinstance(ruid, int) and r.get("in_fort"):
                 if ruid in dead:
@@ -2065,7 +2143,7 @@ def build_diary_feed(store: Any, journal: Any,
                             "group_counts": counts,
                             "feed_fresh": True,
                             "workshops": feed_workshops}
-    pop_end = (summary.get("stocks_end") or {}).get("population")
+    pop_end = _as_dict(summary.get("stocks_end")).get("population")
     if isinstance(population, int):
         # The rebuild passes the merged summary's population: the
         # ledger/run stocks know the true headcount (10 on 06-02),
@@ -2077,7 +2155,8 @@ def build_diary_feed(store: Any, journal: Any,
     for uid in store.unit_ids():
         if uid in dead:
             continue
-        if any(isinstance(s.get("tick"), int)
+        if any(isinstance(s, dict)
+               and isinstance(s.get("tick"), int)
                and year_tick_of(s["tick"]) <= last
                for s in store.unit_history(uid)):
             sampled_uids += 1
@@ -2154,7 +2233,7 @@ def build_diary_feed(store: Any, journal: Any,
     # day must not grow journal.db by one row per build. A
     # refuted unit is NOT marked dead anywhere, so a later
     # genuine death still lands.
-    refuted = events.get("deaths_refuted") or []
+    refuted = _as_list(events.get("deaths_refuted"))
     if refuted:
         feed["deaths_refuted"] = refuted
         for r in refuted:
@@ -2199,6 +2278,8 @@ def build_diary_feed(store: Any, journal: Any,
     latest_tick: int | None = None
     for _uid in store.unit_ids():
         for s in store.unit_history(_uid):
+            if not isinstance(s, dict):
+                continue
             t = s.get("tick")
             if not isinstance(t, int):
                 continue
@@ -2210,7 +2291,7 @@ def build_diary_feed(store: Any, journal: Any,
             if year_tick_of(t) <= last and (latest_tick is None or t > latest_tick):
                 latest_tick = t
     feed["coverage"] = {
-        **(events.get("coverage") or {}),
+        **_as_dict(events.get("coverage")),
         "day_start_tick": first,
         "samples": {
             "full_in_day": full_in_day,
@@ -2227,10 +2308,11 @@ def build_diary_feed(store: Any, journal: Any,
     # jobs name the work. A dwarf with no completions gets none.
     for rec in feed["dwarves"]:
         uid = rec.get("unit_id")
-        did = [{"job": c["job"], "count": c["count"],
-                "routine": c["routine"], "pos": c.get("pos")}
-               for c in events.get("completions") or []
-               if c.get("worker_id") == uid]
+        did = [{"job": c.get("job"), "count": c.get("count"),
+                "routine": c.get("routine"), "pos": c.get("pos")}
+               for c in _as_list(events.get("completions"))
+               if isinstance(c, dict)
+               and c.get("worker_id") == uid]
         if did:
             rec["did"] = did
     # Migrant names (audit 2026-11-27): the Store's lite samples
@@ -2240,7 +2322,7 @@ def build_diary_feed(store: Any, journal: Any,
     # unnamed: records named "an unnamed migrant" take the name,
     # and citizens missing from the dwarves list entirely (no full
     # sample ever) are named with their first-recorded date.
-    known = events.get("known_names") or {}
+    known = _as_dict(events.get("known_names"))
     if known:
         for rec in feed["dwarves"]:
             uid = rec.get("unit_id")
@@ -2252,13 +2334,16 @@ def build_diary_feed(store: Any, journal: Any,
                 # A feed for an earlier day must not use a name
                 # the record did not have yet — the day's feed
                 # keeps them unnamed, as the record had them.
-                first_seen = known[uid].get("first_seen_tick")
+                entry = known[uid]
+                if not isinstance(entry, dict):
+                    continue
+                first_seen = entry.get("first_seen_tick")
                 if (not isinstance(first_seen, int)
                         or first_seen > day_start_tick):
                     continue
-                rec["name"] = known[uid]["name"]
-                if known[uid].get("profession"):
-                    rec["profession"] = known[uid]["profession"]
+                rec["name"] = entry.get("name") or rec["name"]
+                if entry.get("profession"):
+                    rec["profession"] = entry["profession"]
                 if feed.get("unnamed_citizens"):
                     feed["unnamed_citizens"] -= 1
         present = {r.get("unit_id") for r in feed["dwarves"]}
@@ -2267,9 +2352,12 @@ def build_diary_feed(store: Any, journal: Any,
             if uid in present or uid not in known or uid in dead:
                 continue
             samples = store.unit_history(uid)
-            if any(_is_full_sample(s) for s in samples):
+            if any(isinstance(s, dict) and _is_full_sample(s)
+                   for s in samples):
                 continue
-            first_tick = samples[0].get("tick") if samples else None
+            first_tick = (samples[0].get("tick")
+                          if samples and isinstance(samples[0], dict)
+                          else None)
             # Not yet arrived: a migrant whose first sample is
             # after this day's end was not in the fort on this
             # day, so the feed does not list them (04-01 listed
@@ -2286,13 +2374,16 @@ def build_diary_feed(store: Any, journal: Any,
             # the day end instead of the day start (this list
             # names citizens missing from the dwarves list, so
             # the day end is the right bound).
-            first_seen = known[uid].get("first_seen_tick")
+            entry = known[uid]
+            if not isinstance(entry, dict):
+                continue
+            first_seen = entry.get("first_seen_tick")
             if (not isinstance(first_seen, int)
                     or first_seen > last):
                 continue
             named_missing.append({
-                "name": known[uid]["name"],
-                "profession": known[uid].get("profession") or "",
+                "name": entry.get("name") or "",
+                "profession": entry.get("profession") or "",
                 "first_recorded": (
                     date_str(year_tick_of(first_tick), year)
                     if isinstance(first_tick, int) else "")})
@@ -2313,7 +2404,8 @@ def build_diary_feed(store: Any, journal: Any,
     # the ledger headcount (population), not len(dwarves).
     if feed.get("group_counts"):
         old_totals = {g["key"]: g.get("total")
-                      for g in feed["group_counts"]}
+                      for g in feed["group_counts"]
+                      if isinstance(g, dict)}
         feed["group_counts"] = _group_counts(feed["dwarves"])
         for g in feed["group_counts"]:
             if g["key"] in old_totals:
@@ -2339,7 +2431,9 @@ def build_diary_feed(store: Any, journal: Any,
     # thread (merged with open_threads below), so it survives even
     # when the model skims the notes.
     distress_threads: list[dict[str, Any]] = []
-    for pair in summary.get("distress") or []:
+    for pair in _as_list(summary.get("distress")):
+        if not isinstance(pair, dict):
+            continue
         name = pair.get("name") or ""
         need = pair.get("need") or ""
         if not name:
@@ -2433,11 +2527,11 @@ def _coverage_lines(feed: dict[str, Any],
     so "sources dead, unknown" is never conflated with "sources
     live, nothing happened". Returns [] when the feed carries no
     coverage (old hand-built feeds keep the old text)."""
-    cov = feed.get("coverage") or {}
+    cov = _as_dict(feed.get("coverage"))
     if not cov:
         return []
     year = 0
-    date = (feed.get("summary") or {}).get("date") or ""
+    date = _as_dict(feed.get("summary")).get("date") or ""
     try:
         year = int(str(date).split("-")[0])
     except ValueError:
@@ -2451,7 +2545,7 @@ def _coverage_lines(feed: dict[str, Any],
             ("bus", "bus event log",
              "announcements, arrivals, and completions"),
             ("watch", "watch log", "job completions")):
-        src = cov.get(key) or {}
+        src = _as_dict(cov.get(key))
         if not src.get("present"):
             dead = True
             lines.append(f"The {label} is missing — no {unknown} "
@@ -2480,7 +2574,7 @@ def _coverage_lines(feed: dict[str, Any],
             # says nothing about what happened. The honest
             # wording is that no record exists for the day.
             lines.append(f"No {label} record exists for this day.")
-    samples = cov.get("samples") or {}
+    samples = _as_dict(cov.get("samples"))
     if samples.get("full_in_day"):
         lines.append("Full per-dwarf samples exist for this day.")
     elif samples.get("lite_in_day"):
@@ -2528,13 +2622,14 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
     ledger, featured dwarves with their changes and personal lives,
     open threads, recent entries — and nothing else. The model gets
     facts, never raw Store rows."""
-    summary = feed["summary"]
+    summary = _as_dict(feed.get("summary"))
     fort = summary.get("fort_name") or "the fort"
     system = _DIARY_SYSTEM.format(fort=fort)
     parts: list[str] = []
     parts.append(
-        f"Day: {summary['date_words']} ({summary['date']}), "
-        f"{summary['season']}.")
+        f"Day: {summary.get('date_words') or ''} "
+        f"({summary.get('date') or ''}), "
+        f"{summary.get('season') or ''}.")
     # What happened today — the day's events, first, before the
     # ledger. The feed used to hand the model stocks and state
     # diffs, so it narrated a spreadsheet; the events are the day.
@@ -2546,15 +2641,15 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
     dec_phrases, queue_groups, queue_order = (
         _queue_groups_and_phrases(summary))
     workshop_map = {
-        tuple(w["pos"]): w for w in feed.get("workshops") or []
-        if isinstance(w.get("pos"), list)}
+        tuple(w["pos"]): w for w in _as_list(feed.get("workshops"))
+        if isinstance(w, dict) and isinstance(w.get("pos"), list)}
     queue_kinds: dict[int, set] = {}
     for _loc in queue_order:
         _m = re.search(r"#(\d+)", _loc)
         if _m:
             queue_kinds[int(_m.group(1))] = {
                 j for j, _, _ in queue_groups[_loc]}
-    ev = feed.get("events") or {}
+    ev = _as_dict(feed.get("events"))
     cov_lines = _coverage_lines(feed, bool(ev.get("has_events")))
     if cov_lines:
         # Record for this day, right after the Day line and before
@@ -2564,41 +2659,51 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
         parts.append("Record for this day:\n" + "\n".join(cov_lines))
     if ev.get("has_events"):
         elines = []
-        for text in ev.get("reports") or []:
-            elines.append(f"Announced: {text}")
-        for text in ev.get("weather") or []:
-            elines.append(f"Weather: {text}")
-        for a in ev.get("arrivals") or []:
+        for text in _as_list(ev.get("reports")):
+            if isinstance(text, str):
+                elines.append(f"Announced: {text}")
+        for text in _as_list(ev.get("weather")):
+            if isinstance(text, str):
+                elines.append(f"Weather: {text}")
+        for a in _as_list(ev.get("arrivals")):
+            if not isinstance(a, dict):
+                continue
             prof = (f" ({a['profession']})"
                     if a.get("profession") else "")
             elines.append(
-                f"Arrived: {a['name']}{prof} joined the fort.")
-        for d in ev.get("departures") or []:
+                f"Arrived: {a.get('name') or ''}{prof} joined the fort.")
+        for d in _as_list(ev.get("departures")):
+            if not isinstance(d, dict):
+                continue
             elines.append(
-                f"Left: {d['name']} is no longer in the fort "
+                f"Left: {d.get('name') or ''} is no longer in the fort "
                 "(not recorded as a death).")
-        for c in ev.get("cancellations") or []:
-            job = job_words(c["job"]) or c["job"]
+        for c in _as_list(ev.get("cancellations")):
+            if not isinstance(c, dict):
+                continue
+            job = job_words(c.get("job")) or c.get("job") or ""
             elines.append(
-                f"Failed: {c['name']} cancelled {job}. The record "
+                f"Failed: {c.get('name') or ''} cancelled {job}. The record "
                 "does not say why — do not guess.")
         routine_by_job: dict[str, list[str]] = {}
-        for c in ev.get("completions") or []:
-            job = _completion_phrase(c["job"], c.get("pos"),
+        for c in _as_list(ev.get("completions")):
+            if not isinstance(c, dict):
+                continue
+            job = _completion_phrase(c.get("job"), c.get("pos"),
                                      workshop_map, queue_kinds)
+            n = c.get("count")
+            n = n if type(n) is int else 1
             if c.get("routine"):
-                workers = c.get("workers") or []
+                workers = [str(w) for w in _as_list(c.get("workers"))
+                           if isinstance(w, str)]
                 who = ", ".join(workers) if workers else "someone"
-                n = c["count"]
                 routine_by_job.setdefault(job, []).append(
                     f"{who} ({n})" if n > 1 else who)
             elif c.get("name"):
-                n = c["count"]
                 elines.append(
                     f"Finished: {c['name']} finished {job}"
                     + (f" ({n} times)" if n > 1 else "") + ".")
             else:
-                n = c["count"]
                 elines.append(
                     f"Finished: {job} was completed {n} "
                     f"time{'s' if n > 1 else ''} (the record does "
@@ -2606,23 +2711,33 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
         for job, whos in routine_by_job.items():
             elines.append(f"Routine: {job} — {', '.join(whos)}.")
         summary_death_names = {
-            d.get("name") for d in summary.get("deaths") or []
-            if d.get("name")}
-        for d in ev.get("deaths") or []:
+            d.get("name") for d in _as_list(summary.get("deaths"))
+            if isinstance(d, dict) and d.get("name")}
+        for d in _as_list(ev.get("deaths")):
+            if not isinstance(d, dict):
+                continue
             if d.get("name") not in summary_death_names:
                 elines.append(
-                    f"Died: {d['name']} died today (the record "
+                    f"Died: {d.get('name') or ''} died today (the record "
                     "does not give the cause).")
-        for d in ev.get("distress") or []:
-            elines.append(f"In distress: {d['name']} — {d['kind']}.")
-        for s in ev.get("stock_alerts") or []:
-            if s["units"] == 0:
+        for d in _as_list(ev.get("distress")):
+            if not isinstance(d, dict):
+                continue
+            elines.append(
+                f"In distress: {d.get('name') or ''} — "
+                f"{d.get('kind') or ''}.")
+        for s in _as_list(ev.get("stock_alerts")):
+            if not isinstance(s, dict):
+                continue
+            if s.get("units") == 0:
                 elines.append(f"Ran out: the last of the "
-                              f"{s['kind']} ran out today.")
+                              f"{s.get('kind') or ''} ran out today.")
             else:
-                elines.append(f"Running low: {s['kind']} down to "
-                              f"{s['units']}.")
-        for t in ev.get("threats") or []:
+                elines.append(f"Running low: {s.get('kind') or ''} down to "
+                              f"{s.get('units')}.")
+        for t in _as_list(ev.get("threats")):
+            if not isinstance(t, dict):
+                continue
             what = t.get("name") or t.get("race") or t.get("detail") \
                 or "something hostile"
             elines.append(f"Threat: {what} came too close today.")
@@ -2650,8 +2765,8 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
     for metric, label in (("drink", "drink"), ("food", "food"),
                           ("wood", "wood"), ("stone", "stone"),
                           ("population", "citizens")):
-        line = _stock_line(summary["stocks_start"],
-                           summary["stocks_end"], metric, label)
+        line = _stock_line(summary.get("stocks_start"),
+                           summary.get("stocks_end"), metric, label)
         if line:
             stock_bits.append(line)
     if stock_bits:
@@ -2682,7 +2797,7 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
         # (re-check 5). When the last record is known (a lite
         # sample from an earlier day, e.g. 06-02's is 04-02's),
         # say so — the gap itself is a fact.
-        part = feed.get("partial_dwarf_record")
+        part = _as_dict(feed.get("partial_dwarf_record"))
         if part:
             # 06-02: lite samples exist today for a few citizens,
             # but the curated record was cleared (the samples span
@@ -2692,17 +2807,28 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
             # instead (re-check 8): samples exist today, only a
             # few citizens are covered, the rest have no record.
             pop = feed.get("population") or (
-                feed["summary"].get("stocks_end") or {}).get(
-                    "population")
-            note = (f"The per-dwarf record for this day is "
-                    f"partial: only {part['sampled']} of the {pop} "
-                    f"citizens were recorded today. Do not "
-                    f"describe any dwarf's individual state "
-                    f"(wounds, needs, stress, mood) from the "
-                    f"record beyond what the open threads carry. "
-                    f"The events section above names the dwarves "
-                    f"who did things today, and you may name them "
-                    f"for what they did.")
+                _as_dict(summary.get("stocks_end")).get(
+                    "population"))
+            sampled = part.get("sampled")
+            if isinstance(sampled, int) and isinstance(pop, int):
+                note = (f"The per-dwarf record for this day is "
+                        f"partial: only {sampled} of the {pop} "
+                        f"citizens were recorded today. Do not "
+                        f"describe any dwarf's individual state "
+                        f"(wounds, needs, stress, mood) from the "
+                        f"record beyond what the open threads carry. "
+                        f"The events section above names the dwarves "
+                        f"who did things today, and you may name them "
+                        f"for what they did.")
+            else:
+                note = ("The per-dwarf record for this day is "
+                        "partial: only a few citizens were recorded "
+                        "today. Do not describe any dwarf's "
+                        "individual state (wounds, needs, stress, "
+                        "mood) from the record beyond what the open "
+                        "threads carry. The events section above "
+                        "names the dwarves who did things today, "
+                        "and you may name them for what they did.")
         else:
             note = ("No per-dwarf record exists for this day: do "
                     "not describe any dwarf's individual state "
@@ -2732,21 +2858,25 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
         # samples cover only a few citizens. The numbers are the
         # poll's, not the fort's — say so, and claim nothing
         # about the unrecorded dwarves.
-        part = feed["partial_dwarf_record"]
+        part = _as_dict(feed["partial_dwarf_record"])
         # The population is the feed's own (computed in
         # build_diary_feed); the summary's stocks_end has no
         # population when the store has no trend samples, and
         # rendering "None citizens" would be worse than the gap.
         pop = feed.get("population") or (
-            feed["summary"].get("stocks_end") or {}).get(
-                "population")
-        parts.append(
-            f"Only {part['sampled']} of the {pop} citizens were "
-            f"recorded today ({part['wounded']} wounded, "
-            f"{part['sampled'] - part['wounded']} unmarked); the "
-            f"other {pop - part['sampled']} have no record for "
-            f"today. Do not claim anything about the unrecorded "
-            f"dwarves.")
+            _as_dict(summary.get("stocks_end")).get(
+                "population"))
+        sampled = part.get("sampled")
+        wounded = part.get("wounded")
+        if (isinstance(sampled, int) and isinstance(wounded, int)
+                and isinstance(pop, int)):
+            parts.append(
+                f"Only {sampled} of the {pop} citizens were "
+                f"recorded today ({wounded} wounded, "
+                f"{sampled - wounded} unmarked); the "
+                f"other {pop - sampled} have no record for "
+                f"today. Do not claim anything about the unrecorded "
+                f"dwarves.")
     if feed.get("lite_dwarf_record_date"):
         # The rebuild's lite-sample days (June/July): the
         # per-dwarf record below is the most recent one, from an
@@ -2773,18 +2903,20 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
         # was 07-05 and the model still asserted "Nobody has
         # moved since" about 07-06/07-07). A long gap names its
         # ends, not every day in it.
-        dates = feed["unknown_dates"]
-        if len(dates) > 5:
-            span = (f"the days from {dates[0]} to {dates[-1]} "
-                    f"({len(dates)} days)")
-        elif len(dates) == 1:
-            span = dates[0]
-        else:
-            span = ", ".join(dates[:-1]) + f" or {dates[-1]}"
-        parts.append(
-            f"No record exists for {span}; say nothing about "
-            f"them — do not claim any dwarf changed, stayed the "
-            f"same, or did anything on those days.")
+        dates = [d for d in _as_list(feed.get("unknown_dates"))
+                 if isinstance(d, str)]
+        if dates:
+            if len(dates) > 5:
+                span = (f"the days from {dates[0]} to {dates[-1]} "
+                        f"({len(dates)} days)")
+            elif len(dates) == 1:
+                span = dates[0]
+            else:
+                span = ", ".join(dates[:-1]) + f" or {dates[-1]}"
+            parts.append(
+                f"No record exists for {span}; say nothing about "
+                f"them — do not claim any dwarf changed, stayed the "
+                f"same, or did anything on those days.")
     if feed.get("unnamed_citizens"):
         # The rebuild's June/July days: migrants whose names were
         # never recorded. They are in the counts (the total is
@@ -2803,24 +2935,29 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
         # date, so the entry can write about them without inventing
         # an arrival date.
         mn = []
-        for m in feed["migrants_named"]:
+        for m in _as_list(feed.get("migrants_named")):
+            if not isinstance(m, dict):
+                continue
             prof = (f", {m['profession']}" if m.get("profession")
                     else "")
             when = (f" (first recorded {m['first_recorded']})"
                     if m.get("first_recorded") else "")
-            mn.append(f"{m['name']}{prof}{when}")
+            mn.append(f"{m.get('name') or ''}{prof}{when}")
         parts.append(
             "Migrants in the fort whose names the record "
             "recovered: " + "; ".join(mn) + ".")
     for crisis in _stock_crisis_lines(summary):
         parts.append("CRISIS: " + crisis)
-    for death in summary["deaths"]:
+    for death in _as_list(summary.get("deaths")):
+        if not isinstance(death, dict):
+            continue
         name = death.get("name")
         who = f"{name} died today" if name else "A dwarf died today"
         parts.append(
             f"{who}: {death.get('cause') or 'an unknown cause'}.")
-    for obs in summary.get("observations") or []:
-        parts.append("Noted: " + obs)
+    for obs in _as_list(summary.get("observations")):
+        if isinstance(obs, str):
+            parts.append("Noted: " + obs)
     # Queued jobs group by workshop, with counts per job type:
     # "Queued at the Carpenters workshop #7: make_bed x1,
     # make_barrel x2 (3 jobs total)". Two different jobs are two
@@ -2836,13 +2973,22 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
     # NOT in the group) is the point — it is what stops "every
     # dwarf is wounded" when six of seven are.
     count_lines = []
-    for g in feed.get("group_counts") or []:
-        if not g["count"]:
+    for g in _as_list(feed.get("group_counts")):
+        if not isinstance(g, dict):
             continue
-        line = (f"{g['label']}: {g['count']} of {g['total']} — "
-                f"{', '.join(g['names'])}")
-        if g["count"] < g["total"]:
-            line += f". {g['complement']}: {', '.join(g['not_names'])}"
+        count = g.get("count")
+        total = g.get("total")
+        if not isinstance(count, int) or not count:
+            continue
+        names = [str(n) for n in _as_list(g.get("names"))
+                 if isinstance(n, str)]
+        not_names = [str(n) for n in _as_list(g.get("not_names"))
+                     if isinstance(n, str)]
+        line = (f"{g.get('label') or ''}: {count} of {total} — "
+                f"{', '.join(names)}")
+        if isinstance(total, int) and count < total:
+            line += (f". {g.get('complement') or ''}: "
+                     f"{', '.join(not_names)}")
         count_lines.append(line)
     if count_lines:
         parts.append(
@@ -2863,19 +3009,29 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
     # fallback for threads/records without a unit id.
     wound_since = {}
     wound_since_by_name = {}
-    for t in feed["threads"]:
-        if t["kind"] != "wounded" or not t.get("since"):
+    for t in _as_list(feed.get("threads")):
+        if not isinstance(t, dict):
+            continue
+        if t.get("kind") != "wounded" or not t.get("since"):
             continue
         entry = (t["since"], t.get("first_sighting"))
         if isinstance(t.get("unit_id"), int):
             wound_since[t["unit_id"]] = entry
-        wound_since_by_name[t["subject"]] = entry
+        wound_since_by_name[t.get("subject") or ""] = entry
     dwarf_lines = []
-    for rec in feed["dwarves"]:
-        bits = [f"{rec['name']} ({rec['profession'] or 'dwarf'})"]
-        if rec["mood"] != "none":
-            bits.append(f"in a {rec['mood']} mood")
-        stress_w = (rec["stress"] or {}).get("words") or ""
+    for rec in _as_list(feed.get("dwarves")):
+        if not isinstance(rec, dict):
+            continue
+        changes = [c for c in _as_list(rec.get("changes"))
+                   if isinstance(c, dict)]
+        needs = [n for n in _as_list(rec.get("needs"))
+                 if isinstance(n, dict)]
+        bits = [f"{rec.get('name') or ''} "
+                f"({rec.get('profession') or 'dwarf'})"]
+        mood = rec.get("mood")
+        if mood and mood != "none":
+            bits.append(f"in a {mood} mood")
+        stress_w = _as_dict(rec.get("stress")).get("words") or ""
         if stress_w and stress_w not in ("content",):
             bits.append(f"{stress_w}")
         if rec.get("distress"):
@@ -2884,17 +3040,19 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
             # (06-28: the model dropped the note and kept the
             # manager/stockpile attempts beside it).
             bits.append(f"in distress, {rec['distress']}")
-        if rec["wounds"]:
-            w = (f"{rec['wounds']} wound"
-                 f"{'s' if rec['wounds'] > 1 else ''}")
-            wound_new = any(c["kind"] == "wound_new"
-                            for c in rec["changes"])
+        wounds = rec.get("wounds")
+        wounds = wounds if type(wounds) is int else 0
+        if wounds:
+            w = (f"{wounds} wound"
+                 f"{'s' if wounds > 1 else ''}")
+            wound_new = any(c.get("kind") == "wound_new"
+                            for c in changes)
             if not wound_new:
                 since = None
                 if isinstance(rec.get("unit_id"), int):
                     since = wound_since.get(rec["unit_id"])
                 if since is None:
-                    since = wound_since_by_name.get(rec["name"])
+                    since = wound_since_by_name.get(rec.get("name"))
                 if since:
                     date, first = since
                     w += (f" (first recorded {date})" if first
@@ -2910,43 +3068,51 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
         # model summarized them vaguely). A need gnawing hard
         # (focus at or below -5000; 22 of 254 unmet needs in the
         # store sit there, the rest mostly -1000..-5000) says so.
-        current_needs = {n["need"] for n in rec["needs"]}
-        for n in rec["needs"]:
+        current_needs = {n.get("need") for n in needs
+                         if n.get("need")}
+        for n in needs:
+            need = n.get("need") or ""
             need_new = any(
-                c["kind"] == "need_unmet"
-                and n["need"] in c["text"]
-                for c in rec["changes"])
+                c.get("kind") == "need_unmet"
+                and need in (c.get("text") or "")
+                for c in changes)
             focus = n.get("focus")
             strength = (" badly" if isinstance(focus, int)
                         and focus <= -5000 else "")
-            bits.append(f"going without {n['need']}{strength}"
+            bits.append(f"going without {need}{strength}"
                         + ("" if need_new
                            else " (ongoing, not new today)"))
-        if rec["job"]:
+        job = rec.get("job")
+        if job:
             # Audit R5: the job in plain words, never the raw
             # token — "working as Fish" became "Ral cleans fish"
             # in three entries. Mapped tokens render bare
             # ("fishing"); unmapped ones render as
             # "working as <words>".
-            words = job_words(rec["job"])
-            if rec["job"] in JOB_VERBS:
+            words = job_words(job) if isinstance(job, str) else None
+            if isinstance(job, str) and job in JOB_VERBS:
                 bits.append(words)
             elif words:
                 bits.append(f"working as {words}")
-        for ch in rec["changes"]:
-            if ch["kind"] == "need_unmet" \
-                    and ch["text"].startswith("went without "):
-                if ch["text"][len("went without "):] \
+        for ch in changes:
+            text = ch.get("text") or ""
+            if ch.get("kind") == "need_unmet" \
+                    and text.startswith("went without "):
+                if text[len("went without "):] \
                         in current_needs:
                     continue
-            bits.append(ch["text"])
+            if text:
+                bits.append(text)
         # What the dwarf DID today (from the day's job completions)
         # comes before the state: the per-dwarf section is what
         # happened to them, not their stat line.
-        for did in rec.get("did") or []:
-            job = _completion_phrase(did["job"], did.get("pos"),
+        for did in _as_list(rec.get("did")):
+            if not isinstance(did, dict):
+                continue
+            job = _completion_phrase(did.get("job"), did.get("pos"),
                                      workshop_map, queue_kinds)
-            n = did["count"]
+            n = did.get("count")
+            n = n if type(n) is int else 1
             if did.get("routine"):
                 bits.append(f"{job} {n} "
                             f"time{'s' if n > 1 else ''} today")
@@ -2958,8 +3124,11 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
         # consequence. People outside the fort are a count only:
         # their names and stories are not in the record, and the
         # model must not invent them.
-        for tie in rec.get("social") or []:
-            tbits = f"{tie['label']} of {tie['name']}"
+        for tie in _as_list(rec.get("social")):
+            if not isinstance(tie, dict):
+                continue
+            tbits = (f"{tie.get('label') or ''} of "
+                     f"{tie.get('name') or ''}")
             if tie.get("mood") and tie["mood"] != "none":
                 tbits += f" (in a {tie['mood']} mood)"
             if tie.get("stress"):
@@ -2975,9 +3144,14 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
                 f"has {n} {'person' if n == 1 else 'people'} "
                 "elsewhere, outside the fort (a count only — "
                 "their names and stories are not in the record)")
-        for t in rec.get("traits") or []:
-            bits.append(f"{t['facet']} {t['words']} ({t['value']})")
-        for e in rec.get("emotions") or []:
+        for t in _as_list(rec.get("traits")):
+            if not isinstance(t, dict):
+                continue
+            bits.append(f"{t.get('facet') or ''} "
+                        f"{t.get('words') or ''} ({t.get('value')})")
+        for e in _as_list(rec.get("emotions")):
+            if not isinstance(e, dict):
+                continue
             thought = (f" — {e['thought']}" if e.get("thought")
                        else "")
             # A feeling is a dated event, not a current state:
@@ -2992,10 +3166,13 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
             ey = e.get("year")
             if isinstance(yt, int):
                 if not isinstance(ey, int):
-                    ey = int((summary.get("date") or "125").split(
-                        "-")[0])
+                    try:
+                        ey = int((summary.get("date") or "125").split(
+                            "-")[0])
+                    except (ValueError, AttributeError):
+                        ey = 0
                 when = f" ({date_words(yt, ey)})"
-            bits.append(f"felt {e['type']}{thought}{when}")
+            bits.append(f"felt {e.get('type') or ''}{thought}{when}")
         # Personal goals and notable skills: the dwarf's own
         # ambitions, not a stat. The goal names are verb phrases
         # ("Create Great Artwork", "Be a Father"), so they render
@@ -3003,16 +3180,21 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
         # game rating word ("adequate"), best first.
         if rec.get("goal"):
             bits.append(f"wants to {str(rec['goal']).lower()}")
-        if rec.get("skills"):
+        skills = _as_list(rec.get("skills"))
+        if skills:
             sk = ", ".join(
                 f"{str(s.get('skill') or '').lower().replace('_', ' ')}"
                 f" ({str(s.get('rating') or '').lower()})"
-                for s in rec["skills"] if s.get("skill"))
+                for s in skills
+                if isinstance(s, dict) and s.get("skill"))
             if sk:
                 bits.append(f"skilled at {sk}")
-        for rel in rec["relations"]:
-            rbits = f"{rel['type']} {rel['name']}"
-            word = ("devotion" if rel["type"] == "deity"
+        for rel in _as_list(rec.get("relations")):
+            if not isinstance(rel, dict):
+                continue
+            rbits = (f"{rel.get('type') or ''} "
+                     f"{rel.get('name') or ''}")
+            word = ("devotion" if rel.get("type") == "deity"
                     else "bond")
             if rel.get("in_fort"):
                 if rel.get("mood") and rel["mood"] != "none":
@@ -3034,9 +3216,12 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
         dwarf_lines.append(f"[{marker}] " + "; ".join(bits) + ".")
     if dwarf_lines:
         parts.append("The dwarves:\n" + "\n".join(dwarf_lines))
-    if feed["threads"]:
+    threads = _as_list(feed.get("threads"))
+    if threads:
         tlines = []
-        for t in feed["threads"]:
+        for t in threads:
+            if not isinstance(t, dict):
+                continue
             if t.get("kind") == "unmet_need":
                 # Re-check 4 fix F: unmet_need threads duplicate
                 # the dwarf lines without focus values — the exact
@@ -3050,12 +3235,16 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
             else:
                 since = ""
             tlines.append(
-                f"{t['subject']}: {t['kind']} — {t['detail']}{since}")
+                f"{t.get('subject') or ''}: {t.get('kind') or ''} — "
+                f"{t.get('detail') or ''}{since}")
         parts.append("Open threads:\n" + "\n".join(tlines))
-    if feed["recent_entries"]:
+    if feed.get("recent_entries"):
         rlines = []
-        for e in feed["recent_entries"]:
-            rlines.append(f"--- {e['date']} ---\n{e['body']}")
+        for e in _as_list(feed.get("recent_entries")):
+            if not isinstance(e, dict):
+                continue
+            rlines.append(
+                f"--- {e.get('date') or ''} ---\n{e.get('body') or ''}")
         parts.append("Recent entries (for continuity):\n"
                      + "\n".join(rlines))
     parts.append(
@@ -3328,7 +3517,10 @@ _GROUP_VERBS = (r"(?:are|were|is|was|carrying|have|has|had|"
 def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
     """Raise ValueError when the entry claims all (or none) of the
     dwarves share a condition the feed's counts contradict."""
-    counts = {g["key"]: g for g in feed.get("group_counts") or []}
+    counts: dict[str, dict[str, Any]] = {}
+    for g in _as_list(feed.get("group_counts")):
+        if isinstance(g, dict) and isinstance(g.get("key"), str):
+            counts[g["key"]] = g
     if not counts:
         return
     lowered = body.lower()
@@ -3349,21 +3541,25 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
                 # is still the same claim.
                 r"(?:exactly\s+|just\s+|only\s+|really\s+)?"
                 rf"(?:(?:{_NUMBER_WORD_RE})\s+)?")
-        if g["count"] < g["total"]:
+        count = g.get("count")
+        total = g.get("total")
+        if not isinstance(count, int) or not isinstance(total, int):
+            continue
+        if count < total:
             pat = (rf"\b(all|every)\b{gap}\b{verb}"
                    rf"(?:{keyword})\b")
             if re.search(pat, lowered):
                 raise ValueError(
                     f"diary AI entry claims all dwarves are "
-                    f"{key} but only {g['count']} of {g['total']} "
+                    f"{key} but only {count} of {total} "
                     f"are")
-        if g["count"] > 0:
+        if count > 0:
             pat = (r"\b(none|no dwarf|not a single dwarf|"
                    rf"not one dwarf)\b{gap}\b(?:{keyword})\b")
             if re.search(pat, lowered):
                 raise ValueError(
                     f"diary AI entry claims no dwarf is {key} "
-                    f"but {g['count']} of {g['total']} are")
+                    f"but {count} of {total} are")
     # Bare counts (the 04-05 gap): "seven wounds", "six wounded",
     # "six of the dwarves wounded", "six of my seven dwarves are
     # carrying wounds" — a number next to the condition, with no
@@ -3393,7 +3589,7 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
         cut = re.split(r"[.!?,\n;]|\band\b", after, maxsplit=1)[0]
         for key, keyword in _GROUP_KEYWORDS.items():
             g = counts.get(key)
-            if g is None:
+            if g is None or not isinstance(g.get("count"), int):
                 continue
             m = re.match(
                 rf"\s*(?:of\s+(?:the|my)\s+)?"
@@ -3464,7 +3660,8 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
     # Bare zero: "no wounds", "not a single wound".
     for key, keyword in _GROUP_KEYWORDS.items():
         g = counts.get(key)
-        if g is None or g["count"] == 0:
+        if g is None or not isinstance(g.get("count"), int) \
+                or g["count"] == 0:
             continue
         if re.search(rf"\b(?:no|not a single)\s+(?:{keyword})\b",
                      lowered):
@@ -3485,7 +3682,9 @@ def _queued_job_totals(decisions: list[dict[str, Any]]
     per_job: dict[str, int] = {}
     per_loc: dict[str, int] = {}
     total = 0
-    for dec in decisions or []:
+    for dec in _as_list(decisions):
+        if not isinstance(dec, dict):
+            continue
         if dec.get("action") != "queue_job":
             continue
         phrase = clean_diary_text(
@@ -3543,13 +3742,13 @@ def _check_numbers(body: str, feed: dict[str, Any]) -> None:
     as well as digits: the 04-05 entry wrote "thirty-nine",
     "thirty-two", "a hundred and twenty-four", and every one of
     them was an old entry's number, not the run's."""
-    summary = feed.get("summary") or {}
-    start = summary.get("stocks_start") or {}
-    end = summary.get("stocks_end") or {}
+    summary = _as_dict(feed.get("summary"))
+    start = _as_dict(summary.get("stocks_start"))
+    end = _as_dict(summary.get("stocks_end"))
     lowered = body.lower()
 
     def _num(v: Any) -> int | None:
-        return v if isinstance(v, int) else None
+        return v if type(v) is int else None
 
     # -- stocks: a number after a stock word in the same sentence.
     # The marker between the stock word and the number says which
@@ -3669,7 +3868,7 @@ def _check_numbers(body: str, feed: dict[str, Any]) -> None:
                     f"citizens")
     # -- arrivals: "three new citizens", "three migrants arrived".
     arrivals = summary.get("arrivals")
-    if isinstance(arrivals, int):
+    if type(arrivals) is int:
         for value, num_start, num_end in _find_numbers(body):
             after = lowered[num_end:num_end + 30]
             m = re.match(

@@ -764,5 +764,132 @@ class TestValidateAiEntry(unittest.TestCase):
                 self.assertEqual(diary._ledger_echo(raw), want)
 
 
+class TestMalformedDiaryReads(unittest.TestCase):
+    """Malformed feed/summary values never raise out of the diary
+    read path.
+
+    Pre-fix control (repro /tmp/repro_coercion.py, 2026-12-03):
+    a str stocks_start raised AttributeError in _stock_line,
+    _ledger_line, _stock_crisis_lines and render_entry; a str
+    decisions list raised in _queue_groups_and_phrases and
+    _finalize_decisions; a str summary raised in
+    feed_is_writable, feed_gap_detail and _check_numbers. The
+    diary write is a day-boundary side effect — a malformed
+    value degrades the section (or the day), never kills it.
+    """
+
+    def test_stock_line_malformed_endpoints(self):
+        for bad in ("x", 5, ["drink"], True):
+            with self.subTest(bad=bad):
+                self.assertEqual(
+                    diary._stock_line(bad, {}, "drink", "Drink"), "")
+                self.assertEqual(
+                    diary._stock_line({}, bad, "drink", "Drink"), "")
+        self.assertEqual(
+            diary._stock_line({"drink": 9}, {"drink": 8},
+                              "drink", "Drink"),
+            "Drink: 9 -> 8")
+
+    def test_stock_line_malformed_values(self):
+        self.assertEqual(
+            diary._stock_line({"drink": "abc"}, {"drink": 8},
+                              "drink", "Drink"),
+            "Drink: 8")
+        self.assertEqual(
+            diary._stock_line({"drink": True}, {"drink": 8},
+                              "drink", "Drink"),
+            "Drink: 8")
+
+    def test_render_entry_malformed_sections(self):
+        summary = _day_summary()
+        for key, bad in (("deaths", "x"), ("decisions", "x"),
+                         ("events", "x"), ("observations", 5),
+                         ("stocks_start", "x"), ("stocks_end", "x")):
+            with self.subTest(**{key: bad}):
+                mutated = dict(summary)
+                mutated[key] = bad
+                entry = diary.render_entry(mutated)
+                self.assertIn("quiet day", entry)
+
+    def test_build_daily_summary_malformed_rows(self):
+        store = FakeStore()
+        store._trends["drink"] = [("x", 30)]
+        store._trends["wood"] = [5]
+        store._deaths.append("x")
+        store._deaths.append({"tick": "x", "unit_id": 1})
+        journal = FakeJournal()
+        journal._decisions.append("x")
+        journal._decisions.append({"tick": "x"})
+        journal._events.append("x")
+        journal._events.append({"tick": "x"})
+        summary = diary.build_daily_summary(store, journal, 169200,
+                                            "Erushtathtat", 125)
+        self.assertEqual(summary["deaths"], [])
+        self.assertEqual(summary["decisions"], [])
+        self.assertEqual(summary["events"], [])
+
+    def test_merge_driver_record_malformed(self):
+        summary = _day_summary()
+        diary.merge_driver_record(summary, decisions=5,
+                                  stocks_start="x", stocks_end="x")
+        self.assertEqual(summary["decisions"], [])
+        summary = _day_summary()
+        diary.merge_driver_record(
+            summary, decisions=[{"decision": "brew",
+                                 "action": "queue_job", "ok": True}],
+            stocks_start="x", stocks_end={"drink": 5})
+        self.assertEqual(len(summary["decisions"]), 1)
+        self.assertEqual(summary["stocks_end"]["drink"], 5)
+
+    def test_feed_writable_malformed_summary(self):
+        self.assertFalse(
+            diary.feed_is_writable({"summary": "x"})[0])
+        self.assertIn("no fresh per-dwarf record",
+                      diary.feed_gap_detail({"summary": "x"}))
+
+    def test_apply_snapshot_counts_malformed(self):
+        self.assertFalse(
+            diary.apply_snapshot_counts({"group_counts": 5}, 5))
+        feed = {"group_counts": ["x"]}
+        self.assertTrue(diary.apply_snapshot_counts(
+            feed, {"wounded": 1, "idle": 0, "population": 7}))
+        self.assertEqual(feed["group_counts"][0]["count"], 1)
+
+    def test_reconcile_stock_alerts_malformed(self):
+        kept, dropped = diary._reconcile_stock_alerts(
+            {"stocks_end": "x"},
+            [{"kind": "drink", "units": 0}])
+        self.assertEqual(kept, [{"kind": "drink", "units": 0}])
+        self.assertEqual(dropped, [])
+
+    def test_coverage_lines_malformed(self):
+        self.assertEqual(
+            diary._coverage_lines({"coverage": "x"}, False), [])
+        lines = diary._coverage_lines({"coverage": {"bus": "x"}},
+                                      False)
+        self.assertTrue(any("bus event log is missing" in line
+                            for line in lines))
+
+    def test_check_group_claims_malformed(self):
+        diary._check_group_claims(
+            "every dwarf is wounded",
+            {"group_counts": ["x"]})
+        diary._check_group_claims(
+            "every dwarf is wounded",
+            {"group_counts": [{"key": "wounded", "count": "6",
+                               "total": 7}]})
+
+    def test_queued_job_totals_malformed(self):
+        self.assertEqual(diary._queued_job_totals(["x"]),
+                         ({}, {}, 0))
+        self.assertEqual(diary._queued_job_totals(5), ({}, {}, 0))
+
+    def test_check_numbers_malformed(self):
+        diary._check_numbers("drink 30", {"summary": "x"})
+        diary._check_numbers(
+            "drink 30", {"summary": {"stocks_start": "x",
+                                     "stocks_end": "x"}})
+
+
 if __name__ == "__main__":
     unittest.main()

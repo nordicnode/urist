@@ -81,8 +81,8 @@ The live fort is S2, Mörulthad, an aquifer site in year 332: seven
 dwarves, a still built on the first day. S1 fell in year 1053: a human
 invasion and the reanimated dead killed all 20 of its dwarves. Its
 replacement, S3, fell the same day in year 677: the dead rose as
-zombies and overran the fort. Diary writing is paused, so no new diary
-entries are being added.
+zombies and overran the fort. The diary is written by the model each
+in-game day.
 
 The model has played a full in-game day end to end before (built a still,
 brewed drink that completed and raised drink stock). Trading, military,

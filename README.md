@@ -25,6 +25,9 @@ Pinned to **Dwarf Fortress 0.47.05** with **DFHack 0.47.05-r8**.
   is journaled with its reason and outcome.
 - **Decisions page** — every decision the loop makes, in plain English, at
   `GET /v1/decisions.html`.
+- **Spectator dashboard** — the fort at a glance (stocks, attention, events,
+  dwarfs) at `GET /v1/spectator.html`. Read-only snapshot page, refresh to
+  update.
 - **Wiki lookup** — the AI can ask the Dwarf Fortress wiki during a run.
 - **Embark** — seeded world generation to a verified fort
   (`scripts/embark.py`, `docs/EMBARK.md`).

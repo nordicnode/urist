@@ -59,6 +59,12 @@ Routes:
   threats first, then new arrivals, in plain words with position
   and class. Needs the daemon's poller (its diff record).
 * ``GET /v1/journal`` — daemon journal (decisions + events).
+* ``GET /v1/decisions``, ``GET /v1/decisions.html`` — the
+  filtered decision read API + the generated decisions page.
+* ``GET /v1/spectator.html`` — the generated spectator
+  dashboard (fort header, decisions, events, dwarfs): a static
+  snapshot page, refresh to update; it makes no live calls and
+  never touches the game.
 * ``GET /v1/goals``, ``POST /v1/goals``, ``GET /v1/goals/{id}``,
   ``POST /v1/goals/{id}/done``, ``DELETE /v1/goals/{id}``.
 * ``GET /v1/tasks``, ``GET /v1/tasks/{name}/plan``,

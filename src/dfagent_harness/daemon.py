@@ -798,6 +798,12 @@ class Daemon:
         # refresh — a tick that journalled nothing skips the render
         # (see _refresh_decisions_html).
         self._decisions_html_max_id: Optional[int] = None
+        # Spectator GUI phase 1: the (decision id, newest bus
+        # event seq) the spectator.html refresh last rendered.
+        # None until the first refresh — a tick with no new
+        # decision and no new event skips the render (see
+        # _refresh_spectator_html).
+        self._spectator_html_change_key: Optional[tuple] = None
         # Milestone 5: the State Store (world.db) — the world
         # model's system of record, alongside journal.db. One
         # Store per daemon; the HTTP server reuses it (daemon.store).
@@ -2129,6 +2135,10 @@ class Daemon:
         # timed span (the proof bar is tick_ms unchanged) and after
         # the tick's work, so a render failure can never kill it.
         self._refresh_decisions_html(state)
+        # Spectator GUI phase 1: regenerate spectator.html on
+        # the same post-tick, outside-the-timed-span terms — a
+        # render failure can never kill the tick.
+        self._refresh_spectator_html(state)
         # Leave the game running between ticks (VG-36c: extracted
         # to _unpause_at_tick_end — the dismiss-pending path needs
         # the same unpause so a marked screen's removal lands).
@@ -2158,6 +2168,43 @@ class Daemon:
             self._decisions_html_max_id = latest
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             print(f"dfh planner: decisions.html refresh failed: {exc}",
+                  flush=True)
+
+    def _refresh_spectator_html(self, state: dict[str, Any]) -> None:
+        """Regenerate spectator.html when a new decision or a new
+        bus event landed since the last refresh. The change check
+        is one indexed MAX(id) query plus a peek at the newest
+        bus event's seq, so a quiet tick costs ~nothing; the
+        render itself (one file write, data from the tick's
+        already-collected state) runs only when something
+        landed. Best-effort: a failure is printed, never raised
+        — the page is a view, not state, and the tick is already
+        done."""
+        try:
+            from .spectator import (collect_spectator_data,
+                                    render_spectator_html,
+                                    spectator_html_path)
+            latest = self.journal.latest_decision_id()
+            recent = getattr(self, "_recent_events", None) or []
+            newest = recent[-1] if recent else None
+            newest_seq = newest.get("seq") \
+                if isinstance(newest, dict) else None
+            if not isinstance(newest_seq, int):
+                newest_seq = len(recent)
+            key = (latest, newest_seq)
+            if key == self._spectator_html_change_key:
+                return
+            fort = (state.get("status") or {}).get("fort_name") or ""
+            data = collect_spectator_data(self, state)
+            render_spectator_html(
+                data, spectator_html_path(self.state_dir),
+                fort_name=fort)
+            # Recorded only after a successful render, so a failed
+            # render retries on the next tick instead of being
+            # skipped until a new decision or event lands.
+            self._spectator_html_change_key = key
+        except Exception as exc:  # noqa: BLE001 - never kill the tick
+            print(f"dfh planner: spectator.html refresh failed: {exc}",
                   flush=True)
 
     def _resolve_announcement_popup(self) -> bool:

@@ -157,6 +157,27 @@ def decisions_html(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: d
     handler.end_headers()
     handler.wfile.write(body)
 
+def spectator_html(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
+    # Serve the generated spectator.html as a page, same shape as
+    # decisions_html (spectator GUI phase 1). The file is
+    # regenerated after each planner tick that lands a decision or
+    # an event; a missing file means no tick has rendered it yet.
+    from ..daemon import default_state_dir
+    from ..spectator import spectator_html_path
+    state_dir = ctx.daemon.state_dir if ctx.daemon is not None \
+        else default_state_dir()
+    html_path = spectator_html_path(state_dir)
+    if not html_path.exists():
+        _error(handler, 404, "NOT_FOUND",
+               "no spectator page yet — the fort has not ticked")
+        return
+    body = html_path.read_bytes()
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/html; charset=utf-8")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
 def diary_html(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
     # Serve the generated diary.html as a page.
     from ..daemon import default_state_dir

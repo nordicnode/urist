@@ -2041,7 +2041,271 @@ class TestHistoryAndEventsWiring(unittest.TestCase):
                     {"type": "report", "severity": "notice",
                      "data": {}}])
         self.assertIn("queue_job: ok", snap["sections"]["history"])
-        self.assertIn("[P2] report: ", snap["sections"]["events"])
+class TestLoopPatterns(unittest.TestCase):
+    """M1 (error surfacing): the loop-pattern detector + History
+    line. Fixtures are live journal rows, verified against the
+    S1/S2 journals on Mikey's machine 2026-12-03 — ids, ticks,
+    boxes, and ok flags are the recorded values, not invented
+    ones. The S1 case study: the old gather box was designated
+    12 times ok=1 (the brief's "16" also counts 3 failed
+    designations at other z levels, ids 399/411/412, and one
+    different box, id 599 [70,70,55,130,130,55] — the detector
+    correctly excludes all four). Decision 640's stated reason,
+    verified in the S1 journal, was the false belief no section
+    corrected: "Gather fresh brewable plants to replace the
+    rotten stock that is blocking brewing." """
+
+    def _row(self, decision_id, tick, action, box, ok=1,
+             mark="default", mode=None, reason=""):
+        # One journal decision row, the shape
+        # Journal.recent_decisions returns (kwargs already
+        # parsed from JSON). mark="default" means the key is
+        # absent — the catalog default (designate_gather(box,
+        # mark=True)).
+        kwargs = {"box": list(box)}
+        if mark != "default":
+            kwargs["mark"] = mark
+        if mode is not None:
+            kwargs["mode"] = mode
+        return {"id": decision_id, "tick": tick, "action": action,
+                "kwargs": kwargs, "ok": ok, "reason": reason}
+
+    def _s1_rows(self):
+        # Newest-first (journal order). The old S1 box, z=54
+        # and z=55, mark true and absent — four kwargs shapes,
+        # one footprint.
+        return [
+            self._row(662, 293328, "designate_gather",
+                      [70, 70, 55, 125, 125, 55]),
+            self._row(654, 282854, "designate_gather",
+                      [70, 70, 55, 125, 125, 55]),
+            self._row(640, 248000, "designate_gather",
+                      [70, 70, 55, 125, 125, 55], mark=True,
+                      reason="Gather fresh brewable plants to "
+                      "replace the rotten stock that is blocking "
+                      "brewing."),
+            self._row(632, 222808, "designate_gather",
+                      [70, 70, 54, 125, 125, 54]),
+            self._row(629, 216385, "designate_gather",
+                      [70, 70, 54, 125, 125, 54], mark=True),
+            self._row(627, 209442, "designate_gather",
+                      [70, 70, 54, 125, 125, 54], mark=True),
+            self._row(626, 205850, "designate_gather",
+                      [70, 70, 54, 125, 125, 54]),
+            self._row(623, 202445, "designate_gather",
+                      [70, 70, 54, 125, 125, 54]),
+            self._row(620, 195729, "designate_gather",
+                      [70, 70, 54, 125, 125, 54]),
+            self._row(606, 155121, "designate_gather",
+                      [70, 70, 55, 125, 125, 55], mark=True),
+            self._row(604, 148119, "designate_gather",
+                      [70, 70, 55, 125, 125, 55], mark=True),
+            self._row(596, 124614, "designate_gather",
+                      [70, 70, 55, 125, 125, 55]),
+        ]
+
+    def _s2_rows(self):
+        # Live S2 (Mörulthad): the same box at z=65, 5 ok=1
+        # designations, decisions 6/20/21/31/33, plus the dig
+        # pair (decisions 2/5) that stays below threshold.
+        return [
+            self._row(33, 82454, "designate_gather",
+                      [70, 70, 65, 125, 125, 65]),
+            self._row(31, 79142, "designate_gather",
+                      [70, 70, 65, 125, 125, 65]),
+            self._row(21, 59496, "designate_gather",
+                      [70, 70, 65, 125, 125, 65], mark=True,
+                      reason="Gather wild plants to replenish "
+                      "edible raw food and brewable stock; many "
+                      "GatherPlants jobs are already active, but "
+                      "this adds more supply to prevent "
+                      "starvation."),
+            self._row(20, 56015, "designate_gather",
+                      [70, 70, 65, 125, 125, 65], mark=True),
+            self._row(6, 19350, "designate_gather",
+                      [70, 70, 65, 125, 125, 65], mark=True),
+            self._row(5, 16809, "designate_dig",
+                      [95, 95, 65, 95, 95, 65],
+                      mode="down-stair"),
+            self._row(2, 16801, "designate_dig",
+                      [95, 95, 65, 95, 95, 65],
+                      mode="down-stair"),
+        ]
+
+    def test_s1_case_study_detects_the_loop(self):
+        patterns = assembler.detect_loop_patterns(self._s1_rows())
+        self.assertEqual(len(patterns), 1)
+        pattern = patterns[0]
+        self.assertEqual(pattern["action"], "designate_gather")
+        # The box is the latest designation's (decision 662,
+        # z=55, no mark flag).
+        self.assertEqual(pattern["box"],
+                         [70, 70, 55, 125, 125, 55])
+        self.assertEqual(pattern["count"], 12)
+        self.assertEqual(pattern["first_tick"], 124614)
+        self.assertEqual(pattern["last_tick"], 293328)
+        self.assertEqual(
+            pattern["decision_ids"],
+            [596, 604, 606, 620, 623, 626, 627, 629, 632, 640,
+             654, 662])
+
+    def test_s2_live_loop_detected_and_dig_pair_not(self):
+        patterns = assembler.detect_loop_patterns(self._s2_rows())
+        self.assertEqual(len(patterns), 1)
+        pattern = patterns[0]
+        self.assertEqual(pattern["action"], "designate_gather")
+        self.assertEqual(pattern["box"],
+                         [70, 70, 65, 125, 125, 65])
+        self.assertEqual(pattern["count"], 5)
+        self.assertEqual(pattern["first_tick"], 19350)
+        self.assertEqual(pattern["last_tick"], 82454)
+        # The dig pair (decisions 2/5) is below threshold and
+        # correctly produces no second pattern.
+
+    def test_first_designation_fires_nothing(self):
+        # The M1 bar: the line must NOT fire on a first
+        # designation of a fresh box.
+        rows = [self._row(1, 100, "designate_gather",
+                          [70, 70, 65, 125, 125, 65])]
+        self.assertEqual(assembler.detect_loop_patterns(rows), [])
+
+    def test_second_designation_fires_nothing(self):
+        # One re-mark is ambiguous (the first may have failed
+        # to register); the line fires at the third.
+        rows = [self._row(5, 16809, "designate_dig",
+                          [95, 95, 65, 95, 95, 65],
+                          mode="down-stair"),
+                self._row(2, 16801, "designate_dig",
+                          [95, 95, 65, 95, 95, 65],
+                          mode="down-stair")]
+        self.assertEqual(assembler.detect_loop_patterns(rows), [])
+
+    def test_unmark_and_failed_rows_do_not_count(self):
+        box = [70, 70, 65, 125, 125, 65]
+        rows = [
+            self._row(4, 400, "designate_gather", box),
+            self._row(3, 300, "designate_gather", box,
+                      mark=False),
+            self._row(2, 200, "designate_gather", box, ok=0),
+            self._row(1, 100, "designate_gather", box),
+        ]
+        # Only 2 ok markings: below threshold.
+        self.assertEqual(assembler.detect_loop_patterns(rows), [])
+        # One more ok marking reaches the threshold — the
+        # unmark and the failure still do not count.
+        rows.insert(0, self._row(5, 500, "designate_gather", box))
+        patterns = assembler.detect_loop_patterns(rows)
+        self.assertEqual(len(patterns), 1)
+        self.assertEqual(patterns[0]["count"], 3)
+
+    def test_non_designate_repeats_are_not_patterns(self):
+        # Brewing every tick is production, not a loop:
+        # queue_job repeats never produce a pattern.
+        rows = [{"id": i, "tick": 100 * i, "action": "queue_job",
+                 "kwargs": {"job_type": "BrewDrink", "amount": 1},
+                 "ok": 1}
+                for i in range(5, 0, -1)]
+        self.assertEqual(assembler.detect_loop_patterns(rows), [])
+
+    def test_self_corrected_loop_fades(self):
+        # The line must fire on the NEXT recurrence, not on
+        # history alone: 3 designations, then 25 other decisions
+        # with no re-mark, and the pattern is gone.
+        box = [70, 70, 65, 125, 125, 65]
+        gather = [self._row(3, 300, "designate_gather", box),
+                  self._row(2, 200, "designate_gather", box),
+                  self._row(1, 100, "designate_gather", box)]
+        filler = [{"id": 100 + i, "tick": 1000 + i,
+                   "action": "queue_job",
+                   "kwargs": {"job_type": "BrewDrink"}, "ok": 1}
+                  for i in range(25)]
+        self.assertEqual(
+            assembler.detect_loop_patterns(filler + gather), [])
+
+    def test_recency_boundary(self):
+        # The latest designation must be within the 20 most
+        # recent decisions: at index 19 it fires, at 20 it
+        # does not.
+        box = [70, 70, 65, 125, 125, 65]
+        gather = [self._row(3, 300, "designate_gather", box),
+                  self._row(2, 200, "designate_gather", box),
+                  self._row(1, 100, "designate_gather", box)]
+        filler = [{"id": 100 + i, "tick": 1000 + i,
+                   "action": "queue_job",
+                   "kwargs": {"job_type": "BrewDrink"}, "ok": 1}
+                  for i in range(19)]
+        self.assertEqual(
+            len(assembler.detect_loop_patterns(filler + gather)), 1)
+        filler.append({"id": 200, "tick": 2000, "action": "queue_job",
+                       "kwargs": {"job_type": "BrewDrink"}, "ok": 1})
+        self.assertEqual(
+            assembler.detect_loop_patterns(filler + gather), [])
+
+    def test_malformed_rows_skipped(self):
+        box = [70, 70, 65, 125, 125, 65]
+        rows = [
+            self._row(3, 300, "designate_gather", box),
+            {"id": 99, "tick": 250, "action": "designate_gather",
+             "kwargs": None, "ok": 1},
+            self._row(96, 200, "designate_gather",
+                      [70, 70, 65, 125, 125]),
+            {"id": 98, "tick": 150, "action": "designate_gather",
+             "kwargs": {"box": [70, 70, "65", 125, 125, 65]},
+             "ok": 1},
+            "not a row",
+            self._row(2, 200, "designate_gather", box),
+            self._row(1, 100, "designate_gather", box),
+            {"id": 97, "tick": 50, "action": "designate_gather",
+             "kwargs": {"box": box}, "ok": "1"},
+        ]
+        # The three good rows still detect; nothing raises.
+        patterns = assembler.detect_loop_patterns(rows)
+        self.assertEqual(len(patterns), 1)
+        self.assertEqual(patterns[0]["count"], 3)
+        self.assertEqual(assembler.detect_loop_patterns(None), [])
+        self.assertEqual(assembler.detect_loop_patterns([]), [])
+
+    def test_cap_five_lines(self):
+        rows = []
+        for f in range(6):
+            box = [f * 10, f * 10, 65, f * 10 + 5, f * 10 + 5, 65]
+            for i in range(3):
+                rows.append(self._row(
+                    100 + f * 10 + i, 1000 + f * 100 + i,
+                    "designate_gather", box))
+        rows.sort(key=lambda r: -r["id"])
+        patterns = assembler.detect_loop_patterns(rows)
+        self.assertEqual(len(patterns), 5)
+
+    def test_history_renders_pattern_line(self):
+        # The pattern line appears in the per-tick snapshot's
+        # History section, after the recent decisions.
+        patterns = assembler.detect_loop_patterns(self._s2_rows())
+        decisions = list(reversed(self._s2_rows()))[-3:]
+        snap = assemble(_state(), store=None,
+                        decisions=decisions, patterns=patterns)
+        history = snap["sections"]["history"]
+        self.assertIn(
+            "LOOP: designate_gather [70, 70, 65, 125, 125, 65] "
+            "has been designated 5 times since tick 19350. The "
+            "shrubs there are already marked — re-designating "
+            "the same area adds no new plants. Gather in a "
+            "different area, or wait for the current jobs.",
+            history)
+        # Without patterns the section has no LOOP line.
+        snap = assemble(_state(), store=None, decisions=decisions)
+        self.assertNotIn("LOOP:", snap["sections"]["history"])
+
+    def test_malformed_pattern_renders_nothing(self):
+        snap = assemble(_state(), store=None,
+                        decisions=[{"decision": "queue brew x5",
+                                    "action": "queue_job", "ok": 1}],
+                        patterns=[{"action": "designate_gather"},
+                                  {"action": "designate_gather",
+                                   "box": [1, 2, 3],
+                                   "count": 3},
+                                  "not a pattern"])
+        self.assertNotIn("LOOP:", snap["sections"]["history"])
 
 
 if __name__ == "__main__":

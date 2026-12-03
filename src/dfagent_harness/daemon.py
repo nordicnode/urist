@@ -2881,7 +2881,9 @@ class Daemon:
         live play, step 2), never re-assembling — or None when
         the snapshot failed.
         """
-        from .assembler import assemble, sample_daily_days
+        from .assembler import (LOOP_PATTERN_WINDOW, assemble,
+                                detect_loop_patterns,
+                                sample_daily_days)
         areas = None
         survey_data = None
         surface_z = None
@@ -3008,6 +3010,22 @@ class Daemon:
                         _journal.recent_decisions(limit=3)))
                 except Exception:  # noqa: BLE001 - empty history
                     _decisions = None
+            # M1 (error surfacing): the loop-pattern detector
+            # reads a wider journal window than History's 3 rows
+            # (the S1 re-mark loop spanned 14+ designations) and
+            # the pattern lines ride the History section, so the
+            # live decider sees a repeated successful-but-futile
+            # designation. A fetch failure degrades to None (no
+            # pattern lines), never to a dead tick — the same
+            # contract as the history fetch above.
+            _patterns = None
+            if _journal is not None:
+                try:
+                    _patterns = detect_loop_patterns(
+                        _journal.recent_decisions(
+                            limit=LOOP_PATTERN_WINDOW))
+                except Exception:  # noqa: BLE001 - no patterns
+                    _patterns = None
             _recent = getattr(self, "_recent_events", None)
             _events = list(_recent) if _recent else None
             # Decider information (2026-12-02): the live snapshot
@@ -3040,6 +3058,7 @@ class Daemon:
                             sites=self._sites_cache,
                             dig_site=self._dig_site,
                             stuck=stuck,
+                            patterns=_patterns,
                             live=True)
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",

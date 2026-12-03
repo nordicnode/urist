@@ -60,6 +60,8 @@ __all__ = [
     "MAX_OTHER_BUILDINGS", "MAX_QUEUED_BUILDINGS",
     "MAX_BLOCKED_ENTRIES", "MAX_STUCK_TYPES",
     "MAX_STUCK_IDLE_NAMES",
+    "LOOP_PATTERN_THRESHOLD", "LOOP_PATTERN_WINDOW",
+    "LOOP_PATTERN_RECENCY", "MAX_LOOP_PATTERNS",
 ]
 
 # Token budgets (research doc §6).
@@ -120,6 +122,28 @@ MAX_STUCK_TYPES = 5
 # one line per type with churn, same shape as the by-type cap, so
 # the section cannot grow with the number of job types.
 MAX_ACCOUNTING_TYPES = 8
+# Error surfacing M1 (loop-pattern line): a successful-but-futile
+# designation repeated. Threshold 3: a single re-mark is ambiguous
+# (the first designation may have failed to register, or new
+# shrubs grew); at 3 the pattern is established. Grounded live:
+# the S1 old gather box [70,70,55,125,125,55] was designated 12
+# times ok=1 (decisions 596, 604, 606, 620, 623, 626, 627, 629,
+# 632, 640, 654, 662; the brief's "16" also counts 3 failed
+# designations at other z levels and one different box, which
+# the detector correctly excludes); the S2 same box at z=65
+# reached 5 ok=1 by decision 33 (6, 20, 21, 31, 33). The window
+# is the journal's recent decisions (the daemon fetches
+# LOOP_PATTERN_WINDOW rows); the recency bound keeps the line
+# live only while the loop is recurring — the latest designation
+# must be within the LOOP_PATTERN_RECENCY most recent decisions,
+# so a loop the model already broke out of fades instead of
+# nagging for a whole window (the observed re-mark gaps are at
+# most 14 decisions: S1 640 -> 654, S2 6 -> 20). One line per
+# repeated action, capped like MAX_STUCK_TYPES.
+LOOP_PATTERN_THRESHOLD = 3
+LOOP_PATTERN_WINDOW = 100
+LOOP_PATTERN_RECENCY = 20
+MAX_LOOP_PATTERNS = 5
 # Idle labor holders named per stuck type — the names are the
 # evidence the jobs are unreachable, not unstaffed; more than
 # three adds nothing.
@@ -1875,18 +1899,188 @@ def _decision_outcome(decision: dict[str, Any]) -> str:
     return "unknown"
 
 
-def _history(decisions: Optional[list[dict[str, Any]]]
-             ) -> tuple[str, str]:
+def detect_loop_patterns(
+        decisions: Optional[list[dict[str, Any]]]
+        ) -> list[dict[str, Any]]:
+    """Repeated successful-but-futile designations (M1, error
+    surfacing) in recent journal rows.
+
+    Pure logic over journal decision rows, newest-first (the
+    shape ``Journal.recent_decisions`` returns). Returns pattern
+    dicts, most-repeated first, capped at MAX_LOOP_PATTERNS:
+    {"action", "box", "count", "first_tick", "last_tick",
+    "decision_ids"}.
+
+    A pattern is one ``designate_*`` action marking the same x/y
+    footprint at least LOOP_PATTERN_THRESHOLD times with ok=1.
+    The grouping is the footprint (x0, y0, x1, y1), not the raw
+    kwargs: live, the same area was designated at adjacent z
+    levels (S1: z=54 and z=55) and with and without an explicit
+    ``mark`` flag (the catalog default is mark=True), so
+    raw-kwargs grouping splits one loop into four groups of
+    2-4. The dig mode rides the key (a down-stair and a channel
+    on one tile are different work). Only successful markings
+    count: a failed designation is already surfaced by the loop
+    detector / backoff, and an unmark (mark=False) is the
+    opposite action. The latest designation must be within the
+    LOOP_PATTERN_RECENCY most recent rows, so a loop the model
+    already broke out of fades instead of nagging for a whole
+    window. Malformed rows are skipped, never a raise — a bad
+    journal row must not kill the tick's snapshot.
+    """
     if not decisions:
-        return "Recent history: no decisions recorded yet.", "0"
-    rows = [d for d in decisions if isinstance(d, dict)]
-    if not rows:
+        return []
+    groups: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for idx, row in enumerate(decisions):
+        if not isinstance(row, dict):
+            continue
+        action = row.get("action")
+        if not isinstance(action, str) \
+                or not action.startswith("designate_"):
+            continue
+        kwargs = row.get("kwargs")
+        if not isinstance(kwargs, dict):
+            continue
+        # Only a marking counts: mark defaults True in the
+        # catalog (designate_gather(box, mark=True)), so a row
+        # without the flag is a mark; mark=False is an unmark.
+        if kwargs.get("mark", True) is not True:
+            continue
+        ok = row.get("ok")
+        if not (ok is True or ok == 1):
+            continue
+        box = kwargs.get("box")
+        if (not isinstance(box, (list, tuple)) or len(box) != 6
+                or any(not isinstance(v, int)
+                       or isinstance(v, bool) for v in box)):
+            continue
+        mode = kwargs.get("mode")
+        if mode is not None and not isinstance(mode, str):
+            continue
+        key = (action, box[0], box[1], box[3], box[4], mode)
+        tick = row.get("tick")
+        tick = (tick if isinstance(tick, int)
+                and not isinstance(tick, bool) else None)
+        row_id = row.get("id")
+        row_id = (row_id if isinstance(row_id, int)
+                  and not isinstance(row_id, bool) else None)
+        entry = groups.get(key)
+        if entry is None:
+            # Newest-first order: the first row seen for a group
+            # IS its latest designation, so the box and the
+            # recency index are set here and never updated.
+            entry = {"action": action,
+                     "box": [int(v) for v in box],
+                     "count": 0, "first_tick": tick,
+                     "last_tick": tick, "decision_ids": [],
+                     "_latest_idx": idx}
+            groups[key] = entry
+        entry["count"] += 1
+        if tick is not None:
+            if entry["first_tick"] is None \
+                    or tick < entry["first_tick"]:
+                entry["first_tick"] = tick
+            if entry["last_tick"] is None \
+                    or tick > entry["last_tick"]:
+                entry["last_tick"] = tick
+        if row_id is not None:
+            entry["decision_ids"].append(row_id)
+    patterns = []
+    for entry in groups.values():
+        if entry["count"] < LOOP_PATTERN_THRESHOLD:
+            continue
+        if entry["_latest_idx"] >= LOOP_PATTERN_RECENCY:
+            continue
+        entry["decision_ids"] = list(
+            reversed(entry["decision_ids"]))
+        del entry["_latest_idx"]
+        patterns.append(entry)
+    patterns.sort(key=lambda p: (-p["count"],
+                                 -(p["last_tick"] or 0)))
+    return patterns[:MAX_LOOP_PATTERNS]
+
+
+# Per-action guidance for a loop-pattern line: what the
+# re-designation cannot fix, and the correct thing, in the
+# model's own terms. The gather diagnostic (gather_box_diag)
+# is journal-only, not in the snapshot, so the line does not
+# point the model at it — a different area, or waiting, is
+# the advice the snapshot can support.
+_LOOP_PATTERN_GUIDANCE = {
+    "designate_gather": ("The shrubs there are already marked — "
+                         "re-designating the same area adds no new "
+                         "plants. Gather in a different area, or "
+                         "wait for the current jobs."),
+    "designate_chop": ("The trees there are already marked — "
+                       "re-designating the same area adds no new "
+                       "wood. Chop in a different area, or wait "
+                       "for the current jobs."),
+    "designate_dig": ("That site is already designated — "
+                      "re-designating it adds no new work. Dig a "
+                      "different site, or wait for the current "
+                      "jobs."),
+}
+
+
+def _loop_pattern_line(pattern: dict[str, Any]) -> str:
+    """One LOOP line for one detected pattern: what (the repeated
+    designation + count), why (the area is already marked — a
+    re-mark adds nothing), and the correct thing (a different
+    area, or wait). A malformed pattern renders as "" (skipped
+    by _history), never a raise."""
+    action = pattern.get("action")
+    box = pattern.get("box")
+    count = pattern.get("count")
+    if (not isinstance(action, str) or not action
+            or not isinstance(box, list) or len(box) != 6
+            or any(not isinstance(v, int)
+                   or isinstance(v, bool) for v in box)
+            or not isinstance(count, int)
+            or isinstance(count, bool) or count < 1):
+        return ""
+    first_tick = pattern.get("first_tick")
+    since = (f" since tick {first_tick}"
+             if isinstance(first_tick, int)
+             and not isinstance(first_tick, bool) else "")
+    guidance = _LOOP_PATTERN_GUIDANCE.get(
+        action,
+        "That area is already designated — re-designating it "
+        "adds no new work. Try a different area, or wait for "
+        "the current jobs.")
+    box_text = "[" + ", ".join(str(v) for v in box) + "]"
+    return (f"  LOOP: {action} {box_text} has been designated "
+            f"{count} times{since}. {guidance}")
+
+
+def _history(decisions: Optional[list[dict[str, Any]]],
+             patterns: Optional[list[dict[str, Any]]] = None
+             ) -> tuple[str, str]:
+    rows = ([d for d in decisions if isinstance(d, dict)]
+            if decisions else [])
+    if not rows and not patterns:
         return "Recent history: no decisions recorded yet.", "0"
     lines = ["Recent decisions (did they work?):"]
     for d in rows[-MAX_HISTORY:]:
         lines.append(f"  - {_decision_summary(d)}: "
                      f"{_decision_outcome(d)}")
-    return "\n".join(lines), f"{len(decisions)} decisions"
+    # M1 (error surfacing): the loop-pattern lines ride the
+    # History section — the pattern IS cross-tick history, a
+    # summary over the recent decisions the three rows above
+    # cannot show (the S1 re-mark loop spanned 14+ designations
+    # while History holds 3). One line per repeated action,
+    # capped at MAX_LOOP_PATTERNS; the lines are diffed with the
+    # section, so a settled pattern renders as "unchanged" until
+    # the next re-mark. The patterns render even when the
+    # three-row fetch failed — they come from a separate,
+    # wider journal fetch.
+    if patterns:
+        for pattern in patterns:
+            if isinstance(pattern, dict):
+                line = _loop_pattern_line(pattern)
+                if line:
+                    lines.append(line)
+    return "\n".join(lines), \
+        f"{len(decisions) if decisions else 0} decisions"
 
 
 def _has_workshop(state: dict[str, Any], subtype: str) -> bool:
@@ -2238,6 +2432,7 @@ def assemble(state: dict[str, Any],
              dig_site: Optional[dict[str, Any]] = None,
              blocked: Optional[list[dict[str, Any]]] = None,
              stuck: Optional[list[dict[str, Any]]] = None,
+             patterns: Optional[list[dict[str, Any]]] = None,
              live: bool = False,
              accountant: Optional[TokenAccountant] = None,
              accounting_consume: bool = True
@@ -2280,6 +2475,12 @@ def assemble(state: dict[str, Any],
     groups them by type with count, oldest age, cause, and
     the idle labor that could work them, so the model stops
     re-designating an area whose jobs are unreachable.
+    ``patterns`` is the M1 loop-pattern list
+    (detect_loop_patterns over the journal's recent decisions,
+    the previous tick's — the same convention as History): the
+    pattern lines ride the History section, so the model sees
+    a repeated successful-but-futile designation instead of
+    re-running it.
     ``live`` is the live-loop variant:
     the suggestion names catalog actions instead of composed
     tasks and never names a query (G6) — the M1 driver keeps
@@ -2337,7 +2538,7 @@ def assemble(state: dict[str, Any],
     reports_text, reports_short = _reports(state)
     areas_text, areas_short = _areas(areas, survey)
     events_text, events_short = _events(events)
-    history_text, history_short = _history(decisions)
+    history_text, history_short = _history(decisions, patterns)
     # Placement (verified free + reachable sites, compact): a few
     # named options per kind with what makes each one good — not a
     # dump of every free tile. The full detail lives behind

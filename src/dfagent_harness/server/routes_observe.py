@@ -252,6 +252,7 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
         trading_cache = None
         decisions = None
         events = None
+        patterns = None
         if ctx.daemon is not None:
             trading_cache = getattr(ctx.daemon, "_trading_cache",
                                     None)
@@ -273,6 +274,18 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
                         journal.recent_decisions(limit=3)))
                 except Exception:  # noqa: BLE001 - empty history
                     decisions = None
+                # M1 (error surfacing): the same loop-pattern
+                # lines the live decider gets — a wider journal
+                # window than History's 3 rows, detected the
+                # same way, so the HTTP snapshot and the tick
+                # snapshot agree. A fetch failure leaves no
+                # pattern lines, never a failed route.
+                try:
+                    patterns = assembler.detect_loop_patterns(
+                        journal.recent_decisions(
+                            limit=assembler.LOOP_PATTERN_WINDOW))
+                except Exception:  # noqa: BLE001 - no patterns
+                    patterns = None
             recent = getattr(ctx.daemon, "_recent_events", None)
             events = list(recent) if recent else None
         snap = assembler.assemble(
@@ -283,6 +296,7 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             ghosts=ghosts, trading=trading_cache,
             decisions=decisions, events=events,
             deferred=deferred, blocked=blocked, stuck=stuck,
+            patterns=patterns,
             # M7: a peek, not the decider's snapshot — render the
             # accounting delta without marking it rendered, or a
             # read here would eat the live decider's line.

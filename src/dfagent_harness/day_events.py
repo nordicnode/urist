@@ -84,7 +84,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .clock import absolute_tick
+from .clock import TICKS_PER_DAY, TICKS_PER_YEAR, absolute_tick, year_tick_of
 from .death_backfill import RefutedDeath, refuting_sample_tick
 
 # Jobs a dwarf does every day without it being news. Counted with
@@ -491,6 +491,134 @@ def read_workshop_map(run_logs_dir):
     return out
 
 
+# Birth re-dating (334-01-07/08, S2): a birth is first OBSERVED
+# days after it happened — the sampler back-dates the observation
+# to the missed day's end (the baby's first sample is stamped at
+# the end of day 7) while the bus stamps the live detection tick
+# (day 8) — so the same birth lands in two days' feeds: the
+# per-dwarf diff dates it to day 7, the citizen_new arrival and
+# the birth report to day 8. The Store's first sample dates the
+# birth; the bus tick dates only the detection.
+_BIRTH_REDATE_MAX_LAG = 8 * TICKS_PER_DAY  # 9600 ticks: the
+# sampler's catch-up window (MAX_CATCHUP_DAYS = 7, assembler.py)
+# plus a day — the longest legitimate lag between a birth and
+# its first observation. A longer lag means the resolved child
+# is an older sibling (the newborn was never sampled), not the
+# baby this report is about.
+
+
+def _first_sample_year_tick(store: Any, year: int,
+                            uid: Any) -> int | None:
+    """Year-local tick of the unit's first same-year Store
+    sample, or None. Fail-open: no Store, a non-int uid, no
+    history, no same-year sample, or any Store failure returns
+    None and the caller keeps the event's own tick. Same-year
+    only — unit ids collide across forts/worlds, so a sample
+    from another year must not date this year's birth."""
+    if store is None or not isinstance(uid, int) \
+            or isinstance(uid, bool):
+        return None
+    try:
+        hist = store.unit_history(uid)
+    except Exception:  # noqa: BLE001 - a broken Store must not fail the feed
+        return None
+    first: int | None = None
+    for s in hist or []:
+        if not isinstance(s, dict):
+            continue
+        t = s.get("tick")
+        if not isinstance(t, int) or isinstance(t, bool):
+            continue
+        if t // TICKS_PER_YEAR != year:
+            continue
+        yt = year_tick_of(t)
+        if first is None or yt < first:
+            first = yt
+    return first
+
+
+def _attributed_day_start(tick: int,
+                          first_sample_yt: int | None) -> int | None:
+    """The day-start tick an event belongs to, from its
+    detection tick and its first Store sample: the earlier of
+    the two days. None when there is no first sample — fail-open,
+    the caller keeps the tick day. A genuine arrival (first
+    sample on its detection day) is unchanged; a late-sampled
+    arrival keeps its detection day via the min."""
+    if first_sample_yt is None:
+        return None
+    return min(tick, first_sample_yt) // TICKS_PER_DAY * TICKS_PER_DAY
+
+
+def _birth_report_baby_first_sample(
+        store: Any, year: int, names: dict[int, str] | None,
+        day_end: int, report_tick: int, text: str) -> int | None:
+    """Year-local tick of the first Store sample of the baby a
+    birth report is about, or None to keep the report's own
+    tick day. The mother is the name before the first ", "
+    ("Bëmbul Ustuthvúsh, Fish Cleaner has given birth to a
+    girl."); the baby is her youngest in-fort child — the one
+    first sampled latest — in her latest sample at or before
+    the day end that carries relations. Fail-open at every step:
+    no Store, no birth phrasing, an unresolvable or ambiguous
+    mother name (animals are not citizens, so their births
+    never resolve), no relations, or no child — all keep the
+    tick day. The gap bound is the guard for a same-day
+    birth+death: the newborn was never sampled, so the youngest
+    resolved child is an older sibling, whose first sample is
+    far before the report — outside the legitimate lag, so the
+    re-date is refused. Twins re-date through the youngest twin
+    (same day, same first sample) — correct."""
+    if store is None or " has given birth to " not in text:
+        return None
+    mother_name = text.partition(", ")[0].strip()
+    if not mother_name:
+        return None
+    uids = [uid for uid, nm in (names or {}).items()
+            if nm == mother_name]
+    if len(uids) != 1:
+        return None
+    try:
+        hist = store.unit_history(uids[0])
+    except Exception:  # noqa: BLE001 - a broken Store must not fail the feed
+        return None
+    day_end_abs = year * TICKS_PER_YEAR + day_end
+    latest: dict[str, Any] | None = None
+    latest_tick = -1
+    for s in hist or []:
+        if not isinstance(s, dict):
+            continue
+        t = s.get("tick")
+        if not isinstance(t, int) or isinstance(t, bool):
+            continue
+        if t > day_end_abs:
+            continue
+        rels = s.get("relations")
+        if not isinstance(rels, list) or not rels:
+            continue
+        if t > latest_tick:
+            latest = s
+            latest_tick = t
+    if latest is None:
+        return None
+    youngest_first: int | None = None
+    for r in latest.get("relations") or []:
+        if not isinstance(r, dict):
+            continue
+        if r.get("type") != "child" or not r.get("in_fort"):
+            continue
+        cuid = r.get("unit_id")
+        first = _first_sample_year_tick(store, year, cuid)
+        if first is not None and (youngest_first is None
+                                  or first > youngest_first):
+            youngest_first = first
+    if youngest_first is None:
+        return None
+    if not 0 <= report_tick - youngest_first <= _BIRTH_REDATE_MAX_LAG:
+        return None
+    return youngest_first
+
+
 def read_day_events(events_path: str | Path | None,
                     year: int, day_start_tick: int,
                     names: dict[int, str] | None = None,
@@ -670,18 +798,46 @@ def read_day_events(events_path: str | Path | None,
         tick = e.get("tick")
         if not isinstance(tick, int):
             continue
-        if e.get("type") == "citizen_new":
-            uid = (e.get("data") or {}).get("unit_id")
+        etype = e.get("type") or ""
+        data = e.get("data")
+        if not isinstance(data, dict):
+            data = {}
+        if etype == "citizen_new":
+            uid = data.get("unit_id")
             if isinstance(uid, int):
                 new_sightings.append((uid, tick))
-        if tick > day_end:
+        # The day the event belongs to: the tick day, except a
+        # birth's detection is re-dated to the baby's first Store
+        # sample — the sampler back-dates the observation to the
+        # missed day's end while the bus stamps the live
+        # detection tick, so the same birth would otherwise land
+        # in two days' feeds (334-01-07/08, S2: Kib Logemabras).
+        # new_sightings above keeps the raw tick: the
+        # gone/reload logic is about sightings, not attribution.
+        # Coverage in_day (above) stays tick-based — diagnostic
+        # only — so a re-dated event and the coverage count can
+        # disagree by one; that is the known inconsistency.
+        in_day = day_start_tick <= tick <= day_end
+        if etype == "citizen_new":
+            attributed = _attributed_day_start(
+                tick, _first_sample_year_tick(
+                    store, year, data.get("unit_id")))
+            if attributed is not None:
+                in_day = attributed == day_start_tick
+        elif etype == "report":
+            raw_text = data.get("text")
+            text = raw_text.strip() if isinstance(raw_text, str) else ""
+            if " has given birth to " in text:
+                attributed = _attributed_day_start(
+                    tick, _birth_report_baby_first_sample(
+                        store, year, names, day_end, tick, text))
+                if attributed is not None:
+                    in_day = attributed == day_start_tick
+        if not in_day:
             continue
-        if tick < day_start_tick:
-            continue
-        etype = e.get("type") or ""
-        data = e.get("data") or {}
         if etype == "report":
-            text = (data.get("text") or "").strip()
+            raw_text = data.get("text")
+            text = raw_text.strip() if isinstance(raw_text, str) else ""
             if not text:
                 continue
             if _is_weather(text):
@@ -705,7 +861,8 @@ def read_day_events(events_path: str | Path | None,
                 "tick": tick,
             })
         elif etype == "job_cancelled":
-            text = (data.get("text") or "").strip()
+            raw_text = data.get("text")
+            text = raw_text.strip() if isinstance(raw_text, str) else ""
             # "Lòr Mebzuthkin, expedition leader cancels Construct
             # Building: Needs " — name and job are in the text, the
             # reason is truncated, so only name + job are kept.
@@ -876,9 +1033,20 @@ def read_day_events(events_path: str | Path | None,
     # drainer did not) is added, dated by its earliest
     # observation. Weather is kept apart, as with bus reports.
     for r in raw_reports:
-        if not (day_start_tick <= r["tick"] <= day_end):
-            continue
+        rtick = r["tick"]
         text = r["text"]
+        in_day = day_start_tick <= rtick <= day_end
+        if " has given birth to " in text:
+            # Same re-date as the bus reports above: the watch
+            # log's tick is an observation tick, so a birth it
+            # saw late belongs to the baby's first-sample day.
+            attributed = _attributed_day_start(
+                rtick, _birth_report_baby_first_sample(
+                    store, year, names, day_end, rtick, text))
+            if attributed is not None:
+                in_day = attributed == day_start_tick
+        if not in_day:
+            continue
         if _is_weather(text):
             if text not in result["weather"]:
                 result["weather"].append(text)

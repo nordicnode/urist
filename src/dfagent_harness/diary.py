@@ -543,6 +543,75 @@ def ledger_stocks(body: str) -> tuple[dict[str, Any], dict[str, Any]]:
     return start, end
 
 
+def _last_published_moves(state_dir: str | Path | None,
+                          today: str) -> dict[str, tuple[int, int]]:
+    """The most recent move the diary already published, per
+    metric: {metric: (start, end)} from the latest entry BEFORE
+    today whose ledger for that metric is non-flat (start !=
+    end). Entries for today or later are a different playthrough
+    of the same day (same exclusion as the feed's recent
+    entries) and never count; a flat ledger carries no move, so
+    the scan keeps going back until a move is found (a duplicate
+    chain — three days with the same computed ledger — is still
+    caught). {} when there is no state dir, no diary, no earlier
+    entry, or no earlier move — fail-open, so a fresh diary or a
+    hermetic test feed gets no flattening."""
+    if not state_dir or not today:
+        return {}
+    md = diary_md_path(state_dir)
+    if not md.exists():
+        return {}
+    moves: dict[str, tuple[int, int]] = {}
+    for e in reversed(parse_entries(md.read_text())):
+        if not e["date"] or e["date"] >= today:
+            continue
+        start, end = ledger_stocks(e["body"])
+        for metric, s in start.items():
+            if metric in moves:
+                continue
+            en = end.get(metric)
+            if isinstance(s, int) and isinstance(en, int) and s != en:
+                moves[metric] = (s, en)
+        if len(moves) == 5:
+            break
+    return moves
+
+
+def _flatten_duplicate_ledger(
+        summary: dict[str, Any],
+        prev_published: dict[str, tuple[int, int]]) -> None:
+    """Flatten a finished summary's ledger against the most
+    recent move the diary already published: when a day's
+    computed ledger repeats that move exactly, the day
+    contributed no new value — the move was already told — so
+    the day is flat (start := end), per metric. A flat ledger
+    is untouched, and a ledger that differs from the published
+    move is untouched. The first telling keeps the move: a day
+    with no earlier published move is never flattened. Applied
+    by build_diary_feed and the rebuild, on the finished
+    summary (after every stock merge), never inside
+    build_daily_summary — the rebuild merges the old entry's
+    ledger and the run snapshots over the trend, and the
+    flatten compares what the entry will actually say."""
+    if not prev_published:
+        return
+    starts = summary.get("stocks_start") or {}
+    ends = summary.get("stocks_end") or {}
+    for metric, (ps, pe) in prev_published.items():
+        s = starts.get(metric)
+        en = ends.get(metric)
+        # Numbers, not bools: the live trend samples are floats
+        # (22.0) while the ledger parses back as ints (22) —
+        # 22.0 == 22, but isinstance(22.0, int) is False, so the
+        # guard takes either and the equality does the matching.
+        if (isinstance(s, (int, float))
+                and isinstance(en, (int, float))
+                and not isinstance(s, bool)
+                and not isinstance(en, bool)
+                and s == ps and en == pe and s != en):
+            starts[metric] = en
+
+
 # ----------------------------------------------------------------------
 # Daily summary: the recorded facts for one in-game day.
 # ----------------------------------------------------------------------
@@ -635,6 +704,19 @@ def build_daily_summary(store: Any, journal: Any,
     # year-local, so each sample tick is reduced modulo the year
     # for the bound comparisons (ordering between samples stays
     # on the raw absolute ticks).
+    # The two bounds are a day apart, so the ledger spans two
+    # days' samples and a move first observed in the gap is
+    # reported on both days — 334-01-08 and 01-09 both read Drink
+    # 22 -> 15 / Food 46 -> 42, while the trends prove 01-09 was
+    # flat (15 -> 15 / 42 -> 42). No sample-only bound rule can
+    # date a move inside an observation gap — the gap spans days
+    # — so the duplicate is suppressed against the diary's own
+    # published record instead: _flatten_duplicate_ledger
+    # (applied by build_diary_feed and the rebuild, on the
+    # finished summary) flattens a day whose ledger repeats the
+    # most recent move the diary already published. The
+    # first telling keeps the move: 01-07's 28 -> 22 stands
+    # because 01-06 was never written.
     for metric in ("drink", "food", "wood", "stone", "population"):
         pts = store.trend_samples(metric)
         start = None
@@ -666,12 +748,23 @@ def build_daily_summary(store: Any, journal: Any,
             summary["stocks_end"][metric] = end[1]
     # Deaths in the day, with the Store's diagnosis attached.
     # LP-14 form M: the Store tick is absolute; reduce it modulo
-    # the year against the year-local day bounds.
+    # the year against the year-local day bounds. The deaths table
+    # is shared across forts and years (the S2 Store holds deaths
+    # from years 125-1053), so the year_tick window alone mixes
+    # other years' deaths into this year's diary — 334-01-07
+    # carried 4 deaths, 01-08 10, 01-09 4, all from years 239-243
+    # and none from 334. The Journal decisions just below already
+    # filter by year; deaths filter the same way, on the absolute
+    # tick's year.
     for death in store.deaths():
         if not isinstance(death, dict):
             continue
         tick = death.get("tick")
-        if isinstance(tick, int) and first <= year_tick_of(tick) <= last:
+        if not isinstance(tick, int):
+            continue
+        if isinstance(tick, bool) or tick // TICKS_PER_YEAR != year:
+            continue
+        if first <= year_tick_of(tick) <= last:
             summary["deaths"].append({
                 "tick": tick, "unit_id": death.get("unit_id"),
                 "cause": death.get("cause"),
@@ -1981,6 +2074,15 @@ def build_diary_feed(store: Any, journal: Any,
     change, or named in a death) lead."""
     summary = build_daily_summary(store, journal, day_start_tick,
                                   fort_name, year)
+    # Day-window re-reporting (334-01-09, S2): the trend ledger
+    # spans two days' samples, so a move first observed in the
+    # gap is reported on both days. Flatten it against the most
+    # recent move the diary already published — the day is flat
+    # when its ledger repeats that move. The first telling keeps
+    # the move (no earlier published move, no flatten).
+    _flatten_duplicate_ledger(
+        summary,
+        _last_published_moves(state_dir, summary.get("date") or ""))
     first, last = day_range(day_start_tick)
     # LP-8: the feed is built from the living. A dwarf dead at or
     # before this day's end is excluded from every per-dwarf

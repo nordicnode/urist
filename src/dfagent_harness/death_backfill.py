@@ -347,7 +347,7 @@ def missing_deaths(
 
 def record_missing_deaths(
         store: "Store", journal_path: Path | str,
-        reports: Optional[list[str]] = None,
+        reports: Optional[list[Any]] = None,
         journal: object = None,
         refuted: Optional[list[RefutedDeath]] = None
         ) -> list[JournalDeath]:

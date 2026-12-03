@@ -137,9 +137,26 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+def _report_text(entry: Any) -> Optional[str]:
+    """One report entry as text, or None when it carries none.
+
+    The collect's announcements are structured dicts
+    (``{"text", "year", "time", "pos", ...}`` from reports.lua),
+    not plain strings — and a dict without a usable ``text``
+    field, or any other malformed entry, carries no death
+    signal. Fail-open: never raise on a malformed entry.
+    """
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        text = entry.get("text")
+        return text if isinstance(text, str) and text else None
+    return None
+
+
 def diagnose_death(unit_id: int,
                    history: list[dict[str, Any]],
-                   reports: Optional[list[str]] = None
+                   reports: Optional[list[Any]] = None
                    ) -> tuple[str, str]:
     """Diagnose why a citizen died, from its history + the reports.
 
@@ -148,6 +165,11 @@ def diagnose_death(unit_id: int,
     the drink threshold died of thirst; one with untreated wounds
     died of its wounds. Returns (cause, history_ref) where
     history_ref is the tick of the last sample used.
+
+    ``reports`` is the collect's announcements list: structured
+    dicts (``{"text", "year", "time", ...}``), not plain strings.
+    A dict contributes its ``"text"`` field; a malformed entry
+    is skipped, never fatal.
     """
     if not history:
         return ("unknown — no history recorded for this dwarf", "")
@@ -180,7 +202,16 @@ def diagnose_death(unit_id: int,
         return (f"died while exhausted (sleepiness {sleepiness}, "
                 f"sleeps at 50,000)", ref)
     # No need at threshold and no wounds: look at the reports.
-    for line in (reports or []):
+    # The reports are the collect's announcements: structured
+    # dicts, not plain strings — calling .lower() on an entry
+    # killed 8 planner ticks (2026-12-02, daemon_error ids 2026,
+    # 2027, 2193, 2194, 2221, 2222, 2226, 2255). A dict
+    # contributes its "text" field; a malformed entry is skipped,
+    # never fatal.
+    for entry in (reports or []):
+        line = _report_text(entry)
+        if line is None:
+            continue
         low = line.lower()
         if "died" in low or "dead" in low:
             return (f"unknown cause — last report: {line[:120]}", ref)

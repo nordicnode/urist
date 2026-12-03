@@ -55,23 +55,22 @@ intervention. That last part is the goal, and it is not done yet.
 
 ## Status
 
-The model is playing a live fort, S1, right now. It decides every tick;
-the rule engine is only the fallback. The live model is DeepSeek V4
-Flash through FreeInference, falling back to Free Pi DeepSeek V4.1 Flash.
+The model plays a live fort: it decides every tick; the rule engine is
+only the fallback. The live model is DeepSeek V4 Flash through
+FreeInference, falling back to Free Pi DeepSeek V4.1 Flash.
 
-S1 is in year 1053 with 1 of its 20 dwarves still alive after a human
-invasion; two hostile humans are still on the map. Drink is
-low (27 units) and there are no brewable plants left; the last dwarf is
-engraving memorial slabs for the three haunting ghosts. Diary writing is
-paused, so no new diary entries are being added.
+No fort is live right now. S1 fell in year 1053: a human invasion and
+the reanimated dead killed all 20 of its dwarves. Its replacement, S3,
+fell the same day in year 677: the dead rose as zombies and overran the
+fort. Diary writing is paused, so no new diary entries are being added.
 
 The model has played a full in-game day end to end before (built a still,
 brewed drink that completed and raised drink stock). Trading, military,
 traps, and fortress history are written but not yet proven live.
 
-## The live fort
+## S1, the first live fort
 
-![The live fort: Dwarf Fortress running under the harness, year 1053, with an announcement up](docs/live-fort.png)
+![S1 in fortress mode: Dwarf Fortress running under the harness, year 1053, with an announcement up](docs/live-fort.png)
 
 ## The model at work
 

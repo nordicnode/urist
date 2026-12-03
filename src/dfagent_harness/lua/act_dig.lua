@@ -51,12 +51,22 @@ local ok, err = pcall(function()
   if mode ~= 'clear' then
     local want = allowed[mode] or {}
     local bad = dfh_arr()
+    local unallocated_n = 0
     for x = PARAMS.x0, PARAMS.x1 do
       for y = PARAMS.y0, PARAMS.y1 do
         local b = dfhack.maps.getTileBlock(x, y, PARAMS.z0)
-        local tt = b.tiletype[x % 16][y % 16]
-        local shape = tostring(df.tiletype_shape[df.tiletype.attrs[tt].shape])
+        -- Unallocated block: no tile exists to check, so the
+        -- shape is unknown — refuse with a named bad tile
+        -- instead of erroring the whole action (live S1 755/756).
+        local shape = 'unallocated'
+        if b ~= nil then
+          local tt = b.tiletype[x % 16][y % 16]
+          shape = tostring(df.tiletype_shape[df.tiletype.attrs[tt].shape])
+        end
         if not want[shape] then
+          if shape == 'unallocated' then
+            unallocated_n = unallocated_n + 1
+          end
           if #bad < 10 then bad[#bad+1] = dfh_arr({x, y, shape}) end
         end
       end
@@ -64,28 +74,36 @@ local ok, err = pcall(function()
     if #bad > 0 then
       result = {ok = false, action = 'dig', kind = 'precondition',
         error = 'not all tiles are a valid shape for ' .. mode,
-        bad_tiles = bad}
+        bad_tiles = bad, unallocated_count = unallocated_n}
       return
     end
   end
-  local set_n, cleared_n = 0, 0
+  local set_n, cleared_n, skipped_unallocated = 0, 0, 0
   for x = PARAMS.x0, PARAMS.x1 do
     for y = PARAMS.y0, PARAMS.y1 do
       local b = dfhack.maps.getTileBlock(x, y, PARAMS.z0)
-      local d = b.designation[x % 16][y % 16]
-      if mode == 'clear' then
-        if d.dig ~= 0 then cleared_n = cleared_n + 1 end
-        d.dig = df.tile_dig_designation.No
-        b.flags.designated = true
+      if b == nil then
+        -- Unallocated block: nothing to set or clear. Reached
+        -- only on 'clear' — set modes refuse nil blocks in the
+        -- precondition above. Count it so the result stays honest.
+        skipped_unallocated = skipped_unallocated + 1
       else
-        d.dig = dig_val
-        b.flags.designated = true
-        set_n = set_n + 1
+        local d = b.designation[x % 16][y % 16]
+        if mode == 'clear' then
+          if d.dig ~= 0 then cleared_n = cleared_n + 1 end
+          d.dig = df.tile_dig_designation.No
+          b.flags.designated = true
+        else
+          d.dig = dig_val
+          b.flags.designated = true
+          set_n = set_n + 1
+        end
       end
     end
   end
   result = {ok = true, action = 'dig', mode = mode,
-    set = set_n, cleared = cleared_n}
+    set = set_n, cleared = cleared_n,
+    skipped_unallocated = skipped_unallocated}
 end)
 if not ok then
   result = {ok = false, action = 'dig', error = tostring(err)}

@@ -729,6 +729,56 @@ def _check_box(client: DFHackClient, box: tuple[int, ...],
 
 # -- actions ----------------------------------------------------------------
 
+def _name_dig_readback_error(error: object) -> str:
+    """Name the cause of a dig read-back failure.
+
+    Inside probe_dig.lua the only nil-index is the map block itself,
+    so a Lua nil-index error there means the box covers map blocks
+    the game never allocated (deep, unrevealed tiles have no tile
+    block to read — the live S1 failure, decisions 755/756). Say
+    that instead of leaking the Lua line number as the whole story.
+    """
+    text = str(error or "")
+    if "attempt to index a nil value" in text:
+        return ("dig read-back failed: the box covers map blocks "
+                "the game never allocated (deep, unrevealed tiles "
+                "have no tile block to read) — narrow the box to "
+                "allocated ground")
+    return f"dig read-back failed: {text}"
+
+
+def _name_dig_act_error(out: dict[str, Any]) -> str:
+    """Name the cause of a failed dig write.
+
+    act_dig.lua refuses a box with unallocated tiles as a shape
+    precondition, listing them as bad tiles with shape
+    'unallocated' — but _helper_or_fail drops bad_tiles, so the
+    model would only see "not all tiles are a valid shape" and
+    retry the same box forever (the S1 loop). Name the
+    unallocated tiles here. Malformed bad_tiles (not a list, or
+    entries that are not [x, y, shape]) is ignored, never a crash:
+    the raw error still reads.
+    """
+    error = out.get("error") or f"act_dig.lua failed: {out!r:.200}"
+    bad = out.get("bad_tiles")
+    if not isinstance(bad, list):
+        return error
+    unalloc = [t for t in bad
+               if isinstance(t, (list, tuple)) and len(t) >= 3
+               and t[2] == "unallocated"]
+    if not unalloc:
+        return error
+    # bad_tiles is capped at 10 by the helper; unallocated_count
+    # (when present) is the true total — never under-report it.
+    total = out.get("unallocated_count")
+    if type(total) is not int or total < len(unalloc):
+        total = len(unalloc)
+    shown = ", ".join(f"{t[0]},{t[1]}" for t in unalloc[:3])
+    return (f"{error} — {total} tile(s) in the box are "
+            f"unallocated map blocks (no tile exists there to "
+            f"designate), e.g. {shown}")
+
+
 def designate_dig(client: DFHackClient, box: tuple[int, ...],
                   mode: str = "dig",
                   timeout: float = 30.0) -> ActionResult:
@@ -752,9 +802,23 @@ def designate_dig(client: DFHackClient, box: tuple[int, ...],
     before = _run_helper(client, "probe_dig.lua", params, timeout=timeout)
     if not before.get("ok", False):
         raise _Fail("transport",
-                    f"dig read-back failed: {before.get('error')}")
+                    _name_dig_readback_error(before.get("error")))
     area = (box[3] - box[0] + 1) * (box[4] - box[1] + 1)
-    out = _helper_or_fail(client, "act_dig.lua", params, timeout=timeout)
+    # Not _helper_or_fail: the act's bad_tiles must reach the
+    # reason (see _name_dig_act_error), and _helper_or_fail drops
+    # them. Kind handling mirrors it (precondition vs verification).
+    out = _run_helper(client, "act_dig.lua", params, timeout=timeout)
+    if not out.get("ok", False):
+        kind = out.get("kind") or "verification"
+        if kind not in ("precondition", "verification"):
+            kind = "verification"
+        # Mirror _helper_or_fail: a refusal over an unknown input
+        # name is a precondition, not a failed effect.
+        error = out.get("error") or ""
+        if kind == "verification" and isinstance(error, str) \
+                and error.startswith("unknown "):
+            kind = "precondition"
+        raise _Fail(kind, _name_dig_act_error(out))
     if mode != "clear":
         # The game only acts on the designation once its process_dig
         # flag is set (see _flag_process_dig); set it now so the Dig
@@ -764,7 +828,7 @@ def designate_dig(client: DFHackClient, box: tuple[int, ...],
     after = _run_helper(client, "probe_dig.lua", params, timeout=timeout)
     if not after.get("ok", False):
         raise _Fail("transport",
-                    f"dig read-back failed: {after.get('error')}")
+                    _name_dig_readback_error(after.get("error")))
     took_ms = round((time.monotonic() - started) * 1000)
     if mode == "clear":
         good = after["dig_total"] == 0
@@ -776,6 +840,7 @@ def designate_dig(client: DFHackClient, box: tuple[int, ...],
                 and by_type.get(mode_lua, 0) == area)
         want = f"{area} tiles designated {mode_lua}"
     if not good:
+        unallocated = after.get("unallocated") or 0
         return ActionResult(
             ok=False, action="designate_dig",
             before={"dig_total": before["dig_total"]},
@@ -786,7 +851,10 @@ def designate_dig(client: DFHackClient, box: tuple[int, ...],
                     f"in the rect"),
             error_kind="verification", took_ms=took_ms,
             detail={"box": list(box), "mode": mode,
-                    "set": out.get("set"), "cleared": out.get("cleared")})
+                    "set": out.get("set"), "cleared": out.get("cleared"),
+                    "unallocated": unallocated,
+                    "skipped_unallocated":
+                        out.get("skipped_unallocated", 0)})
     return ActionResult(
         ok=True, action="designate_dig",
         before={"dig_total": before["dig_total"]},
@@ -798,7 +866,10 @@ def designate_dig(client: DFHackClient, box: tuple[int, ...],
         + f" in rect {list(box)}",
         took_ms=took_ms,
         detail={"box": list(box), "mode": mode,
-                "set": out.get("set"), "cleared": out.get("cleared")})
+                "set": out.get("set"), "cleared": out.get("cleared"),
+                "unallocated": after.get("unallocated") or 0,
+                "skipped_unallocated":
+                    out.get("skipped_unallocated", 0)})
 
 
 def _pick_census(client: DFHackClient,

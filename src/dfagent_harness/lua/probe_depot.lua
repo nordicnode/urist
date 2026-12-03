@@ -137,6 +137,9 @@ local ok, err = pcall(function()
     end
     if blocked[x .. ',' .. y .. ',' .. z] then return false end
     local b = dfhack.maps.getTileBlock(x, y, z)
+    -- Unallocated block: fail closed (a tile the probe cannot
+    -- classify is blocked, never passable).
+    if b == nil then return false end
     local tt = b.tiletype[x % 16][y % 16]
     local shape = tile_shape(tt)
     if shape ~= 'FLOOR' and shape ~= 'PEBBLES'
@@ -175,6 +178,8 @@ local ok, err = pcall(function()
       return nil
     end
     local b = dfhack.maps.getTileBlock(x, y, z)
+    -- Unallocated block: unknown shape (nil), like out of bounds.
+    if b == nil then return nil end
     return tile_shape(b.tiletype[x % 16][y % 16])
   end
 
@@ -265,15 +270,22 @@ local ok, err = pcall(function()
     for x = x0, x0 + w - 1 do
       for y = y0, y0 + h - 1 do
         local b = dfhack.maps.getTileBlock(x, y, z)
-        local tt = b.tiletype[x % 16][y % 16]
-        local shape = tile_shape(tt)
-        if shape ~= 'FLOOR' and shape ~= 'PEBBLES' then
+        if b == nil then
+          -- Unallocated block: no tile exists, so the site is
+          -- not free here.
           problems[#problems + 1] = 'tile ' .. x .. ',' .. y
-            .. ' is ' .. shape
-        end
-        if b.occupancy[x % 16][y % 16].building ~= 0 then
-          problems[#problems + 1] = 'tile ' .. x .. ',' .. y
-            .. ' has stale building occupancy'
+            .. ' is unallocated (no map block)'
+        else
+          local tt = b.tiletype[x % 16][y % 16]
+          local shape = tile_shape(tt)
+          if shape ~= 'FLOOR' and shape ~= 'PEBBLES' then
+            problems[#problems + 1] = 'tile ' .. x .. ',' .. y
+              .. ' is ' .. shape
+          end
+          if b.occupancy[x % 16][y % 16].building ~= 0 then
+            problems[#problems + 1] = 'tile ' .. x .. ',' .. y
+              .. ' has stale building occupancy'
+          end
         end
       end
     end
@@ -332,7 +344,9 @@ local ok, err = pcall(function()
       for x = x0, x0 + 4 do
         for y = y0, y0 + 4 do
           local b = dfhack.maps.getTileBlock(x, y, z0)
-          if b.designation[x % 16][y % 16].outside then
+          -- Unallocated block: not outside (the rect is already
+          -- refused by rect_free above).
+          if b ~= nil and b.designation[x % 16][y % 16].outside then
             outside_tiles = outside_tiles + 1
           end
         end

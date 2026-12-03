@@ -16,10 +16,13 @@ local function des_tile(p)
   for x = p.pos.x - math.floor(dx / 2), p.pos.x + math.floor(dx / 2) do
     for y = p.pos.y - math.floor(dy / 2), p.pos.y + math.floor(dy / 2) do
       local b = dfhack.maps.getTileBlock(x, y, p.pos.z)
-      local tt = b.tiletype[x % 16][y % 16]
-      if df.tiletype.attrs[tt].material == df.tiletype_material.TREE then
-        if best_x == nil or x > best_x or (x == best_x and y > best_y) then
-          best_x, best_y = x, y
+      -- Unallocated block: no trunk tile here.
+      if b then
+        local tt = b.tiletype[x % 16][y % 16]
+        if df.tiletype.attrs[tt].material == df.tiletype_material.TREE then
+          if best_x == nil or x > best_x or (x == best_x and y > best_y) then
+            best_x, best_y = x, y
+          end
         end
       end
     end
@@ -44,7 +47,8 @@ local ok, err = pcall(function()
       and p.pos.y >= PARAMS.y0 and p.pos.y <= PARAMS.y1 then
       local dx, dy, dz = des_tile(p)
       local b = dfhack.maps.getTileBlock(dx, dy, dz)
-      local is_marked = b.designation[dx % 16][dy % 16].dig
+      -- Unallocated designation tile: no designation to read.
+      local is_marked = b ~= nil and b.designation[dx % 16][dy % 16].dig
         == df.tile_dig_designation.Default
       if is_marked then marked = marked + 1 end
       -- LP-3/LP-4, 2026-11-29: the gather-box derivation needs to

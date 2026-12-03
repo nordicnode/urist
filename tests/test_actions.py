@@ -108,6 +108,12 @@ class FakeGame:
     def __init__(self):
         self.paused = True
         self.dig = {}  # (x, y, z) -> mode name
+        # Tiles with no allocated map block (live S1 755/756: the
+        # deep z-levels). Tests set this per case.
+        self.unallocated = set()  # (x, y, z)
+        # When set, probe_dig.lua fails with this error (the live
+        # nil-index error, verbatim) instead of returning counts.
+        self.probe_dig_error = None
         self.plants = [
             {"pos": [101, 103, 32], "kind": "tree",
              "des": [101, 103, 32], "marked": False},
@@ -237,15 +243,34 @@ class FakeGame:
     def run_helper(self, name, params):
         self.calls.append((name, params))
         if name == "probe_dig.lua":
+            if self.probe_dig_error is not None:
+                return {"ok": False, "probe": "dig",
+                        "error": self.probe_dig_error}
             total = sum(1 for (x, y, z) in self.dig
                         if params["x0"] <= x <= params["x1"]
                         and params["y0"] <= y <= params["y1"]
                         and z == params["z0"])
+            unallocated = sum(
+                1 for x in range(params["x0"], params["x1"] + 1)
+                for y in range(params["y0"], params["y1"] + 1)
+                if (x, y, params["z0"]) in self.unallocated)
             return {"ok": True, "probe": "dig", "dig_total": total,
                     "dig_by_type": ([{"type": "Default", "count": total}]
-                                    if total else [])}
+                                    if total else []),
+                    "unallocated": unallocated}
         if name == "act_dig.lua":
             if params["mode"] != "clear":
+                bad = [[x, y, "unallocated"]
+                       for x in range(params["x0"], params["x1"] + 1)
+                       for y in range(params["y0"], params["y1"] + 1)
+                       if (x, y, params["z0"]) in self.unallocated]
+                if bad:
+                    return {"ok": False, "action": "dig",
+                            "kind": "precondition",
+                            "error": "not all tiles are a valid shape for "
+                            + params["mode"],
+                            "bad_tiles": bad,
+                            "unallocated_count": len(bad)}
                 bad = [[x, y, "FLOOR"]
                        for x in range(params["x0"], params["x1"] + 1)
                        for y in range(params["y0"], params["y1"] + 1)
@@ -254,26 +279,35 @@ class FakeGame:
                     return {"ok": False, "action": "dig",
                             "kind": "precondition",
                             "error": "not all tiles are walls",
-                            "bad_tiles": bad}
+                            "bad_tiles": bad,
+                            "unallocated_count": 0}
                 for x in range(params["x0"], params["x1"] + 1):
                     for y in range(params["y0"], params["y1"] + 1):
                         self.dig[(x, y, params["z0"])] = params["mode"]
                 return {"ok": True, "action": "dig",
                         "mode": params["mode"],
                         "set": (params["x1"] - params["x0"] + 1)
-                        * (params["y1"] - params["y0"] + 1), "cleared": 0}
+                        * (params["y1"] - params["y0"] + 1), "cleared": 0,
+                        "skipped_unallocated": 0}
             cleared = sum(1 for (x, y, z) in list(self.dig)
                           if params["x0"] <= x <= params["x1"]
                           and params["y0"] <= y <= params["y1"]
-                          and z == params["z0"])
+                          and z == params["z0"]
+                          and (x, y, z) not in self.unallocated)
             for k in list(self.dig):
                 x, y, z = k
-                if (params["x0"] <= x <= params["x1"]
+                if ((x, y, z) not in self.unallocated
+                        and params["x0"] <= x <= params["x1"]
                         and params["y0"] <= y <= params["y1"]
                         and z == params["z0"]):
                     del self.dig[k]
+            skipped = sum(
+                1 for x in range(params["x0"], params["x1"] + 1)
+                for y in range(params["y0"], params["y1"] + 1)
+                if (x, y, params["z0"]) in self.unallocated)
             return {"ok": True, "action": "dig", "mode": "clear",
-                    "set": 0, "cleared": cleared}
+                    "set": 0, "cleared": cleared,
+                    "skipped_unallocated": skipped}
         if name in ("probe_plants.lua", "act_plants.lua"):
             in_rect = [p for p in self.plants
                        if p["kind"] == params["kind"]
@@ -757,6 +791,99 @@ class TestDig(unittest.TestCase):
         self.assertTrue(r2.ok, r2.reason)
         self.assertEqual(r2.after["dig_total"], 0)
         self.assertEqual(self.game.dig, {})
+
+    def test_dig_readback_nil_error_names_the_cause(self):
+        # Live S1 decisions 755/756: both designate_dig calls died
+        # with "(lua command):426: attempt to index a nil value
+        # (local 'b')". The reason must name the cause (map blocks
+        # the game never allocated) instead of leaking the Lua line.
+        self.game.probe_dig_error = (
+            "(lua command):426: attempt to index a nil value "
+            "(local 'b')")
+        r = actions.act(self.client, "designate_dig",
+                        box=(90, 90, 41, 92, 92, 41), mode="dig")
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "transport")
+        self.assertIn("never allocated", r.reason)
+        self.assertNotIn("(lua command)", r.reason)
+
+    def test_dig_readback_other_error_passes_through(self):
+        # The naming is only for the nil-index shape: any other
+        # probe error still reads as a plain read-back failure.
+        self.game.probe_dig_error = "probe exploded"
+        r = actions.act(self.client, "designate_dig",
+                        box=(90, 90, 41, 92, 92, 41), mode="dig")
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "transport")
+        self.assertEqual(r.reason, "dig read-back failed: probe exploded")
+
+    def test_dig_set_over_unallocated_tiles_refuses_named(self):
+        # A set over a box with an unallocated tile refuses with a
+        # named precondition (the real act_dig reports the tile as
+        # shape 'unallocated') and writes nothing — atomic.
+        self.game.unallocated = {(91, 91, 41)}
+        r = actions.act(self.client, "designate_dig",
+                        box=(90, 90, 41, 92, 92, 41), mode="dig")
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("unallocated map blocks", r.reason)
+        self.assertIn("91,91", r.reason)
+        self.assertEqual(self.game.dig, {})
+
+    def test_dig_clear_over_unallocated_tiles_succeeds(self):
+        # Clear has no shape precondition: unallocated tiles are
+        # skipped and the allocated designations are cleared.
+        box = (90, 90, 41, 92, 92, 41)
+        r = actions.act(self.client, "designate_dig", box=box, mode="dig")
+        self.assertTrue(r.ok, r.reason)
+        self.game.unallocated = {(93, 93, 41)}
+        r2 = actions.act(self.client, "designate_dig",
+                         box=(90, 90, 41, 93, 93, 41), mode="clear")
+        self.assertTrue(r2.ok, r2.reason)
+        self.assertEqual(r2.after["dig_total"], 0)
+        self.assertEqual(r2.detail["skipped_unallocated"], 1)
+        self.assertEqual(self.game.dig, {})
+
+    def test_name_dig_act_error_malformed_bad_tiles(self):
+        # Malformed-input table for the Lua-JSON consumer: bad
+        # bad_tiles never crashes the naming, and the raw error
+        # still reads.
+        base = {"ok": False, "action": "dig",
+                "error": "not all tiles are a valid shape for Default"}
+        cases = [
+            ({}, "no bad_tiles key"),
+            ({"bad_tiles": "nope"}, "bad_tiles a string"),
+            ({"bad_tiles": [["a", "b"]]}, "entry too short"),
+            ({"bad_tiles": ["nope"]}, "entry a string"),
+            ({"bad_tiles": [[90, 90, "FLOOR"]]},
+             "bad shape, not unallocated"),
+            ({"bad_tiles": [[90, 90, "unallocated"],
+                            [91, 91, "unallocated"]]},
+             "two unallocated tiles"),
+        ]
+        for extra, label in cases:
+            with self.subTest(label):
+                out = dict(base, **extra)
+                reason = actions._name_dig_act_error(out)
+                self.assertIn("not all tiles are a valid shape",
+                              reason)
+        two = actions._name_dig_act_error(
+            dict(base, bad_tiles=[[90, 90, "unallocated"],
+                                  [91, 91, "unallocated"]]))
+        self.assertIn("2 tile(s)", two)
+        self.assertIn("90,90", two)
+        self.assertIn("91,91", two)
+        # bad_tiles is capped at 10 by the helper: the true total
+        # comes from unallocated_count, never the capped list.
+        capped = actions._name_dig_act_error(
+            dict(base, bad_tiles=[[90, 90, "unallocated"]],
+                 unallocated_count=240))
+        self.assertIn("240 tile(s)", capped)
+        # A malformed count falls back to the listed tiles.
+        malformed = actions._name_dig_act_error(
+            dict(base, bad_tiles=[[90, 90, "unallocated"]],
+                 unallocated_count="many"))
+        self.assertIn("1 tile(s)", malformed)
 
     def test_dig_to_completion_reuses_existing_job(self):
         # LP-13 dedupe, 2026-11-29 (live): four duplicate
@@ -2298,6 +2425,93 @@ class TestLuaHelpersSyntax(unittest.TestCase):
                 if re.match(r"^\s*#", line):
                     bad.append(f"{path.name}:{i}: {line.strip()}")
         self.assertEqual(bad, [])
+
+
+class TestLuaNilBlockGuards(unittest.TestCase):
+    """Every getTileBlock read must be nil-guarded (live S1 755/756):
+    dfhack.maps.getTileBlock returns nil for unallocated blocks
+    (deep, unrevealed tiles), and indexing the nil block errored
+    the whole helper. A site is guarded when a nil check for the
+    block variable appears before the first index of it, when the
+    check and the index share one line with the check first
+    (``b ~= nil and b.designation...``), when the block is only
+    returned to the caller (the caller owns the check), or when
+    the read sits inside a dfh_try (a pcall — the error becomes
+    the default)."""
+
+    def _unguarded_sites(self, text):
+        # Blank dfh_try(function() ... end, <default>) spans: a
+        # nil-index inside one returns the default, never errors.
+        text = re.sub(r"dfh_try\(function\(\)(.*?)end,\s*[^)]*\)",
+                      "dfh_try(function() end)", text, flags=re.S)
+        lines = text.splitlines()
+        bad = []
+        for i, line in enumerate(lines):
+            if line.strip().startswith("--"):
+                continue
+            m = re.search(
+                r"local\s+(\w+)\s*=\s*dfhack\.maps\.getTileBlock\b",
+                line)
+            if not m:
+                m = re.search(
+                    r"^\s*(\w+)\s*=\s*dfhack\.maps\.getTileBlock\b",
+                    line)
+            if not m:
+                continue
+            var = m.group(1)
+            guarded = False
+            for j in range(i + 1, min(i + 8, len(lines))):
+                nxt = lines[j]
+                if not nxt.strip() or nxt.strip().startswith("--"):
+                    continue
+                check = (re.search(rf"\b{var}\s*(==|~=)\s*nil\b", nxt)
+                         or re.search(rf"\bif\s+{var}\s+then\b", nxt)
+                         or re.search(rf"\b{var}\s+and\b", nxt))
+                idx = re.search(rf"\b{var}\s*[.\[]", nxt)
+                ret = re.search(rf"\breturn\s+{var}\b", nxt)
+                if check and (idx is None
+                              or check.start() < idx.start()):
+                    guarded = True
+                    break
+                if ret and idx is None:
+                    guarded = True
+                    break
+                if idx:
+                    break
+            if not guarded:
+                bad.append(f"{i + 1}: {line.strip()}")
+        return bad
+
+    def test_all_get_tile_block_reads_are_nil_guarded(self):
+        bad = []
+        for path in sorted(actions._LUA_DIR.glob("*.lua")):
+            for site in self._unguarded_sites(path.read_text()):
+                bad.append(f"{path.name}:{site}")
+        self.assertEqual(bad, [])
+
+    def test_dig_probe_counts_unallocated_tiles(self):
+        src = (actions._LUA_DIR / "probe_dig.lua").read_text()
+        self.assertIn("unallocated = unallocated + 1", src)
+        # The count reaches the result object (not just a local).
+        self.assertIn("unallocated = unallocated}", src)
+
+    def test_dig_act_names_unallocated_tiles(self):
+        src = (actions._LUA_DIR / "act_dig.lua").read_text()
+        self.assertIn("shape = 'unallocated'", src)
+        self.assertIn("skipped_unallocated", src)
+
+    def test_single_tile_probes_name_unallocated_blocks(self):
+        for name in ("probe_tile.lua", "probe_dig_state.lua",
+                     "probe_block_flags.lua", "probe_stair_extend.lua"):
+            src = (actions._LUA_DIR / name).read_text()
+            self.assertIn("map block not allocated at", src, name)
+
+    def test_slice_call_sites_guard_the_cached_block(self):
+        # slice.lua reads through block_at, which may return nil:
+        # both use sites must take the nil-safe designation read.
+        src = (actions._LUA_DIR / "slice.lua").read_text()
+        self.assertEqual(
+            src.count("local d = b and b.designation[lx][ly] or nil"), 2)
 
 
 class TestSiteFixHint(unittest.TestCase):

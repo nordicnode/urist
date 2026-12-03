@@ -3838,10 +3838,11 @@ class Daemon:
                                     write_gap_marker)
                 # Diary (GOAL.md step 4): when a new day is sampled, the day
                 # that just ended gets its entry. Written via
-                # FreeInference (qwen3.6-35b, the live model route since
-                # 2026-11-28) — Free Pi is avoided (Mikey 2026-11-28);
-                # the Free Pi diary writes failed every tick with an
-                # SSL WRONG_VERSION_NUMBER error (live, 2026-11-29).
+                # FreeInference on deepseek-v4-flash (Mikey
+                # 2026-12-03; was qwen3.6-35b until then) — Free Pi
+                # is avoided (Mikey 2026-11-28); the Free Pi diary
+                # writes failed every tick with an SSL
+                # WRONG_VERSION_NUMBER error (live, 2026-11-29).
                 from .clock import year_tick_of
                 from .freeinference import FreeInferenceClient
                 from .store import TICKS_PER_YEAR
@@ -3931,8 +3932,14 @@ class Daemon:
                                 self.state_dir, feed["summary"],
                                 feed_gap_detail(feed))
                         else:
-                            write_ai_entry(FreeInferenceClient(), feed,
-                                           self.state_dir)
+                            # Diary model is DeepSeek, not the
+                            # client's qwen3.6-35b default (Mikey
+                            # 2026-12-03: re-enabled the diary to
+                            # see how DeepSeek handles it).
+                            write_ai_entry(
+                                FreeInferenceClient(
+                                    "deepseek-v4-flash"),
+                                feed, self.state_dir)
                     except Exception as exc:  # noqa: BLE001 - per-day
                         # LP-15: log the traceback, not just the
                         # message — "tuple index out of range"

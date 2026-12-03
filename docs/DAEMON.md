@@ -119,7 +119,7 @@ queueing → 30 s timeouts → stale replies).
 
 | Route | Method | Notes |
 |---|---|---|
-| `/v1/health` | GET | no auth; daemon + DF reachability |
+| `/v1/health` | GET | no auth; daemon + DF reachability; also the H10 tick-watch snapshot (`tick_stagnant`, `tick_stagnant_seconds`, `tick_stagnant_last_tick`) |
 | `/v1/state` | GET | poller's **lite** last_state (fast sections only), not a full collect |
 | `/v1/status`, `/v1/units`, `/v1/unit/{id}` | GET | live reads |
 | `/v1/buildings`, `/v1/jobs`, `/v1/items`, `/v1/reports`, `/v1/map`, `/v1/cursor` | GET | live reads |
@@ -156,6 +156,30 @@ queueing → 30 s timeouts → stale replies).
    the tick stays paused through decide, but it still decides and
    still unpauses at the end of the tick — the hold never skips the
    tail (the old early return froze S1 for ~1h on 2026-12-02).
+
+## Tick-watch / hang detector (H10, alert only)
+
+The planner loop notes the game tick of every completed full
+collect, timestamped at the tick end (after the tick-end unpause —
+the tick body runs paused, so a collect-time stamp would count
+paused time toward stagnation and false-fire on a slow tick), and
+a dedicated `dfh-tick-watch` thread checks it every 30 s: when the
+tick has not advanced for > 10 minutes while the game is unpaused,
+the loop is resumed, and no save is in flight, it journals one
+`tick_stagnant` event (stagnant seconds + last tick) and the
+`/v1/health` `tick_stagnant` field goes true. One event per
+episode — a tick completing re-arms it. It never kills DF and
+never pauses the game; a human decides. The clock only runs while
+all three gates hold, so a paused game, a paused loop, a long
+save, map load, and the LP-9 backfill can never fire it. The
+check lives on its own thread, not only in the planner loop: live
+2026-12-03 a planner tick wedged in `_derive_sites` RPC retries
+for 12+ min while the game was frozen, starving the loop-only
+check, so no event fired despite 677 s of stagnation. When the
+pause flag cannot be read (dead RPC, contended lock) the event
+falls back to the last known value and says so in its detail
+("pause flag unreadable; last known unpaused (read Ns ago)")
+instead of overclaiming a live read.
 
 ## Pause guard (added 2026-11-26, after the drink-0 incident)
 

@@ -7,7 +7,9 @@ one DFHack RPC connection; this module serves it over HTTP/JSON on
 
 Routes:
 
-* ``GET /v1/health`` — liveness, no auth required.
+* ``GET /v1/health`` — liveness, no auth required. Carries the
+  H10 tick-watch snapshot (``tick_stagnant``,
+  ``tick_stagnant_seconds``, ``tick_stagnant_last_tick``).
 * ``GET /v1/state`` — full snapshot (poller snapshot when fresh,
   else a fresh collect).
 * ``GET /v1/snapshot`` — the per-tick assembled snapshot

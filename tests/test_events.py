@@ -898,6 +898,137 @@ class TestDiffDetectorJobAccounting(unittest.TestCase):
         self.assertEqual(by_type(found, "job_completed"), [])
         self.assertEqual(len(by_type(found, "job_vanished")), 1)
 
+    # -- event-driven accounting: jobs that live and die between
+    # samples (M7 residual) --------------------------------------
+    def _completion(self, job_id, job_type):
+        return ev.make_event(
+            "job_completed", "info",
+            {"job_id": job_id, "job_type": job_type},
+            source="eventful")
+
+    def test_drink2_eat_sleep_between_samples(self):
+        # Live gap, S3 year 332 (finding §Q3): Drink2 225 watcher
+        # completions vs 55 counted (~76% dropped), Eat 98 vs 30
+        # (~69%), Sleep 81 vs 52 (~36%). These jobs live a few
+        # hundred ticks — created and completed entirely between
+        # planner ticks — so no sample ever sees them. A watcher
+        # completion for an id in no sample must count queued +
+        # completed together, and the window must reconcile.
+        self.det.detect(self._jobs_state([]))
+        completions = (
+            [self._completion(9000 + i, "Drink2") for i in range(5)]
+            + [self._completion(9100 + i, "Eat") for i in range(3)]
+            + [self._completion(9200 + i, "Sleep") for i in range(2)])
+        self.det.note_watcher_completions(completions)
+        found = self.det.detect(self._jobs_state([]))
+        self.assertEqual(by_type(found, "job_vanished"), [])
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["Drink2"],
+                         {"queued": 5, "completed": 5,
+                          "cancelled": 0, "vanished": 0})
+        self.assertEqual(deltas["Eat"],
+                         {"queued": 3, "completed": 3,
+                          "cancelled": 0, "vanished": 0})
+        self.assertEqual(deltas["Sleep"],
+                         {"queued": 2, "completed": 2,
+                          "cancelled": 0, "vanished": 0})
+        for key, d in deltas.items():
+            self.assertEqual(
+                d["queued"],
+                d["completed"] + d["cancelled"] + d["vanished"],
+                key)
+
+    def test_event_counted_job_not_double_counted_by_diff(self):
+        # Dedup, both directions. A duplicate drain counts once.
+        # And if the completed job is still listed when the next
+        # collect walks it (completion fired before the list
+        # dropped it), the diff must not count queued again on
+        # appearance, nor an outcome again on vanishing.
+        self.det.detect(self._jobs_state([]))
+        evt = self._completion(42, "Drink2")
+        self.det.note_watcher_completions([evt])
+        self.det.note_watcher_completions([evt])
+        self.det.detect(self._jobs_state(
+            [{"id": 42, "type": "Drink2"}]))
+        found = self.det.detect(self._jobs_state([]))
+        self.assertEqual(by_type(found, "job_vanished"), [])
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["Drink2"],
+                         {"queued": 1, "completed": 1,
+                          "cancelled": 0, "vanished": 0})
+
+    def test_preparemeal_540_via_event_path(self):
+        # The 540 shape with NO post-tick sample: baseline
+        # {354, 355}, 540 created and completed between samples,
+        # 354/355 completed too. The event path alone must close
+        # the window at 3 queued / 3 completed.
+        live = [{"id": 354, "type": "PrepareMeal"},
+                {"id": 355, "type": "PrepareMeal"}]
+        self.det.detect(self._jobs_state(live))
+        self.det.note_watcher_completions([
+            self._completion(354, "PrepareMeal"),
+            self._completion(355, "PrepareMeal"),
+            self._completion(540, "PrepareMeal")])
+        found = self.det.detect(self._jobs_state([]))
+        self.assertEqual(by_type(found, "job_vanished"), [])
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["PrepareMeal"],
+                         {"queued": 3, "completed": 3,
+                          "cancelled": 0, "vanished": 0})
+
+    def test_event_count_before_baseline_counts_nothing(self):
+        # A completion drained before the first sample may belong
+        # to a job the previous daemon run already counted as
+        # queued (restart downtime) — counting queued again would
+        # double-count it. Corroborate only; the count is lost,
+        # never doubled.
+        self.det.note_watcher_completions(
+            [self._completion(7, "Drink2")])
+        self.det.detect(self._jobs_state([]))
+        self.det.detect(self._jobs_state([]))
+        self.assertEqual(
+            self.store.take_job_accounting([], consume=False), {})
+
+    def test_same_id_different_type_counts_separately(self):
+        # The finding's latent hazard, made concrete: id 540 was
+        # an Eat job on S1 and a PrepareMeal job on S3. Dedup is
+        # (id, type), not bare id — the second job counts on its
+        # own side, and the first job's tallies are untouched.
+        self.det.detect(self._jobs_state([]))
+        self.det.note_watcher_completions(
+            [self._completion(540, "Eat")])
+        self.det.detect(self._jobs_state(
+            [{"id": 540, "type": "PrepareMeal"}]))
+        self.det.note_watcher_completions(
+            [self._completion(540, "PrepareMeal")])
+        found = self.det.detect(self._jobs_state([]))
+        self.assertEqual(by_type(found, "job_vanished"), [])
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["Eat"],
+                         {"queued": 1, "completed": 1,
+                          "cancelled": 0, "vanished": 0})
+        self.assertEqual(deltas["PrepareMeal"],
+                         {"queued": 1, "completed": 1,
+                          "cancelled": 0, "vanished": 0})
+
+    def test_malformed_watcher_completions_never_raise(self):
+        self.det.detect(self._jobs_state([]))
+        self.det.note_watcher_completions(None)
+        self.det.note_watcher_completions(7)
+        self.det.note_watcher_completions([
+            None, "x", {"type": "job_completed"},
+            {"type": "job_completed", "data": {"job_id": "x"}},
+            {"type": "job_completed", "data": {"job_id": True}},
+            # A completion with no usable type is corroborated
+            # only, never event-counted under a guessed key.
+            {"type": "job_completed",
+             "data": {"job_id": 9, "job_type": "  "}},
+            {"type": "report", "data": {"job_id": 10}},
+        ])
+        self.det.detect(self._jobs_state([]))
+        self.assertEqual(
+            self.store.take_job_accounting([], consume=False), {})
+
 
 class TestEventBus(unittest.TestCase):
     def test_order_seq_and_subscribers(self):
@@ -1209,6 +1340,60 @@ class TestPollerContinuity(unittest.TestCase):
         self.assertEqual(
             continuity.note_drain.call_args.kwargs["game_tick"],
             130 * TICKS_PER_YEAR + 215)
+
+
+class TestPollerEventAccounting(unittest.TestCase):
+    """The poller feeds the drain to the detector's event path:
+    a Drink2 completion drained while the game is running (no
+    collect in that poll) still counts queued + completed."""
+
+    class _FakeDrainer:
+        def __init__(self, events):
+            self.offset = 0
+            self._events = list(events)
+
+        def drain(self, resolve_unit=None):
+            evs = self._events
+            self._events = []
+            self.offset = 100
+            return evs
+
+    def test_drain_counts_between_sample_completion(self):
+        from unittest import mock
+        from dfagent_harness.events import EventBus, EventPoller
+        from dfagent_harness.store import Store
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            store = Store(Path(tmp.name) / "world.db")
+            bus = EventBus()
+            completion = ev.make_event(
+                "job_completed", "info",
+                {"job_id": 4242, "job_type": "Drink2"},
+                source="eventful")
+            drainer = self._FakeDrainer([completion])
+            poller = EventPoller(client=mock.Mock(), bus=bus,
+                                 drainer=drainer,
+                                 accounting=store)
+            # Baseline first: the detector has a sample to judge
+            # "in no sample" against.
+            base = load_base()
+            base["jobs"]["list"] = []
+            base["jobs"]["count"] = 0
+            poller.detector.detect(base)
+            # Fort not loaded: the poll drains only, no collect —
+            # exactly the running-game poll between planner ticks.
+            with mock.patch("dfagent_harness.ui.get_focus",
+                            return_value={"ok": False}):
+                published = poller._poll_once_locked(
+                    observe=mock.Mock())
+            self.assertEqual(len(published), 1)
+            self.assertEqual(published[0]["type"], "job_completed")
+            deltas = store.take_job_accounting([], consume=False)
+            self.assertEqual(deltas["Drink2"],
+                             {"queued": 1, "completed": 1,
+                              "cancelled": 0, "vanished": 0})
+        finally:
+            tmp.cleanup()
 
 
 if __name__ == "__main__":

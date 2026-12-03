@@ -399,6 +399,23 @@ class DiffDetector:
     # Entries are consumed when the job vanishes, and aged out.
     _COMPLETED_MAX_AGE = 20
 
+    # Event-counted jobs (job_id -> (type key, poll index)):
+    # watcher completions for jobs no sample ever saw — the
+    # short-lived autonomous class (Drink2/Eat/Sleep, a few
+    # hundred ticks, usually created and completed entirely
+    # between planner ticks) plus any model-queued job the
+    # post-tick sample missed. Bounded by count, not by age:
+    # a completed job must never be re-counted if it is still
+    # listed when a later sample walks it, and job ids are
+    # assigned monotonically within a fort, so eviction only
+    # ever drops the oldest entries (10,000 completions is
+    # weeks of live play). The type rides with the id because
+    # ids alone are not unique across forts (finding: id 540
+    # was an Eat job on S1 and a PrepareMeal job on S3) — a
+    # completion for the same id under a different type is a
+    # different job and counts separately.
+    _EVENT_COUNTED_MAX = 10_000
+
     def __init__(self,
                  known_arrival_ids: Optional[set[int] | frozenset[int]]
                  = None,
@@ -412,6 +429,11 @@ class DiffDetector:
         self._accounting = accounting
         # job_id -> poll index of the watcher completion for it.
         self._completed_ids: dict[int, int] = {}
+        # job_id -> (type key, poll index) for jobs the watcher
+        # completion counted event-side (see
+        # note_watcher_completions): the diff path must never
+        # count these again, in either direction.
+        self._event_counted_ids: dict[int, tuple[str, int]] = {}
         self._poll_index = 0
         if known_arrival_ids is None:
             self._known_arrivals: set[int] = set()
@@ -463,6 +485,13 @@ class DiffDetector:
         completed — the watcher's JOB_COMPLETED is the
         authoritative signal (docs/EVENTS.md). Non-int ids are
         ignored, never a raise.
+
+        This is the untyped form: it corroborates only, for
+        jobs the diff path already knows (live at the last
+        sample). The typed form is
+        :meth:`note_watcher_completions`, which the poller
+        calls with the drained events — it is the one that
+        event-counts completions for jobs no sample ever saw.
         """
         if job_ids is None:
             return
@@ -473,6 +502,146 @@ class DiffDetector:
         for jid in ids:
             if isinstance(jid, int) and not isinstance(jid, bool):
                 self._completed_ids[jid] = self._poll_index
+
+    def note_watcher_completions(self, events: Any) -> None:
+        """Count watcher JOB_COMPLETED events the diff path can
+        never see (event-driven accounting, M7 residual).
+
+        A job whose whole life falls between two detector
+        samples is invisible to the diff: it never appears, so
+        it never counts as queued, and its vanishing is never
+        visited, so it never counts as completed. The short-lived
+        autonomous class (Drink2/Eat/Sleep: a few hundred ticks,
+        seconds of wall time) lives that way most of the time —
+        live year 332, S3: Drink2 225 watcher completions vs 55
+        counted, Eat 98 vs 30, Sleep 81 vs 52. No poller pass
+        can fix that; only the watcher drain can, because the
+        drain runs while the game is running and the collect
+        does not.
+
+        For each drained completion, exactly one of three
+        things happens:
+
+        * the job is live at the last sample (in ``_prev``):
+          known to the diff — corroborate only, exactly like
+          :meth:`note_completed`. The diff counts the outcome
+          when the job vanishes; this path counts nothing.
+        * the job is in no sample and the detector has no
+          baseline yet (first poll after a daemon restart):
+          corroborate only. A completion drained before the
+          baseline may belong to a job the previous run already
+          counted as queued, and counting queued again would
+          double-count it — losing the count is the safe side.
+        * the job is in no sample and a baseline exists: the
+          watcher completion proves the job both existed and
+          completed, so count queued AND completed together,
+          under the watcher's type (the same
+          ``df.job_type`` name ``jobs.lua`` emits, so the
+          event-side key and the diff-side key agree).
+          The window reconciles by construction, and the id
+          is remembered in ``_event_counted_ids`` so the diff
+          can never also count it (see ``_diff_jobs``) — even
+          if the job is still listed when the next collect
+          walks it.
+
+        Deliberately NOT counted queued at creation time from
+        the action's verified job ids: a job created by an
+        action and then cancelled or vanished between samples
+        has no per-id outcome signal (the watcher reports
+        completions only; cancels arrive as text with no job
+        id), so creation-time queued counting would leave a
+        queued count with no outcome and break the window.
+        Counting queued only together with a known completion
+        is what keeps queued = completed + cancelled +
+        vanished. The residual, stated honestly: short-lived
+        jobs that cancel or vanish between samples — with no
+        completion event — are still invisible; only
+        completions are recoverable this way.
+
+        Without an accounting sink this is a no-op beyond the
+        corroboration above (the detector behaves as before).
+        Malformed events, non-int ids, and a completion with
+        no usable type never raise and never event-count — a
+        missing type cannot be keyed reliably, so the count
+        is dropped rather than risk a mis-keyed double count.
+        """
+        if events is None:
+            return
+        try:
+            items = list(events)
+        except TypeError:
+            return
+        for event in items:
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") != "job_completed":
+                continue
+            data = event.get("data")
+            if not isinstance(data, dict):
+                continue
+            jid = data.get("job_id")
+            if not isinstance(jid, int) or isinstance(jid, bool):
+                continue
+            # Already event-counted under this type: a duplicate
+            # drain (or a bus re-delivery) counts once. A
+            # different type under the same id is a different
+            # job (id reuse across forts) and falls through.
+            key = self._event_type_key(data.get("job_type"))
+            if key is None:
+                # No usable type: corroborate only, never
+                # event-count under a guessed key.
+                self._completed_ids[jid] = self._poll_index
+                continue
+            seen = self._event_counted_ids.get(jid)
+            if seen is not None and seen[0] == key:
+                continue
+            if self._prev is not None and jid in _jobs(self._prev):
+                self._completed_ids[jid] = self._poll_index
+                continue
+            if self._prev is None:
+                self._completed_ids[jid] = self._poll_index
+                continue
+            if self._accounting is None:
+                continue
+            record_queued = getattr(
+                self._accounting, "record_job_queued", None)
+            record_outcome = getattr(
+                self._accounting, "record_job_outcome", None)
+            if record_queued is None or record_outcome is None:
+                continue
+            try:
+                record_queued(key)
+                record_outcome(key, "completed")
+            except Exception:  # noqa: BLE001 - accounting must
+                # never kill the tick; a half-counted job is
+                # left unremembered so the diff path may still
+                # see it, exactly as the diff path degrades.
+                continue
+            self._event_counted_ids[jid] = (key, self._poll_index)
+            if len(self._event_counted_ids) > self._EVENT_COUNTED_MAX:
+                oldest = min(self._event_counted_ids,
+                             key=lambda i: self._event_counted_ids[i][1])
+                del self._event_counted_ids[oldest]
+
+    @staticmethod
+    def _event_type_key(job_type: Any) -> Optional[str]:
+        """The accounting key for a watcher completion's type, or
+        None when the type is missing or blank (unkeyable)."""
+        if isinstance(job_type, str) and job_type.strip():
+            return job_type.strip()
+        return None
+
+    def _is_event_counted(self, job_id: Any,
+                          job: Any) -> bool:
+        """True when this job record is one the watcher
+        completion already counted event-side (same id, same
+        type) — the diff must skip it in both directions."""
+        if not isinstance(job_id, int) or isinstance(job_id, bool):
+            return False
+        seen = self._event_counted_ids.get(job_id)
+        if seen is None:
+            return False
+        return seen[0] == _job_type_key(job)
 
     def _age_completed_ids(self) -> None:
         """Drop corroborations older than _COMPLETED_MAX_AGE polls:
@@ -833,7 +1002,13 @@ class DiffDetector:
             record_queued = None
             record_outcome = None
         for uid, j in cj.items():
-            if uid not in pj and record_queued is not None:
+            if uid not in pj and record_queued is not None \
+                    and not self._is_event_counted(uid, j):
+                # An event-counted job (its watcher completion
+                # already counted queued + completed) must not
+                # count queued again if it is still listed when
+                # a sample walks it — the race where the
+                # completion fired before the list dropped it.
                 try:
                     record_queued(_job_type_key(j))
                 except Exception:  # noqa: BLE001 - accounting
@@ -852,6 +1027,13 @@ class DiffDetector:
         vanished_by_type: dict[str, int] = {}
         for uid, j in pj.items():
             if uid in cj:
+                continue
+            if self._is_event_counted(uid, j):
+                # Already counted event-side (queued +
+                # completed at the watcher drain): this
+                # vanishing is the same job leaving the list,
+                # not a second outcome. Consume the memory.
+                del self._event_counted_ids[uid]
                 continue
             key = _job_type_key(j)
             if cancels:
@@ -1582,18 +1764,19 @@ class EventPoller:
                 # M7: the drain runs before the collect in this
                 # poll, so a watcher JOB_COMPLETED lands before
                 # the diff sees the job vanish — feed the
-                # completed ids to the detector so the vanishing
+                # completions to the detector so the vanishing
                 # counts as a corroborated completion, not a
-                # silent vanishing. Advisory only: a failure here
-                # must not drop the drained events.
+                # silent vanishing. Event-driven accounting:
+                # a completion for a job no sample ever saw
+                # (the short-lived autonomous class — Drink2 /
+                # Eat / Sleep, created and completed entirely
+                # between samples) is counted queued +
+                # completed right here, with dedup against the
+                # diff path inside the detector. Advisory only:
+                # a failure here must not drop the drained
+                # events.
                 try:
-                    completed_ids = [
-                        (e.get("data") or {}).get("job_id")
-                        for e in drained
-                        if isinstance(e, dict)
-                        and e.get("type") == "job_completed"]
-                    if completed_ids:
-                        self.detector.note_completed(completed_ids)
+                    self.detector.note_watcher_completions(drained)
                 except Exception:  # noqa: BLE001 - advisory
                     pass
             except OSError:

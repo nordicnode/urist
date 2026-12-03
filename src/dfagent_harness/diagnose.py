@@ -150,9 +150,44 @@ def diagnose_failure(action: str, reason: str,
                     "takes the raw id, not a display name.")
     # Chopping.
     if "chop" in action_l:
-        if "tree" in reason_l or "no " in reason_l:
+        # The trees were marked but no FellTree job appeared
+        # (live, info-track scratch proof on Udibendok
+        # region5-00239-06-10: the marking set, the verification
+        # failed, and this branch answered "there is no tree
+        # here" — the trees were there, marked). Marking
+        # designates trees for felling; it does not fell them,
+        # and a missing FellTree job means no woodcutter with an
+        # axe took the work, not that the area is treeless.
+        if "designation set" in reason_l:
+            return ("Fix: the trees are marked for felling but no "
+                    "FellTree job appeared — check a dwarf has the "
+                    "Wood Cutting labor and an axe, and that the "
+                    "trees are reachable. Do not re-mark the same "
+                    "area, and do not pick a different area for "
+                    "lack of trees: the trees are here.")
+        if "marking not verified" in reason_l:
+            if "wanted 0 of" in reason_l:
+                # The unmark path: the probe found the trees and
+                # the clear did not verify — the designation did
+                # not clear, not the trees vanished.
+                return ("Fix: the unmarking did not take — re-read "
+                        "the state and retry the same area; the "
+                        "trees are there, the designation just did "
+                        "not clear. Do not pick a different area "
+                        "for lack of trees.")
+            return ("Fix: the marking did not take — re-read the "
+                    "state and retry the same area; the trees are "
+                    "there, the designation just did not stick. "
+                    "Do not pick a different area for lack of "
+                    "trees.")
+        if "no trees in area" in reason_l:
             return ("Fix: pick a different area — there is no tree "
                     "here. Use the slice (/v1/slice) to find one.")
+        # Any other chop failure (e.g. the postcondition's
+        # "expected FellTree jobs to appear") does not say
+        # whether trees are present, so no claim about them is
+        # made here — it falls through to the generic
+        # timeout/verification fix below.
     # VG-23: suspend/resume a job by id. A job that finished or
     # was cancelled between the before-read and the write is gone:
     # decide again next tick from a fresh state, never retry the

@@ -145,6 +145,79 @@ class TestDiagnoseOffline(unittest.TestCase):
         self.assertIsNotNone(fix)
         self.assertIn("re-read", fix)
 
+    def test_chop_marked_but_no_job_names_labor_and_axe(self):
+        # Live, info-track scratch proof on Udibendok
+        # region5-00239-06-10: the trees were marked and the
+        # verification failed, and the old fix answered "there
+        # is no tree here". The action's own timeout reason
+        # (actions.py _plants_action, DEFAULT_JOB_TIMEOUT 60.0)
+        # says the designation set — the trees are there, the
+        # job never appeared.
+        fix = diagnose.diagnose_failure(
+            "designate_chop",
+            "designation set (5 trees marked) but no FellTree "
+            "job appeared at their tiles within 60.0s of "
+            "unpausing",
+            "timeout", STATE)
+        self.assertIsNotNone(fix)
+        self.assertNotIn("no tree here", fix)
+        self.assertIn("marked for felling", fix)
+        self.assertIn("Wood Cutting", fix)
+        self.assertIn("axe", fix)
+
+    def test_chop_no_trees_still_names_a_different_area(self):
+        # The genuine no-tree case: the action's precondition
+        # ("no trees in area", actions.py _plants_action) fired
+        # because the probe found nothing to mark.
+        fix = diagnose.diagnose_failure(
+            "designate_chop",
+            "no trees in area [90, 90, 175, 100, 100, 175]",
+            "precondition", STATE)
+        self.assertIsNotNone(fix)
+        self.assertIn("different area", fix)
+        self.assertIn("no tree here", fix)
+
+    def test_chop_marking_not_verified_names_retry_same_area(self):
+        # The probe found 5 trees but only 3 took the marking —
+        # the trees exist, the designation did not stick, so a
+        # different area is the wrong fix.
+        fix = diagnose.diagnose_failure(
+            "designate_chop",
+            "plant marking not verified: wanted 5 of 5 trees "
+            "marked, observed 3",
+            "verification", STATE)
+        self.assertIsNotNone(fix)
+        self.assertNotIn("no tree here", fix)
+        self.assertIn("retry the same area", fix)
+
+    def test_chop_unmarking_not_verified_names_retry_same_area(self):
+        # The unmark path: the clear did not verify (3 still
+        # marked) — same wrong-fix trap, different wording: the
+        # designation did not clear.
+        fix = diagnose.diagnose_failure(
+            "designate_chop",
+            "plant marking not verified: wanted 0 of 5 trees "
+            "marked, observed 3",
+            "verification", STATE)
+        self.assertIsNotNone(fix)
+        self.assertNotIn("no tree here", fix)
+        self.assertIn("unmarking did not take", fix)
+        self.assertIn("retry the same area", fix)
+
+    def test_chop_postcondition_fail_does_not_claim_no_trees(self):
+        # The postcondition's "expected FellTree jobs to appear"
+        # does not say whether trees are present, so the fix
+        # must not claim there are none — it falls through to
+        # the generic verification fix.
+        fix = diagnose.diagnose_failure(
+            "designate_chop",
+            "expected FellTree jobs to appear, but the count "
+            "went 0 -> 0",
+            "verification", STATE)
+        self.assertIsNotNone(fix)
+        self.assertNotIn("no tree here", fix)
+        self.assertIn("re-read", fix)
+
 
 @unittest.skipUnless(_game_is_up(), "no live game on %s:%d" % (HOST, PORT))
 class TestDiagnoseLive(unittest.TestCase):

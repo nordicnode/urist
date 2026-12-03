@@ -5850,13 +5850,55 @@ class Daemon:
             # plants. The citizens' mean position is no good
             # either (verified live: no shrubs there) — the box
             # must be where the plants are.
+            #
+            # The surface level is derived the same way, never
+            # hardcoded and never the lowest citizen z: the old
+            # code probed min-citizen-z (a miner below ground
+            # dragged it to z170 while the fort lives at z175,
+            # live 2026-11-29) and fell back to a hardcoded 175
+            # (Erushtathtat's surface — solid rock on any other
+            # fort) when there were no citizens. _ground_levels
+            # is the shared derivation (placement anchor's ground
+            # building z first, areas.surface_z second); the
+            # citizen minimum survives only as the last resort,
+            # exactly as in _derive_gather_box. With nothing to
+            # derive from, the task fails honestly instead of
+            # probing a guessed level.
             from .actions import _run_helper
+            cache = getattr(self.server, "spatial_cache", None) \
+                if self.server is not None else None
+            areas = cache.get("areas") if cache else None
+            _centre, levels = self._ground_levels(state, areas)
             citizens = (state.get("units") or {}).get("citizens") or []
-            if citizens:
-                surface_z = min(c["pos"][2] for c in citizens
-                                if c.get("pos"))
+            if levels:
+                surface_z = levels[0]
             else:
-                surface_z = 175
+                zs = [c["pos"][2] for c in citizens
+                      if isinstance(c, dict)
+                      and isinstance(c.get("pos"), list)
+                      and len(c["pos"]) == 3
+                      and isinstance(c["pos"][2], int)
+                      and not isinstance(c["pos"][2], bool)]
+                if zs:
+                    surface_z = min(zs)
+                else:
+                    return {
+                        "ok": False, "action": f"task:{name}",
+                        "reason": "cannot determine the surface "
+                                  "level — no buildings, no areas "
+                                  "cache, and no citizens to read "
+                                  "it from",
+                        "detail": "cannot determine the surface "
+                                  "level — no buildings, no areas "
+                                  "cache, and no citizens to read "
+                                  "it from",
+                        "fix": "Fix: wait for the areas cache to "
+                               "warm up or for a citizen or "
+                               "building to pin the level, then "
+                               "retry the gather.",
+                        "evidence": None,
+                        "took_ms": round((time.monotonic() - started)
+                                         * 1000)}
             probe = _run_helper(
                 self.client, "probe_plants.lua",
                 {"x0": 0, "y0": 0, "z0": surface_z,

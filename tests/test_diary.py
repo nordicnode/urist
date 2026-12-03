@@ -145,6 +145,85 @@ class TestBuildDailySummary(unittest.TestCase):
         self.assertEqual(len(s["decisions"]), 0)
 
 
+class TestThreatEpisodes(unittest.TestCase):
+    """threat_hold counts as episodes, not journal rows: the
+    daemon journals one row per hold cycle, so one hostile
+    holding the fort would otherwise count as dozens of
+    threats in a day."""
+
+    def _hold(self, tick, streak=None):
+        if streak is None:
+            return (tick, "threat_hold",
+                    "hostile 3 tiles from a citizen; "
+                    "game held paused")
+        return (tick, "threat_hold",
+                "hostile 3 tiles from a citizen; held paused "
+                f"through decide (hold {streak} in a row)")
+
+    def test_legacy_hold_rows_count_once(self):
+        # The VM journal holds 3 threat_hold rows, same hostile
+        # 3 tiles away, ticks 231611-231622 — one hold, not
+        # three threats.
+        journal = FakeJournal()
+        for tick, kind, detail in (
+                self._hold(169300), self._hold(169310),
+                self._hold(169310)):
+            journal.add_event(tick, kind, detail)
+        s = _day_summary(journal=journal)
+        self.assertEqual(s["threats"], 1)
+
+    def test_streaked_hold_cycles_count_once(self):
+        # Live 2026-12-02: 66 cycles at tick 336780 for a single
+        # hostile. Three cycles here stand in for the run.
+        journal = FakeJournal()
+        for tick, kind, detail in (
+                self._hold(169300, 1), self._hold(169301, 2),
+                self._hold(169302, 3)):
+            journal.add_event(tick, kind, detail)
+        s = _day_summary(journal=journal)
+        self.assertEqual(s["threats"], 1)
+
+    def test_restarted_hold_counts_again(self):
+        # The streak restarting at 1 means the hold ended and a
+        # new hold began — a second episode.
+        journal = FakeJournal()
+        for tick, kind, detail in (
+                self._hold(169300, 1), self._hold(169301, 2),
+                self._hold(169500, 1), self._hold(169501, 2)):
+            journal.add_event(tick, kind, detail)
+        s = _day_summary(journal=journal)
+        self.assertEqual(s["threats"], 2)
+
+    def test_spawn_then_hold_is_one_episode(self):
+        # The hold is the approach of the hostile that just
+        # spawned, not a second threat.
+        journal = FakeJournal()
+        journal.add_event(169300, "hostile_spawn",
+                          "hostile appeared")
+        journal.add_event(169301, "threat_hold",
+                          "hostile 3 tiles from a citizen; held "
+                          "paused through decide (hold 1 in a row)")
+        s = _day_summary(journal=journal)
+        self.assertEqual(s["threats"], 1)
+
+    def test_two_spawns_are_two_threats(self):
+        journal = FakeJournal()
+        journal.add_event(169300, "hostile_spawn",
+                          "hostile appeared")
+        journal.add_event(169500, "invasion",
+                          "invaders arrived")
+        s = _day_summary(journal=journal)
+        self.assertEqual(s["threats"], 2)
+
+    def test_malformed_hold_detail_counts_once(self):
+        # Malformed-input rule: a hold row with no usable detail
+        # still counts as one episode, never crashes the count.
+        journal = FakeJournal()
+        journal.add_event(169300, "threat_hold", None)
+        s = _day_summary(journal=journal)
+        self.assertEqual(s["threats"], 1)
+
+
 class TestRenderEntry(unittest.TestCase):
     def test_merge_driver_record(self):
         # The daemon's planner loop is paused during M1 runs, so the

@@ -1197,8 +1197,8 @@ class TestPlants(unittest.TestCase):
     def test_gather_reason_summarizes_jobs_and_keeps_evidence(self):
         # M2 (error surfacing): the reason carries the spawn
         # count, not the job dicts; the full list stays in
-        # detail["job_evidence"] for the journal behind
-        # /v1/journal.
+        # detail["job_evidence"], which the planner persists to
+        # the journal's detail column (served by /v1/journal).
         box = (95, 96, 42, 99, 100, 42)
         r = actions.act(self.client, "designate_gather", box=box,
                         job_timeout=5.0)

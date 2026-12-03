@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
@@ -25,8 +26,12 @@ from dfagent_harness.planner import (  # noqa: E402
     decide,
     state_summary,
 )
-from dfagent_harness import digging  # noqa: E402
+from dfagent_harness import actions, digging  # noqa: E402
+from dfagent_harness.actions import ActionResult  # noqa: E402
+from dfagent_harness.assembler import _history  # noqa: E402
 from dfagent_harness.daemon import evaluate_goal  # noqa: E402
+from test_actions import FakeGame as _ActionsFakeGame  # noqa: E402
+from test_actions import _run_with_fake as _run_with_fake_game  # noqa: E402
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "observe-athelunol.json"
 
@@ -1647,6 +1652,27 @@ class JournalTests(unittest.TestCase):
             journal.close()
 
 
+def _s3_decision_25() -> tuple[list[int], dict[str, Any], str]:
+    """Live-grounded designate_gather evidence (S3, decision 25,
+    verified by the coordinator ~05:40 UTC Dec 3): 104
+    GatherPlants jobs spawned in box [70, 70, 108, 125, 125,
+    108], with the 84-char summarized result the M2 reason
+    carries. Job ids and tile positions are synthetic
+    stand-ins inside the live box — the count (104), job
+    type, box, and result length are the live values."""
+    box = [70, 70, 108, 125, 125, 108]
+    jobs = [{"id": 1000 + i, "type": "GatherPlants",
+             "pos": [70 + (i % 56), 70 + (i // 56), 108]}
+            for i in range(104)]
+    detail = {"box": box, "kind": "shrub", "mark": True,
+              "changed": 104,
+              "job_evidence": {"jobs": jobs}}
+    result = ("marked 104 shrub(s) in [70, 70, 108, 125, 125, 108]; "
+              "104 GatherPlants job(s) spawned")
+    assert len(result) == 84, len(result)
+    return box, detail, result
+
+
 class JournalDecisionLogTests(unittest.TestCase):
     """Decision-log step 1: log_decision stores kwargs (JSON) and
     a status, and a pre-step-1 journal.db migrates in place with
@@ -1748,11 +1774,13 @@ class JournalDecisionLogTests(unittest.TestCase):
                 "PRAGMA table_info(decisions)").fetchall()}
             self.assertIn("kwargs", cols)
             self.assertIn("status", cols)
+            self.assertIn("detail", cols)
             self.assertTrue(self._index_exists(journal))
             old = journal.recent_decisions()[0]
             self.assertEqual(old["decision"], "brew drink now")
             self.assertIsNone(old["kwargs"])
             self.assertIsNone(old["status"])
+            self.assertIsNone(old["detail"])
             # Opening twice is a no-op (migration idempotent).
             journal.close()
             journal = Journal(path)
@@ -1763,6 +1791,80 @@ class JournalDecisionLogTests(unittest.TestCase):
                              [None, "executed"])
             self.assertEqual(rows[1]["kwargs"],
                              {"kind": "Still", "pos": [94, 107, 175]})
+            self.assertIsNone(rows[1]["detail"])
+            journal.close()
+
+    def test_log_decision_stores_detail(self):
+        # M2 journal-evidence: the full designate_gather
+        # evidence (S3 decision 25: 104 GatherPlants jobs)
+        # persists with the row while the result stays the
+        # 84-char summary — the split the M2 live proof needs.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            box, detail, result = _s3_decision_25()
+            d = Decision(2, "needs", "gather plants",
+                         "food 5 < 15", "designate_gather",
+                         {"box": box}, "food:gather")
+            journal.log_decision(d, tick=72843, year=677, ok=True,
+                                 result=result, took_ms=1200,
+                                 status="executed",
+                                 fallback_reason="decider_rule",
+                                 detail=detail)
+            row = journal.recent_decisions()[0]
+            self.assertEqual(len(row["result"]), 84)
+            self.assertEqual(row["detail"], detail)
+            evidence = row["detail"]["job_evidence"]
+            self.assertEqual(len(evidence["jobs"]), 104)
+            self.assertTrue(all(
+                j["type"] == "GatherPlants"
+                for j in evidence["jobs"]))
+            self.assertEqual(row["detail"]["box"], box)
+            # The filtered read API serves the same row.
+            row = journal.decisions_query(domain="needs")[0]
+            self.assertEqual(len(
+                row["detail"]["job_evidence"]["jobs"]), 104)
+            journal.close()
+
+    def test_empty_detail_stores_null(self):
+        # No detail (a deferred / blocked / log row, or an
+        # action that recorded none) and an empty dict both
+        # read as None — "not recorded", never {}.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            d = self._decision()
+            journal.log_decision(d, tick=100, year=306, ok=True,
+                                 status="executed",
+                                 fallback_reason="decider_rule")
+            journal.log_decision(d, tick=200, year=306, ok=True,
+                                 status="executed",
+                                 fallback_reason="decider_rule",
+                                 detail={})
+            rows = journal.decisions_in_range(100, 200)
+            self.assertEqual([r["detail"] for r in rows],
+                             [None, None])
+            journal.close()
+
+    def test_malformed_detail_reads_as_none(self):
+        # Untrusted stored values: a detail cell holding
+        # non-JSON text, or valid JSON that is not a dict, reads
+        # as None — never a raise, never a guessed dict.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            d = self._decision()
+            row_id = journal.log_decision(
+                d, tick=100, year=306, ok=True, status="executed",
+                fallback_reason="decider_rule",
+                detail={"job_evidence": {}})
+            journal._db.execute(
+                "UPDATE decisions SET detail = 'not json' "
+                "WHERE id = ?", (row_id,))
+            journal._db.commit()
+            self.assertIsNone(journal.recent_decisions()[0]["detail"])
+            journal._db.execute(
+                "UPDATE decisions SET detail = '[1, 2]' "
+                "WHERE id = ?", (row_id,))
+            journal._db.commit()
+            self.assertIsNone(journal.recent_decisions()[0]["detail"])
             journal.close()
 
     def test_malformed_kwargs_reads_as_none(self):
@@ -1835,6 +1937,98 @@ class PlannerTickDecisionLogTests(unittest.TestCase):
 
     def _journal_rows(self, journal: Journal) -> list[dict]:
         return journal.recent_decisions(limit=100)
+
+    def test_tick_journals_action_detail(self):
+        # M2 journal-evidence, end to end through tick(): the
+        # executed designate_gather journals its full detail
+        # (S3 decision 25: all 104 GatherPlants jobs) while the
+        # result stays the 84-char summary — and the history
+        # line the model reads stays short, with no job dict
+        # in it.
+        state = load_state()
+        box, detail, result = _s3_decision_25()
+        gather = Decision(priority=2, domain="needs",
+                          decision="gather plants",
+                          reason="food 5 < 15",
+                          action="designate_gather",
+                          kwargs={"box": box}, goal_key="food:gather")
+        act_result = ActionResult(
+            ok=True, action="designate_gather", reason=result,
+            detail=detail)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=2)
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[gather]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=act_result):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(records[0]["status"], "executed")
+            rows = self._journal_rows(journal)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(len(rows[0]["result"]), 84)
+            self.assertEqual(rows[0]["detail"], detail)
+            self.assertEqual(
+                len(rows[0]["detail"]["job_evidence"]["jobs"]),
+                104)
+            text, _ = _history(rows)
+            lines = text.split("\n")
+            self.assertEqual(len(lines), 2)
+            self.assertLessEqual(len(lines[1]), 350)
+            self.assertNotIn("'id'", lines[1])
+            self.assertNotIn("'pos'", lines[1])
+            journal.close()
+
+    def test_tick_journals_real_gather_action_detail(self):
+        # Scratch end-to-end: a real designate_gather against
+        # the fake game produces the evidence (not a hand-built
+        # ActionResult), and the planner tick journals that
+        # result's detail whole while the history line stays
+        # short. The fake fort has 2 shrubs; 3 more are planted
+        # in the box so the evidence is a real multi-job list.
+        state = load_state()
+        game = _ActionsFakeGame()
+        for (x, y) in ((96, 97), (98, 99), (100, 101)):
+            game.plants.append({"pos": [x, y, 42], "kind": "shrub",
+                                "des": [x, y, 42], "marked": False})
+        box = (95, 96, 42, 101, 108, 42)
+        result = actions.act(_run_with_fake_game(self, game),
+                             "designate_gather", box=box,
+                             job_timeout=5.0)
+        self.assertTrue(result.ok, result.reason)
+        self.assertEqual(
+            len(result.detail["job_evidence"]["jobs"]), 5)
+        gather = Decision(priority=2, domain="needs",
+                          decision="gather plants",
+                          reason="food 5 < 15",
+                          action="designate_gather",
+                          kwargs={"box": list(box)},
+                          goal_key="food:gather")
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=2)
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[gather]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=result):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(records[0]["status"], "executed")
+            rows = self._journal_rows(journal)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["detail"], result.detail)
+            self.assertEqual(
+                len(rows[0]["detail"]["job_evidence"]["jobs"]), 5)
+            self.assertLess(len(rows[0]["result"]), 300)
+            text, _ = _history(rows)
+            lines = text.split("\n")
+            self.assertEqual(len(lines), 2)
+            self.assertLessEqual(len(lines[1]), 350)
+            self.assertNotIn("'id'", lines[1])
+            journal.close()
 
     def test_tick_journals_deferred_decision_with_kwargs(self):
         state = load_state()

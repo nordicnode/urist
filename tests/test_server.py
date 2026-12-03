@@ -1481,6 +1481,38 @@ class TestDecisionsRoute(_HttpCase):
         self.journal.close()
         self._tmp.cleanup()
 
+    def test_journal_and_decisions_serve_detail(self):
+        # M2 journal-evidence: a row logged with detail serves
+        # it behind both /v1/journal and /v1/decisions, in full;
+        # rows logged without detail read detail None.
+        box = [70, 70, 108, 125, 125, 108]
+        detail = {"box": box, "kind": "shrub", "mark": True,
+                  "changed": 2,
+                  "job_evidence": {"jobs": [
+                      {"id": 1001, "type": "GatherPlants",
+                       "pos": [70, 70, 108]},
+                      {"id": 1002, "type": "GatherPlants",
+                       "pos": [71, 70, 108]}]}}
+        self.journal.log_decision(
+            Decision(2, "needs", "gather plants", "food 10u",
+                     "designate_gather", {"box": box},
+                     "food:gather"),
+            tick=72843, year=677, ok=True,
+            result=("marked 2 shrub(s) in [70, 70, 108, 125, 125, "
+                    "108]; 2 GatherPlants job(s) spawned"),
+            status="executed", fallback_reason="decider_rule",
+            detail=detail)
+        for path in ("/v1/journal", "/v1/decisions"):
+            status, raw = self._req("GET", path)
+            self.assertEqual(status, 200, raw)
+            rows = json.loads(raw)["decisions"]
+            newest = rows[0]
+            self.assertEqual(newest["detail"], detail)
+            self.assertEqual(
+                len(newest["detail"]["job_evidence"]["jobs"]), 2)
+            old = [r for r in rows if r["id"] == self.ids[0]][0]
+            self.assertIsNone(old["detail"])
+
     def test_no_params_returns_newest_first(self):
         status, raw = self._req("GET", "/v1/decisions")
         self.assertEqual(status, 200, raw)

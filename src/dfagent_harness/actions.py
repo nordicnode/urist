@@ -1108,8 +1108,9 @@ def _summarize_seen(seen: Any, job_type: str) -> str:
     GatherPlants job dicts, 7,978 chars, ~2,687 accountant
     tokens in one history line); embedding it in the reason
     drowns the model's failure memory. The full payload stays
-    in detail["job_evidence"] (journal behind /v1/journal) —
-    this only shapes the human/model-facing reason. Handles all
+    in detail["job_evidence"], which the planner persists to
+    the journal's detail column and /v1/journal serves — this
+    only shapes the human/model-facing reason. Handles all
     three shapes _job_or_gone returns; anything unrecognised
     gets a generic clause, never a dump of the payload."""
     if not isinstance(seen, dict):

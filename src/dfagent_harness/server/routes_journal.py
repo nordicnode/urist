@@ -247,8 +247,15 @@ def memory_summary(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: d
                     metric, pts[-1][0]),
             }
     if journal is not None:
-        summary["recent_decisions"] = \
-            journal.recent_decisions(limit=10)
+        # M2 journal-evidence: the rows now carry a detail
+        # column (the full action evidence, e.g. 100+ job
+        # dicts). The summary is a re-grounding read, not the
+        # evidence endpoint — strip it here so one summary
+        # does not drag kilobytes of job lists; the evidence
+        # stays retrievable via /v1/journal and /v1/decisions.
+        recent = [{k: v for k, v in d.items() if k != "detail"}
+                  for d in journal.recent_decisions(limit=10)]
+        summary["recent_decisions"] = recent
         summary["recent_events"] = journal.recent_events(
             limit=10)
         # Failures: decisions that did not work, most recent.
@@ -260,7 +267,8 @@ def memory_summary(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: d
         # the bool and the int forms; a missing ok is not a
         # failure, it is unknown, so it stays out.
         summary["failures"] = [
-            d for d in journal.recent_decisions(limit=100)
+            {k: v for k, v in d.items() if k != "detail"}
+            for d in journal.recent_decisions(limit=100)
             if d.get("ok") in (False, 0)][:5]
     _json(handler, 200, summary)
 

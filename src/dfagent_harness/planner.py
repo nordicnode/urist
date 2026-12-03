@@ -2691,7 +2691,12 @@ class Journal:
         -- never attempted). A rule row with NULL fallback_reason
         -- is a data bug — log_decision enforces it.
         decider TEXT NOT NULL DEFAULT 'rule',
-        fallback_reason TEXT
+        fallback_reason TEXT,
+        -- M2 journal-evidence: the action result's detail
+        -- (e.g. designate_gather's job_evidence — the full job
+        -- list the summarized reason no longer carries), as
+        -- JSON. NULL when the action recorded no detail.
+        detail TEXT
     );
     CREATE INDEX IF NOT EXISTS decisions_tick ON decisions(tick);
     CREATE TABLE IF NOT EXISTS daemon_events (
@@ -2731,8 +2736,11 @@ class Journal:
         DB already has them (SCHEMA); an existing DB gets them
         here via ALTER TABLE — ``decider`` fills 'rule' and
         ``fallback_reason`` fills 'decider_rule' for the old rows
-        (they were rule ticks by configuration). Idempotent:
-        re-running on a migrated DB is a no-op.
+        (they were rule ticks by configuration). M2
+        journal-evidence added ``detail`` the same way: an
+        existing DB gets the column here, and its old rows read
+        detail None ("not recorded"). Idempotent: re-running on
+        a migrated DB is a no-op.
         """
         cols = {r[1] for r in self._db.execute(
             "PRAGMA table_info(decisions)").fetchall()}
@@ -2750,6 +2758,9 @@ class Journal:
             self._db.execute(
                 "ALTER TABLE decisions ADD COLUMN fallback_reason "
                 "TEXT")
+        if "detail" not in cols:
+            self._db.execute(
+                "ALTER TABLE decisions ADD COLUMN detail TEXT")
         # Backfill: every pre-step-2 row was a rule tick by
         # configuration (the model never decided), so it reads
         # decider_rule, not a failure. Idempotent: only rows
@@ -2765,11 +2776,11 @@ class Journal:
     _DECISION_COLUMNS = (
         "id, at, tick, year, priority, domain, decision, reason, "
         "action, goal_key, ok, result, took_ms, kwargs, status, "
-        "decider, fallback_reason")
+        "decider, fallback_reason, detail")
     _DECISION_KEYS = (
         "id", "at", "tick", "year", "priority", "domain", "decision",
         "reason", "action", "goal_key", "ok", "result", "took_ms",
-        "kwargs", "status", "decider", "fallback_reason")
+        "kwargs", "status", "decider", "fallback_reason", "detail")
 
     #: The domains decide() can assign (design §1.2). The read API
     #: rejects anything else as a 400 rather than serving an empty
@@ -2793,12 +2804,22 @@ class Journal:
             return None
         return parsed if isinstance(parsed, dict) else None
 
+    @staticmethod
+    def _detail_from_db(raw: Any) -> Optional[dict[str, Any]]:
+        """Parse a stored detail JSON value. Same contract as
+        _kwargs_from_db: NULL (a pre-M2-evidence row, or an
+        action that recorded no detail) or an unparseable /
+        non-dict value reads as None — never a raise, never a
+        guessed dict."""
+        return Journal._kwargs_from_db(raw)
+
     def _decisions_from_rows(
             self, rows: list[tuple]) -> list[dict[str, Any]]:
         out = []
         for r in rows:
             d = dict(zip(self._DECISION_KEYS, r))
             d["kwargs"] = self._kwargs_from_db(d["kwargs"])
+            d["detail"] = self._detail_from_db(d["detail"])
             out.append(d)
         return out
 
@@ -2809,7 +2830,8 @@ class Journal:
                      took_ms: Optional[int] = None,
                      status: Optional[str] = None,
                      decider: str = "rule",
-                     fallback_reason: Optional[str] = None) -> int:
+                     fallback_reason: Optional[str] = None,
+                     detail: Optional[dict[str, Any]] = None) -> int:
         """Record one decision. ``status`` is executed / failed /
         logged / deferred / blocked / backoff (decision-log step
         1); when omitted it is derived from ``ok`` (True ->
@@ -2817,6 +2839,11 @@ class Journal:
         recorded). ``kwargs`` is stored as JSON — a value that
         cannot be serialised is stringified rather than failing
         the tick, and a still-unserialisable kwargs stores NULL.
+        ``detail`` is the action result's detail dict (M2
+        journal-evidence: e.g. designate_gather's job_evidence,
+        the full job list the summarized reason no longer
+        carries), stored as JSON when non-empty and NULL
+        otherwise — same never-fail-the-tick rule as kwargs.
         ``decider`` is "rule" or "llm:<model id>" (LLM live play,
         step 2); ``fallback_reason`` is NULL exactly when the LLM
         decided, and the model-failure error class — or
@@ -2853,17 +2880,24 @@ class Journal:
             kwargs_json = json.dumps(decision.kwargs, default=str)
         except (TypeError, ValueError):
             kwargs_json = None
+        if isinstance(detail, dict) and detail:
+            try:
+                detail_json = json.dumps(detail, default=str)
+            except (TypeError, ValueError):
+                detail_json = None
+        else:
+            detail_json = None
         cur = self._db.execute(
             "INSERT INTO decisions (at, tick, year, priority, domain, "
             "decision, reason, action, goal_key, ok, result, took_ms, "
-            "kwargs, status, decider, fallback_reason) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "kwargs, status, decider, fallback_reason, detail) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (time.time(), tick, year, decision.priority, decision.domain,
              decision.decision, decision.reason, decision.action,
              decision.goal_key,
              None if ok is None else (1 if ok else 0),
              result, took_ms, kwargs_json, status, decider,
-             fallback_reason))
+             fallback_reason, detail_json))
         self._db.commit()
         return cur.lastrowid
 
@@ -3902,7 +3936,16 @@ class Planner:
             took_ms=took_ms,
             status="executed" if effective_ok else "failed",
             decider=self._tick_decider,
-            fallback_reason=self._tick_fallback_reason)
+            fallback_reason=self._tick_fallback_reason,
+            # M2 journal-evidence: the action result's detail
+            # (e.g. designate_gather's job_evidence) is persisted
+            # with the row; the summarized reason above stays
+            # short for the history line. A non-dict detail
+            # (a test double's Mock attribute) records nothing
+            # rather than landing garbage in the journal.
+            detail=(result.detail
+                    if isinstance(getattr(result, "detail", None),
+                                  dict) else None))
         record = {**d.to_dict(),
                   "status": "executed" if effective_ok else "failed",
                   "ok": effective_ok, "result": recorded}
@@ -4629,13 +4672,15 @@ class Planner:
     def _record(self, d: Decision, tick: Optional[int],
                 year: Optional[int], ok: bool, result: str, now: float,
                 records: list[dict[str, Any]],
-                took_ms: Optional[int] = None) -> None:
+                took_ms: Optional[int] = None,
+                detail: Optional[dict[str, Any]] = None) -> None:
         self.journal.log_decision(d, tick, year, ok=ok, result=result,
                                   took_ms=took_ms,
                                   status="executed" if ok else "failed",
                                   decider=self._tick_decider,
                                   fallback_reason=
-                                  self._tick_fallback_reason)
+                                  self._tick_fallback_reason,
+                                  detail=detail)
         records.append({**d.to_dict(),
                         "status": "executed" if ok else "failed",
                         "ok": ok, "result": result})

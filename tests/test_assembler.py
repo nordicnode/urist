@@ -2339,7 +2339,7 @@ class TestLoopPatterns(unittest.TestCase):
         ]
 
     def _s2_rows(self):
-        # Live S2 (Mörulthad): the same box at z=65, 5 ok=1
+        # Live S2 (Mörulethad): the same box at z=65, 5 ok=1
         # designations, decisions 6/20/21/31/33, plus the dig
         # pair (decisions 2/5) that stays below threshold.
         return [

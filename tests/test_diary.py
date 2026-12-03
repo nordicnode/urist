@@ -499,6 +499,28 @@ class TestWriteEntry(unittest.TestCase):
             self.assertIn("125-06-02", html_doc)
             self.assertIn("Diary of Erushtathtat", html_doc)
 
+    def test_header_spells_live_s2_fort_name(self):
+        # The live S2 fort's name is "Mörulethad", not "Mörulthad":
+        # the game itself renders it so ("The Nobles and
+        # Administrators of Mörulethad", read off the nobles
+        # screen on a scratch run of the S2 save, 2026-12-03),
+        # and DFHack's TranslateName agrees (words "Mörul" +
+        # "Ethad"). The "Mörulthad" spelling in the coordinator
+        # log / README was a transcription slip with no
+        # game-grounded source — the header must carry the
+        # game's spelling, dropped-'e' variant included nowhere.
+        with tempfile.TemporaryDirectory() as tmp:
+            s = diary.build_daily_summary(
+                FakeStore(), FakeJournal(), 169200, "Mörulethad", 125
+            )
+            diary.write_entry(tmp, s)
+            text = diary.diary_md_path(tmp).read_text()
+            self.assertTrue(text.startswith("# Diary of Mörulethad\n"))
+            self.assertNotIn("Mörulthad", text)
+            html_doc = diary.diary_html_path(tmp).read_text()
+            self.assertIn("Diary of Mörulethad", html_doc)
+            self.assertNotIn("Mörulthad", html_doc)
+
     def test_rewrite_same_date_is_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:
             s = _day_summary()

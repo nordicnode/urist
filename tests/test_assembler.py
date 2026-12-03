@@ -2595,6 +2595,187 @@ class TestLoopPatternFutility(unittest.TestCase):
             assembler._futile_loop_patterns(patterns, {}), [])
 
 
+class TestJobsMalformed(unittest.TestCase):
+    """_jobs hardening (jobs-hardening track, 2026-12-03): a
+    malformed jobs section degrades to the unavailable line,
+    never a raise — and the snapshot still assembles, because
+    the same malformed section is also read by the attention
+    path (materials.requirements_for_state) and the suggestion
+    (materials.queued_count), so _jobs alone cannot carry the
+    guarantee. Found by the M1 futility-port track: a non-list
+    ``list`` iterated keys/chars and ``j.get("type")`` raised;
+    a non-dict ``jobs`` raised on ``jobs.get("list")``; a
+    non-dict entry raised on ``j.get("type")``. The live
+    collect never produces these shapes (jobs come from
+    jobs.lua) — defence-in-depth for a malformed state dict.
+    Structural shapes (non-dict jobs, non-list list, non-dict
+    entry, non-string type) degrade the whole section; id and
+    age values are advisory and degrade only that job's age
+    to unknown, per the futility filter's discipline and the
+    pinned bool/string-id test."""
+
+    UNAVAILABLE = ("Jobs: unavailable (section failed to "
+                   "collect).", "unavailable")
+    GOOD = [{"type": "Mine", "id": 1},
+            {"type": "FellTree", "id": 2}]
+
+    # Every malformed shape in the table: the Jobs section
+    # renders the unavailable line, and assemble() still
+    # returns a snapshot whose other sections render.
+    SHAPES = [
+        ("non-dict jobs str", "not a dict"),
+        ("non-dict jobs int", 5),
+        ("non-dict jobs list", ["Mine"]),
+        ("non-dict jobs None", None),
+        ("jobs empty dict", {}),
+        ("non-list list dict", {"list": {"type": "Mine"}}),
+        ("non-list list str", {"list": "MineFellTree"}),
+        ("non-list list int", {"list": 5}),
+        ("non-list list None", {"list": None}),
+        ("non-dict entry str",
+         {"list": ["a", {"type": "Mine", "id": 1}]}),
+        ("non-dict entry int",
+         {"list": [1, {"type": "Mine", "id": 1}]}),
+        ("non-dict entry None",
+         {"list": [None, {"type": "Mine", "id": 1}]}),
+        ("non-string type dict",
+         {"list": [{"type": {"x": 1}, "id": 1}]}),
+        ("non-string type int",
+         {"list": [{"type": 7, "id": 1}]}),
+        ("empty type",
+         {"list": [{"type": "", "id": 1}]}),
+    ]
+
+    def _still_state(self, jobs):
+        # A Still exists and drink is low (the _state default),
+        # so assemble() also runs the brew branch of the
+        # attention/suggestion paths — the readers that crashed
+        # on a non-iterable list even after _jobs was hardened.
+        return _state(
+            buildings={"summary": [{"type": "Workshop",
+                                    "count": 1}],
+                       "list": [{"id": 10, "type": "Workshop",
+                                 "subtype": "Still",
+                                 "center": [90, 90, 50]}]},
+            jobs=jobs)
+
+    def test_happy_path_byte_identical(self):
+        # Well-formed input renders exactly as before the
+        # hardening — the existing tests pin this, and this
+        # pins the exact text too.
+        self.assertEqual(assembler._jobs(_state()),
+                         ("Jobs: 2 active.\n  By type: Mine 1, "
+                          "FellTree 1.", "2 jobs"))
+        self.assertEqual(
+            assembler._jobs(_state(), job_ages={1: 100, 2: 5}),
+            ("Jobs: 2 active.\n  By type: Mine 1 (oldest 100 "
+             "ticks), FellTree 1 (oldest 5 ticks).", "2 jobs"))
+
+    def test_malformed_shapes_render_unavailable(self):
+        from dfagent_harness.assembler import _jobs
+        for _name, jobs in self.SHAPES:
+            with self.subTest(shape=_name):
+                self.assertEqual(_jobs(_state(jobs=jobs)),
+                                 self.UNAVAILABLE)
+
+    def test_malformed_shapes_snapshot_still_assembles(self):
+        for _name, jobs in self.SHAPES:
+            with self.subTest(shape=_name):
+                snap = assemble(self._still_state(jobs),
+                                store=None)
+                self.assertEqual(snap["sections"]["jobs"],
+                                 self.UNAVAILABLE[0])
+                # Everything after the Jobs section in
+                # assemble() still rendered — one bad section
+                # cannot kill the snapshot.
+                self.assertIn("header", snap["sections"])
+                self.assertIn("stuck", snap["sections"])
+                self.assertIn("history", snap["sections"])
+                self.assertGreater(snap["tokens"], 0)
+
+    def test_missing_jobs_key_is_unavailable(self):
+        state = _state()
+        del state["jobs"]
+        self.assertEqual(assembler._jobs(state), self.UNAVAILABLE)
+        state = self._still_state({"list": self.GOOD,
+                                   "manager_orders": []})
+        del state["jobs"]
+        snap = assemble(state, store=None)
+        self.assertEqual(snap["sections"]["jobs"],
+                         self.UNAVAILABLE[0])
+
+    def test_non_int_ages_render_without_age(self):
+        # Ages are advisory: a non-int age for a live job
+        # degrades only that job's age to unknown (the
+        # futility filter's discipline — it filters bad ages
+        # per id), never the section, and never a raise in
+        # max(). A good age for another live job still renders.
+        from dfagent_harness.assembler import _jobs
+        state = _state(jobs={"list": self.GOOD,
+                             "manager_orders": []})
+        for _name, ages in [
+                ("str age", {1: "old"}),
+                ("bool age", {1: True}),
+                ("float age", {1: 1.5}),
+                ("non-dict ages", ["not", "a", "dict"])]:
+            with self.subTest(shape=_name):
+                text, short = _jobs(state, job_ages=ages)
+                self.assertIn("Jobs: 2 active.", text)
+                self.assertNotIn("oldest", text)
+                self.assertEqual(short, "2 jobs")
+        text, _short = _jobs(state, job_ages={1: "old", 2: 5})
+        self.assertIn("FellTree 1 (oldest 5 ticks)", text)
+        self.assertNotIn("Mine 1 (oldest", text)
+
+    def test_bool_and_string_ids_render_without_age(self):
+        # Pinned by TestJobAges.test_bool_or_string_job_id_has_
+        # no_age at the assemble level; pinned here at the
+        # _jobs level: a bool id never aliases job 1 in the
+        # ages map, and neither id renders an age.
+        from dfagent_harness.assembler import _jobs
+        jobs = [{"type": "Mine", "id": True, "suspend": True},
+                {"type": "FellTree", "id": "x", "suspend": True}]
+        text, _short = _jobs(
+            _state(jobs={"list": jobs, "manager_orders": []}),
+            job_ages={1: 100})
+        self.assertIn("Blocked/cancelled: 2.", text)
+        self.assertNotIn("ticks old", text)
+        self.assertNotIn("(oldest", text)
+
+    def test_missing_and_string_ids_still_render(self):
+        # Tolerated as before (age unknown, no id suffix).
+        from dfagent_harness.assembler import _jobs
+        state = _state(jobs={"list": [{"type": "Mine"}],
+                             "manager_orders": []})
+        self.assertEqual(
+            _jobs(state),
+            ("Jobs: 1 active.\n  By type: Mine 1.", "1 jobs"))
+        state = _state(jobs={"list": [{"type": "Mine", "id": "7"}],
+                             "manager_orders": []})
+        self.assertEqual(
+            _jobs(state),
+            ("Jobs: 1 active.\n  By type: Mine 1.", "1 jobs"))
+
+    def test_accounting_lines_tolerate_malformed_jobs(self):
+        # _job_accounting_lines reads the same state dict; its
+        # own ``jobs.get("list")`` raised on a non-dict jobs
+        # value. A stub store keeps the test off the real Store.
+        from dfagent_harness.assembler import _job_accounting_lines
+
+        class _StubStore:
+            def take_job_accounting(self, live_types, consume=True):
+                return {}
+
+        for _name, jobs in [
+                ("non-dict jobs", "not a dict"),
+                ("non-list list", {"list": 5}),
+                ("non-dict entry", {"list": ["a"]})]:
+            with self.subTest(shape=_name):
+                self.assertEqual(
+                    _job_accounting_lines(_state(jobs=jobs),
+                                          store=_StubStore()), [])
+
+
 class TestSuppressedSection(unittest.TestCase):
     """Part (b) v1 Suppressed line (design §6.4, U-7): the
     snapshot names the suppressed (type, workshop, reaction)

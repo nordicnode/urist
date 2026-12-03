@@ -376,8 +376,11 @@ def queued_count(jobs_section: Any, job_type: int,
     holds none also returns 0."""
     if not isinstance(jobs_section, dict):
         return 0
+    lst = jobs_section.get("list")
+    if not isinstance(lst, list):
+        return 0
     n = 0
-    for j in jobs_section.get("list") or []:
+    for j in lst:
         if not isinstance(j, dict):
             continue
         if j.get("job_type") != job_type:

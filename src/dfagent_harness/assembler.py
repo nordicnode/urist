@@ -1003,8 +1003,8 @@ def _job_accounting_lines(state: dict[str, Any],
     take = getattr(store, "take_job_accounting", None)
     if take is None:
         return []
-    jobs = state.get("jobs") or {}
-    lst = jobs.get("list") or []
+    jobs = state.get("jobs")
+    lst = jobs.get("list") if isinstance(jobs, dict) else None
     if not isinstance(lst, list):
         lst = []
     live_types = [j.get("type") for j in lst
@@ -1053,24 +1053,68 @@ def _accounting_count(delta: Any, field: str) -> int:
     return 0
 
 
+def _age_for(ages: dict[int, int], jid: Any) -> Optional[int]:
+    """A live job's age in ticks, or None when it carries none
+    usable — a bool id (bool is an int subclass, so a True id
+    would alias job 1 in the ages map), a missing or string id,
+    or a non-int age all mean age unknown, never a raise and
+    never a guessed number. Ages are advisory: the section
+    renders without them. (Pinned by
+    TestJobAges.test_bool_or_string_job_id_has_no_age.)"""
+    if not _is_job_id(jid):
+        return None
+    age = ages.get(jid)
+    if isinstance(age, bool) or not isinstance(age, int):
+        return None
+    return age
+
+
+_JOBS_UNAVAILABLE = ("Jobs: unavailable (section failed to "
+                      "collect).", "unavailable")
+
+
 def _jobs(state: dict[str, Any],
           job_ages: Optional[dict[int, int]] = None,
           store: Any = None,
           accounting_consume: bool = True
           ) -> tuple[str, str]:
+    """The Jobs section. A malformed jobs section degrades to
+    the unavailable line (the same shape the missing-section
+    path returns), never a raise: the live collect never
+    produces these shapes (jobs come from jobs.lua), so a
+    malformed state dict means the collect itself is suspect
+    and the counts cannot be trusted. One bad entry poisons
+    the whole section rather than rendering counts over half
+    a list — the snapshot degrades, never dies. A non-dict
+    ``jobs``, a non-list ``list``, a non-dict entry, or a
+    non-string type (an unhashable one would crash the
+    By-type grouping) all degrade the section. Id and age
+    values are different: they are advisory, so a bool or
+    string id, a missing id, or a non-int age degrades only
+    that job's age to unknown (see _age_for) — the section
+    still renders, as the futility filter and the pinned
+    bool/string-id test already require."""
     if "jobs" not in state:
-        return ("Jobs: unavailable (section failed to collect).",
-                "unavailable")
-    jobs = state.get("jobs") or {}
-    lst = jobs.get("list") or []
-    ages = job_ages or {}
+        return _JOBS_UNAVAILABLE
+    jobs = state.get("jobs")
+    if not isinstance(jobs, dict):
+        return _JOBS_UNAVAILABLE
+    lst = jobs.get("list")
+    if not isinstance(lst, list):
+        return _JOBS_UNAVAILABLE
+    ages = job_ages if isinstance(job_ages, dict) else {}
+    for j in lst:
+        if not isinstance(j, dict):
+            return _JOBS_UNAVAILABLE
+        jtype = j.get("type")
+        if not isinstance(jtype, str) or not jtype:
+            return _JOBS_UNAVAILABLE
     by_type: dict[str, int] = {}
     oldest_by_type: dict[str, int] = {}
     for j in lst:
         key = j.get("type") or "?"
         by_type[key] = by_type.get(key, 0) + 1
-        age = ages.get(j.get("id")) if _is_job_id(j.get("id")) \
-            else None
+        age = _age_for(ages, j.get("id"))
         if age is not None:
             oldest_by_type[key] = max(age,
                                       oldest_by_type.get(key, 0))
@@ -1116,8 +1160,7 @@ def _jobs(state: dict[str, Any],
             # has sat blocked for 8,843 ticks reads differently
             # from one blocked this tick (VG-18: the looping job
             # was invisible until a probe was built to see it).
-            age = ages.get(j.get("id")) \
-                if _is_job_id(j.get("id")) else None
+            age = _age_for(ages, j.get("id"))
             ident = f"{j.get('type')}"
             if _is_job_id(j.get("id")):
                 ident += f" (id {j.get('id')})"

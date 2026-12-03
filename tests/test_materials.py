@@ -258,6 +258,29 @@ class TestRequirementsForState(unittest.TestCase):
         lines = materials.requirements_for_state(state)
         self.assertTrue(any(l.startswith("Still build:") for l in lines))
 
+    def test_malformed_jobs_list_counts_zero(self):
+        # jobs-hardening track, 2026-12-03: queued_count is the
+        # shared jobs reader for the attention path
+        # (requirements_for_state, brew branch) and the
+        # suggestion — a non-list ``list`` raised TypeError
+        # there ("'int' object is not iterable") and killed the
+        # whole snapshot even after _jobs was hardened. A
+        # missing/unreadable section returns 0, per the
+        # docstring; a present list still counts.
+        for jobs in ({"list": 5}, {"list": {"type": "Mine"}},
+                     {"list": "Mine"}, "not a dict", None):
+            self.assertEqual(
+                materials.queued_count(
+                    jobs, 211, "BREW_DRINK_FROM_PLANT"), 0)
+        jobs = {"list": [
+            {"job_type": 211, "reaction": "BREW_DRINK_FROM_PLANT"},
+            {"job_type": 211, "reaction": "BREW_DRINK_FROM_PLANT"},
+            "not a job",
+            {"job_type": 115, "reaction": None}]}
+        self.assertEqual(
+            materials.queued_count(
+                jobs, 211, "BREW_DRINK_FROM_PLANT"), 2)
+
     def test_no_still_and_wood_on_hand_states_have_need(self):
         # Reinforced 2026-11-27: the line is emitted for the action
         # being considered even when the material is COVERED, with

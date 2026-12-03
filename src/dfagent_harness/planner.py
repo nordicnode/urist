@@ -203,6 +203,34 @@ class Decision:
 # Snapshot interpretation (pure functions over an observe state)
 # ----------------------------------------------------------------------
 
+def _stock_int(value: Any) -> Optional[int]:
+    """A stocks int, or None when the value is missing or
+    malformed. None is the unknown shape (the same discipline as
+    events._coerced_int and materials.brewable_plant_stacks): a
+    malformed stock must never read as 0 (a critical shortage)
+    and never as 1 (a bool drink). Bool is not an int —
+    ``type(value) is int`` is what excludes it. Callers that
+    compare a level treat None as \"unknown, abstain\"; callers
+    that count an affordable amount treat None as 0 affordable
+    (fail closed)."""
+
+    return value if type(value) is int else None
+
+
+def _as_list(value: Any) -> list[Any]:
+    """A list read, or [] when the value is not a list. A
+    malformed section list reads as empty, never a raise."""
+
+    return value if isinstance(value, list) else []
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    """A dict read, or {} when the value is not a dict. A
+    malformed section reads as empty, never a raise."""
+
+    return value if isinstance(value, dict) else {}
+
+
 def _picks_summary(raw: Any) -> dict[str, int]:
     """Validate a stocks.lua ``items.picks`` value for the summary.
 
@@ -227,13 +255,19 @@ def _picks_summary(raw: Any) -> dict[str, int]:
 
 def _summary(state: dict[str, Any]) -> dict[str, Any]:
     """Headline numbers the rules read (all from the snapshot)."""
-    status = state.get("status") or {}
-    stocks = state.get("stocks") or {}
-    units = state.get("units") or {}
-    buildings = state.get("buildings") or {}
-    jobs = state.get("jobs") or {}
-    items = state.get("items") or {}
-    citizens = units.get("citizens") or []
+    status = state.get("status")
+    status = status if isinstance(status, dict) else {}
+    stocks = state.get("stocks")
+    stocks = stocks if isinstance(stocks, dict) else {}
+    units = state.get("units")
+    units = units if isinstance(units, dict) else {}
+    buildings = state.get("buildings")
+    buildings = buildings if isinstance(buildings, dict) else {}
+    jobs = state.get("jobs")
+    jobs = jobs if isinstance(jobs, dict) else {}
+    items = state.get("items")
+    items = items if isinstance(items, dict) else {}
+    citizens = _as_list(units.get("citizens"))
     # VG-14: the structural ghosts list (units.ghosts) — a
     # non-list value reads as no ghosts, never a raise.
     ghosts = units.get("ghosts")
@@ -271,10 +305,16 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         "season": _season_index(status),
         "paused": status.get("paused"),
         "citizens": len(citizens),
-        "animals": (status.get("population") or {}).get("animals", 0),
-        "hostiles": units.get("hostiles") or [],
-        "drink": stocks.get("drink_units") or 0,
-        "food": stocks.get("food_units") or 0,
+        "animals": _stock_int(
+            _as_dict(status.get("population")).get("animals")) or 0,
+        "hostiles": _as_list(units.get("hostiles")),
+        # Stock levels are _stock_int (None when missing or
+        # malformed, never 0): a malformed drink/food must not
+        # read as a critical shortage, and a bool drink must not
+        # read as 1. The rules below treat None as unknown and
+        # abstain from the level comparisons.
+        "drink": _stock_int(stocks.get("drink_units")),
+        "food": _stock_int(stocks.get("food_units")),
         # VG-17: "food" is the legacy total — it counts inedible
         # stock (rotten/forbidden/process-only plants) and, before
         # the fix, missed fruit and meals entirely. No "will the
@@ -285,22 +325,23 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         # eat_now. A collect predating edible_raw falls back to
         # the legacy total, so old snapshots keep their old
         # behavior instead of reading as starving.
-        "edible_raw": stocks.get("edible_raw_units") or 0,
+        "edible_raw": _stock_int(stocks.get("edible_raw_units")),
         "eat_now": _eat_now_units(stocks, items),
-        "wood": stocks.get("wood_units") or 0,
-        "stone": stocks.get("stone_units") or 0,
-        "seeds": stocks.get("seeds_units") or 0,
+        "wood": _stock_int(stocks.get("wood_units")),
+        "stone": _stock_int(stocks.get("stone_units")),
+        "seeds": _stock_int(stocks.get("seeds_units")),
         # Barrels for brewing are EMPTY barrels (stocks.lua counts
         # them since 2026-11-27): a barrel holding drink cannot take
         # a brew. Fall back to the total when an older collect has
         # no empty_barrels key.
-        "barrels": stocks.get("empty_barrels",
-                              stocks.get("barrels")) or 0,
+        "barrels": _stock_int(stocks.get(
+            "empty_barrels", stocks.get("barrels"))),
         # LP-26: distinct food stacks (stocks.lua counts them) —
-        # the cooked-meal relief rule gates on the cook fail-fast
-        # floor (2 stacks per meal); a missing key reads as 0,
-        # never as "enough".
-        "food_stacks": stocks.get("food_stacks") or 0,
+        # a missing key reads as 0, never as "enough", and a
+        # malformed value reads the same way (_cook_affordable's
+        # own rule). The cooked-meal relief rule gates on the cook
+        # fail-fast floor (2 stacks per meal).
+        "food_stacks": _stock_int(stocks.get("food_stacks")) or 0,
         # Brewable stacks (stocks.lua, 2026-12-03): one brew job
         # consumes one whole plant stack, so the brews the plants
         # support are the stacks, not the units. Kept raw (None
@@ -308,20 +349,24 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         # caps by it only when known, so old snapshots keep
         # their old units cap instead of reading as zero brews.
         "brewable_stacks": stocks.get("brewable_stacks"),
-        "buildings": buildings.get("list") or [],
-        "building_summary": {e.get("type"): e.get("count") or 0
-                             for e in buildings.get("summary") or []},
-        "jobs": jobs.get("list") or [],
-        "manager_orders": jobs.get("manager_orders") or [],
-        "items_by_type": {e.get("type"): e.get("units", 0)
-                          for e in items.get("by_type") or []},
+        "buildings": _as_list(buildings.get("list")),
+        "building_summary": {
+            e.get("type"): _stock_int(e.get("count")) or 0
+            for e in _as_list(buildings.get("summary"))
+            if isinstance(e, dict)},
+        "jobs": _as_list(jobs.get("list")),
+        "manager_orders": _as_list(jobs.get("manager_orders")),
+        "items_by_type": {
+            e.get("type"): _stock_int(e.get("units", 0)) or 0
+            for e in _as_list(items.get("by_type"))
+            if isinstance(e, dict)},
         # Picks (stocks.lua, 2026-12-02): WEAPON subtype-7 counts in
         # play. A malformed value reads as "unknown" ({}), never as
         # zeros — the dig hold and the no-pick block check both fail
         # closed on it, so a collect predating the picks key never
         # holds the dig or clears a block by accident.
         "picks": _picks_summary(items.get("picks")),
-        "by_material": stocks.get("by_material") or [],
+        "by_material": _as_list(stocks.get("by_material")),
         "citizen_list": citizens,
         # VG-14 (LP-23): ghosts are NOT citizens. The collect
         # partitions them into units.ghosts (isGhost) — the
@@ -362,6 +407,8 @@ def state_summary(state: dict[str, Any]) -> dict[str, Any]:
 
 def _workshop(summary: dict[str, Any], subtype: str) -> Optional[dict]:
     for b in summary["buildings"]:
+        if not isinstance(b, dict):
+            continue
         if b.get("type") == "Workshop" and b.get("subtype") == subtype:
             return b
     return None
@@ -372,7 +419,8 @@ def _workshops(summary: dict[str, Any], subtype: str) -> list[dict]:
     Still, so the drink rule needs the whole list, not the
     first)."""
     return [b for b in summary["buildings"]
-            if b.get("type") == "Workshop"
+            if isinstance(b, dict)
+            and b.get("type") == "Workshop"
             and b.get("subtype") == subtype]
 
 
@@ -394,6 +442,8 @@ def _queued_at(summary: dict[str, Any], building: dict[str, Any],
         return 0
     count = 0
     for job in summary["jobs"]:
+        if not isinstance(job, dict):
+            continue
         if job.get("type") != job_type:
             continue
         pos = job.get("pos")
@@ -408,7 +458,8 @@ def _queued_at(summary: dict[str, Any], building: dict[str, Any],
 
 
 def _count_jobs(summary: dict[str, Any], job_type: str) -> int:
-    return sum(1 for j in summary["jobs"] if j.get("type") == job_type)
+    return sum(1 for j in summary["jobs"]
+               if isinstance(j, dict) and j.get("type") == job_type)
 
 
 def _first_free_site(workshop_sites: Any,
@@ -451,14 +502,24 @@ def _first_free_site(workshop_sites: Any,
     return None
 
 
-def _eat_now_units(stocks: dict[str, Any], items: dict[str, Any]) -> int:
+def _eat_now_units(stocks: dict[str, Any], items: dict[str, Any]
+                   ) -> Optional[int]:
     """Eat-now units for the summary: materials.eat_now_units,
     or the legacy food total when the helper has nothing to work
-    with (no stocks section — the rules gate on has_stocks
-    anyway, so this is 0 there, never a phantom shortage)."""
+    with — or None when neither yields a real int. None is the
+    unknown shape (see _stock_int): a malformed food reading must
+    not invent a 0 shortage, so the level rules abstain on it
+    instead of firing critical. (The old fallback returned
+    ``stocks.get("food_units") or 0`` uncoerced: a str food
+    passed through and raised on the first comparison, and a
+    bool True read as 1.)"""
     from . import materials as _materials
     n = _materials.eat_now_units(stocks, items)
-    return n if isinstance(n, int) else (stocks.get("food_units") or 0)
+    if isinstance(n, int) and not isinstance(n, bool):
+        return n
+    if not isinstance(stocks, dict):
+        return None
+    return _stock_int(stocks.get("food_units"))
 
 
 def _brewable_plants(summary: dict[str, Any]) -> int:
@@ -690,13 +751,21 @@ def _distressed(summary: dict[str, Any]) -> list[dict[str, Any]]:
         stress = c.get("stress")
         stress = stress if isinstance(stress, dict) else {}
         kinds = []
-        if (counters.get("hunger") or 0) >= 50_000:
+        # Per-value coercion (events per-value track): a
+        # malformed counter reads as 0 (that kind does not fire —
+        # a malformed reading must not invent distress), never a
+        # raise. Bool is not an int.
+        hunger = counters.get("hunger")
+        if type(hunger) is int and hunger >= 50_000:
             kinds.append("starving")
-        if (counters.get("thirst") or 0) >= 30_000:
+        thirst = counters.get("thirst")
+        if type(thirst) is int and thirst >= 30_000:
             kinds.append("thirsty")
-        if (counters.get("sleepiness") or 0) >= 60_000:
+        sleepiness = counters.get("sleepiness")
+        if type(sleepiness) is int and sleepiness >= 60_000:
             kinds.append("exhausted")
-        if (stress.get("category") in (0, 1)):
+        cat = stress.get("category")
+        if type(cat) is int and cat in (0, 1):
             kinds.append("stressed")
         if kinds:
             out.append({"id": c.get("id"), "name": c.get("name"),
@@ -1019,6 +1088,20 @@ def decide(state: dict[str, Any],
     # food_units burn rate; that is deliberate (see
     # INTEGRATION-VG17.md).
     eat_now = s["eat_now"]
+    # Unknown stock levels (see _stock_int): a malformed or
+    # missing drink/food/eat_now is None, never 0 — unknown is
+    # never read as a critical shortage, so the level rules below
+    # fire only on a real int level. The *_txt forms render the
+    # level in reasons without ever printing "Noneu".
+    _drink = s["drink"]
+    _drink_crit = _drink is not None and _drink <= DRINK_CRITICAL
+    _eat_crit = eat_now is not None and eat_now <= FOOD_CRITICAL
+    _drink_txt = f"{_drink}u" if _drink is not None else "unknown"
+    _eat_txt = (f"{eat_now}u" if eat_now is not None else "unknown")
+    _food_txt = f"{s['food']}u" if s["food"] is not None else "unknown"
+    _wood_txt = f"{s['wood']}u" if s["wood"] is not None else "unknown"
+    _stone_txt = (f"{s['stone']}u"
+                  if s["stone"] is not None else "unknown")
 
     # -- 1. Threats (safety) -------------------------------------------
     # Military assessment (military.py): the tier and the response
@@ -1097,8 +1180,8 @@ def decide(state: dict[str, Any],
     # says the stock has 7 days or fewer left.
     _food_days = (_trends.get("food") or {}).get("days_left")
     _drink_days = (_trends.get("drink") or {}).get("days_left")
-    if has_u and (s["drink"] <= DRINK_CRITICAL
-                  or eat_now <= FOOD_CRITICAL
+    if has_u and (_drink_crit
+                  or _eat_crit
                   or (_food_days is not None and _food_days <= 7)
                   or (_drink_days is not None and _drink_days <= 7)):
         # LP-11: one brewer per Still (capped at 2) — a second
@@ -1152,7 +1235,7 @@ def decide(state: dict[str, Any],
             decisions.append(Decision(
                 2, "needs",
                 f"enable {_labor} on {_name}",
-                f"drink {s['drink']}u / edible food {eat_now}u (critical) "
+                f"drink {_drink_txt} / edible food {_eat_txt} (critical) "
                 f"and only {len(_holders)} citizen(s) hold {_labor} "
                 f"(want {_want}) — {_name} lacks it",
                 "labor_toggle",
@@ -1201,7 +1284,7 @@ def decide(state: dict[str, Any],
                 decisions.append(Decision(
                     2, "needs",
                     f"enable MINE on {_name}",
-                    f"a dig is planned (stone {s['stone']}u) and "
+                    f"a dig is planned (stone {_stone_txt}) and "
                     f"only {len(_mine_holders)} citizen(s) hold "
                     f"MINE (want 2) — {_name} lacks it",
                     "labor_toggle",
@@ -1214,10 +1297,11 @@ def decide(state: dict[str, Any],
     citizens = max(s["citizens"], 1)
     drink_warn = max(DRINK_WARN, citizens)
     drink = s["drink"]
+    drink_warn_hit = drink is not None and drink <= drink_warn
     stills = _workshops(s, "Still")
     still = stills[0] if stills else None
     food_warn = max(FOOD_WARN, citizens)
-    food = s["food"]
+    eat_warn_hit = eat_now is not None and eat_now <= food_warn
     kitchen = _workshop(s, "Kitchen")
 
     # -- 1d2. Survival: last dwarf insane (VG-14, LP-23) ---------
@@ -1267,7 +1351,7 @@ def decide(state: dict[str, Any],
         else:
             if not ghost_name:
                 _no_slab = "no ghost is known by name"
-            elif s["stone"] < 1:
+            elif s["stone"] is not None and s["stone"] < 1:
                 _no_slab = (f"stone {s['stone']}u — no slab can be "
                             f"made and no mason's workshop built")
             elif not workshop_sites:
@@ -1356,8 +1440,8 @@ def decide(state: dict[str, Any],
         if len(_citizens_present) > 3:
             _names += f" (+{len(_citizens_present) - 3} more)"
         _why = (f"no citizen able to work ({_names} — stress "
-                f"category <= 1 or mood-insane); drink {drink}u, "
-                f"edible food {eat_now}u")
+                f"category <= 1 or mood-insane); drink {_drink_txt}, "
+                f"edible food {_eat_txt}")
         _idle_stills = [b for b in stills
                         if _queued_at(s, b, "CustomReaction") == 0]
         # VG-53: the cook stands for a recovery, but with no food
@@ -1367,7 +1451,7 @@ def decide(state: dict[str, Any],
         # gather branch below when there is nothing to cook with.
         _cookable = _cook_affordable(s)
         if (has_j and kitchen is not None
-                and eat_now <= FOOD_CRITICAL
+                and _eat_crit
                 and _count_jobs(s, "PrepareMeal") == 0
                 and _cookable > 0):
             decisions.append(Decision(
@@ -1379,8 +1463,9 @@ def decide(state: dict[str, Any],
                  "count": min(2, _cookable)},
                 goal_key="food:cook"))
         elif (has_j and still is not None
-                and drink <= DRINK_CRITICAL
-                and _brewable_plants(s) > 0 and s["barrels"] > 0
+                and _drink_crit
+                and _brewable_plants(s) > 0
+                and s["barrels"] is not None and s["barrels"] > 0
                 and _brew_affordable(s) > 0
                 and _idle_stills):
             decisions.append(Decision(
@@ -1393,8 +1478,9 @@ def decide(state: dict[str, Any],
                  "count": min(5, _brew_affordable(s))},
                 goal_key="drink:brew"))
         elif gather is not None:
-            if (drink <= DRINK_CRITICAL
+            if (_drink_crit
                     and _brewable_plants(s) == 0
+                    and eat_now is not None
                     and eat_now > FOOD_CRITICAL
                     and kitchen is not None):
                 decisions.append(Decision(
@@ -1601,12 +1687,13 @@ def decide(state: dict[str, Any],
     # VG-14: gated on not-_last_dwarf_insane (1d2 above) — brewing
     # or gathering for a dwarf who will not drink is the same
     # ghost-aimed waste as 1d's gather.
-    if has_s and has_b and drink <= DRINK_CRITICAL \
+    if has_s and has_b and _drink_crit \
             and not _last_dwarf_insane:
         if still is not None:
             brewable = _brewable_plants(s)
             brewed = False
-            if has_j and brewable > 0 and s["barrels"] > 0:
+            if has_j and brewable > 0 and s["barrels"] is not None \
+                    and s["barrels"] > 0:
                 # LP-11: brew per Still — a brew queued at one
                 # Still no longer blocks the other(s). One
                 # decision per idle Still. VG-47: the count is
@@ -1704,15 +1791,15 @@ def decide(state: dict[str, Any],
                 decisions.append(Decision(
                     1, "needs", "build a still (drink critical)",
                     f"drink {drink}u (critical <= {DRINK_CRITICAL}) "
-                    f"and no still exists — wood {s['wood']}u, "
-                    f"stone {s['stone']}u",
+                    f"and no still exists — wood {_wood_txt}, "
+                    f"stone {_stone_txt}",
                     "build_workshop",
                     {"kind": "still", "pos": list(_site)},
                     goal_key="drink:still"))
-    elif has_s and has_b and drink <= drink_warn \
+    elif has_s and has_b and drink_warn_hit \
             and not _last_dwarf_insane:
         if has_j and still is not None and _brewable_plants(s) > 0 \
-                and s["barrels"] > 0:
+                and s["barrels"] is not None and s["barrels"] > 0:
             # LP-11: per-Still — top up every idle Still.
             # VG-47: capped at _brew_affordable (see rule 2
             # above) — a hard x3 against 1 brewable plant
@@ -1741,7 +1828,7 @@ def decide(state: dict[str, Any],
     # At most one Still-build decision per tick: this branch
     # (exactly one Still) and the no-Still branch above (zero
     # Stills) are mutually exclusive.
-    if has_s and has_b and len(stills) == 1 and drink <= drink_warn \
+    if has_s and has_b and len(stills) == 1 and drink_warn_hit \
             and workshop_sites and not _last_dwarf_insane:
         _second_still_site = _first_free_site(workshop_sites,
                                               decisions)
@@ -1777,7 +1864,7 @@ def decide(state: dict[str, Any],
     # silent (it is in flight); a kitchen with nothing to cook
     # and no gather box logs the block by name (food:gather:held)
     # instead of leaving the tick empty while the fort starves.
-    if has_s and has_b and eat_now <= FOOD_CRITICAL \
+    if has_s and has_b and _eat_crit \
             and not _last_dwarf_insane:
         _cookable = _cook_affordable(s)
         _meal_queued = _count_jobs(s, "PrepareMeal") > 0
@@ -1812,7 +1899,7 @@ def decide(state: dict[str, Any],
                 "no food to cook and no shrubs to gather",
                 _held, "log", {"message": _held},
                 goal_key="food:gather:held"))
-    elif has_s and has_b and eat_now <= food_warn \
+    elif has_s and has_b and eat_warn_hit \
             and not _last_dwarf_insane:
         _cookable = _cook_affordable(s)
         _meal_queued = _count_jobs(s, "PrepareMeal") > 0
@@ -1876,10 +1963,11 @@ def decide(state: dict[str, Any],
         # protect — the exclusion would spend a slot for no effect.
         # Priority 2 when drink is critical (with the brew itself),
         # 3 at warn.
-        if (drink <= drink_warn and _brewable_total > 0
+        if (drink_warn_hit and _brewable_total > 0
                 and kitchen is not None
+                and eat_now is not None
                 and eat_now - _brewable_total > FOOD_CRITICAL):
-            _k1_priority = 2 if drink <= DRINK_CRITICAL else 3
+            _k1_priority = 2 if _drink_crit else 3
             for _plant in sorted(_brewable_units):
                 if (_plant, "cook") in _excluded:
                     continue
@@ -1901,7 +1989,8 @@ def decide(state: dict[str, Any],
         # the plants away. With no Still nothing can brew them, so
         # there is nothing to protect. Forbid brewing each brewable
         # species in stock so the cooks can use it.
-        if (eat_now <= FOOD_CRITICAL and drink > DRINK_CRITICAL
+        if (_eat_crit and drink is not None
+                and drink > DRINK_CRITICAL
                 and still is not None):
             for _plant in sorted(_brewable_units):
                 if (_plant, "brew") in _excluded:
@@ -1925,7 +2014,8 @@ def decide(state: dict[str, Any],
         # clears nothing.
         if s.get("has_kitchen"):
             for (_plant, _etype) in sorted(_excluded):
-                if _etype == "cook" and drink > drink_warn:
+                if (_etype == "cook" and drink is not None
+                        and drink > drink_warn):
                     decisions.append(Decision(
                         3, "needs",
                         f"allow cooking {_plant} again (drink recovered)",
@@ -1936,7 +2026,8 @@ def decide(state: dict[str, Any],
                         {"plant": _plant, "exc_type": "cook",
                          "enable": False},
                         goal_key=f"kitchen:clear:cook:{_plant}"))
-                elif _etype == "brew" and eat_now > food_warn:
+                elif (_etype == "brew" and eat_now is not None
+                        and eat_now > food_warn):
                     decisions.append(Decision(
                         3, "needs",
                         f"allow brewing {_plant} again (food recovered)",
@@ -1957,7 +2048,7 @@ def decide(state: dict[str, Any],
         # half for the thin-buffer case.
         if (still is not None and gather is not None
                 and 0 < _brewable_total <= KITCHEN_BUFFER
-                and drink <= drink_warn):
+                and drink_warn_hit):
             decisions.append(Decision(
                 3, "needs",
                 "gather plants to top up the brew buffer",
@@ -2061,7 +2152,9 @@ def decide(state: dict[str, Any],
         # Appoint the expedition leader (first adult citizen) — the
         # daemon resolves the unit id; the decision names the rule.
         leader = next((c for c in s["citizen_list"]
-                       if c.get("profession") not in _NONWORKING_PROFESSIONS), None)
+                       if isinstance(c, dict)
+                       and c.get("profession")
+                       not in _NONWORKING_PROFESSIONS), None)
         if leader is not None:
             decisions.append(Decision(
                 2, "nobles", "appoint a manager",
@@ -2073,7 +2166,8 @@ def decide(state: dict[str, Any],
 
     # -- 4. Production: workshops ---------------------------------------
     carpenter = _workshop(s, "Carpenters")
-    if has_b and has_s and carpenter is None and s["wood"] >= 1 \
+    if has_b and has_s and carpenter is None \
+            and s["wood"] is not None and s["wood"] >= 1 \
             and len(workshop_sites) > 1 \
             and not any(
             d.goal_key == "drink:still" and not _blocked(d.goal_key)
@@ -2096,7 +2190,8 @@ def decide(state: dict[str, Any],
     # Udibendok), so the build fires directly whether or not
     # anybody holds MASON; the old toggle-first step only
     # delayed it a tick.
-    if has_b and has_s and kitchen is None and s["stone"] >= 1 \
+    if has_b and has_s and kitchen is None \
+            and s["stone"] is not None and s["stone"] >= 1 \
             and len(workshop_sites) > 2:
         from .stress_relief import MEAL_NEED as _meal_need
         from .stress_relief import NEED_FOCUS_DEEP as _need_deep
@@ -2191,7 +2286,8 @@ def decide(state: dict[str, Any],
                     "build_furniture",
                     {"kind": "Bed", "pos": pos},
                     goal_key="production:bed"))
-        elif has_s and has_j and s["wood"] >= 1 \
+        elif has_s and has_j and s["wood"] is not None \
+                and s["wood"] >= 1 \
                 and _count_jobs(s, "CustomReaction") == 0:
             decisions.append(Decision(
                 4, "production", "make beds at the carpenter",
@@ -2429,13 +2525,16 @@ def decide(state: dict[str, Any],
     # z is below the surface farm site's z. One build per tick.
     farm_plots = s["building_summary"].get("FarmPlot", 0)
     farm_target = max(2, -(-s["citizens"] // 5))
-    if has_b and has_s and s["seeds"] >= 5 and still is not None:
+    if (has_b and has_s and s["seeds"] is not None
+            and s["seeds"] >= 5 and still is not None):
         underground_farm_site = sites.get("underground_farm_site") \
             if sites is not None else None
         surface_z = farm_site[2] if farm_site is not None else None
         underground_plots = 0
         if surface_z is not None:
             for plot in s["buildings"]:
+                if not isinstance(plot, dict):
+                    continue
                 if plot.get("type") != "FarmPlot":
                     continue
                 z = plot.get("z")
@@ -2493,6 +2592,8 @@ def decide(state: dict[str, Any],
         if season is not None and surface_z is not None:
             seeds = _seeds_by_plant(s)
             for plot in s["buildings"]:
+                if not isinstance(plot, dict):
+                    continue
                 if plot.get("type") != "FarmPlot":
                     continue
                 if plot.get("construction_stage") not in (None, 3):
@@ -2502,8 +2603,12 @@ def decide(state: dict[str, Any],
                 current = plot.get("crop")
                 if current is not None and current in _FARM_CROPS:
                     continue  # already planted with a brewable
-                if current is not None and drink > DRINK_CRITICAL:
-                    continue  # growing food; override only for drink
+                if current is not None and not (
+                        drink is not None
+                        and drink <= DRINK_CRITICAL):
+                    continue  # growing food; override only when
+                    # drink is known-critical (unknown drink never
+                    # overrides a food crop)
                 z = plot.get("z")
                 if not isinstance(z, int) or isinstance(z, bool):
                     continue  # malformed plot entry: fail closed
@@ -2525,8 +2630,8 @@ def decide(state: dict[str, Any],
                         f"plant {best[0]} on farm plot",
                         f"farm plot #{plot['id']} has no brewable "
                         f"crop for this season; {best[1]} {best[0]} "
-                        f"seeds on hand (drink {drink}u, food "
-                        f"{food}u)",
+                        f"seeds on hand (drink {_drink_txt}, food "
+                        f"{_food_txt})",
                         "set_farm_crop",
                         {"building_id": plot["id"],
                          "plant": best[0]},

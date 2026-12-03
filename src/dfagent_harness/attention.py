@@ -355,16 +355,24 @@ def build_attention(state: dict[str, Any],
     threats and stocks carry none).
     """
     items: list[dict[str, Any]] = []
-    status = state.get("status") or {}
+    status = state.get("status")
+    status = status if isinstance(status, dict) else {}
     now_tick = status.get("year_tick")
-    units = state.get("units") or {}
-    citizens = [c.get("pos") for c in units.get("citizens") or []
+    units = state.get("units")
+    units = units if isinstance(units, dict) else {}
+    citizen_list = units.get("citizens")
+    citizen_list = citizen_list if isinstance(citizen_list, list) \
+        else []
+    hostile_list = units.get("hostiles")
+    hostile_list = hostile_list if isinstance(hostile_list, list) \
+        else []
+    citizens = [c.get("pos") for c in citizen_list
                 if isinstance(c, dict) and c.get("pos")]
     # Loop blocks (priority 1, R2-1 intervention): a failing
     # action+site the planner will not re-propose while its cause
     # holds. The model must see the block and the cause, or it
     # will keep choosing the same failing action.
-    for loop in (loops or []):
+    for loop in (loops if isinstance(loops, list) else []):
         if not isinstance(loop, dict):
             continue
         action = str(loop.get("action") or "")
@@ -395,7 +403,7 @@ def build_attention(state: dict[str, Any],
     # stress_guard._breaking_citizens; classify()'s own
     # fail-loud contract is untouched.
     from .stress import breaking_dwarf_item
-    for c in (units.get("citizens") or []):
+    for c in citizen_list:
         if not isinstance(c, dict):
             continue
         try:
@@ -405,7 +413,7 @@ def build_attention(state: dict[str, Any],
         if item is not None:
             items.append(item)
     # Threats (priority 1): hostiles, nearest distance to a citizen.
-    for h in units.get("hostiles") or []:
+    for h in hostile_list:
         if not isinstance(h, dict):
             continue
         pos = h.get("pos") or [None, None, None]
@@ -433,7 +441,8 @@ def build_attention(state: dict[str, Any],
     # planner's (DRINK_WARN 20 / CRITICAL 5, FOOD_WARN 15 /
     # CRITICAL 5). These need no detector — they come straight
     # from the state.
-    stocks = state.get("stocks") or {}
+    stocks = state.get("stocks")
+    stocks = stocks if isinstance(stocks, dict) else {}
     # VG-17: the food number is the eat-now count (edible raw +
     # prepared meals), not the legacy food total — a fort on 300
     # inedible plants is starving, a fort on 329 fruit is not.
@@ -449,7 +458,12 @@ def build_attention(state: dict[str, Any],
         else:
             n = stocks.get(key)
             unit_word = "units"
-        if not isinstance(n, int):
+        # Per-value coercion (events per-value track): a bool is
+        # not an int — isinstance(True, int) is True, so a bool
+        # drink would read as 1 and render a false CRITICAL.
+        # type(n) is int excludes bools; a malformed stock
+        # degrades to no low-stock item, never a false alarm.
+        if type(n) is not int:
             continue
         if n <= crit:
             items.append({
@@ -510,13 +524,16 @@ def build_attention(state: dict[str, Any],
     # the whole attention list every tick in run #12.
     raw_arrivals = []
     for rec in (detector.arrivals if detector is not None else []):
+        if not isinstance(rec, dict):
+            continue
         tick = rec.get("tick")
         window = (BASELINE_WINDOW_TICKS if rec.get("at_baseline")
                   else window_ticks)
         if (isinstance(now_tick, int) and isinstance(tick, int)
                 and now_tick - tick > window):
             continue
-        data = dict(rec.get("data") or {})
+        raw = rec.get("data")
+        data = dict(raw) if isinstance(raw, dict) else {}
         pos = data.get("pos") or [None, None, None]
         if (data.get("kind") == "visitor"
                 and surface_z is not None
@@ -550,7 +567,7 @@ def build_attention(state: dict[str, Any],
     for group in groups:
         rec, data = group[0]
         tick = rec.get("tick")
-        year = (state.get("status") or {}).get("year")
+        year = status.get("year")
         severity = "warning" if data.get("kind") == "visitor" else \
             ("warning" if isinstance(
                 data.get("dist_nearest_citizen"), int)
@@ -592,5 +609,7 @@ def build_attention(state: dict[str, Any],
     # insertion order: threats before arrivals, arrivals in
     # emission order.)
     items.sort(key=lambda it: (it["priority"],
-                               -(it.get("tick") or 0)))
+                               -(it.get("tick")
+                                 if type(it.get("tick")) is int
+                                 else 0)))
     return items

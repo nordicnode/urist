@@ -156,11 +156,29 @@ def job_words(token: Any) -> str:
     return words
 
 
+def _as_list(value: Any) -> list[Any]:
+    """A list read, or [] when the value is not a list. A
+    malformed sample list (a bare int, a bool, a dict) reads as
+    empty, never a raise — iterating a non-list is the TypeError
+    the events per-value track kept finding."""
+
+    return value if isinstance(value, list) else []
+
+
+def _as_int_or_0(value: Any) -> int:
+    """An int read, or 0 when the value is not a real int. Bool
+    is not an int; a malformed number reads as 0 (no hunger, no
+    significance), never a raise — and never a pass-through str
+    into the Store, where the death diagnosis compares it."""
+
+    return value if type(value) is int else 0
+
+
 def _wound_ids(sample: dict[str, Any] | None) -> set[Any]:
     if not sample:
         return set()
     out = set()
-    for w in sample.get("wounds") or []:
+    for w in _as_list(sample.get("wounds")):
         if isinstance(w, dict) and w.get("id") is not None:
             out.add(w["id"])
     return out
@@ -174,7 +192,7 @@ def _wound_parts(sample: dict[str, Any] | None
     if not sample:
         return {}
     out: dict[Any, int] = {}
-    for w in sample.get("wounds") or []:
+    for w in _as_list(sample.get("wounds")):
         if isinstance(w, dict) and w.get("id") is not None:
             parts = w.get("parts")
             out[w["id"]] = parts if isinstance(parts, int) else 0
@@ -186,7 +204,7 @@ def _needs_by_name(sample: dict[str, Any] | None
     out: dict[str, dict[str, Any]] = {}
     if not sample:
         return out
-    for n in sample.get("needs") or []:
+    for n in _as_list(sample.get("needs")):
         if isinstance(n, dict) and n.get("need"):
             out[str(n["need"])] = n
     return out
@@ -197,7 +215,7 @@ def _relations_by_key(sample: dict[str, Any] | None
     out: dict[tuple[str, Any], dict[str, Any]] = {}
     if not sample:
         return out
-    for r in sample.get("relations") or []:
+    for r in _as_list(sample.get("relations")):
         if isinstance(r, dict) and r.get("type") is not None:
             out[(str(r["type"]), r.get("histfig_id"))] = r
     return out
@@ -300,14 +318,15 @@ def social_ties(sample: dict[str, Any],
     say a dwarf has people elsewhere without inventing who they
     are (the 04-01 "Mestthos has a family somewhere he is not"
     invention). Ties with no name are dropped (unresolvable)."""
-    related_states = related_states or {}
+    related_states = (related_states
+                      if isinstance(related_states, dict) else {})
     prev_keys = set()
-    if prev_social is not None:
+    if isinstance(prev_social, list):
         prev_keys = {r.get("histfig_id") for r in prev_social
                      if isinstance(r, dict)}
     ties: list[dict[str, Any]] = []
     outside = 0
-    for r in sample.get("social") or []:
+    for r in _as_list(sample.get("social")):
         if not isinstance(r, dict):
             continue
         if not r.get("in_fort"):
@@ -330,13 +349,19 @@ def social_ties(sample: dict[str, Any],
         uid = r.get("unit_id")
         if isinstance(uid, int) and uid in related_states:
             st = related_states[uid]
-            tie["mood"] = st.get("mood_name") or "none"
-            tie["stress"] = stress_words(st.get("stress_category"))
-            if st.get("changed"):
-                tie["changed"] = True
+            if isinstance(st, dict):
+                tie["mood"] = st.get("mood_name") or "none"
+                tie["stress"] = stress_words(st.get("stress_category"))
+                if st.get("changed"):
+                    tie["changed"] = True
         ties.append(tie)
-    ties.sort(key=lambda t: (-abs(t.get("love") or 0),
-                             -(t.get("meet_count") or 0)))
+    # The sort keys are real ints only: a str love/meet_count
+    # raises in abs(), and a bool is not an int — either reads
+    # as 0 (an unranked tie), never a raise.
+    ties.sort(key=lambda t: (
+        -abs(t.get("love") if type(t.get("love")) is int else 0),
+        -(t.get("meet_count")
+          if type(t.get("meet_count")) is int else 0)))
     return ties, outside
 
 
@@ -348,7 +373,7 @@ def salient_traits(sample: dict[str, Any], limit: int = 6
     model phrases it. Facets near neutral are not character — they
     are noise — so they never reach the feed."""
     out: list[dict[str, Any]] = []
-    for t in sample.get("traits") or []:
+    for t in _as_list(sample.get("traits")):
         if not isinstance(t, dict):
             continue
         v = t.get("value")
@@ -402,7 +427,7 @@ def recent_emotions(sample: dict[str, Any], limit: int = 5
     and the game date it was felt. Old samples (no emotions column)
     yield []."""
     out: list[dict[str, Any]] = []
-    for e in sample.get("emotions") or []:
+    for e in _as_list(sample.get("emotions")):
         if not isinstance(e, dict):
             continue
         # Unresolved enum fallbacks (a bare number "14", or
@@ -432,8 +457,14 @@ def recent_emotions(sample: dict[str, Any], limit: int = 5
             "year": e.get("year"),
             "year_tick": e.get("year_tick"),
         })
-    out.sort(key=lambda e: (e.get("year") or 0,
-                            e.get("year_tick") or 0), reverse=True)
+    # The sort keys are real ints only: a str year against an
+    # int year raises in the comparison, and a bool is not an
+    # int — either reads as 0 (undated sorts first), never a
+    # raise.
+    out.sort(key=lambda e: (
+        e.get("year") if type(e.get("year")) is int else 0,
+        e.get("year_tick") if type(e.get("year_tick")) is int else 0),
+        reverse=True)
     return out[:limit]
 
 
@@ -615,7 +646,7 @@ def most_unmet_needs(sample: dict[str, Any] | None,
     if not sample:
         return []
     needs = []
-    for n in sample.get("needs") or []:
+    for n in _as_list(sample.get("needs")):
         if not isinstance(n, dict):
             continue
         focus = n.get("focus")
@@ -662,8 +693,9 @@ def dwarf_record(sample: dict[str, Any],
     the dwarf's salient personality facets and most recent
     emotions, so the feed has character to write from, not just a
     stat line."""
-    changes = changes or []
-    related_states = related_states or {}
+    changes = [c for c in _as_list(changes) if isinstance(c, dict)]
+    related_states = (related_states
+                      if isinstance(related_states, dict) else {})
     cat = sample.get("stress_category")
     prev_keys = set()
     if prev_relations is not None:
@@ -687,14 +719,15 @@ def dwarf_record(sample: dict[str, Any],
         uid = r.get("unit_id")
         if isinstance(uid, int) and uid in related_states:
             st = related_states[uid]
-            entry["mood"] = st.get("mood_name") or "none"
-            entry["stress"] = stress_words(
-                st.get("stress_category"))
-            if st.get("changed"):
-                entry["changed"] = True
+            if isinstance(st, dict):
+                entry["mood"] = st.get("mood_name") or "none"
+                entry["stress"] = stress_words(
+                    st.get("stress_category"))
+                if st.get("changed"):
+                    entry["changed"] = True
         rels.append(entry)
     ties, outside = social_ties(sample, prev_social, related_states)
-    sig = max((c.get("significance", 0) for c in changes),
+    sig = max((_as_int_or_0(c.get("significance")) for c in changes),
               default=0)
     # LP-8: a minor has no mood. The sample may still carry one
     # (bad game data / stale carry-over — the live feed's "Atîs
@@ -707,7 +740,7 @@ def dwarf_record(sample: dict[str, Any],
         {**c} for c in changes
         if not (is_minor(sample) and c.get("kind") == "mood_changed")]
     if is_minor(sample):
-        sig = max((c.get("significance", 0)
+        sig = max((_as_int_or_0(c.get("significance"))
                    for c in record_changes), default=0)
     return {
         "unit_id": sample.get("unit_id", sample.get("id")),
@@ -731,10 +764,11 @@ def dwarf_record(sample: dict[str, Any],
         if isinstance(sample.get("goal"), dict) else "",
         "skills": [{"skill": s.get("skill"),
                     "rating": s.get("rating") or ""}
-                   for s in (sample.get("skills") or [])
+                   for s in _as_list(sample.get("skills"))
                    if isinstance(s, dict) and s.get("skill")],
         "changes": [{"kind": c.get("kind"), "text": c.get("text"),
-                     "significance": c.get("significance", 0)}
+                     "significance": _as_int_or_0(
+                         c.get("significance"))}
                     for c in record_changes],
         "significance": sig,
     }
@@ -774,9 +808,20 @@ def record_citizens(store: Any, tick: int,
     and by the diary write (which captures the run-end state before
     building the feed, since no samples are taken while the loop is
     paused)."""
-    for c in citizens or []:
-        counters = c.get("counters") or {}
-        stress = c.get("stress") or {}
+    for c in _as_list(citizens):
+        if not isinstance(c, dict):
+            continue
+        # Per-value coercion (events per-value track): a malformed
+        # counters / stress dict reads as empty, and a non-int
+        # counter reads as 0 — the single mapping from a live
+        # citizen to a Store sample, so a str hunger must never
+        # reach the Store (the death diagnosis compares it) and
+        # a non-list wounds/needs/relations must never be stored
+        # as JSON the feed then fails to iterate.
+        counters = c.get("counters")
+        counters = counters if isinstance(counters, dict) else {}
+        stress = c.get("stress")
+        stress = stress if isinstance(stress, dict) else {}
         job = c.get("job")
         if isinstance(job, dict):
             job = job.get("type") or ""
@@ -785,22 +830,22 @@ def record_citizens(store: Any, tick: int,
         cat = stress.get("category")
         store.record_unit_history(
             tick, c.get("id", 0), pos=c.get("pos"), job=job,
-            hunger=counters.get("hunger", 0) or 0,
-            thirst=counters.get("thirst", 0) or 0,
-            sleepiness=counters.get("sleepiness", 0) or 0,
-            stress=stress.get("level", 0) or 0,
-            wounds=c.get("wounds") or [],
+            hunger=_as_int_or_0(counters.get("hunger")),
+            thirst=_as_int_or_0(counters.get("thirst")),
+            sleepiness=_as_int_or_0(counters.get("sleepiness")),
+            stress=_as_int_or_0(stress.get("level")),
+            wounds=_as_list(c.get("wounds")),
             name=c.get("name") or "",
             profession=c.get("profession") or "",
             mood=c.get("mood") if isinstance(c.get("mood"), int)
             else -1,
             mood_name=c.get("mood_name") or "none",
             stress_category=cat if isinstance(cat, int) else -1,
-            needs=c.get("needs") or [],
-            relations=c.get("relations") or [],
-            social=c.get("social") or [],
-            traits=c.get("traits") or [],
-            emotions=c.get("emotions") or [],
+            needs=_as_list(c.get("needs")),
+            relations=_as_list(c.get("relations")),
+            social=_as_list(c.get("social")),
+            traits=_as_list(c.get("traits")),
+            emotions=_as_list(c.get("emotions")),
             goal=c.get("goal") if isinstance(c.get("goal"), dict)
             else {},
             skills=_notable_skills(c.get("skills")))

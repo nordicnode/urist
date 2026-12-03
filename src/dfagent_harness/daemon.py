@@ -632,8 +632,14 @@ def evaluate_goal(expression: str, state: dict[str, Any]) -> Optional[bool]:
         "population": s["citizens"], "threats": len(s["hostiles"]),
         "wood": s["wood"], "stone": s["stone"],
         "barrels": s["barrels"], "seeds": s["seeds"],
-        "idlers": sum(1 for c in s["citizen_list"] if c.get("idle")),
+        "idlers": sum(1 for c in s["citizen_list"]
+                     if isinstance(c, dict) and c.get("idle")),
     }[name]
+    # An unknown level (a malformed stock reads as None in the
+    # summary) has no verdict: comparing None would raise, and
+    # "!=" would wrongly report True on an unknown stock.
+    if type(value) is not int:
+        return None
     return {"==": value == raw, "!=": value != raw,
             ">": value > raw, "<": value < raw,
             ">=": value >= raw, "<=": value <= raw}[op]

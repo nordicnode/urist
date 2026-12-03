@@ -1191,8 +1191,100 @@ def _stuck_pending(entry: dict[str, Any]) -> int:
     return 0
 
 
+def _suppressed_work_label(job_type: Any, reaction: Any) -> str:
+    """The work noun for a suppressed group ("brews",
+    "meals") — what the model must not re-queue at the dead
+    site. Falls back to "<type> jobs", never a raise."""
+    if isinstance(reaction, str):
+        if reaction.startswith("BREW_"):
+            return "brews"
+        if reaction.startswith("MAKE WOODEN"):
+            return "wooden goods"
+    if job_type == "PrepareMeal":
+        return "meals"
+    if job_type == "MakeBarrel":
+        return "barrels"
+    if job_type == "GatherPlants":
+        return "gather jobs"
+    if job_type == "FellTree":
+        return "fell jobs"
+    if job_type == "Dig":
+        return "dig jobs"
+    if isinstance(job_type, str) and job_type:
+        return f"{job_type} jobs"
+    return "jobs"
+
+
+def _suppressed_lines(rows: list[dict[str, Any]]
+                      ) -> tuple[list[str], int]:
+    """The Suppressed lines for the snapshot's Stuck jobs
+    section (part (b) v1, design §6.4): one line per
+    (type, reaction, workshop, building) group, largest
+    first, capped at MAX_STUCK_TYPES, naming the triple, the
+    cause, the site, what NOT to do (do not re-queue at that
+    site), and how to undo it (``resume_job``). Returns
+    (lines, total suppressed jobs). A malformed entry degrades
+    to its type (or "?") with an unknown site, never a raise."""
+    if not rows:
+        return [], 0
+    by_key: dict[tuple[str, Optional[str], Optional[str],
+                       Optional[int]], list[dict[str, Any]]] = {}
+    for entry in rows:
+        job_type = entry.get("job_type")
+        job_type = job_type if isinstance(job_type, str) \
+            and job_type else "?"
+        reaction = entry.get("reaction")
+        reaction = reaction if isinstance(reaction, str) else None
+        workshop = entry.get("workshop")
+        workshop = workshop if isinstance(workshop, str) \
+            and workshop else None
+        building_id = entry.get("building_id")
+        building_id = building_id \
+            if isinstance(building_id, int) \
+            and not isinstance(building_id, bool) else None
+        key = (job_type, reaction, workshop, building_id)
+        by_key.setdefault(key, []).append(entry)
+    ordered = sorted(by_key.items(),
+                     key=lambda kv: (-len(kv[1]),
+                                     kv[0][0], kv[0][1] or "",
+                                     kv[0][2] or "",
+                                     kv[0][3] if kv[0][3] is not None
+                                     else -1))
+    lines = []
+    for (job_type, reaction, workshop, building_id), entries in \
+            ordered[:MAX_STUCK_TYPES]:
+        label = job_type
+        if reaction:
+            label += f" / {reaction}"
+        causes = sorted({str(e.get("cause")) for e in entries
+                         if isinstance(e.get("cause"), str)})
+        cause_txt = (f" ({', '.join(causes)})" if causes else "")
+        if workshop is not None and building_id is not None:
+            site = f"{workshop} #{building_id}"
+        elif workshop is not None:
+            site = workshop
+        else:
+            site = "unknown site"
+        work = _suppressed_work_label(job_type, reaction)
+        at_site = f" at {site}" if site != "unknown site" else ""
+        lines.append(
+            f"Suppressed (harness): {len(entries)} {label} jobs"
+            f"{at_site}{cause_txt} — the harness suspended them; "
+            f"do not re-queue {work}{at_site} until the site is "
+            f"reachable. Resume with resume_job if you fix the "
+            f"site.")
+    if len(ordered) > MAX_STUCK_TYPES:
+        rest = sum(len(entries)
+                   for _key, entries in ordered[MAX_STUCK_TYPES:])
+        lines.append(f"  ... and {len(ordered) - MAX_STUCK_TYPES} "
+                     f"more suppressed group(s) ({rest} jobs).")
+    return lines, len(rows)
+
+
 def _stuck_jobs(stuck: Optional[list[dict[str, Any]]],
-                state: dict[str, Any]) -> tuple[str, str]:
+                state: dict[str, Any],
+                suppressed: Optional[list[dict[str, Any]]] = None
+                ) -> tuple[str, str]:
     """The stuck jobs, for the snapshot (stuck-job visibility,
     2026-12-02): the jobs the diagnoser says no dwarf has taken
     past the stuck threshold, grouped by type with count, oldest
@@ -1211,14 +1303,40 @@ def _stuck_jobs(stuck: Optional[list[dict[str, Any]]],
     not unstaffed, so re-designating the same area cannot fix
     it. Capped at MAX_STUCK_TYPES, largest first; idle names
     capped at MAX_STUCK_IDLE_NAMES per type. A malformed entry
-    degrades to its type (or \"?\") with no age, never a raise."""
+    degrades to its type (or \"?\") with no age, never a raise.
+    ``suppressed`` is the daemon's suppression registry
+    (part (b) v1, daemon.suppressed_jobs_snapshot): one dict
+    per suppressed job. A suppressed job is never counted in
+    the "Stuck jobs: N" total (U-7) — a job in both inputs
+    renders once, under Suppressed — and the section gains a
+    Suppressed line naming the (type, workshop, reaction)
+    triple, the cause, the site, what not to re-queue, and how
+    to undo it (``resume_job``). None means no suppression
+    record was on hand; an empty list means nothing is
+    suppressed, and no line renders."""
     if stuck is None:
         return ("Stuck jobs: unavailable (no stuck-job diagnosis "
                 "on hand).", "unavailable")
     rows = [e for e in stuck if isinstance(e, dict)]
+    suppressed_rows = [e for e in suppressed
+                       if isinstance(e, dict)] \
+        if isinstance(suppressed, (list, tuple)) else []
+    suppressed_ids = {e.get("job_id") for e in suppressed_rows
+                      if isinstance(e.get("job_id"), int)
+                      and not isinstance(e.get("job_id"), bool)}
+    # U-7: one job, one line — a suppressed job never counts
+    # as stuck, even if the caller passed both unfiltered.
+    rows = [e for e in rows
+            if e.get("job_id") not in suppressed_ids]
+    suppressed_text, suppressed_total = _suppressed_lines(
+        suppressed_rows)
+    short_suffix = (f", {suppressed_total} suppressed"
+                    if suppressed_total else "")
     if not rows:
-        return ("Stuck jobs: none — no job has sat unassigned "
-                "past the stuck threshold.", "0 stuck")
+        return ("\n".join(
+            ["Stuck jobs: none — no job has sat unassigned "
+             "past the stuck threshold."] + suppressed_text),
+            "0 stuck" + short_suffix)
     from .suspended_job import _labor_for, _labor_holders
     by_type: dict[tuple[str, Optional[str]], list[dict[str, Any]]] = {}
     for entry in rows:
@@ -1274,7 +1392,8 @@ def _stuck_jobs(stuck: Optional[list[dict[str, Any]]],
     lines.append("These jobs are not running — do not re-designate "
                  "the same area expecting them to run; re-site the "
                  "job somewhere reachable, or unmark the area.")
-    return "\n".join(lines), f"{total} stuck"
+    lines.extend(suppressed_text)
+    return "\n".join(lines), f"{total} stuck{short_suffix}"
 
 
 def _dig(dig_site: Optional[dict[str, Any]]) -> tuple[str, str]:
@@ -2154,6 +2273,7 @@ def assemble(state: dict[str, Any],
              dig_site: Optional[dict[str, Any]] = None,
              blocked: Optional[list[dict[str, Any]]] = None,
              stuck: Optional[list[dict[str, Any]]] = None,
+             suppressed: Optional[list[dict[str, Any]]] = None,
              live: bool = False,
              accountant: Optional[TokenAccountant] = None
              ) -> dict[str, Any]:
@@ -2195,6 +2315,11 @@ def assemble(state: dict[str, Any],
     groups them by type with count, oldest age, cause, and
     the idle labor that could work them, so the model stops
     re-designating an area whose jobs are unreachable.
+    ``suppressed`` is the daemon's suppression registry
+    (daemon.suppressed_jobs_snapshot, part (b) v1, same
+    previous-tick convention): the Stuck jobs section gains a
+    Suppressed line per suppressed group, and a suppressed job
+    is never counted in the stuck total (U-7).
     ``live`` is the live-loop variant:
     the suggestion names catalog actions instead of composed
     tasks and never names a query (G6) — the M1 driver keeps
@@ -2287,8 +2412,10 @@ def assemble(state: dict[str, Any],
 
     # The stuck jobs (stuck-job visibility, 2026-12-02): the
     # diagnoser's currently-stuck jobs, or "none" when nothing
-    # is stuck.
-    stuck_text, stuck_short = _stuck_jobs(stuck, state)
+    # is stuck. Part (b) v1: the daemon's suppression registry
+    # rides the same section as the Suppressed line.
+    stuck_text, stuck_short = _stuck_jobs(stuck, state,
+                                          suppressed=suppressed)
 
     # The suggestion comes from the top attention item. The sites
     # (probe-verified free workshop sites, derived by the daemon)

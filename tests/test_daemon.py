@@ -2589,6 +2589,61 @@ class HistoryWiringTests(unittest.TestCase):
             self.assertIn("RuntimeError", detail)
             self._close(daemon)
 
+    def test_record_snapshot_section_failure_journaled(self):
+        # assemble-section-guard: a section builder raising
+        # inside _record_snapshot still lands the snapshot —
+        # the section renders unavailable — and the failure is
+        # journaled as snapshot_error naming the section, so a
+        # degrading section is visible, not silent. The
+        # malformed shape is the no-mock one from the assembler
+        # tests: a buildings list that is an int breaks the
+        # materials, buildings, and jobs builders plus the
+        # suggestion (which checks for a Still). The real
+        # assemble runs here (no mock): the snapshot text lands
+        # and the journal rows prove the daemon wiring, not just
+        # the assembler.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = None
+            daemon.poller = None
+            daemon.planner = None
+            state = self._snapshot_state()
+            state["buildings"] = {"list": 5}
+            # The materials builder only reads the buildings list
+            # when stocks exist (no stocks means no next job to
+            # consider), so the fixture needs live-shaped stocks
+            # for the bad list to break it.
+            state["stocks"] = {"drink_units": 9, "food_units": 25,
+                               "wood_units": 211, "stone_units": 500}
+            # The jobs builder only reads the buildings list when
+            # jobs exist (no jobs key means the designed
+            # missing-section path, not a guard degradation).
+            state["jobs"] = {"list": [{"type": "Mine", "id": 1}],
+                             "manager_orders": []}
+            # The fixture's population is an int, which the live
+            # collect never produces — but the real
+            # sample_daily_days runs here (no mock), and it reads
+            # population as a dict. Give it the live shape.
+            state["status"]["population"] = {"citizens": 13,
+                                             "animals": 0}
+            text = daemon._record_snapshot(state)
+            self.assertIsNotNone(text)
+            self.assertIn("Buildings: unavailable", text)
+            self.assertIn("Jobs: unavailable", text)
+            events = daemon.journal.recent_events()
+            details = [e["detail"] for e in events
+                       if e["kind"] == "snapshot_error"]
+            for name in ("materials", "buildings", "jobs",
+                         "suggestion"):
+                self.assertTrue(
+                    any(f"assemble section {name} failed" in d
+                        for d in details),
+                    name)
+            self.assertTrue(
+                all("TypeError: 'int' object is not iterable" in d
+                    for d in details))
+            self._close(daemon)
+
     def test_record_snapshot_passes_cached_gather_box(self):
         # Gather-box guidance: the snapshot carries the
         # daemon's cached derived box (the previous tick's —

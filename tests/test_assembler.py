@@ -1097,6 +1097,105 @@ class TestQueuedAtWorkshops(unittest.TestCase):
         self.assertIn("Kitchen #9: cook x9", short)
 
 
+class TestJobAccountingSection(unittest.TestCase):
+    """M7: the Jobs section renders the per-type accounting line
+    once a queue empties, with reconciling numbers."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "world.db")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def _tally(self, key, queued, completed, cancelled, vanished):
+        for _ in range(queued):
+            self.store.record_job_queued(key)
+        for _ in range(completed):
+            self.store.record_job_outcome(key, "completed")
+        for _ in range(cancelled):
+            self.store.record_job_outcome(key, "cancelled")
+        for _ in range(vanished):
+            self.store.record_job_outcome(key, "vanished")
+
+    def test_line_renders_when_queue_emptied(self):
+        from dfagent_harness.assembler import _jobs
+        # Live grounding (S1, 2026-12-02 23:50–23:54 UTC): 31
+        # brews + 1 barrel vanished, drink 32 → 52, no cancel
+        # text. Here 5 of the 31 are corroborated completions.
+        self._tally("BrewDrink", 31, 5, 0, 26)
+        self._tally("MakeBarrel", 1, 0, 0, 1)
+        state = _state(jobs={"list": [], "manager_orders": []})
+        text, _short = _jobs(state, store=self.store)
+        self.assertIn(
+            "  Job accounting (since the queue last emptied): "
+            "BrewDrink: 31 queued, 5 completed, "
+            "0 cancelled with text, 26 left the queue with no "
+            "cancel announcement — do not assume queued work "
+            "completes; re-queue or verify.",
+            text)
+        self.assertIn(
+            "MakeBarrel: 1 queued, 0 completed, "
+            "0 cancelled with text, 1 left the queue with no "
+            "cancel announcement",
+            text)
+
+    def test_no_line_while_queue_live(self):
+        from dfagent_harness.assembler import _jobs
+        self._tally("BrewDrink", 3, 0, 0, 1)
+        jobs = [{"id": 1, "type": "BrewDrink", "pos": [90, 90, 50]},
+                {"id": 2, "type": "BrewDrink", "pos": [90, 90, 50]}]
+        text, _short = _jobs(_state(
+            jobs={"list": jobs, "manager_orders": []}),
+            store=self.store)
+        self.assertNotIn("Job accounting", text)
+
+    def test_line_fires_once_then_peek_keeps_it(self):
+        from dfagent_harness.assembler import _jobs
+        self._tally("BrewDrink", 2, 2, 0, 0)
+        state = _state(jobs={"list": [], "manager_orders": []})
+        text, _short = _jobs(state, store=self.store)
+        self.assertIn("BrewDrink: 2 queued, 2 completed", text)
+        # Consumed: the next render has no line (and no guidance
+        # tail — nothing vanished).
+        text, _short = _jobs(state, store=self.store)
+        self.assertNotIn("Job accounting", text)
+        self._tally("BrewDrink", 1, 0, 0, 1)
+        # A peek (the HTTP snapshot route) renders without
+        # consuming, so the live decider still sees it.
+        text, _short = _jobs(state, store=self.store,
+                             accounting_consume=False)
+        self.assertIn("BrewDrink: 1 queued, 0 completed", text)
+        text, _short = _jobs(state, store=self.store,
+                             accounting_consume=False)
+        self.assertIn("BrewDrink: 1 queued, 0 completed", text)
+
+    def test_no_store_or_broken_store_means_no_line(self):
+        from dfagent_harness.assembler import _jobs
+        state = _state(jobs={"list": [], "manager_orders": []})
+        text, _short = _jobs(state)
+        self.assertNotIn("Job accounting", text)
+
+        class BrokenStore:
+            def take_job_accounting(self, *args, **kwargs):
+                raise RuntimeError("boom")
+
+        text, _short = _jobs(state, store=BrokenStore())
+        self.assertNotIn("Job accounting", text)
+
+    def test_assemble_carries_the_line(self):
+        # The daemon's tick snapshot (consume=True) renders the
+        # line; a second assemble has consumed it.
+        self._tally("BrewDrink", 4, 4, 0, 0)
+        state = _state(jobs={"list": [], "manager_orders": []})
+        snap = assemble(state, store=self.store)
+        self.assertIn("BrewDrink: 4 queued, 4 completed",
+                      snap["text"])
+        snap = assemble(state, store=self.store)
+        self.assertNotIn("Job accounting", snap["text"])
+
+
 class TestBlockedSection(unittest.TestCase):
     """Decider-queued-backoff (2026-12-02): the Blocked section
     lists the goals in backoff — S1 decision 544 (queue_job

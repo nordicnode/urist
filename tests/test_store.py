@@ -382,5 +382,86 @@ class TestDiagnoseDeath(unittest.TestCase):
         self.assertIn("Zon Thobvutok has died", cause)
 
 
+class TestJobAccounting(unittest.TestCase):
+    """M7: per-type queued/completed/cancelled/vanished tallies
+    with a take that renders a closed window once."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "world.db")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_tallies_reconcile_and_take_consumes_once(self):
+        self.store.record_job_queued("BrewDrink", 31)
+        self.store.record_job_queued("MakeBarrel", 1)
+        for _ in range(5):
+            self.store.record_job_outcome("BrewDrink", "completed")
+        for _ in range(26):
+            self.store.record_job_outcome("BrewDrink", "vanished")
+        self.store.record_job_outcome("MakeBarrel", "vanished")
+        deltas = self.store.take_job_accounting([], consume=True)
+        self.assertEqual(deltas["BrewDrink"],
+                         {"queued": 31, "completed": 5,
+                          "cancelled": 0, "vanished": 26})
+        self.assertEqual(deltas["MakeBarrel"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 0, "vanished": 1})
+        for key, d in deltas.items():
+            self.assertEqual(
+                d["queued"],
+                d["completed"] + d["cancelled"] + d["vanished"],
+                key)
+        # Consumed: the same take is empty now.
+        self.assertEqual(self.store.take_job_accounting([]), {})
+
+    def test_live_types_do_not_render(self):
+        self.store.record_job_queued("BrewDrink", 3)
+        self.store.record_job_outcome("BrewDrink", "vanished")
+        # The queue is still live: the window is open.
+        self.assertEqual(
+            self.store.take_job_accounting(["BrewDrink"]), {})
+        # Peek does not consume: the delta is still there once
+        # the queue empties.
+        self.assertEqual(
+            self.store.take_job_accounting(["BrewDrink"],
+                                           consume=False), {})
+        self.assertEqual(
+            self.store.take_job_accounting([], consume=False),
+            {"BrewDrink": {"queued": 3, "completed": 0,
+                           "cancelled": 0, "vanished": 1}})
+
+    def test_seed_inserts_only_when_new(self):
+        self.store.seed_job_accounting("BrewDrink", 10)
+        # A restart re-seeds the same live jobs: no double count.
+        self.store.seed_job_accounting("BrewDrink", 10)
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["BrewDrink"]["queued"], 10)
+        # But a type with a row keeps tallying appearances.
+        self.store.record_job_queued("BrewDrink", 2)
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["BrewDrink"]["queued"], 12)
+
+    def test_malformed_types_and_kinds_never_raise(self):
+        self.store.record_job_queued(None, 1)
+        self.store.record_job_queued("", 1)
+        self.store.record_job_queued(123, 1)
+        self.store.record_job_queued("BrewDrink", 0)
+        self.store.record_job_queued("BrewDrink", -2)
+        self.store.record_job_outcome("BrewDrink", "bogus")
+        self.store.record_job_outcome(None, "vanished")
+        self.store.seed_job_accounting("BrewDrink", 0)
+        deltas = self.store.take_job_accounting(None, consume=False)
+        self.assertEqual(deltas["?"]["queued"], 2)
+        self.assertEqual(deltas["123"]["queued"], 1)
+        self.assertEqual(deltas["?"]["vanished"], 1)
+        self.assertNotIn("BrewDrink", deltas)
+        # A non-iterable live_types degrades to "none live".
+        deltas = self.store.take_job_accounting(7, consume=False)
+        self.assertIn("?", deltas)
+
+
 if __name__ == "__main__":
     unittest.main()

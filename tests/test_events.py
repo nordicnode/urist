@@ -570,7 +570,14 @@ class TestDiffDetectorJobsReportsStocks(unittest.TestCase):
         self.det = ev.DiffDetector()
         self.base = load_base()
 
-    def test_job_disappearance_is_completion(self):
+    def test_job_disappearance_is_vanishing(self):
+        # M7: a unit job that vanishes with no cancels report in
+        # the batch and no watcher completion for it is a silent
+        # vanishing, NOT a completion — the old test encoded the
+        # bug (every vanishing labelled job_completed, which
+        # inflated the "completed" bucket and hid the 2026-12-02
+        # 23:50–23:54 UTC brew vanishing: 31 brews + 1 barrel → 0
+        # jobs, drink 32 → 52, no cancel text).
         s1 = copy.deepcopy(self.base)
         s1["jobs"]["list"] = [{"id": 7, "type": "FellTree",
                                "pos": [110, 98, 32]}]
@@ -578,10 +585,11 @@ class TestDiffDetectorJobsReportsStocks(unittest.TestCase):
         s1["jobs"]["counts_by_type"] = [{"type": "FellTree", "count": 1}]
         self.det.detect(s1)
         found = self.det.detect(copy.deepcopy(self.base))
-        completed = by_type(found, "job_completed")
-        self.assertEqual(len(completed), 1)
-        self.assertEqual(completed[0]["data"]["job_id"], 7)
-        self.assertEqual(completed[0]["data"]["job_type"], "FellTree")
+        self.assertEqual(by_type(found, "job_completed"), [])
+        vanished = by_type(found, "job_vanished")
+        self.assertEqual(len(vanished), 1)
+        self.assertEqual(vanished[0]["data"]["job_type"], "FellTree")
+        self.assertEqual(vanished[0]["data"]["count"], 1)
 
     def test_job_disappearance_with_cancels_is_not_completion(self):
         s1 = copy.deepcopy(self.base)
@@ -631,10 +639,13 @@ class TestDiffDetectorJobsReportsStocks(unittest.TestCase):
         self.assertEqual(removed[0]["data"]["manager_order_id"], 1)
         self.assertEqual(removed[0]["data"]["amount_left"], 5)
 
-    def test_lingering_cancel_does_not_suppress_later_completion(self):
-        # H9: a 'cancels' report lingering in the last-20 tail used
-        # to suppress every job_completed each poll until it scrolled
-        # out. Only cancels that arrived in THIS batch count.
+    def test_lingering_cancel_leaves_vanishing_visible(self):
+        # H9, M7: a 'cancels' report lingering in the last-20 tail
+        # used to suppress every job_completed each poll until it
+        # scrolled out. Only cancels that arrived in THIS batch
+        # count — and since M7 the disappearance is a vanishing
+        # either way (the old test encoded the bug: the
+        # disappearance was labelled a completion).
         s1 = copy.deepcopy(self.base)
         s1["jobs"]["list"] = [{"id": 7, "type": "FellTree",
                                "pos": [110, 98, 32]}]
@@ -645,14 +656,17 @@ class TestDiffDetectorJobsReportsStocks(unittest.TestCase):
                 "year": 306, "time": 94000, "pos": [110, 98, 32]}]
         self.det.detect(s1)
         # Same cancel still in the tail, but the job is now gone:
-        # the cancel is old, so the disappearance is a completion.
+        # the cancel is old, so the disappearance is a vanishing,
+        # not a completion and not a cancellation.
         s2 = copy.deepcopy(s1)
         s2["jobs"]["list"] = []
         s2["jobs"]["count"] = 0
         found = self.det.detect(s2)
-        completed = by_type(found, "job_completed")
-        self.assertEqual(len(completed), 1)
-        self.assertEqual(completed[0]["data"]["job_id"], 7)
+        self.assertEqual(by_type(found, "job_completed"), [])
+        self.assertEqual(by_type(found, "job_cancelled"), [])
+        vanished = by_type(found, "job_vanished")
+        self.assertEqual(len(vanished), 1)
+        self.assertEqual(vanished[0]["data"]["job_type"], "FellTree")
 
     def test_new_report_and_no_refire(self):
         self.det.detect(self.base)
@@ -705,6 +719,150 @@ class TestDiffDetectorJobsReportsStocks(unittest.TestCase):
         self.assertEqual(types(found), ["mandate"])
         self.assertEqual(found[0]["severity"], "warning")
         self.assertEqual(self.det.detect(copy.deepcopy(s2)), [])
+
+
+class TestDiffDetectorJobAccounting(unittest.TestCase):
+    """M7: the detector tallies job appearances / disappearances
+    at diff time, and a vanishing is a vanishing — never a
+    completion unless the watcher corroborated it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        from dfagent_harness.store import Store
+        self.store = Store(Path(self.tmp.name) / "world.db")
+        self.det = ev.DiffDetector(accounting=self.store)
+        self.base = load_base()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _jobs_state(self, jobs):
+        s = copy.deepcopy(self.base)
+        s["jobs"]["list"] = jobs
+        s["jobs"]["count"] = len(jobs)
+        return s
+
+    def test_vanishing_window_grounded_live(self):
+        # Live observation, 2026-12-02 23:50–23:54 UTC (S1): Still
+        # #5 brew x31 + Carpenters make_barrel x1 → 0 jobs, drink
+        # 32 → 52 (~4–6 brews completed at 5 drink each), NO
+        # cancel-text events in the journal after 23:50. The old
+        # code called all 32 disappearances completions; M7 must
+        # count them as vanished, and the window must reconcile
+        # (queued = completed + cancelled + vanished).
+        live = ([{"id": 1000 + i, "type": "BrewDrink"}
+                 for i in range(31)]
+                + [{"id": 2000, "type": "MakeBarrel"}])
+        self.det.detect(self._jobs_state(live))
+        found = self.det.detect(self._jobs_state([]))
+        self.assertEqual(by_type(found, "job_completed"), [])
+        vanished = by_type(found, "job_vanished")
+        self.assertEqual(
+            sorted((e["data"]["job_type"], e["data"]["count"])
+                   for e in vanished),
+            [("BrewDrink", 31), ("MakeBarrel", 1)])
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["BrewDrink"],
+                         {"queued": 31, "completed": 0,
+                          "cancelled": 0, "vanished": 31})
+        self.assertEqual(deltas["MakeBarrel"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 0, "vanished": 1})
+        for key, d in deltas.items():
+            self.assertEqual(
+                d["queued"],
+                d["completed"] + d["cancelled"] + d["vanished"],
+                key)
+
+    def test_watcher_completion_counts_as_completed(self):
+        # The eventful drain runs before the diff in the same poll,
+        # so note_completed (fed by the poller) corroborates the
+        # vanishing: it counts as completed, with no job_vanished
+        # event for that id.
+        live = [{"id": 7, "type": "FellTree", "pos": [110, 98, 32]},
+                {"id": 8, "type": "FellTree", "pos": [111, 98, 32]}]
+        self.det.detect(self._jobs_state(live))
+        self.det.note_completed([7])
+        found = self.det.detect(self._jobs_state([]))
+        vanished = by_type(found, "job_vanished")
+        self.assertEqual(len(vanished), 1)
+        self.assertEqual(vanished[0]["data"]["count"], 1)
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["FellTree"],
+                         {"queued": 2, "completed": 1,
+                          "cancelled": 0, "vanished": 1})
+
+    def test_vanishing_with_cancels_counts_as_cancelled(self):
+        live = [{"id": 7, "type": "ConstructBuilding",
+                 "pos": [100, 85, 42]}]
+        self.det.detect(self._jobs_state(live))
+        s2 = self._jobs_state([])
+        s2["reports"]["announcements"] = list(
+            self.base["reports"]["announcements"]) + [{
+                "text": "Udil cancels Construct Building: "
+                        "Needs building material",
+                "year": 306, "time": 94000, "pos": [100, 85, 42]}]
+        found = self.det.detect(s2)
+        self.assertEqual(by_type(found, "job_vanished"), [])
+        self.assertEqual(len(by_type(found, "job_cancelled")), 1)
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["ConstructBuilding"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 1, "vanished": 0})
+
+    def test_baseline_seeds_once_across_restart(self):
+        # A daemon restart mid-window must not double-count the
+        # jobs still live: the seed inserts only types with no row
+        # yet. A fresh detector on the same Store is a restart.
+        live = [{"id": 7, "type": "FellTree"},
+                {"id": 8, "type": "FellTree"}]
+        self.det.detect(self._jobs_state(live))
+        restarted = ev.DiffDetector(accounting=self.store)
+        restarted.detect(self._jobs_state(live))
+        deltas = self.store.take_job_accounting(["FellTree"],
+                                                consume=False)
+        # Live queue non-empty: nothing renders, but the queued
+        # count must be 2, not 4.
+        self.assertEqual(deltas, {})
+        rows = self.store.conn.execute(
+            "SELECT queued FROM job_accounting "
+            "WHERE job_type='FellTree'").fetchone()
+        self.assertEqual(rows[0], 2)
+
+    def test_malformed_job_records_never_raise(self):
+        weird = [{"id": 7}, {"id": 8, "type": None},
+                 {"id": 9, "type": 123},
+                 {"id": 10, "type": "  "},
+                 {"id": "x", "type": "FellTree"},
+                 "not a job", None]
+        self.det.detect(self._jobs_state(weird))
+        found = self.det.detect(self._jobs_state([]))
+        # The non-dict rows never enter _jobs, so five rows
+        # vanish: three "?" (no type / None / blank), one "123"
+        # (an int type coerced), one FellTree (a string id is
+        # still a job id to the diff — only the tally key cares
+        # about the type).
+        vanished = by_type(found, "job_vanished")
+        self.assertEqual(
+            sorted((e["data"]["job_type"], e["data"]["count"])
+                   for e in vanished),
+            [("123", 1), ("?", 3), ("FellTree", 1)])
+        self.assertEqual(by_type(found, "job_completed"), [])
+        # note_completed with junk never raises.
+        self.det.note_completed([None, "x", True, 7.5])
+        self.det.note_completed(None)
+        self.det.note_completed(7)
+
+    def test_no_accounting_sink_changes_nothing(self):
+        # Without a sink the detector still emits job_vanished for
+        # an uncorroborated vanishing (the event shape is the fix),
+        # it just records no tallies.
+        det = ev.DiffDetector()
+        det.detect(self._jobs_state(
+            [{"id": 7, "type": "FellTree"}]))
+        found = det.detect(self._jobs_state([]))
+        self.assertEqual(by_type(found, "job_completed"), [])
+        self.assertEqual(len(by_type(found, "job_vanished")), 1)
 
 
 class TestEventBus(unittest.TestCase):

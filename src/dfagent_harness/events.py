@@ -137,7 +137,7 @@ EVENT_TYPES = (
     "citizen_new", "citizen_gone",
     "threat", "invasion", "hostile_spawn",
     "unit_death", "dwarf_distress", "report", "job_cancelled",
-    "job_completed", "stock_low", "mandate",
+    "job_completed", "job_vanished", "stock_low", "mandate",
     "task_completed", "task_failed", "goal_satisfied", "save",
     "new_arrival",
     "caravan", "caravan_departed",
@@ -232,6 +232,21 @@ def _jobs(state: dict[str, Any]) -> dict[int, dict[str, Any]]:
         if isinstance(j, dict) and j.get("id") is not None:
             out[j["id"]] = j
     return out
+
+
+def _job_type_key(job: Any) -> str:
+    """The accounting key for one job record (M7): its type as a
+    stripped string, "?" when missing or blank. Never raises — a
+    malformed job record must not kill the tick."""
+    if isinstance(job, dict):
+        t = job.get("type")
+        if isinstance(t, str) and t.strip():
+            return t.strip()
+        if t is not None:
+            text = str(t).strip()
+            if text:
+                return text
+    return "?"
 
 
 def _orders(state: dict[str, Any]) -> dict[int, dict[str, Any]]:
@@ -376,9 +391,28 @@ class DiffDetector:
     a set of ints is a bug, not a default: it raises TypeError.
     """
 
+    # A vanished job is corroborated as completed for this many
+    # detect() calls after the watcher reports it: the drain runs
+    # before the collect in the same poll, so the completion and
+    # the vanishing are usually one cycle apart; 20 polls of
+    # slack covers a completion whose vanishing is seen late.
+    # Entries are consumed when the job vanishes, and aged out.
+    _COMPLETED_MAX_AGE = 20
+
     def __init__(self,
                  known_arrival_ids: Optional[set[int] | frozenset[int]]
-                 = None) -> None:
+                 = None,
+                 accounting: Any = None) -> None:
+        # ``accounting`` is the job-accounting sink (the Store's
+        # record_job_queued / record_job_outcome /
+        # seed_job_accounting — error surfacing M7). None means no
+        # accounting: the detector behaves exactly as before.
+        # Duck-typed, so tests can pass a fake; no import of the
+        # Store here (it would cycle).
+        self._accounting = accounting
+        # job_id -> poll index of the watcher completion for it.
+        self._completed_ids: dict[int, int] = {}
+        self._poll_index = 0
         if known_arrival_ids is None:
             self._known_arrivals: set[int] = set()
         else:
@@ -422,6 +456,56 @@ class DiffDetector:
         status = state.get("status") or {}
         return status.get("year_tick"), status.get("year")
 
+    def note_completed(self, job_ids: Any) -> None:
+        """Record watcher-corroborated completions (job ids from
+        the eventful drain, fed by the poller before the diff):
+        a job that vanishes with its id in this set really
+        completed — the watcher's JOB_COMPLETED is the
+        authoritative signal (docs/EVENTS.md). Non-int ids are
+        ignored, never a raise.
+        """
+        if job_ids is None:
+            return
+        try:
+            ids = list(job_ids)
+        except TypeError:
+            return
+        for jid in ids:
+            if isinstance(jid, int) and not isinstance(jid, bool):
+                self._completed_ids[jid] = self._poll_index
+
+    def _age_completed_ids(self) -> None:
+        """Drop corroborations older than _COMPLETED_MAX_AGE polls:
+        a completion whose job never vanishes is stale (a job id
+        reused by a later, different job must not inherit it)."""
+        cutoff = self._poll_index - self._COMPLETED_MAX_AGE
+        for jid in [k for k, v in self._completed_ids.items()
+                    if v <= cutoff]:
+            del self._completed_ids[jid]
+
+    def _seed_accounting(self, state: dict[str, Any]) -> None:
+        """Opening balance for the accounting window (M7): the
+        jobs live at the baseline, counted as queued. The Store
+        seeds only types with no row yet, so a daemon restart
+        mid-window never double-counts the jobs still live.
+        Silent bookkeeping — no events."""
+        if self._accounting is None:
+            return
+        by_type: dict[str, int] = {}
+        for j in _jobs(state).values():
+            key = _job_type_key(j)
+            by_type[key] = by_type.get(key, 0) + 1
+        seed = getattr(self._accounting, "seed_job_accounting",
+                       None)
+        if seed is None:
+            return
+        for key, n in by_type.items():
+            try:
+                seed(key, n)
+            except Exception:  # noqa: BLE001 - accounting must
+                # never kill the tick; the line degrades to absent.
+                pass
+
     def detect(self, state: dict[str, Any]) -> list[dict[str, Any]]:
         """Diff ``state`` against the previous snapshot; return new
         events (without ``seq`` — the bus assigns it).
@@ -432,12 +516,15 @@ class DiffDetector:
         those units yet, and the snapshot hides them behind counts.
         """
         tick, year = self._tick_year(state)
+        self._poll_index += 1
+        self._age_completed_ids()
         if self._prev is None:
             self._prev = state
             self._baseline_reports(state)
             self._baseline_distress(state)
             self._baseline_stocks(state)
             self._baseline_mandates(state)
+            self._seed_accounting(state)
             return self._baseline_arrivals(state, tick, year)
         prev = self._prev
         self._prev = state
@@ -733,20 +820,79 @@ class DiffDetector:
         events: list[dict[str, Any]] = []
         pj, cj = _jobs(prev), _jobs(state)
         cancels = self._cancels_in(state)
-        gone = [j for uid, j in pj.items() if uid not in cj]
-        for j in gone:
-            # A job that vanished in the same batch as a "cancels"
-            # report was probably cancelled, not completed — the
-            # cancellation event (from reports) is the signal; do not
-            # also claim a completion.
-            if cancels:
+        # M7 accounting: appearances are queued (the window's
+        # opening side); disappearances are outcomes. The sink is
+        # optional — without it the detector behaves as before
+        # except for the event shape below.
+        if self._accounting is not None:
+            record_queued = getattr(self._accounting,
+                                    "record_job_queued", None)
+            record_outcome = getattr(self._accounting,
+                                     "record_job_outcome", None)
+        else:
+            record_queued = None
+            record_outcome = None
+        for uid, j in cj.items():
+            if uid not in pj and record_queued is not None:
+                try:
+                    record_queued(_job_type_key(j))
+                except Exception:  # noqa: BLE001 - accounting
+                    # must never kill the tick.
+                    pass
+        # A vanished job is a completion ONLY when the watcher
+        # already corroborated it (note_completed) — the poll diff
+        # alone cannot tell a completion from a silent vanishing,
+        # and the old code labelled every vanishing a completion
+        # (2026-12-02 23:50–23:54 UTC: Still #5 brew x31 +
+        # Carpenters make_barrel x1 → 0 jobs, drink 32 → 52, no
+        # cancel text — the "completed" bucket was inflated and
+        # the vanishing invisible). The honest bucket for an
+        # uncorroborated vanishing is "vanished", never
+        # "completed".
+        vanished_by_type: dict[str, int] = {}
+        for uid, j in pj.items():
+            if uid in cj:
                 continue
+            key = _job_type_key(j)
+            if cancels:
+                # A "cancels" report arrived in the same batch:
+                # the disappearance was a cancellation (the
+                # job_cancelled event from _diff_reports carries
+                # the text). Same timing-only heuristic as before.
+                if record_outcome is not None:
+                    try:
+                        record_outcome(key, "cancelled")
+                    except Exception:  # noqa: BLE001
+                        pass
+                continue
+            if uid in self._completed_ids:
+                # Watcher-corroborated: the eventful JOB_COMPLETED
+                # already fired for this id (its job_completed
+                # event is the authoritative signal).
+                del self._completed_ids[uid]
+                if record_outcome is not None:
+                    try:
+                        record_outcome(key, "completed")
+                    except Exception:  # noqa: BLE001
+                        pass
+                continue
+            if record_outcome is not None:
+                try:
+                    record_outcome(key, "vanished")
+                except Exception:  # noqa: BLE001
+                    pass
+            vanished_by_type[key] = vanished_by_type.get(key, 0) + 1
+        # One aggregated job_vanished event per type per batch
+        # (not one per job — a 232-job designate clearing at once
+        # must not flood the bus ring or the Events section). No
+        # dedup key: the aggregation already bounds it to one per
+        # type per batch, and a vanishing cannot re-fire (the job
+        # is gone from the previous set).
+        for key, count in vanished_by_type.items():
             events.append(make_event(
-                "job_completed", "info",
-                {"job_id": j.get("id"), "job_type": j.get("type"),
-                 "pos": j.get("pos")},
-                tick=tick, year=year,
-                dedup_key=f"job_completed:{j.get('id')}"))
+                "job_vanished", "info",
+                {"job_type": key, "count": count},
+                tick=tick, year=year))
         po, co = _orders(prev), _orders(state)
         for oid, o in po.items():
             if oid not in co:
@@ -1318,7 +1464,8 @@ class EventPoller:
                  on_continuity: Optional[
                      Callable[[dict[str, Any]], None]] = None,
                  known_arrival_ids: Optional[
-                     set[int] | frozenset[int]] = None) -> None:
+                     set[int] | frozenset[int]] = None,
+                 accounting: Any = None) -> None:
         self.client = client
         self.bus = bus
         self.drainer = drainer
@@ -1336,8 +1483,11 @@ class EventPoller:
         # new_arrival (seeded from the bus journal by the daemon),
         # so a restart cannot re-fire them. None = unseeded: the
         # detector behaves exactly as before.
+        # ``accounting`` is the M7 job-accounting sink (the Store),
+        # passed through to the detector; None means no accounting.
         self.detector = DiffDetector(
-            known_arrival_ids=known_arrival_ids)
+            known_arrival_ids=known_arrival_ids,
+            accounting=accounting)
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_state: Optional[dict[str, Any]] = None
@@ -1429,6 +1579,23 @@ class EventPoller:
                     stamped = self.bus.publish(event)
                     if stamped is not None:
                         published.append(stamped)
+                # M7: the drain runs before the collect in this
+                # poll, so a watcher JOB_COMPLETED lands before
+                # the diff sees the job vanish — feed the
+                # completed ids to the detector so the vanishing
+                # counts as a corroborated completion, not a
+                # silent vanishing. Advisory only: a failure here
+                # must not drop the drained events.
+                try:
+                    completed_ids = [
+                        (e.get("data") or {}).get("job_id")
+                        for e in drained
+                        if isinstance(e, dict)
+                        and e.get("type") == "job_completed"]
+                    if completed_ids:
+                        self.detector.note_completed(completed_ids)
+                except Exception:  # noqa: BLE001 - advisory
+                    pass
             except OSError:
                 pass
         started = time.time()

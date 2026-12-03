@@ -116,6 +116,10 @@ MAX_BLOCKED_ENTRIES = 5
 # the section must not grow with the stuck-job count (S1
 # 2026-12-02: 239 GatherPlants stuck at once).
 MAX_STUCK_TYPES = 5
+# Job-accounting types named per entry in the Jobs section (M7):
+# one line per type with churn, same shape as the by-type cap, so
+# the section cannot grow with the number of job types.
+MAX_ACCOUNTING_TYPES = 8
 # Idle labor holders named per stuck type — the names are the
 # evidence the jobs are unreachable, not unstaffed; more than
 # three adds nothing.
@@ -953,8 +957,82 @@ def _queued_at_workshops(state: dict[str, Any]
     return f"  Queued at workshops: {fragment}.", fragment
 
 
+def _job_accounting_lines(state: dict[str, Any],
+                          store: Any = None,
+                          consume: bool = True) -> list[str]:
+    """M7 accounting lines for the Jobs section: one line per job
+    type whose live queue is empty and whose tallies moved since
+    the last render — queued vs completed vs cancelled-with-text
+    vs vanished-no-text, which reconcile (queued = completed +
+    cancelled + vanished) because the window only closes once
+    every queued job has left. A type with live jobs renders
+    nothing (its window is still open). The Store's take marks
+    the returned deltas rendered when ``consume`` is true (the
+    live decider's snapshot — the line fires once per window);
+    a peek (consume=False, the HTTP snapshot route) renders the
+    same delta without marking it, so it cannot eat the live
+    decider's line. No store, or no delta, means no lines. Never
+    raises: a Store failure degrades to no lines, never a dead
+    snapshot."""
+    if store is None:
+        return []
+    take = getattr(store, "take_job_accounting", None)
+    if take is None:
+        return []
+    jobs = state.get("jobs") or {}
+    lst = jobs.get("list") or []
+    if not isinstance(lst, list):
+        lst = []
+    live_types = [j.get("type") for j in lst
+                  if isinstance(j, dict)]
+    try:
+        deltas = take(live_types, consume=consume)
+    except Exception:  # noqa: BLE001 - never kill the snapshot
+        return []
+    if not isinstance(deltas, dict):
+        return []
+    ordered = sorted(
+        deltas.items(),
+        key=lambda kv: (-_accounting_count(kv[1], "vanished"),
+                        -_accounting_count(kv[1], "queued"),
+                        str(kv[0])))
+    lines = []
+    for key, d in ordered[:MAX_ACCOUNTING_TYPES]:
+        if not isinstance(d, dict):
+            continue
+        q = _accounting_count(d, "queued")
+        c = _accounting_count(d, "completed")
+        x = _accounting_count(d, "cancelled")
+        v = _accounting_count(d, "vanished")
+        line = (f"  Job accounting (since the queue last emptied): "
+                f"{key}: {q} queued, {c} completed, "
+                f"{x} cancelled with text, {v} left the queue "
+                f"with no cancel announcement")
+        if v:
+            line += (" — do not assume queued work completes; "
+                     "re-queue or verify")
+        line += "."
+        lines.append(line)
+    return lines
+
+
+def _accounting_count(delta: Any, field: str) -> int:
+    """One accounting count as a non-negative int; a malformed
+    delta degrades to 0, never a raise."""
+    if not isinstance(delta, dict):
+        return 0
+    val = delta.get(field)
+    if isinstance(val, bool):
+        return 0
+    if isinstance(val, int):
+        return max(0, val)
+    return 0
+
+
 def _jobs(state: dict[str, Any],
-          job_ages: Optional[dict[int, int]] = None
+          job_ages: Optional[dict[int, int]] = None,
+          store: Any = None,
+          accounting_consume: bool = True
           ) -> tuple[str, str]:
     if "jobs" not in state:
         return ("Jobs: unavailable (section failed to collect).",
@@ -989,6 +1067,12 @@ def _jobs(state: dict[str, Any],
     queued_line, queued_short = _queued_at_workshops(state)
     if queued_line:
         lines.append(queued_line)
+    # M7 job accounting: one line per type whose queue emptied
+    # since the last render, with reconciling numbers (queued =
+    # completed + cancelled + vanished). Rides this section — no
+    # new section, per the design doc's §6.
+    lines.extend(_job_accounting_lines(
+        state, store, consume=accounting_consume))
     # Failure feedback (never dropped): blocked/cancelled jobs
     # with their reason. The planner's decide() surfaces these;
     # the snapshot carries the count + the first few.
@@ -2155,7 +2239,8 @@ def assemble(state: dict[str, Any],
              blocked: Optional[list[dict[str, Any]]] = None,
              stuck: Optional[list[dict[str, Any]]] = None,
              live: bool = False,
-             accountant: Optional[TokenAccountant] = None
+             accountant: Optional[TokenAccountant] = None,
+             accounting_consume: bool = True
              ) -> dict[str, Any]:
     """Build the per-tick snapshot (text first, diff + index).
 
@@ -2199,6 +2284,12 @@ def assemble(state: dict[str, Any],
     the suggestion names catalog actions instead of composed
     tasks and never names a query (G6) — the M1 driver keeps
     live=False.
+    ``accounting_consume`` (M7): when true (the daemon's tick
+    snapshot — the model decider's prompt input) rendering a job
+    accounting line marks its tallies rendered, so the line fires
+    once per queue-emptying window. False renders the same delta
+    as a peek without marking it (the HTTP snapshot route), so a
+    read cannot eat the live decider's line.
     """
     acct = accountant or TokenAccountant()
     status = state.get("status") or {}
@@ -2236,7 +2327,8 @@ def assemble(state: dict[str, Any],
     entities_text, entities_short = _entities(state)
     buildings_text, buildings_short = _buildings(state)
     jobs_text, jobs_short = _jobs(
-        state, job_ages=_job_ages(state, store, abs_tick))
+        state, job_ages=_job_ages(state, store, abs_tick),
+        store=store, accounting_consume=accounting_consume)
     # Throughput step E: the pending-work queue — the deferred
     # decisions from the daemon's own decide() output (the
     # previous tick's, since this snapshot is assembled before

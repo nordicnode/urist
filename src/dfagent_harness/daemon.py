@@ -1134,7 +1134,11 @@ class Daemon:
             lock=self.lock,
             continuity=continuity,
             on_continuity=self._on_continuity_report,
-            known_arrival_ids=known_arrivals)
+            known_arrival_ids=known_arrivals,
+            # M7: the Store is the job-accounting sink — the
+            # detector records appearances / disappearances at
+            # diff time, and the snapshot renders the tallies.
+            accounting=self.store)
         self.planner = Planner(
             self.client, self.journal,
             backoff_s=self.config.backoff_s,

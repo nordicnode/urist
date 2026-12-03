@@ -130,11 +130,44 @@ CREATE TABLE IF NOT EXISTS job_first_seen (
     job_id INTEGER PRIMARY KEY,
     first_tick INTEGER NOT NULL
 );
+-- Error surfacing M7 (job accounting): per-type tallies of jobs
+-- queued vs how they left the queue, since the window opened.
+-- The detector records appearances (queued) and disappearances
+-- (completed / cancelled-with-text / vanished-no-text) at diff
+-- time; the snapshot renders the delta since the last render for
+-- types whose live queue is empty, then marks it rendered. Tallies
+-- are cumulative (never reset to zero): a job counted as queued
+-- while still live must still be in the books when it leaves, or
+-- the window's numbers cannot reconcile. Rows are bounded by the
+-- number of job types ever seen, never by history.
+CREATE TABLE IF NOT EXISTS job_accounting (
+    job_type TEXT PRIMARY KEY,
+    queued INTEGER NOT NULL DEFAULT 0,
+    completed INTEGER NOT NULL DEFAULT 0,
+    cancelled INTEGER NOT NULL DEFAULT 0,
+    vanished INTEGER NOT NULL DEFAULT 0,
+    rendered_queued INTEGER NOT NULL DEFAULT 0,
+    rendered_completed INTEGER NOT NULL DEFAULT 0,
+    rendered_cancelled INTEGER NOT NULL DEFAULT 0,
+    rendered_vanished INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
 def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _accounting_key(job_type: Any) -> str:
+    """One job-accounting row key for a job type: the type as a
+    stripped string, "?" when it is missing or blank. A malformed
+    job record must not kill the tick."""
+    if isinstance(job_type, str) and job_type.strip():
+        return job_type.strip()
+    if job_type is None:
+        return "?"
+    text = str(job_type).strip()
+    return text or "?"
 
 
 def _report_text(entry: Any) -> Optional[str]:
@@ -720,3 +753,122 @@ class Store:
             ).fetchall()
         return {r[0]: max(0, tick - r[1]) for r in rows
                 if r[0] in ids}
+
+    # -- job accounting (error surfacing M7) ------------------------
+    @_locked
+    def record_job_queued(self, job_type: Any, n: int = 1) -> None:
+        """Count ``n`` jobs of ``job_type`` as queued.
+
+        A malformed type degrades to "?" — a bad job record must
+        not kill the tick. Non-positive counts are ignored.
+        """
+        key = _accounting_key(job_type)
+        if n <= 0:
+            return
+        self.conn.execute(
+            "INSERT INTO job_accounting (job_type, queued) "
+            "VALUES (?, ?) "
+            "ON CONFLICT(job_type) DO UPDATE SET "
+            "queued=queued+excluded.queued",
+            (key, n))
+        self.conn.commit()
+
+    @_locked
+    def record_job_outcome(self, job_type: Any,
+                           kind: str) -> None:
+        """Count one job of ``job_type`` leaving the queue as
+        ``kind`` — "completed" (watcher-corroborated: an eventful
+        JOB_COMPLETED arrived for the id), "cancelled" (a cancels
+        report arrived in the same batch), or "vanished" (left
+        with no cancel text and no corroborated completion).
+        Manager orders are not tallied here — their spawned unit
+        jobs are tallied when they appear / leave, and counting
+        the order too would double-count. An unknown kind is
+        ignored, never a raise.
+        """
+        if kind not in ("completed", "cancelled", "vanished"):
+            return
+        key = _accounting_key(job_type)
+        self.conn.execute(
+            "INSERT INTO job_accounting "
+            f"(job_type, {kind}) VALUES (?, 1) "
+            "ON CONFLICT(job_type) DO UPDATE SET "
+            f"{kind}={kind}+1",
+            (key,))
+        self.conn.commit()
+
+    @_locked
+    def seed_job_accounting(self, job_type: Any, n: int) -> None:
+        """Opening balance for a type with no row yet: ``n`` jobs
+        live at the first poll (daemon start). INSERT OR IGNORE —
+        a type that already has a row keeps its tallies, so a
+        daemon restart mid-window never double-counts the jobs
+        still live (their queued counts are already in the books).
+        """
+        if n <= 0:
+            return
+        key = _accounting_key(job_type)
+        self.conn.execute(
+            "INSERT OR IGNORE INTO job_accounting "
+            "(job_type, queued) VALUES (?, ?)",
+            (key, n))
+        self.conn.commit()
+
+    @_locked
+    def take_job_accounting(
+            self, live_types: Any,
+            consume: bool = True
+            ) -> dict[str, dict[str, int]]:
+        """Deltas since the last render, for types with no live
+        jobs: ``{type: {queued, completed, cancelled, vanished}}``.
+
+        Only types whose live queue is empty render — the window
+        is closed, so every job counted as queued has left and the
+        numbers reconcile (queued = completed + cancelled +
+        vanished). A type with no delta renders nothing. When
+        ``consume`` is true the returned deltas are marked
+        rendered (rendered_* := current tallies) in the same
+        transaction, so the line fires once per window; a peek
+        (consume=False, the HTTP snapshot route) renders the same
+        delta without marking it, so it cannot eat the live
+        decider's line. ``live_types`` may be any iterable of job
+        type names (or None for none live); malformed entries are
+        ignored.
+        """
+        live: set[str] = set()
+        if live_types is not None:
+            try:
+                for t in live_types:
+                    live.add(_accounting_key(t))
+            except TypeError:
+                live = set()
+        rows = self.conn.execute(
+            "SELECT job_type, queued, completed, cancelled, "
+            "vanished, rendered_queued, rendered_completed, "
+            "rendered_cancelled, rendered_vanished "
+            "FROM job_accounting").fetchall()
+        out: dict[str, dict[str, int]] = {}
+        for r in rows:
+            key = r[0]
+            if key in live:
+                continue
+            delta = {
+                "queued": r[1] - r[5],
+                "completed": r[2] - r[6],
+                "cancelled": r[3] - r[7],
+                "vanished": r[4] - r[8],
+            }
+            if not any(delta.values()):
+                continue
+            out[key] = delta
+        if consume and out:
+            self.conn.executemany(
+                "UPDATE job_accounting SET "
+                "rendered_queued=queued, "
+                "rendered_completed=completed, "
+                "rendered_cancelled=cancelled, "
+                "rendered_vanished=vanished "
+                "WHERE job_type=?",
+                [(k,) for k in out])
+            self.conn.commit()
+        return out

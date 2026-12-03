@@ -94,7 +94,8 @@ unknown future types.
 | `dwarf_distress` | warning / critical | poll | `{unit_id, name, kind, detail}` | See thresholds below — fixture-tested (no distress on this fort yet) |
 | `report` | notice | eventful/poll | `{text, pos, announcement, report_index?}` | New announcement / combat report — **live**: weather + death reports flowed through the watcher; poll path verified on recorded states |
 | `job_cancelled` | warning | poll | `{text, pos, announcement}` | A report containing "cancels" — fixture-only (no cancellation observed yet) |
-| `job_completed` | info | eventful / poll | `{job_id, job_type, worker_id?, pos?}` / `{manager_order_id, job_type}` | Eventful JOB_COMPLETED — **live** (GatherPlants #31 + Eat/Drink2, see below). Poll: a job id disappearing from `world.jobs` — **live** for manager-order disappearance (removal and completion are indistinguishable by poll; see note) |
+| `job_completed` | info | eventful / poll | `{job_id, job_type, worker_id?, pos?}` / `{manager_order_id, job_type}` | Eventful JOB_COMPLETED — **live** (GatherPlants #31 + Eat/Drink2, see below). Poll: a manager order disappearing with nothing left (removal and completion are indistinguishable by poll; see note). A unit job vanishing is NOT a poll completion since M7 — it is `job_vanished` (see below) |
+| `job_vanished` + | info | poll | `{job_type, count}` | One event per job type per poll batch: that many jobs of the type left `world.jobs` with no cancels report in the batch and no watcher JOB_COMPLETED for them — the honest bucket for a silent vanishing (M7). **Live grounding**: 2026-12-02 23:50–23:54 UTC, Still #5 brew x31 + Carpenters make_barrel x1 → 0 jobs, drink 32 → 52, no cancel text — the old code called every one of those a completion |
 | `stock_low` + | warning / critical | poll | `{kind, units, threshold}` | Drink/food units below thresholds — fixture-only (drink 39 / food 38 at last check, above both lines) |
 | `mandate` + | warning | poll | `{mandate_id, mandate}` | A mandate appears in `world.mandates` — implemented, live-untested (fort has no mandates; no nobles appointed) |
 | `task_completed` / `task_failed` | notice / warning | daemon | `{task, detail, evidence}` | Phase 4 (composed tasks) — not emitted yet |
@@ -159,6 +160,17 @@ food 38u (both above the lines).
   daemon must not treat a poll `job_completed` for an order as proof
   it was worked. Eventful `JOB_COMPLETED` (with a job id) is the
   authoritative completion signal.
+- **Poll cannot distinguish a unit job completing from one silently
+  vanishing** (M7): both look like the job id leaving `world.jobs`.
+  The detector reports the vanishing as `job_vanished` (one event
+  per type per batch, with the count) and tallies it in the Store's
+  job accounting — unless the watcher already corroborated it (an
+  eventful `JOB_COMPLETED` for the id arrived in the drain before
+  the diff), in which case it counts as completed, or a "cancels"
+  report arrived in the same batch, in which case it counts as
+  cancelled. The snapshot's Jobs section renders the per-type
+  accounting (queued = completed + cancelled + vanished) once the
+  queue empties. A vanished job is never again labelled completed.
 - **A job that vanishes in the same poll batch as a "cancels"
   report** is reported as `job_cancelled`, not `job_completed` —
   a deliberate heuristic (the report names the dwarf, not the job,

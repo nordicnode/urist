@@ -283,6 +283,10 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             ghosts=ghosts, trading=trading_cache,
             decisions=decisions, events=events,
             deferred=deferred, blocked=blocked, stuck=stuck,
+            # M7: a peek, not the decider's snapshot — render the
+            # accounting delta without marking it rendered, or a
+            # read here would eat the live decider's line.
+            accounting_consume=False,
             # The derived dig site (decider information,
             # 2026-12-02): the daemon's cached site, so the M1
             # model sees the same Dig section the live decider

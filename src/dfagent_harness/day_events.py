@@ -378,7 +378,9 @@ def _read_watch_log(path: str | Path, year: int
                 "tick": tick,
             })
         elif kind == "REPORT":
-            text = (e.get("text") or "").strip()
+            raw_text = e.get("text")
+            text = raw_text.strip() if isinstance(raw_text, str) \
+                else ""
             if not text:
                 continue
             reports.append({"index": e.get("index"), "text": text,

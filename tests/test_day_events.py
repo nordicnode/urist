@@ -524,6 +524,23 @@ class TestReadDayEventsWatchLog(unittest.TestCase):
             [(c["job"], c["count"]) for c in out["completions"]],
             [("Drink2", 1)])
 
+    def test_non_string_raw_report_text_is_skipped_not_a_crash(self):
+        # Same class as the bus-path hardening: a watch-log
+        # REPORT whose text is not a string must be skipped, not
+        # crash the feed — the old `(e.get("text") or
+        # "").strip()` raised AttributeError on a truthy
+        # non-string.
+        bus = _write([])
+        raw = _write_raw([
+            _raw("REPORT", 100900, index=1, text=12345),
+            _raw("REPORT", 100901, index=2,
+                 text=["not", "a", "string"]),
+            _raw("REPORT", 100902, index=3,
+                 text="A caravan has arrived."),
+        ])
+        out = read_day_events(bus, 125, DAY, watch_log_path=raw)
+        self.assertEqual(out["reports"], ["A caravan has arrived."])
+
 
 class TestCoverage(unittest.TestCase):
     def test_coverage_bus_live_and_watch_dead(self):

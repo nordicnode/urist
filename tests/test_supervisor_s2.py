@@ -55,6 +55,15 @@ def _wants(target_name: str) -> list[str]:
     raise AssertionError(f"{target_name} has no Wants=")
 
 
+def _timeout_stop_sec(unit_name: str) -> str:
+    """The unit's TimeoutStopSec value, as written."""
+    text = (SYSTEMD / unit_name).read_text()
+    for line in text.splitlines():
+        if line.startswith("TimeoutStopSec="):
+            return line[len("TimeoutStopSec="):].strip()
+    raise AssertionError(f"{unit_name} has no TimeoutStopSec=")
+
+
 class TestSupervisorS2Repoint(unittest.TestCase):
     def test_df_main_loads_s2_save_exact(self):
         argv = _execstart_argv("urist-df-main.service")
@@ -121,6 +130,23 @@ class TestSupervisorS2Repoint(unittest.TestCase):
         self.assertIn(S2_SAVE, text)
         self.assertIn(S2_STATE_DIR, text)
         self.assertIn("WantedBy=multi-user.target", text)
+
+    def test_daemon_stop_timeout_covers_unverified_quicksave(self):
+        # 2026-12-03: the stop-time quicksave burns its full 90 s
+        # poll when the save cannot be verified, on top of the
+        # season record, the fort probe, and the 5 s poller stop —
+        # graceful stops measured 96-100 s from the season record
+        # alone, and TimeoutStopSec=120 SIGKILLed the 12:36,
+        # 15:05, 17:41, and 18:47 stops (the 18:47 one needed
+        # ~130 s: a 34 s lock wait behind an in-flight tick + the
+        # 90 s poll + teardown). 180 covers the unverified-save
+        # worst case with margin; a verified save exits the poll
+        # early — the scratch stop measured 90 s with SIGTERM
+        # landing mid-tick. Both daemon units share the
+        # stop path, so both carry the same value.
+        for name in ("urist-daemon.service",
+                     "urist-daemon-scratch.service"):
+            self.assertEqual(_timeout_stop_sec(name), "180", name)
 
     def test_no_unit_points_at_the_retired_region2_save(self):
         # The retired fort must not be loadable by any unit the

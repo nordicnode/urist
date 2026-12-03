@@ -17,7 +17,16 @@
 # (Observed 2026-11-27: DF killed 19:59:09, daemon stopped
 # 19:59:25, both back healthy 19:59:50 — that recovery went
 # through the stack target, not an automatic daemon restart.)
-# TimeoutStopSec=120 lets the graceful stop finish its quicksave.
+# TimeoutStopSec=180 lets the graceful stop finish: the stop-time
+# quicksave burns its full 90 s poll when the save cannot be
+# verified, on top of the season record, the fort probe, and the
+# 5 s poller stop — graceful stops measured 96-100 s from the
+# season record alone on 2026-12-03, and 120 SIGKILLed the
+# 12:36, 15:05, 17:41, and 18:47 stops (the 18:47 one needed
+# ~130 s: a 34 s lock wait behind an in-flight tick + the 90 s
+# poll + teardown). 180 covers the unverified-save worst case
+# with margin; a verified save exits the poll early — the
+# scratch stop measured 90 s with SIGTERM landing mid-tick.
 [Unit]
 Description=Urist S2 harness daemon (port 8766)
 Requires=urist-df-main.service
@@ -46,7 +55,7 @@ WorkingDirectory=/home/hatch/workspace/df-agent-harness
 ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/dfh.py daemon --port 8766 --df-port 5000 --state-dir /home/hatch/.config/df-agent-harness-scratch-s2
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=120
+TimeoutStopSec=180
 
 [Install]
 WantedBy=multi-user.target

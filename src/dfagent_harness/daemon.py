@@ -1290,6 +1290,17 @@ class Daemon:
             return
         self._stopped = True
         self._stop.set()
+        # Stop-phase timings (2026-12-03: four stops were
+        # SIGKILLed at TimeoutStopSec=120 with no quicksave
+        # outcome logged, so the overrun could only be inferred
+        # after the fact). The entry row pins the SIGTERM time;
+        # the quicksave-start row pins the season-record +
+        # fort-probe cost; the quicksave outcome (or
+        # daemon_stopped) pins the poll + teardown. A future
+        # overrun reads off the journal instead of guessing.
+        stop_started = time.monotonic()
+        self.journal.log_event("daemon_stopping",
+                               "graceful stop started")
         # Fortress history (wiring point 2): the run-end partial
         # record for the current season, from the last full collect.
         # Best-effort — a failed write never aborts shutdown.
@@ -1333,6 +1344,11 @@ class Daemon:
                 # closing (H4 root cause, 2026-11-27 — the old
                 # code let a set_paused failure here escape
                 # stop() entirely).
+                self.journal.log_event(
+                    "daemon_stopping",
+                    "stop-time quicksave starting "
+                    f"({time.monotonic() - stop_started:.1f}s "
+                    "after stop entry)")
                 try:
                     self._quicksave_if_due(force=True)
                 except Exception as exc:  # noqa: BLE001 - shutdown continues

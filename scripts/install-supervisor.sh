@@ -147,8 +147,9 @@ fi
 # df-agent-harness, the retired main fort) and would leave the live
 # S2 daemon on 8766 running to fight the supervised one.
 # The scratch stack is NOT stopped here — the supervisor does not
-# own it. A scratch DF/Xvfb still running trips the guard below
-# (exit 4); stop it by hand first.
+# own it, and scratch processes must not block the handover
+# (2026-12-03: two tracks' scratch DFs blocked recovery while
+# nothing was on :99 / RPC 5000 / 8766).
 echo "install-supervisor: stopping the manual stack ..."
 "$HARNESS/.venv/bin/python" "$HARNESS/scripts/dfh.py" stop --state-dir /home/hatch/.config/df-agent-harness-scratch-s2 || true
 "$HARNESS/.venv/bin/python" -c "
@@ -160,18 +161,25 @@ print('killed main DF:', rf.kill_df(Path('$HARNESS/third_party/df_47_05')))
 " || true
 pkill -f "Xvfb :99( |$)" 2>/dev/null || true
 sleep 2
-# Handover guard: do not start the target while a manual DF or
-# Xvfb is still alive. The stack owns :99 only — the gen display
-# :97 may already be up and must not block the handover
-# (2026-11-28: :97 being up made this guard exit 4) — but a
-# scratch DF/Xvfb (:98) DOES block it: run_df kills only the DF
-# in its own dir, so a stray scratch DF would survive alongside
-# the supervised stack. Stop scratch work by hand first.
-if pgrep -f "Xvfb :99( |$)" >/dev/null || pgrep -f "Xvfb :98( |$)" >/dev/null || pgrep -x Dwarf_Fortress >/dev/null; then
-  echo "install-supervisor: WARNING — manual processes still alive:" >&2
-  pgrep -a -f "Xvfb :9[89]( |$)" >&2 || true
-  pgrep -a -x Dwarf_Fortress >&2 || true
-  echo "install-supervisor: not starting the target; clear them first" >&2
+# Handover guard: do not start the target while a MANUAL
+# main-stack process is still alive. The decision lives in
+# scripts/supervisor/handover_guard.py (unit-testable): it
+# refuses ONLY on a genuine main-stack conflict — a process on
+# :99, RPC 5000, or 8766, or a DF/daemon whose cwd/state dir is
+# the main stack's — naming the conflicting process. A scratch
+# DF, scratch Xvfb, or scratch daemon does not block the
+# handover (the old guard refused on ANY Dwarf_Fortress process
+# and blocked recovery whenever any track ran scratch DFs), and
+# a process whose identity cannot be determined fails closed
+# (refuse). Processes under a urist-*.service cgroup are the
+# supervisor's own, not manual leftovers, and are ignored.
+# Test seam (cf. URIST_SYSTEMD_UNIT_DIR above): the guard
+# command is overridable so the offline tests can drive step 4
+# with a stub that exits 0/4 without touching live processes.
+HANDOVER_GUARD_CMD="${URIST_HANDOVER_GUARD_CMD:-$HARNESS/.venv/bin/python $HARNESS/scripts/supervisor/handover_guard.py --check --df-dir $HARNESS/third_party/df_47_05 --state-dir /home/hatch/.config/df-agent-harness-scratch-s2}"
+# shellcheck disable=SC2086  # intentional word-splitting: the seam is a command line
+if ! $HANDOVER_GUARD_CMD; then
+  echo "install-supervisor: not starting the target; clear the conflicting processes first" >&2
   exit 4
 fi
 

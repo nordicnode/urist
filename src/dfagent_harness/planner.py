@@ -1119,46 +1119,86 @@ def decide(state: dict[str, Any],
     # read "far" (no decision) where the old code said "near"
     # (watch). The critical tier cannot diverge: a critical hold
     # needs dz == 0, where both distances are identical.
+    #
+    # Malformed units fail LOUDLY in military.py (_require_list /
+    # _require_dict / _pos3) and that contract is deliberate for
+    # direct callers — but a raise here used to escape decide()
+    # and kill the whole tick (Planner.tick() catches it as
+    # planner_error with ZERO decisions, survival rules included).
+    # So the threat block degrades: a malformed units section
+    # skips the threat decisions only, and the rest of the tick
+    # still decides. The catch is narrow on purpose — only the
+    # (TypeError, ValueError) the validation helpers raise; a
+    # KeyError / AttributeError from a real bug still escapes to
+    # the planner_error path. The skip is safe, not blind: the
+    # daemon's threat-hold reads the same state through
+    # _nearest_hostile_distance, which skips malformed entries
+    # per element instead of raising, so a truly-near hostile
+    # still holds the game paused through decide even on a tick
+    # whose threat block skipped; and the snapshot's Military
+    # section degrades to "unavailable" on the same raise
+    # (assembler._military), so the malformation stays visible
+    # to the model instead of reading as "no threat". Only the
+    # game-data reads can raise here in practice: readiness is
+    # always None on the live path (_decide_tick never passes
+    # it) and siege_reported is never passed, so a malformed
+    # readiness / flag would be a caller bug — and it, too,
+    # degrades to a skipped threat block rather than a dead
+    # tick, which is the right trade for a pure function whose
+    # caller cannot distinguish the two. select_response cannot
+    # raise on its own given an assessment assess_threat just
+    # built (its only raises are a non-dict assessment, which
+    # assess_threat never returns, and a bad current_alert,
+    # which is never passed) — it rides inside the same guard
+    # so the pair degrades as one unit. See
+    # tests/test_lp21_fix.py::test_malformed_units_never_raise_decide.
     if has_u:
-        assessment = assess_threat(state, readiness=readiness)
-        proposal = select_response(assessment)
-        response = proposal["response"]
-        if response == "hold_paused":
-            decisions.append(Decision(
-                1, "threat",
-                "hold the fort: hostile within 5 tiles of a citizen",
-                proposal["reason"],
-                "pause", {"paused": True},
-                goal_key="threat:hold"))
-        elif response == "watch":
-            decisions.append(Decision(
-                2, "threat",
-                "watch hostile, keep work away from it",
-                proposal["reason"],
-                "log", {"message": "hostile near, watching"},
-                goal_key="threat:watch"))
-        elif response in ("seal_and_wait", "muster_at_choke"):
-            # No harness action seals or musters yet (MILITARY.md
-            # phases 5/8/9): the proposal is logged for the model
-            # to decide on, never auto-executed. commits_to_fight
-            # is True only for muster — the model must approve it.
-            text = _proposal_text(proposal)
-            title = ("muster at the choke point (proposal, needs "
-                     "approval)" if response == "muster_at_choke"
-                     else "seal the entrance and wait (proposal, "
-                     "needs approval)")
-            decisions.append(Decision(
-                1, "threat", title, text,
-                "log", {"message": text},
-                goal_key="threat:propose"))
-        elif response == "stand_down":
-            decisions.append(Decision(
-                3, "threat",
-                "stand down: no hostiles remain",
-                proposal["reason"],
-                "log", {"message": proposal["reason"]},
-                goal_key="threat:stand_down"))
-        # "none" -> no decision.
+        try:
+            assessment = assess_threat(state, readiness=readiness)
+            proposal = select_response(assessment)
+        except (TypeError, ValueError):
+            proposal = None
+        # proposal None -> malformed units: no threat decision
+        # this tick; the rules below still decide.
+        if proposal is not None:
+            response = proposal["response"]
+            if response == "hold_paused":
+                decisions.append(Decision(
+                    1, "threat",
+                    "hold the fort: hostile within 5 tiles of a "
+                    "citizen",
+                    proposal["reason"],
+                    "pause", {"paused": True},
+                    goal_key="threat:hold"))
+            elif response == "watch":
+                decisions.append(Decision(
+                    2, "threat",
+                    "watch hostile, keep work away from it",
+                    proposal["reason"],
+                    "log", {"message": "hostile near, watching"},
+                    goal_key="threat:watch"))
+            elif response in ("seal_and_wait", "muster_at_choke"):
+                # No harness action seals or musters yet (MILITARY.md
+                # phases 5/8/9): the proposal is logged for the model
+                # to decide on, never auto-executed. commits_to_fight
+                # is True only for muster — the model must approve it.
+                text = _proposal_text(proposal)
+                title = ("muster at the choke point (proposal, needs "
+                         "approval)" if response == "muster_at_choke"
+                         else "seal the entrance and wait (proposal, "
+                         "needs approval)")
+                decisions.append(Decision(
+                    1, "threat", title, text,
+                    "log", {"message": text},
+                    goal_key="threat:propose"))
+            elif response == "stand_down":
+                decisions.append(Decision(
+                    3, "threat",
+                    "stand down: no hostiles remain",
+                    proposal["reason"],
+                    "log", {"message": proposal["reason"]},
+                    goal_key="threat:stand_down"))
+            # "none" -> no decision.
 
     # -- 1b. Labor (survival hands) --------------------------------------
     # LP-3, 2026-11-29: when drink or food is critical, the fort

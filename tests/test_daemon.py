@@ -318,6 +318,18 @@ class _SaveClient(_FakeClient):
         pass
 
 
+class _RecordingSaveClient(_SaveClient):
+    """_SaveClient that records every run_lua call, so a test
+    can prove the autosave flag was never set."""
+
+    def __init__(self):
+        self.calls: list[str] = []
+
+    def run_lua(self, code, timeout=None):
+        self.calls.append(code)
+        return super().run_lua(code, timeout)
+
+
 class TestQuicksaveLocks(unittest.TestCase):
     """H3/H4 (2026-11-27, external review): the quicksave
     unpause window must hold daemon.lock (== the server's
@@ -328,7 +340,10 @@ class TestQuicksaveLocks(unittest.TestCase):
         (df_dir / "data" / "save" / "region2").mkdir(parents=True)
         (df_dir / "data" / "save" / "region2" / "world.sav") \
             .write_bytes(b"x")
-        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir)),
+        # H9: /tmp is a 512M tmpfs, so the default 10 GiB
+        # disk guard would trip these fixtures; the guard has
+        # its own tests.
+        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir), min_free_disk_bytes=0),
                         state_dir=tmp / "state")
         daemon.client = _SaveClient()
         return daemon, df_dir
@@ -4722,7 +4737,10 @@ class TestQuicksaveVerification(unittest.TestCase):
         (df_dir / "data" / "save" / "region2").mkdir(parents=True)
         (df_dir / "data" / "save" / "region2" / "world.sav") \
             .write_bytes(b"x")
-        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir)),
+        # H9: /tmp is a 512M tmpfs, so the default 10 GiB
+        # disk guard would trip these fixtures; the guard has
+        # its own tests.
+        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir), min_free_disk_bytes=0),
                         state_dir=tmp / "state")
         daemon.client = _SaveClient()
         return daemon, df_dir
@@ -4794,6 +4812,81 @@ class TestQuicksaveVerification(unittest.TestCase):
             self.assertEqual(self._events(daemon, "daemon_error"),
                              [])
             self._close(daemon)
+
+
+class TestDiskSpaceGuard(unittest.TestCase):
+    """H9: _quicksave_if_due skips the save and journals a
+    daemon_error when free disk is below
+    config.min_free_disk_bytes — the game keeps playing, no
+    backup is created, and the autosave flag is never set."""
+
+    def _daemon(self, tmp, min_free_disk_bytes=None):
+        df_dir = tmp / "df"
+        (df_dir / "data" / "save" / "region2").mkdir(parents=True)
+        (df_dir / "data" / "save" / "region2" / "world.sav") \
+            .write_bytes(b"x")
+        config = DaemonConfig(df_dir=str(df_dir))
+        if min_free_disk_bytes is not None:
+            config.min_free_disk_bytes = min_free_disk_bytes
+        daemon = Daemon(config=config, state_dir=tmp / "state")
+        daemon.client = _RecordingSaveClient()
+        return daemon, df_dir
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _events(self, daemon, kind):
+        return [e["detail"] for e in daemon.journal.recent_events()
+                if e["kind"] == kind]
+
+    def test_low_disk_skips_quicksave_and_alerts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, df_dir = self._daemon(
+                tmp, min_free_disk_bytes=10 ** 18)
+            import dfagent_harness.daemon as daemon_mod
+            with mock.patch.object(daemon_mod, "set_paused",
+                                   lambda client, paused: None), \
+                    mock.patch.object(daemon_mod, "time",
+                                      _FastClock()):
+                daemon._quicksave_if_due(force=True)
+            errors = self._events(daemon, "daemon_error")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("DISK SPACE LOW", errors[0])
+            self.assertIn("quicksave skipped", errors[0])
+            self.assertNotIn(
+                "autosave_request",
+                " ".join(daemon.client.calls))
+            self.assertEqual(
+                sorted(p.name for p in
+                       (df_dir / "data" / "save").iterdir()),
+                ["region2"])
+            self._close(daemon)
+
+    def test_default_threshold_is_10_gib(self):
+        self.assertEqual(DaemonConfig().min_free_disk_bytes,
+                         10 * 1024 ** 3)
+        config = DaemonConfig.from_dict(
+            {"min_free_disk_bytes": 5 * 1024 ** 3})
+        self.assertEqual(config.min_free_disk_bytes,
+                         5 * 1024 ** 3)
+
+    def test_disk_space_ok_thresholds(self):
+        import dfagent_harness.daemon as daemon_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, free = daemon_mod.disk_space_ok(tmp, 0)
+            self.assertTrue(ok)
+            self.assertGreater(free, 0)
+            ok, _free = daemon_mod.disk_space_ok(tmp, 10 ** 18)
+            self.assertFalse(ok)
+            ok, free = daemon_mod.disk_space_ok(
+                "/nonexistent-dir-urist-h9", 0)
+            self.assertFalse(ok)
+            self.assertEqual(free, -1)
+        for bad in (-1, True, "10"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                daemon_mod.disk_space_ok("/tmp", bad)
 
 
 class TestGhostSeedFreshDir(unittest.TestCase):
@@ -4937,7 +5030,10 @@ class TestQuicksaveCollision(unittest.TestCase):
         backup.mkdir(parents=True)
         if backup_bytes is not None:
             (backup / "world.sav").write_bytes(backup_bytes)
-        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir)),
+        # H9: /tmp is a 512M tmpfs, so the default 10 GiB
+        # disk guard would trip these fixtures; the guard has
+        # its own tests.
+        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir), min_free_disk_bytes=0),
                         state_dir=tmp / "state")
         daemon.client = _CollisionClient(
             date=date, focus=focus, fail_focus=fail_focus)
@@ -5192,7 +5288,10 @@ class TestQuicksaveGen2SaveDir(unittest.TestCase):
             backup = save_root / _Gen2Client.EXPECTED_BACKUP
             backup.mkdir(parents=True)
             (backup / "world.sav").write_bytes(backup_bytes)
-        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir)),
+        # H9: /tmp is a 512M tmpfs, so the default 10 GiB
+        # disk guard would trip these fixtures; the guard has
+        # its own tests.
+        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir), min_free_disk_bytes=0),
                         state_dir=tmp / "state")
         daemon.client = _Gen2Client(
             date=date, focus=focus, fail_probe=fail_probe)

@@ -31,6 +31,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import threading
 import time
@@ -266,6 +267,31 @@ def _backup_sav_mtime(backup_dir: Path) -> Optional[float]:
         return None
 
 
+def disk_space_ok(path: Path | str, min_free_bytes: int
+                  ) -> tuple[bool, int]:
+    """H9 disk-space guard: ``(ok, free_bytes)`` for the
+    filesystem holding ``path``. ``ok`` is False when free space
+    is below ``min_free_bytes`` OR when free space cannot be
+    read at all (fail closed — an unreadable disk is not assumed
+    to have room; the caller skips the backup and alerts, and
+    the game keeps playing). Never raises on a disk error;
+    raises ValueError on a bad threshold (a programming error).
+    """
+    if isinstance(min_free_bytes, bool) or not isinstance(
+            min_free_bytes, int):
+        raise ValueError(
+            f"min_free_bytes must be an int, got "
+            f"{min_free_bytes!r}")
+    if min_free_bytes < 0:
+        raise ValueError(
+            f"min_free_bytes must be >= 0, got {min_free_bytes}")
+    try:
+        free = shutil.disk_usage(str(path)).free
+    except OSError:
+        return False, -1
+    return free >= min_free_bytes, free
+
+
 def format_fort_ended_detail(
         signal: Any, focus: Any, world_sav_mtime: Any,
         game_tick: Any) -> str:
@@ -461,6 +487,17 @@ class DaemonConfig:
                 f"(want 'rule' or 'llm')")
     backoff_s: float = 180.0
     quicksave_interval: float = 1800.0
+    #: H9 disk-space guard: below this many free bytes on the
+    #: save filesystem the daemon skips the quicksave (stops
+    #: creating backups) and journals a daemon_error — the game
+    #: keeps playing. Grounded 2026-12-03: the live S2 backup
+    #: is ~47 MB and the worst-case growth at the 1800 s
+    #: interval is ~2.2 GB/day of continuous play, so 10 GiB is
+    #: ~4 days of runway; the VM has 111 GiB free and Mikey's
+    #: machine 144 GiB, so the guard is far from tripping
+    #: today. Settable via config.json (from_dict passes known
+    #: fields).
+    min_free_disk_bytes: int = 10 * 1024 ** 3
     drink_warn: int = 20
     drink_critical: int = 5
     food_warn: int = 15
@@ -5000,6 +5037,28 @@ class Daemon:
                 "save was not attempted")
             return
         save_root = self.df_dir / "data" / "save"
+        # H9 disk-space guard: below the threshold, stop
+        # creating backups and alert — never fail the game to
+        # save disk. The quicksave is skipped outright (the
+        # autosave flag is what produces the dated backup, so
+        # there is no "save without backing up"); the game keeps
+        # playing and the next due quicksave retries. Checked
+        # here, after the save dir is known and before any save
+        # is attempted, so every caller (periodic tick, forced
+        # stop-time save, /v1/control/quicksave) is covered.
+        disk_ok, free_bytes = disk_space_ok(
+            save_root, self.config.min_free_disk_bytes)
+        if not disk_ok:
+            self.journal.log_event(
+                "daemon_error",
+                "DISK SPACE LOW: "
+                f"{free_bytes} bytes free on the save "
+                f"filesystem, below the "
+                f"{self.config.min_free_disk_bytes}-byte "
+                f"threshold — quicksave skipped, no backup "
+                f"created; the game keeps playing. Free disk "
+                f"or prune old backups (scripts/prune_backups.py)")
+            return
         save_path = save_root / save_dir / "world.sav"
         before_mtime = (save_path.stat().st_mtime
                         if save_path.exists() else 0.0)

@@ -129,9 +129,10 @@ NOTES: dict[str, dict[str, Any]] = {
     },
     "manager_order_remove": {
         "params": {
-            "order_id": "The manager order's id (from the jobs list).",
+            "order_id": "The manager order's id (from the jobs list; "
+                        "order_<n>).",
         },
-        "example": {"order_id": 3},
+        "example": {"order_id": "order_3"},
     },
     "build_workshop": {
         "params": {
@@ -249,7 +250,7 @@ NOTES: dict[str, dict[str, Any]] = {
     "pull_lever": {
         "params": {
             "lever_id": "The lever building's id (from the "
-                        "snapshot's Levers section).",
+                        "snapshot's Levers section; bldg_<n>).",
             "purpose": "Why the pull is wanted — required when "
                        "the lever links to nothing (an unlinked "
                        "pull moves a dwarf and does nothing else).",
@@ -272,22 +273,22 @@ NOTES: dict[str, dict[str, Any]] = {
             "toggle — except a gear assembly, which toggles on "
             "either signal.",
         ],
-        "example": {"lever_id": 12},
+        "example": {"lever_id": "bldg_12"},
     },
     "link_lever": {
         "params": {
             "lever_id": "The lever building's id (from the "
-                        "snapshot's Levers section).",
+                        "snapshot's Levers section; bldg_<n>).",
             "target_id": "The device building's id (Door, "
                         "Floodgate, Hatch, Grate, Bars, Bridge, "
                         "Support, Cage, GearAssembly, or a trap "
-                        "that needs a link).",
+                        "that needs a link; e.g. bldg_41).",
             "mechanism_ids": "Two free mechanism item ids, "
                              "[lever-end, target-end] — TRAPPARTS "
                              "items, not in a job and not in a "
                              "building. Pick them from the items "
                              "section; the observe state carries "
-                             "no per-item ids.",
+                             "no per-item ids (item_<n>).",
         },
         "constraints": [
             "Linking costs 2 mechanisms per device (one at each "
@@ -303,12 +304,12 @@ NOTES: dict[str, dict[str, Any]] = {
             "link to any number of devices. There is no de-link "
             "without disassembling the lever or the device.",
         ],
-        "example": {"lever_id": 12, "target_id": 41,
-                    "mechanism_ids": [101, 102]},
+        "example": {"lever_id": "bldg_12", "target_id": "bldg_41",
+                    "mechanism_ids": ["item_101", "item_102"]},
     },
     "labor_toggle": {
         "params": {
-            "unit": "A dwarf's id (or name).",
+            "unit": "A dwarf's id (unit_<n>) or their name.",
             "labor": "A labor name, e.g. MINER, CARPENTER, MASON, "
                      "BREWER, CUTWOOD, HERBALIST. (The plant-"
                      "gathering labor is HERBALIST, not "
@@ -316,21 +317,22 @@ NOTES: dict[str, dict[str, Any]] = {
                      "PLANT_GATHERER until 2026-11-26, and the "
                      "model's attempt failed with 'unknown labor'.)",
         },
-        "example": {"unit": 1, "labor": "BREWER", "on": True},
+        "example": {"unit": "unit_1", "labor": "BREWER", "on": True},
     },
     "queue_job": {
         "params": {
-            "building_id": "The workshop's building id.",
+            "building_id": "The workshop's building id (bldg_<n>).",
             "job": f"One of: {', '.join(sorted(JOB_SPECS))}.",
         },
-        "example": {"building_id": 12, "job": "make_barrel"},
+        "example": {"building_id": "bldg_12", "job": "make_barrel"},
     },
     "suspend_job": {
         "params": {
             "job_id": "The job's id (from the snapshot's jobs "
-                      "list, or the dwarf's current job).",
+                      "list, or the dwarf's current job; e.g. job_5754).",
             "unit": "The citizen the job is suspended for "
-                    "(planner bookkeeping); optional.",
+                    "(planner bookkeeping); optional — a typed "
+                    "id (unit_<n>) or a name.",
         },
         "constraints": [
             "Suspending sets job.flags.suspend: the dwarf "
@@ -349,14 +351,15 @@ NOTES: dict[str, dict[str, Any]] = {
             "the 'stale suspend (VG-26 race)' text and writes "
             "nothing.",
         ],
-        "example": {"job_id": 5754, "unit": 15196},
+        "example": {"job_id": "job_5754", "unit": "unit_15196"},
     },
     "resume_job": {
         "params": {
             "job_id": "The job's id (from the snapshot's jobs "
-                      "list).",
+                      "list; job_<n>).",
             "unit": "The citizen the job was suspended for "
-                    "(planner bookkeeping); optional.",
+                    "(planner bookkeeping); optional — a typed "
+                    "id (unit_<n>) or a name.",
         },
         "constraints": [
             "Resuming clears job.flags.suspend: the game "
@@ -366,7 +369,7 @@ NOTES: dict[str, dict[str, Any]] = {
             "is usually 'Could not find path', and resuming it "
             "without a path changes nothing.",
         ],
-        "example": {"job_id": 5754, "unit": 15196},
+        "example": {"job_id": "job_5754", "unit": "unit_15196"},
     },
     "build_farm_plot": {
         "params": {
@@ -389,7 +392,7 @@ NOTES: dict[str, dict[str, Any]] = {
     },
     "set_farm_crop": {
         "params": {
-            "building_id": "The farm plot's building id.",
+            "building_id": "The farm plot's building id (bldg_<n>).",
             "plant": "The crop's plant raw id, e.g. "
                      "MUSHROOM_HELMET_PLUMP (plump helmets, "
                      "underground, any season), GRASS_WHEAT_CAVE "
@@ -407,7 +410,7 @@ NOTES: dict[str, dict[str, Any]] = {
             "hand (1 per tile — a partial count plants that many "
             "tiles). A refusal names the cause and the fix.",
         ],
-        "example": {"building_id": 1,
+        "example": {"building_id": "bldg_10",
                     "plant": "MUSHROOM_HELMET_PLUMP"},
     },
     "set_kitchen_exclusion": {
@@ -442,9 +445,10 @@ NOTES: dict[str, dict[str, Any]] = {
     },
     "set_item_forbidden": {
         "params": {
-            "item_id": "The item's id. Item ids are not in the "
-                     "snapshot — probe_picks.lua reports pick ids, "
-                     "and any other loose item's id comes from a "
+            "item_id": "The item's id (e.g. item_101). Item "
+                     "ids are not in the snapshot — "
+                     "probe_picks.lua reports pick ids, and any "
+                     "other loose item's id comes from a "
                      "read-only probe first.",
             "enable": "true forbids the item, false unforbids it.",
         },
@@ -469,7 +473,28 @@ NOTES: dict[str, dict[str, Any]] = {
             "(or unforbidding an unforbidden one) succeeds "
             "without writing.",
         ],
-        "example": {"item_id": 101, "enable": True},
+        "example": {"item_id": "item_101", "enable": True},
+    },
+    "lock_door": {
+        "params": {
+            "building_id": "The door's building id (from the "
+                           "snapshot's Buildings section; bldg_<n>). The "
+                           "building must be a Door.",
+        },
+        "constraints": [
+            "One Lua call sets door_flags.forbidden — the "
+            "game's own lock bit, no dwarf labor, no job.",
+            "A locked door stops most creatures, not all: "
+            "thieves pick it, building destroyers smash it, "
+            "ghosts pass through (wiki Door). A captured "
+            "door's lock cannot change until retaken; a door "
+            "propped open by an item on its tile cannot lock "
+            "— both refuse with the cause named.",
+            "Idempotent: locking an already-locked door "
+            "succeeds without writing. No unlock here — that "
+            "is the follow-up macro.",
+        ],
+        "example": {"building_id": "bldg_41"},
     },
     "build_furniture": {
         "params": {
@@ -487,13 +512,13 @@ NOTES: dict[str, dict[str, Any]] = {
     },
     "deconstruct_building": {
         "params": {
-            "building_id": "The building's id.",
+            "building_id": "The building's id (bldg_<n>).",
         },
         "constraints": [
             "Deconstructing leaves a stale occupancy record; the "
             "site is blocked until the game clears it.",
         ],
-        "example": {"building_id": 12},
+        "example": {"building_id": "bldg_12"},
     },
     "create_stockpile": {
         "params": {

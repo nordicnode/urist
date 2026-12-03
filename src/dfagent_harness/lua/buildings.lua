@@ -71,6 +71,16 @@ local ok, err = pcall(function()
       if tname ~= 'Trap' then return nil end
       return b.state
     end, nil)
+    -- Door/Hatch lock state (typed-ids-macros): door_flags.
+    -- forbidden is the lock bit act_door_lock.lua writes (the
+    -- game's own "Forbid Passage" bit). The postcondition
+    -- check for lock_door reads it from this section, and the
+    -- snapshot marks locked doors. Best-effort like every
+    -- other field here: omitted when unreadable, never guessed.
+    local forbidden = dfh_try(function()
+      if tname ~= 'Door' and tname ~= 'Hatch' then return nil end
+      return b.door_flags.forbidden
+    end, nil)
     local linked_mechanisms = dfh_try(function()
       if tname ~= 'Trap' then return nil end
       local linked = dfh_arr()
@@ -149,6 +159,7 @@ local ok, err = pcall(function()
     if crop ~= nil then entry.crop = crop end
     if trap_type ~= nil then entry.trap_type = trap_type end
     if trap_state ~= nil then entry.state = trap_state end
+    if forbidden ~= nil then entry.forbidden = forbidden end
     if linked_mechanisms ~= nil then
       entry.linked_mechanisms = linked_mechanisms
     end

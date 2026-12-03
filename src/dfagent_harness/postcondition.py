@@ -774,6 +774,43 @@ def _check_set_item_forbidden(kwargs: dict[str, Any],
         "flag read-back is the evidence for set_item_forbidden")
 
 
+def _check_lock_door(kwargs: dict[str, Any],
+                     before: dict[str, Any],
+                     after: dict[str, Any]) -> Verdict:
+    """lock_door verified from the buildings section: the door
+    must exist after, be a Door, and read forbidden. The field
+    is buildings.lua's ``forbidden`` (door_flags.forbidden) —
+    a state without it (an old collect) is unverifiable, never
+    a pass on the action's word alone."""
+    building_id = _require_int(kwargs, "building_id")
+    after_list = _buildings(after)
+    if after_list is None:
+        return _cannot("state_after has no buildings section")
+    target = next((b for b in after_list
+                   if b.get("id") == building_id), None)
+    if target is None:
+        return _fail(
+            f"building bldg_{building_id} is absent after lock_door "
+            f"(it was deconstructed, or the id is wrong)")
+    if target.get("type") != "Door":
+        return _fail(
+            f"building bldg_{building_id} is a "
+            f"{target.get('type')}, not a Door — lock_door "
+            f"locked nothing")
+    if target.get("forbidden") is True:
+        return _pass(
+            f"door bldg_{building_id} is locked (forbidden) after "
+            f"lock_door")
+    if target.get("forbidden") is None:
+        return _cannot(
+            "the buildings section carries no forbidden field "
+            "for this door, so the lock cannot be re-verified "
+            "from state")
+    return _fail(
+        f"door bldg_{building_id} is not locked after lock_door "
+        f"(forbidden reads false)")
+
+
 def _check_build_furniture(kwargs: dict[str, Any],
                            before: dict[str, Any],
                            after: dict[str, Any]) -> Verdict:
@@ -1756,6 +1793,7 @@ _CHECKS: dict[str, Any] = {
     "set_farm_crop": _check_set_farm_crop,
     "set_kitchen_exclusion": _check_set_kitchen_exclusion,
     "set_item_forbidden": _check_set_item_forbidden,
+    "lock_door": _check_lock_door,
     "build_furniture": _check_build_furniture,
     "deconstruct_building": _check_deconstruct_building,
     "create_stockpile": _check_create_stockpile,

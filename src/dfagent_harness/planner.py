@@ -3437,7 +3437,8 @@ class Planner:
             suspended_reachable: Optional[Any] = None,
             now_tick: Any = None,
             snapshot_text: Optional[str] = None,
-            buildings: Any = None
+            buildings: Any = None,
+            jobs: Any = None
             ) -> tuple[list[Decision], str, Optional[str]]:
         """Decide one tick: the model when a decider is attached
         and it returns decisions, else the rule engine.
@@ -3459,7 +3460,7 @@ class Planner:
             try:
                 attempt = self._model_decider.decide(
                     snapshot_text, tick=tick, dig_site=dig_site,
-                    buildings=buildings)
+                    buildings=buildings, jobs=jobs)
             except Exception as exc:  # noqa: BLE001 - fall back
                 self.journal.log_event(
                     "model_failure",
@@ -3650,7 +3651,8 @@ class Planner:
                 depot_plan=depot_plan,
                 suspended_reachable=suspended_reachable,
                 now_tick=now_tick, snapshot_text=snapshot_text,
-                buildings=s.get("buildings"))
+                buildings=s.get("buildings"),
+                jobs=s.get("jobs"))
             # The decider for THIS tick, for every journal row
             # the execute loop writes below.
             self._tick_decider = _decider

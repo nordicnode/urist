@@ -195,11 +195,11 @@ class TestDescribeLever(unittest.TestCase):
              "target_state": "normal"},
         ])
         line = describe_lever_for_model(rec)
-        self.assertIn("Lever #12", line)
+        self.assertIn("Lever bldg_12", line)
         self.assertIn("'Main Gate'", line)
         self.assertIn("state off", line)
-        self.assertIn("Floodgate #41 (closed)", line)
-        self.assertIn("Bridge #55 (normal)", line)
+        self.assertIn("Floodgate bldg_41 (closed)", line)
+        self.assertIn("Bridge bldg_55 (normal)", line)
 
     def test_model_line_unknown(self):
         rec = _lever()
@@ -326,7 +326,7 @@ class TestPlanPull(unittest.TestCase):
         self.assertFalse(got["ok"])
         self.assertEqual(got["steps"], [])
         self.assertIn("destroys", got["decision"])
-        self.assertIn("Support #21", got["decision"])
+        self.assertIn("Support bldg_21", got["decision"])
 
     def test_one_shot_ok_when_confirmed(self):
         lev = _lever(linked_mechanisms=[
@@ -343,7 +343,7 @@ class TestPlanPull(unittest.TestCase):
         ])
         got = plan_pull(lev)
         self.assertFalse(got["ok"])
-        self.assertIn("Cage #22", got["decision"])
+        self.assertIn("Cage bldg_22", got["decision"])
 
     def test_pending_pull_refused(self):
         lev = _lever(jobs=[{"type": "PullLever"}],
@@ -899,7 +899,7 @@ class TestSnapshotLines(unittest.TestCase):
     def test_one_lever(self):
         lines = lever_snapshot_lines(_state_with_levers([_lever()]))
         self.assertEqual(len(lines), 1)
-        self.assertIn("Lever #12", lines[0])
+        self.assertIn("Lever bldg_12", lines[0])
 
     def test_cap(self):
         levers = [_lever(id=i) for i in range(7)]

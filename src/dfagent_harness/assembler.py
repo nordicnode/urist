@@ -50,6 +50,7 @@ from .clock import (absolute_tick_from_state,
 from .postcondition import job_spec_name
 from .spatial import estimate_tokens
 from .store import Store, TICKS_PER_DAY
+from .typed_ids import format_id, format_id_value
 
 __all__ = [
     "TokenAccountant", "assemble", "suggest", "sample_daily",
@@ -778,7 +779,8 @@ def _buildings(state: dict[str, Any]) -> tuple[str, str]:
         sub = b.get("subtype") or "?"
         state_txt = _building_state(b)
         bid = b.get("id")
-        label = f"{sub} #{bid}" if isinstance(bid, int) else sub
+        label = (f"{sub} {format_id('bldg', bid)}"
+                 if isinstance(bid, int) else sub)
         if state_txt:
             label += f" ({state_txt})"
         label += f" at {_building_pos(b)}"
@@ -795,7 +797,7 @@ def _buildings(state: dict[str, Any]) -> tuple[str, str]:
     plot_parts: list[str] = []
     for b in plots:
         bid = b.get("id")
-        label = (f"FarmPlot #{bid}"
+        label = (f"FarmPlot {format_id('bldg', bid)}"
                  if isinstance(bid, int) else "FarmPlot")
         state_txt = _building_state(b)
         if state_txt:
@@ -818,9 +820,15 @@ def _buildings(state: dict[str, Any]) -> tuple[str, str]:
     other_parts: list[str] = []
     for b in others[:MAX_OTHER_BUILDINGS]:
         bid = b.get("id")
-        label = (f"{b.get('type') or '?'} #{bid}"
+        label = (f"{b.get('type') or '?'} {format_id('bldg', bid)}"
                  if isinstance(bid, int)
                  else f"{b.get('type') or '?'}")
+        # A locked door is marked (buildings.lua's forbidden
+        # field): the model must be able to tell a locked door
+        # from an open one when it plans a siege defence.
+        if (b.get("type") == "Door"
+                and b.get("forbidden") is True):
+            label += " (locked)"
         label += f" at {_building_pos(b)}"
         other_parts.append(label)
     if other_parts:
@@ -849,7 +857,8 @@ def _buildings(state: dict[str, Any]) -> tuple[str, str]:
         sub = b.get("subtype") or "?"
         state_txt = _building_state(b)
         bid = b.get("id")
-        label = f"{sub} #{bid}" if isinstance(bid, int) else sub
+        label = (f"{sub} {format_id('bldg', bid)}"
+                 if isinstance(bid, int) else sub)
         if state_txt:
             label += f" ({state_txt})"
         short_parts.append(label)
@@ -859,7 +868,7 @@ def _buildings(state: dict[str, Any]) -> tuple[str, str]:
         short_parts.append("Kitchen: none")
     for b in plots:
         bid = b.get("id")
-        label = (f"FarmPlot #{bid}"
+        label = (f"FarmPlot {format_id('bldg', bid)}"
                  if isinstance(bid, int) else "FarmPlot")
         crop = b.get("crop")
         label += (f" ({crop})"
@@ -912,7 +921,7 @@ def _building_maps(state: dict[str, Any]
     """Building lookups over the buildings list, from the same
     collect the snapshot was assembled from: by centre tile
     (the join a workshop job's pos needs) and by id (the join
-    a decision's building_id needs). Labels are "Still #10"
+    a decision's building_id needs). Labels are "Still bldg_10"
     (subtype, or type when there is none). A building with no
     readable id or centre is skipped, never guessed — a caller
     that finds nothing renders its id bare instead."""
@@ -928,7 +937,7 @@ def _building_maps(state: dict[str, Any]
         if not isinstance(bid, int) or isinstance(bid, bool):
             continue
         sub = b.get("subtype") or b.get("type") or "building"
-        label = f"{sub} #{bid}"
+        label = f"{sub} {format_id('bldg', bid)}"
         by_id[bid] = label
         center = b.get("center")
         if (isinstance(center, (list, tuple)) and len(center) == 3
@@ -947,7 +956,7 @@ def _queued_at_workshops(state: dict[str, Any]
     no centre stays in the By-type line only, never
     misattributed. Returns (line, short-fragment): the line is
     "" when nothing is queued at a workshop, else "  Queued at
-    workshops: Still #10: brew x15; Kitchen #9: cook x9." — the
+    workshops: Still bldg_10: brew x15; Kitchen bldg_9: cook x9." — the
     counts the model needs to stop double-queueing (S1
     2026-12-02: brew x20/x10/x18 and cook x3/x3/x3 in quick
     succession, each invisible because the By-type line lumps
@@ -1185,7 +1194,7 @@ def _jobs(state: dict[str, Any],
             age = _age_for(ages, j.get("id"))
             ident = f"{j.get('type')}"
             if _is_job_id(j.get("id")):
-                ident += f" (id {j.get('id')})"
+                ident += f" ({format_id('job', j.get('id'))})"
             if age is not None:
                 lines.append(f"    - {ident}, {age} ticks old "
                              f"({reason})")
@@ -1279,7 +1288,7 @@ def _blocked_entry_text(entry: dict[str, Any],
     ``queue_job:<digest>`` when the model omits one), so the
     entry carries the action + kwargs that failed — the goal_key
     is never shown. A queue_job names its job, count, and
-    workshop ("queue_job cook x3 at Kitchen #9 — retry in 42s
+    workshop ("queue_job cook x3 at Kitchen bldg_9 — retry in 42s
     (expected 2 new cook job(s)...)"); any other action names
     itself with its kwargs compacted. The reason is capped at
     MAX_BLOCKED_REASON_CHARS (a verdict reason with its
@@ -1311,7 +1320,7 @@ def _blocked_entry_text(entry: dict[str, Any],
             if isinstance(bid, int) and not isinstance(bid, bool):
                 label = by_id.get(bid)
                 detail += (f" at {label}" if label is not None
-                           else f" at building #{bid}")
+                           else f" at building {format_id('bldg', bid)}")
             text = detail + retry_txt
         else:
             text = None
@@ -1320,9 +1329,13 @@ def _blocked_entry_text(entry: dict[str, Any],
     if text is None:
         # Generic: the action with its kwargs compacted (values
         # are rendered, never trusted as identifiers — a list or
-        # dict kwarg truncates with the rest).
-        kv = ", ".join(f"{k}={v}" for k, v in sorted(kwargs.items())
-                       if isinstance(k, str))[:80]
+        # dict kwarg truncates with the rest). Id kwargs render
+        # in their typed form (bldg_10, job_5754), so the model
+        # never sees a bare number to copy into its next reply.
+        kv = ", ".join(
+            f"{k}={format_id_value(action, k, v)}"
+            for k, v in sorted(kwargs.items())
+            if isinstance(k, str))[:80]
         if kv:
             text = f"{action} ({kv}){retry_txt}"
         else:
@@ -1455,7 +1468,7 @@ def _suppressed_lines(rows: list[dict[str, Any]]
                          if isinstance(e.get("cause"), str)})
         cause_txt = (f" ({', '.join(causes)})" if causes else "")
         if workshop is not None and building_id is not None:
-            site = f"{workshop} #{building_id}"
+            site = f"{workshop} {format_id('bldg', building_id)}"
         elif workshop is not None:
             site = workshop
         else:
@@ -2467,10 +2480,10 @@ def previous_tick_fallback(
 
 
 #: A wrong-building rejection's why, as the validator writes it
-#: (decision_llm._bad_building_id): "building #N is a {type},
-#: not a {want}".
+#: (decision_llm._bad_building_id): "building bldg_<n> is a
+#: {type}, not a {want}".
 _BUILDING_REJECTION_RE = re.compile(
-    r"^building #(\d+) is a (.+), not a (.+)$")
+    r"^building (bldg_\d+) is a (.+), not a (.+)$")
 
 
 def _rejected_guidance(why: str,
@@ -2503,7 +2516,7 @@ def _rejected_guidance(why: str,
                         bid, bool):
                     ids.append(bid)
         if len(ids) == 1:
-            return f"; the {want} is #{ids[0]}. Use that id."
+            return f"; the {want} is {format_id('bldg', ids[0])}. Use that id."
         return (f" — use a {want} id from the Buildings "
                 f"section.")
     if why.startswith(
@@ -2547,7 +2560,7 @@ def _rejected_action_line(rejected: dict[str, Any],
     guidance = _rejected_guidance(why_text, buildings)
     # Sentence guidance (" Use a catalog action instead.")
     # needs a full stop after the why; clause guidance ("; the
-    # FarmPlot is #10 ...", " — use a FarmPlot id ...")
+    # FarmPlot is bldg_10 ...", " — use a FarmPlot id ...")
     # attaches directly to it.
     if (guidance.startswith(" ")
             and not guidance.startswith(" —")
@@ -2863,7 +2876,7 @@ def suggest(state: dict[str, Any],
                 return blocked
             if live:
                 still_id = _workshop_id(state, "Still")
-                at = (f" at Still #{still_id}"
+                at = (f" at Still {format_id('bldg', still_id)}"
                       if still_id is not None else " at the Still")
                 return (f"Suggested action: queue_job brew{at} — "
                         f"the fort is short on drink and brewing "
@@ -2889,7 +2902,7 @@ def suggest(state: dict[str, Any],
                             f"free 3x3 site). Only then queue_job "
                             f"cook at the new kitchen.")
                 kitchen_id = _workshop_id(state, "Kitchen")
-                at = (f" at Kitchen #{kitchen_id}"
+                at = (f" at Kitchen {format_id('bldg', kitchen_id)}"
                       if kitchen_id is not None
                       else " at the Kitchen")
                 return (f"Suggested action: queue_job cook{at} — "
@@ -2933,7 +2946,7 @@ def suggest(state: dict[str, Any],
                 return blocked
             if live:
                 still_id = _workshop_id(state, "Still")
-                at = (f" at Still #{still_id}"
+                at = (f" at Still {format_id('bldg', still_id)}"
                       if still_id is not None else " at the Still")
                 return (f"Suggested action: queue_job brew{at} — "
                         f"the still is built and drink is finite; "

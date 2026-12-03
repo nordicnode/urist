@@ -117,6 +117,12 @@ MAX_QUEUED_BUILDINGS = 6
 # Blocked goals named per entry in the Blocked section — the
 # section must not grow with the planner's failure memory.
 MAX_BLOCKED_ENTRIES = 5
+# A blocked entry's reason is capped (M5): the verdict/action
+# reason can restate the action the entry already names, so a
+# long one is cut at the same bound M2 caps history outcomes
+# at (~300 chars) — long enough that a postcondition reason
+# with its limiting-factor clause (~200 chars) survives whole.
+MAX_BLOCKED_REASON_CHARS = 300
 # Stuck job types named per entry in the Stuck jobs section —
 # the section must not grow with the stuck-job count (S1
 # 2026-12-02: 239 GatherPlants stuck at once).
@@ -1266,14 +1272,21 @@ def _blocked_entry_text(entry: dict[str, Any],
                         by_id: dict[int, str]) -> Optional[str]:
     """One backoff entry as the model can act on it: the action
     that failed, in the model's own terms, plus when it may be
-    retried. The goal_key alone is opaque for model decisions
-    (the decider derives ``queue_job:<digest>`` when the model
-    omits one), so the entry carries the action + kwargs that
-    failed — the goal_key is never shown. A queue_job names its
-    job, count, and workshop ("queue_job cook x3 at Kitchen #9
-    — retry in 42s"); any other action names itself with its
-    kwargs compacted. A malformed entry returns None (skipped),
-    never a raise."""
+    retried — and, when the failure recorded one, why (M5: the
+    postcondition verdict's reason, carrying the M6 limiting
+    factor, or the action's own reason). The goal_key alone is
+    opaque for model decisions (the decider derives
+    ``queue_job:<digest>`` when the model omits one), so the
+    entry carries the action + kwargs that failed — the goal_key
+    is never shown. A queue_job names its job, count, and
+    workshop ("queue_job cook x3 at Kitchen #9 — retry in 42s
+    (expected 2 new cook job(s)...)"); any other action names
+    itself with its kwargs compacted. The reason is capped at
+    MAX_BLOCKED_REASON_CHARS (a verdict reason with its
+    limiting-factor clause fits whole; longer reasons cut with
+    an ellipsis). A malformed entry returns None (skipped),
+    never a raise; an entry with no reason renders exactly as
+    before, with no empty parens."""
     action = entry.get("action")
     if not isinstance(action, str) or not action.strip():
         return None
@@ -1299,15 +1312,29 @@ def _blocked_entry_text(entry: dict[str, Any],
                 label = by_id.get(bid)
                 detail += (f" at {label}" if label is not None
                            else f" at building #{bid}")
-            return detail + retry_txt
-    # Generic: the action with its kwargs compacted (values are
-    # rendered, never trusted as identifiers — a list or dict
-    # kwarg truncates with the rest).
-    kv = ", ".join(f"{k}={v}" for k, v in sorted(kwargs.items())
-                   if isinstance(k, str))[:80]
-    if kv:
-        return f"{action} ({kv}){retry_txt}"
-    return f"{action}{retry_txt}"
+            text = detail + retry_txt
+        else:
+            text = None
+    else:
+        text = None
+    if text is None:
+        # Generic: the action with its kwargs compacted (values
+        # are rendered, never trusted as identifiers — a list or
+        # dict kwarg truncates with the rest).
+        kv = ", ".join(f"{k}={v}" for k, v in sorted(kwargs.items())
+                       if isinstance(k, str))[:80]
+        if kv:
+            text = f"{action} ({kv}){retry_txt}"
+        else:
+            text = f"{action}{retry_txt}"
+    reason = entry.get("reason")
+    if isinstance(reason, str) and reason.strip():
+        reason_txt = reason.strip()
+        if len(reason_txt) > MAX_BLOCKED_REASON_CHARS:
+            reason_txt = (reason_txt[:MAX_BLOCKED_REASON_CHARS - 3]
+                          .rstrip() + "...")
+        text += f" ({reason_txt})"
+    return text
 
 
 def _blocked(blocked: Optional[list[dict[str, Any]]],
@@ -1319,7 +1346,8 @@ def _blocked(blocked: Optional[list[dict[str, Any]]],
     cook came back "backoff", the same goal having failed 179s
     earlier). ``blocked`` is Planner.blocked_goals(): one entry
     per goal still inside its 180s backoff, with the action +
-    kwargs that failed and the seconds until retry. None means
+    kwargs that failed, the reason it failed when known (M5),
+    and the seconds until retry. None means
     no planner backoff was on hand (unknown, not empty); an
     empty list means nothing is in backoff. Loop blocks
     (Planner._failed) are NOT repeated here — they ride the

@@ -1305,6 +1305,89 @@ class TestBlockedSection(unittest.TestCase):
         self.assertIn("unavailable",
                       snap["sections"]["blocked"])
 
+    def test_entry_with_reason_renders_what_why_when(self):
+        # M5+M6: a blocked brew carries its causal reason — the
+        # verdict reason with the limiting factor — after the
+        # retry time. The design's example shape.
+        from dfagent_harness.assembler import _blocked
+        reason = (
+            "expected 10 new brew job(s) on building #5 "
+            "(job_type 211, reaction BREW_DRINK_FROM_PLANT), but "
+            "matching jobs went 0 -> 8 (delta 8); 2 short — only "
+            "8 empty barrels in stock")
+        text, short = _blocked(
+            [{"goal_key": "queue_job:ab12cd34",
+              "action": "queue_job",
+              "kwargs": {"building_id": 10, "job": "brew",
+                         "count": 10},
+              "retry_in_s": 107,
+              "reason": reason}],
+            self._blocked_state())
+        self.assertEqual(
+            text,
+            "Blocked: queue_job brew x10 at Still #10 "
+            "— retry in 107s "
+            f"({reason}).")
+        self.assertEqual(short, "1 blocked")
+
+    def test_entry_reason_on_generic_action(self):
+        from dfagent_harness.assembler import _blocked
+        text, _short = _blocked(
+            [{"goal_key": "dig:x", "action": "designate_dig",
+              "kwargs": {"box": [1, 2, 3, 4, 5, 6]},
+              "retry_in_s": 9,
+              "reason": "65 shrub(s) already marked"}],
+            self._blocked_state())
+        self.assertIn(
+            "designate_dig (box=[1, 2, 3, 4, 5, 6]) — retry in 9s "
+            "(65 shrub(s) already marked)", text)
+
+    def test_entry_without_reason_renders_as_before(self):
+        # No reason key, a blank reason, or a non-string reason:
+        # exactly the old text, no empty parens.
+        from dfagent_harness.assembler import _blocked_entry_text
+        by_id = {9: "Kitchen #9"}
+        base = {"action": "queue_job",
+                "kwargs": {"building_id": 9, "job": "cook",
+                           "count": 3},
+                "retry_in_s": 42}
+        self.assertEqual(
+            _blocked_entry_text(dict(base), by_id),
+            "queue_job cook x3 at Kitchen #9 — retry in 42s")
+        for bad in ("   ", "", 7, None):
+            entry = dict(base, reason=bad)
+            self.assertEqual(
+                _blocked_entry_text(entry, by_id),
+                "queue_job cook x3 at Kitchen #9 — retry in 42s")
+
+    def test_long_reason_truncates_with_ellipsis(self):
+        from dfagent_harness.assembler import (
+            _blocked_entry_text, MAX_BLOCKED_REASON_CHARS)
+        by_id = {9: "Kitchen #9"}
+        reason = "x" * (MAX_BLOCKED_REASON_CHARS + 50)
+        text = _blocked_entry_text(
+            {"action": "queue_job",
+             "kwargs": {"building_id": 9, "job": "cook", "count": 3},
+             "retry_in_s": 42, "reason": reason}, by_id)
+        self.assertTrue(text.endswith("...)"))
+        self.assertIn("x" * (MAX_BLOCKED_REASON_CHARS - 3), text)
+        self.assertNotIn("x" * (MAX_BLOCKED_REASON_CHARS + 1), text)
+        # A verdict reason with its limiting-factor clause (~200
+        # chars) survives whole.
+        verdict = (
+            "expected 10 new brew job(s) on building #5 "
+            "(job_type 211, reaction BREW_DRINK_FROM_PLANT), but "
+            "matching jobs went 0 -> 8 (delta 8); 2 short — only "
+            "8 empty barrels in stock")
+        self.assertLess(len(verdict), MAX_BLOCKED_REASON_CHARS)
+        text = _blocked_entry_text(
+            {"action": "queue_job",
+             "kwargs": {"building_id": 9, "job": "brew",
+                        "count": 10},
+             "retry_in_s": 107, "reason": verdict}, by_id)
+        self.assertIn(verdict, text)
+        self.assertNotIn("...", text)
+
 
 class TestStuckSection(unittest.TestCase):
     """Stuck-job visibility (2026-12-02): the Stuck jobs

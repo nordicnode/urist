@@ -1024,6 +1024,209 @@ class TestQueueJob(unittest.TestCase):
         self.assertEqual(out.outcome, PASS)
 
 
+class TestQueueJobLimitingFactor(unittest.TestCase):
+    """M6: a queue_job shortfall names its limiting factor (or says
+    the stocks do not explain it), from the batch-collect stocks.
+
+    Replays the live shortfall shapes in the S2 journal copy
+    (read-only): decision 437 (brew x5, 0 -> 1 — the action
+    reported 5 job ids, so the jobs left the queue between the
+    action's re-read and the batch collect) and decision 579
+    (cook x2, 1 -> 2). The design's barrel example (brew x10,
+    0 -> 8 with 8 empty barrels) is the first test. The stocks
+    here are constructed — the journal carries no stock snapshot
+    at verification time — so each test states the stocks it
+    assumes."""
+
+    def _brew_jobs(self, n, start=101):
+        return [_job(start + i, type="CustomReaction", job_type=211,
+                     reaction="BREW_DRINK_FROM_PLANT")
+                for i in range(n)]
+
+    def _brew_stocks(self, barrels, plants):
+        return {"empty_barrels": barrels,
+                "by_material": [
+                    {"type": "PLANT",
+                     "material": "PLANT:PLUMP_HELMET:DRINK",
+                     "units": plants, "brewable": True}]}
+
+    def test_brew_shortfall_names_barrels(self):
+        # The design's example: 10 wanted, 8 landed, 8 barrels.
+        before = _state(jobs=[])
+        after = _state(jobs=self._brew_jobs(8),
+                       stocks=self._brew_stocks(8, 57))
+        out = verify("queue_job",
+                     {"building_id": 5, "job": "brew", "count": 10},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("0 -> 8 (delta 8)", out.reason)
+        self.assertIn("2 short — only 8 empty barrels in stock",
+                      out.reason)
+
+    def test_brew_shortfall_names_plants(self):
+        before = _state(jobs=[])
+        after = _state(
+            jobs=self._brew_jobs(8),
+            stocks={"empty_barrels": 20,
+                    "by_material": [
+                        {"type": "PLANT",
+                         "material": "PLANT:PLUMP_HELMET:DRINK",
+                         "units": 8, "brewable": True},
+                        # Non-brewable plants do not count.
+                        {"type": "PLANT",
+                         "material": "PLANT:DIMPLE_CUP:DRINK",
+                         "units": 50, "brewable": False}]})
+        out = verify("queue_job",
+                     {"building_id": 5, "job": "brew", "count": 10},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("2 short — only 8 brewable plants in stock",
+                      out.reason)
+
+    def test_brew_shortfall_stocks_cover_says_so(self):
+        # Decision 437's shape: brew x5, 0 -> 1, with stocks that
+        # cover the whole ask — the limiter is not a material, and
+        # the reason says so with the numbers instead of blaming
+        # barrels or plants.
+        before = _state(jobs=[])
+        after = _state(jobs=self._brew_jobs(1),
+                       stocks=self._brew_stocks(8, 57))
+        out = verify("queue_job",
+                     {"building_id": 1, "job": "brew", "count": 5},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn(
+            "stocks do not explain it (57 brewable plants, "
+            "8 empty barrels in stock)", out.reason)
+        self.assertNotIn("short — only", out.reason)
+
+    def test_cook_shortfall_names_food_stacks(self):
+        # Decision 579's shape: cook x2, 1 -> 2, with 3 food
+        # stacks — a meal needs 2 each, so 3 stacks cover one
+        # meal, not two.
+        before = _state(jobs=[_job(4165, type="PrepareMeal",
+                                   job_type=115)])
+        after = _state(jobs=[_job(4165, type="PrepareMeal",
+                                  job_type=115),
+                             _job(4166, type="PrepareMeal",
+                                  job_type=115)],
+                       stocks={"food_stacks": 3})
+        out = verify("queue_job",
+                     {"building_id": 2, "job": "cook", "count": 2},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn(
+            "1 short — only 3 food stacks in stock (2 per job)",
+            out.reason)
+
+    def test_make_barrel_shortfall_names_wood(self):
+        before = _state(jobs=[])
+        after = _state(
+            jobs=[_job(301, type="CustomReaction", job_type=211,
+                       reaction="MAKE WOODEN BARREL")],
+            stocks={"wood_units": 2})
+        out = verify(
+            "queue_job",
+            {"building_id": 7, "job": "make_barrel", "count": 3},
+            before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("2 short — only 2 wood in stock", out.reason)
+
+    def test_make_craft_uses_best_alternative(self):
+        # LP-26: a craft is stone OR wood. Stone 0, wood 1, three
+        # wanted, one landed — wood is the better chance and still
+        # short, so it is named; with wood 5 the stocks cover the
+        # ask and the reason says so.
+        for wood, wanted in ((1, "2 short — only 1 wood in stock"),
+                             (5, "stocks do not explain it "
+                                  "(5 wood in stock)")):
+            with self.subTest(wood=wood):
+                before = _state(jobs=[])
+                after = _state(
+                    jobs=[_job(203, type="MakeCrafts", job_type=83)],
+                    stocks={"stone_units": 0, "wood_units": wood})
+                out = verify(
+                    "queue_job",
+                    {"building_id": 21, "job": "make_craft",
+                     "count": 3},
+                    before, after)
+                self.assertEqual(out.outcome, FAIL)
+                self.assertIn(wanted, out.reason)
+
+    def test_no_stocks_section_adds_nothing(self):
+        before = _state(jobs=[])
+        after = _state(jobs=self._brew_jobs(1))
+        out = verify("queue_job",
+                     {"building_id": 1, "job": "brew", "count": 5},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("0 -> 1 (delta 1)", out.reason)
+        self.assertNotIn("short —", out.reason)
+        self.assertNotIn("stocks do not explain", out.reason)
+
+    def test_unknown_row_adds_nothing(self):
+        # Barrels alone cover the ask, but the plant stock is
+        # unknown (no by_material table) — the alternative cannot
+        # be proven to cover, and no row can be named, so the
+        # reason stays delta-only rather than guessing.
+        before = _state(jobs=[])
+        after = _state(jobs=self._brew_jobs(1),
+                       stocks={"empty_barrels": 8})
+        out = verify("queue_job",
+                     {"building_id": 1, "job": "brew", "count": 5},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertNotIn("short —", out.reason)
+        self.assertNotIn("stocks do not explain", out.reason)
+
+    def test_brewable_flag_fallback_counts_unflagged_plants(self):
+        # An old collect carries no brewable flag: PLANT entries
+        # count (same fallback as materials.is_brewable_entry).
+        before = _state(jobs=[])
+        after = _state(
+            jobs=self._brew_jobs(8),
+            stocks={"empty_barrels": 20,
+                    "by_material": [
+                        {"type": "PLANT",
+                         "material": "PLANT:PLUMP_HELMET:DRINK",
+                         "units": 4}]})
+        out = verify("queue_job",
+                     {"building_id": 5, "job": "brew", "count": 10},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("only 4 brewable plants in stock", out.reason)
+
+    def test_malformed_stocks_degrade_to_delta_only(self):
+        # A bool barrel count, a string units value, a non-dict
+        # by_material entry: unknown, never a raise, never a
+        # guessed limiter.
+        before = _state(jobs=[])
+        after = _state(
+            jobs=self._brew_jobs(1),
+            stocks={"empty_barrels": True,
+                    "by_material": [
+                        "not-a-dict",
+                        {"type": "PLANT", "brewable": True,
+                         "units": "many"}]})
+        out = verify("queue_job",
+                     {"building_id": 1, "job": "brew", "count": 5},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("0 -> 1 (delta 1)", out.reason)
+        self.assertNotIn("short —", out.reason)
+        self.assertNotIn("stocks do not explain", out.reason)
+
+    def test_pass_carries_no_clause(self):
+        before = _state(jobs=[])
+        after = _state(jobs=self._brew_jobs(1),
+                       stocks=self._brew_stocks(8, 57))
+        out = verify("queue_job",
+                     {"building_id": 8, "job": "brew", "count": 1},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+        self.assertNotIn("short", out.reason)
+
+
 class TestTasks(unittest.TestCase):
     def test_brew_drink_increase_passes(self):
         before = _state(stocks={"drink_units": 64})

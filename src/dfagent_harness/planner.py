@@ -3328,14 +3328,18 @@ class Planner:
         self._lock = lock
         self._last_attempt: dict[str, float] = {}
         # The backoff memory: goal_key -> failure record {"t",
-        # "action", "kwargs"}. A failed goal waits ``backoff_s``
-        # before retry (see tick()). The record carries the
-        # action + kwargs that failed, not just the time: the
-        # goal_key alone is opaque for model decisions (the
-        # decider derives ``queue_job:<digest>`` when the model
-        # omits one), so blocked_goals() can only render what
-        # the model must not repeat when the failing action is
-        # on the record. Records are per daemon run, never
+        # "action", "kwargs", "reason"}. A failed goal waits
+        # ``backoff_s`` before retry (see tick()). The record
+        # carries the action + kwargs that failed, not just the
+        # time: the goal_key alone is opaque for model decisions
+        # (the decider derives ``queue_job:<digest>`` when the
+        # model omits one), so blocked_goals() can only render
+        # what the model must not repeat when the failing action
+        # is on the record. "reason" is the cause when known —
+        # the postcondition verdict's reason for an ok action
+        # whose effect is absent (M5/M6), else the action's own
+        # reason — so the Blocked section can say why, not just
+        # what and when. Records are per daemon run, never
         # persisted.
         self._last_failure: dict[str, dict[str, Any]] = {}
         # R2-1 loop detector: one instance per daemon run, fed once
@@ -3795,7 +3799,8 @@ class Planner:
                     _spend(d)
                 except Exception as exc:  # noqa: BLE001
                     self._record_failure(d.goal_key, now, d.action,
-                                         d.kwargs)
+                                         d.kwargs,
+                                         fail_reason=str(exc))
                     self.journal.log_decision(d, tick, year, ok=False,
                                               result=str(exc),
                                               status="failed",
@@ -4033,8 +4038,19 @@ class Planner:
             # fires — that is the case this branch exists for.
             if (result.error_kind != "transport"
                     or postcondition_failed):
+                # M5: the blocked entry carries the cause. A
+                # postcondition failure renders the verdict's
+                # reason alone (it names the limiting factor,
+                # M6 — the action's own reason + the "[post-
+                # condition failed: ...]" suffix would restate
+                # the action the entry already names); a plain
+                # action failure renders its own reason + fix.
+                _fail_reason = (
+                    verdict.reason if postcondition_failed
+                    else recorded)
                 self._record_failure(d.goal_key, now, d.action,
-                                     d.kwargs)
+                                     d.kwargs,
+                                     fail_reason=_fail_reason)
         return record, effective_ok
 
     def _collect_batch_state(self) -> Optional[dict[str, Any]]:
@@ -4153,7 +4169,8 @@ class Planner:
         if severity >= 2 and goal_key:
             self._record_failure(
                 goal_key, now, verdict.get("action", ""),
-                kwargs if isinstance(kwargs, dict) else {})
+                kwargs if isinstance(kwargs, dict) else {},
+                fail_reason=fail_reason)
             self._loop_detector.note_intervention(goal_key)
             if ok is False:
                 self._block(str(verdict.get("action", "")),
@@ -4619,20 +4636,29 @@ class Planner:
 
     def _record_failure(self, goal_key: str, now: float,
                         action: Any,
-                        kwargs: Any) -> None:
+                        kwargs: Any,
+                        fail_reason: Optional[str] = None) -> None:
         """Note a goal failure for the backoff (decider-queued-
         backoff, 2026-12-02): the record carries the action +
         kwargs that failed, so blocked_goals() can name what the
         model must not repeat — the goal_key alone is opaque for
-        model decisions (``queue_job:<digest>``). A non-string
-        action or non-dict kwargs degrades to "" / {}, never a
-        raise."""
-        self._last_failure[goal_key] = {
+        model decisions (``queue_job:<digest>``). ``fail_reason``
+        is the cause when the caller knows it (M5: the
+        postcondition verdict's reason, else the action's own
+        reason) — stored only when a non-empty string, so an
+        older caller that passes none leaves the record exactly
+        as before. A non-string action or non-dict kwargs
+        degrades to "" / {}, never a raise; a non-string reason
+        degrades to absent, never a raise."""
+        record: dict[str, Any] = {
             "t": now,
             "action": action if isinstance(action, str) else "",
             "kwargs": dict(kwargs) if isinstance(kwargs, dict)
                       else {},
         }
+        if isinstance(fail_reason, str) and fail_reason.strip():
+            record["reason"] = fail_reason.strip()
+        self._last_failure[goal_key] = record
 
     def blocked_goals(self, now: Optional[float] = None
                       ) -> list[dict[str, Any]]:
@@ -4642,7 +4668,9 @@ class Planner:
         their 180s backoff expires — the model kept proposing
         them because it could not see them (S1 decision 544).
         One entry per goal still inside its backoff: goal_key,
-        the action + kwargs that failed, and ``retry_in_s``
+        the action + kwargs that failed, the reason it failed
+        when known (M5 — the postcondition verdict's reason or
+        the action's own reason), and ``retry_in_s``
         (seconds until retry, soonest first). Copies, so a
         caller cannot mutate the Planner's memory. Expired
         entries are skipped, not pruned — the dict is read-only
@@ -4665,6 +4693,12 @@ class Planner:
                 kwargs = rec.get("kwargs")
                 if isinstance(kwargs, dict):
                     entry["kwargs"] = dict(kwargs)
+                # M5: the cause, when the failure recorded one.
+                # (A str is immutable, so no copy is needed —
+                # unlike the kwargs dict above.)
+                reason = rec.get("reason")
+                if isinstance(reason, str) and reason.strip():
+                    entry["reason"] = reason.strip()
             out.append(entry)
         out.sort(key=lambda e: e["retry_in_s"])
         return out

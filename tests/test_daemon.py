@@ -1081,6 +1081,206 @@ class SuspendedConstructionReachableTests(unittest.TestCase):
             self._close(daemon)
 
 
+class ThreatHoldTests(unittest.TestCase):
+    """Threat hold (2026-12-02 S1 freeze): a hostile within 5
+    tiles journals threat_hold and the tick stays paused through
+    decide — but the hold NEVER skips decide or the end-of-tick
+    unpause. The old early return froze the game for ~1h (66
+    cycles at tick 336780, no decisions since 673) because a
+    paused game never lets the hostile move away. Fixture
+    numbers are live-observed: dist 3 (the frozen distance),
+    tick 336780 (the frozen tick), dist 72 (where the hostile
+    stood after the unpause burst)."""
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(),
+                        state_dir=Path(tmp))
+        daemon.client = object()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _state(self, tick=336780, citizens=None, hostiles=None):
+        return {
+            "status": {"year_tick": tick},
+            "units": {
+                "citizens": citizens if citizens is not None
+                else [{"id": 5073, "pos": [90, 100, 54]}],
+                "hostiles": hostiles if hostiles is not None
+                else [],
+            },
+            "jobs": {"list": []},
+            "buildings": {"list": []},
+        }
+
+    def _drive_tick(self, daemon, state, paused_start=True):
+        """One full _planner_tick with a controllable pause
+        flag. Returns (planner_called, set_paused_calls,
+        paused_at_end)."""
+        import dfagent_harness.daemon as daemon_mod
+
+        called = {}
+        paused = {"v": paused_start}
+        set_calls = []
+
+        class _FakePlanner:
+            ticks = 3
+
+            def tick(self, *args, **kwargs):
+                called["ran"] = True
+                return [{"ok": True}]
+
+        daemon.planner = _FakePlanner()
+        daemon.poller = mock.Mock()
+        daemon._compute_trading = lambda state: {}
+        daemon._record_snapshot = lambda state: None
+        daemon._manager_present = lambda: True
+        daemon._derive_sites = lambda state: []
+        daemon._derive_dig_site = lambda state: None
+        daemon._derive_gather_box = lambda state: None
+        daemon._diagnose_suspended_jobs = \
+            lambda state, recent_events=None: None
+        daemon._sweep_traps = lambda state: None
+        daemon._check_goals = lambda state: None
+        daemon._quicksave_if_due = lambda: None
+
+        def fake_paused_read(client, fn, restore=False):
+            return state
+
+        def fake_set_paused(client, value, send_space=True):
+            set_calls.append((value, send_space))
+            paused["v"] = value
+
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True,
+                              "focus": "dwarfmode/Default"}), \
+                mock.patch("dfagent_harness.ui.fort_loaded",
+                           return_value=True), \
+                mock.patch(
+                    "dfagent_harness.read_safety.paused_read",
+                    side_effect=fake_paused_read), \
+                mock.patch.object(daemon_mod, "get_paused",
+                                  side_effect=lambda c: paused["v"]), \
+                mock.patch.object(daemon_mod, "set_paused",
+                                  side_effect=fake_set_paused), \
+                mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value={"ok": True, "reachable": False}):
+            daemon._planner_tick()
+        return called, set_calls, paused["v"]
+
+    def _holds(self, daemon):
+        return [e for e in daemon.journal.recent_events()
+                if e["kind"] == "threat_hold"]
+
+    def test_held_tick_still_decides(self):
+        # Hostile 3 tiles from a citizen (the live frozen
+        # distance): the tick journals threat_hold AND decides.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            called, _, _ = self._drive_tick(
+                daemon, self._state(
+                    hostiles=[{"pos": [93, 100, 54]}]))
+            self.assertTrue(called.get("ran"))
+            holds = self._holds(daemon)
+            self.assertEqual(len(holds), 1, holds)
+            self.assertIn("3 tiles", holds[0]["detail"])
+            self.assertIn("hold 1 in a row", holds[0]["detail"])
+            self.assertEqual(holds[0]["tick"], 336780)
+            self._close(daemon)
+
+    def test_held_tick_unpauses_at_end(self):
+        # The held tick ends unpaused like any other tick:
+        # the game advances between holds instead of freezing.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            _, set_calls, paused_end = self._drive_tick(
+                daemon, self._state(
+                    hostiles=[{"pos": [93, 100, 54]}]),
+                paused_start=True)
+            self.assertIn((False, False), set_calls, set_calls)
+            self.assertFalse(paused_end)
+            self._close(daemon)
+
+    def test_hold_journals_every_held_tick_and_streak_resets(self):
+        # The hold stays visible while the threat persists
+        # (one event per held tick, streak counting the
+        # episode), and a clear tick resets the streak.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            near = self._state(hostiles=[{"pos": [93, 100, 54]}])
+            far = self._state(hostiles=[{"pos": [162, 100, 54]}])
+            self._drive_tick(daemon, near)
+            self._drive_tick(daemon, near)
+            holds = self._holds(daemon)
+            self.assertEqual(len(holds), 2, holds)
+            self.assertIn("hold 1 in a row", holds[1]["detail"])
+            self.assertIn("hold 2 in a row", holds[0]["detail"])
+            self.assertEqual(daemon._threat_hold_streak, 2)
+            called, _, _ = self._drive_tick(daemon, far)
+            self.assertTrue(called.get("ran"))
+            self.assertEqual(len(self._holds(daemon)), 2)
+            self.assertEqual(daemon._threat_hold_streak, 0)
+            self._close(daemon)
+
+    def test_no_hold_when_hostile_far(self):
+        # Hostile 72 tiles away (where the live hostile stood
+        # after the unpause burst): decide runs, no hold.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            called, _, _ = self._drive_tick(
+                daemon, self._state(
+                    hostiles=[{"pos": [162, 100, 54]}]))
+            self.assertTrue(called.get("ran"))
+            self.assertEqual(self._holds(daemon), [])
+            self.assertEqual(daemon._threat_hold_streak, 0)
+            self._close(daemon)
+
+    def test_no_hold_without_hostiles(self):
+        # No hostiles at all: decide runs, no hold, streak 0.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            called, _, _ = self._drive_tick(daemon, self._state())
+            self.assertTrue(called.get("ran"))
+            self.assertEqual(self._holds(daemon), [])
+            self.assertEqual(daemon._threat_hold_streak, 0)
+            self._close(daemon)
+
+    def test_malformed_entries_skipped_not_fatal(self):
+        # Malformed hostile/citizen entries in the collect never
+        # raise out of the hold read: the well-formed pair still
+        # yields dist 3 and the tick decides. When every entry
+        # is malformed the distance is unknown (no hold) and the
+        # tick still decides.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            mixed = self._state(
+                citizens=[None, {"pos": "x"},
+                          {"id": 5073, "pos": [90, 100, 54]}],
+                hostiles=["nope", {"pos": [1, 2]},
+                          {"pos": [93, 100, 54]}])
+            called, _, _ = self._drive_tick(daemon, mixed)
+            self.assertTrue(called.get("ran"))
+            self.assertEqual(len(self._holds(daemon)), 1)
+            broken = self._state(
+                citizens=["nope"],
+                hostiles=[{"pos": [1, 2, 3, 4]}])
+            called, _, _ = self._drive_tick(daemon, broken)
+            self.assertTrue(called.get("ran"))
+            self.assertEqual(len(self._holds(daemon)), 1)
+            self.assertEqual(daemon._threat_hold_streak, 0)
+            # A non-list hostiles section reads as unknown (no
+            # hold), never a raise out of the tick.
+            called, _, _ = self._drive_tick(
+                daemon, self._state(hostiles=5))
+            self.assertTrue(called.get("ran"))
+            self.assertEqual(len(self._holds(daemon)), 1)
+            self._close(daemon)
+
+
 class TrapSweepTests(unittest.TestCase):
     """R2-13 wiring: Daemon._sweep_traps journals a trap_attention
     event for each new or changed needs_attention diagnosis, never

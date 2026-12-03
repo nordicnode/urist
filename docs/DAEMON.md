@@ -106,7 +106,7 @@ planner-loop runs and do not need a driver.
 | `planner_max_actions` | 2 | survival actions executed per tick (threat P1 + needs P1/P2; throughput step B) |
 | `planner_other_actions` | 1 | non-survival actions executed per tick (all other domains; throughput step B) — effective cap is the sum, 3/tick |
 | `backoff_s` | 180.0 s | per-goal backoff after a failed action |
-| `quicksave_interval` | 3600.0 s | first quicksave 1 h after daemon start (not on tick 1) |
+| `quicksave_interval` | 1800.0 s | first quicksave 30 min after daemon start (not on tick 1) |
 | `drink_warn` / `drink_critical` | 20 / 5 | drink units |
 | `food_warn` / `food_critical` | 15 / 5 | food units |
 

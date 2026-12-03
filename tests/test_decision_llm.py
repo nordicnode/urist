@@ -1446,21 +1446,22 @@ class TestDaemonConfigDecider(unittest.TestCase):
 
 
 class TestDaemonConfigQuicksaveInterval(unittest.TestCase):
-    """Reliability H2 (2026-12-03): the quicksave interval stays
-    3600.0 s — HELD, not shortened to 1800.0. Live measurement
-    from the S2 journal (2026-12-03, 06:36-17:53 UTC): every
-    quicksave attempt burns the full 90 s poll (5 attempts, 0
-    verified successes) because the save-dir probe's
-    ``startswith("region")`` guard rejects the gen2 fort dir, so
-    the tick carrying a save runs ~184-194 s vs a ~63 s median
-    tick. A 2-minute stall per attempt is the brief's hold
-    condition; 1800 s waits for the probe-guard fix, when a
-    successful save's stall can actually be measured. The
-    override tests pin the deploy-time semantics the coordinator
-    needs: a config.json value always wins over this default."""
+    """Reliability H2 step 2 (2026-12-03): the quicksave interval is
+    1800.0 s. The H2 hold is lifted: the probe-guard fix (fc3b702)
+    is live-proved, and the first verified successful save on S2
+    (2026-12-03 18:58 UTC, bus event evt-29650 {"saved": true})
+    carried a 124.6 s planner tick vs a ~100.6 s median tick over
+    the 15 journalled ticks that day — the save adds roughly
+    25-45 s to a tick, not minutes, so the hold condition (a
+    minutes-long stall) no longer fires. The override tests pin
+    the deploy-time semantics the coordinator needs: a config.json
+    value always wins over this default — the live state dir's
+    config.json explicitly carries "quicksave_interval" and
+    governs the live loop, so the coordinator must set it to
+    1800.0 there too (this default alone does not change it)."""
 
-    def test_default_is_3600(self):
-        self.assertEqual(DaemonConfig().quicksave_interval, 3600.0)
+    def test_default_is_1800(self):
+        self.assertEqual(DaemonConfig().quicksave_interval, 1800.0)
 
     def test_from_dict_1800_wins_over_default(self):
         cfg = DaemonConfig.from_dict({"quicksave_interval": 1800.0})
@@ -1472,7 +1473,7 @@ class TestDaemonConfigQuicksaveInterval(unittest.TestCase):
 
     def test_from_dict_absent_key_keeps_default(self):
         cfg = DaemonConfig.from_dict({"decider": "llm"})
-        self.assertEqual(cfg.quicksave_interval, 3600.0)
+        self.assertEqual(cfg.quicksave_interval, 1800.0)
 
 
 class _FakeDecider:

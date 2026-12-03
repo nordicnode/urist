@@ -172,8 +172,15 @@ CONTINUITY_VERSION = 1
 CONTINUITY_FILENAME_PREFIX = "fort-watch-continuity-"
 #: Dated AUTOBACKUP folders: <base>-YYYYY-MM-DD (same rule as
 #: reload_fort.py's _DATE_RE, duplicated so the watcher stays
-#: import-independent of reload_fort).
+#: import-independent of reload_fort). <base> is the save
+#: folder's full name, or its first BACKUP_STEM_MAX_LEN chars
+#: when the folder is longer (DF truncates the stem — S2's
+#: gen2-region7-00332-01-15 backs up as gen2-region7-00332-0-*).
 _DATE_RE = re.compile(r"^(.+)-(\d{5})-(\d{2})-(\d{2})$")
+#: DF truncates the autobackup stem to this many characters
+#: (same rule as reload_fort.py's BACKUP_STEM_MAX_LEN, kept in
+#: sync — see the comment there for the live evidence).
+BACKUP_STEM_MAX_LEN = 20
 #: Minimum world.sav size (bytes) for a dated backup to count
 #: as intact (H6). Live saves are far larger — region2 ~15.5 MB
 #: (design doc §1.1), S1 35,928,968 bytes for the newest backup
@@ -485,6 +492,72 @@ def base_save_state(save_dir: Path, save: str) -> str:
     return "missing"
 
 
+def _backup_stems(save: str) -> tuple[str, ...]:
+    """Stems DF may use for ``save``'s autobackups: the full
+    folder name, plus its first ``BACKUP_STEM_MAX_LEN`` chars
+    when it is longer (DF truncates the stem — see the
+    constant). A short name has exactly one stem. Same rule as
+    reload_fort.py's helper; keep the two in sync."""
+    if len(save) > BACKUP_STEM_MAX_LEN:
+        return (save, save[:BACKUP_STEM_MAX_LEN])
+    return (save,)
+
+
+def _usable_backup_stems(save: str, folders: list[str]
+                         ) -> frozenset[str]:
+    """Candidate stems for ``save`` that no other save in the
+    dir claims. A stem is contested when another save claims it
+    (named it, or a longer folder truncating to it) — two saves
+    sharing a truncated stem would write indistinguishable
+    backups, so the contested stem is dropped and the caller
+    falls back (no match -> refuse loudly, never a wrong
+    restore). When ``save`` names a folder in the dir, that
+    folder is the owner and ANY other claimant contests; when
+    it does not (a bare stem argument), one claimant is the
+    owner and two contest. Claimants that are part of this
+    save's own lineage do not count: its dated backups (same
+    stem, later date) and folders derived from the save or
+    from a claimant — ``<save>-dead-...`` asides from a
+    restore, ``<save>-<date>`` full-stem backups, crash
+    copies. (A restore's aside folder truncates to the same
+    20 chars, so without this the first restore would break
+    the next one.) A renamed copy of the save (``<save>-fix``)
+    shares the lineage by name, so its backups are
+    indistinguishable from this save's — do not play one in
+    the same dir. All directories count as potential
+    competitors, world.sav or not: a save whose world.sav DF
+    destroyed still owns its backups. Residual limit: if a
+    same-stem sibling's base folder is gone, only its backups
+    remain under the shared stem and names alone cannot
+    separate them — do not delete a long-named save's base
+    while a same-stem sibling lives in the dir. Same rule as
+    reload_fort.py's helper; keep the two in sync."""
+    stems = _backup_stems(save)
+    is_folder = save in folders
+    usable = set()
+    for stem in stems:
+        raw = []
+        for folder in folders:
+            if folder == save:
+                continue
+            m = _DATE_RE.match(folder)
+            if m and m.group(1) in stems:
+                continue  # own dated backup, not a competing save
+            if folder == stem or (
+                    len(folder) > BACKUP_STEM_MAX_LEN
+                    and folder[:BACKUP_STEM_MAX_LEN] == stem):
+                raw.append(folder)
+        owners = [
+            folder for folder in raw
+            if not folder.startswith(save + "-")
+            and not any(other != folder
+                        and folder.startswith(other + "-")
+                        for other in raw)]
+        if not owners or (not is_folder and len(owners) == 1):
+            usable.add(stem)
+    return frozenset(usable)
+
+
 def _dated_backups(save_dir: Path, save: str
                     ) -> list[tuple[tuple[int, int, int], str,
                                     Optional[int]]]:
@@ -492,18 +565,24 @@ def _dated_backups(save_dir: Path, save: str
     folder name, world.sav size in bytes or None when its size
     cannot be read)`` — ascending by in-game date, NOT mtime
     (mtime is unreliable after a copy). Only folders named
-    ``<save>-YYYYY-MM-DD`` holding a ``world.sav`` file. Empty
-    when the save dir does not exist."""
+    ``<stem>-YYYYY-MM-DD`` holding a ``world.sav`` file, where
+    ``<stem>`` is the save's full name or its first
+    ``BACKUP_STEM_MAX_LEN`` chars (DF truncates long stems),
+    and the stem is not contested by another save in the dir
+    (see ``_usable_backup_stems``). Empty when the save dir
+    does not exist."""
     fr.validate_save_name(save)
     if not Path(save_dir).is_dir():
         return []
+    folders = [entry.name for entry in sorted(Path(save_dir).iterdir())
+               if entry.is_dir()]
+    stems = _usable_backup_stems(save, folders)
     found = []
-    for entry in sorted(Path(save_dir).iterdir()):
-        if not entry.is_dir():
+    for name in folders:
+        m = _DATE_RE.match(name)
+        if not m or m.group(1) not in stems:
             continue
-        m = _DATE_RE.match(entry.name)
-        if not m or m.group(1) != save:
-            continue
+        entry = Path(save_dir) / name
         if not (entry / "world.sav").is_file():
             continue
         try:
@@ -511,14 +590,16 @@ def _dated_backups(save_dir: Path, save: str
         except OSError:
             size = None
         date = (int(m.group(2)), int(m.group(3)), int(m.group(4)))
-        found.append((date, entry.name, size))
+        found.append((date, name, size))
     found.sort(key=lambda item: item[0])
     return found
 
 
 def newest_dated_backup(save_dir: Path, save: str) -> Optional[str]:
     """Newest dated autobackup folder for ``save`` — a folder
-    named ``<save>-YYYYY-MM-DD`` holding a ``world.sav``,
+    named ``<stem>-YYYYY-MM-DD`` holding a ``world.sav``,
+    where ``<stem>`` is the save's full name or its first
+    ``BACKUP_STEM_MAX_LEN`` chars (DF truncates long stems),
     newest by the in-game date in the suffix, NOT by mtime
     (same rule as reload_fort.resolve_save; mtime is
     unreliable after a copy). Returns the folder name, or None

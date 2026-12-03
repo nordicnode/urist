@@ -393,5 +393,100 @@ class TestSendSpaceWaitsForTitle(unittest.TestCase):
         self.assertEqual(client.call.call_count, 2)
 
 
+class TestResolveSaveBackupStem(unittest.TestCase):
+    """resolve_save: a >20-char save backs up under its first 20
+    chars (S2 live shape), so the stem argument resolves to the
+    newest dated backup; a contested stem resolves to nothing,
+    never to another save's backup."""
+
+    def _save_dir(self, tmp, folders):
+        """folders: {name: size-or-None}; None means no world.sav
+        in that folder."""
+        save_dir = Path(tmp) / "save"
+        for name, size in folders.items():
+            d = save_dir / name
+            d.mkdir(parents=True)
+            if size is not None:
+                (d / "world.sav").write_bytes(b"x" * size)
+        return save_dir
+
+    def _s2_folders(self):
+        """Live S2 shape: base folder + six dated backups under
+        the truncated stem gen2-region7-00332-0."""
+        folders = {"gen2-region7-00332-01-15": 1024}
+        for date in ("00332-04-27", "00332-08-01", "00332-11-21",
+                     "00332-12-06", "00333-01-01", "00333-02-05"):
+            folders[f"gen2-region7-00332-0-{date}"] = 1024
+        return folders
+
+    def _resolve(self, save_dir, region):
+        with mock.patch.object(reload_fort, "SAVE_DIR", save_dir), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return reload_fort.resolve_save(region)
+
+    def test_s2_stem_arg_resolves_newest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = self._save_dir(tmp, self._s2_folders())
+            self.assertEqual(
+                self._resolve(save_dir, "gen2-region7-00332-0"),
+                "gen2-region7-00332-0-00333-02-05")
+
+    def test_s2_full_name_arg_is_used_as_given(self):
+        # A dated-looking name is taken literally (the pin
+        # relies on --exact, not on this path).
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = self._save_dir(tmp, self._s2_folders())
+            self.assertEqual(
+                self._resolve(save_dir, "gen2-region7-00332-01-15"),
+                "gen2-region7-00332-01-15")
+
+    def test_short_save_still_resolves(self):
+        # region2 shape, unchanged: the world-name argument
+        # resolves to the newest dated backup, not the base.
+        folders = {"region2": 1024,
+                   "region2-00125-04-01": 1024,
+                   "region2-00125-07-01": 1024}
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = self._save_dir(tmp, folders)
+            self.assertEqual(self._resolve(save_dir, "region2"),
+                             "region2-00125-07-01")
+
+    def test_no_backups_returns_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = self._save_dir(
+                tmp, {"gen2-region7-00332-01-15": 1024})
+            self.assertEqual(
+                self._resolve(save_dir, "gen2-region7-00332-0"),
+                "gen2-region7-00332-0")
+
+    def test_contested_stem_resolves_to_nothing(self):
+        # A sibling save truncating to the same 20 chars: the
+        # stem is ambiguous, so no dated backup is picked — the
+        # argument comes back unresolved rather than pointing
+        # at the sibling's backup.
+        folders = self._s2_folders()
+        folders["gen2-region7-00332-01-16"] = 1024
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = self._save_dir(tmp, folders)
+            self.assertEqual(
+                self._resolve(save_dir, "gen2-region7-00332-0"),
+                "gen2-region7-00332-0")
+
+    def test_restore_aside_does_not_contest_stem(self):
+        # A previous restore's <save>-dead-<ts> aside folder
+        # truncates to the same 20 chars, but it is this
+        # save's own aside — the stem still resolves.
+        folders = self._s2_folders()
+        folders["gen2-region7-00332-01-15-dead-20261203-095945"] = None
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = self._save_dir(tmp, folders)
+            aside = (save_dir / "gen2-region7-00332-01-15-dead-"
+                     "20261203-095945")
+            (aside / "world.dat").write_bytes(b"fallen-world")
+            self.assertEqual(
+                self._resolve(save_dir, "gen2-region7-00332-0"),
+                "gen2-region7-00332-0-00333-02-05")
+
+
 if __name__ == "__main__":
     unittest.main()

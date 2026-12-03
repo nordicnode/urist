@@ -173,6 +173,81 @@ def kill_df(df_dir: Path, timeout: float = 10.0) -> list[int]:
 # region2-00125-07-01 (in-game year 125, month 07, day 01).
 _DATE_RE = re.compile(r"^(.+)-(\d{5})-(\d{2})-(\d{2})$")
 
+#: DF truncates the autobackup stem to this many characters: a
+#: save folder longer than this backs up under its first 20
+#: chars, not its full name. Live evidence (2026-12-03): S2's
+#: folder gen2-region7-00332-01-15 (24 chars) backs up as
+#: gen2-region7-00332-0-YYYYY-MM-DD — the first 20 chars, cut
+#: mid-token ("01" -> "0"). Shorter folders back up under
+#: their full name (region2-00125-04-12, region2, region1).
+#: The same constant lives in fort_watch.py; keep the two in
+#: sync (the watcher is import-independent of this file).
+BACKUP_STEM_MAX_LEN = 20
+
+
+def _backup_stems(save: str) -> tuple[str, ...]:
+    """Stems DF may use for ``save``'s autobackups: the full
+    folder name, plus its first ``BACKUP_STEM_MAX_LEN`` chars
+    when it is longer (DF truncates the stem — see the
+    constant). A short name has exactly one stem."""
+    if len(save) > BACKUP_STEM_MAX_LEN:
+        return (save, save[:BACKUP_STEM_MAX_LEN])
+    return (save,)
+
+
+def _usable_backup_stems(save: str, folders: list[str]
+                         ) -> frozenset[str]:
+    """Candidate stems for ``save`` that no other save in the
+    dir claims. A stem is contested when another save claims it
+    (named it, or a longer folder truncating to it) — two saves
+    sharing a truncated stem would write indistinguishable
+    backups, so the contested stem is dropped and the caller
+    falls back (no match -> refuse loudly, never a wrong
+    restore). When ``save`` names a folder in the dir, that
+    folder is the owner and ANY other claimant contests; when
+    it does not (a bare stem argument), one claimant is the
+    owner and two contest. Claimants that are part of this
+    save's own lineage do not count: its dated backups (same
+    stem, later date) and folders derived from the save or
+    from a claimant — ``<save>-dead-...`` asides from a
+    restore, ``<save>-<date>`` full-stem backups, crash
+    copies. (A restore's aside folder truncates to the same
+    20 chars, so without this the first restore would break
+    the next one.) A renamed copy of the save (``<save>-fix``)
+    shares the lineage by name, so its backups are
+    indistinguishable from this save's — do not play one in
+    the same dir. All directories count as potential
+    competitors, world.sav or not: a save whose world.sav DF
+    destroyed still owns its backups. Residual limit: if a
+    same-stem sibling's base folder is gone, only its backups
+    remain under the shared stem and names alone cannot
+    separate them — do not delete a long-named save's base
+    while a same-stem sibling lives in the dir."""
+    stems = _backup_stems(save)
+    is_folder = save in folders
+    usable = set()
+    for stem in stems:
+        raw = []
+        for folder in folders:
+            if folder == save:
+                continue
+            m = _DATE_RE.match(folder)
+            if m and m.group(1) in stems:
+                continue  # own dated backup, not a competing save
+            if folder == stem or (
+                    len(folder) > BACKUP_STEM_MAX_LEN
+                    and folder[:BACKUP_STEM_MAX_LEN] == stem):
+                raw.append(folder)
+        owners = [
+            folder for folder in raw
+            if not folder.startswith(save + "-")
+            and not any(other != folder
+                        and folder.startswith(other + "-")
+                        for other in raw)]
+        if not owners or (not is_folder and len(owners) == 1):
+            usable.add(stem)
+    return frozenset(usable)
+
 
 def list_saves() -> list[dict]:
     """All save folders with their in-game date (from the suffix, if
@@ -225,7 +300,10 @@ def resolve_save(region: str, exact: bool = False) -> str:
 
     Exact mode (--exact) or an exact dated folder name: use it as-is.
     Otherwise, if dated backups exist for the base, return the newest
-    by in-game date suffix. If none exist, return the base folder.
+    by in-game date suffix. A dated backup's stem is the base's full
+    name, or its first 20 chars when the base is longer (DF truncates
+    the stem — see BACKUP_STEM_MAX_LEN); a stem another save claims
+    is ignored, never guessed. If none exist, return the base folder.
     Prints the resolution so the operator always sees what loaded.
     """
     saves = list_saves()
@@ -238,7 +316,12 @@ def resolve_save(region: str, exact: bool = False) -> str:
         print(f"reload: loading dated backup {region} as given",
               flush=True)
         return region
-    dated = [s for s in saves if s["base"] == region and s["date"]]
+    try:
+        folders = [d.name for d in SAVE_DIR.iterdir() if d.is_dir()]
+    except OSError:
+        folders = []
+    stems = _usable_backup_stems(region, folders)
+    dated = [s for s in saves if s["base"] in stems and s["date"]]
     if dated:
         newest = dated[0]
         base_row = next((s for s in saves if s["folder"] == region),

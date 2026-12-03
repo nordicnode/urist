@@ -1973,5 +1973,148 @@ class TestBackupIntegrity(unittest.TestCase):
         self.assertIn("35928968", resurrected[0])
 
 
+#: Live S2 fort (2026-12-03, data/save): the base folder is
+#: 24 chars, so DF backs it up under its first 20 chars.
+S2_SAVE = "gen2-region7-00332-01-15"
+S2_STEM = "gen2-region7-00332-0"
+#: Live S2 dated backups, oldest first (the folder names as
+#: DF wrote them — do not "fix" them to the full save name).
+S2_BACKUP_DATES = ("00332-04-27", "00332-08-01", "00332-11-21",
+                   "00332-12-06", "00333-01-01", "00333-02-05")
+
+
+class TestBackupStemS2(unittest.TestCase):
+    """S2 stem: DF truncates a >20-char save folder to its
+    first 20 chars for autobackups, so the watcher's crash
+    path must match the truncated stem — never a wrong
+    restore, and a contested stem refuses loudly."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _s2_tree(self, base="dat_only",
+                 dates=S2_BACKUP_DATES, size=NEW_BACKUP_SIZE):
+        """Scratch save dir with the S2 base + dated backups
+        under the truncated stem; sparse world.sav files, so
+        sizes are real and no bytes are written."""
+        df_dir = self.tmp / "df"
+        save_dir = df_dir / "data" / "save"
+        if base in ("dat_only", "loadable"):
+            base_dir = save_dir / S2_SAVE
+            base_dir.mkdir(parents=True, exist_ok=True)
+            if base == "dat_only":
+                (base_dir / "world.dat").write_bytes(b"fallen-world")
+            else:
+                (base_dir / "world.sav").write_bytes(b"live-world")
+        for date in dates:
+            d = save_dir / f"{S2_STEM}-{date}"
+            d.mkdir(parents=True, exist_ok=True)
+            with open(d / "world.sav", "wb") as fh:
+                fh.truncate(size)
+        return df_dir, save_dir
+
+    def test_stems_short_name_is_itself(self):
+        self.assertEqual(fw._backup_stems(SAVE), (SAVE,))
+        self.assertEqual(fw._backup_stems("region1"), ("region1",))
+
+    def test_stems_long_name_adds_truncation(self):
+        self.assertEqual(fw._backup_stems(S2_SAVE),
+                         (S2_SAVE, S2_STEM))
+        # Exactly 20 chars: no truncation, one stem.
+        self.assertEqual(fw._backup_stems("0123456789" * 2),
+                         ("0123456789" * 2,))
+
+    def test_s2_newest_intact_is_newest_dated(self):
+        _, save_dir = self._s2_tree()
+        self.assertEqual(fw.newest_dated_backup(save_dir, S2_SAVE),
+                         f"{S2_STEM}-00333-02-05")
+        self.assertEqual(fw.newest_intact_backup(save_dir, S2_SAVE),
+                         f"{S2_STEM}-00333-02-05")
+
+    def test_s2_restore_copies_newest(self):
+        _, save_dir = self._s2_tree()
+        backup, error = fw.restore_base_from_newest_backup(
+            save_dir, S2_SAVE, now=NOW)
+        self.assertEqual(backup, f"{S2_STEM}-00333-02-05")
+        self.assertIsNone(error)
+        self.assertEqual(
+            (save_dir / S2_SAVE / "world.sav").stat().st_size,
+            NEW_BACKUP_SIZE)
+
+    def test_s2_no_backups_refuses(self):
+        _, save_dir = self._s2_tree(dates=())
+        self.assertIsNone(fw.newest_intact_backup(save_dir, S2_SAVE))
+        backup, error = fw.restore_base_from_newest_backup(
+            save_dir, S2_SAVE, now=NOW)
+        self.assertIsNone(backup)
+        self.assertIn("no dated backup", error)
+
+    def test_s2_torn_newest_falls_back(self):
+        # Newest backup torn-small: the previous one wins.
+        _, save_dir = self._s2_tree()
+        newest = save_dir / f"{S2_STEM}-00333-02-05" / "world.sav"
+        with open(newest, "wb") as fh:
+            fh.truncate(123_456)
+        self.assertEqual(fw.newest_intact_backup(save_dir, S2_SAVE),
+                         f"{S2_STEM}-00333-01-01")
+
+    def test_short_names_still_resolve(self):
+        # region1 (live shape): base + one dated backup under
+        # the full name, newest by in-game date.
+        df_dir = self.tmp / "df"
+        save_dir = df_dir / "data" / "save"
+        base_dir = save_dir / "region1"
+        base_dir.mkdir(parents=True, exist_ok=True)
+        (base_dir / "world.dat").write_bytes(b"fallen-world")
+        d = save_dir / "region1-00306-07-01"
+        d.mkdir(parents=True, exist_ok=True)
+        with open(d / "world.sav", "wb") as fh:
+            fh.truncate(NEW_BACKUP_SIZE)
+        self.assertEqual(
+            fw.newest_intact_backup(save_dir, "region1"),
+            "region1-00306-07-01")
+
+    def test_contested_truncated_stem_refuses(self):
+        # A sibling save truncating to the same 20 chars:
+        # the stem is ambiguous, so it is dropped — no match,
+        # never the sibling's backup.
+        _, save_dir = self._s2_tree()
+        sib = save_dir / "gen2-region7-00332-01-16"
+        sib.mkdir(parents=True, exist_ok=True)
+        (sib / "world.sav").write_bytes(b"x" * NEW_BACKUP_SIZE)
+        self.assertIsNone(fw.newest_dated_backup(save_dir, S2_SAVE))
+        self.assertIsNone(fw.newest_intact_backup(save_dir, S2_SAVE))
+        backup, error = fw.restore_base_from_newest_backup(
+            save_dir, S2_SAVE, now=NOW)
+        self.assertIsNone(backup)
+        self.assertIn("no dated backup", error)
+        # The sibling has no full-stem backups either.
+        self.assertIsNone(fw.newest_intact_backup(
+            save_dir, "gen2-region7-00332-01-16"))
+
+    def test_sibling_backup_folders_do_not_contest(self):
+        # The S2 backups themselves share the truncated stem;
+        # they are the lineage, not competitors.
+        _, save_dir = self._s2_tree()
+        self.assertEqual(fw.newest_intact_backup(save_dir, S2_SAVE),
+                         f"{S2_STEM}-00333-02-05")
+
+    def test_restore_aside_folder_does_not_contest(self):
+        # A previous crash restore moves the fallen base aside
+        # as <save>-dead-<UTC ts>; that folder truncates to the
+        # same 20 chars, but it is this save's own aside — the
+        # NEXT crash must still resolve the newest backup.
+        _, save_dir = self._s2_tree()
+        aside = save_dir / f"{S2_SAVE}-dead-20261203-095945"
+        aside.mkdir(parents=True, exist_ok=True)
+        (aside / "world.dat").write_bytes(b"fallen-world")
+        self.assertEqual(fw.newest_intact_backup(save_dir, S2_SAVE),
+                         f"{S2_STEM}-00333-02-05")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -56,11 +56,11 @@ The model is playing a live fort, S1, right now. It decides every tick;
 the rule engine is only the fallback. The live model is DeepSeek V4
 Flash through FreeInference, falling back to Free Pi DeepSeek V4.1 Flash.
 
-S1 is in year 1053 with 2 of its 19 dwarves still alive after a human
+S1 is in year 1053 with 1 of its 20 dwarves still alive after a human
 invasion; two hostile humans are still on the map. Drink is
-low (30 units) and there are no brewable plants left; the model is working
-to recover. Diary writing is paused,
-so no new diary entries are being added.
+low (27 units) and there are no brewable plants left; the last dwarf is
+engraving memorial slabs for the three haunting ghosts. Diary writing is
+paused, so no new diary entries are being added.
 
 The model has played a full in-game day end to end before (built a still,
 brewed drink that completed and raised drink stock). Trading, military,

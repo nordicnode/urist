@@ -373,11 +373,12 @@ class AbleWorkerMalformedTests(unittest.TestCase):
 
     def test_malformed_citizens_do_not_raise_decide(self):
         # Dict citizens with malformed stress records: decide()
-        # never raises. (A NON-dict citizen entry still raises out
-        # of decide() — assess_threat requires dict citizens, a
-        # pre-existing guard outside this fix; that shape is
-        # covered at the _able_workers level above, which never
-        # raises on it.)
+        # never raises. (A NON-dict citizen entry used to raise
+        # out of decide() too — assess_threat requires dict
+        # citizens — but the military fail-loud track closed
+        # that hole at the decide() boundary: the threat block
+        # skips, the rest of the tick still decides. See
+        # test_malformed_units_never_raise_decide below.)
         citizens = [{"id": 1, "stress": "high"},
                     {"id": 2, "stress": {"category": "high"}},
                     {"id": 3},
@@ -391,6 +392,125 @@ class AbleWorkerMalformedTests(unittest.TestCase):
         # No able worker (nothing readable counts as hands), so
         # the survival gather fires — and decide() never raised.
         self.assertIn("food:gather",
+                      {d.goal_key for d in decisions})
+
+    # Malformed units shapes for the military fail-loud hole:
+    # decide() calls assess_threat(state) every tick, and
+    # assess_threat fails loudly (_require_list/_require_dict/
+    # _pos3) on a non-list citizens/hostiles section, a non-dict
+    # citizen/hostile entry, or a bad/missing hostile pos. The
+    # fix is at the decide() boundary — the threat block skips
+    # and the rest of the tick still decides — so military.py
+    # keeps its deliberate fail-loud contract for direct
+    # callers (tests/test_military.py TestMalformedInput still
+    # pins the raises). Each shape below must decide without
+    # raising, emit no threat decision, and still produce the
+    # tick's other decisions (pre-fix, the raise escaped
+    # decide() and Planner.tick() caught it as planner_error
+    # with ZERO decisions for the tick).
+    MALFORMED_UNITS_SHAPES = [
+        # (label, units patch)
+        ("citizens non-list int", {"citizens": 5}),
+        ("citizens str", {"citizens": "ab"}),
+        ("citizens non-dict entry", {"citizens": ["goblin"]}),
+        ("citizens None entry", {"citizens": [None]}),
+        ("citizen pos short", {"citizens": [
+            {"id": 1, "pos": [97, 100]}]}),
+        ("citizen pos str coord", {"citizens": [
+            {"id": 1, "pos": ["x", 100, 175]}]}),
+        ("citizen pos bool coord", {"citizens": [
+            {"id": 1, "pos": [97, 100, True]}]}),
+        ("hostiles non-list int", {"hostiles": 5}),
+        ("hostiles str", {"hostiles": "goblin"}),
+        ("hostile non-dict entry", {"hostiles": ["goblin"]}),
+        ("hostile pos short", {"hostiles": [
+            {"id": 9, "name": "Goblin", "race": "GOBLIN",
+             "pos": [97, 100]}]}),
+        ("hostile pos missing", {"hostiles": [
+            {"id": 9, "name": "Goblin", "race": "GOBLIN"}]}),
+        ("hostile pos None", {"hostiles": [
+            {"id": 9, "name": "Goblin", "race": "GOBLIN",
+             "pos": None}]}),
+        ("hostile pos str coord", {"hostiles": [
+            {"id": 9, "name": "Goblin", "race": "GOBLIN",
+             "pos": ["x", 100, 175]}]}),
+    ]
+
+    def test_malformed_units_never_raise_decide(self):
+        sane = LOGEM_SANE
+        for label, patch in self.MALFORMED_UNITS_SHAPES:
+            with self.subTest(label=label):
+                state = _state([sane], 204216, 25, 0)
+                state["units"].update(patch)
+                decisions = decide(state, manager=True,
+                                   dig_site=DEEP_SITE, sites=SITES,
+                                   gather_box=GATHER_BOX,
+                                   trends=TRENDS_0703)
+                self.assertIsInstance(decisions, list)
+                # No threat decision: the threat block skipped.
+                self.assertNotIn(
+                    "threat",
+                    {d.domain for d in decisions})
+                # The tick was not nuked: the rest of decide()
+                # still ran (food 0 gathers — "food:gather" from
+                # rule 1d with no able workers, "food:gather:trend"
+                # from the trend rule with an able worker).
+                self.assertTrue(
+                    any(k.startswith("food:gather")
+                        for k in {d.goal_key for d in decisions}),
+                    {d.goal_key for d in decisions})
+
+    def test_malformed_units_controls(self):
+        # Boundary controls: these shapes already decided
+        # pre-fix, and must keep deciding exactly as before.
+        # units None reads as empty; units missing skips the
+        # threat block (has_units False); a citizen with no pos
+        # is the documented "distance unknown" shape.
+        for label, patch in [
+                ("citizen pos missing", {"citizens": [
+                    {"id": 1, "pos": None}]}),
+                ("citizen pos None hostile far", {"hostiles": [
+                    {"id": 9, "name": "Eagle", "race": "BIRD_EAGLE",
+                     "pos": [100, 100, 175]}]})]:
+            with self.subTest(label=label):
+                state = _state([LOGEM_SANE], 204216, 25, 0)
+                state["units"].update(patch)
+                decisions = decide(state, manager=True,
+                                   dig_site=DEEP_SITE, sites=SITES,
+                                   gather_box=GATHER_BOX,
+                                   trends=TRENDS_0703)
+                self.assertIsInstance(decisions, list)
+        # units None reads as empty (no raise, no threat block
+        # input to assess).
+        state = _state([LOGEM_SANE], 204216, 25, 0)
+        state["units"] = None
+        decisions = decide(state, manager=True, dig_site=DEEP_SITE,
+                           sites=SITES, gather_box=GATHER_BOX,
+                           trends=TRENDS_0703)
+        self.assertIsInstance(decisions, list)
+
+    def test_wellformed_hostile_still_decides_threat(self):
+        # Positive controls: the boundary guard must not neuter
+        # the threat path on well-formed values. A near hostile
+        # watches, a critical hostile holds paused. (Logem stands
+        # at [143, 59, 175], so near is 7 tiles, critical 2.)
+        near = {"id": 9, "name": "Goblin", "race": "GOBLIN",
+                "pos": [150, 65, 175]}
+        state = _state([LOGEM_SANE], 204216, 25, 0)
+        state["units"]["hostiles"] = [near]
+        decisions = decide(state, manager=True, dig_site=DEEP_SITE,
+                           sites=SITES, gather_box=GATHER_BOX,
+                           trends=TRENDS_0703)
+        self.assertIn("threat:watch",
+                      {d.goal_key for d in decisions})
+        crit = {"id": 9, "name": "Goblin", "race": "GOBLIN",
+                "pos": [145, 60, 175]}
+        state = _state([LOGEM_SANE], 204216, 25, 0)
+        state["units"]["hostiles"] = [crit]
+        decisions = decide(state, manager=True, dig_site=DEEP_SITE,
+                           sites=SITES, gather_box=GATHER_BOX,
+                           trends=TRENDS_0703)
+        self.assertIn("threat:hold",
                       {d.goal_key for d in decisions})
 
 

@@ -1219,14 +1219,26 @@ def _check_labor_toggle(kwargs: dict[str, Any],
 #: barrels", "brewable plants"); the per-job need qualifies it when
 #: it is not 1 ("2 food stacks per job"). "brewable_plants" is the
 #: computed key (PLANT units whose raw defines a DRINK — see
-#: _brewable_plant_units); "empty_barrels" falls back to total
+#: _brewable_plant_units); "brewable_stacks" is the plain
+#: stocks-section key (brewable PLANT items — one brew job
+#: consumes one whole stack, DF wiki Still page, 2026-12-03).
+#: The stacks row is the binding check for brewing: units never
+#: bind tighter than stacks (units >= stacks over the same
+#: population), so with both known the units row can only clear,
+#: never name the limiter. "empty_barrels" falls back to total
 #: barrels on an old collect, the same rule as
-#: materials.stock_count.
+#: materials.stock_count; "brewable_stacks" has no such fallback
+#: (a stack count cannot be derived from a unit total) — an old
+#: collect without the key skips just that row in
+#: _queue_shortfall_suffix, so the units row still governs
+#: exactly as before.
 _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
                                             ...], ...]] = {
     "brew": ((("brewable_plants", 1, "brewable plants"),
+              ("brewable_stacks", 1, "brewable stacks"),
               ("empty_barrels", 1, "empty barrels")),),
     "brew_fruit": ((("brewable_plants", 1, "brewable plants"),
+                    ("brewable_stacks", 1, "brewable stacks"),
                     ("empty_barrels", 1, "empty barrels")),),
     "cook": ((("food_stacks", 2, "food stacks"),),),
     "make_bed": ((("wood_units", 1, "wood"),),),
@@ -1297,7 +1309,9 @@ def _queue_stock(state: dict[str, Any], key: str) -> int | None:
     when unknown (missing section/key, non-int, or bool — a
     failed collect must not invent a shortage or a surplus).
     "brewable_plants" is computed from by_material (see
-    _brewable_plant_units); "empty_barrels" falls back to total
+    _brewable_plant_units); "brewable_stacks" is the plain
+    stocks-section key (no fallback — a stack count cannot be
+    derived from a unit total); "empty_barrels" falls back to total
     barrels on an old collect (same rule as
     materials.stock_count)."""
     if key == "brewable_plants":
@@ -1305,6 +1319,10 @@ def _queue_stock(state: dict[str, Any], key: str) -> int | None:
     stocks = _stocks(state)
     if stocks is None:
         return None
+    if key == "brewable_stacks":
+        value = stocks.get("brewable_stacks")
+        return value if isinstance(value, int) \
+            and not isinstance(value, bool) else None
     if key == "empty_barrels" and "empty_barrels" not in stocks:
         value = stocks.get("barrels")
         return value if isinstance(value, int) \
@@ -1337,15 +1355,18 @@ def _queue_shortfall_suffix(job: str, count: int, delta: int,
     when no alternative is fully known the clause is "" — never
     a guess.
 
-    Honest limit: brewable plants are counted in UNITS (the
-    harness's established semantics — the fail-fast and the
-    snapshot use the same number), but one brew job consumes one
-    plant STACK, so units overstate the brews the plants support
-    when one stack holds many units. The clause never claims
-    more than the unit count supports; a shortfall the units
-    cannot explain lands in the "stocks do not explain it"
-    branch with the numbers, and a true brewable-stack headline
-    needs a stocks.lua field (separate work).
+    Stacks, not units, bind a brew (2026-12-03): one brew job
+    consumes one whole plant STACK (DF wiki Still page), so the
+    clause carries a "brewable_stacks" row alongside the units
+    row — units >= stacks over the same population, so with both
+    known the units row can only clear, never name the limiter.
+    When stacks bind, the clause names them with the units as
+    the secondary number ("2 short — only 3 brewable stacks in
+    stock (57 brewable plant units)"); when the stocks cover the
+    ask, both numbers print. An old collect without the stacks
+    key skips just that row — the units row still governs
+    exactly as before — and a malformed stacks value degrades
+    the same way, never a raise.
     """
     shortfall = count - delta
     if shortfall <= 0:
@@ -1356,21 +1377,30 @@ def _queue_shortfall_suffix(job: str, count: int, delta: int,
     # The covering alternative's rows, when one covers the ask
     # (for the "stocks do not explain it" numbers); the
     # tightest known row otherwise (for the limiter).
-    covering: list[tuple[int, int, str]] | None = None
-    tightest: tuple[int, int, str] | None = None
+    covering: list[tuple[int, int, str, str]] | None = None
+    tightest: tuple[int, int, str, str] | None = None
     for rows in alternatives:
-        known: list[tuple[int, int, str]] = []
+        known: list[tuple[int, int, str, str]] = []
         unknown = False
         for key, per_job, label in rows:
             have = _queue_stock(after, key)
             if have is None:
+                # An old collect carries no brewable_stacks key
+                # (or a malformed one): skip just that row — the
+                # units row still governs, exactly as before
+                # this field existed. A collect with no units
+                # either is genuinely unknown, so the alternative
+                # is still skipped below.
+                if (key == "brewable_stacks"
+                        and _brewable_plant_units(after) is not None):
+                    continue
                 unknown = True
                 break
-            known.append((have, per_job, label))
+            known.append((have, per_job, label, key))
         if unknown or not known:
             continue
         if all(have >= per_job * count
-               for have, per_job, _label in known):
+               for have, per_job, _label, _key in known):
             covering = known
             break
         # The tightest row of this alternative is its bottleneck;
@@ -1383,15 +1413,24 @@ def _queue_shortfall_suffix(job: str, count: int, delta: int,
             tightest = alt_tightest
     if covering is not None:
         stocks_txt = ", ".join(f"{have} {label}"
-                               for have, _per_job, label in covering)
+                               for have, _per_job, label, _key
+                               in covering)
         return (f"; stocks do not explain it ({stocks_txt} "
                 f"in stock)")
     if tightest is None:
         return ""
-    have, per_job, label = tightest
+    have, per_job, label, key = tightest
     per_job_txt = (f" ({per_job} per job)" if per_job != 1 else "")
+    # The unit count is the secondary number when stacks bind:
+    # "3 stacks" alone would hide that the fort holds 57 units
+    # in those stacks.
+    units_txt = ""
+    if key == "brewable_stacks":
+        units = _brewable_plant_units(after)
+        if units is not None:
+            units_txt = f" ({units} brewable plant units)"
     return (f"; {shortfall} short — only {have} {label} in stock"
-            f"{per_job_txt}")
+            f"{per_job_txt}{units_txt}")
 
 
 def _check_queue_job(kwargs: dict[str, Any],

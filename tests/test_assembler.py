@@ -766,6 +766,7 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
     def test_stocks_head_line_has_brewable_plants(self):
         st = _state()
         st["stocks"] = dict(st["stocks"])
+        st["stocks"]["brewable_stacks"] = 2
         st["stocks"]["by_material"] = [
             {"type": "DRINK",
              "material": "PLANT:MUSHROOM_HELMET_PLUMP:DRINK",
@@ -778,7 +779,23 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
         # Only the flagged PLANT entry counts; brewed drink does
         # not (the old rule had this exactly backwards: it counted
         # the 12 drink and ignored the 5 plants — 2026-11-27 C3).
-        self.assertIn("brewable plants 5", text.split("\n")[0])
+        # The stacks print with the units: 5 units in 2 stacks
+        # brew 2 drinks, not 5.
+        self.assertIn("brewable plants 5 (2 stacks)",
+                      text.split("\n")[0])
+
+    def test_stocks_head_line_old_collect_without_stacks(self):
+        # No stacks key: the units print alone, exactly as before.
+        st = _state()
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["by_material"] = [
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 5}]
+        text, _short = _stocks(st, None, 0)
+        head = text.split("\n")[0]
+        self.assertIn("brewable plants 5", head)
+        self.assertNotIn("brewable plants 5 (", head)
 
     def test_stocks_head_line_has_empty_barrels_and_food_stacks(self):
         # Reinforced 2026-11-27: the barrel count is the brew

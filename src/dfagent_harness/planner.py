@@ -301,6 +301,13 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         # floor (2 stacks per meal); a missing key reads as 0,
         # never as "enough".
         "food_stacks": stocks.get("food_stacks") or 0,
+        # Brewable stacks (stocks.lua, 2026-12-03): one brew job
+        # consumes one whole plant stack, so the brews the plants
+        # support are the stacks, not the units. Kept raw (None
+        # when an old collect lacks the key) — _brew_affordable
+        # caps by it only when known, so old snapshots keep
+        # their old units cap instead of reading as zero brews.
+        "brewable_stacks": stocks.get("brewable_stacks"),
         "buildings": buildings.get("list") or [],
         "building_summary": {e.get("type"): e.get("count") or 0
                              for e in buildings.get("summary") or []},
@@ -474,13 +481,23 @@ def _brew_affordable(summary: dict[str, Any]) -> int:
     (materials.check_job: per_job * (count + already_queued)),
     so a count at or under this number passes it. The summary's
     ``barrels`` is EMPTY barrels (stocks.lua counts them since
-    2026-11-27); a barrel holding drink cannot take a brew."""
+    2026-11-27); a barrel holding drink cannot take a brew.
+    The stacks cap (2026-12-03): a brew consumes one whole
+    plant STACK, so the brews the plants support are the
+    brewable stacks, not the units — 57 units in 3 stacks brew
+    3 drinks. The cap applies only when the summary carries
+    the count (an old collect without it keeps the units cap,
+    exactly as the fail-fast does for the same collect)."""
     from . import materials as _materials
     queued = _materials.queued_count(
         {"list": summary.get("jobs") or []},
         211, "BREW_DRINK_FROM_PLANT")
-    return max(0, min(_brewable_plants(summary) - queued,
-                      (summary.get("barrels") or 0) - queued))
+    caps = [_brewable_plants(summary) - queued,
+            (summary.get("barrels") or 0) - queued]
+    stacks = summary.get("brewable_stacks")
+    if isinstance(stacks, int) and not isinstance(stacks, bool):
+        caps.append(stacks - queued)
+    return max(0, min(caps))
 
 
 def _cook_affordable(summary: dict[str, Any]) -> int:

@@ -151,6 +151,17 @@ local ok, err = pcall(function()
     edible_raw_set[it.id] = true
   end
   local edible_raw_units, edible_raw_stacks = 0, 0
+  -- Brewable stacks (2026-12-03): one brew job consumes one whole
+  -- plant STACK (DF wiki, Still page: "A single stack of plants
+  -- will be brewed for each task"), so the brewable UNIT count
+  -- overstates the brews the plants support when one stack holds
+  -- many units. Each PLANT item IS one stack (getStackSize is the
+  -- units in it), so the count is the number of brewable PLANT
+  -- items. Same population as the by_material brewable units
+  -- (all IN_PLAY, trader-filtered above, no in_building filter —
+  -- plants are never construction material), so units >= stacks
+  -- always and the two numbers can never contradict each other.
+  local brewable_stacks = 0
   -- Usable stone/wood/beds (see header): only a boulder/rough/block,
   -- log, or bed a dwarf can actually pick up counts — construction
   -- material (in_building) never reaches these accumulators. A bed
@@ -188,6 +199,9 @@ local ok, err = pcall(function()
     end
     if t == df.item_type.BARREL and is_empty_barrel(it) then
       empty_barrels = empty_barrels + 1
+    end
+    if t == df.item_type.PLANT and plant_is_brewable(it) then
+      brewable_stacks = brewable_stacks + 1
     end
     local e = by_type[t]
     if not e then e = {stacks = 0, units = 0}; by_type[t] = e end
@@ -282,6 +296,7 @@ local ok, err = pcall(function()
       food_stacks = food_stacks, food_units = food_units,
       edible_raw_stacks = edible_raw_stacks,
       edible_raw_units = edible_raw_units,
+      brewable_stacks = brewable_stacks,
       seeds_stacks = get(df.item_type.SEEDS).stacks,
       seeds_units = get(df.item_type.SEEDS).units,
       wood_stacks = wood_stacks,

@@ -27,6 +27,9 @@ def _stocks(**over):
     s = {"drink_units": 35, "food_units": 32, "food_stacks": 12,
          "wood_units": 124, "stone_units": 0, "seeds_units": 35,
          "barrels": 15, "empty_barrels": 3,
+         # 48 brewable units in 12 stacks (a realistic shape:
+         # harvested plants arrive in multi-unit stacks).
+         "brewable_stacks": 12,
          "by_material": [
              # Real plants (type PLANT, STRUCTURAL material, flagged
              # brewable by stocks.lua) — these are the 48 brewable
@@ -88,10 +91,14 @@ class TestRequirementsTable(unittest.TestCase):
             self.assertEqual(reqs[0]["stock"], "wood_units")
             self.assertEqual(reqs[0]["per_job"], 1)
 
-    def test_brew_needs_plant_and_empty_barrel(self):
+    def test_brew_needs_plant_stack_and_empty_barrel(self):
+        # A brew needs 1 brewable plant stack (not just 1 unit —
+        # one job consumes one whole stack, DF wiki Still page)
+        # plus 1 empty barrel.
         reqs = materials.JOB_MATERIALS["brew"]
         self.assertEqual({r["stock"] for r in reqs},
-                         {"brewable_plants", "empty_barrels"})
+                         {"brewable_plants", "brewable_stacks",
+                          "empty_barrels"})
         for r in reqs:
             self.assertEqual(r["per_job"], 1)
 
@@ -303,16 +310,41 @@ class TestRequirementsForState(unittest.TestCase):
                             "designate_gather" in l for l in lines))
 
     def test_brew_covered_states_plants_barrels_and_brew_count(self):
-        # Default state: still exists, 48 brewable plants, 3 empty
-        # barrels — the line states the per-drink need, the exact
-        # stock, and how many brews it covers.
+        # Default state: still exists, 48 brewable plants in 12
+        # stacks, 3 empty barrels — the line states the per-drink
+        # need, the exact stock, and how many brews it covers.
         lines = materials.requirements_for_state(_state())
         brew = [l for l in lines if l.startswith("Brew:")]
         self.assertEqual(len(brew), 1)
         self.assertIn("need 1 brewable plant + 1 empty barrel",
                       brew[0])
-        self.assertIn("have 48 plants, 3 empty barrels", brew[0])
+        self.assertIn("have 48 plants in 12 stacks, 3 empty barrels",
+                      brew[0])
         self.assertIn("enough for 3 more brews", brew[0])
+
+    def test_brew_line_capped_by_stacks_not_units(self):
+        # 48 units in 3 stacks, 8 empty barrels: the line caps at
+        # the stacks (3 brews), not the units (which would claim
+        # 8) — and names the stacks in the have-text.
+        state = _state(stocks=_stocks(brewable_stacks=3,
+                                      empty_barrels=8))
+        lines = materials.requirements_for_state(state)
+        brew = [l for l in lines if l.startswith("Brew:")]
+        self.assertEqual(len(brew), 1)
+        self.assertIn("have 48 plants in 3 stacks, 8 empty barrels",
+                      brew[0])
+        self.assertIn("enough for 3 more brews", brew[0])
+
+    def test_brew_line_old_collect_without_stacks_uses_units(self):
+        # No stacks key: the line keeps the old units cap rather
+        # than inventing a shortage.
+        stocks = _stocks(empty_barrels=8)
+        del stocks["brewable_stacks"]
+        lines = materials.requirements_for_state(_state(stocks=stocks))
+        brew = [l for l in lines if l.startswith("Brew:")]
+        self.assertEqual(len(brew), 1)
+        self.assertIn("have 48 plants, 8 empty barrels", brew[0])
+        self.assertIn("enough for 8 more brews", brew[0])
 
     def test_still_and_no_empty_barrels_brew_line_names_make_barrel(
             self):
@@ -379,7 +411,8 @@ class TestRequirementsForState(unittest.TestCase):
         lines = materials.requirements_for_state(state)
         self.assertTrue(any(
             l.startswith("Brew:") and
-            "have 33 plants, 3 empty barrels" in l for l in lines))
+            "have 33 plants in 12 stacks, 3 empty barrels" in l
+            for l in lines))
         self.assertFalse(any(l.startswith("Bed:") for l in lines))
 
     def test_unknown_stock_emits_no_lines(self):
@@ -499,8 +532,9 @@ class TestCatalogMaterials(unittest.TestCase):
         desc = catalog.describe("queue_job")
         constraints = " ".join(desc["constraints"])
         self.assertIn("Materials per copy", constraints)
-        self.assertIn("brew: 1 brewable plant + 1 empty barrel",
-                      constraints)
+        self.assertIn(
+            "brew: 1 brewable plant + 1 brewable plant stack + "
+            "1 empty barrel", constraints)
         self.assertIn("cook: 2 distinct food stacks", constraints)
         self.assertIn("make_bed: 1 wood (log)", constraints)
 

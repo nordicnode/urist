@@ -2055,6 +2055,28 @@ class TestLoopPatterns(unittest.TestCase):
     corrected: "Gather fresh brewable plants to replace the
     rotten stock that is blocking brewing." """
 
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "world.db")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def _abs_tick(self):
+        # The _state() clock: year 125, year_tick 72000.
+        return absolute_tick(125, 72000)
+
+    def _gather_jobs(self, n=311, age=55905):
+        """``n`` live GatherPlants jobs, first seen ``age``
+        ticks ago — the Store's first-seen table is seeded
+        directly, so assemble() reads the live-grounded age.
+        Job ids are synthetic stand-ins; the count (311) and
+        the oldest age (55905) are the live S2 values."""
+        ids = list(range(1, n + 1))
+        self.store.job_ages(self._abs_tick() - age, ids)
+        return [{"type": "GatherPlants", "id": i} for i in ids]
+
     def _row(self, decision_id, tick, action, box, ok=1,
              mark="default", mode=None, reason=""):
         # One journal decision row, the shape
@@ -2279,10 +2301,15 @@ class TestLoopPatterns(unittest.TestCase):
 
     def test_history_renders_pattern_line(self):
         # The pattern line appears in the per-tick snapshot's
-        # History section, after the recent decisions.
+        # History section, after the recent decisions — but
+        # only when the spawned jobs are stale: the same
+        # pattern with a draining queue renders nothing (the
+        # futility half, tested in TestLoopPatternFutility).
         patterns = assembler.detect_loop_patterns(self._s2_rows())
         decisions = list(reversed(self._s2_rows()))[-3:]
-        snap = assemble(_state(), store=None,
+        state = _state(jobs={"list": self._gather_jobs(),
+                             "manager_orders": []})
+        snap = assemble(state, store=self.store,
                         decisions=decisions, patterns=patterns)
         history = snap["sections"]["history"]
         self.assertIn(
@@ -2293,7 +2320,8 @@ class TestLoopPatterns(unittest.TestCase):
             "different area, or wait for the current jobs.",
             history)
         # Without patterns the section has no LOOP line.
-        snap = assemble(_state(), store=None, decisions=decisions)
+        snap = assemble(_state(), store=self.store,
+                        decisions=decisions)
         self.assertNotIn("LOOP:", snap["sections"]["history"])
 
     def test_malformed_pattern_renders_nothing(self):
@@ -2306,6 +2334,178 @@ class TestLoopPatterns(unittest.TestCase):
                                    "count": 3},
                                   "not a pattern"])
         self.assertNotIn("LOOP:", snap["sections"]["history"])
+
+
+class TestLoopPatternFutility(unittest.TestCase):
+    """M1 follow-up: the LOOP line renders only when the
+    spawned jobs are actually not draining (B's render-time
+    futility half, ported onto A's detector + line format).
+    Live grounding is the M1 live proof (coordinator,
+    2026-12-03 ~15:30 UTC): designate_gather
+    [70, 70, 65, 125, 125, 65] designated ok=1 29 times while
+    the GatherPlants jobs DRAIN (683 completed in year 332) —
+    the count-only line wrongly claimed futility. The 29-repeat
+    fixture below is that shape: same box, 29 ok=1 rows."""
+
+    BOX = [70, 70, 65, 125, 125, 65]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "world.db")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def _abs_tick(self):
+        # The _state() clock: year 125, year_tick 72000.
+        return absolute_tick(125, 72000)
+
+    def _jobs(self, n, age, job_type="GatherPlants"):
+        """``n`` live jobs of ``job_type``, first seen ``age``
+        ticks ago (Store first-seen table seeded directly)."""
+        ids = list(range(1, n + 1))
+        self.store.job_ages(self._abs_tick() - age, ids)
+        return [{"type": job_type, "id": i} for i in ids]
+
+    def _rows_29(self):
+        # Newest-first (journal order): 29 ok=1 designations
+        # of the live box.
+        return [{"id": 100 + i, "tick": 1000 + i * 1000,
+                 "action": "designate_gather",
+                 "kwargs": {"box": list(self.BOX)}, "ok": 1}
+                for i in range(28, -1, -1)]
+
+    def _history(self, state, patterns, store="default"):
+        snap = assemble(
+            state,
+            store=self.store if store == "default" else store,
+            decisions=[], patterns=patterns)
+        return snap["sections"]["history"]
+
+    def _patterns_29(self):
+        patterns = assembler.detect_loop_patterns(self._rows_29())
+        self.assertEqual(len(patterns), 1)
+        self.assertEqual(patterns[0]["count"], 29)
+        return patterns
+
+    def test_live_gather_shape_draining_queue_renders_no_line(self):
+        # The live shape: 29 repeats, GatherPlants jobs young
+        # (100 ticks — completing, not stalled) → no LOOP line.
+        state = _state(jobs={"list": self._jobs(311, 100),
+                             "manager_orders": []})
+        self.assertNotIn(
+            "LOOP:", self._history(state, self._patterns_29()))
+
+    def test_live_gather_shape_drained_queue_renders_no_line(self):
+        # Same 29 repeats, no live GatherPlants jobs at all
+        # (the queue drained — the plants arrived) → no line.
+        state = _state(jobs={"list": [{"type": "Mine", "id": 1}],
+                             "manager_orders": []})
+        self.assertNotIn(
+            "LOOP:", self._history(state, self._patterns_29()))
+
+    def test_live_gather_shape_stale_queue_renders_same_line(self):
+        # Same 29 repeats, GatherPlants jobs stale past the
+        # Stuck bar → the line renders, text unchanged from A.
+        state = _state(jobs={"list": self._jobs(311, 55905),
+                             "manager_orders": []})
+        history = self._history(state, self._patterns_29())
+        self.assertIn(
+            "LOOP: designate_gather [70, 70, 65, 125, 125, 65] "
+            "has been designated 29 times since tick 1000. The "
+            "shrubs there are already marked — re-designating "
+            "the same area adds no new plants. Gather in a "
+            "different area, or wait for the current jobs.",
+            history)
+
+    def test_stale_bar_boundary(self):
+        # Oldest age exactly STUCK_AFTER_TICKS is not stale
+        # (the Stuck section uses the same bar); one tick past
+        # it renders.
+        from dfagent_harness.suspended_job import STUCK_AFTER_TICKS
+        patterns = self._patterns_29()
+        state = _state(
+            jobs={"list": self._jobs(10, STUCK_AFTER_TICKS),
+                  "manager_orders": []})
+        self.assertNotIn("LOOP:", self._history(state, patterns))
+        state = _state(
+            jobs={"list": self._jobs(10, STUCK_AFTER_TICKS + 1),
+                  "manager_orders": []})
+        self.assertIn("LOOP:", self._history(state, patterns))
+
+    def test_production_repeat_with_no_mapping_renders_no_line(self):
+        # A hand-built queue_job pattern (production, no
+        # spawned-job mapping) renders nothing even with a
+        # stale GatherPlants queue behind it — a count alone
+        # cannot tell a loop from production.
+        state = _state(jobs={"list": self._jobs(311, 55905),
+                             "manager_orders": []})
+        patterns = [{"action": "queue_job",
+                     "box": [70, 70, 65, 125, 125, 65], "count": 5,
+                     "first_tick": 1000, "last_tick": 5000,
+                     "decision_ids": [1, 2, 3, 4, 5]}]
+        self.assertNotIn("LOOP:", self._history(state, patterns))
+
+    def test_no_jobs_list_renders_no_line(self):
+        # No live jobs list in the state: no evidence, no line.
+        state = _state(manager_orders=[])
+        del state["jobs"]
+        self.assertNotIn(
+            "LOOP:", self._history(state, self._patterns_29()))
+
+    def test_no_ages_renders_no_line(self):
+        # No Store means no job ages — no futility evidence,
+        # so the line stays off rather than guessing.
+        state = _state(jobs={"list": self._jobs(311, 55905),
+                             "manager_orders": []})
+        self.assertNotIn(
+            "LOOP:",
+            self._history(state, self._patterns_29(), store=None))
+
+    def test_malformed_jobs_degrade_to_no_line(self):
+        # Malformed job entries (missing id, bool id, string
+        # id, non-string type) degrade to no lines, never a
+        # dead snapshot: the snapshot still assembles.
+        # (A non-list jobs list, or a non-dict entry in it,
+        # crashes the Jobs section itself — pre-existing _jobs
+        # behaviour on a malformed state dict, untouched here;
+        # the live collect never produces either shape.)
+        patterns = self._patterns_29()
+        jobs = {"list": [{"type": "GatherPlants"},
+                         {"type": "GatherPlants", "id": True},
+                         {"type": "GatherPlants", "id": "7"},
+                         {"type": 7, "id": 9}]}
+        state = _state(jobs=jobs, manager_orders=[])
+        snap = assemble(state, store=self.store,
+                        decisions=[], patterns=patterns)
+        self.assertNotIn("LOOP:", snap["sections"]["history"])
+
+    def test_futility_filter_never_raises(self):
+        # A failure inside the futility evaluation degrades to
+        # no lines: unusable ages, non-dict patterns, a
+        # non-dict state jobs value — all return [], never a
+        # raise.
+        patterns = self._patterns_29()
+        state = _state(jobs={"list": self._jobs(311, 55905),
+                             "manager_orders": []})
+        self.assertEqual(
+            assembler._futile_loop_patterns(
+                patterns, state, job_ages=["not", "a", "dict"]),
+            [])
+        self.assertEqual(
+            assembler._futile_loop_patterns(
+                patterns, state, job_ages={1: "old"}),
+            [])
+        self.assertEqual(
+            assembler._futile_loop_patterns(
+                ["not a pattern", None, {"action": 7}], state,
+                job_ages={}),
+            [])
+        self.assertEqual(
+            assembler._futile_loop_patterns(None, state), [])
+        self.assertEqual(
+            assembler._futile_loop_patterns(patterns, {}), [])
 
 
 class TestSuppressedSection(unittest.TestCase):

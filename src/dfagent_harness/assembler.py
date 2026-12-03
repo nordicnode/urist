@@ -2171,6 +2171,87 @@ def _loop_pattern_line(pattern: dict[str, Any]) -> str:
             f"{count} times{since}. {guidance}")
 
 
+#: Designate action -> the DF job type it spawns (jobs.lua
+#: renders ``type`` as ``df.job_type[...]``, so these are the
+#: enum names). Gather/chop from ``actions._PLANT_JOBS``
+#: ({"tree": "FellTree", "shrub": "GatherPlants"}); dig
+#: spawns Dig jobs. An action with no entry here has no
+#: measurable futility half and never renders a line —
+#: production repeats (queue_job brew) stay out by
+#: construction. Ported from B's render-time evaluation
+#: (error-surfacing-m1 worktree, _pattern_lines); the
+#: detector, the line format, and the daemon wiring stay A's.
+SPAWNED_JOB_TYPE = {
+    "designate_gather": "GatherPlants",
+    "designate_chop": "FellTree",
+    "designate_dig": "Dig",
+}
+
+
+def _futile_loop_patterns(
+        patterns: Optional[list[dict[str, Any]]],
+        state: dict[str, Any],
+        job_ages: Optional[dict[int, int]] = None
+        ) -> list[dict[str, Any]]:
+    """The patterns that are actually futile: the render-time
+    futility half (M1 follow-up). A pattern renders only when
+    its spawned job type (``SPAWNED_JOB_TYPE``) has live jobs
+    whose oldest age is past ``STUCK_AFTER_TICKS`` — the same
+    stale bar the Stuck section uses, so the two sections can
+    never disagree about what "not draining" means. A pattern
+    with no spawned mapping (a production repeat like
+    ``queue_job`` brew) renders nothing: a count alone cannot
+    tell a loop from production. A pattern whose queue drained
+    (no live jobs of that type, or all young) renders nothing:
+    the repeats worked. No live jobs list, or no ages, means
+    no evidence — no line, never a guessed one. Never raises:
+    a failure degrades to no lines, never a dead snapshot.
+    ``job_ages`` is the same first-seen ages ``assemble``
+    computes once for the Jobs section, so the check reads the
+    same collect the snapshot was assembled from."""
+    try:
+        from .suspended_job import STUCK_AFTER_TICKS
+        if not patterns:
+            return []
+        jobs = state.get("jobs")
+        lst = jobs.get("list") if isinstance(jobs, dict) else None
+        if not isinstance(lst, list):
+            return []
+        ages = job_ages or {}
+        live: dict[str, list[int]] = {}
+        for j in lst:
+            if not isinstance(j, dict):
+                continue
+            jtype = j.get("type")
+            if not isinstance(jtype, str) or not jtype:
+                continue
+            if _is_job_id(j.get("id")):
+                live.setdefault(jtype, []).append(j.get("id"))
+        futile = []
+        for p in patterns:
+            if not isinstance(p, dict):
+                continue
+            action = p.get("action")
+            if not isinstance(action, str) or not action:
+                continue
+            job_type = SPAWNED_JOB_TYPE.get(action)
+            if job_type is None:
+                continue
+            ids = live.get(job_type) or []
+            if not ids:
+                continue
+            known = [a for a in (ages.get(i) for i in ids)
+                     if isinstance(a, int)
+                     and not isinstance(a, bool)]
+            oldest = max(known) if known else 0
+            if oldest <= STUCK_AFTER_TICKS:
+                continue
+            futile.append(p)
+        return futile[:MAX_LOOP_PATTERNS]
+    except Exception:  # noqa: BLE001 - never kill the snapshot
+        return []
+
+
 def _history(decisions: Optional[list[dict[str, Any]]],
              patterns: Optional[list[dict[str, Any]]] = None
              ) -> tuple[str, str]:
@@ -2600,7 +2681,13 @@ def assemble(state: dict[str, Any],
     the previous tick's — the same convention as History): the
     pattern lines ride the History section, so the model sees
     a repeated successful-but-futile designation instead of
-    re-running it.
+    re-running it. Only the futile ones render
+    (_futile_loop_patterns, against this same collect's live
+    jobs + first-seen ages): a pattern whose spawned jobs are
+    draining, or which has no spawned-job mapping, renders
+    nothing — a count alone cannot tell a loop from
+    production, and the Stuck section's stale bar
+    (STUCK_AFTER_TICKS) is the bar here too.
     ``suppressed`` is the daemon's suppression registry
     (daemon.suppressed_jobs_snapshot, part (b) v1, same
     previous-tick convention): the Stuck jobs section gains a
@@ -2652,8 +2739,13 @@ def assemble(state: dict[str, Any],
     units_text, units_short = _units(state)
     entities_text, entities_short = _entities(state)
     buildings_text, buildings_short = _buildings(state)
+    # Job ages once, shared by the Jobs section and the M1
+    # loop-pattern futility check (both read the same
+    # first-seen ages from the same collect — one call, never
+    # two different ages for one tick).
+    ages = _job_ages(state, store, abs_tick)
     jobs_text, jobs_short = _jobs(
-        state, job_ages=_job_ages(state, store, abs_tick),
+        state, job_ages=ages,
         store=store, accounting_consume=accounting_consume)
     # Throughput step E: the pending-work queue — the deferred
     # decisions from the daemon's own decide() output (the
@@ -2663,7 +2755,11 @@ def assemble(state: dict[str, Any],
     reports_text, reports_short = _reports(state)
     areas_text, areas_short = _areas(areas, survey)
     events_text, events_short = _events(events)
-    history_text, history_short = _history(decisions, patterns)
+    # M1 futility half: the count-only patterns are gated on
+    # the live jobs + ages from this same collect before they
+    # reach History — a draining queue renders no line.
+    history_text, history_short = _history(
+        decisions, _futile_loop_patterns(patterns, state, ages))
     # Placement (verified free + reachable sites, compact): a few
     # named options per kind with what makes each one good — not a
     # dump of every free tile. The full detail lives behind

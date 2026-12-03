@@ -82,6 +82,9 @@ if cmd == "start":
     for name in names:
         if name == "urist-stack.target":
             state["target"] = "active"
+            # Starting the target starts its Wants= units too.
+            for unit in state["units"]:
+                state["units"][unit] = "active"
         elif name in state.get("broken", []):
             state_file.write_text(json.dumps(state))
             sys.exit(1)
@@ -109,6 +112,29 @@ case "$*" in
 esac
 """
 
+_FAKE_PKILL = """#!/bin/sh
+[ -n "$FAKE_PKILL_LOG" ] && echo "$*" >> "$FAKE_PKILL_LOG"
+exit 0
+"""
+
+_FAKE_CURL = """#!/bin/sh
+[ -n "$FAKE_CURL_LOG" ] && echo "$*" >> "$FAKE_CURL_LOG"
+[ "${FAKE_CURL_HEALTHY:-1}" = "1" ]
+"""
+
+_FAKE_GUARD = """#!/bin/sh
+# Stand-in for the handover-guard command (URIST_HANDOVER_GUARD_CMD
+# seam): exits ${FAKE_GUARD_EXIT:-0}, logging the invocation.
+[ -n "$FAKE_GUARD_LOG" ] && echo "$*" >> "$FAKE_GUARD_LOG"
+if [ "${FAKE_GUARD_EXIT:-0}" = "0" ]; then
+  echo "handover-guard: ALLOW — no manual main-stack process"
+else
+  echo "handover-guard: REFUSE — manual main-stack process(es) still alive" >&2
+  echo "handover-guard: conflict: pid 9999 Dwarf_Fortress [./libs/Dwarf_Fortress]: DF cwd is the main DF dir" >&2
+fi
+exit "${FAKE_GUARD_EXIT:-0}"
+"""
+
 
 def _all_active(**overrides):
     units = {name: "active" for name in FOUR}
@@ -124,7 +150,10 @@ class TestInstallSupervisorStep2(unittest.TestCase):
         self.bindir.mkdir()
         for name, body in (("systemctl", _FAKE_SYSTEMCTL),
                            ("id", _FAKE_ID),
-                           ("pgrep", _FAKE_PGREP)):
+                           ("pgrep", _FAKE_PGREP),
+                           ("pkill", _FAKE_PKILL),
+                           ("curl", _FAKE_CURL),
+                           ("fake-guard", _FAKE_GUARD)):
             p = self.bindir / name
             p.write_text(body)
             p.chmod(0o755)
@@ -135,14 +164,20 @@ class TestInstallSupervisorStep2(unittest.TestCase):
         self.state_file = self.tmp / "state.json"
         self.calls_file = self.tmp / "calls.log"
         self.pgrep_file = self.tmp / "pgrep.log"
+        self.pkill_file = self.tmp / "pkill.log"
+        self.curl_file = self.tmp / "curl.log"
+        self.guard_file = self.tmp / "guard.log"
 
     def tearDown(self):
         self._td.cleanup()
 
-    def _run(self, state, argv=(), m1=False):
+    def _run(self, state, argv=(), m1=False, guard_exit=0, script=None):
         self.state_file.write_text(json.dumps(state))
         self.calls_file.write_text("")
         self.pgrep_file.write_text("")
+        self.pkill_file.write_text("")
+        self.curl_file.write_text("")
+        self.guard_file.write_text("")
         env = dict(os.environ)
         env["PATH"] = (str(self.bindir) + os.pathsep
                        + env["PATH"])
@@ -152,8 +187,16 @@ class TestInstallSupervisorStep2(unittest.TestCase):
         env["FAKE_SYSTEMCTL_LOG"] = str(self.calls_file)
         env["FAKE_PGREP_LOG"] = str(self.pgrep_file)
         env["FAKE_PGREP_M1"] = "1" if m1 else "0"
+        env["FAKE_PKILL_LOG"] = str(self.pkill_file)
+        env["FAKE_CURL_LOG"] = str(self.curl_file)
+        env["FAKE_GUARD_LOG"] = str(self.guard_file)
+        env["FAKE_GUARD_EXIT"] = str(guard_exit)
+        env["URIST_HANDOVER_GUARD_CMD"] = str(self.bindir / "fake-guard")
+        if hasattr(self, "fake_python_file"):
+            self.fake_python_file.write_text("")
+            env["FAKE_PYTHON_LOG"] = str(self.fake_python_file)
         proc = subprocess.run(
-            ["bash", str(SCRIPT), *argv],
+            ["bash", str(script or SCRIPT), *argv],
             capture_output=True, text=True, timeout=60, env=env)
         calls = self.calls_file.read_text().splitlines()
         final = json.loads(self.state_file.read_text())
@@ -281,6 +324,95 @@ class TestInstallSupervisorStep2(unittest.TestCase):
         self.assertEqual(
             [c for c in calls if c.startswith("is-active")], [])
         self.assertEqual(self.pgrep_file.read_text(), "")
+
+
+def _inactive_stack():
+    return {"target": "inactive",
+            "units": {name: "inactive" for name in FOUR},
+            "broken": []}
+
+
+class TestInstallSupervisorStep4Guard(unittest.TestCase):
+    """Step 4 handover guard (2026-12-03): the guard decision
+    lives in scripts/supervisor/handover_guard.py; the script
+    only calls it (URIST_HANDOVER_GUARD_CMD seam) and exits 4
+    on refuse. The guard's own allow/refuse/fail-closed cases
+    are pinned in test_handover_guard.py; these tests pin the
+    script's wiring: refuse -> no target start, allow ->
+    handover proceeds to HANDOVER-OK.
+
+    Step 4 runs `dfh.py stop` and `kill_df` against the live
+    state dir / DF dir, so these tests NEVER run the script
+    from a checkout with a real .venv (on the main checkout
+    that would stop the live daemon and kill the live DF).
+    They run a copy of the script from a scratch harness dir
+    whose .venv/bin/python is a stub that only logs: step 4's
+    stop/kill calls land on the stub, and pkill/curl are faked
+    on PATH like the rest.
+    """
+
+    def setUp(self):
+        self._inner = TestInstallSupervisorStep2()
+        self._inner.setUp()
+        # _run is the inner's method (self is the inner object),
+        # so the stub-python log path lives on the inner.
+        self._inner.fake_python_file = self._inner.tmp / "python.log"
+        self.__dict__.update(self._inner.__dict__)
+        import shutil
+        repo = Path(__file__).resolve().parent.parent
+        self.harness = self.tmp / "harness"
+        (self.harness / "scripts").mkdir(parents=True)
+        (self.harness / "systemd").mkdir()
+        shutil.copy(SCRIPT,
+                    self.harness / "scripts" / "install-supervisor.sh")
+        for unit in (repo / "systemd").glob("urist-*"):
+            shutil.copy(unit, self.harness / "systemd" / unit.name)
+        venv_bin = self.harness / ".venv" / "bin"
+        venv_bin.mkdir(parents=True)
+        fake_python = venv_bin / "python"
+        fake_python.write_text(
+            "#!/bin/sh\n"
+            "[ -n \"$FAKE_PYTHON_LOG\" ] && echo \"$*\" >> "
+            "\"$FAKE_PYTHON_LOG\"\n"
+            "exit 0\n")
+        fake_python.chmod(0o755)
+        self.fake_python_file = self.tmp / "python.log"
+        self.script = self.harness / "scripts" / "install-supervisor.sh"
+
+    def tearDown(self):
+        self._inner.tearDown()
+
+    def _run(self, *args, **kwargs):
+        kwargs.setdefault("script", self.script)
+        return self._inner._run(*args, **kwargs)
+
+    def test_guard_refuse_exits_4_without_starting_target(self):
+        proc, calls, final = self._run(_inactive_stack(), guard_exit=4)
+        self.assertEqual(proc.returncode, 4)
+        self.assertIn("conflict", proc.stderr)
+        self.assertIn("not starting the target", proc.stderr)
+        # The target was never started and the daemon health
+        # check never ran: the handover stopped at the guard.
+        self.assertNotIn("start urist-stack.target", calls)
+        self.assertEqual(self.curl_file.read_text(), "")
+        self.assertEqual(final["target"], "inactive")
+        # Step 4 did try to stop the manual stack first (Xvfb :99,
+        # dfh stop, kill_df) — all against the stubs, never live.
+        self.assertIn("Xvfb :99", self.pkill_file.read_text())
+        python_log = self.fake_python_file.read_text()
+        self.assertIn("dfh.py stop", python_log)
+        self.assertIn("kill_df", python_log)
+
+    def test_guard_allow_proceeds_to_handover_ok(self):
+        proc, calls, final = self._run(_inactive_stack(), guard_exit=0)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("HANDOVER-OK", proc.stdout)
+        self.assertIn("start urist-stack.target", calls)
+        self.assertIn("127.0.0.1:8766/v1/health",
+                      self.curl_file.read_text())
+        self.assertEqual(final["target"], "active")
+        self.assertEqual(final["units"],
+                         {name: "active" for name in FOUR})
 
 
 if __name__ == "__main__":

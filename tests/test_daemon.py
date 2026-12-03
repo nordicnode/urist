@@ -2261,6 +2261,113 @@ class HistoryWiringTests(unittest.TestCase):
             self.assertEqual(len(daemon.store.deaths()), 1)
             self._close(daemon)
 
+    def test_record_recent_deaths_with_dict_announcements(self):
+        # Death-diagnosis tick-kill (2026-12-02): the reports
+        # passed to _record_recent_deaths are the collect's
+        # announcements — dicts ({"text", "year", "time", ...}),
+        # not strings. A dict announcement must not raise, and
+        # the death records with its text as the cause line. The
+        # unit needs a Store history sample: with no history
+        # diagnose_death returns before it ever reads the
+        # reports, so the dict path would go untested.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.store.record_unit_history(
+                59000, 7, pos=[90, 100, 175])
+            daemon._recent_events = [
+                {"type": "unit_death", "tick": 60000,
+                 "data": {"unit_id": 7}},
+            ]
+            daemon._record_recent_deaths(60000, [
+                {"text": "Rîsen Erithkûbuk has died",
+                 "year": 1052, "time": 342554}])
+            deaths = daemon.store.deaths()
+            self.assertEqual(len(deaths), 1)
+            self.assertEqual(deaths[0]["unit_id"], 7)
+            self.assertIn("Rîsen Erithkûbuk has died",
+                          deaths[0]["cause"])
+            self._close(daemon)
+
+    def _snapshot_state(self):
+        return {"status": {"year_tick": 1000, "year": 127,
+                           "season": 0, "fort_name": "Test",
+                           "population": 13},
+                "units": {"citizens": []},
+                "buildings": {"list": []},
+                "reports": {"announcements": [
+                    {"text": "Rîsen Erithkûbuk has died",
+                     "year": 1052, "time": 342554}]}}
+
+    def _snap(self):
+        return {"text": "SNAP", "sections": {}, "tokens": 0,
+                "wire_tokens": 0, "tick": 1000, "cuts": [],
+                "suggestion": "", "cost": {}}
+
+    def test_record_snapshot_with_dict_announcements(self):
+        # The live call chain: _record_snapshot builds the
+        # reports list from state["reports"]["announcements"]
+        # (dicts) and passes it to _record_recent_deaths. A dict
+        # announcement must not raise and the death must record
+        # — this is the chain that killed 8 ticks.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = None
+            daemon.poller = None
+            daemon.planner = None
+            daemon.store.record_unit_history(
+                59000, 7, pos=[90, 100, 175])
+            daemon._recent_events = [
+                {"type": "unit_death", "tick": 60000,
+                 "data": {"unit_id": 7}},
+            ]
+            with mock.patch(
+                    "dfagent_harness.assembler.assemble",
+                    return_value=self._snap()), \
+                    mock.patch(
+                        "dfagent_harness.assembler.sample_daily_days",
+                        return_value=[]):
+                text = daemon._record_snapshot(
+                    self._snapshot_state())
+            self.assertEqual(text, "SNAP")
+            deaths = daemon.store.deaths()
+            self.assertEqual(len(deaths), 1)
+            self.assertIn("Rîsen Erithkûbuk has died",
+                          deaths[0]["cause"])
+            self._close(daemon)
+
+    def test_record_snapshot_death_failure_journaled(self):
+        # _record_snapshot promises failures are logged, never
+        # fatal to the tick — the unwrapped _record_recent_deaths
+        # call broke that promise for 8 ticks (2026-12-02,
+        # daemon_error 2026-2255). A failure inside death
+        # recording is journaled as death_record_error and the
+        # snapshot still lands.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = None
+            daemon.poller = None
+            daemon.planner = None
+            with mock.patch(
+                    "dfagent_harness.assembler.assemble",
+                    return_value=self._snap()), \
+                    mock.patch(
+                        "dfagent_harness.assembler.sample_daily_days",
+                        return_value=[]), \
+                    mock.patch.object(
+                        daemon, "_record_recent_deaths",
+                        side_effect=RuntimeError("boom")):
+                text = daemon._record_snapshot(
+                    self._snapshot_state())
+            self.assertEqual(text, "SNAP")
+            events = daemon.journal.recent_events()
+            kinds = [e["kind"] for e in events]
+            self.assertIn("death_record_error", kinds)
+            detail = next(e["detail"] for e in events
+                          if e["kind"] == "death_record_error")
+            self.assertIn("boom", detail)
+            self.assertIn("RuntimeError", detail)
+            self._close(daemon)
+
     def test_boundary_write_lands_complete_record(self):
         # Spring (ticks 0..100799) ends when the first Summer
         # collect arrives: a complete record with this tick's

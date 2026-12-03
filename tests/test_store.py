@@ -335,6 +335,52 @@ class TestDiagnoseDeath(unittest.TestCase):
                   "sleepiness": 1000, "wounds": []}])
         self.assertIn("unknown cause", cause)
 
+    # Death-diagnosis tick-kill (2026-12-02): the reports are the
+    # collect's announcements — structured dicts from reports.lua
+    # ({"text", "year", "time", ...}), not plain strings. The
+    # entries below are shaped on a live announcement (Rîsen
+    # Erithkûbuk died at tick 342554, year 1052, in the 8-dwarf
+    # massacre); the "has died" phrasing is the one day_events
+    # keeps for death reports.
+    def _healthy_history(self):
+        return [{"tick": 1200, "thirst": 1000, "hunger": 1000,
+                 "sleepiness": 1000, "wounds": []}]
+
+    def test_dict_announcement_does_not_raise(self):
+        cause, ref = diagnose_death(42, self._healthy_history(), [
+            {"text": "Rîsen Erithkûbuk has died",
+             "year": 1052, "time": 342554}])
+        self.assertIn("unknown cause — last report:", cause)
+        self.assertIn("Rîsen Erithkûbuk has died", cause)
+        self.assertEqual(ref, "1200")
+
+    def test_dict_announcement_without_usable_text_skipped(self):
+        cause, _ = diagnose_death(42, self._healthy_history(), [
+            {"year": 1052, "time": 342554},
+            {"text": ""}, {"text": None}, {"text": 123}])
+        self.assertIn("unknown cause — no need at threshold", cause)
+
+    def test_malformed_report_entries_skipped(self):
+        cause, _ = diagnose_death(42, self._healthy_history(), [
+            None, 42, 3.5, ["nested"], {"text": ["not", "text"]}])
+        self.assertIn("unknown cause — no need at threshold", cause)
+
+    def test_string_reports_still_match(self):
+        cause, _ = diagnose_death(42, self._healthy_history(), [
+            "It is now summer.",
+            "Rîsen Erithkûbuk has died."])
+        self.assertIn("unknown cause — last report:", cause)
+        self.assertIn("Rîsen Erithkûbuk has died.", cause)
+
+    def test_mixed_entries_first_death_signal_wins(self):
+        cause, _ = diagnose_death(42, self._healthy_history(), [
+            {"text": "It has started raining.", "year": 1052,
+             "time": 342500},
+            "A caravan has arrived.",
+            {"text": "Zon Thobvutok has died", "year": 1052,
+             "time": 342614}])
+        self.assertIn("Zon Thobvutok has died", cause)
+
 
 if __name__ == "__main__":
     unittest.main()

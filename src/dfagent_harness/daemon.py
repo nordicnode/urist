@@ -3135,9 +3135,22 @@ class Daemon:
                     f"{traceback.format_exc()}")
         reports = (state.get("reports") or {}).get("announcements") \
             or []
-        self._record_recent_deaths(
-            tick, reports,
-            year=(state.get("status") or {}).get("year"))
+        try:
+            self._record_recent_deaths(
+                tick, reports,
+                year=(state.get("status") or {}).get("year"))
+        except Exception as exc:  # noqa: BLE001 - never kill tick
+            # Death recording killed 8 planner ticks (2026-12-02,
+            # daemon_error 2026, 2027, 2193, 2194, 2221, 2222,
+            # 2226, 2255): diagnose_death assumed the reports were
+            # plain strings. This method promises failures are
+            # logged, never fatal to the tick — a death-recording
+            # failure is journaled here (with the traceback,
+            # LP-15) and the tick continues.
+            self.journal.log_event(
+                "death_record_error",
+                f"death recording failed: {exc}\n"
+                f"{traceback.format_exc()}")
         # Fortress history (wiring point 1): the season-boundary
         # write goes here, after the deaths are recorded (so a death
         # in the ending season is in the record) and after the full

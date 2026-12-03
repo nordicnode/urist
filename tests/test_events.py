@@ -1618,6 +1618,30 @@ class TestPollerFortChange(unittest.TestCase):
         finally:
             tmp.cleanup()
 
+    def test_malformed_status_does_not_kill_poll(self):
+        # A non-dict status (a bad Lua read) degrades to
+        # "unknown fort", never raises: _run has no per-cycle
+        # guard, so an exception in the checkpoint would kill
+        # the poller thread outright.
+        import tempfile
+        from pathlib import Path as _Path
+        from dfagent_harness.store import Store
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            store = Store(_Path(tmp.name) / "world.db")
+            changes = []
+            poller = self._poller(store, changes)
+            state = self._state(
+                [{"id": 500, "type": "FellTree"}],
+                "region2-00125-04-01")
+            state["status"] = "bogus"
+            published = self._poll(poller, state)
+            self.assertEqual(changes, [])
+            self.assertIsInstance(published, list)
+            self.assertIsNotNone(poller.detector._prev)
+        finally:
+            tmp.cleanup()
+
 
 class TestEventBus(unittest.TestCase):
     def test_order_seq_and_subscribers(self):

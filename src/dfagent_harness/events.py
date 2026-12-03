@@ -2309,7 +2309,14 @@ class EventPoller:
             # NOT reset (same_fort_save). The daemon's callback
             # wipes the Store's per-fort tables; a failing
             # callback must not kill the poll or the diff.
-            status = state.get("status") or {}
+            # A malformed status (a non-dict Lua read) degrades
+            # to "unknown fort", never raises: _run has no
+            # per-cycle guard, so an exception here would kill
+            # the poller thread outright (its own status read in
+            # _run guards the same way).
+            status = state.get("status")
+            if not isinstance(status, dict):
+                status = {}
             changed = self.detector.note_fort(status.get("save_dir"))
             if changed is not None and self.on_fort_change is not None:
                 try:

@@ -59,6 +59,15 @@ from dfagent_harness.daemon import (  # noqa: E402
 
 DEFAULT_DF_DIR = Path(__file__).resolve().parent.parent / "third_party" / "df_47_05"
 
+# How long `dfh start` waits for /v1/health before reporting
+# failure (H11): the LP-9 death backfill takes ~115-150 s (once
+# ~3.5 min) before HTTP binds, so the old 60 s reported failure
+# on a healthy start. 240 s covers the observed worst case
+# (~3.5 min) with margin. A genuinely-failing daemon now just
+# takes longer to report (240 s instead of 60 s); the systemd
+# unit has no health gate and is unaffected.
+HEALTH_WAIT_TIMEOUT_S = 240.0
+
 
 def _resolve_state_dir(raw) -> Path:
     """Resolve a ``--state-dir`` value to an absolute path.
@@ -119,7 +128,7 @@ def _http_get(url: str, token: str | None,
 
 
 def _wait_healthy(config: DaemonConfig, token: str | None,
-                  timeout: float = 60.0) -> bool:
+                  timeout: float = HEALTH_WAIT_TIMEOUT_S) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
         if _http_get(_health_url(config), token) is not None:
@@ -192,7 +201,8 @@ def _cmd_start(args: argparse.Namespace) -> int:
     if _wait_healthy(config, token):
         print("dfh: healthy")
         return 0
-    print("dfh: daemon did not become healthy in 60s — see "
+    print(f"dfh: daemon did not become healthy in "
+          f"{HEALTH_WAIT_TIMEOUT_S:.0f}s — see "
           f"{log_path}", file=sys.stderr)
     return 1
 

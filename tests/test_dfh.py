@@ -11,10 +11,14 @@ and warn loudly when used.
 """
 
 import argparse
+import contextlib
 import importlib.util
+import inspect
+import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -282,6 +286,67 @@ class TestCmdDaemonOrdering(unittest.TestCase):
             self.assertFalse(saved["allow_raw_actions"])
             self.assertTrue(seen["config"].no_auth)
             self.assertTrue(seen["config"].allow_raw_actions)
+
+
+class TestWaitHealthyTimeout(unittest.TestCase):
+    """H11: _wait_healthy must wait 240 s, not 60 s — the LP-9
+    death backfill takes ~115-150 s (once ~3.5 min) before HTTP
+    binds, so a 60 s wait reported failure on a healthy start.
+    Grounding (coordinator log, supervised daemon starts):
+    restart -> first healthy 225 s (2026-12-01 09:19:58 ->
+    09:23:43), 226 s (11:39:41 -> 11:43:27), 217 s (12:32:41 ->
+    12:36:18, ~3.6 min); the 2026-12-02 deploy came up on its own
+    ~4 min after missing the 60 s window. 240 s covers the
+    observed worst case (~3.5 min backfill) with margin."""
+
+    def test_default_timeout_is_240s(self):
+        self.assertEqual(dfh.HEALTH_WAIT_TIMEOUT_S, 240.0)
+        default = inspect.signature(
+            dfh._wait_healthy).parameters["timeout"].default
+        self.assertEqual(default, 240.0)
+
+    def test_failing_daemon_still_reports_failure(self):
+        # A genuinely-failing daemon still fails — the test uses
+        # a short override, never the 240 s default, so the
+        # suite does not wait 4 minutes.
+        config = dfh.DaemonConfig()
+        with mock.patch.object(dfh, "_http_get", return_value=None):
+            t0 = time.monotonic()
+            self.assertFalse(
+                dfh._wait_healthy(config, None, timeout=0.2))
+            self.assertLess(time.monotonic() - t0, 30)
+
+    def test_healthy_before_timeout_returns_true(self):
+        config = dfh.DaemonConfig()
+        calls = {"n": 0}
+
+        def _flaky(url, token, timeout=5.0):
+            calls["n"] += 1
+            return {"ok": True} if calls["n"] >= 3 else None
+
+        with mock.patch.object(dfh, "_http_get", side_effect=_flaky):
+            self.assertTrue(
+                dfh._wait_healthy(config, None, timeout=30))
+        self.assertEqual(calls["n"], 3)
+
+    def test_start_failure_message_names_240s(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+
+            class _Proc:
+                pid = 1234
+
+            err = io.StringIO()
+            with mock.patch.object(dfh.subprocess, "Popen",
+                                   return_value=_Proc()), \
+                 mock.patch.object(dfh, "_wait_healthy",
+                                   return_value=False), \
+                 mock.patch.object(dfh, "load_or_create_token",
+                                   return_value="tok"), \
+                 contextlib.redirect_stderr(err):
+                rc = dfh._cmd_start(_args(state_dir=str(state_dir)))
+            self.assertEqual(rc, 1)
+            self.assertIn("240s", err.getvalue())
 
 
 if __name__ == "__main__":

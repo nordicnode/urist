@@ -1575,3 +1575,24 @@ class TestDecisionsRoute(_HttpCase):
         status, raw = self._req("GET", "/v1/decisions.html")
         self.assertEqual(status, 404, raw)
         self.assertEqual(json.loads(raw)["error"]["code"], "NOT_FOUND")
+
+    def test_spectator_html_serves_file(self):
+        from dfagent_harness.spectator import (
+            render_spectator_html, spectator_html_path)
+        render_spectator_html(
+            {"status": {"paused": True, "year": 125, "tick": 100,
+                        "citizens": 2, "hostiles": [], "drink": 30,
+                        "food": 99, "wood": 1069, "stone": 2},
+             "attention": [], "events": [], "citizens": []},
+            spectator_html_path(self.state_dir),
+            fort_name="Testfort")
+        status, raw = self._req("GET", "/v1/spectator.html")
+        self.assertEqual(status, 200, raw)
+        self.assertIn(b"Spectator", raw)
+        self.assertIn(b"Testfort", raw)
+        self.assertIn(b"decisions.html", raw)
+
+    def test_spectator_html_missing_is_404(self):
+        status, raw = self._req("GET", "/v1/spectator.html")
+        self.assertEqual(status, 404, raw)
+        self.assertEqual(json.loads(raw)["error"]["code"], "NOT_FOUND")

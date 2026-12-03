@@ -40,12 +40,33 @@ def health(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str,
         version = (ctx.poller.last_state.get("meta") or {}).get(
             "version") or {}
         reachable = True
+    # H10: the tick-watch state, from the daemon's cached snapshot
+    # only — this handler must never make an RPC read or block on
+    # the RPC lock (a concurrent quicksave answers busy instead),
+    # so a daemon without the detector (older fakes in tests)
+    # reads as "not stagnant", never as an error.
+    tick_stagnant = False
+    stagnant_seconds = None
+    last_tick = None
+    status_fn = getattr(ctx.daemon, "tick_watch_status", None) \
+        if ctx.daemon is not None else None
+    if callable(status_fn):
+        try:
+            watch = status_fn() or {}
+        except Exception:  # noqa: BLE001 - health must answer
+            watch = {}
+        tick_stagnant = bool(watch.get("tick_stagnant", False))
+        stagnant_seconds = watch.get("stagnant_seconds")
+        last_tick = watch.get("last_tick")
     _json(handler, 200, {
         "ok": True,
         "daemon": "dfh/phase4",
         "df_reachable": reachable,
         "version": version,
         "busy": busy,
+        "tick_stagnant": tick_stagnant,
+        "tick_stagnant_seconds": stagnant_seconds,
+        "tick_stagnant_last_tick": last_tick,
     })
 
 def pause(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:

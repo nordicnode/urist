@@ -8523,3 +8523,351 @@ class TestVG51ReportTextviewer(unittest.TestCase):
             self.assertIsNone(daemon._dialog_tick_focus)
             self.assertIsNone(daemon._dialog_tick_value)
             self._close(daemon)
+
+
+class TestTickWatch(unittest.TestCase):
+    """H10: the tick-watch / hang detector (alert only).
+
+    The detector notes the game tick of each completed planner
+    collect and fires one ``tick_stagnant`` journal event when the
+    tick has not advanced for > 10 min while the gates hold
+    (game unpaused, loop resumed, no save in flight). Times here
+    are injected monotonic values, so no test waits 10 minutes.
+    """
+
+    def _daemon(self, tmp):
+        return Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+
+    def _stagnant(self, daemon):
+        return [e for e in daemon.journal.recent_events()
+                if e["kind"] == "tick_stagnant"]
+
+    def _note_running(self, daemon, tick=100, at=1000.0):
+        # A tick noted while the game is running: the pause read
+        # below reports unpaused (client None -> the stored value
+        # is used, so set it as a successful read would have).
+        daemon._tw_last_paused = False
+        daemon._tw_last_paused_at = at
+        daemon._tick_watch_note_tick(tick, now=at)
+
+    def test_no_tick_seen_never_fires(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._tick_watch_check(now=10000.0)
+            self.assertEqual(self._stagnant(daemon), [])
+            status = daemon.tick_watch_status()
+            self.assertFalse(status["tick_stagnant"])
+            self.assertIsNone(status["stagnant_seconds"])
+            self.assertIsNone(status["last_tick"])
+
+    def test_advancing_tick_never_fires(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tick_watch_note_tick(200, now=1500.0)
+            daemon._tick_watch_check(now=1500.0 + 599.0)
+            self.assertEqual(self._stagnant(daemon), [])
+
+    def test_stagnant_9min_no_event(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tick_watch_check(now=1000.0 + 540.0)
+            self.assertEqual(self._stagnant(daemon), [])
+
+    def test_stagnant_11min_fires_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tick_watch_check(now=1000.0 + 660.0)
+            rows = self._stagnant(daemon)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["tick"], 100)
+            self.assertIn("100", rows[0]["detail"])
+            self.assertIn("660", rows[0]["detail"])
+            self.assertIn("alert only", rows[0]["detail"])
+            # A second check with no tick completing fires nothing.
+            daemon._tick_watch_check(now=1000.0 + 700.0)
+            daemon._tick_watch_check(now=1000.0 + 3600.0)
+            self.assertEqual(len(self._stagnant(daemon)), 1)
+
+    def test_paused_game_no_event_and_clock_restarts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tw_last_paused = True
+            daemon._tick_watch_check(now=1000.0 + 660.0)
+            self.assertEqual(self._stagnant(daemon), [])
+            # The paused check refreshed the clock, so 9 more
+            # unpaused minutes still do not fire; 10 do.
+            daemon._tw_last_paused = False
+            daemon._tick_watch_check(now=1000.0 + 660.0 + 540.0)
+            self.assertEqual(self._stagnant(daemon), [])
+            daemon._tick_watch_check(now=1000.0 + 660.0 + 601.0)
+            self.assertEqual(len(self._stagnant(daemon)), 1)
+
+    def test_loop_paused_no_event(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.set_loop_paused(True)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tick_watch_check(now=1000.0 + 3600.0)
+            self.assertEqual(self._stagnant(daemon), [])
+
+    def test_save_in_flight_no_event_and_clock_restarts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tw_save_in_flight = True
+            daemon._tick_watch_check(now=1000.0 + 3600.0)
+            self.assertEqual(self._stagnant(daemon), [])
+            daemon._tw_save_in_flight = False
+            daemon._tick_watch_check(now=1000.0 + 3600.0 + 540.0)
+            self.assertEqual(self._stagnant(daemon), [])
+            daemon._tick_watch_check(now=1000.0 + 3600.0 + 601.0)
+            self.assertEqual(len(self._stagnant(daemon)), 1)
+
+    def test_rearm_after_tick_completes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tick_watch_check(now=1000.0 + 660.0)
+            self.assertEqual(len(self._stagnant(daemon)), 1)
+            daemon._tick_watch_note_tick(101, now=1700.0)
+            daemon._tick_watch_check(now=1700.0 + 660.0)
+            rows = self._stagnant(daemon)
+            self.assertEqual(len(rows), 2)
+            # recent_events is newest-first: the second episode
+            # names the new tick.
+            self.assertEqual(rows[0]["tick"], 101)
+
+    def test_unknown_pause_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            # No pause read has ever succeeded and there is no
+            # client to read one from: never fire on a guess.
+            self.assertIsNone(daemon._tw_last_paused)
+            daemon._tick_watch_note_tick(100, now=1000.0)
+            daemon._tick_watch_check(now=1000.0 + 3600.0)
+            self.assertEqual(self._stagnant(daemon), [])
+
+    def test_fresh_pause_read_and_rpc_failure_fallback(self):
+        import dfagent_harness.daemon as daemon_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = object()
+            daemon._tick_watch_note_tick(100, now=1000.0)
+            with mock.patch.object(daemon_mod, "get_paused",
+                                   return_value=False):
+                daemon._tick_watch_check(now=1000.0 + 660.0)
+            self.assertFalse(daemon._tw_last_paused)
+            self.assertEqual(len(self._stagnant(daemon)), 1)
+            # A failed pause read falls back to the cached value
+            # (unpaused) instead of failing closed mid-episode:
+            # the second episode still fires after re-arming.
+            daemon._tick_watch_note_tick(101, now=2000.0)
+            with mock.patch.object(daemon_mod, "get_paused",
+                                   side_effect=RuntimeError("RPC down")):
+                daemon._tick_watch_check(now=2000.0 + 660.0)
+            self.assertEqual(len(self._stagnant(daemon)), 2)
+
+    def test_note_ignores_malformed_tick(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            for bad in (None, "100", True, 1.5):
+                daemon._tick_watch_note_tick(bad, now=1000.0)
+            self.assertIsNone(daemon._tw_last_tick)
+            daemon._tick_watch_note_tick(100, now=1000.0)
+            self.assertEqual(daemon._tw_last_tick, 100)
+
+    def test_status_reflects_live_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._tw_last_paused = False
+            daemon._tick_watch_note_tick(100)
+            status = daemon.tick_watch_status()
+            self.assertFalse(status["tick_stagnant"])
+            self.assertEqual(status["last_tick"], 100)
+            self.assertIsNotNone(status["stagnant_seconds"])
+            # Stale by 11 unpaused minutes: stagnant right now.
+            daemon._tw_last_advance_at = time.monotonic() - 660.0
+            status = daemon.tick_watch_status()
+            self.assertTrue(status["tick_stagnant"])
+            self.assertGreaterEqual(status["stagnant_seconds"], 660)
+            # A paused loop clears the live state (the event, if
+            # already fired, is history — the field is "now").
+            daemon._loop_paused = True
+            self.assertFalse(daemon.tick_watch_status()["tick_stagnant"])
+
+    def test_health_carries_tick_watch_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._tw_last_paused = False
+            daemon._tw_last_tick = 100
+            daemon._tw_last_advance_at = time.monotonic() - 660.0
+            server, port = _serve(EventBus(), client=_FakeClient(),
+                                  daemon=daemon, token=None)
+            try:
+                status, body = _get(port, "/v1/health")
+                self.assertEqual(status, 200)
+                self.assertTrue(body["tick_stagnant"])
+                self.assertGreaterEqual(body["tick_stagnant_seconds"],
+                                        660)
+                self.assertEqual(body["tick_stagnant_last_tick"], 100)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_health_without_detector_defaults_false(self):
+        # A daemon object without tick_watch_status (older fakes)
+        # reads as "not stagnant", never as an error.
+        server, port = _serve(EventBus(), client=_FakeClient(),
+                              daemon=object(), token=None)
+        try:
+            status, body = _get(port, "/v1/health")
+            self.assertEqual(status, 200)
+            self.assertFalse(body["tick_stagnant"])
+            self.assertIsNone(body["tick_stagnant_seconds"])
+            self.assertIsNone(body["tick_stagnant_last_tick"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_event_names_pause_evidence(self):
+        # The event says honestly how "unpaused" was known: a live
+        # read names it; a dead RPC falls back to the cached value
+        # and the event says so (with the read's age).
+        import dfagent_harness.daemon as daemon_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tick_watch_check(now=1000.0 + 660.0)
+            detail = self._stagnant(daemon)[0]["detail"]
+            self.assertIn("unreadable", detail)
+            self.assertIn("read 660s ago", detail)
+            daemon._tick_watch_note_tick(101, now=2000.0)
+            daemon.client = object()
+            with mock.patch.object(daemon_mod, "get_paused",
+                                   return_value=False):
+                daemon._tick_watch_check(now=2000.0 + 660.0)
+            detail = self._stagnant(daemon)[0]["detail"]
+            self.assertIn("read live", detail)
+
+    def test_watch_thread_fires_without_planner_loop(self):
+        # Live 2026-12-03: a planner tick wedged mid-body starved
+        # the loop-only check. The watch thread fires on its own
+        # cadence whatever the planner thread is doing.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._tw_last_paused = False
+            daemon._tw_last_paused_at = time.monotonic()
+            # Note the tick 700 s in the past (real clock), so the
+            # thread's first check is already past the threshold.
+            daemon._tick_watch_note_tick(
+                100, now=time.monotonic() - 700.0)
+            thread = threading.Thread(
+                target=lambda: daemon._tick_watch_loop(interval=0.05),
+                daemon=True)
+            thread.start()
+            try:
+                threading.Event().wait(0.3)
+            finally:
+                daemon._stop.set()
+                thread.join(timeout=2.0)
+            # No tick completed for far longer than the threshold
+            # in wall time (the note is timestamped in the past
+            # relative to the real monotonic clock), so the thread
+            # must have fired exactly once.
+            self.assertEqual(len(self._stagnant(daemon)), 1)
+
+    def test_planner_tick_notes_its_collect_tick(self):
+        # Wiring: a completed _planner_tick records the game tick
+        # of its full collect, so the watch has a baseline. Year
+        # 125 / year_tick 100000 is the clean-base clock shape.
+        import dfagent_harness.daemon as daemon_mod
+        from dfagent_harness.clock import absolute_tick
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = object()
+            state = {"status": {"year": 125, "year_tick": 100000},
+                     "jobs": {"list": []}}
+
+            class _FakePlanner:
+                ticks = 3
+
+                def tick(self, *args, **kwargs):
+                    return [{"ok": True}]
+
+            daemon.planner = _FakePlanner()
+            daemon.poller = mock.Mock()
+            daemon._compute_trading = lambda state: {}
+            daemon._record_snapshot = lambda state: None
+            daemon._manager_present = lambda: True
+            daemon._derive_sites = lambda state: []
+            daemon._derive_dig_site = lambda state: None
+            daemon._derive_gather_box = lambda state: None
+            daemon._diagnose_suspended_jobs = \
+                lambda state, recent_events=None: None
+            daemon._sweep_traps = lambda state: None
+            daemon._check_goals = lambda state: None
+            daemon._quicksave_if_due = lambda: None
+
+            def fake_paused_read(client, fn, restore=False):
+                return state
+
+            with mock.patch(
+                    "dfagent_harness.ui.get_focus",
+                    return_value={"ok": True,
+                                  "focus": "dwarfmode/Default"}), \
+                    mock.patch("dfagent_harness.ui.fort_loaded",
+                               return_value=True), \
+                    mock.patch(
+                        "dfagent_harness.read_safety.paused_read",
+                        side_effect=fake_paused_read), \
+                    mock.patch.object(daemon_mod, "get_paused",
+                                      return_value=False):
+                daemon._planner_tick()
+            self.assertEqual(daemon._tw_last_tick,
+                             absolute_tick(125, 100000))
+            self.assertFalse(daemon._tw_fired)
+
+    def test_save_flag_set_during_quicksave_window(self):
+        import dfagent_harness.daemon as daemon_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            df_dir = tmp / "df"
+            (df_dir / "data" / "save" / "region2").mkdir(parents=True)
+            (df_dir / "data" / "save" / "region2" / "world.sav") \
+                .write_bytes(b"x")
+            daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir)),
+                            state_dir=tmp / "state")
+            daemon.client = _SaveClient()
+            entered = threading.Event()
+            release = threading.Event()
+            calls = []
+
+            def fake_set_paused(client, paused):
+                calls.append(paused)
+                if paused is False:
+                    entered.set()
+                    release.wait(timeout=10)
+
+            with mock.patch.object(daemon_mod, "set_paused",
+                                   fake_set_paused):
+                t = threading.Thread(
+                    target=lambda: daemon._quicksave_if_due(force=True),
+                    daemon=True)
+                t.start()
+                try:
+                    self.assertTrue(entered.wait(timeout=10),
+                                    "unpause never started")
+                    self.assertTrue(daemon._tw_save_in_flight)
+                    (df_dir / "data" / "save"
+                     / "region2-00125-04-13").mkdir()
+                    release.set()
+                    t.join(timeout=15)
+                    self.assertFalse(t.is_alive())
+                finally:
+                    release.set()
+            self.assertFalse(daemon._tw_save_in_flight)
+            self.assertEqual(calls, [False, True])

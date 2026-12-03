@@ -96,6 +96,23 @@ _DIALOG_TICK_MAX_AGE_S = 90.0
 # and the tick fails loudly as before, with no further keypress.
 VG46_MAX_SPACE_RETRIES = 3
 
+# H10 (reliability hardening): the tick-watch / hang detector fires
+# once the game tick has not advanced for longer than this while
+# the game is unpaused, the loop is resumed, and no save is in
+# flight. 10 minutes: long enough that a map load, the LP-9
+# backfill, and a normal save all finish inside it, short enough
+# that a genuinely hung fort is noticed the same session. Alert
+# only — the detector never kills DF and never pauses the game.
+TICK_STAGNANT_AFTER_S = 600.0
+
+# H10: how often the tick-watch thread checks (and the planner
+# loop's backstop check runs once per tick attempt, ~30 s). The
+# thread is the primary path: live 2026-12-03 a planner tick
+# wedged in _derive_sites RPC retries for 12+ min while the game
+# was frozen, starving the loop-only check, so the check must not
+# depend on the tick it watches.
+TICK_WATCH_INTERVAL_S = 30.0
+
 
 def default_state_dir() -> Path:
     """``~/.config/df-agent-harness`` (or ``$XDG_CONFIG_HOME/...``)."""
@@ -1086,6 +1103,43 @@ class Daemon:
         # unpause that sticks; past VG46_MAX_SPACE_RETRIES the
         # retry stops and the tick fails loudly.
         self._vg46_space_retries = 0
+        # H10: tick-watch / hang detector state. _tw_last_tick is
+        # the game tick of the last completed planner collect
+        # (None until the first one — startup, backfill, and map
+        # load all read as "no tick seen yet", never as a stall);
+        # _tw_last_advance_at is the monotonic time that tick was
+        # noted (at the tick end, after the unpause — see
+        # _tick_watch_note_tick; never the collect time). A
+        # reload/rewind that moves the tick also resets it — a
+        # changed tick is an advancing tick).
+        # _tw_fired marks the current stagnation episode as
+        # already journaled, so the event fires once per episode
+        # and re-arms only when a tick completes. _tw_last_paused
+        # is the pause flag from the most recent successful read
+        # (None = never read — the check fails closed on it), and
+        # _tw_last_paused_at is when that read happened, so the
+        # event can say honestly whether its "unpaused" came from
+        # a live read or a stale cached value (a dead RPC leaves
+        # only the cache — see _tick_watch_check).
+        # _tw_save_in_flight is set around _quicksave_if_due's
+        # unpause window so a long save never reads as a hang.
+        # All three gates live here, not in the health handler:
+        # /v1/health must never make an RPC read (see the
+        # quicksave test in tests/test_daemon.py), so it reports
+        # this cached state.
+        self._tw_last_tick: Optional[int] = None
+        self._tw_last_advance_at: float = 0.0
+        self._tw_fired: bool = False
+        self._tw_last_paused: Optional[bool] = None
+        self._tw_last_paused_at: float = 0.0
+        self._tw_save_in_flight: bool = False
+        # H10: the fire decision is guarded so the watch thread
+        # and the planner loop's backstop check can never both
+        # fire one episode. The watch thread itself (started in
+        # start(), not __init__ — construction stays thread-free
+        # for the offline tests).
+        self._tw_lock = threading.Lock()
+        self._tick_watch_thread: Optional[threading.Thread] = None
         # Fortress history (docs/HISTORY.md): one season tracker per
         # daemon, the previous season's end stocks/population (the
         # next record's start values), and the last full collect
@@ -1273,6 +1327,13 @@ class Daemon:
             target=self._planner_loop, daemon=True,
             name="dfh-planner")
         self._planner_thread.start()
+        # H10: the tick-watch's own thread (see _tick_watch_loop)
+        # — the check must keep running when the planner tick is
+        # wedged, so it does not live on the planner thread.
+        self._tick_watch_thread = threading.Thread(
+            target=self._tick_watch_loop, daemon=True,
+            name="dfh-tick-watch")
+        self._tick_watch_thread.start()
 
     def serve_forever(self) -> None:
         """Serve HTTP until SIGTERM/SIGINT (foreground mode)."""
@@ -1444,6 +1505,16 @@ class Daemon:
                     "daemon_error",
                     f"planner tick failed: {exc}\n"
                     f"{traceback.format_exc()}")
+            # H10: the tick-watch runs after every tick attempt,
+            # success or failure — a hung game shows up as ticks
+            # that fail early (probe timeout, failed collect), so
+            # a check placed inside _planner_tick would never run
+            # for exactly the case it exists to catch. This is the
+            # backstop; the tick-watch thread is the primary path
+            # (a tick wedged mid-body starves this call — live
+            # 2026-12-03). The fire is guarded, so the two callers
+            # can never double-fire one episode.
+            self._tick_watch_check()
             if self._fort_ended:
                 # VG-43/LP-16: the loop ended with the fort — the
                 # planner thread exits instead of waking every
@@ -1452,6 +1523,169 @@ class Daemon:
                 # runs a clean shutdown.
                 break
             self._stop.wait(self.config.planner_interval)
+
+    # -- H10 tick-watch / hang detector (alert only) ----------------
+    def _tick_watch_note_tick(self, tick: Optional[int], *,
+                              now: Optional[float] = None) -> None:
+        """Record the game tick of a completed planner tick.
+
+        Called at the tick END, after the tick-end unpause, so the
+        timestamp is the last moment the game was left running at
+        this tick — never the collect time (the tick body runs
+        paused, and counting it would false-fire on a slow tick).
+        A tick that differs from the last one seen (forward, or
+        back after a reload/rewind) is an advancing tick: it
+        resets the stagnation clock and re-arms the detector for
+        the next episode. A tick equal to the last one, or an
+        unreadable tick (None), changes nothing. Never raises.
+        """
+        if tick is None or isinstance(tick, bool) \
+                or not isinstance(tick, int):
+            return
+        if tick == self._tw_last_tick:
+            return
+        self._tw_last_tick = tick
+        self._tw_last_advance_at = (time.monotonic()
+                                    if now is None else now)
+        self._tw_fired = False
+
+    def _tick_watch_check(self, *,
+                          now: Optional[float] = None) -> None:
+        """H10: fire one ``tick_stagnant`` event when the game tick
+        has not advanced for > ``TICK_STAGNANT_AFTER_S`` while the
+        gates hold (game unpaused, loop resumed, no save in
+        flight). Called by the tick-watch thread every
+        ``TICK_WATCH_INTERVAL_S`` and, as a backstop, once per
+        planner-loop iteration after the planner tick — so it
+        still runs when the tick itself failed early (focus probe
+        timeout, failed collect), which is exactly what a hung
+        game looks like from the daemon. The thread is the primary
+        path: a tick wedged mid-body starves the loop call (live
+        2026-12-03: 12+ min wedged in _derive_sites RPC retries,
+        no event despite 677 s stagnant), so the check must not
+        depend on the tick it watches.
+
+        The stagnation clock only runs while the gates hold: a
+        paused game, a paused loop, or a save in flight refreshes
+        the clock instead of counting toward it, so none of those
+        can ever fire the event. A pause flag that cannot be read
+        (dead RPC, lock held by another thread) falls back to the
+        last successful read, and to "do not fire" when no read
+        has ever succeeded. The pause read never blocks on the RPC
+        lock — it tries it, and on contention uses the cached
+        value. Never raises: a detector failure must not kill the
+        planner loop.
+        """
+        try:
+            now = time.monotonic() if now is None else now
+            if self._loop_paused:
+                # A paused loop is a deliberate hold, not a hang:
+                # the clock does not run while it lasts.
+                self._tw_last_advance_at = now
+                return
+            if self._tw_save_in_flight:
+                # A save freezes the tick legitimately; the clock
+                # does not run while one is in flight.
+                self._tw_last_advance_at = now
+                return
+            if self._tw_last_tick is None:
+                # No tick ever observed (startup, backfill, map
+                # load): nothing to compare against, never a stall.
+                return
+            paused = self._tw_last_paused
+            paused_live = False
+            if self.client is not None:
+                if self.lock.acquire(blocking=False):
+                    try:
+                        paused = get_paused(self.client)
+                        self._tw_last_paused = paused
+                        self._tw_last_paused_at = now
+                        paused_live = True
+                    except Exception:  # noqa: BLE001 - stale value
+                        pass
+                    finally:
+                        self.lock.release()
+            if paused is None:
+                # Pause state unknown: fail closed, never fire.
+                return
+            if paused:
+                # A paused game legitimately does not advance: the
+                # clock does not run while it lasts.
+                self._tw_last_advance_at = now
+                return
+            stagnant = now - self._tw_last_advance_at
+            if stagnant <= TICK_STAGNANT_AFTER_S:
+                return
+            if paused_live:
+                pause_note = "pause flag read live: unpaused"
+            else:
+                # Dead RPC / contended lock: the flag is the last
+                # known value, and the event says so — a dead RPC
+                # with no tick advancing is itself the hang signal,
+                # but the evidence must not overclaim a live read.
+                age = int(now - self._tw_last_paused_at)
+                pause_note = ("pause flag unreadable; last known "
+                              f"unpaused (read {age}s ago)")
+            with self._tw_lock:
+                if self._tw_fired:
+                    return
+                self._tw_fired = True
+            self.journal.log_event(
+                "tick_stagnant",
+                f"game tick {self._tw_last_tick} has not advanced "
+                f"for {int(stagnant)}s ({pause_note}; loop resumed, "
+                "no save in flight) — alert only: DF was NOT killed "
+                "and the game was NOT paused; a human decides (H10)",
+                tick=self._tw_last_tick)
+            print(f"dfh tick-watch: tick {self._tw_last_tick} "
+                  f"stagnant {int(stagnant)}s (alert only)",
+                  flush=True)
+        except Exception as exc:  # noqa: BLE001 - detector never kills loop
+            print(f"dfh tick-watch: check failed: {exc}", flush=True)
+
+    def tick_watch_status(self) -> dict[str, Any]:
+        """H10: the cached tick-watch state for ``/v1/health``.
+
+        Read-only and RPC-free by construction — the health
+        handler must never make an RPC read or block on the RPC
+        lock, so it reports this snapshot, not a fresh probe.
+        ``tick_stagnant`` is live state (stagnant right now under
+        the gates), not just "the event fired": it clears the
+        moment a tick completes, the game pauses, the loop pauses,
+        or a save starts. ``stagnant_seconds`` is None until the
+        first tick has been observed.
+        """
+        now = time.monotonic()
+        if self._tw_last_tick is None:
+            return {"tick_stagnant": False, "stagnant_seconds": None,
+                    "last_tick": None}
+        stagnant = now - self._tw_last_advance_at
+        currently = (
+            not self._loop_paused
+            and not self._tw_save_in_flight
+            and self._tw_last_paused is False
+            and stagnant > TICK_STAGNANT_AFTER_S)
+        return {"tick_stagnant": currently,
+                "stagnant_seconds": int(stagnant),
+                "last_tick": self._tw_last_tick}
+
+    def _tick_watch_loop(self, interval: float = TICK_WATCH_INTERVAL_S
+                         ) -> None:
+        """H10: the tick-watch's own thread.
+
+        The check must not depend on the planner tick it watches:
+        live 2026-12-03 a planner tick wedged in _derive_sites RPC
+        retries for 12+ min while the game was frozen, and the
+        planner-loop check never ran, so no event fired despite
+        677 s of stagnation by the health endpoint's own count.
+        This thread checks every ``interval`` whatever the planner
+        thread is doing (wedged tick, dead RPC, slow collect).
+        Never raises: the check itself never raises, and the loop
+        must not die on it.
+        """
+        while not self._stop.is_set():
+            self._tick_watch_check()
+            self._stop.wait(interval)
 
     def _dialog_prev_tick(self, focus: Any) -> Optional[int]:
         """The stored dialog-tick baseline for this focus, or None.
@@ -2161,6 +2395,24 @@ class Daemon:
                   f"errors={state.get('errors')}",
                   flush=True)
             return
+        # H10: capture the game tick of this completed collect —
+        # but do NOT note it yet. The note is timestamped at the
+        # tick END (after the unpause below): the timestamp is the
+        # last moment the game was left running at this tick. A
+        # collect-time stamp would count the (paused) tick body
+        # toward stagnation — tick 1 on scratch took 158 s paused,
+        # so it would have read 139 s stagnant on a healthy fort,
+        # and any tick slower than 10 min would false-fire. A tick
+        # that fails before the tail notes nothing, so the clock
+        # keeps running from the previous tick's end — exactly the
+        # stalled case.
+        _collect_tick: Optional[int] = None
+        try:
+            from .clock import absolute_tick_from_status
+            _collect_tick = absolute_tick_from_status(
+                state.get("status") or {})
+        except Exception:  # noqa: BLE001 - the watch is advisory
+            pass
         # LP-24: rewind check, tick half — the same check the
         # start half runs, from this tick's full collect. It runs
         # on every tick (idempotent, a no-op on a forward run)
@@ -2395,6 +2647,9 @@ class Daemon:
         # to _unpause_at_tick_end — the dismiss-pending path needs
         # the same unpause so a marked screen's removal lands).
         self._unpause_at_tick_end()
+        # H10: note the collect's tick now, at the tick end (see
+        # the capture above for why the timestamp lives here).
+        self._tick_watch_note_tick(_collect_tick)
 
     def _post_tick_sample(self, records: Any) -> None:
         """One poller pass after a planner tick, while the game is
@@ -5090,6 +5345,10 @@ class Daemon:
         saved = False
         new_backup = False
         sav_advanced = False
+        # H10: the save is in flight for the whole unpause window
+        # below — the tick-watch clock does not run while this is
+        # set, so a long save never reads as a hang.
+        self._tw_save_in_flight = True
         try:
             with self.lock:
                 set_paused(self.client, False)
@@ -5110,6 +5369,7 @@ class Daemon:
                         saved = True
                         break
         finally:
+            self._tw_save_in_flight = False
             try:
                 with self.lock:
                     set_paused(self.client, True)

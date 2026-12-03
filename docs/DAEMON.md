@@ -152,8 +152,10 @@ queueing → 30 s timeouts → stale replies).
    journalled with the reason.
 5. **Unpause at end of tick.** Actions re-pause the game after their
    waits; without this the fort sits paused for the whole interval.
-   A critical threat (hostile ≤5 tiles) returns early and holds the
-   game paused instead.
+   A critical threat (hostile ≤5 tiles) journals `threat_hold` and
+   the tick stays paused through decide, but it still decides and
+   still unpauses at the end of the tick — the hold never skips the
+   tail (the old early return froze S1 for ~1h on 2026-12-02).
 
 ## Pause guard (added 2026-11-26, after the drink-0 incident)
 

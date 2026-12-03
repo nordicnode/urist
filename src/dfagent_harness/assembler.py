@@ -1974,9 +1974,11 @@ def suggest(state: dict[str, Any],
             if live:
                 return (f"Suggested action: none for this — a "
                         f"hostile is near ({text}). The harness "
-                        f"holds the game paused if it comes "
-                        f"within 5 tiles of a citizen, and there "
-                        f"is no attack action in the catalog.")
+                        f"keeps the game paused while deciding "
+                        f"if it comes within 5 tiles of a "
+                        f"citizen, then lets the game run until "
+                        f"the next tick, and there is no attack "
+                        f"action in the catalog.")
             return (f"Suggested action: query unit {item['unit_id']} "
                     f"to see what it is and where it is going — "
                     f"{text}")

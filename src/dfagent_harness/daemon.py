@@ -934,6 +934,11 @@ class Daemon:
         # suppress each other. Reset when the game is back on a
         # playable screen (see _planner_tick).
         self._last_menu_stalled_focus: Optional[str] = None
+        # Threat hold (2026-12-02): consecutive held ticks in a
+        # row (hostile within 5 tiles of a citizen). Reset on
+        # a clear tick; carried in the threat_hold detail so a
+        # run of rows reads as one episode, not N mysteries.
+        self._threat_hold_streak: int = 0
         # VG-36c: per-tick autosave_request flag trace + save-dir
         # mtime watch (logging only). _vg36c_last_flag is None
         # until the first successful flag read (unknown, not
@@ -1391,12 +1396,14 @@ class Daemon:
         the exception still propagates to the loop's daemon_error
         log, exactly as the inline tail did.
 
-        Callers own the safety decision: the normal tail runs
-        after the threat hold, so reaching it there means it is
-        safe to run; the dismiss-pending caller unpauses without
-        a fresh threat read — as the old in-dismiss unpause did —
-        because the tick was skipped before the collect that
-        would have read one.
+        Callers own the safety decision: a held tick reaches
+        this tail too, by design (the threat hold journals and
+        decides, it never skips the tail — the 2026-12-02 S1
+        freeze was the old early return skipping it); the
+        dismiss-pending caller unpauses without a fresh threat
+        read — as the old in-dismiss unpause did — because the
+        tick was skipped before the collect that would have
+        read one.
 
         VG-46: the unpause passes ``send_space=False`` (VG-42
         shape). A force-pause textviewer is exactly where
@@ -1958,22 +1965,40 @@ class Daemon:
         # returned text is the model decider's prompt input (LLM
         # live play, step 2) — the decider never re-assembles.
         snapshot_text = self._record_snapshot(state)
-        # Threat hold: a critical threat pauses the game and the
-        # planner does nothing else until it moves away.
+        # Threat hold (2026-12-02, S1 freeze): a hostile within
+        # 5 tiles of a citizen journals threat_hold and the tick
+        # stays paused through decide — but the hold NEVER skips
+        # decide or the end-of-tick unpause. The old early return
+        # froze the game: paused, the hostile never moved away,
+        # the hold re-fired every tick (66 cycles, ~1h at tick
+        # 336780, no decisions since 673). The live unpause
+        # experiment proved the game recovers when it runs
+        # (hostiles 3 -> 72/60 tiles in one ~30s burst, decide
+        # resumed at 674). Decide-while-held is safe: the model
+        # thinks while paused, actions drive the clock in bursts
+        # exactly as on a normal tick, and the next tick
+        # re-evaluates the distance — so a held tick ends
+        # unpaused like any other tick, below.
         summary = state_summary(state)
         hostiles = summary["hostiles"]
+        held = False
         if hostiles:
             from .planner import _nearest_hostile_distance
             dist = _nearest_hostile_distance(summary)
             if dist is not None and dist <= 5:
+                held = True
+                self._threat_hold_streak += 1
                 with self.lock:
                     if not get_paused(self.client):
                         set_paused(self.client, True)
                 self.journal.log_event(
                     "threat_hold",
-                    f"hostile {dist} tiles from a citizen; game held "
-                    f"paused", tick=summary["tick"])
-                return
+                    f"hostile {dist} tiles from a citizen; held "
+                    f"paused through decide "
+                    f"(hold {self._threat_hold_streak} in a row)",
+                    tick=summary["tick"])
+        if not held:
+            self._threat_hold_streak = 0
         # The tick stays paused through decide and act (read safety):
         # _manager_present reads noble assignments and planner.tick
         # runs verified actions, and both must see the game paused.

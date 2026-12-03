@@ -647,7 +647,8 @@ class TestSuggestLive(unittest.TestCase):
                   "at_baseline": False}]
         out = suggest(_state(), items, live=True)
         self.assertNotIn("query unit", out)
-        self.assertIn("holds the game paused", out)
+        self.assertIn("keeps the game paused while deciding", out)
+        self.assertIn("lets the game run until the next tick", out)
         self.assertIn("no attack action", out)
 
     def test_live_low_drink_names_queue_job_with_still_id(self):

@@ -621,12 +621,26 @@ def _nearest_hostile_distance(summary: dict[str, Any]) -> Optional[int]:
     citizens = summary["citizen_list"]
     if not hostiles or not citizens:
         return None
+    # A non-list section never raises out of the hold read
+    # either (a malformed collect reads as "unknown", never
+    # as near or far) — see the non-dict guards below.
+    if not isinstance(hostiles, list) \
+            or not isinstance(citizens, list):
+        return None
     best: Optional[int] = None
     for h in hostiles:
+        # A malformed entry never raises out of the hold read:
+        # a non-dict hostile/citizen, or a pos that is not a
+        # 3-tuple, is skipped (the LP-21 fail-open shape — an
+        # unknown position is never read as near or far).
+        if not isinstance(h, dict):
+            continue
         hp = h.get("pos") or []
         if len(hp) != 3:
             continue
         for c in citizens:
+            if not isinstance(c, dict):
+                continue
             cp = c.get("pos") or []
             if len(cp) != 3:
                 continue
@@ -998,8 +1012,9 @@ def decide(state: dict[str, Any],
     # exactly what this section did before. The old inline
     # distance block is gone; _nearest_hostile_distance is still
     # used by the daemon's threat-hold in _planner_tick (it
-    # journals "threat_hold" and holds the game paused at dist
-    # <= 5). Note: the module's _chebyshev counts |dz| in the max,
+    # journals "threat_hold" at dist <= 5 and the tick still
+    # decides and unpauses at the end — the hold never skips
+    # the tail since the 2026-12-02 S1 freeze). Note: the module's _chebyshev counts |dz| in the max,
     # the planner's did not — so a hostile many z-levels away can
     # read "far" (no decision) where the old code said "near"
     # (watch). The critical tier cannot diverge: a critical hold

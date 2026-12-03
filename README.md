@@ -43,6 +43,24 @@ model decides every tick; a deterministic rule engine is the fallback
 that takes any tick the model fails. Goals are ordered survival first.
 The game pauses while the model thinks, then runs until the next tick.
 
+```
++----------------------------+
+| DF 0.47.05 + DFHack        |
++-------------+--------------+
+              ^
+              | DFHack RPC: game state out, actions in
+              v
++-------------+--------------+
+| Urist HTTP/MCP Daemon      |
++-------------+--------------+
+              ^
+              | HTTP: snapshot out, decisions in
+              v
++-------------+--------------+
+| LLM Driver / Rule Fallback |
++----------------------------+
+```
+
 The AI never touches the game directly. It has no vision and no
 keystrokes: everything goes through the harness API.
 

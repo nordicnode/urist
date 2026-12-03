@@ -3810,6 +3810,23 @@ class Daemon:
             self.journal.log_event("snapshot_error",
                                    f"assemble failed: {exc}")
             return None
+        # Section guard (assemble-section-guard): a section whose
+        # builder raised still assembled — as its unavailable
+        # line — and the failure rides the snapshot's
+        # section_errors. Journal each one as snapshot_error
+        # (the same shape as the whole-snapshot failure above),
+        # so a degrading section is visible in the journal, not
+        # silent. A journal failure here must not kill the tick
+        # the snapshot just saved: the snapshot stands either
+        # way.
+        try:
+            for _err in snap.get("section_errors") or []:
+                self.journal.log_event(
+                    "snapshot_error",
+                    f"assemble section {_err.get('section')} "
+                    f"failed: {_err.get('error')}")
+        except Exception:  # noqa: BLE001 - journaling never kills the tick
+            pass
         days = sample_daily_days(state, self.store)
         tick = (state.get("status") or {}).get("year_tick")
         # Diary (GOAL.md step 4): when new days are sampled, each

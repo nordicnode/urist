@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -3583,6 +3584,178 @@ class TestSuppressedSection(unittest.TestCase):
             snap["sections"]["stuck"])
         snap = assemble(_state(), stuck=[])
         self.assertNotIn("Suppressed", snap["sections"]["stuck"])
+
+
+class TestSectionGuard(unittest.TestCase):
+    """assemble() general section guard (assemble-section-guard
+    track, 2026-12-03): any section builder raising degrades
+    that section to its unavailable line — named as such, never
+    a silent empty section and never invented content — while
+    the rest of the snapshot still assembles. The jobs-hardening
+    track proved the gap: with a Still in the fort and low
+    drink, assemble() crashed in build_attention →
+    requirements_for_state → queued_count (TypeError) even
+    after _jobs was hardened; the events-hardening track noted
+    the events readers were hardened but assemble() itself was
+    not. This is the backstop: one section's raise degrades to
+    that section, never the tick. The failure rides the
+    snapshot's section_errors (the daemon journals each entry
+    as snapshot_error), and a degraded section keeps its
+    priority slot and cut order."""
+
+    # (section name, module attribute to break, display label).
+    BUILDERS = [
+        ("attention", "build_attention", "Attention"),
+        ("header", "_header", "Header"),
+        ("goals", "_goals", "Goals"),
+        ("status", "_status", "Status"),
+        ("stocks", "_stocks", "Stocks"),
+        ("kitchen", "_kitchen", "Kitchen"),
+        ("materials", "_materials", "Materials"),
+        ("units", "_units", "Units"),
+        ("entities", "_entities", "Entities"),
+        ("buildings", "_buildings", "Buildings"),
+        ("dig", "_dig", "Dig"),
+        ("jobs", "_jobs", "Jobs"),
+        ("stuck", "_stuck_jobs", "Stuck jobs"),
+        ("blocked", "_blocked", "Blocked"),
+        ("workqueue", "_work_queue", "Work queue"),
+        ("reports", "_reports", "Reports"),
+        ("areas", "_areas", "Areas"),
+        ("placement", "_placement", "Placement"),
+        ("trade", "_trade", "Trade"),
+        ("military", "_military", "Military"),
+        ("levers", "_levers", "Levers"),
+        ("events", "_events", "Events"),
+        ("history", "_history", "History"),
+    ]
+
+    def test_raising_builder_degrades_only_that_section(self):
+        healthy = assemble(_state())
+        self.assertEqual(healthy["section_errors"], [])
+        for name, target, display in self.BUILDERS:
+            with self.subTest(section=name):
+                with mock.patch.object(
+                        assembler, target,
+                        side_effect=RuntimeError("boom")):
+                    snap = assemble(_state())
+                self.assertEqual(
+                    snap["sections"][name],
+                    f"{display}: unavailable (section failed to "
+                    f"render: RuntimeError: boom).")
+                self.assertEqual(
+                    snap["section_errors"],
+                    [{"section": name,
+                      "error": "RuntimeError: boom"}])
+                # Every other section is byte-identical to the
+                # healthy snapshot: the guard changes nothing
+                # but the degraded section. (The suggestion rides
+                # the attention items, but suggest() falls back
+                # to the same state-derived no-still default when
+                # attention is blind, so it is identical too.)
+                for other, text in healthy["sections"].items():
+                    if other == name:
+                        continue
+                    self.assertEqual(snap["sections"][other], text)
+                # The degraded section keeps its priority slot:
+                # the section order is unchanged.
+                self.assertEqual(list(snap["sections"]),
+                                 list(healthy["sections"]))
+
+    def test_raising_suggest_degrades_to_no_suggestion(self):
+        healthy = assemble(_state())
+        self.assertIn("suggestion", healthy["sections"])
+        with mock.patch.object(
+                assembler, "suggest",
+                side_effect=RuntimeError("boom")):
+            snap = assemble(_state())
+        self.assertIsNone(snap["suggestion"])
+        self.assertNotIn("suggestion", snap["sections"])
+        self.assertEqual(
+            snap["section_errors"],
+            [{"section": "suggestion",
+              "error": "RuntimeError: boom"}])
+        for other, text in healthy["sections"].items():
+            if other == "suggestion":
+                continue
+            self.assertEqual(snap["sections"][other], text)
+
+    def test_malformed_collect_degrades_sections_not_snapshot(self):
+        # No mocks: a buildings list the collect never produces
+        # (an int, not a list) breaks every builder that reads
+        # it — materials, buildings, jobs, and the suggestion
+        # (which checks for a Still) — and the snapshot still
+        # assembles with those four unavailable and the rest
+        # intact.
+        snap = assemble(_state(buildings={"list": 5}))
+        self.assertEqual(
+            {e["section"] for e in snap["section_errors"]},
+            {"materials", "buildings", "jobs", "suggestion"})
+        for name, display in (("materials", "Materials"),
+                              ("buildings", "Buildings"),
+                              ("jobs", "Jobs")):
+            self.assertEqual(
+                snap["sections"][name],
+                f"{display}: unavailable (section failed to "
+                f"render: TypeError: 'int' object is not "
+                f"iterable).")
+        self.assertIsNone(snap["suggestion"])
+        self.assertIn("Stocks: drink 9",
+                      snap["sections"]["stocks"])
+        self.assertIn("Attention (most urgent first):",
+                      snap["sections"]["attention"])
+
+    def test_malformed_citizens_degrades_three_sections(self):
+        # The same shape, on the other side: a citizens value
+        # that is not a list breaks the attention, status, and
+        # units builders — all three iterate it — and the
+        # snapshot still assembles.
+        snap = assemble(_state(units={"citizens": 5,
+                                      "hostiles": []}))
+        self.assertEqual(
+            {e["section"] for e in snap["section_errors"]},
+            {"attention", "status", "units"})
+        self.assertIn("Stocks: drink 9",
+                      snap["sections"]["stocks"])
+        self.assertIn("Jobs: 2 active",
+                      snap["sections"]["jobs"])
+
+    def test_cut_falls_back_to_first_line_when_compaction_raises(self):
+        # A builder that raises only under the token cap — the
+        # cut re-renders the section, so the guard must cover
+        # the cut too, or the snapshot dies in fit() after every
+        # section built fine. A tiny accountant forces cuts.
+        healthy = assemble(_state())
+        reports_first = healthy["sections"]["reports"].split(
+            "\n")[0]
+        with mock.patch.object(
+                assembler, "_reports_trimmed",
+                side_effect=RuntimeError("boom")):
+            snap = assemble(
+                _state(),
+                accountant=TokenAccountant(target=100))
+        self.assertEqual(snap["sections"]["reports"], reports_first)
+        self.assertEqual(snap["section_errors"], [])
+        self.assertTrue(any(c.startswith("compacted reports")
+                            for c in snap["cuts"]))
+
+    def test_cut_of_degraded_section_falls_back_to_unavailable(self):
+        # The degraded section's cut re-invokes its builder —
+        # which raises again — so the cut must fall back to the
+        # unavailable line itself, never raise out of fit().
+        with mock.patch.object(
+                assembler, "_stocks",
+                side_effect=RuntimeError("boom")):
+            snap = assemble(
+                _state(),
+                accountant=TokenAccountant(target=100))
+        self.assertEqual(
+            snap["sections"]["stocks"],
+            "Stocks: unavailable (section failed to render: "
+            "RuntimeError: boom).")
+        self.assertEqual(
+            snap["section_errors"],
+            [{"section": "stocks", "error": "RuntimeError: boom"}])
 
 
 if __name__ == "__main__":

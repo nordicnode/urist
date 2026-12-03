@@ -41,7 +41,7 @@ a burn rate from a single snapshot.
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .attention import build_attention
 from .clock import (absolute_tick_from_state,
@@ -242,6 +242,68 @@ def _section(name: str, text: str, short: str,
              priority: int, cut=None) -> dict[str, Any]:
     return {"name": name, "text": text, "short": short,
             "priority": priority, "cut": cut}
+
+
+# Display names for the degraded ("unavailable") rendering of a
+# section whose builder raised: the name the model sees before
+# the colon. Each matches the section's natural first line
+# ("Stocks:", "Jobs:", "Work queue:", "Stuck jobs:", ...) or,
+# where a section has no natural label, its section name.
+_SECTION_DISPLAY = {
+    "header": "Header",
+    "attention": "Attention",
+    "goals": "Goals",
+    "status": "Status",
+    "stocks": "Stocks",
+    "kitchen": "Kitchen",
+    "materials": "Materials",
+    "units": "Units",
+    "entities": "Entities",
+    "buildings": "Buildings",
+    "dig": "Dig",
+    "jobs": "Jobs",
+    "stuck": "Stuck jobs",
+    "blocked": "Blocked",
+    "workqueue": "Work queue",
+    "reports": "Reports",
+    "areas": "Areas",
+    "placement": "Placement",
+    "trade": "Trade",
+    "military": "Military",
+    "levers": "Levers",
+    "events": "Events",
+    "history": "History",
+}
+
+
+def _unavailable_line(display: str, exc: Exception
+                      ) -> tuple[str, str]:
+    """The degraded rendering for a section whose builder raised:
+    named as unavailable, never a silent empty section and never
+    invented content — the same "<Name>: unavailable (<reason>)."
+    shape the per-section paths already return (Stocks, Jobs,
+    Kitchen, Trade, ...). The exception is named so the model
+    can see why the section is blind; the message is capped so
+    one long repr cannot drown the snapshot. The full
+    "Type: message" goes to section_errors (journalled by the
+    daemon as snapshot_error)."""
+    detail = f"{type(exc).__name__}: {exc}"
+    return (f"{display}: unavailable (section failed to render: "
+            f"{detail[:200]}).", "unavailable")
+
+
+def _cut_or_first(build: Callable[[], str], text: str) -> str:
+    """A section's cut fallback: try the compact re-render; on a
+    raise, fall back to the built text's first line (the
+    unavailable line when the section degraded) — a cut must
+    never raise out of the token accounting. The failure is not
+    recorded in section_errors: the section itself rendered, so
+    there is nothing degraded to journal; only its compaction
+    fell back to the first line."""
+    try:
+        return build()
+    except Exception:  # noqa: BLE001 - the cut is a compaction, never fatal
+        return text.split("\n")[0]
 
 
 def _header(state: dict[str, Any]) -> tuple[str, str]:
@@ -3174,7 +3236,20 @@ def assemble(state: dict[str, Any],
     one-liner), enforces the token cap with the cut order, and
     stores each section's full text as the next baseline. Returns
     {"text", "sections", "tokens", "wire_tokens", "tick", "cuts",
-    "suggestion", "cost"}.
+    "suggestion", "cost", "section_errors"}.
+
+    A section builder raising degrades that section to its
+    unavailable line (named as such — the model is told it
+    cannot see the section, never a silent empty section and
+    never invented content), and the rest of the snapshot still
+    assembles; the failure is recorded in "section_errors"
+    ([{"section", "error"}] — the daemon journals each entry
+    as snapshot_error). The guard wraps ONLY the section
+    builders (and the suggestion, which is a section): the
+    assemble call itself, the diffing, and the token
+    accounting stay outside, so a raise there still fails
+    loud. A degraded section keeps its priority slot and cut
+    order.
 
     ``trading`` is the daemon's trading cache (buy list, sell
     list, caravan, broker — see daemon._compute_trading), or None
@@ -3271,6 +3346,30 @@ def assemble(state: dict[str, Any],
     # guard), never a crash.
     abs_tick = absolute_tick_from_status(status)
 
+    # Per-section guard (assemble-section-guard): one section
+    # builder raising degrades that section to its unavailable
+    # line, never the tick. Every degradation is recorded in
+    # section_errors (returned with the snapshot; the daemon
+    # journals each entry as snapshot_error), so a blind
+    # section is visible, not silent. A degraded section keeps
+    # its priority slot and its cut order: the cut lambdas
+    # below fall back to the built text's first line (the
+    # unavailable line) when the compact re-render raises.
+    section_errors: list[dict[str, str]] = []
+
+    def _note(name: str, exc: Exception) -> None:
+        section_errors.append(
+            {"section": name,
+             "error": f"{type(exc).__name__}: {exc}"})
+
+    def _guard(name: str, build: Callable[[], tuple[str, str]]
+               ) -> tuple[str, str]:
+        try:
+            return build()
+        except Exception as exc:  # noqa: BLE001 - the guard IS the backstop
+            _note(name, exc)
+            return _unavailable_line(_SECTION_DISPLAY[name], exc)
+
     # The attention items are computed once and shared by the
     # attention section and the suggestion. Always built — the
     # threats + stocks checks need no detector; only the arrivals
@@ -3278,36 +3377,59 @@ def assemble(state: dict[str, Any],
     # dict (same numbers the planner's trend rules see) and the
     # ghost list ride the same call, so the trend/distress/ghost
     # items agree with the trend decisions.
-    att_items = build_attention(
-        state, detector, surface_z=surface_z, loops=loops,
-        trends=trends_dict(store, abs_tick, state.get("stocks")),
-        ghosts=ghosts)
-    att_text, att_short = _attention_items(att_items)
-    header_text, header_short = _header(state)
-    goals_text, goals_short = _goals(goals)
-    status_text, status_short = _status(state)
-    stocks_text, stocks_short = _stocks(state, store, abs_tick)
-    kitchen_text, kitchen_short = _kitchen(state)
-    materials_text, materials_short = _materials(state)
-    units_text, units_short = _units(state)
-    entities_text, entities_short = _entities(state)
-    buildings_text, buildings_short = _buildings(state)
+    # A raise here degrades the Attention section: the items are
+    # [] on that path, never a stale or partial list, so the
+    # suggestion falls back to its state-derived defaults
+    # instead of one built on half-seen items.
+    try:
+        att_items = build_attention(
+            state, detector, surface_z=surface_z, loops=loops,
+            trends=trends_dict(store, abs_tick, state.get("stocks")),
+            ghosts=ghosts)
+        att_text, att_short = _attention_items(att_items)
+    except Exception as exc:  # noqa: BLE001 - attention degrades, never kills
+        _note("attention", exc)
+        att_items = []
+        att_text, att_short = _unavailable_line("Attention", exc)
+    header_text, header_short = _guard("header",
+                                       lambda: _header(state))
+    goals_text, goals_short = _guard("goals",
+                                     lambda: _goals(goals))
+    status_text, status_short = _guard("status",
+                                       lambda: _status(state))
+    stocks_text, stocks_short = _guard(
+        "stocks", lambda: _stocks(state, store, abs_tick))
+    kitchen_text, kitchen_short = _guard("kitchen",
+                                         lambda: _kitchen(state))
+    materials_text, materials_short = _guard(
+        "materials", lambda: _materials(state))
+    units_text, units_short = _guard("units",
+                                     lambda: _units(state))
+    entities_text, entities_short = _guard(
+        "entities", lambda: _entities(state))
+    buildings_text, buildings_short = _guard(
+        "buildings", lambda: _buildings(state))
     # Job ages once, shared by the Jobs section and the M1
     # loop-pattern futility check (both read the same
     # first-seen ages from the same collect — one call, never
     # two different ages for one tick).
     ages = _job_ages(state, store, abs_tick)
-    jobs_text, jobs_short = _jobs(
-        state, job_ages=ages,
-        store=store, accounting_consume=accounting_consume)
+    jobs_text, jobs_short = _guard(
+        "jobs",
+        lambda: _jobs(state, job_ages=ages, store=store,
+                      accounting_consume=accounting_consume))
     # Throughput step E: the pending-work queue — the deferred
     # decisions from the daemon's own decide() output (the
     # previous tick's, since this snapshot is assembled before
     # planner.tick runs, the same convention as History).
-    work_queue_text, work_queue_short = _work_queue(deferred)
-    reports_text, reports_short = _reports(state)
-    areas_text, areas_short = _areas(areas, survey)
-    events_text, events_short = _events(events)
+    work_queue_text, work_queue_short = _guard(
+        "workqueue", lambda: _work_queue(deferred))
+    reports_text, reports_short = _guard("reports",
+                                         lambda: _reports(state))
+    areas_text, areas_short = _guard(
+        "areas", lambda: _areas(areas, survey))
+    events_text, events_short = _guard("events",
+                                       lambda: _events(events))
     # M1 futility half: the count-only patterns are gated on
     # the live jobs + ages from this same collect before they
     # reach History — a draining queue renders no line.
@@ -3317,26 +3439,39 @@ def assemble(state: dict[str, Any],
     # tick renders nothing. The buildings list rides the
     # REJECTED lines so a wrong-building why can name the
     # correct id (the S1 shape: the only FarmPlot is #10).
-    _latest_rows = ([d for d in decisions
-                     if isinstance(d, dict)] if decisions else [])
-    _prev_tick = (_latest_rows[-1].get("tick")
-                  if _latest_rows else None)
-    _rejected = recent_rejected_actions(model_events, _prev_tick)
-    _fallback = previous_tick_fallback(decisions, model_events)
-    _bldg_state = (state.get("buildings")
-                   if isinstance(state, dict) else None)
-    _bldg_list = (_bldg_state.get("list")
-                  if isinstance(_bldg_state, dict) else None)
-    history_text, history_short = _history(
-        decisions, _futile_loop_patterns(patterns, state, ages),
-        gather_box, rejected=_rejected, fallback=_fallback,
-        buildings=_bldg_list)
+    # A malformed decisions value cannot raise here: a bad
+    # anchor degrades to None (no tick-matched lines), and
+    # the History build below — guarded — degrades the
+    # section instead of the snapshot.
+    try:
+        _latest_rows = ([d for d in decisions
+                         if isinstance(d, dict)] if decisions else [])
+        _prev_tick = (_latest_rows[-1].get("tick")
+                      if _latest_rows else None)
+    except Exception:  # noqa: BLE001 - no anchor, no tick-matched lines
+        _prev_tick = None
+
+    def _build_history() -> tuple[str, str]:
+        _rejected = recent_rejected_actions(model_events, _prev_tick)
+        _fallback = previous_tick_fallback(decisions, model_events)
+        _bldg_state = (state.get("buildings")
+                       if isinstance(state, dict) else None)
+        _bldg_list = (_bldg_state.get("list")
+                      if isinstance(_bldg_state, dict) else None)
+        return _history(
+            decisions,
+            _futile_loop_patterns(patterns, state, ages),
+            gather_box, rejected=_rejected, fallback=_fallback,
+            buildings=_bldg_list)
+
+    history_text, history_short = _guard("history", _build_history)
     # Placement (verified free + reachable sites, compact): a few
     # named options per kind with what makes each one good — not a
     # dump of every free tile. The full detail lives behind
     # GET /v1/sites. The section is diffed like the others, so an
     # unchanged placement renders as a one-liner.
-    placement_text, placement_short = _placement(placement)
+    placement_text, placement_short = _guard(
+        "placement", lambda: _placement(placement))
 
     # Military (readiness / threat / wounded, MILITARY.md §15.1).
     # Readiness is None until the phase-2 observation lands, so
@@ -3344,13 +3479,15 @@ def assemble(state: dict[str, Any],
     # section is capped by construction (3 squads, 1 threat clause,
     # 1 exception line) and must not grow with population, hostile
     # count, or stockpile size.
-    military_text, military_short = _military(state)
+    military_text, military_short = _guard(
+        "military", lambda: _military(state))
 
     # Levers (LEVER-1 wiring): one line per lever, capped at 5
     # by levers.lever_snapshot_lines — which way each stands,
     # what each controls, whether a pull is pending. A fort with
     # no levers renders as none, never a guessed state.
-    levers_text, levers_short = _levers(state)
+    levers_text, levers_short = _guard("levers",
+                                       lambda: _levers(state))
 
     # Trade (depot / caravan / broker; top 3 buy items; sell
     # readiness). The daemon feeds its trading cache (buy list,
@@ -3358,7 +3495,8 @@ def assemble(state: dict[str, Any],
     # trading.trade_snapshot_lines and never grows with population,
     # buy-list size, or trade-stockpile size. A None cache (before
     # the first compute) renders as uncomputed, never as no depot.
-    trade_text, trade_short = _trade(state, trading)
+    trade_text, trade_short = _guard(
+        "trade", lambda: _trade(state, trading))
 
     # The dig site (decider information, 2026-12-02): the
     # daemon's derived site, or "no derived dig site" when
@@ -3369,9 +3507,15 @@ def assemble(state: dict[str, Any],
     # a one-line note names the derived site — the Dig
     # section already shows what WILL happen, the note says
     # the model's proposal was replaced, and why.
-    dig_text, dig_short = _dig(dig_site)
-    _dig_rewrite = previous_tick_dig_rewrite(model_events,
-                                             _prev_tick)
+    dig_text, dig_short = _guard("dig", lambda: _dig(dig_site))
+    # The rewrite note is advisory: a raise in the lookup
+    # drops the note, never the Dig section (the section
+    # itself rendered — the note is one line on it).
+    try:
+        _dig_rewrite = previous_tick_dig_rewrite(model_events,
+                                                 _prev_tick)
+    except Exception:  # noqa: BLE001 - no note, never a dead tick
+        _dig_rewrite = None
     if _dig_rewrite is not None:
         _rewrite_line = _dig_rewrite_line(_dig_rewrite)
         if _rewrite_line:
@@ -3379,21 +3523,29 @@ def assemble(state: dict[str, Any],
 
     # The backoff (decider-queued-backoff, 2026-12-02): the
     # goals in their 180s backoff, or "nothing in backoff".
-    blocked_text, blocked_short = _blocked(blocked, state)
+    blocked_text, blocked_short = _guard(
+        "blocked", lambda: _blocked(blocked, state))
 
     # The stuck jobs (stuck-job visibility, 2026-12-02): the
     # diagnoser's currently-stuck jobs, or "none" when nothing
     # is stuck. Part (b) v1: the daemon's suppression registry
     # rides the same section as the Suppressed line.
-    stuck_text, stuck_short = _stuck_jobs(stuck, state,
-                                          suppressed=suppressed)
+    stuck_text, stuck_short = _guard(
+        "stuck",
+        lambda: _stuck_jobs(stuck, state, suppressed=suppressed))
 
     # The suggestion comes from the top attention item. The sites
     # (probe-verified free workshop sites, derived by the daemon)
     # give it a concrete build coordinate when it recommends a
     # still — without one the model stalls ("the observation gives
-    # no free ground coordinates", M1 run #6).
-    suggestion = suggest(state, att_items, sites=sites, live=live)
+    # no free ground coordinates", M1 run #6). A raise here
+    # degrades to no suggestion (the Attention section above
+    # still shows the urgent items), never a dead tick.
+    try:
+        suggestion = suggest(state, att_items, sites=sites, live=live)
+    except Exception as exc:  # noqa: BLE001 - no suggestion, never a dead tick
+        _note("suggestion", exc)
+        suggestion = None
 
     sections = [
         _section("header", header_text, header_short, 99),
@@ -3402,22 +3554,31 @@ def assemble(state: dict[str, Any],
                  cut=lambda: ""),
         _section("status", status_text, status_short, 99),
         _section("stocks", stocks_text, stocks_short, 70,
-                 cut=lambda: _stocks(state, None, tick)[0].split(
-                     "\n")[0]),
+                 cut=lambda: _cut_or_first(
+                     lambda: _stocks(state, None, tick)[0].split(
+                         "\n")[0],
+                     stocks_text)),
         _section("kitchen", kitchen_text, kitchen_short, 65,
                  cut=lambda: kitchen_text.split("\n")[0]),
         _section("materials", materials_text, materials_short, 65,
                  cut=lambda: ""),
         _section("units", units_text, units_short, 60,
-                 cut=lambda: _units_compact(state)),
+                 cut=lambda: _cut_or_first(
+                     lambda: _units_compact(state), units_text)),
         _section("entities", entities_text, entities_short, 65,
-                 cut=lambda: _entities_compact(state)),
+                 cut=lambda: _cut_or_first(
+                     lambda: _entities_compact(state),
+                     entities_text)),
         _section("buildings", buildings_text, buildings_short, 50,
-                 cut=lambda: _buildings(state)[0].split("\n")[0]),
+                 cut=lambda: _cut_or_first(
+                     lambda: _buildings(state)[0].split("\n")[0],
+                     buildings_text)),
         _section("dig", dig_text, dig_short, 50,
                  cut=lambda: dig_text.split("\n")[0]),
         _section("jobs", jobs_text, jobs_short, 55,
-                 cut=lambda: _jobs(state)[0].split("\n")[0]),
+                 cut=lambda: _cut_or_first(
+                     lambda: _jobs(state)[0].split("\n")[0],
+                     jobs_text)),
         _section("stuck", stuck_text, stuck_short, 60,
                  cut=lambda: stuck_text.split("\n")[0]),
         _section("blocked", blocked_text, blocked_short, 85,
@@ -3425,9 +3586,12 @@ def assemble(state: dict[str, Any],
         _section("workqueue", work_queue_text, work_queue_short, 50,
                  cut=lambda: work_queue_text.split("\n")[0]),
         _section("reports", reports_text, reports_short, 40,
-                 cut=lambda: _reports_trimmed(state)),
+                 cut=lambda: _cut_or_first(
+                     lambda: _reports_trimmed(state), reports_text)),
         _section("areas", areas_text, areas_short, 45,
-                 cut=lambda: _areas_compact(areas, survey)),
+                 cut=lambda: _cut_or_first(
+                     lambda: _areas_compact(areas, survey),
+                     areas_text)),
         _section("placement", placement_text, placement_short, 55,
                  cut=lambda: ""),
         _section("trade", trade_text, trade_short, 55,
@@ -3445,7 +3609,9 @@ def assemble(state: dict[str, Any],
         # so the failure memory survives under pressure. The
         # cut order and History's priority are unchanged.
         _section("history", history_text, history_short, 30,
-                 cut=lambda: _history_short_form(decisions)),
+                 cut=lambda: _cut_or_first(
+                     lambda: _history_short_form(decisions),
+                     history_text)),
     ]
 
     # Diffing: an unchanged section renders as a one-liner. The
@@ -3490,6 +3656,7 @@ def assemble(state: dict[str, Any],
         "date": (status.get("date") or "unknown date"),
         "cuts": cuts,
         "suggestion": suggestion,
+        "section_errors": section_errors,
         "cost": {"tokens": tokens,
                  "wire_tokens": acct.wire_count(text),
                  "ms": 0},

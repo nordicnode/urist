@@ -255,6 +255,19 @@ class TestParseFortName(unittest.TestCase):
         self.assertEqual(m1_driver.parse_fort_name(snap),
                          "Erushtathtat")
 
+    def test_live_s2_name_round_trips(self):
+        # The live S2 fort is "Mörulethad" (the game renders it
+        # so — see the header-spelling test in test_diary.py).
+        # The parse must carry the ö and the middle 'e'
+        # through untouched, full header and diffed alike.
+        full = {
+            "text": "Mörulethad, 334-02-18 (tick 54557) "
+            "paused: True focus: dwarfmode/Default."
+        }
+        self.assertEqual(m1_driver.parse_fort_name(full), "Mörulethad")
+        diffed = {"text": "header: unchanged (Mörulethad, 334-02-18)."}
+        self.assertEqual(m1_driver.parse_fort_name(diffed), "Mörulethad")
+
     def test_missing(self):
         self.assertEqual(m1_driver.parse_fort_name({}), "")
         self.assertEqual(m1_driver.parse_fort_name(None), "")

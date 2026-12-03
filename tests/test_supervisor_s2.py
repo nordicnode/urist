@@ -2,7 +2,7 @@
 
 After three VM replacements in one day, each costing ~10k game
 ticks plus a manual recovery, the supervisor stack was repointed
-from the retired region2 fort to the live S2 fort (Mörulthad):
+from the retired region2 fort to the live S2 fort (Mörulethad):
 the stack must bring up exactly the live S2 configuration after
 a replacement — Xvfb :99, DF loading gen2-region7-00332-01-15
 --exact, daemon on 8766 / RPC 5000 with the scratch-s2 state

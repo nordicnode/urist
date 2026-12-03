@@ -520,6 +520,56 @@ def ledger_stocks(body: str) -> tuple[dict[str, Any], dict[str, Any]]:
 # Daily summary: the recorded facts for one in-game day.
 # ----------------------------------------------------------------------
 
+def _threat_hold_streak(detail: Any) -> Optional[int]:
+    """The hold-cycle number from a threat_hold detail
+    ("(hold N in a row)"), or None when the detail carries none
+    (rows journaled before the streak was added, or malformed)."""
+    if not isinstance(detail, str):
+        return None
+    m = re.search(r"\(hold (\d+) in a row\)", detail)
+    return int(m.group(1)) if m else None
+
+
+def _count_threat_episodes(events: list[dict[str, Any]]) -> int:
+    """Distinct threat episodes in a chronological event list.
+
+    The daemon journals one threat_hold row per hold cycle, so
+    counting rows would call one hostile dozens of threats
+    (live 2026-12-02: 66 cycles at tick 336780 for a single
+    hostile 3 tiles away; the VM journal holds 3 rows at ticks
+    231611-231622 for one hold). A hold episode is the run of
+    threat_hold cycles for one hold: the first cycle counts,
+    the rest do not. A hostile_spawn / invasion opens its own
+    episode, and a hold that follows it is part of the same
+    approach, not a second threat. A hold whose streak
+    restarts at 1 after an earlier hold run is a new hold, so
+    it counts again. Rows without a streak (journaled before
+    the streak was added) count only when the previous threat
+    row was not a threat_hold.
+    """
+    threats = 0
+    prev_kind: Optional[str] = None
+    for ev in events:
+        kind = ev.get("kind")
+        if kind in ("hostile_spawn", "invasion"):
+            threats += 1
+            prev_kind = kind
+        elif kind == "threat_hold":
+            streak = _threat_hold_streak(ev.get("detail"))
+            if prev_kind == "threat_hold":
+                # Same hold run unless the streak restarted.
+                if streak == 1:
+                    threats += 1
+            elif prev_kind in ("hostile_spawn", "invasion"):
+                # The hold is the approach of the hostile that
+                # just spawned — same episode.
+                pass
+            else:
+                threats += 1
+            prev_kind = "threat_hold"
+    return threats
+
+
 def build_daily_summary(store: Any, journal: Any,
                         day_start_tick: int,
                         fort_name: str = "",
@@ -616,12 +666,13 @@ def build_daily_summary(store: Any, journal: Any,
             "kind": ev.get("kind"), "detail": ev.get("detail")})
         if ev.get("kind") in ("citizen_new", "new_arrival"):
             summary["arrivals"] += 1
-        if ev.get("kind") in ("threat_hold", "hostile_spawn",
-                              "invasion"):
-            summary["threats"] += 1
     # Chronological order (the Journal returns newest-first).
     summary["decisions"].reverse()
     summary["events"].reverse()
+    # Threats count as episodes, not journal rows (see
+    # _count_threat_episodes): one hold is one threat, however
+    # many cycles the daemon journaled for it.
+    summary["threats"] = _count_threat_episodes(summary["events"])
     # Diary boundary: diagnostics become observations, repeated
     # identical decisions collapse to one story beat. The distress
     # pairs are kept structured alongside the observation sentence

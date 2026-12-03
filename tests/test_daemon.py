@@ -2805,6 +2805,115 @@ class GatherBoxTests(unittest.TestCase):
             self._close(daemon)
 
 
+class TaskGatherSurfaceTests(unittest.TestCase):
+    """task:gather derives its surface level from the live state
+    (never the hardcoded 175, never min-citizen-z). The fixture
+    fort is Udibendok-shaped (live VG-53, 2026-12-01): 7
+    buildings dug in at z49, 5 on the surface at z50, areas
+    surface_z 50 — so a hardcoded 175 would probe solid rock
+    and a miner's z would probe the wrong level."""
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+        daemon.client = mock.Mock()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _areas(self, surface_z=50):
+        return {"surface_z": surface_z,
+                "areas": [{"kind": "surface",
+                           "bbox": {"x0": 0, "y0": 0,
+                                    "x1": 192, "y1": 192}}]}
+
+    def _state(self, citizens):
+        buildings = ([{"center": [40 + i, 40, 49]}
+                      for i in range(7)]
+                     + [{"center": [40 + i, 50, 50]}
+                        for i in range(5)])
+        return {"units": {"citizens": citizens},
+                "buildings": {"list": buildings}}
+
+    def _run_gather(self, daemon, state):
+        """Run task:gather with the game stubbed. Returns
+        (result, probe_calls, act_calls)."""
+        calls = {"probe": [], "act": []}
+
+        def _probe(client, name, params):
+            calls["probe"].append(params)
+            z = params["z0"]
+            return {"ok": True,
+                    "plants": [{"pos": [100, 100, z],
+                                "des": [100, 100, z]}]}
+
+        def _fake_act(client, action_name, **kw):
+            calls["act"].append((action_name, kw))
+            return actions.ActionResult(
+                ok=True, action=action_name, before={}, after={},
+                reason=f"{action_name} done")
+
+        with mock.patch("dfagent_harness.daemon.observe.collect",
+                        return_value=state), \
+            mock.patch("dfagent_harness.daemon.act",
+                       side_effect=_fake_act), \
+            mock.patch("dfagent_harness.read_safety.paused_read",
+                       side_effect=lambda client, fn: fn()), \
+            mock.patch("dfagent_harness.actions._run_helper",
+                       side_effect=_probe):
+            return daemon.run_task("gather"), calls
+
+    def test_no_citizens_probes_the_derived_surface(self):
+        # No citizens at all: the old code fell back to a
+        # hardcoded 175 and found nothing. The derived level
+        # (buildings + areas, z50) must win.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = \
+                self._areas()
+            result, calls = self._run_gather(
+                daemon, self._state([]))
+            self.assertTrue(result["ok"])
+            self.assertEqual(calls["probe"][0]["z0"], 50)
+            self.assertEqual(result["box"],
+                             [95, 95, 50, 105, 105, 50])
+            self._close(daemon)
+
+    def test_miner_below_ground_does_not_drag_the_probe_down(self):
+        # A miner at z45 must not drag the probe to z45 while
+        # the buildings say the surface is z50 (LP-10's lesson:
+        # min-citizen-z pinned 170 while the fort lived at 175).
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = \
+                self._areas()
+            state = self._state([{"pos": [60, 60, 45]},
+                                 {"pos": [97, 97, 50]}])
+            result, calls = self._run_gather(daemon, state)
+            self.assertTrue(result["ok"])
+            self.assertEqual(calls["probe"][0]["z0"], 50)
+            self.assertEqual(result["box"],
+                             [95, 95, 50, 105, 105, 50])
+            self._close(daemon)
+
+    def test_nothing_derivable_fails_honestly(self):
+        # No buildings, no areas cache, no citizens: no level
+        # can be derived, so the task fails naming that instead
+        # of probing a guessed level.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = {"units": {"citizens": []},
+                     "buildings": {"list": []}}
+            result, calls = self._run_gather(daemon, state)
+            self.assertFalse(result["ok"])
+            self.assertIn("surface level", result["reason"])
+            self.assertEqual(calls["probe"], [])
+            self._close(daemon)
+
+
 class GatherBoxDiagTests(unittest.TestCase):
     """The gather_box_diag journal row (VG-53 limitation 1): one
     row per _derive_gather_box call carrying the candidate levels,

@@ -74,10 +74,10 @@ intervention. That last part is the goal, and it is not done yet.
 ## Status
 
 The model plays a live fort: it decides every tick; the rule engine is
-only the fallback. The live model is DeepSeek V4 Flash through
+only the fallback. The live model is GLM 5.3 Flash through
 FreeInference, falling back to Free Pi DeepSeek V4.1 Flash.
 
-The live fort is S2, Mörulthad, an aquifer site in year 332: seven
+The live fort is S2, Mörulthad, an aquifer site in year 334: two dozen
 dwarves, a still built on the first day. S1 fell in year 1053: a human
 invasion and the reanimated dead killed all 20 of its dwarves. Its
 replacement, S3, fell the same day in year 677: the dead rose as

@@ -396,9 +396,19 @@ class TestCost(unittest.TestCase):
             (6000 * 0.44 + 4000 * 0.014 + 500 * 1.32) / 1_000_000,
             places=7)
 
+    def test_glm_with_cache(self):
+        # glm-5.3-flash joined the key 2026-12-03 (rates: input
+        # $0.30, output $1.00, cache hit $0.06): 10,000 in, 4,000
+        # cached, 500 out.
+        self.assertAlmostEqual(
+            freeinference.cost_usd("glm-5.3-flash", 10000, 500,
+                                   4000),
+            (6000 * 0.30 + 4000 * 0.06 + 500 * 1.00) / 1_000_000,
+            places=7)
+
     def test_unknown_model_is_none(self):
         self.assertIsNone(
-            freeinference.cost_usd("glm-5.3-flash", 100, 10))
+            freeinference.cost_usd("not-a-model", 100, 10))
         self.assertIsNone(freeinference.cost_usd(None, 100, 10))
 
     def test_missing_or_bad_tokens_is_none(self):
@@ -442,7 +452,7 @@ class TestCost(unittest.TestCase):
     def test_total_unknown_model_or_no_records_is_none(self):
         self.assertEqual(freeinference.total_cost_usd([]),
                          (None, True))
-        recs = [{"model": "glm-5.3-flash", "prompt_tokens": 100,
+        recs = [{"model": "not-a-model", "prompt_tokens": 100,
                  "completion_tokens": 10, "cached_tokens": 0}]
         self.assertEqual(freeinference.total_cost_usd(recs),
                          (None, True))

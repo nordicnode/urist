@@ -17,13 +17,12 @@ day-tier mean of 89.9 (9 valid runs); qwen is also ~5x cheaper
 per token at Mikey's FreeInference rates and answered in ~1-2 s.
 n=1 vs n=9, so the comparison is suggestive, not conclusive.
 (glm-5.3-flash is documented Free and was the first pick, but
-this key does not have it: GET /v1/models on 2026-11-28 lists
-only qwen3.6-35b, deepseek-v4-flash and bge-m3, and a
-glm-5.3-flash chat call answers 404 "Model 'glm-5.3-flash' not
-found". The docs say a key limited to certain models lists only
-those — this key is limited. If glm-5.3-flash ever appears in the
-list, it can be reconsidered; until then qwen is the working pick
-and deepseek-v4-flash stays available via an explicit --model.)
+this key did not have it on 2026-11-28: GET /v1/models then
+listed only qwen3.6-35b, deepseek-v4-flash and bge-m3, and a
+glm-5.3-flash chat call answered 404 "Model 'glm-5.3-flash' not
+found". That limitation is gone: GET /v1/models on 2026-12-03
+lists glm-5.3-flash, and Mikey switched the live decider to it
+the same day for its 1.0M-token context window.)
 
 Terms cautions (docs, 2026-11-28): do not submit sensitive,
 confidential or secret data — prompts/responses may be logged for
@@ -53,33 +52,42 @@ API_KEY_PATH = Path.home() / ".freeinference" / "api_key.txt"
 FREEINFERENCE_BASE = "https://freeinference.org"
 #: qwen3.6-35b: the working default (Mikey, 2026-11-28: one-day
 #: comparison run scored v1 92.8 vs deepseek-v4-flash's day-tier
-#: mean 89.9, and qwen is ~5x cheaper per token). glm-5.3-flash is
-#: documented Free but this key does not have it (verified live
-#: 2026-11-28: GET /v1/models lists only qwen3.6-35b,
-#: deepseek-v4-flash, bge-m3; glm chat answers 404). If glm ever
-#: appears in the list it can be reconsidered.
+#: mean 89.9, and qwen is ~5x cheaper per token). glm-5.3-flash
+#: is on this key since 2026-12-03 (verified live: GET
+#: /v1/models lists glm-5.3-flash, qwen3.6-35b,
+#: deepseek-v4-flash, bge-m3) and is the live decider since then
+#: (decision_llm.FREEINFERENCE_PROVIDER); the client default
+#: stays qwen — the decider and the diary both pass their model
+#: explicitly.
 DEFAULT_MODEL = "qwen3.6-35b"
 
 #: Per-model rates in $ per million tokens, from GET /v1/models
-#: ``pricing`` (verified live 2026-11-28). Cache writes are $0 on
-#: both models (input_cache_writes "0"), so there is no write
-#: term: a cached prompt token costs the read rate, an uncached
-#: prompt token the prompt rate. Mikey's qwen numbers (input
-#: $0.08, output $0.28, cache hit $0.01) match the API; his
-#: cache-write $0.08 does not — the API says $0, and the
-#: dashboard's per-request costs confirm it: the comparison-day
-#: call with 8,159 prompt tokens, 5,400 cached, 107 out priced
-#: $0.0003, which is the read-rate formula, not a write charge.
+#: ``pricing`` (qwen/deepseek verified live 2026-11-28; glm
+#: verified live 2026-12-03: input $0.30, output $1.00, cache
+#: hit $0.06, cache write $0.30). Cache writes are $0 on qwen
+#: and deepseek (input_cache_writes "0"), so there is no write
+#: term for them: a cached prompt token costs the read rate, an
+#: uncached prompt token the prompt rate. Glm's write is $0.30
+#: but is likewise not modelled — the cost path carries no write
+#: count, so no write term exists for any model. Mikey's
+#: qwen numbers (input $0.08, output $0.28, cache hit $0.01)
+#: match the API; his cache-write $0.08 does not — the API says
+#: $0, and the dashboard's per-request costs confirm it: the
+#: comparison-day call with 8,159 prompt tokens, 5,400 cached,
+#: 107 out priced $0.0003, which is the read-rate formula, not a
+#: write charge.
 RATES = {
     "qwen3.6-35b": {"prompt": 0.08, "cache_read": 0.01,
                     "completion": 0.28},
     "deepseek-v4-flash": {"prompt": 0.44, "cache_read": 0.014,
                           "completion": 1.32},
+    "glm-5.3-flash": {"prompt": 0.30, "cache_read": 0.06,
+                      "completion": 1.00},
 }
 
 #: Model ids with known rates (the models this key can use for
-#: chat). glm-5.3-flash is deliberately absent: it is not on this
-#: key, so its rate is unknown and its cost is never guessed.
+#: chat). glm-5.3-flash joined the list 2026-12-03, when it
+#: appeared on the key and became the live decider.
 FREEINFERENCE_MODEL_IDS = frozenset(RATES)
 
 

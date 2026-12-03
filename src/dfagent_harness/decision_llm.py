@@ -677,12 +677,18 @@ class _Provider:
 #: DeepSeek at 99%+ while Qwen was barely 50%, which reframes
 #: the day-2 qwen bad period as Qwen-endpoint flakiness, not
 #: just the scratch-daemon contention. The qwen day-2 audit is
-#: cut short here; the DeepSeek day starts at the switch. The
-#: Free Pi leg stays deepseek-v4.1-flash-1017 as the fallback.
+#: cut short here; the DeepSeek day starts at the switch.
+#: Switched 2026-12-03 from deepseek-v4-flash to glm-5.3-flash
+#: on Mikey's call: glm is on his key now (GET /v1/models
+#: 2026-12-03 lists glm-5.3-flash, qwen3.6-35b,
+#: deepseek-v4-flash, bge-m3 — the 2026-11-28 "not on his key"
+#: limitation is gone) and its 1.0M-token context window is the
+#: reason for the switch. The Free Pi leg stays
+#: deepseek-v4.1-flash-1017 as the fallback.
 FREEINFERENCE_PROVIDER = _Provider(
-    "freeinference", "deepseek-v4-flash", FREEINFERENCE_BASE,
+    "freeinference", "glm-5.3-flash", FREEINFERENCE_BASE,
     API_KEY_PATH,
-    USER_AGENT, "llm:deepseek-v4-flash")
+    USER_AGENT, "llm:glm-5.3-flash")
 FREEPI_PROVIDER = _Provider(
     "freepi", "deepseek-v4.1-flash-1017", FREEPI_BASE, JWT_PATH,
     None, "llm:deepseek-v4.1-flash-1017")

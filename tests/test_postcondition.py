@@ -1227,6 +1227,44 @@ class TestQueueJobLimitingFactor(unittest.TestCase):
         self.assertNotIn("short", out.reason)
 
 
+class TestQueueJobMaterialsDrift(unittest.TestCase):
+    """M6: _QUEUE_JOB_MATERIALS is a copy of the materials tables
+    (postcondition.py) — this test keeps the two in step. A job
+    added to materials.JOB_MATERIALS (or an alternative in
+    JOB_MATERIAL_ALTERNATIVES) without a matching row here would
+    silently lose its limiting-factor clause (an unknown job
+    returns ""), so the tables must agree on (stock, per_job)
+    per alternative, and the key sets must match."""
+
+    def test_materials_tables_agree(self):
+        from dfagent_harness.materials import (
+            JOB_MATERIAL_ALTERNATIVES, JOB_MATERIALS)
+        from dfagent_harness.postcondition import (
+            _QUEUE_JOB_MATERIALS)
+
+        def _rows(rows):
+            return tuple(sorted(
+                (r["stock"], r["per_job"]) for r in rows))
+
+        def _alts(job):
+            if job in JOB_MATERIAL_ALTERNATIVES:
+                return sorted(
+                    _rows(alt) for alt in
+                    JOB_MATERIAL_ALTERNATIVES[job])
+            rows = JOB_MATERIALS[job]
+            return [_rows(rows)] if rows else []
+
+        self.assertEqual(sorted(_QUEUE_JOB_MATERIALS),
+                         sorted(JOB_MATERIALS),
+                         "M6 table keys drifted from JOB_MATERIALS")
+        for job, alternatives in sorted(_QUEUE_JOB_MATERIALS.items()):
+            got = sorted(tuple(sorted(
+                (key, per_job) for key, per_job, _label in rows))
+                for rows in alternatives)
+            self.assertEqual(got, _alts(job),
+                             f"M6 table drifted from materials for {job}")
+
+
 class TestTasks(unittest.TestCase):
     def test_brew_drink_increase_passes(self):
         before = _state(stocks={"drink_units": 64})

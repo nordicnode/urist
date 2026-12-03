@@ -383,7 +383,7 @@ class TestJobAges(unittest.TestCase):
         snap2 = assemble(state2, store=self.store,
                          detector=_Detector())
         jobs_text2 = snap2["sections"]["jobs"]
-        self.assertIn("RecoverWounded (id 5670), 8843 ticks old "
+        self.assertIn("RecoverWounded (job_5670), 8843 ticks old "
                       "(no path)", jobs_text2)
         self.assertIn("RecoverWounded 1 (oldest 8843 ticks)",
                       jobs_text2)
@@ -418,7 +418,7 @@ class TestJobAges(unittest.TestCase):
         jobs = [{"type": "Mine", "id": 1, "suspend": True,
                  "reason": "no path"}]
         text, _short = _jobs(self._jobs_state(jobs))
-        self.assertIn("Mine (id 1) (no path)", text)
+        self.assertIn("Mine (job_1) (no path)", text)
         self.assertNotIn("ticks old", text)
 
     def test_bool_or_string_job_id_has_no_age(self):

@@ -57,6 +57,7 @@ from .freeinference import API_KEY_PATH, FREEINFERENCE_BASE, USER_AGENT
 from .freepi import FREEPI_BASE, JWT_PATH, MAX_COMPLETION_TOKENS
 from .planner import Decision
 from .stone_dig import DEEP_STAGES
+from .typed_ids import validate_kwargs
 
 __all__ = [
     "ACTION_DEFAULTS",
@@ -98,6 +99,7 @@ HOW THIS WORKS
 - You may also use a "query" action to pull detail the observation only indexes: {"action": "query", "kwargs": {"route": "/v1/column?x=97&y=97"}}. Valid query routes: /v1/slice, /v1/column, /v1/overview, /v1/areas, /v1/area/<id|name>, /v1/path, /v1/survey, /v1/sites?kind=workshop, /v1/unit/<id>, /v1/units, /v1/wiki. The result comes back in your next observation. A query does not count toward the 6-action limit, but do not query when the observation already answers the question. To find a place to build, query /v1/sites?kind=<workshop|stockpile|zone|farm_plot|furniture|trap|room>&w=N&h=N — it returns verified-free sites with their coordinates, and a failed build names a verified alternative to use instead of the blocked site. When you do not know how something works or what to do about an event, look it up in the wiki instead of guessing: {"action": "query", "kwargs": {"route": "/v1/wiki?q=how does brewing work"}}. The briefing lines in the observation already name the wiki pages for the event you are facing — read the full page with /v1/wiki/<slug> when the briefing is not enough.
 - The harness executes your actions through the real game and reports what happened (ok or failed, with the cause and the fix). A failed action is information, not a reason to stop: change approach next turn.
 - NEVER invent coordinates, ids, or values. Use only what the observation and the catalog give you. If a coordinate is not in the observation, ask for it with a query or use the suggested action's parameters.
+- Ids are typed: buildings are bldg_<n>, jobs job_<n>, items item_<n>, dwarves unit_<n>, manager orders order_<n>. Copy the typed id exactly as the observation shows it — a bare number is rejected.
 - NEVER decide the run is over. The run continues until the harness says so. You decide actions, not whether to keep playing.
 
 PRIORITIES (in order)
@@ -158,7 +160,7 @@ LIVE PLAY — you are playing the live fort, one decision per tick:
 - Use ONLY the actions in the catalog below. Do NOT use "query" actions (you cannot query in live play — the observation already has what you need) and do NOT use "task:..." actions (use the catalog action directly, e.g. queue_job to brew).
 - You MAY include "priority" (1-5, 1 = act now), "domain" (threat, needs, nobles, production, expansion), and "goal_key" (a short stable slug like "drink:brew" — reuse the same goal_key when you repeat the same job) on each action. If you omit them the harness derives them from the action itself, so do not guess them.
 - Build ONLY on a site listed in the Placement section of the observation. A site that is not listed is not verified — do not guess coordinates, and do not build on a tile a building, shrub, or dwarf already occupies. A failed build names a verified alternative: use it.
-- Building ids come ONLY from the Buildings section of the observation. NEVER guess a building id: a workshop, farm plot, or stockpile id you invent does not exist. queue_job needs a workshop id, set_farm_crop needs the farm plot's id.
+- Ids are typed: buildings are bldg_<n>, jobs job_<n>, items item_<n>, dwarves unit_<n>, manager orders order_<n>. Copy the typed id exactly as the observation shows it — a bare number is rejected. Building ids come ONLY from the Buildings section of the observation. NEVER guess a building id: a workshop, farm plot, or stockpile id you invent does not exist. queue_job needs a workshop id, set_farm_crop needs the farm plot's id.
 - Before queueing a workshop job, check the Jobs section's queued counts for that workshop: do NOT queue more of a job that is already queued there — the counts already include your previous ticks' queues. A queued brew already holds 1 empty barrel and 1 brewable plant, so do not count those as available for new brews. Do NOT propose an action the Blocked section lists until its retry time has passed.
 - For digging, propose designate_dig (or dig_to_completion) with no box, mode, or site of your own: the Dig section names the derived site the harness will dig, and the harness fills the box and mode from it. If the Dig section says there is no derived site, do NOT propose a dig. Do NOT pass "entrance", "allow_cavern", or "allow_new_entrance".
 - The catalog's examples show coordinates from ANOTHER fort (z=175) — they illustrate the FORMAT only. NEVER copy an example's coordinates: any box you propose (designate_chop, designate_gather) must use this fort's level, the z the Buildings, Placement, and Dig sections show.
@@ -430,6 +432,7 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     "manager_order_create": ("production", 4),
     "manager_order_remove": ("production", 4),
     "set_item_forbidden": ("needs", 2),
+    "lock_door": ("threat", 2),
     "deconstruct_building": ("production", 4),
     "create_stockpile": ("expansion", 5),
     "create_zone": ("expansion", 5),
@@ -523,11 +526,14 @@ def _derived_site_label(box: Any) -> str:
 #: _validate. pull_lever's lever and link_lever's lever end
 #: must be Traps; the target end of a link must only exist
 #: (Door, Floodgate, Hatch, Grate, Bars, Bridge, Support,
-#: Cage, GearAssembly, or a trap).
+#: Cage, GearAssembly, or a trap). lock_door's building must
+#: be a Door — a Workshop id on lock_door is the same class
+#: of mistake as a Stockpile id on set_farm_crop.
 _BUILDING_ID_CHECKS: dict[str, list[tuple[str, str | None]]] = {
     "queue_job": [("building_id", "Workshop")],
     "set_farm_crop": [("building_id", "FarmPlot")],
     "deconstruct_building": [("building_id", None)],
+    "lock_door": [("building_id", "Door")],
     "pull_lever": [("lever_id", "Trap")],
     "link_lever": [("lever_id", "Trap"), ("target_id", None)],
 }
@@ -559,11 +565,15 @@ def _bad_building_id(name: str, kwargs: dict[str, Any],
                      buildings: Any) -> str | None:
     """Why a model action's building id is unusable, or None
     when it checks out. The action takes no building id, the
-    id is not an int, the id does not exist, or the building
-    is the wrong type for the action (a FarmPlot id on
-    queue_job, a Stockpile id on set_farm_crop — the S1
-    failure, where #1 is a Stockpile and #2-#4 do not exist
-    while the real plot is #10)."""
+    id does not exist, or the building is the wrong type for
+    the action (a FarmPlot id on queue_job, a Stockpile id on
+    set_farm_crop — the S1 failure, where #1 is a Stockpile
+    and #2-#4 do not exist while the real plot is #10). The
+    validator has already normalised the typed id to its bare
+    int (typed_ids.validate_kwargs), so the non-int branch is
+    a backstop for callers that skip it — the messages name
+    the typed form either way, so the model sees bldg_<id>
+    everywhere, never a bare number to copy."""
     checks = _BUILDING_ID_CHECKS.get(name)
     if not checks:
         return None
@@ -574,15 +584,42 @@ def _bad_building_id(name: str, kwargs: dict[str, Any],
         bid = kwargs.get(key)
         if (not isinstance(bid, int)
                 or isinstance(bid, bool)):
-            return (f"{key} {bid!r} is not a building id — use "
-                    f"an id from the snapshot's Buildings section")
+            return (f"{key} {bid!r} is not a typed building "
+                    f"id — use a bldg_<id> from the snapshot's "
+                    f"Buildings section")
         entry = by_id.get(bid)
         if entry is None:
-            return (f"no building #{bid} exists — use an id "
-                    f"from the snapshot's Buildings section")
+            return (f"no building bldg_{bid} exists — use an "
+                    f"id from the snapshot's Buildings section")
         if want is not None and entry.get("type") != want:
-            return (f"building #{bid} is a "
+            return (f"building bldg_{bid} is a "
                     f"{entry.get('type') or '?'}, not a {want}")
+    return None
+
+
+def _bad_job_id(name: str, kwargs: dict[str, Any],
+                jobs: Any) -> str | None:
+    """Why a model action's job id is unusable, or None when
+    it checks out. Only suspend_job / resume_job carry a
+    job_id, and only an existence check applies (a job has no
+    type the action could mismatch). A missing / malformed
+    jobs state skips the check, never a rejection on unreadable
+    state — the action layer is the backstop, as for
+    buildings."""
+    if name not in ("suspend_job", "resume_job"):
+        return None
+    if not isinstance(jobs, dict):
+        return None
+    lst = jobs.get("list")
+    if not isinstance(lst, list):
+        return None
+    jid = kwargs.get("job_id")
+    if not isinstance(jid, int) or isinstance(jid, bool):
+        return None
+    if not any(isinstance(j, dict) and j.get("id") == jid
+               for j in lst):
+        return (f"no job job_{jid} exists — use a job id from "
+                f"the snapshot's Jobs section")
     return None
 
 
@@ -1333,7 +1370,8 @@ class ModelDecider:
 
     def _validate(self, parsed: list[dict], tick: Any,
                   dig_site: dict[str, Any] | None,
-                  buildings: Any) -> list[Decision]:
+                  buildings: Any,
+                  jobs: Any = None) -> list[Decision]:
         """Parsed model actions into Decision objects. Unknown
         actions, unknown / missing kwargs, dig actions with no
         site, and building ids that do not exist (or are the
@@ -1439,21 +1477,45 @@ class ModelDecider:
                     f"{', '.join(missing)}",
                     tick)
                 continue
-            # Building ids come from the snapshot's building map
-            # (assembler._buildings), never from the model
-            # guessing: a queue_job on a FarmPlot, a
-            # set_farm_crop on a Stockpile, or any id that does
-            # not exist at all is rejected here with the reason,
-            # instead of failing inside act() (S1: set_farm_crop
-            # on #1-#4, where #1 is a Stockpile and #2-#4 do not
-            # exist, while the real plot is #10). The check reads
-            # the same collect the snapshot was assembled from,
-            # so an id the prompt showed is in the list; a
-            # missing / malformed buildings state skips the
-            # check and the action layer is the backstop.
+            # Typed ids (typed_ids): every id kwarg must arrive
+            # in its typed form — bldg_<n>, job_<n>, item_<n>,
+            # unit_<n>, order_<n> — and is normalised to its
+            # bare int here, before the Decision is built. A
+            # bare int is rejected (it carries no domain: a
+            # building id where a job id belongs would otherwise
+            # reach the game), a wrong-domain prefix is rejected
+            # naming the expected prefix AND the id actually
+            # given ("Expected item_<id>, got bldg_19"), so the
+            # model can fix the reply next tick. The normalise
+            # step is what keeps the rule engine and the model
+            # path from disagreeing: downstream (planner
+            # targets, postcondition, act(), the journal) sees
+            # ints exactly as it always did. Building ids come
+            # from the snapshot's building map (assembler.
+            # _buildings), never from the model guessing: a
+            # queue_job on a FarmPlot, a set_farm_crop on a
+            # Stockpile, or any id that does not exist at all
+            # is rejected here with the reason, instead of
+            # failing inside act() (S1: set_farm_crop on #1-#4,
+            # where #1 is a Stockpile and #2-#4 do not exist,
+            # while the real plot is #10; S2 decision 60 is the
+            # same shape live). The check reads the same collect
+            # the snapshot was assembled from, so an id the
+            # prompt showed is in the list; a missing /
+            # malformed buildings state skips the check and the
+            # action layer is the backstop. Job ids get the same
+            # existence check against the jobs collect.
+            kwargs, why = validate_kwargs(name, kwargs)
+            if why is not None:
+                self._reject(name, why, tick)
+                continue
             bad_id = _bad_building_id(name, kwargs, buildings)
             if bad_id is not None:
                 self._reject(name, bad_id, tick)
+                continue
+            bad_job = _bad_job_id(name, kwargs, jobs)
+            if bad_job is not None:
+                self._reject(name, bad_job, tick)
                 continue
             # Priority / domain are DERIVED in code when the
             # model omits them (ACTION_DEFAULTS, from the rule
@@ -1519,7 +1581,8 @@ class ModelDecider:
     def decide(self, snapshot_text: str | None, *,
                tick: Any = None,
                dig_site: dict[str, Any] | None = None,
-               buildings: Any = None) -> ModelAttempt:
+               buildings: Any = None,
+               jobs: Any = None) -> ModelAttempt:
         """Decide one tick from the tick's already-assembled
         snapshot text. Returns a ModelAttempt: the model's
         decisions with decider ``llm:<model>``, or ``decisions``
@@ -1577,7 +1640,7 @@ class ModelDecider:
             else:
                 return self._fail(exc, tick)
         decisions = self._validate(actions, tick, dig_site,
-                                   buildings)
+                                   buildings, jobs)
         if not decisions and actions:
             # Every proposed action was rejected: a model
             # failure (no breaker — the provider is up).

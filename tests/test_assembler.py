@@ -155,8 +155,8 @@ class TestAssemble(unittest.TestCase):
                         detector=_Detector())
         self.assertIn("levers", snap["sections"])
         levers = snap["sections"]["levers"]
-        self.assertIn("Lever #12", levers)
-        self.assertIn("Door #41", levers)
+        self.assertIn("Lever bldg_12", levers)
+        self.assertIn("Door bldg_41", levers)
 
     def test_levers_section_renders_no_levers(self):
         # Lever-wiring: a fort with no levers renders as none
@@ -665,7 +665,7 @@ class TestSuggestLive(unittest.TestCase):
                       "subtype": "Still",
                       "construction_stage": 3}]})
         out = suggest(st, self._drink_item(), live=True)
-        self.assertIn("queue_job brew at Still #9", out)
+        self.assertIn("queue_job brew at Still bldg_9", out)
         self.assertNotIn("task:", out)
         self.assertNotIn("POST /v1/tasks", out)
 
@@ -690,7 +690,7 @@ class TestSuggestLive(unittest.TestCase):
                       "subtype": "Kitchen",
                       "construction_stage": 3}]})
         out = suggest(st, self._food_item(), live=True)
-        self.assertIn("queue_job cook at Kitchen #9", out)
+        self.assertIn("queue_job cook at Kitchen bldg_9", out)
         self.assertNotIn("task:", out)
         self.assertNotIn("POST /v1/tasks", out)
 
@@ -738,7 +738,7 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
                       "subtype": "Carpenters",
                       "construction_stage": 3}]})
         text, short = _buildings(st)
-        self.assertIn("Carpenters #7 (built)", text)
+        self.assertIn("Carpenters bldg_7 (built)", text)
         self.assertIn("Still: none", text)
         self.assertIn("Bed x10", text)
         self.assertNotIn("Workshop x", text)
@@ -746,7 +746,7 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
         # unchanged (SHORT)"). It must carry the subtypes too:
         # M1 run #7 tick 6 re-asked what the building was because
         # the one-liner said only "1 buildings".
-        self.assertIn("Carpenters #7 (built)", short)
+        self.assertIn("Carpenters bldg_7 (built)", short)
         self.assertIn("Still: none", short)
 
     def test_buildings_names_still_when_present(self):
@@ -759,8 +759,8 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
                       "subtype": "Still",
                       "construction_stage": 1}]})
         text, _short = _buildings(st)
-        self.assertIn("Carpenters #7 (built)", text)
-        self.assertIn("Still #8 (under construction)", text)
+        self.assertIn("Carpenters bldg_7 (built)", text)
+        self.assertIn("Still bldg_8 (under construction)", text)
         self.assertNotIn("Still: none", text)
 
     def test_stocks_head_line_has_brewable_plants(self):
@@ -807,9 +807,9 @@ class TestBuildingMap(unittest.TestCase):
     is the building MAP — every building with its verified id,
     type, and location. The old rendering listed workshops with
     ids but every other type as a bare count, so a farm plot's
-    id never appeared and the model guessed #1-#4 for
+    id never appeared and the model guessed bldg_1-bldg_4 for
     set_farm_crop. Fixture values are the live S1 fort's:
-    Stockpile #1, Carpenters #6, Kitchen #9, FarmPlot #10."""
+    Stockpile bldg_1, Carpenters bldg_6, Kitchen bldg_9, FarmPlot bldg_10."""
 
     S1_BUILDINGS = {
         "summary": [{"type": "Workshop", "count": 2},
@@ -832,19 +832,19 @@ class TestBuildingMap(unittest.TestCase):
     def test_s1_buildings_map(self):
         text, short = _buildings(
             _state(buildings=self.S1_BUILDINGS))
-        self.assertIn("Carpenters #6 (built) at (95,100,175)", text)
-        self.assertIn("Kitchen #9 (built) at (96,101,175)", text)
-        self.assertIn("Stockpile #1 at (90,90,175)", text)
+        self.assertIn("Carpenters bldg_6 (built) at (95,100,175)", text)
+        self.assertIn("Kitchen bldg_9 (built) at (96,101,175)", text)
+        self.assertIn("Stockpile bldg_1 at (90,90,175)", text)
         self.assertIn(
-            "FarmPlot #10 (built) at (82,82,49)-(84,84,49), "
+            "FarmPlot bldg_10 (built) at (82,82,49)-(84,84,49), "
             "crop: MUSHROOM_HELMET_PLUMP", text)
         # The Still is named as absent (no Still in the list).
         self.assertIn("Still: none", text)
         # The short form (the diffed one-liner) carries the
         # workshop ids AND the farm plot id + crop — the model
         # needs both on unchanged ticks, not just on the first.
-        self.assertIn("Carpenters #6 (built)", short)
-        self.assertIn("FarmPlot #10 (MUSHROOM_HELMET_PLUMP)", short)
+        self.assertIn("Carpenters bldg_6 (built)", short)
+        self.assertIn("FarmPlot bldg_10 (MUSHROOM_HELMET_PLUMP)", short)
 
     def test_fallow_plot_says_fallow(self):
         buildings = {
@@ -855,9 +855,9 @@ class TestBuildingMap(unittest.TestCase):
                       "z": 49, "crop_index": -1}],
         }
         text, short = _buildings(_state(buildings=buildings))
-        self.assertIn("FarmPlot #10 (built)", text)
+        self.assertIn("FarmPlot bldg_10 (built)", text)
         self.assertIn("crop: fallow", text)
-        self.assertIn("FarmPlot #10 (fallow)", short)
+        self.assertIn("FarmPlot bldg_10 (fallow)", short)
 
     def test_kitchen_none_when_absent(self):
         st = _state(buildings={
@@ -877,10 +877,22 @@ class TestBuildingMap(unittest.TestCase):
             "summary": [{"type": "Door", "count": 12}],
             "list": others})
         text, _short = _buildings(st)
-        self.assertIn("Door #100 at (90,90,175)", text)
-        self.assertIn("Door #109 at (99,90,175)", text)
-        self.assertNotIn("Door #110", text)
+        self.assertIn("Door bldg_100 at (90,90,175)", text)
+        self.assertIn("Door bldg_109 at (99,90,175)", text)
+        self.assertNotIn("Door bldg_110", text)
         self.assertIn("... and 2 more", text)
+
+    def test_locked_door_renders_locked_marker(self):
+        others = [{"id": 41, "type": "Door",
+                   "center": [90, 90, 175], "forbidden": True},
+                  {"id": 42, "type": "Door",
+                   "center": [91, 90, 175], "forbidden": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Door", "count": 2}],
+            "list": others})
+        text, _short = _buildings(st)
+        self.assertIn("Door bldg_41 (locked) at (90,90,175)", text)
+        self.assertNotIn("Door bldg_42 (locked)", text)
 
     def test_unreadable_position_is_never_guessed(self):
         st = _state(buildings={
@@ -889,7 +901,7 @@ class TestBuildingMap(unittest.TestCase):
                       "subtype": "Carpenters",
                       "construction_stage": 3}]})
         text, _short = _buildings(st)
-        self.assertIn("Carpenters #7 (built) at (?)", text)
+        self.assertIn("Carpenters bldg_7 (built) at (?)", text)
 
 
 class TestDigSection(unittest.TestCase):
@@ -1004,12 +1016,12 @@ class TestQueuedAtWorkshops(unittest.TestCase):
             self._jobs_state(jobs))
         self.assertEqual(
             line,
-            "  Queued at workshops: Still #10: brew x15; "
-            "Kitchen #9: cook x9; Carpenters #7: make_barrel x1.")
+            "  Queued at workshops: Still bldg_10: brew x15; "
+            "Kitchen bldg_9: cook x9; Carpenters bldg_7: make_barrel x1.")
         self.assertEqual(
             short,
-            "Still #10: brew x15; Kitchen #9: cook x9; "
-            "Carpenters #7: make_barrel x1")
+            "Still bldg_10: brew x15; Kitchen bldg_9: cook x9; "
+            "Carpenters bldg_7: make_barrel x1")
 
     def test_non_workshop_jobs_not_attributed(self):
         from dfagent_harness.assembler import (
@@ -1030,7 +1042,7 @@ class TestQueuedAtWorkshops(unittest.TestCase):
             self._jobs_state(jobs))
         self.assertEqual(line,
                          "  Queued at workshops: "
-                         "Still #10: brew x1.")
+                         "Still bldg_10: brew x1.")
         # The By-type line still counts everything.
         text, _s = _jobs(self._jobs_state(jobs))
         self.assertIn("CustomReaction 3", text)
@@ -1058,8 +1070,8 @@ class TestQueuedAtWorkshops(unittest.TestCase):
             self._jobs_state(jobs))
         self.assertEqual(line,
                          "  Queued at workshops: "
-                         "Still #10: brew x1.")
-        self.assertEqual(short, "Still #10: brew x1")
+                         "Still bldg_10: brew x1.")
+        self.assertEqual(short, "Still bldg_10: brew x1")
         # No buildings at all: no join, no crash.
         line, short = _queued_at_workshops(
             _state(jobs={"list": jobs, "manager_orders": []}))
@@ -1086,7 +1098,7 @@ class TestQueuedAtWorkshops(unittest.TestCase):
         self.assertIn("1 more workshops with queued jobs", line)
         # All seven queues are equal, so the alphabetical tail
         # (Still #10) is the one the cap drops.
-        self.assertNotIn("Still #10", line)
+        self.assertNotIn("Still bldg_10", line)
 
     def test_jobs_section_carries_queued_line_and_short(self):
         from dfagent_harness.assembler import _jobs
@@ -1096,12 +1108,12 @@ class TestQueuedAtWorkshops(unittest.TestCase):
                    for i in range(16, 25)])
         text, short = _jobs(self._jobs_state(jobs))
         self.assertIn(
-            "  Queued at workshops: Still #10: brew x15; "
-            "Kitchen #9: cook x9.", text)
+            "  Queued at workshops: Still bldg_10: brew x15; "
+            "Kitchen bldg_9: cook x9.", text)
         # The short form (the diffed one-liner) carries the
         # counts — an unchanged tick must not hide them.
-        self.assertIn("Still #10: brew x15", short)
-        self.assertIn("Kitchen #9: cook x9", short)
+        self.assertIn("Still bldg_10: brew x15", short)
+        self.assertIn("Kitchen bldg_9: cook x9", short)
 
 
 class TestJobAccountingSection(unittest.TestCase):
@@ -1238,7 +1250,7 @@ class TestBlockedSection(unittest.TestCase):
             self._blocked_state())
         self.assertEqual(
             text,
-            "Blocked: queue_job cook x3 at Kitchen #9 "
+            "Blocked: queue_job cook x3 at Kitchen bldg_9 "
             "— retry in 42s.")
         self.assertEqual(short, "1 blocked")
 
@@ -1251,7 +1263,7 @@ class TestBlockedSection(unittest.TestCase):
                          "count": 20},
               "retry_in_s": 118}],
             self._blocked_state())
-        self.assertIn("queue_job brew x20 at building #99", text)
+        self.assertIn("queue_job brew x20 at building bldg_99", text)
 
     def test_generic_action_compacts_kwargs(self):
         from dfagent_harness.assembler import _blocked
@@ -1279,7 +1291,7 @@ class TestBlockedSection(unittest.TestCase):
             self._blocked_state())
         self.assertEqual(
             text,
-            "Blocked: queue_job cook x3 at Kitchen #9 "
+            "Blocked: queue_job cook x3 at Kitchen bldg_9 "
             "— retry in 42s.")
         # All-malformed rows still say how many are blocked.
         text, short = _blocked([{"goal_key": "x"}],
@@ -1306,7 +1318,7 @@ class TestBlockedSection(unittest.TestCase):
                                "count": 3},
                     "retry_in_s": 42}]
         snap = assemble(self._blocked_state(), blocked=blocked)
-        self.assertIn("queue_job cook x3 at Kitchen #9",
+        self.assertIn("queue_job cook x3 at Kitchen bldg_9",
                       snap["sections"]["blocked"])
         snap = assemble(self._blocked_state())
         self.assertIn("unavailable",
@@ -1332,7 +1344,7 @@ class TestBlockedSection(unittest.TestCase):
             self._blocked_state())
         self.assertEqual(
             text,
-            "Blocked: queue_job brew x10 at Still #10 "
+            "Blocked: queue_job brew x10 at Still bldg_10 "
             "— retry in 107s "
             f"({reason}).")
         self.assertEqual(short, "1 blocked")
@@ -1353,24 +1365,24 @@ class TestBlockedSection(unittest.TestCase):
         # No reason key, a blank reason, or a non-string reason:
         # exactly the old text, no empty parens.
         from dfagent_harness.assembler import _blocked_entry_text
-        by_id = {9: "Kitchen #9"}
+        by_id = {9: "Kitchen bldg_9"}
         base = {"action": "queue_job",
                 "kwargs": {"building_id": 9, "job": "cook",
                            "count": 3},
                 "retry_in_s": 42}
         self.assertEqual(
             _blocked_entry_text(dict(base), by_id),
-            "queue_job cook x3 at Kitchen #9 — retry in 42s")
+            "queue_job cook x3 at Kitchen bldg_9 — retry in 42s")
         for bad in ("   ", "", 7, None):
             entry = dict(base, reason=bad)
             self.assertEqual(
                 _blocked_entry_text(entry, by_id),
-                "queue_job cook x3 at Kitchen #9 — retry in 42s")
+                "queue_job cook x3 at Kitchen bldg_9 — retry in 42s")
 
     def test_long_reason_truncates_with_ellipsis(self):
         from dfagent_harness.assembler import (
             _blocked_entry_text, MAX_BLOCKED_REASON_CHARS)
-        by_id = {9: "Kitchen #9"}
+        by_id = {9: "Kitchen bldg_9"}
         reason = "x" * (MAX_BLOCKED_REASON_CHARS + 50)
         text = _blocked_entry_text(
             {"action": "queue_job",
@@ -1612,7 +1624,7 @@ class TestAssembleDigAndLive(unittest.TestCase):
              "brewable": True, "units": 35})
         snap = assemble(st, store=None, live=True)
         suggestion = snap["suggestion"]
-        self.assertIn("queue_job brew at Still #9", suggestion)
+        self.assertIn("queue_job brew at Still bldg_9", suggestion)
         self.assertNotIn("task:", suggestion)
         self.assertNotIn("POST /v1/tasks", suggestion)
         self.assertNotIn("query", suggestion)
@@ -2901,13 +2913,13 @@ class TestRejectedActions(unittest.TestCase):
             {"id": 10, "type": "FarmPlot"}]}
         history = self._history(
             [self._row(1000)], [self._ev(
-                1000, "set_farm_crop: building #1 is a "
+                1000, "set_farm_crop: building bldg_1 is a "
                 "Stockpile, not a FarmPlot")],
             buildings=buildings)
         self.assertIn(
-            "REJECTED: set_farm_crop — building #1 is a "
-            "Stockpile, not a FarmPlot; the FarmPlot is #10. "
-            "Use that id.",
+            "REJECTED: set_farm_crop — building bldg_1 is a "
+            "Stockpile, not a FarmPlot; the FarmPlot is "
+            "bldg_10. Use that id.",
             history)
 
     def test_each_validator_why_gets_its_guidance(self):
@@ -2941,9 +2953,9 @@ class TestRejectedActions(unittest.TestCase):
              "section shows a derived site; propose "
              "designate_dig with no box."),
             ("queue_job",
-             "no building #7 exists — use an id from the "
+             "no building bldg_7 exists — use an id from the "
              "snapshot's Buildings section",
-             "no building #7 exists — use an id from the "
+             "no building bldg_7 exists — use an id from the "
              "snapshot's Buildings section"),
         ]
         for action, why, tail in cases:
@@ -2963,11 +2975,11 @@ class TestRejectedActions(unittest.TestCase):
             {"id": 11, "type": "FarmPlot"}]}
         history = self._history(
             [self._row(1000)], [self._ev(
-                1000, "set_farm_crop: building #1 is a "
+                1000, "set_farm_crop: building bldg_1 is a "
                 "Stockpile, not a FarmPlot")],
             buildings=buildings)
         self.assertIn(
-            "REJECTED: set_farm_crop — building #1 is a "
+            "REJECTED: set_farm_crop — building bldg_1 is a "
             "Stockpile, not a FarmPlot — use a FarmPlot id "
             "from the Buildings section.",
             history)
@@ -3371,9 +3383,9 @@ class TestSuppressedSection(unittest.TestCase):
         text, short = _stuck_jobs([], _state(), suppressed=suppressed)
         self.assertIn(
             "Suppressed (harness): 3 CustomReaction / "
-            "BREW_DRINK_FROM_PLANT jobs at Still #5 (not_taken)",
+            "BREW_DRINK_FROM_PLANT jobs at Still bldg_5 (not_taken)",
             text)
-        self.assertIn("do not re-queue brews at Still #5", text)
+        self.assertIn("do not re-queue brews at Still bldg_5", text)
         self.assertIn("Resume with resume_job", text)
         self.assertEqual(short, "0 stuck, 3 suppressed")
 
@@ -3392,7 +3404,7 @@ class TestSuppressedSection(unittest.TestCase):
                       "1 stuck", text)
         self.assertIn(
             "Suppressed (harness): 1 CustomReaction / "
-            "BREW_DRINK_FROM_PLANT jobs at Still #5", text)
+            "BREW_DRINK_FROM_PLANT jobs at Still bldg_5", text)
         self.assertEqual(short, "1 stuck, 1 suppressed")
 
     def test_no_suppressed_renders_no_line(self):
@@ -3458,7 +3470,7 @@ class TestSuppressedSection(unittest.TestCase):
         snap = assemble(_state(), stuck=[], suppressed=suppressed)
         self.assertIn(
             "Suppressed (harness): 3 CustomReaction / "
-            "BREW_DRINK_FROM_PLANT jobs at Still #5",
+            "BREW_DRINK_FROM_PLANT jobs at Still bldg_5",
             snap["sections"]["stuck"])
         snap = assemble(_state(), stuck=[])
         self.assertNotIn("Suppressed", snap["sections"]["stuck"])

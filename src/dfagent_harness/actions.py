@@ -2900,6 +2900,76 @@ def set_item_forbidden(client: DFHackClient, item_id: int,
         reason=reason, took_ms=took_ms, detail=base)
 
 
+def lock_door(client: DFHackClient, building_id: int,
+              timeout: float = 30.0) -> ActionResult:
+    """Lock one built door against passage, atomically.
+
+    One Lua call sets ``door_flags.forbidden`` on the door
+    (the game's own "Forbid Passage" bit — wiki Door page:
+    Forbidden "locks or unlocks the door to (most) all
+    creatures"). No dwarf labor, no job, no designation: the
+    write lands the moment the Lua runs, so locking a door
+    mid-siege is a single action, not a chain the model can
+    botch halfway. The helper refuses a non-door building and
+    a door captured by invaders before writing anything, and
+    verifies by read-back (forbidden true AND the door shut —
+    a door propped open by an item on its tile takes the bit
+    but stays passable, so forbidden alone is not proof).
+    Idempotent: locking an already-locked door succeeds
+    without writing. What the lock does NOT stop: thieves can
+    pick it, building destroyers smash it, ghosts pass through
+    it (wiki Door page) — a locked door buys time, not safety.
+    There is no unlock here by design: ``unlock_door`` is the
+    follow-up macro, not this one.
+    """
+    started = time.monotonic()
+    if (not isinstance(building_id, int)
+            or isinstance(building_id, bool)
+            or building_id < 0):
+        raise _Fail("precondition",
+                    f"building_id must be a non-negative int, "
+                    f"got {building_id!r}")
+    out = _helper_or_fail(
+        client, "act_door_lock.lua",
+        {"building_id": building_id},
+        timeout=timeout)
+    took_ms = round((time.monotonic() - started) * 1000)
+    after_flag = out.get("forbidden")
+    was_forbidden = out.get("was_forbidden")
+    already = bool(out.get("already", False))
+    linked = bool(out.get("operated_by_mechanisms", False))
+    pos = out.get("pos")
+    base = {"building_id": building_id,
+            "was_forbidden": was_forbidden,
+            "already": already,
+            "operated_by_mechanisms": linked, "pos": pos}
+    if after_flag is not True:
+        # The helper claimed ok but its own reported flag reads
+        # unmoved — the same lying-helper guard as
+        # set_item_forbidden: a lock that did not happen must
+        # never report locked.
+        return ActionResult(
+            ok=False, action="lock_door",
+            before={"forbidden": was_forbidden},
+            after={"forbidden": after_flag},
+            reason=(f"door bldg_{building_id} not verified: "
+                    f"helper reported forbidden {after_flag!r}"),
+            error_kind="verification", took_ms=took_ms,
+            detail=base)
+    where = (f" at [{pos[0]}, {pos[1]}, {pos[2]}]"
+             if isinstance(pos, list) and len(pos) == 3 else "")
+    link_note = (" (lever-linked — the lever still moves it)"
+                 if linked else "")
+    reason = (f"door bldg_{building_id}{where} locked"
+              f"{' (already locked — no write needed)' if already else ''}"
+              f"{link_note}")
+    return ActionResult(
+        ok=True, action="lock_door",
+        before={"forbidden": was_forbidden},
+        after={"forbidden": True},
+        reason=reason, took_ms=took_ms, detail=base)
+
+
 def build_furniture(client: DFHackClient, kind: str,
                     pos: tuple[int, int, int],
                     build_timeout: float = DEFAULT_BUILD_TIMEOUT,
@@ -3702,6 +3772,7 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "set_farm_crop": set_farm_crop,
     "set_kitchen_exclusion": set_kitchen_exclusion,
     "set_item_forbidden": set_item_forbidden,
+    "lock_door": lock_door,
     "build_furniture": build_furniture,
     "deconstruct_building": deconstruct_building,
     "create_stockpile": create_stockpile,
@@ -3780,6 +3851,21 @@ def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
     # Deferred import: read_safety imports from this module.
     from .read_safety import ReadRefused, paused_read
     try:
+        # Typed ids (typed_ids): the boundary normalises every
+        # id kwarg to its bare int — a typed string ("bldg_12")
+        # becomes 12, an int passes through unchanged (the
+        # planner, the rule engine and the validator-normalised
+        # model path all pass ints). A wrong-domain prefix
+        # ("job_7" where a building belongs) is a precondition,
+        # not a transport failure: it wrote nothing, and the
+        # outcome is known. Inside this try so a bad id becomes
+        # a precondition ActionResult like any other _Fail,
+        # never a raise out of act().
+        from .typed_ids import coerce_kwargs
+        try:
+            kwargs = coerce_kwargs(name, kwargs)
+        except ValueError as exc:
+            raise _Fail("precondition", str(exc)) from exc
         result = paused_read(client, lambda: fn(client, **kwargs,
                                                 **_extra))
     except ReadRefused as exc:

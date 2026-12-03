@@ -69,6 +69,8 @@ Rules the module enforces (the game's, not mine):
 
 from typing import Any, Optional
 
+from .typed_ids import format_id
+
 LEVER_TRAP_TYPE = "Lever"
 
 #: Mechanisms to build one lever (wiki Lever page; trap_inputs[Lever]).
@@ -410,15 +412,25 @@ def describe_lever(record: Any) -> dict[str, Any]:
     }
 
 
+def _bldg(value: Any) -> str:
+    """One building id as the model sees it (``bldg_12``); a
+    non-int id renders bare, never invented — a malformed
+    record degrades to its raw value, not a guessed id."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return format_id("bldg", value)
+    return str(value)
+
+
 def describe_lever_for_model(record: Any) -> str:
     """One line naming a lever for the model prompt.
 
-    ``Lever #12 'Main Gate' at [34, 23, 54]: off, linked to
-    Floodgate #41 (closed), Bridge #55 (normal)``. Unknown fields
-    are named, never guessed: ``state unknown (not read yet)``.
+    ``Lever bldg_12 'Main Gate' at [34, 23, 54]: off, linked to
+    Floodgate bldg_41 (closed), Bridge bldg_55 (normal)``.
+    Unknown fields are named, never guessed: ``state unknown
+    (not read yet)``.
     """
     desc = describe_lever(record)
-    bits = [f"Lever #{desc['id']}"]
+    bits = [f"Lever {_bldg(desc['id'])}"]
     if desc["name"]:
         bits.append(f"'{desc['name']}'")
     if desc["pos"] is not None:
@@ -429,8 +441,8 @@ def describe_lever_for_model(record: Any) -> str:
     if desc["links"]:
         parts = []
         for link in desc["links"]:
-            t = f"{link['target_type'] or 'unknown'} " \
-                f"#{link['target_id']}"
+            t = (f"{link['target_type'] or 'unknown'} "
+                 f"{_bldg(link['target_id'])}")
             if link["target_state"] is not None:
                 t += f" ({link['target_state']})"
             parts.append(t)
@@ -646,32 +658,34 @@ def plan_pull(lever: Any, *, purpose: Optional[str] = None,
             # Trap link entries carry no trap_type when the
             # record lacks it; the behavior cannot be known.
             warnings.append(
-                f"linked Trap #{link['target_id']} has no "
+                f"linked Trap {_bldg(link['target_id'])} has no "
                 f"trap_type in the state, so what this pull "
                 f"does to it is unknown")
             continue
         if behavior is None or not behavior["ok"]:
             refusals.append(
                 behavior["reason"] if behavior is not None
-                else f"linked target #{link['target_id']} has "
-                     f"no usable behavior")
+                else f"linked target {_bldg(link['target_id'])} "
+                     f"has no usable behavior")
             continue
         if behavior["one_shot"]:
             one_shot.append(
-                f"{link['target_type']} #{link['target_id']} "
+                f"{link['target_type']} "
+                f"{_bldg(link['target_id'])} "
                 f"({behavior['on']})")
         if behavior["delay_steps"]:
             warnings.append(
-                f"{link['target_type']} #{link['target_id']} "
+                f"{link['target_type']} "
+                f"{_bldg(link['target_id'])} "
                 f"responds after {behavior['delay_steps']} "
                 f"steps and ignores further signals until the "
                 f"first takes effect")
         if behavior["toggles"]:
             warnings.append(
-                f"GearAssembly #{link['target_id']} TOGGLES on "
-                f"either signal: it does not follow the lever "
-                f"state, so this pull flips it whatever way it "
-                f"stands now")
+                f"GearAssembly {_bldg(link['target_id'])} "
+                f"TOGGLES on either signal: it does not follow "
+                f"the lever state, so this pull flips it "
+                f"whatever way it stands now")
     if one_shot and not confirmed:
         return {
             "ok": False,
@@ -777,7 +791,7 @@ def _multi_lever_conflict(lever: Any,
             if link["target_id"] in my_links \
                     and other_state != my_state:
                 return (
-                    f"another lever (#{other.get('id')}) is "
+                    f"another lever ({_bldg(other.get('id'))}) is "
                     f"linked to the same target and stands "
                     f"{other_state} while this lever stands "
                     f"{my_state}: the device follows the last "

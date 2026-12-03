@@ -251,7 +251,7 @@ class TestModelDeciderValidation(unittest.TestCase):
 
     def test_valid_action_becomes_decision(self):
         attempt, _journal, _t = self._decide(_reply(_action(
-            "queue_job", kwargs={"building_id": 3, "job": "brew"},
+            "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
             reason="drink low", priority=2, domain="needs",
             goal_key="drink:brew")))
         self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
@@ -270,7 +270,7 @@ class TestModelDeciderValidation(unittest.TestCase):
         # invalid value journals one model_validation note.
         journal = FakeJournal()
         attempt, _j, _t = self._decide(_reply(_action(
-            "queue_job", kwargs={"building_id": 3, "job": "brew"},
+            "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
             priority=9, domain="needs", goal_key="drink:brew")),
             journal=journal)
         self.assertEqual(attempt.decisions[0].priority, 2)
@@ -279,7 +279,7 @@ class TestModelDeciderValidation(unittest.TestCase):
 
     def test_bad_domain_derived_with_note(self):
         attempt, journal, _t = self._decide(_reply(_action(
-            "queue_job", kwargs={"building_id": 3, "job": "brew"},
+            "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
             priority=2, domain="war", goal_key="drink:brew")))
         self.assertEqual(attempt.decisions[0].domain, "needs")
         self.assertEqual(attempt.decisions[0].priority, 2)
@@ -292,7 +292,7 @@ class TestModelDeciderValidation(unittest.TestCase):
         # designed path now, not a validation event.
         journal = FakeJournal()
         attempt, _j, _t = self._decide(_reply(_action(
-            "queue_job", kwargs={"building_id": 3, "job": "brew"},
+            "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
             reason="drink low", goal_key="drink:brew")),
             journal=journal)
         d = attempt.decisions[0]
@@ -304,7 +304,7 @@ class TestModelDeciderValidation(unittest.TestCase):
         # Derivation only fills what the model did not give: a
         # valid supplied value is the model's own and stays.
         attempt, journal, _t = self._decide(_reply(_action(
-            "queue_job", kwargs={"building_id": 3, "job": "brew"},
+            "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
             priority=5, domain="expansion", goal_key="drink:brew")))
         d = attempt.decisions[0]
         self.assertEqual((d.priority, d.domain), (5, "expansion"))
@@ -312,14 +312,14 @@ class TestModelDeciderValidation(unittest.TestCase):
 
     def test_missing_goal_key_derived_from_action_and_kwargs(self):
         attempt, _j, _t = self._decide(_reply(_action(
-            "queue_job", kwargs={"building_id": 3, "job": "brew"},
+            "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
             priority=2, domain="needs")))
         key = attempt.decisions[0].goal_key
         self.assertTrue(key.startswith("queue_job:"))
         self.assertEqual(len(key), len("queue_job:") + 8)
         # Stable: the same action + kwargs derive the same key.
         attempt2, _j2, _t2 = self._decide(_reply(_action(
-            "queue_job", kwargs={"building_id": 3, "job": "brew"},
+            "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
             priority=2, domain="needs")))
         self.assertEqual(attempt2.decisions[0].goal_key, key)
 
@@ -329,7 +329,7 @@ class TestModelDeciderValidation(unittest.TestCase):
             _action("teleport_dwarves", kwargs={},
                     priority=1, domain="needs", goal_key="x"),
             _action("queue_job",
-                    kwargs={"building_id": 3, "job": "brew"},
+                    kwargs={"building_id": "bldg_3", "job": "brew"},
                     priority=2, domain="needs",
                     goal_key="drink:brew")), journal=journal)
         self.assertEqual(len(attempt.decisions), 1)
@@ -346,7 +346,7 @@ class TestModelDeciderValidation(unittest.TestCase):
             _action("task:brew", kwargs={},
                     priority=1, domain="needs", goal_key="t"),
             _action("queue_job",
-                    kwargs={"building_id": 3, "job": "brew"},
+                    kwargs={"building_id": "bldg_3", "job": "brew"},
                     priority=2, domain="needs",
                     goal_key="drink:brew")), journal=journal)
         self.assertEqual(
@@ -358,7 +358,7 @@ class TestModelDeciderValidation(unittest.TestCase):
         journal = FakeJournal()
         attempt, _j, _t = self._decide(_reply(_action(
             "queue_job",
-            kwargs={"building_id": 3, "job": "brew", "frobnicate": 1},
+            kwargs={"building_id": "bldg_3", "job": "brew", "frobnicate": 1},
             priority=2, domain="needs", goal_key="drink:brew")),
             journal=journal)
         self.assertIsNone(attempt.decisions)
@@ -369,7 +369,7 @@ class TestModelDeciderValidation(unittest.TestCase):
 
     def test_missing_required_param_rejected(self):
         attempt, _j, _t = self._decide(_reply(_action(
-            "queue_job", kwargs={"building_id": 3},
+            "queue_job", kwargs={"building_id": "bldg_3"},
             priority=2, domain="needs", goal_key="drink:brew")))
         self.assertEqual(attempt.fallback_reason,
                          "all_actions_invalid")
@@ -377,7 +377,7 @@ class TestModelDeciderValidation(unittest.TestCase):
     def test_daemon_kwargs_stripped_not_rejected(self):
         attempt, _j, _t = self._decide(_reply(_action(
             "queue_job",
-            kwargs={"building_id": 3, "job": "brew",
+            kwargs={"building_id": "bldg_3", "job": "brew",
                     "placement": {"x": 1}, "from_pos": [1, 2, 3],
                     "state": {}},
             priority=2, domain="needs", goal_key="drink:brew")))
@@ -397,15 +397,15 @@ class TestModelDeciderValidation(unittest.TestCase):
     def test_decisions_sorted_by_priority_then_domain(self):
         attempt, _j, _t = self._decide(_reply(
             _action("queue_job",
-                    kwargs={"building_id": 4, "job": "brew"},
+                    kwargs={"building_id": "bldg_4", "job": "brew"},
                     priority=3, domain="expansion",
                     goal_key="e"),
             _action("queue_job",
-                    kwargs={"building_id": 3, "job": "cook"},
+                    kwargs={"building_id": "bldg_3", "job": "cook"},
                     priority=1, domain="production",
                     goal_key="p"),
             _action("queue_job",
-                    kwargs={"building_id": 3, "job": "brew"},
+                    kwargs={"building_id": "bldg_3", "job": "brew"},
                     priority=1, domain="needs",
                     goal_key="n")))
         self.assertEqual(
@@ -564,7 +564,7 @@ class TestBuildingIdVerification(unittest.TestCase):
     def test_set_farm_crop_on_stockpile_rejected(self):
         attempt, journal = self._decide(_reply(_action(
             "set_farm_crop",
-            kwargs={"building_id": 1,
+            kwargs={"building_id": "bldg_1",
                     "plant": "MUSHROOM_HELMET_PLUMP"},
             priority=2, domain="needs", goal_key="farm:crop")))
         self.assertIsNone(attempt.decisions)
@@ -573,13 +573,13 @@ class TestBuildingIdVerification(unittest.TestCase):
         rejected = journal.kinds("model_action_rejected")
         self.assertEqual(len(rejected), 1)
         self.assertIn("Stockpile", rejected[0]["detail"])
-        self.assertIn("#1", rejected[0]["detail"])
+        self.assertIn("bldg_1", rejected[0]["detail"])
 
     def test_set_farm_crop_on_nonexistent_id_rejected(self):
         for bid in (2, 3, 4):
             attempt, journal = self._decide(_reply(_action(
                 "set_farm_crop",
-                kwargs={"building_id": bid,
+                kwargs={"building_id": f"bldg_{bid}",
                         "plant": "MUSHROOM_HELMET_PLUMP"},
                 priority=2, domain="needs", goal_key="farm:crop")))
             self.assertIsNone(attempt.decisions)
@@ -590,7 +590,7 @@ class TestBuildingIdVerification(unittest.TestCase):
     def test_set_farm_crop_on_real_plot_accepted(self):
         attempt, _j = self._decide(_reply(_action(
             "set_farm_crop",
-            kwargs={"building_id": 10,
+            kwargs={"building_id": "bldg_10",
                     "plant": "MUSHROOM_HELMET_PLUMP"},
             priority=2, domain="needs", goal_key="farm:crop")))
         self.assertEqual(len(attempt.decisions), 1)
@@ -600,7 +600,7 @@ class TestBuildingIdVerification(unittest.TestCase):
     def test_queue_job_on_farm_plot_rejected(self):
         attempt, journal = self._decide(_reply(_action(
             "queue_job",
-            kwargs={"building_id": 10, "job": "brew"},
+            kwargs={"building_id": "bldg_10", "job": "brew"},
             priority=2, domain="needs", goal_key="drink:brew")))
         self.assertIsNone(attempt.decisions)
         self.assertIn("FarmPlot", journal.kinds(
@@ -609,13 +609,13 @@ class TestBuildingIdVerification(unittest.TestCase):
     def test_queue_job_on_workshop_accepted(self):
         attempt, _j = self._decide(_reply(_action(
             "queue_job",
-            kwargs={"building_id": 6, "job": "make_barrel"},
+            kwargs={"building_id": "bldg_6", "job": "make_barrel"},
             priority=2, domain="needs", goal_key="barrels")))
         self.assertEqual(len(attempt.decisions), 1)
 
     def test_pull_lever_on_workshop_rejected(self):
         attempt, journal = self._decide(_reply(_action(
-            "pull_lever", kwargs={"lever_id": 6},
+            "pull_lever", kwargs={"lever_id": "bldg_6"},
             priority=2, domain="needs", goal_key="lever")))
         self.assertIsNone(attempt.decisions)
         self.assertIn("Trap", journal.kinds(
@@ -626,14 +626,14 @@ class TestBuildingIdVerification(unittest.TestCase):
         # on its own — the action layer is the backstop.
         attempt, _j = self._decide(_reply(_action(
             "set_farm_crop",
-            kwargs={"building_id": 10,
+            kwargs={"building_id": "bldg_10",
                     "plant": "MUSHROOM_HELMET_PLUMP"},
             priority=2, domain="needs", goal_key="farm:crop")),
             buildings=None)
         self.assertEqual(len(attempt.decisions), 1)
         attempt, _j = self._decide(_reply(_action(
             "set_farm_crop",
-            kwargs={"building_id": 10,
+            kwargs={"building_id": "bldg_10",
                     "plant": "MUSHROOM_HELMET_PLUMP"},
             priority=2, domain="needs", goal_key="farm:crop")),
             buildings={"list": "not a list"})
@@ -1081,7 +1081,7 @@ class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
             "freeinference": ModelCallError(
                 "http_429", "rate_limited", "allowance exhausted"),
             "freepi": _reply(_action(
-                "queue_job", kwargs={"building_id": 3, "job": "brew"},
+                "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
                 priority=2, domain="needs", goal_key="drink:brew")),
         })
         decider = _decider(journal, transport, FakeClock(),
@@ -1159,7 +1159,7 @@ class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
             if len(calls) == 1:
                 return "this is not json"
             return _reply(_action(
-                "queue_job", kwargs={"building_id": 3, "job": "brew"},
+                "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
                 priority=2, domain="needs", goal_key="drink:brew"))
 
         transport = FakeTransport(behaviour)
@@ -1259,7 +1259,7 @@ class TestModelCallTiming(unittest.TestCase):
             clock.advance(2.5)
             return _reply(_action(
                 "queue_job",
-                kwargs={"building_id": 3, "job": "brew"},
+                kwargs={"building_id": "bldg_3", "job": "brew"},
                 priority=2, domain="needs", goal_key="drink:brew"))
 
         transport = FakeTransport(behaviour)
@@ -1568,10 +1568,10 @@ class _FakeDecider:
         self.calls = []
 
     def decide(self, snapshot_text, *, tick=None, dig_site=None,
-               buildings=None):
+               buildings=None, jobs=None):
         self.calls.append({"snapshot_text": snapshot_text,
                            "tick": tick, "dig_site": dig_site,
-                           "buildings": buildings})
+                           "buildings": buildings, "jobs": jobs})
         return self.attempt
 
 

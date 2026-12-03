@@ -595,7 +595,7 @@ class TestCappedTraceFailsSafe(unittest.TestCase):
                 return trace, "chatcmpl-trace"
             return _reply(_action(
                 "queue_job",
-                kwargs={"building_id": 3, "job": "brew"},
+                kwargs={"building_id": "bldg_3", "job": "brew"},
                 priority=2, domain="needs",
                 goal_key="drink:brew")), "chatcmpl-ok"
 
@@ -621,7 +621,7 @@ class TestResponseIdCaptured(unittest.TestCase):
         transport = FakeTransport(
             (_reply(_action(
                 "queue_job",
-                kwargs={"building_id": 3, "job": "brew"},
+                kwargs={"building_id": "bldg_3", "job": "brew"},
                 priority=2, domain="needs",
                 goal_key="drink:brew")), "chatcmpl-test-abc123"))
         decider = ModelDecider(journal, transport=transport,

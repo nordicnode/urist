@@ -9183,7 +9183,14 @@ class TestTickWatch(unittest.TestCase):
             (df_dir / "data" / "save" / "region2").mkdir(parents=True)
             (df_dir / "data" / "save" / "region2" / "world.sav") \
                 .write_bytes(b"x")
-            daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir)),
+            daemon = Daemon(config=DaemonConfig(
+                df_dir=str(df_dir),
+                # /tmp is a 512 MB tmpfs, below the 10 GiB disk-guard
+                # default — the guard would skip this quicksave
+                # before the unpause window (same as the H9
+                # quicksave fixtures); this test is about the
+                # save-in-flight flag, not the guard.
+                min_free_disk_bytes=0),
                             state_dir=tmp / "state")
             daemon.client = _SaveClient()
             entered = threading.Event()

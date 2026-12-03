@@ -265,6 +265,7 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
         decisions = None
         events = None
         patterns = None
+        model_events = None
         if ctx.daemon is not None:
             trading_cache = getattr(ctx.daemon, "_trading_cache",
                                     None)
@@ -298,6 +299,17 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
                             limit=assembler.LOOP_PATTERN_WINDOW))
                 except Exception:  # noqa: BLE001 - no patterns
                     patterns = None
+                # M3 + M4 (error surfacing): the same
+                # rejected-action / fallback lines the live
+                # decider gets — the journal's recent daemon
+                # events, filtered by kind and tick in the
+                # assembler. A fetch failure leaves no lines,
+                # never a failed route.
+                try:
+                    model_events = journal.recent_events(
+                        limit=assembler.MODEL_EVENT_WINDOW)
+                except Exception:  # noqa: BLE001 - no lines
+                    model_events = None
             recent = getattr(ctx.daemon, "_recent_events", None)
             events = list(recent) if recent else None
         snap = assembler.assemble(
@@ -308,7 +320,7 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             ghosts=ghosts, trading=trading_cache,
             decisions=decisions, events=events,
             deferred=deferred, blocked=blocked, stuck=stuck,
-            patterns=patterns,
+            patterns=patterns, model_events=model_events,
             suppressed=suppressed,
             # M7: a peek, not the decider's snapshot — render the
             # accounting delta without marking it rendered, or a

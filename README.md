@@ -59,10 +59,12 @@ The model plays a live fort: it decides every tick; the rule engine is
 only the fallback. The live model is DeepSeek V4 Flash through
 FreeInference, falling back to Free Pi DeepSeek V4.1 Flash.
 
-No fort is live right now. S1 fell in year 1053: a human invasion and
-the reanimated dead killed all 20 of its dwarves. Its replacement, S3,
-fell the same day in year 677: the dead rose as zombies and overran the
-fort. Diary writing is paused, so no new diary entries are being added.
+The live fort is S2, Mörulthad, an aquifer site in year 332: seven
+dwarves, a still built on the first day. S1 fell in year 1053: a human
+invasion and the reanimated dead killed all 20 of its dwarves. Its
+replacement, S3, fell the same day in year 677: the dead rose as
+zombies and overran the fort. Diary writing is paused, so no new diary
+entries are being added.
 
 The model has played a full in-game day end to end before (built a still,
 brewed drink that completed and raised drink stock). Trading, military,

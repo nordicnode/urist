@@ -2,11 +2,11 @@
 the 90/75/15 budget, and response-id capture.
 
 A live S1 decider call streamed 251,400 output tokens over
-1501 s because nothing bounded the generation: urlopen's timeout
+1501 s because nothing bounded the generation: the timeout
 is per-read, so steady streaming defeats it, and the budget is
 only consulted between calls. These tests pin the guard that
-fixes it. Offline only — urlopen is stubbed, the transport is
-faked; the server-side enforcement (a provider honouring
+fixes it. Offline only — the transport is faked; the
+server-side enforcement (a provider honouring
 max_tokens) is verified live by the probe, not by a stub (see
 the module docstring in freepi.py).
 
@@ -97,22 +97,6 @@ class FakeTransport:
         if isinstance(behaviour, tuple):
             return behaviour
         return behaviour, None
-
-
-class _Resp:
-    """Minimal urlopen context manager returning canned JSON."""
-
-    def __init__(self, payload):
-        self._payload = json.dumps(payload).encode()
-
-    def read(self):
-        return self._payload
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
 
 
 class _FakeHTTPResponse:
@@ -238,9 +222,75 @@ class TestRunawayBounded(unittest.TestCase):
         path.write_text("test-token")
         return path
 
-    def _captured_body(self, urlopen_mock):
-        req = urlopen_mock.call_args[0][0]
-        return json.loads(req.data.decode())
+    def test_standalone_clients_send_cap_by_default(self):
+        payload = {
+            "id": "chatcmpl-client-cap",
+            "model": "deepseek-v4.1-flash-1017",
+            "choices": [{"message": {"content": "hello"},
+                         "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 10,
+                      "completion_tokens": 8192,
+                      "total_tokens": 8202}}
+        with tempfile.TemporaryDirectory() as tmp:
+            token = self._token_file(tmp)
+            with mock.patch.object(freepi, "JWT_PATH", token):
+                client = freepi.FreePiClient(
+                    model="deepseek-v4.1-flash")
+                _FakeHTTPSConnection.reset()
+                _FakeHTTPSConnection.next_payload = payload
+                with mock.patch.dict(os.environ, {}, clear=True), \
+                        mock.patch.object(
+                            http.client, "HTTPSConnection",
+                            _FakeHTTPSConnection):
+                    # No max_tokens passed: the default must
+                    # still be the cap — a cap the driver can
+                    # bypass by forgetting a parameter is not
+                    # a guard.
+                    res = client.chat_full(
+                        [{"role": "user", "content": "hi"}])
+                conn = _FakeHTTPSConnection.created[-1]
+                self.assertEqual(
+                    json.loads(conn.body.decode())["max_tokens"],
+                    8192)
+                self.assertEqual(res["id"], "chatcmpl-client-cap")
+                self.assertEqual(res["content"], "hello")
+            with mock.patch.object(freeinference, "API_KEY_PATH",
+                                   token):
+                client = freeinference.FreeInferenceClient()
+                _FakeHTTPSConnection.reset()
+                _FakeHTTPSConnection.next_payload = payload
+                with mock.patch.dict(os.environ, {}, clear=True), \
+                        mock.patch.object(
+                            http.client, "HTTPSConnection",
+                            _FakeHTTPSConnection):
+                    res = client.chat_full(
+                        [{"role": "user", "content": "hi"}])
+                conn = _FakeHTTPSConnection.created[-1]
+                self.assertEqual(
+                    json.loads(conn.body.decode())["max_tokens"],
+                    8192)
+                self.assertEqual(res["id"], "chatcmpl-client-cap")
+
+    def test_explicit_max_tokens_tightens_the_cap(self):
+        payload = {"id": "x",
+                   "choices": [{"message": {"content": "hi"}}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            token = self._token_file(tmp)
+            with mock.patch.object(freepi, "JWT_PATH", token):
+                client = freepi.FreePiClient(
+                    model="deepseek-v4.1-flash")
+                _FakeHTTPSConnection.reset()
+                _FakeHTTPSConnection.next_payload = payload
+                with mock.patch.dict(os.environ, {}, clear=True), \
+                        mock.patch.object(
+                            http.client, "HTTPSConnection",
+                            _FakeHTTPSConnection):
+                    client.chat_full(
+                        [{"role": "user", "content": "hi"}],
+                        max_tokens=10)
+                conn = _FakeHTTPSConnection.created[-1]
+                self.assertEqual(
+                    json.loads(conn.body.decode())["max_tokens"], 10)
 
     def test_chat_once_sends_cap_on_both_provider_legs(self):
         # The server-truncated reply: a reasoning object cut
@@ -275,64 +325,6 @@ class TestRunawayBounded(unittest.TestCase):
                 self.assertEqual(conn.timeout, 75.0)
                 self.assertEqual(content, '{"reasoning": "x')
                 self.assertEqual(response_id, "chatcmpl-cap-test")
-
-    def test_standalone_clients_send_cap_by_default(self):
-        payload = {
-            "id": "chatcmpl-client-cap",
-            "model": "deepseek-v4.1-flash-1017",
-            "choices": [{"message": {"content": "hello"},
-                         "finish_reason": "length"}],
-            "usage": {"prompt_tokens": 10,
-                      "completion_tokens": 8192,
-                      "total_tokens": 8202}}
-        with tempfile.TemporaryDirectory() as tmp:
-            token = self._token_file(tmp)
-            with mock.patch.object(freepi, "JWT_PATH", token):
-                client = freepi.FreePiClient(
-                    model="deepseek-v4.1-flash")
-                with mock.patch.object(
-                        freepi.urllib.request, "urlopen",
-                        return_value=_Resp(payload)) as urlopen:
-                    # No max_tokens passed: the default must
-                    # still be the cap — a cap the driver can
-                    # bypass by forgetting a parameter is not
-                    # a guard.
-                    res = client.chat_full(
-                        [{"role": "user", "content": "hi"}])
-                self.assertEqual(
-                    self._captured_body(urlopen)["max_tokens"],
-                    8192)
-                self.assertEqual(res["id"], "chatcmpl-client-cap")
-                self.assertEqual(res["content"], "hello")
-            with mock.patch.object(freeinference, "API_KEY_PATH",
-                                   token):
-                client = freeinference.FreeInferenceClient()
-                with mock.patch.object(
-                        freeinference.urllib.request, "urlopen",
-                        return_value=_Resp(payload)) as urlopen:
-                    res = client.chat_full(
-                        [{"role": "user", "content": "hi"}])
-                self.assertEqual(
-                    self._captured_body(urlopen)["max_tokens"],
-                    8192)
-                self.assertEqual(res["id"], "chatcmpl-client-cap")
-
-    def test_explicit_max_tokens_tightens_the_cap(self):
-        payload = {"id": "x",
-                   "choices": [{"message": {"content": "hi"}}]}
-        with tempfile.TemporaryDirectory() as tmp:
-            token = self._token_file(tmp)
-            with mock.patch.object(freepi, "JWT_PATH", token):
-                client = freepi.FreePiClient(
-                    model="deepseek-v4.1-flash")
-                with mock.patch.object(
-                        freepi.urllib.request, "urlopen",
-                        return_value=_Resp(payload)) as urlopen:
-                    client.chat_full(
-                        [{"role": "user", "content": "hi"}],
-                        max_tokens=10)
-                self.assertEqual(
-                    self._captured_body(urlopen)["max_tokens"], 10)
 
 
 class TestChatOnceTransport(unittest.TestCase):

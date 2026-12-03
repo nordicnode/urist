@@ -44,12 +44,10 @@ from __future__ import annotations
 import http.client
 import json
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 from .freepi import (MAX_ATTEMPTS, MAX_COMPLETION_TOKENS,
-                     RETRYABLE_STATUS, _retry_wait)
+                     RETRYABLE_STATUS, _post_json, _retry_wait)
 
 API_KEY_PATH = Path.home() / ".freeinference" / "api_key.txt"
 FREEINFERENCE_BASE = "https://freeinference.org"
@@ -190,14 +188,12 @@ class FreeInferenceClient:
         body = {"model": self.model, "messages": messages,
                 "temperature": self.TEMPERATURE,
                 "max_tokens": max_tokens}
-        req = urllib.request.Request(
-            self.base + "/v1/chat/completions",
-            data=json.dumps(body).encode(),
-            headers={"content-type": "application/json",
-                     "user-agent": USER_AGENT,
-                     "authorization": f"Bearer {self.token}"},
-            method="POST")
-        data = self._post_with_retry(req, timeout)
+        headers = {"content-type": "application/json",
+                   "user-agent": USER_AGENT,
+                   "authorization": f"Bearer {self.token}"}
+        data = self._post_with_retry(
+            "POST", "/v1/chat/completions", headers,
+            json.dumps(body).encode(), timeout)
         choices = data.get("choices") or []
         if not choices:
             raise RuntimeError(
@@ -216,12 +212,10 @@ class FreeInferenceClient:
         A model missing from the list is not available to the key
         (the docs: an unusable model answers 404 the same as a
         nonexistent one, so check here before calling chat)."""
-        req = urllib.request.Request(
-            self.base + "/v1/models",
-            headers={"user-agent": USER_AGENT,
-                     "authorization": f"Bearer {self.token}"},
-            method="GET")
-        data = self._post_with_retry(req, timeout)
+        headers = {"user-agent": USER_AGENT,
+                   "authorization": f"Bearer {self.token}"}
+        data = self._post_with_retry(
+            "GET", "/v1/models", headers, None, timeout)
         models = data.get("data")
         if not isinstance(models, list):
             raise RuntimeError(
@@ -230,51 +224,62 @@ class FreeInferenceClient:
                if isinstance(m, dict) and isinstance(m.get("id"), str)]
         return ids
 
-    def _post_with_retry(self, req: urllib.request.Request,
+    def _post_with_retry(self, method: str, path: str,
+                         headers: dict[str, str],
+                         data: bytes | None,
                          timeout: int) -> dict:
         """One request with the freepi retry policy: 429/5xx and
         network failures retried with backoff, honouring
         Retry-After; other 4xx (bad key, bad request) raise at
-        once. Returns the decoded JSON body."""
+        once. Returns the decoded JSON body. ``data`` is None
+        for GET. The request itself goes via http.client, not
+        urllib (see freepi._post_json): urllib adds
+        "Connection: close" and Cloudflare's close races the
+        chunked body read into IncompleteRead."""
         last_exc: Exception | None = None
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
-                # NOTE: urlopen's timeout is per-read, not a
-                # total deadline — steady token streaming
-                # defeats it (a live call streamed 251,400
-                # tokens over 1501 s under a 20 s timeout,
-                # 2026-12-02). max_tokens in the request body
-                # is the bound that makes a streaming runaway
-                # impossible; the timeout only bounds a stalled
-                # read. Do not rely on the timeout alone.
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    return json.loads(resp.read().decode())
-            except urllib.error.HTTPError as e:
-                if e.code not in RETRYABLE_STATUS \
-                        or attempt == MAX_ATTEMPTS:
-                    detail = e.read().decode()[:500]
+                # NOTE: the timeout is per-read, not a total
+                # deadline — steady token streaming defeats it
+                # (a live call streamed 251,400 tokens over
+                # 1501 s under a 20 s timeout, 2026-12-02).
+                # max_tokens in the request body is the bound
+                # that makes a streaming runaway impossible;
+                # the timeout only bounds a stalled read. Do
+                # not rely on the timeout alone.
+                status, resp_headers, raw = _post_json(
+                    self.base, path, headers, data, method,
+                    timeout, "FreeInference chat")
+            except (http.client.HTTPException, TimeoutError,
+                    OSError) as e:
+                # Network failure (DNS, connect, reset, dropped
+                # connection mid-response): transient. (http.client
+                # raises these bare; urllib used to wrap the
+                # network ones in URLError, and IncompleteRead
+                # used to escape with no retry at all.)
+                if attempt == MAX_ATTEMPTS:
                     raise RuntimeError(
-                        f"FreeInference chat -> HTTP {e.code}: "
+                        f"FreeInference chat -> network error: {e}"
+                        ) from e
+                last_exc = e
+                wait = _retry_wait(None, attempt)
+                time.sleep(wait)
+                continue
+            if status in RETRYABLE_STATUS:
+                if attempt == MAX_ATTEMPTS:
+                    detail = raw.decode(errors="replace")[:500]
+                    raise RuntimeError(
+                        f"FreeInference chat -> HTTP {status}: "
                         f"{detail}")
-                last_exc = e
-                wait = _retry_wait(e, attempt)
-            except urllib.error.URLError as e:
-                # Network failure (DNS, connect, reset): transient.
-                if attempt == MAX_ATTEMPTS:
-                    raise RuntimeError(
-                        f"FreeInference chat -> network error: {e}") from e
-                last_exc = e
-                wait = _retry_wait(None, attempt)
-            except http.client.HTTPException as e:
-                # Dropped connection mid-response (IncompleteRead,
-                # RemoteDisconnected): resp.read() raises these
-                # OUTSIDE urlopen, so they are not wrapped in
-                # URLError — same retry policy as URLError.
-                if attempt == MAX_ATTEMPTS:
-                    raise RuntimeError(
-                        f"FreeInference chat -> network error: {e}") from e
-                last_exc = e
-                wait = _retry_wait(None, attempt)
-            time.sleep(wait)
+                last_exc = RuntimeError(
+                    f"FreeInference chat -> HTTP {status}")
+                wait = _retry_wait(resp_headers, attempt)
+                time.sleep(wait)
+                continue
+            if status != 200:
+                detail = raw.decode(errors="replace")[:500]
+                raise RuntimeError(
+                    f"FreeInference chat -> HTTP {status}: {detail}")
+            return json.loads(raw.decode())
         else:  # pragma: no cover - the loop always returns or raises
             raise RuntimeError(f"FreeInference chat failed: {last_exc}")

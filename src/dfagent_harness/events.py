@@ -189,20 +189,36 @@ def make_event(
 # ----------------------------------------------------------------------
 
 def _citizens(state: dict[str, Any]) -> dict[int, dict[str, Any]]:
-    units = state.get("units") or {}
+    units = state.get("units")
+    if not isinstance(units, dict):
+        return {}
+    citizens = units.get("citizens")
+    if not isinstance(citizens, list):
+        return {}
     out: dict[int, dict[str, Any]] = {}
-    for c in units.get("citizens") or []:
+    for c in citizens:
         if isinstance(c, dict) and c.get("id") is not None:
-            out[c["id"]] = c
+            try:
+                out[c["id"]] = c
+            except TypeError:
+                continue  # unhashable id: skip, never kill the tick
     return out
 
 
 def _hostiles(state: dict[str, Any]) -> dict[int, dict[str, Any]]:
-    units = state.get("units") or {}
+    units = state.get("units")
+    if not isinstance(units, dict):
+        return {}
+    hostiles = units.get("hostiles")
+    if not isinstance(hostiles, list):
+        return {}
     out: dict[int, dict[str, Any]] = {}
-    for h in units.get("hostiles") or []:
+    for h in hostiles:
         if isinstance(h, dict) and h.get("id") is not None:
-            out[h["id"]] = h
+            try:
+                out[h["id"]] = h
+            except TypeError:
+                continue  # unhashable id: skip, never kill the tick
     return out
 
 
@@ -216,21 +232,42 @@ def _other_units(state: dict[str, Any]) -> dict[int, dict[str, Any]]:
     UNIT_NEW_ACTIVE for exactly these classes, so this diff is the
     only path that tells the agent — it must not be silent.
     """
-    units = state.get("units") or {}
+    units = state.get("units")
+    if not isinstance(units, dict):
+        return {}
     out: dict[int, dict[str, Any]] = {}
     for key in ("wildlife", "visitors", "livestock"):
-        for rec in units.get(key) or []:
+        records = units.get(key)
+        if not isinstance(records, list):
+            continue
+        for rec in records:
             if isinstance(rec, dict) and rec.get("id") is not None:
-                out[rec["id"]] = rec
+                try:
+                    out[rec["id"]] = rec
+                except TypeError:
+                    continue  # unhashable id: skip, never kill the tick
     return out
 
 
 def _jobs(state: dict[str, Any]) -> dict[int, dict[str, Any]]:
-    jobs = state.get("jobs") or {}
+    """Job records by id. Never raises — a malformed jobs section
+    degrades to an empty mapping: the live collect never produces
+    these shapes (jobs come from ``jobs.lua``), so a malformed
+    section means the collect itself is suspect. Same discipline
+    as :func:`_job_type_key` below."""
+    jobs = state.get("jobs")
+    if not isinstance(jobs, dict):
+        return {}
+    lst = jobs.get("list")
+    if not isinstance(lst, list):
+        return {}
     out: dict[int, dict[str, Any]] = {}
-    for j in jobs.get("list") or []:
+    for j in lst:
         if isinstance(j, dict) and j.get("id") is not None:
-            out[j["id"]] = j
+            try:
+                out[j["id"]] = j
+            except TypeError:
+                continue  # unhashable id: skip, never kill the tick
     return out
 
 
@@ -250,11 +287,22 @@ def _job_type_key(job: Any) -> str:
 
 
 def _orders(state: dict[str, Any]) -> dict[int, dict[str, Any]]:
-    jobs = state.get("jobs") or {}
+    """Manager orders by id. Never raises — same discipline as
+    :func:`_jobs` above: a malformed jobs section degrades to an
+    empty mapping."""
+    jobs = state.get("jobs")
+    if not isinstance(jobs, dict):
+        return {}
+    orders = jobs.get("manager_orders")
+    if not isinstance(orders, list):
+        return {}
     out: dict[int, dict[str, Any]] = {}
-    for o in jobs.get("manager_orders") or []:
+    for o in orders:
         if isinstance(o, dict) and o.get("id") is not None:
-            out[o["id"]] = o
+            try:
+                out[o["id"]] = o
+            except TypeError:
+                continue  # unhashable id: skip, never kill the tick
     return out
 
 
@@ -475,7 +523,9 @@ class DiffDetector:
 
     def _tick_year(self, state: dict[str, Any]) -> tuple[Optional[int],
                                                          Optional[int]]:
-        status = state.get("status") or {}
+        status = state.get("status")
+        if not isinstance(status, dict):
+            return None, None
         return status.get("year_tick"), status.get("year")
 
     def note_completed(self, job_ids: Any) -> None:
@@ -739,20 +789,30 @@ class DiffDetector:
         """
         if self._prev is None:
             return None
-        prev_status = self._prev.get("status") or {}
+        prev_status = self._prev.get("status")
+        if not isinstance(prev_status, dict):
+            prev_status = {}
         if prev_status.get("paused") == paused:
             return None
         # Keep the baseline current (in place: _prev is the last
         # collected state, shared with the poller's last_state, so
         # the poll interval picker also sees the true pause state).
-        self._prev.setdefault("status", {})["paused"] = paused
+        # A malformed status is replaced, not written into.
+        if not isinstance(self._prev.get("status"), dict):
+            self._prev["status"] = {}
+        self._prev["status"]["paused"] = paused
         return make_event("pause", "notice", {"paused": paused})
 
     # -- baselines ------------------------------------------------------
     def _baseline_reports(self, state: dict[str, Any]) -> None:
-        reports = state.get("reports") or {}
+        reports = state.get("reports")
+        if not isinstance(reports, dict):
+            return
         for key in ("announcements", "reports"):
-            for e in reports.get(key) or []:
+            entries = reports.get(key)
+            if not isinstance(entries, list):
+                continue
+            for e in entries:
                 if isinstance(e, dict):
                     self._seen_reports.add(_report_key(e))
 
@@ -766,11 +826,14 @@ class DiffDetector:
 
     def _baseline_stocks(self, state: dict[str, Any]) -> None:
         stocks = state.get("stocks")
-        if stocks is not None:
+        if isinstance(stocks, dict):
             self._stock_state = self._stock_levels(stocks)
 
     def _baseline_mandates(self, state: dict[str, Any]) -> None:
-        for m in state.get("mandates") or []:
+        mandates = state.get("mandates")
+        if not isinstance(mandates, list):
+            return
+        for m in mandates:
             if isinstance(m, dict):
                 self._seen_mandates.add(self._mandate_key(m))
 
@@ -855,8 +918,14 @@ class DiffDetector:
         section that is absent (not collected) fires nothing.
         """
         def _by_id(s):
+            caravans = s.get("caravans")
+            if not isinstance(caravans, dict):
+                return {}
+            lst = caravans.get("list")
+            if not isinstance(lst, list):
+                return {}
             out = {}
-            for car in ((s.get("caravans") or {}).get("list") or []):
+            for car in lst:
                 if isinstance(car, dict) and isinstance(car.get("id"),
                                                         int):
                     out[car["id"]] = car
@@ -888,7 +957,12 @@ class DiffDetector:
     # -- status ---------------------------------------------------------
     def _diff_status(self, prev, state, tick, year):
         events: list[dict[str, Any]] = []
-        ps, cs = prev.get("status") or {}, state.get("status") or {}
+        ps = prev.get("status")
+        cs = state.get("status")
+        if not isinstance(ps, dict):
+            ps = {}
+        if not isinstance(cs, dict):
+            cs = {}
         if not cs:
             return events
         if ps.get("paused") != cs.get("paused") and ps:
@@ -1079,7 +1153,8 @@ class DiffDetector:
         for oid, o in po.items():
             if oid not in co:
                 left = o.get("amount_left")
-                if left is not None and left > 0:
+                if isinstance(left, int) and not isinstance(left, bool) \
+                        and left > 0:
                     # Removed with work remaining — not a
                     # completion. An explicit manager_order_remove
                     # by the harness lands here too (2026-11-27,
@@ -1112,9 +1187,14 @@ class DiffDetector:
         # _diff_reports runs after _diff_jobs, so _seen_reports
         # holds exactly the previous polls' reports: a cancel is
         # "new" here iff it arrived in this batch.
-        reports = state.get("reports") or {}
+        reports = state.get("reports")
+        if not isinstance(reports, dict):
+            return False
         for key in ("announcements", "reports"):
-            for e in reports.get(key) or []:
+            entries = reports.get(key)
+            if not isinstance(entries, list):
+                continue
+            for e in entries:
                 if not isinstance(e, dict):
                     continue
                 if _report_key(e) in self._seen_reports:
@@ -1126,9 +1206,14 @@ class DiffDetector:
     # -- reports ----------------------------------------------------------
     def _diff_reports(self, prev, state, tick, year):
         events: list[dict[str, Any]] = []
-        reports = state.get("reports") or {}
+        reports = state.get("reports")
+        if not isinstance(reports, dict):
+            return events
         for key in ("announcements", "reports"):
-            for e in reports.get(key) or []:
+            entries = reports.get(key)
+            if not isinstance(entries, list):
+                continue
+            for e in entries:
                 if not isinstance(e, dict):
                     continue
                 rk = _report_key(e)
@@ -1177,7 +1262,7 @@ class DiffDetector:
     def _diff_stocks(self, state, tick, year):
         events: list[dict[str, Any]] = []
         stocks = state.get("stocks")
-        if stocks is None:
+        if not isinstance(stocks, dict):
             return events
         from .materials import eat_now_units
         levels = self._stock_levels(stocks, state.get("items"))
@@ -1214,7 +1299,10 @@ class DiffDetector:
 
     def _diff_mandates(self, state, tick, year):
         events: list[dict[str, Any]] = []
-        for m in state.get("mandates") or []:
+        mandates = state.get("mandates")
+        if not isinstance(mandates, list):
+            return events
+        for m in mandates:
             if not isinstance(m, dict):
                 continue
             key = self._mandate_key(m)
@@ -1879,7 +1967,9 @@ class EventPoller:
             paused = True
             state = self.last_state
             if state is not None:
-                paused = bool((state.get("status") or {}).get("paused"))
+                status = state.get("status")
+                if isinstance(status, dict):
+                    paused = bool(status.get("paused"))
             self.poll_once()
             interval = (self.paused_interval if paused
                         else self.fast_interval)

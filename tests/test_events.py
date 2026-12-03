@@ -721,6 +721,149 @@ class TestDiffDetectorJobsReportsStocks(unittest.TestCase):
         self.assertEqual(self.det.detect(copy.deepcopy(s2)), [])
 
 
+class TestEventReadersMalformed(unittest.TestCase):
+    """events.py section readers: a malformed section degrades to
+    empty, never a raise. The detector runs every tick, so a crash
+    here kills the tick, not just a section — the same
+    defence-in-depth as the assembler _jobs hardening (the live
+    collect never produces these shapes; jobs come from jobs.lua).
+    """
+
+    # (label, jobs value) — every shape _jobs/_orders must survive.
+    JOBS_SHAPES = [
+        ("non-dict str", "nope"),
+        ("non-dict list", [1]),
+        ("non-dict int", 5),
+        ("non-dict None", None),
+        ("list int", {"list": 5}),
+        ("list str", {"list": "abc"}),
+        ("list dict", {"list": {"a": 1}}),
+        ("list None", {"list": None}),
+        ("orders int", {"manager_orders": 5}),
+        ("orders str", {"manager_orders": "x"}),
+        ("orders dict", {"manager_orders": {"a": 1}}),
+        ("orders None", {"manager_orders": None}),
+        ("non-dict entries", {"list": ["x", None, 7],
+                              "manager_orders": ["y", 3]}),
+        ("unhashable ids", {"list": [{"id": [1], "type": "X"},
+                                     {"id": {"a": 1}, "type": "Y"}],
+                            "manager_orders": [{"id": [2]}]}),
+    ]
+
+    def test_jobs_and_orders_malformed_table(self):
+        for label, jobs in self.JOBS_SHAPES:
+            with self.subTest(label=label):
+                self.assertEqual(ev._jobs({"jobs": jobs}), {})
+                self.assertEqual(ev._orders({"jobs": jobs}), {})
+        self.assertEqual(ev._jobs({}), {})
+        self.assertEqual(ev._orders({}), {})
+
+    def test_jobs_and_orders_happy_path_exact(self):
+        # The guards must not change well-formed input: the
+        # existing diff tests pin the events, this pins the
+        # mappings themselves.
+        state = {"jobs": {
+            "list": [{"id": 7, "type": "FellTree"},
+                     {"id": 8, "type": "BrewDrink"},
+                     {"id": "x", "type": "FellTree"}],
+            "manager_orders": [{"id": 1, "job_type_name": "MakeBarrel"},
+                               {"id": 2, "job_type_name": "MakeBed"}]}}
+        self.assertEqual(ev._jobs(state), {
+            7: {"id": 7, "type": "FellTree"},
+            8: {"id": 8, "type": "BrewDrink"},
+            "x": {"id": "x", "type": "FellTree"}})
+        self.assertEqual(ev._orders(state), {
+            1: {"id": 1, "job_type_name": "MakeBarrel"},
+            2: {"id": 2, "job_type_name": "MakeBed"}})
+
+    # (label, patch) — every section the detector reads every tick.
+    SECTION_PATCHES = [
+        ("units non-dict", {"units": "x"}),
+        ("citizens non-list", {"units": {"citizens": 5}}),
+        ("citizens str", {"units": {"citizens": "ab"}}),
+        ("hostiles non-list", {"units": {"hostiles": 5}}),
+        ("wildlife non-list", {"units": {"wildlife": 5}}),
+        ("status non-dict", {"status": "x"}),
+        ("status list", {"status": [1]}),
+        ("reports non-dict", {"reports": "x"}),
+        ("announcements non-list", {"reports": {"announcements": 5}}),
+        ("reports list str", {"reports": {"reports": "ab"}}),
+        ("mandates non-list", {"mandates": 5}),
+        ("mandates dict", {"mandates": {"a": 1}}),
+        ("caravans non-dict", {"caravans": "x"}),
+        ("caravans list non-list", {"caravans": {"list": 5}}),
+        ("stocks non-dict", {"stocks": "x"}),
+        ("stocks list", {"stocks": [1]}),
+        ("jobs non-dict", {"jobs": "x"}),
+        ("jobs list non-list", {"jobs": {"list": 5}}),
+        ("orders non-list", {"jobs": {"manager_orders": 5}}),
+    ]
+
+    def _patched(self, patch):
+        state = copy.deepcopy(load_base())
+        state.update(copy.deepcopy(patch))
+        return state
+
+    def test_malformed_sections_never_raise_through_detect(self):
+        for label, patch in self.SECTION_PATCHES:
+            with self.subTest(label=label):
+                # Malformed baseline: nothing fires.
+                det = ev.DiffDetector()
+                self.assertEqual(det.detect(self._patched(patch)), [])
+                # Same malformed state again: still nothing, no
+                # crash on any diff path.
+                self.assertEqual(det.detect(self._patched(patch)), [])
+                # Malformed state after a good baseline: degrades,
+                # never raises (a jobs section that degrades to
+                # empty reads as its jobs vanishing — that is the
+                # degrade-to-empty discipline, not a crash).
+                det2 = ev.DiffDetector()
+                det2.detect(load_base())
+                found = det2.detect(self._patched(patch))
+                self.assertIsInstance(found, list)
+                # And a good state after a malformed baseline:
+                # the detector recovers.
+                det3 = ev.DiffDetector()
+                det3.detect(self._patched(patch))
+                self.assertIsInstance(det3.detect(load_base()), list)
+
+    def test_malformed_order_amount_left_never_raises(self):
+        # A non-int amount_left cannot be compared with > 0: the
+        # vanishing falls through to the completion branch rather
+        # than killing the tick. A bool is not an amount either.
+        for left in ("5", True):
+            with self.subTest(left=left):
+                det = ev.DiffDetector()
+                s1 = copy.deepcopy(load_base())
+                s1["jobs"]["manager_orders"] = [{
+                    "id": 1, "job_type_name": "MakeBarrel",
+                    "amount_left": left, "amount_total": 5}]
+                det.detect(s1)
+                found = det.detect(copy.deepcopy(load_base()))
+                self.assertEqual(types(found), ["job_completed"])
+                self.assertEqual(
+                    found[0]["data"]["manager_order_id"], 1)
+
+    def test_malformed_order_id_never_raises(self):
+        # An order with an unhashable id is skipped by _orders,
+        # so its vanishing fires nothing and raises nothing.
+        det = ev.DiffDetector()
+        s1 = copy.deepcopy(load_base())
+        s1["jobs"]["manager_orders"] = [{
+            "id": [1], "job_type_name": "MakeBarrel",
+            "amount_left": 0, "amount_total": 5}]
+        det.detect(s1)
+        self.assertEqual(det.detect(copy.deepcopy(load_base())), [])
+
+    def test_note_pause_with_malformed_prev_status(self):
+        det = ev.DiffDetector()
+        det._prev = {"status": "x"}
+        found = det.note_pause(False)
+        self.assertIsNotNone(found)
+        self.assertEqual(found["data"], {"paused": False})
+        self.assertEqual(det._prev, {"status": {"paused": False}})
+
+
 class TestDiffDetectorJobAccounting(unittest.TestCase):
     """M7: the detector tallies job appearances / disappearances
     at diff time, and a vanishing is a vanishing — never a

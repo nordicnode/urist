@@ -109,6 +109,20 @@ selection skip known-bad saves, and the integrity check
 requires a backup's ``world.sav`` to be non-trivial and within
 2x of the largest older backup's size. The chosen backup's
 size is recorded in the resurrection journal event.
+
+Fifth change (H7, crash-loop escalation): the N=3 guard bounds
+the total number of resurrections but not the rate — three
+restores can burn in 15 minutes when a restore plays 4 minutes
+and dies again. The shared ``ResurrectionState`` now also
+carries a windowed fall history, and both decision functions
+(``fr.decide`` for ``game_over`` falls, ``decide_crash`` for
+DF-death crashes) trip the escalation instead of restoring:
+two crashes with distinct signatures within 30 minutes, or
+two resurrections within an hour. The fort is left down with
+one loud ``fort_crash_loop`` journal event until a human runs
+``fort_watch.py reset`` (the same deliberate reset as the N=3
+guard). A retry of an already-counted fall never counts again
+and never trips the escalation.
 """
 
 from __future__ import annotations
@@ -997,6 +1011,14 @@ def decide_crash(state: fr.ResurrectionState, signature: str,
       ``pending_event_id`` are the ``game_over`` path's fields
       and are left alone here; on success ``handle_crash``
       advances them past a pending event for the same fall.
+      A counted crash is recorded in the H7 fall history.
+    - ``"escalate"`` — H7: this crash is the second distinct
+      crash signature within 30 minutes: trip the escalation
+      latch, no restart. The detail names the save, both
+      signatures, the window, and the reset command.
+    - ``"skip_escalated"`` — the escalation already tripped: no
+      restart, no new journal event (the trip was already
+      logged loudly once).
     - ``"guard_trip"`` — this fall would exceed the max: trip
       the guard, no restart. The detail names the save, the
       count, the max, and the reset command.
@@ -1008,8 +1030,17 @@ def decide_crash(state: fr.ResurrectionState, signature: str,
         raise ValueError(
             f"crash signature must be a non-empty str, got "
             f"{signature!r}")
+    if state.escalation_tripped:
+        return ("skip_escalated", None, None, state)
     if state.guard_tripped:
         return ("skip_guarded", None, None, state)
+    if not already_counted:
+        escalation = fr.escalation_check(state, signature, "crash",
+                                         now)
+        if escalation is not None:
+            return ("escalate", fr.JOURNAL_ESCALATION, escalation,
+                    replace(state, escalation_tripped=True,
+                            escalated_at=now))
     if state.resurrections >= fr.MAX_RESURRECTIONS \
             and not already_counted:
         detail = (
@@ -1030,9 +1061,14 @@ def decide_crash(state: fr.ResurrectionState, signature: str,
         f"{fr.MAX_RESURRECTIONS}) after DF-death crash "
         f"{signature}"
         + (" (retry)" if already_counted else ""))
-    return ("restart", fr.JOURNAL_RESURRECTED, detail,
-            replace(state, resurrections=n,
-                    last_restart_attempt_at=now))
+    new_state = replace(state, resurrections=n,
+                        last_restart_attempt_at=now)
+    if not already_counted:
+        new_state = replace(
+            new_state,
+            fall_history=fr.record_fall(
+                state.fall_history, signature, "crash", now))
+    return ("restart", fr.JOURNAL_RESURRECTED, detail, new_state)
 
 
 def _wait_for(ctx: WatchContext, label: str, check: Callable[[], bool],
@@ -1233,6 +1269,18 @@ def handle_event(ctx: WatchContext, state: fr.ResurrectionState,
     state (the caller saves it)."""
     now = ctx.now()
     action, kind, detail, new_state = fr.decide(state, event["id"], now)
+    if action == "skip_escalated":
+        _log(f"game_over {event['id']}: crash-loop escalation "
+             f"already tripped for {state.save}; no restart")
+        return new_state
+    if action == "escalate":
+        _log(f"game_over {event['id']}: CRASH-LOOP ESCALATION for "
+             f"{state.save} — no restart")
+        if fr.append_journal_event(ctx.journal_db, kind, detail) is None:
+            _log("WARNING: could not write escalation event to "
+                 "journal.db; the escalation still holds in the "
+                 "state file")
+        return new_state
     if action == "skip_guarded":
         _log(f"game_over {event['id']}: guard already tripped for "
              f"{state.save}; no restart")
@@ -1543,6 +1591,18 @@ def handle_crash(ctx: WatchContext, state: fr.ResurrectionState,
         return state, handled
     action, kind, detail, new_state = decide_crash(
         state, signature, crash["already_counted"], now)
+    if action == "skip_escalated":
+        _log(f"crash {signature}: crash-loop escalation already "
+             f"tripped for {state.save}; no restart")
+        return new_state, handled
+    if action == "escalate":
+        _log(f"crash {signature}: CRASH-LOOP ESCALATION for "
+             f"{state.save} — no restart")
+        if fr.append_journal_event(ctx.journal_db, kind, detail) is None:
+            _log("WARNING: could not write escalation event to "
+                 "journal.db; the escalation still holds in the "
+                 "state file")
+        return new_state, handled
     if action == "skip_guarded":
         _log(f"crash {signature}: guard already tripped for "
              f"{state.save}; no restart")

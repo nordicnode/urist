@@ -49,6 +49,23 @@ structurally doomed fort loop forever on a slow schedule. A
 different save gets its own count (the state file is keyed by
 save name).
 
+Crash-loop escalation (H7): the N=3 guard bounds the total but
+not the rate — 3 resurrections can burn in 15 minutes (proven
+live: a restore played 4 minutes and died). So the state also
+carries a windowed fall history (``fall_history``: one entry
+per counted resurrection, with its time, signature, and path)
+and an escalation latch. Two crashes with distinct signatures
+within 30 minutes, or two resurrections within an hour, trip
+the escalation: no restore, one loud ``fort_crash_loop``
+journal event, and the fort stays down until a coordinator
+deliberately resets (``fort_watch.py reset`` clears the latch
+and the window, like the N=3 guard). A retry of an
+already-counted fall never counts again and never trips the
+escalation; a single fall restores exactly as before. The
+history entries are parsed leniently — a missing or odd
+timestamp/signature is dropped, never raised — because a
+watcher crash is the worst place for a new crash.
+
 This module is pure logic over the journal DB, the resurrection
 state file, and the daemon HTTP API: no systemctl, no sleeps, no
 game calls. The service loop lives in ``scripts/fort_watch.py``.
@@ -62,6 +79,7 @@ restart (it returns None on failure and the caller logs it).
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 import time
@@ -73,6 +91,9 @@ from typing import Any, Optional
 
 __all__ = [
     "MAX_RESURRECTIONS",
+    "CRASH_LOOP_WINDOW_S",
+    "RESURRECTION_RATE_WINDOW_S",
+    "MAX_FALL_HISTORY",
     "STATE_VERSION",
     "STATE_FILENAME_PREFIX",
     "DEFAULT_SAVE",
@@ -86,15 +107,18 @@ __all__ = [
     "JOURNAL_GUARD",
     "JOURNAL_FAILED",
     "JOURNAL_RESET",
+    "JOURNAL_ESCALATION",
     "ResurrectionState",
     "append_journal_event",
     "daemon_resumed",
     "decide",
+    "escalation_check",
     "find_unhandled_game_over_events",
     "http_get_json",
     "http_post_json",
     "is_fort_loaded",
     "max_game_over_id",
+    "record_fall",
     "reset_state",
     "should_skip_poll",
     "state_path",
@@ -105,6 +129,17 @@ __all__ = [
 #: The fourth fall from that save gets no restart. See the module
 #: docstring for the reasoning.
 MAX_RESURRECTIONS = 3
+#: Crash-loop window (H7): two crashes with distinct
+#: signatures inside this window trip the escalation.
+CRASH_LOOP_WINDOW_S = 1800.0
+#: Resurrection-rate window (H7): two resurrections inside this
+#: window trip the escalation.
+RESURRECTION_RATE_WINDOW_S = 3600.0
+#: Fall-history entries kept in the state file. Entries older
+#: than the longest window can never fire either rule, so the
+#: list is pruned on every record; the cap only bounds a
+#: hand-edited file.
+MAX_FALL_HISTORY = 10
 #: State-file format version. A file with another version is
 #: treated as corrupt and the tracker starts fresh (reported).
 STATE_VERSION = 1
@@ -136,6 +171,9 @@ JOURNAL_RESURRECTED = "fort_resurrected"
 JOURNAL_GUARD = "fort_resurrection_guard"
 JOURNAL_FAILED = "fort_resurrection_failed"
 JOURNAL_RESET = "fort_resurrection_reset"
+#: H7 crash-loop escalation: the fort fell again inside the
+#: rate window, so no restore was attempted.
+JOURNAL_ESCALATION = "fort_crash_loop"
 
 _SAVE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
@@ -179,6 +217,14 @@ class ResurrectionState:
     pending_event_id: Optional[int] = None
     last_restart_attempt_at: Optional[float] = None
     last_resurrected_at: Optional[float] = None
+    # H7: one entry per counted resurrection — {"at": float,
+    # "signature": str, "kind": "crash" | "game_over"} — plus
+    # the escalation latch. Entries are parsed leniently (see
+    # _clean_fall_history): a bad entry is dropped, never
+    # raised.
+    fall_history: tuple[dict[str, Any], ...] = ()
+    escalation_tripped: bool = False
+    escalated_at: Optional[float] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -191,6 +237,10 @@ class ResurrectionState:
             "pending_event_id": self.pending_event_id,
             "last_restart_attempt_at": self.last_restart_attempt_at,
             "last_resurrected_at": self.last_resurrected_at,
+            "fall_history": [dict(entry)
+                             for entry in self.fall_history],
+            "escalation_tripped": self.escalation_tripped,
+            "escalated_at": self.escalated_at,
         }
 
     @classmethod
@@ -241,6 +291,11 @@ class ResurrectionState:
             raise ValueError(
                 "resurrection state guard_tripped must be a bool, "
                 f"got {guard_tripped!r}")
+        escalation_tripped = data.get("escalation_tripped", False)
+        if not isinstance(escalation_tripped, bool):
+            raise ValueError(
+                "resurrection state escalation_tripped must be a "
+                f"bool, got {escalation_tripped!r}")
         return cls(
             version=STATE_VERSION,
             save=save,
@@ -252,6 +307,10 @@ class ResurrectionState:
             last_restart_attempt_at=_float_or_none(
                 "last_restart_attempt_at"),
             last_resurrected_at=_float_or_none("last_resurrected_at"),
+            fall_history=_clean_fall_history(
+                data.get("fall_history", ())),
+            escalation_tripped=escalation_tripped,
+            escalated_at=_float_or_none("escalated_at"),
         )
 
     @classmethod
@@ -403,6 +462,116 @@ def append_journal_event(journal_db: Path | str, kind: str,
         return None
 
 
+def _clean_fall_history(raw: Any) -> tuple[dict[str, Any], ...]:
+    """Lenient parse of the H7 fall history. A missing history
+    is empty; a non-list history is empty; any entry that is
+    not a dict, or has a missing/odd timestamp (non-number,
+    bool, non-finite), a missing/empty/non-str signature, or
+    an unknown kind is dropped. Never raises: the counting
+    must tolerate a hand-edited or half-written state file
+    without killing the watcher."""
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    cleaned = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        at = entry.get("at")
+        if isinstance(at, bool) or not isinstance(at, (int, float)):
+            continue
+        if not math.isfinite(at):
+            continue
+        signature = entry.get("signature")
+        if not isinstance(signature, str) or not signature:
+            continue
+        kind = entry.get("kind")
+        if kind not in ("crash", "game_over"):
+            continue
+        cleaned.append({"at": float(at), "signature": signature,
+                        "kind": kind})
+    return tuple(cleaned)
+
+
+def record_fall(history: tuple[dict[str, Any], ...],
+                 signature: str, kind: str,
+                 now: float) -> tuple[dict[str, Any], ...]:
+    """Append one counted fall to the history, pruning entries
+    older than the longest window (they can never fire either
+    rule) and capping the length. Malformed entries are dropped,
+    never raised — see _clean_fall_history."""
+    kept = []
+    for entry in history:
+        if not isinstance(entry, dict):
+            continue
+        at = entry.get("at")
+        if isinstance(at, bool) or not isinstance(at, (int, float)):
+            continue
+        if not math.isfinite(at):
+            continue
+        if 0 <= now - at <= RESURRECTION_RATE_WINDOW_S:
+            kept.append(entry)
+    kept.append({"at": now, "signature": signature, "kind": kind})
+    return tuple(kept[-MAX_FALL_HISTORY:])
+
+
+def escalation_check(state: ResurrectionState, signature: str,
+                     kind: str, now: float) -> Optional[str]:
+    """The H7 rate check for one new (not already counted) fall.
+    Returns the escalation detail when this fall must NOT be
+    restored, else None. ``kind`` is the path deciding:
+    - ``"crash"`` — two crashes with distinct signatures
+      within CRASH_LOOP_WINDOW_S (30 min).
+    - ``"game_over"`` — two resurrections (either path) within
+      RESURRECTION_RATE_WINDOW_S (an hour).
+    A bad ``kind`` raises ValueError (programmer error). Odd
+    history entries are skipped, never raised — they were
+    already filtered at load, and this is the last line of
+    defence before the watcher acts on them."""
+    if kind not in ("crash", "game_over"):
+        raise ValueError(f"escalation kind must be 'crash' or "
+                         f"'game_over', got {kind!r}")
+    for entry in state.fall_history:
+        if not isinstance(entry, dict):
+            continue
+        at = entry.get("at")
+        if isinstance(at, bool) or not isinstance(at, (int, float)):
+            continue
+        if not math.isfinite(at):
+            continue
+        age = now - at
+        if age < 0 or age > RESURRECTION_RATE_WINDOW_S:
+            continue
+        entry_kind = entry.get("kind")
+        entry_sig = entry.get("signature")
+        if kind == "crash":
+            if (entry_kind != "crash"
+                    or not isinstance(entry_sig, str)
+                    or entry_sig == signature
+                    or age > CRASH_LOOP_WINDOW_S):
+                continue
+            return (
+                f"fort_crash_loop: save {state.save} crashed "
+                f"again {age:.0f}s after crash {entry_sig} — two "
+                f"crashes with distinct signatures within "
+                f"{CRASH_LOOP_WINDOW_S:.0f}s; NOT restoring. The "
+                f"fort keeps dying from the same save; a human "
+                f"must look at why before it is resurrected "
+                f"again. Reset deliberately with: fort_watch.py "
+                f"reset --save {state.save}")
+        if entry_kind not in ("crash", "game_over"):
+            continue
+        return (
+            f"fort_crash_loop: save {state.save} fell again "
+            f"{age:.0f}s after a resurrection — two "
+            f"resurrections within "
+            f"{RESURRECTION_RATE_WINDOW_S:.0f}s; NOT restarting. "
+            f"The fort keeps dying from the same save; a human "
+            f"must look at why before it is resurrected again. "
+            f"Reset deliberately with: fort_watch.py reset "
+            f"--save {state.save}")
+    return None
+
+
 def decide(state: ResurrectionState, event_id: int,
            now: float) -> tuple[str, Optional[str], Optional[str],
                                  ResurrectionState]:
@@ -417,10 +586,16 @@ def decide(state: ResurrectionState, event_id: int,
       A retry of the same pending event does NOT count again:
       one fall costs one resurrection however many attempts its
       reload takes, and a retry is allowed even at the max (it
-      was already counted when it first fired).
-    - ``"guard_trip"`` — this fall would exceed the max: trip
-      the guard, advance past the event, no restart. The detail
-      names the save, the count, the max, and the reset command.
+      was already counted when it first fired). A counted
+      restart is recorded in the H7 fall history.
+    - ``"escalate"`` — H7: this fall is the second resurrection
+      within an hour: trip the escalation latch, advance past
+      the event, no restart. The detail names the save, the
+      window, and the reset command.
+    - ``"skip_escalated"`` — the escalation already tripped: no
+      restart, no new journal event (the trip was already
+      logged loudly once). The event is still advanced past so
+      it is never re-seen.
     - ``"guard_trip"`` — this fall would exceed the max: trip
       the guard, advance past the event, no restart. The detail
       names the save, the count, the max, and the reset command.
@@ -432,11 +607,24 @@ def decide(state: ResurrectionState, event_id: int,
     """
     if isinstance(event_id, bool) or not isinstance(event_id, int):
         raise ValueError(f"event_id must be an int, got {event_id!r}")
+    if state.escalation_tripped:
+        return ("skip_escalated", None, None,
+                replace(state, last_handled_event_id=event_id,
+                        pending_event_id=None))
     if state.guard_tripped:
         return ("skip_guarded", None, None,
                 replace(state, last_handled_event_id=event_id,
                         pending_event_id=None))
     is_retry = state.pending_event_id == event_id
+    if not is_retry:
+        escalation = escalation_check(
+            state, f"game_over:{event_id}", "game_over", now)
+        if escalation is not None:
+            return ("escalate", JOURNAL_ESCALATION, escalation,
+                    replace(state, escalation_tripped=True,
+                            escalated_at=now,
+                            last_handled_event_id=event_id,
+                            pending_event_id=None))
     if state.resurrections >= MAX_RESURRECTIONS and not is_retry:
         detail = (
             f"fort_resurrection_guard: save {state.save} has fallen "
@@ -455,18 +643,27 @@ def decide(state: ResurrectionState, event_id: int,
         f"resurrecting save {state.save} (resurrection {n}/"
         f"{MAX_RESURRECTIONS}) after game_over event {event_id}"
         + (" (retry)" if is_retry else ""))
-    return ("restart", JOURNAL_RESURRECTED, detail,
-            replace(state, resurrections=n, pending_event_id=event_id,
-                    last_restart_attempt_at=now))
+    new_state = replace(state, resurrections=n,
+                        pending_event_id=event_id,
+                        last_restart_attempt_at=now)
+    if not is_retry:
+        new_state = replace(
+            new_state,
+            fall_history=record_fall(
+                state.fall_history, f"game_over:{event_id}",
+                "game_over", now))
+    return ("restart", JOURNAL_RESURRECTED, detail, new_state)
 
 
 def reset_state(state: ResurrectionState) -> ResurrectionState:
     """Deliberate coordinator reset: zero the count, clear the
-    guard. ``last_handled_event_id`` is preserved — already-seen
+    guard, clear the H7 escalation latch and fall-history
+    window. ``last_handled_event_id`` is preserved — already-seen
     falls stay seen, so a reset never re-fires an old fall."""
     return replace(state, resurrections=0, guard_tripped=False,
                    guard_tripped_at=None, pending_event_id=None,
-                   last_restart_attempt_at=None)
+                   last_restart_attempt_at=None, fall_history=(),
+                   escalation_tripped=False, escalated_at=None)
 
 
 def is_fort_loaded(status: Any) -> bool:

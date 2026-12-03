@@ -543,6 +543,109 @@ class TestDecideCrash(unittest.TestCase):
                                                   None, None))
         self.assertTrue(new.guard_tripped)
 
+    def test_first_crash_records_history(self):
+        state = fr.ResurrectionState(save=SAVE)
+        _, _, _, new = fw.decide_crash(state, "crash:x", False, NOW)
+        self.assertEqual(new.fall_history, (
+            {"at": NOW, "signature": "crash:x", "kind": "crash"},))
+
+    def test_second_distinct_crash_within_30_min_escalates(self):
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1,
+            fall_history=({"at": NOW, "signature": "crash:first",
+                           "kind": "crash"},))
+        action, kind, detail, new = fw.decide_crash(
+            state, "crash:second", False, NOW + 600)
+        self.assertEqual(action, "escalate")
+        self.assertEqual(kind, fr.JOURNAL_ESCALATION)
+        self.assertIn("fort_crash_loop", detail)
+        self.assertIn("crash:first", detail)
+        self.assertIn("fort_watch.py reset", detail)
+        self.assertTrue(new.escalation_tripped)
+        self.assertEqual(new.escalated_at, NOW + 600)
+        self.assertEqual(new.resurrections, 1)
+
+    def test_second_crash_after_30_min_restarts(self):
+        # 31 min apart: outside the crash window, so no
+        # escalation — the fort played half an hour and died
+        # again, a new problem, not a loop.
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1,
+            fall_history=({"at": NOW, "signature": "crash:first",
+                           "kind": "crash"},))
+        action, kind, _, new = fw.decide_crash(
+            state, "crash:second", False, NOW + 31 * 60)
+        self.assertEqual(action, "restart")
+        self.assertEqual(kind, fr.JOURNAL_RESURRECTED)
+        self.assertEqual(new.resurrections, 2)
+        self.assertFalse(new.escalation_tripped)
+
+    def test_crash_at_30_min_boundary_escalates(self):
+        # The window is inclusive: exactly 30 min still counts.
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1,
+            fall_history=({"at": NOW, "signature": "crash:first",
+                           "kind": "crash"},))
+        action, _, _, _ = fw.decide_crash(
+            state, "crash:second", False, NOW + 1800)
+        self.assertEqual(action, "escalate")
+
+    def test_same_signature_crash_does_not_escalate(self):
+        # Only DISTINCT signatures count: the same unrestored
+        # crash re-decided is one fall, not a loop.
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1,
+            fall_history=({"at": NOW, "signature": "crash:x",
+                           "kind": "crash"},))
+        action, _, _, new = fw.decide_crash(
+            state, "crash:x", False, NOW + 600)
+        self.assertEqual(action, "restart")
+        self.assertEqual(new.resurrections, 2)
+
+    def test_game_over_entry_does_not_escalate_crash(self):
+        # The crash window counts crashes only: a game_over
+        # resurrection 10 min ago does not make this crash a
+        # crash-loop (the game_over path's own hour window is
+        # what watches mixed pairs from that side).
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1,
+            fall_history=({"at": NOW, "signature": "game_over:1",
+                           "kind": "game_over"},))
+        action, _, _, new = fw.decide_crash(
+            state, "crash:x", False, NOW + 600)
+        self.assertEqual(action, "restart")
+        self.assertEqual(new.resurrections, 2)
+
+    def test_escalated_state_skips_silently(self):
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1, escalation_tripped=True,
+            escalated_at=NOW)
+        action, kind, detail, new = fw.decide_crash(
+            state, "crash:second", False, NOW + 600)
+        self.assertEqual((action, kind, detail),
+                         ("skip_escalated", None, None))
+        self.assertEqual(new.resurrections, 1)
+
+    def test_retry_after_escalation_does_not_restart(self):
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1, escalation_tripped=True,
+            escalated_at=NOW)
+        action, _, _, _ = fw.decide_crash(state, "crash:x", True,
+                                          NOW + 600)
+        self.assertEqual(action, "skip_escalated")
+
+    def test_reset_clears_escalation(self):
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1, escalation_tripped=True,
+            escalated_at=NOW,
+            fall_history=({"at": NOW, "signature": "crash:first",
+                           "kind": "crash"},))
+        reset = fr.reset_state(state)
+        action, _, _, new = fw.decide_crash(
+            reset, "crash:second", False, NOW + 600)
+        self.assertEqual(action, "restart")
+        self.assertEqual(new.resurrections, 1)
+
     def test_bad_signature_raises(self):
         state = fr.ResurrectionState(save=SAVE)
         for bad in ("", None, 123):
@@ -598,6 +701,81 @@ class TestCrashTriggerPoll(unittest.TestCase):
         state = fw.poll_once(ctx)
         self.assertEqual(len(restarts), 2)
         self.assertEqual(state.resurrections, 1)
+
+    def test_second_crash_within_30_min_escalates(self):
+        # H7 end to end: crash 1 restores; the fort plays 10
+        # min and crashes again with a new signature; the
+        # watcher must NOT restore a second time — it leaves
+        # the fort down with one loud fort_crash_loop event —
+        # and a deliberate reset lets a third crash restore.
+        db, df_dir, save_dir, _ = self._setup()
+        get, post = _healthy_http()
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True,
+                   http_get=get, http_post=post)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT])
+        self.assertEqual(state.resurrections, 1)
+        # The fort plays 10 min (new ticked journal rows) and
+        # dies again: a fresh world.dat (new size) at a later
+        # tick is a new crash signature.
+        ctx._clock[0] += 600
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "INSERT INTO daemon_events (at, tick, kind, detail) "
+            "VALUES (?, ?, ?, ?)",
+            (ctx._clock[0], 219500, "watcher_continuity",
+             "last_tick=219500"))
+        conn.commit()
+        conn.close()
+        (save_dir / SAVE / "world.sav").unlink()
+        (save_dir / SAVE / "world.dat").write_bytes(
+            b"fallen-world-again-longer")
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 2)  # no second restore
+        self.assertEqual(state.resurrections, 1)
+        self.assertTrue(state.escalation_tripped)
+        self.assertIn(fr.JOURNAL_ESCALATION, _journal_kinds(db))
+        # The fallen base is untouched: no restore (the one
+        # dead-* folder is from the first crash's restore).
+        self.assertFalse((save_dir / SAVE / "world.sav").exists())
+        self.assertEqual(
+            len(list(save_dir.glob(f"{SAVE}-dead-*"))), 1)
+        self.assertEqual(
+            (save_dir / SAVE / "world.dat").read_bytes(),
+            b"fallen-world-again-longer")
+        # A further poll while escalated: still nothing, and no
+        # second escalation journal event.
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 2)
+        self.assertEqual(
+            _journal_kinds(db).count(fr.JOURNAL_ESCALATION), 1)
+        # A deliberate reset clears the escalation; a third
+        # crash (new signature again) restores.
+        self.assertEqual(fw.cmd_reset(ctx), 0)
+        ctx._clock[0] += 600
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "INSERT INTO daemon_events (at, tick, kind, detail) "
+            "VALUES (?, ?, ?, ?)",
+            (ctx._clock[0], 219900, "watcher_continuity",
+             "last_tick=219900"))
+        conn.commit()
+        conn.close()
+        (save_dir / SAVE / "world.dat").write_bytes(
+            b"fallen-world-a-third-time")
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(restarts), 4)
+        self.assertEqual(state.resurrections, 1)
+        self.assertFalse(state.escalation_tripped)
+        self.assertEqual(
+            (save_dir / SAVE / "world.sav").stat().st_size,
+            NEW_BACKUP_SIZE)
 
     def test_sustained_absent_under_active_unit_fires(self):
         db, df_dir, save_dir, _ = self._setup(unit_state="active")
@@ -779,6 +957,11 @@ class TestCrashTriggerPoll(unittest.TestCase):
         # the backoff elapsed, after df-main had already hit
         # failed (NRestarts=20). A new fall must be detected
         # immediately, on its own terms, not after the backoff.
+        # H7 changes what detection DOES for a second crash
+        # inside 30 min: it escalates (no restore) instead of
+        # restoring again — that is the crash loop H7 exists to
+        # stop. What VG-12 proves here is the timing: the
+        # escalation fires on this poll, not after the backoff.
         db, df_dir, save_dir, _ = self._setup()
         restarts = []
         attempts = [0]
@@ -818,17 +1001,17 @@ class TestCrashTriggerPoll(unittest.TestCase):
         conn.commit()
         conn.close()
         state = fw.poll_once(ctx)
-        # The new fall is detected NOW, not after the backoff:
-        # both units restart and it counts as a second
-        # resurrection (a different fall, a different
-        # signature).
-        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
-                                   fr.DEFAULT_DF_UNIT,
-                                   fw.DEFAULT_DAEMON_UNIT])
-        self.assertEqual(state.resurrections, 2)
+        # The new fall is detected NOW, not after the backoff —
+        # and because it is the second distinct crash inside
+        # 30 min, H7 escalates: no second restore, the fort
+        # stays down for a human.
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT])
+        self.assertEqual(state.resurrections, 1)
+        self.assertTrue(state.escalation_tripped)
+        self.assertIn(fr.JOURNAL_ESCALATION, _journal_kinds(db))
         self.assertEqual(
-            (save_dir / SAVE / "world.sav").stat().st_size,
-            NEW_BACKUP_SIZE)
+            (save_dir / SAVE / "world.dat").read_bytes(),
+            b"fallen-again")
         cont = _load_continuity(self.tmp)
         self.assertIsNone(cont.pending_crash)
         self.assertNotEqual(cont.last_handled_crash_signature,

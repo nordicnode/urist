@@ -247,8 +247,12 @@ class TestFindUnhandled(unittest.TestCase):
 class TestDecide(unittest.TestCase):
     def test_first_three_falls_restart(self):
         state = fr.ResurrectionState(save=SAVE)
+        # Falls more than an hour apart: outside the H7 rate
+        # window, so each restarts (rapid successive falls
+        # escalate instead — see TestEscalation).
         for n in (1, 2, 3):
-            action, kind, detail, state = fr.decide(state, n, 1700.0 + n)
+            action, kind, detail, state = fr.decide(
+                state, n, 1700.0 + n * 4000)
             self.assertEqual(action, "restart")
             self.assertEqual(kind, fr.JOURNAL_RESURRECTED)
             self.assertIn(f"{n}/{fr.MAX_RESURRECTIONS}", detail)
@@ -303,6 +307,200 @@ class TestDecide(unittest.TestCase):
     def test_bad_event_id(self):
         with self.assertRaises(ValueError):
             fr.decide(fr.ResurrectionState(save=SAVE), "1", 1700.0)
+
+
+class TestEscalation(unittest.TestCase):
+    """H7: two falls inside the rate window stop restores."""
+
+    def _prior(self, at, signature="crash:prior", kind="crash"):
+        return ({"at": at, "signature": signature, "kind": kind},)
+
+    def test_second_resurrection_within_hour_escalates(self):
+        # A crash-restore 45 min ago, then a game_over fall:
+        # two resurrections within an hour -> stop.
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1,
+            fall_history=self._prior(1700.0))
+        action, kind, detail, new = fr.decide(state, 2, 1700.0 + 2700)
+        self.assertEqual(action, "escalate")
+        self.assertEqual(kind, fr.JOURNAL_ESCALATION)
+        self.assertIn("fort_crash_loop", detail)
+        self.assertIn("fort_watch.py reset", detail)
+        self.assertTrue(new.escalation_tripped)
+        self.assertEqual(new.escalated_at, 1700.0 + 2700)
+        self.assertEqual(new.resurrections, 1)
+        self.assertEqual(new.last_handled_event_id, 2)
+
+    def test_resurrection_after_hour_restarts(self):
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1,
+            fall_history=self._prior(1700.0))
+        action, kind, _, new = fr.decide(state, 2, 1700.0 + 3601)
+        self.assertEqual(action, "restart")
+        self.assertEqual(kind, fr.JOURNAL_RESURRECTED)
+        self.assertEqual(new.resurrections, 2)
+        # The 3601s-old entry was pruned on record (outside the
+        # longest window); only the new fall is kept.
+        self.assertEqual(len(new.fall_history), 1)
+        self.assertEqual(new.fall_history[0]["kind"], "game_over")
+
+    def test_resurrection_at_hour_boundary_escalates(self):
+        # The window is inclusive: exactly an hour still counts.
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1,
+            fall_history=self._prior(1700.0))
+        action, _, _, _ = fr.decide(state, 2, 1700.0 + 3600)
+        self.assertEqual(action, "escalate")
+
+    def test_escalated_state_skips_without_relogging(self):
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1, escalation_tripped=True,
+            escalated_at=1700.0)
+        action, kind, detail, new = fr.decide(state, 2, 1800.0)
+        self.assertEqual((action, kind, detail),
+                         ("skip_escalated", None, None))
+        self.assertEqual(new.resurrections, 1)
+        self.assertEqual(new.last_handled_event_id, 2)
+
+    def test_retry_after_escalation_does_not_restart(self):
+        # A pending retry for an already-counted fall must not
+        # restore once the escalation has tripped: the fort
+        # stays down.
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1, pending_event_id=1,
+            last_restart_attempt_at=1700.0,
+            escalation_tripped=True, escalated_at=1750.0)
+        action, _, _, new = fr.decide(state, 1, 3600.0)
+        self.assertEqual(action, "skip_escalated")
+        self.assertEqual(new.resurrections, 1)
+
+    def test_reset_clears_escalation_and_history(self):
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1, escalation_tripped=True,
+            escalated_at=1700.0,
+            fall_history=self._prior(1700.0))
+        new = fr.reset_state(state)
+        self.assertFalse(new.escalation_tripped)
+        self.assertIsNone(new.escalated_at)
+        self.assertEqual(new.fall_history, ())
+        # A fall after the reset restores again.
+        action, _, _, new = fr.decide(new, 2, 1800.0)
+        self.assertEqual(action, "restart")
+
+    def test_restart_records_fall_history(self):
+        state = fr.ResurrectionState(save=SAVE)
+        _, _, _, new = fr.decide(state, 1, 1700.0)
+        self.assertEqual(new.fall_history, (
+            {"at": 1700.0, "signature": "game_over:1",
+             "kind": "game_over"},))
+        # A retry does not record a second entry.
+        _, _, _, new = fr.decide(new, 1, 1800.0)
+        self.assertEqual(len(new.fall_history), 1)
+
+    def test_history_pruned_on_record(self):
+        # An entry older than the longest window can never fire
+        # either rule, so recording a new fall drops it.
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1,
+            fall_history=self._prior(1700.0))
+        _, _, _, new = fr.decide(state, 2, 1700.0 + 7200)
+        self.assertEqual(len(new.fall_history), 1)
+        self.assertEqual(new.fall_history[0]["kind"], "game_over")
+
+    def test_old_state_file_without_h7_fields_loads(self):
+        # A v1 state file written before H7 has no fall_history
+        # or escalation fields: it must load cleanly (the live
+        # S2 state file is such a file — upgrading must not wipe
+        # its N=3 count).
+        td = tempfile.TemporaryDirectory()
+        try:
+            tmp = Path(td.name)
+            fr.state_path(tmp, SAVE).write_text(json.dumps(
+                {"version": 1, "save": SAVE, "resurrections": 2,
+                 "guard_tripped": False}))
+            loaded, error = fr.ResurrectionState.load(
+                fr.state_path(tmp, SAVE), SAVE)
+            self.assertIsNone(error)
+            self.assertEqual(loaded.resurrections, 2)
+            self.assertEqual(loaded.fall_history, ())
+            self.assertFalse(loaded.escalation_tripped)
+            self.assertIsNone(loaded.escalated_at)
+        finally:
+            td.cleanup()
+
+    def test_malformed_history_tolerated(self):
+        # Missing/odd timestamps and signatures in the stored
+        # history are dropped, never raised — a watcher crash
+        # is the worst place for a new crash.
+        td = tempfile.TemporaryDirectory()
+        try:
+            tmp = Path(td.name)
+            fr.state_path(tmp, SAVE).write_text(json.dumps(
+                {"version": 1, "save": SAVE, "resurrections": 1,
+                 "guard_tripped": False,
+                 "fall_history": [
+                     {"at": 1700000000.0, "signature": "crash:good",
+                      "kind": "crash"},
+                     {"at": "soon", "signature": "crash:bad-at",
+                      "kind": "crash"},
+                     {"at": 1700000000.0, "signature": "",
+                      "kind": "crash"},
+                     {"at": 1700000000.0, "signature": 123,
+                      "kind": "crash"},
+                     {"at": 1700000000.0,
+                      "signature": "crash:bad-kind", "kind": "weird"},
+                     "not-a-dict",
+                     {"at": True, "signature": "crash:bool",
+                      "kind": "crash"},
+                     {"at": float("nan"),
+                      "signature": "crash:nan", "kind": "crash"},
+                     {"signature": "crash:no-at", "kind": "crash"},
+                 ]}))
+            loaded, error = fr.ResurrectionState.load(
+                fr.state_path(tmp, SAVE), SAVE)
+            self.assertIsNone(error)
+            self.assertEqual(loaded.fall_history, (
+                {"at": 1700000000.0, "signature": "crash:good",
+                 "kind": "crash"},))
+            # The surviving entry still counts: a new fall 10
+            # min later escalates.
+            action, _, _, _ = fr.decide(loaded, 2, 1700000600.0)
+            self.assertEqual(action, "escalate")
+            # A non-list history is empty, not an error.
+            fr.state_path(tmp, SAVE).write_text(json.dumps(
+                {"version": 1, "save": SAVE, "resurrections": 0,
+                 "guard_tripped": False,
+                 "fall_history": "crash:good"}))
+            loaded, error = fr.ResurrectionState.load(
+                fr.state_path(tmp, SAVE), SAVE)
+            self.assertIsNone(error)
+            self.assertEqual(loaded.fall_history, ())
+        finally:
+            td.cleanup()
+
+    def test_escalation_check_bad_kind_raises(self):
+        state = fr.ResurrectionState(save=SAVE)
+        with self.assertRaises(ValueError):
+            fr.escalation_check(state, "crash:x", "weird", 1700.0)
+
+    def test_escalation_check_tolerates_odd_entries(self):
+        # Defence in depth: entries that slipped past the load
+        # filter (e.g. built in-memory) are skipped, not raised.
+        state = fr.ResurrectionState(
+            save=SAVE, fall_history=(
+                {"at": "soon", "signature": "crash:x",
+                 "kind": "crash"},
+                {"at": 1700.0, "signature": "crash:x",
+                 "kind": "crash"},
+                None,
+                {"at": 1700.0, "signature": "crash:y",
+                 "kind": "crash"},
+            ))
+        self.assertIsNone(fr.escalation_check(
+            state, "crash:z", "crash", 1700.0 + 3600))
+        # The good entries do fire inside the window.
+        self.assertIsNotNone(fr.escalation_check(
+            state, "crash:z", "crash", 1700.0 + 600))
 
 
 class TestResetState(unittest.TestCase):
@@ -535,6 +733,25 @@ class TestHandleEvent(unittest.TestCase):
         self.assertEqual(new.last_handled_event_id, 9)
         self.assertIn(fr.JOURNAL_GUARD, self._journal_kinds(db))
 
+    def test_escalation_never_calls_restarter(self):
+        db = _make_journal(self.tmp, [("game_over", "fall")])
+        calls = []
+        ctx = _ctx(self.tmp, db,
+                   restarter=lambda unit: calls.append(unit) or True)
+        # A crash-restore 10 min ago, then this game_over fall:
+        # two resurrections within an hour -> stop, loud log.
+        state = fr.ResurrectionState(
+            save=SAVE, resurrections=1,
+            fall_history=({"at": 1700000000.0,
+                           "signature": "crash:prior",
+                           "kind": "crash"},))
+        new = fw.handle_event(ctx, state, {"id": 9, "detail": "fall"})
+        self.assertEqual(calls, [])
+        self.assertTrue(new.escalation_tripped)
+        self.assertEqual(new.resurrections, 1)
+        self.assertEqual(new.last_handled_event_id, 9)
+        self.assertIn(fr.JOURNAL_ESCALATION, self._journal_kinds(db))
+
     def test_resume_failure_is_recovery_failure(self):
         db = _make_journal(self.tmp, [("game_over", "fall")])
 
@@ -604,6 +821,89 @@ class TestPollOnce(unittest.TestCase):
         state = fw.poll_once(ctx)
         self.assertEqual(state.resurrections, 1)
         self.assertEqual(state.last_handled_event_id, 2)
+
+    def test_second_fall_within_hour_escalates(self):
+        db = _make_journal(self.tmp, [("game_over", "old fall")])
+        get, post = _healthy_http()
+        calls = []
+        ctx = _ctx(self.tmp, db, http_get=get, http_post=post,
+                   restarter=lambda unit: calls.append(unit) or True)
+        fw.poll_once(ctx)  # baseline
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "INSERT INTO daemon_events (at, tick, kind, detail) "
+            "VALUES (?, ?, ?, ?)",
+            (1700000001.0, 2000, "game_over", "new fall"))
+        conn.commit()
+        conn.close()
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(state.resurrections, 1)
+        # A second fall 45 min later: two resurrections within
+        # an hour -> no second restart, escalation tripped.
+        ctx._clock[0] += 45 * 60
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "INSERT INTO daemon_events (at, tick, kind, detail) "
+            "VALUES (?, ?, ?, ?)",
+            (1700002701.0, 3000, "game_over", "second fall"))
+        conn.commit()
+        conn.close()
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(state.resurrections, 1)
+        self.assertTrue(state.escalation_tripped)
+        conn = sqlite3.connect(str(db))
+        kinds = [r[0] for r in conn.execute(
+            "SELECT kind FROM daemon_events ORDER BY id").fetchall()]
+        conn.close()
+        self.assertIn(fr.JOURNAL_ESCALATION, kinds)
+        # A third fall while escalated: still no restart, and
+        # no second escalation journal event.
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "INSERT INTO daemon_events (at, tick, kind, detail) "
+            "VALUES (?, ?, ?, ?)",
+            (1700002801.0, 4000, "game_over", "third fall"))
+        conn.commit()
+        conn.close()
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(calls), 1)
+        conn = sqlite3.connect(str(db))
+        kinds = [r[0] for r in conn.execute(
+            "SELECT kind FROM daemon_events ORDER BY id").fetchall()]
+        conn.close()
+        self.assertEqual(kinds.count(fr.JOURNAL_ESCALATION), 1)
+
+    def test_second_fall_after_hour_restarts(self):
+        db = _make_journal(self.tmp, [("game_over", "old fall")])
+        get, post = _healthy_http()
+        calls = []
+        ctx = _ctx(self.tmp, db, http_get=get, http_post=post,
+                   restarter=lambda unit: calls.append(unit) or True)
+        fw.poll_once(ctx)  # baseline
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "INSERT INTO daemon_events (at, tick, kind, detail) "
+            "VALUES (?, ?, ?, ?)",
+            (1700000001.0, 2000, "game_over", "new fall"))
+        conn.commit()
+        conn.close()
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(calls), 1)
+        # A second fall 61 min later is outside the window.
+        ctx._clock[0] += 61 * 60
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "INSERT INTO daemon_events (at, tick, kind, detail) "
+            "VALUES (?, ?, ?, ?)",
+            (1700003661.0, 3000, "game_over", "second fall"))
+        conn.commit()
+        conn.close()
+        state = fw.poll_once(ctx)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(state.resurrections, 2)
+        self.assertFalse(state.escalation_tripped)
 
     def test_backoff_skips_recent_failed_restart(self):
         db = _make_journal(self.tmp, [("game_over", "fall")])

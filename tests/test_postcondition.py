@@ -1101,12 +1101,18 @@ class TestQueueJobLimitingFactor(unittest.TestCase):
                      reaction="BREW_DRINK_FROM_PLANT")
                 for i in range(n)]
 
-    def _brew_stocks(self, barrels, plants):
-        return {"empty_barrels": barrels,
-                "by_material": [
-                    {"type": "PLANT",
-                     "material": "PLANT:PLUMP_HELMET:DRINK",
-                     "units": plants, "brewable": True}]}
+    def _brew_stocks(self, barrels, plants, stacks=None):
+        # stacks=None builds an old collect without the key (the
+        # units row still governs); pass stacks explicitly for a
+        # new-collect shape.
+        stocks = {"empty_barrels": barrels,
+                  "by_material": [
+                      {"type": "PLANT",
+                       "material": "PLANT:PLUMP_HELMET:DRINK",
+                       "units": plants, "brewable": True}]}
+        if stacks is not None:
+            stocks["brewable_stacks"] = stacks
+        return stocks
 
     def test_brew_shortfall_names_barrels(self):
         # The design's example: 10 wanted, 8 landed, 8 barrels.
@@ -1122,6 +1128,8 @@ class TestQueueJobLimitingFactor(unittest.TestCase):
                       out.reason)
 
     def test_brew_shortfall_names_plants(self):
+        # Old-collect shape (no brewable_stacks key): the units
+        # row still governs, exactly as before the field existed.
         before = _state(jobs=[])
         after = _state(
             jobs=self._brew_jobs(8),
@@ -1134,6 +1142,79 @@ class TestQueueJobLimitingFactor(unittest.TestCase):
                         {"type": "PLANT",
                          "material": "PLANT:DIMPLE_CUP:DRINK",
                          "units": 50, "brewable": False}]})
+        out = verify("queue_job",
+                     {"building_id": 5, "job": "brew", "count": 10},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("2 short — only 8 brewable plants in stock",
+                      out.reason)
+
+    def test_brew_shortfall_names_stacks(self):
+        # The binding shape: 57 units in 3 stacks, 20 barrels,
+        # brew x5, 3 landed (one per stack) — the units and the
+        # barrels both cover the ask, the stacks do not. The clause
+        # names the stacks with the units as the secondary number,
+        # not the plants the old clause would have blamed (or the
+        # "stocks do not explain it" the units alone would land
+        # in — the exact hole this field closes).
+        before = _state(jobs=[])
+        after = _state(
+            jobs=self._brew_jobs(3),
+            stocks=self._brew_stocks(20, 57, stacks=3))
+        out = verify("queue_job",
+                     {"building_id": 5, "job": "brew", "count": 5},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn(
+            "2 short — only 3 brewable stacks in stock "
+            "(57 brewable plant units)", out.reason)
+        self.assertNotIn("only 57 brewable plants", out.reason)
+
+    def test_brew_shortfall_stacks_cover_says_so_with_both_numbers(self):
+        # Decision 437's shape with the new field: brew x5,
+        # 0 -> 1, with stocks that cover the whole ask — the
+        # limiter is not a material, and the reason says so with
+        # both numbers (units first, stacks second).
+        before = _state(jobs=[])
+        after = _state(jobs=self._brew_jobs(1),
+                       stocks=self._brew_stocks(8, 57, stacks=57))
+        out = verify("queue_job",
+                     {"building_id": 1, "job": "brew", "count": 5},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn(
+            "stocks do not explain it (57 brewable plants, "
+            "57 brewable stacks, 8 empty barrels in stock)",
+            out.reason)
+        self.assertNotIn("short — only", out.reason)
+
+    def test_brew_shortfall_barrels_still_bind_over_stacks(self):
+        # Barrels tighter than stacks (2 barrels, 3 stacks, x5):
+        # the tightest row wins, so barrels are named, not stacks.
+        before = _state(jobs=[])
+        after = _state(
+            jobs=self._brew_jobs(2),
+            stocks=self._brew_stocks(2, 57, stacks=3))
+        out = verify("queue_job",
+                     {"building_id": 5, "job": "brew", "count": 5},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("3 short — only 2 empty barrels in stock",
+                      out.reason)
+        self.assertNotIn("brewable stacks", out.reason)
+
+    def test_brew_shortfall_malformed_stacks_degrades_to_units(self):
+        # A malformed stacks value skips just that row — the
+        # units row still governs, never a raise, never a guess.
+        before = _state(jobs=[])
+        after = _state(
+            jobs=self._brew_jobs(8),
+            stocks={"empty_barrels": 20,
+                    "brewable_stacks": "three",
+                    "by_material": [
+                        {"type": "PLANT",
+                         "material": "PLANT:PLUMP_HELMET:DRINK",
+                         "units": 8, "brewable": True}]})
         out = verify("queue_job",
                      {"building_id": 5, "job": "brew", "count": 10},
                      before, after)

@@ -497,8 +497,17 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
     # Brewable plants, in the head line so it survives compaction:
     # the model needs the count to decide about brewing without a
     # query turn (M1 tick 6: three brewers enabled, no brew queued,
-    # no check of whether plants existed to brew).
-    head.append(f"brewable plants {_brewable_plants(stocks)}")
+    # no check of whether plants existed to brew). The stacks are
+    # the binding number — one brew consumes one whole stack (DF
+    # wiki Still page, 2026-12-03) — so they print with the units
+    # ("brewable plants 57 (3 stacks)"); an old collect without
+    # the key prints the units alone, exactly as before.
+    stacks = _brewable_plant_stacks(stocks)
+    if stacks is not None:
+        head.append(f"brewable plants {_brewable_plants(stocks)} "
+                    f"({stacks} stacks)")
+    else:
+        head.append(f"brewable plants {_brewable_plants(stocks)}")
     # Empty barrels and food stacks, same reason (reinforced
     # 2026-11-27): the barrel count is the brew bottleneck and the
     # stack count is what cooking needs (2 per easy meal) — both
@@ -904,6 +913,14 @@ def _brewable_plants(stocks: dict[str, Any]) -> int:
     so the model can decide about brewing without a query turn."""
     from . import materials as _materials
     return _materials.brewable_plants(stocks)
+
+
+def _brewable_plant_stacks(stocks: dict[str, Any]) -> Optional[int]:
+    """Brewable plant stacks in stock — see
+    materials.brewable_plant_stacks. None on an old collect
+    without the key (unknown, never zero)."""
+    from . import materials as _materials
+    return _materials.brewable_plant_stacks(stocks)
 
 
 def _is_job_id(value: Any) -> bool:

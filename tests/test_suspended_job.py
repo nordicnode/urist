@@ -216,6 +216,39 @@ class TestDiagnoseMaterial(unittest.TestCase):
         self.assertIn("barrel", out["detail"])
         self.assertIn("make_barrel", out["suggestion"])
 
+    def test_brew_no_stacks_names_stack(self):
+        # 57 units in 0 stacks, barrels on hand: the plants row
+        # reads "not in stocks" (brewable_plants is computed, not
+        # a stocks key — the old diagnosis could never name it),
+        # but the stacks row is a real key and short, so the
+        # diagnosis names the stack and its gather fix.
+        state = _state(
+            buildings=[_building(subtype="Still")],
+            stocks={"brewable_stacks": 0, "empty_barrels": 3,
+                    "by_material": [
+                        {"type": "PLANT", "brewable": True,
+                         "units": 57}]})
+        job = _job(type="CustomReaction",
+                   reaction="BREW_DRINK_FROM_PLANT")
+        out = diagnose_job(job, state, _old())
+        self.assertEqual(out["cause"], "no_material")
+        self.assertIn("1 brewable plant stack", out["detail"])
+        self.assertIn("designate_gather", out["suggestion"])
+
+    def test_brew_old_collect_without_stacks_keeps_old_diagnosis(self):
+        # No stacks key: the row reads "not in stocks", exactly
+        # as the plants row does — the diagnosis falls back to
+        # the plants row, never to a guessed shortage.
+        state = _state(
+            buildings=[_building(subtype="Still")],
+            stocks={"brewable_plants": 0, "empty_barrels": 3})
+        job = _job(type="CustomReaction",
+                   reaction="BREW_DRINK_FROM_PLANT")
+        out = diagnose_job(job, state, _old())
+        self.assertEqual(out["cause"], "no_material")
+        self.assertIn("brewable plant", out["detail"])
+        self.assertIn("designate_gather", out["suggestion"])
+
     def test_make_bed_no_wood(self):
         state = _state(
             buildings=[_building(subtype="Carpenters")],

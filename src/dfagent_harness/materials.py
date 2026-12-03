@@ -31,12 +31,22 @@ Every quantity here is verified against the live game, never guessed:
   check for brewing — the fort had 15 barrels with only 3 empty
   (2026-11-27), so a brew x5 against the total would queue 2 jobs
   that can never run.
+* Brewable stacks: stocks.lua counts them (brewable PLANT items in
+  play — one brew job consumes one whole plant STACK, DF wiki
+  Still page, 2026-12-03). The brewable UNIT count is NOT the
+  check for brewing either: one stack can hold many units, so
+  units overstate the brews the plants support. A brew needs 1
+  brewable plant stack + 1 empty barrel.
 
 Stock keys resolve against the stocks section dict. ``brewable_plants``
 is computed from ``by_material`` by the same rule as the assembler's
 and the planner's ``_brewable_plants`` (PLANT items whose material
 has a DRINK product); the rule is duplicated here so this module
-stays importable without the assembler.
+stays importable without the assembler. ``brewable_stacks`` is a
+plain stocks-section key (stocks.lua counts it); it has no
+by_material fallback — a stack count cannot be derived from a
+unit total, so an old collect without the key reads as unknown,
+never as a guess.
 """
 
 from __future__ import annotations
@@ -69,6 +79,22 @@ _PLANT_1 = {
     "stock": "brewable_plants",
     "per_job": 1,
     "label": "1 brewable plant",
+    "gather": "gather plants first (designate_gather on a "
+              "shrub-rich box — needs a dwarf with the HERBALIST "
+              "labor)",
+}
+
+#: 1 brewable plant STACK — one brew job (verified live, DF wiki
+#: Still page: "A single stack of plants will be brewed for each
+#: task"). The unit row above is NOT the binding check: a stack
+#: of 50 plump helmets is 50 units but 1 brew. The fix is the
+#: same gather as the unit row — more plants means more stacks
+#: only when they arrive as separate stacks, which gathered
+#: shrubs do.
+_STACK_1 = {
+    "stock": "brewable_stacks",
+    "per_job": 1,
+    "label": "1 brewable plant stack",
     "gather": "gather plants first (designate_gather on a "
               "shrub-rich box — needs a dwarf with the HERBALIST "
               "labor)",
@@ -117,14 +143,17 @@ _SLAB_1 = {
 }
 
 JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
-    "brew": [_PLANT_1, _BARREL_1],
+    "brew": [_PLANT_1, _STACK_1, _BARREL_1],
     # brew_fruit brews PLANT_GROWTH, whose drink stock is not split
     # out in the stocks section (by_material has no PLANT_GROWTH
     # entries) — the plant check below is the conservative proxy:
     # it uses the brewable-plant count, which never overstates the
     # fruit stock, so a pass here is honest and a fail names the
-    # real fix (gather). The barrel check is exact.
-    "brew_fruit": [_PLANT_1, _BARREL_1],
+    # real fix (gather). The barrel check is exact. The stacks
+    # row rides along as the same proxy (PLANT stacks stand in
+    # for fruit stacks, exactly as plant units stand in for
+    # fruit units).
+    "brew_fruit": [_PLANT_1, _STACK_1, _BARREL_1],
     "cook": [_FOOD_STACKS_2],
     "make_bed": [_WOOD_1],
     "make_table": [_WOOD_1],
@@ -273,6 +302,23 @@ def brewable_plants(stocks: dict[str, Any]) -> int:
     return total
 
 
+def brewable_plant_stacks(stocks: dict[str, Any]) -> Optional[int]:
+    """Brewable plant STACKS in stock — the brews the plants
+    support (one brew job consumes one whole stack, DF wiki Still
+    page, 2026-12-03). A plain stocks-section key, counted by
+    stocks.lua; no by_material fallback exists (a stack count
+    cannot be derived from a unit total), so an old collect
+    without the key returns None (unknown, never zero — a failed
+    collect must not invent a shortage). A malformed value
+    degrades the same way. Bools are never ints here."""
+    if not isinstance(stocks, dict):
+        return None
+    value = stocks.get("brewable_stacks")
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
 def stock_count(stocks: dict[str, Any], key: str) -> Optional[int]:
     """Units on hand for a requirement's ``stock`` key, or None when
     the stocks section does not carry it (missing section means
@@ -282,6 +328,8 @@ def stock_count(stocks: dict[str, Any], key: str) -> Optional[int]:
         return None
     if key == "brewable_plants":
         return brewable_plants(stocks)
+    if key == "brewable_stacks":
+        return brewable_plant_stacks(stocks)
     if key == "empty_barrels":
         # stocks.lua counts these since 2026-11-27; an older collect
         # has no key — fall back to total barrels so the check still
@@ -640,13 +688,27 @@ def requirements_for_state(state: dict[str, Any]) -> list[str]:
         else:
             plants = stock_count(stocks, "brewable_plants")
             empty = stock_count(stocks, "empty_barrels")
+            stacks = stock_count(stocks, "brewable_stacks")
             if isinstance(plants, int) and isinstance(empty, int):
-                n = min(plants, empty) - queued_brews
+                # A brew consumes one whole STACK (DF wiki Still
+                # page), so the brews the plants support are the
+                # stacks, not the units — 57 units in 3 stacks
+                # brew 3 drinks, not 57. The cap counts stacks
+                # when the collect carries them; an old collect
+                # without the key keeps the old units cap rather
+                # than inventing a shortage.
+                caps = [plants, empty]
+                if isinstance(stacks, int):
+                    caps.append(stacks)
+                n = min(caps) - queued_brews
+                plants_txt = (f"{plants} plants in {stacks} stacks"
+                              if isinstance(stacks, int)
+                              else f"{plants} plants")
                 if n <= 0:
                     lines.append(
                         "Brew: need 1 brewable plant + 1 empty "
                         "barrel per drink — have "
-                        f"{plants} plants, {empty} empty barrels "
+                        f"{plants_txt}, {empty} empty barrels "
                         f"({queued_brews} already committed to "
                         f"queued brews — enough for 0 more; make "
                         f"more barrels or wait for the queued "
@@ -658,7 +720,7 @@ def requirements_for_state(state: dict[str, Any]) -> list[str]:
                     lines.append(
                         "Brew: need 1 brewable plant + 1 empty "
                         "barrel per drink — have "
-                        f"{plants} plants, {empty} empty barrels "
+                        f"{plants_txt}, {empty} empty barrels "
                         f"(enough for {n} more brew"
                         f"{'s' if n != 1 else ''}{queued_txt})")
             # else: a count is unknown — no honest line to emit.

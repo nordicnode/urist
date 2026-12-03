@@ -312,7 +312,8 @@ _TYPE_WORKSHOP: dict[str, str] = {
 
 #: Job -> its material needs, as (stock key, per job, label).
 #: Derived from materials.JOB_MATERIALS (brew: 1 brewable plant +
-#: 1 empty barrel; make_*: 1 wood; cook: 2 food stacks); the drift
+#: 1 brewable plant stack + 1 empty barrel; make_*: 1 wood; cook:
+#: 2 food stacks); the drift
 #: test in tests/test_suspended_job.py asserts this table agrees
 #: with materials.JOB_MATERIALS via actions.JOB_SPECS, so a change
 #: to the source table fails loudly here instead of silently
@@ -322,10 +323,12 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
                      list[tuple[str, int, str]]] = {
     ("CustomReaction", "BREW_DRINK_FROM_PLANT"): [
         ("brewable_plants", 1, "1 brewable plant"),
+        ("brewable_stacks", 1, "1 brewable plant stack"),
         ("empty_barrels", 1, "1 empty barrel"),
     ],
     ("CustomReaction", "BREW_DRINK_FROM_PLANT_GROWTH"): [
         ("brewable_plants", 1, "1 brewable plant"),
+        ("brewable_stacks", 1, "1 brewable plant stack"),
         ("empty_barrels", 1, "1 empty barrel"),
     ],
     ("CustomReaction", "MAKE WOODEN BED"): [("wood_units", 1, "1 wood")],
@@ -1141,6 +1144,12 @@ def _material_fix(job: dict[str, Any], stock_key: str) -> str:
     words. The strings come from materials.JOB_MATERIALS' gather
     fields (the harness's own verified fixes)."""
     if stock_key == "brewable_plants":
+        return ("Gather plants first (action designate_gather on a "
+                "shrub-rich box — needs a dwarf with the HERBALIST "
+                "labor).")
+    if stock_key == "brewable_stacks":
+        # Same fix as the unit row: more plants means more stacks
+        # (gathered shrubs arrive as separate stacks).
         return ("Gather plants first (action designate_gather on a "
                 "shrub-rich box — needs a dwarf with the HERBALIST "
                 "labor).")

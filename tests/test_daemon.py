@@ -6335,10 +6335,6 @@ class TestVG36eSaveDirFallback(unittest.TestCase):
             self.assertNotIn(str(stale.stat().st_mtime), detail)
             self._close(daemon)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class TestDialogAdvanceFailureDetail(unittest.TestCase):
     """VG-36d change A (daemon side): the dialog_advance_failed
     journal row names the failing inner step and carries the
@@ -8622,3 +8618,256 @@ class TestVG51ReportTextviewer(unittest.TestCase):
             self.assertIsNone(daemon._dialog_tick_focus)
             self.assertIsNone(daemon._dialog_tick_value)
             self._close(daemon)
+
+class TestAccountingRestartSeed(unittest.TestCase):
+    """M7 residuals, daemon side: the restart-baseline seed and
+    the fort-change reset across a restart (see
+    Daemon._accounting_restart_seed / _on_fort_change). The game
+    itself is never touched — the live save dir is set directly
+    (the input _vg36c_baseline_at_start would have resolved)."""
+
+    def _daemon(self, tmp, save_dirs=()):
+        df_dir = tmp / "df"
+        for name in save_dirs:
+            (df_dir / "data" / "save" / name).mkdir(parents=True)
+            (df_dir / "data" / "save" / name / "world.sav") \
+                .write_bytes(b"x")
+        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir)),
+                        state_dir=tmp / "state")
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _events(self, daemon, kind):
+        return [e["detail"] for e in daemon.journal.recent_events()
+                if e["kind"] == kind]
+
+    def _seed_store(self, daemon):
+        daemon.store.job_ages(1000, [7, 8])
+        daemon.store.record_job_queued("FellTree", 2)
+        daemon.store.record_job_outcome("FellTree", "completed")
+
+    def _write_journal(self, state_dir):
+        import dfagent_harness.daemon as daemon_mod  # noqa: F401
+        from dfagent_harness.events import make_event
+        lines = [
+            make_event("job_completed", "info",
+                       {"job_id": 9, "job_type": "Drink2"},
+                       source="eventful"),
+            make_event("report", "notice", data={"text": "hi"}),
+            "this line is not json",
+        ]
+        (state_dir / "events.jsonl").write_text(
+            "".join((json.dumps(line)
+                     if not isinstance(line, str) else line) + "\n"
+                    for line in lines), encoding="utf-8")
+
+    def test_same_fort_seeds_from_persisted_state(self):
+        import dfagent_harness.daemon as daemon_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(
+                tmp, ["region2-00125-04-01"])
+            self._seed_store(daemon)
+            self._write_journal(tmp / "state")
+            daemon_mod._write_fort_identity(
+                tmp / "state" / "fort-identity.json",
+                "region2-00125-04-01")
+            daemon._vg36c_save_dir = "region2-00125-04-01"
+            fort, live, done = daemon._accounting_restart_seed()
+            self.assertEqual(fort, "region2-00125-04-01")
+            self.assertEqual(live, {7, 8})
+            self.assertEqual(done, {(9, "Drink2")})
+            self.assertEqual(
+                self._events(daemon, "fort_changed_reset"), [])
+            self.assertEqual(
+                len(self._events(daemon, "accounting_seeded")), 1)
+            self._close(daemon)
+
+    def test_fort_changed_across_restart_wipes_store(self):
+        import dfagent_harness.daemon as daemon_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(
+                tmp, ["region2-00125-04-01",
+                      "gen2-region7-00332-01-15"])
+            self._seed_store(daemon)
+            self._write_journal(tmp / "state")
+            daemon_mod._write_fort_identity(
+                tmp / "state" / "fort-identity.json",
+                "region2-00125-04-01")
+            daemon._vg36c_save_dir = "gen2-region7-00332-01-15"
+            fort, live, done = daemon._accounting_restart_seed()
+            self.assertEqual(fort, "gen2-region7-00332-01-15")
+            # Unseeded, not empty: the downtime backlog may mix
+            # old-fort completions with new-fort ones, so the
+            # detector corroborates pre-baseline completions
+            # until its first baseline instead of counting them.
+            self.assertIsNone(live)
+            self.assertIsNone(done)
+            self.assertEqual(daemon.store.known_live_job_ids(), set())
+            self.assertEqual(
+                daemon.store.take_job_accounting([], consume=False),
+                {})
+            reset = self._events(daemon, "fort_changed_reset")
+            self.assertEqual(len(reset), 1, reset)
+            self.assertIn("gen2-region7-00332-01-15", reset[0])
+            self.assertEqual(
+                daemon_mod._read_fort_identity(
+                    tmp / "state" / "fort-identity.json"),
+                "gen2-region7-00332-01-15")
+            self._close(daemon)
+
+    def test_same_fort_backup_reload_does_not_wipe(self):
+        import dfagent_harness.daemon as daemon_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(
+                tmp, ["region2-00125-04-01"])
+            self._seed_store(daemon)
+            daemon_mod._write_fort_identity(
+                tmp / "state" / "fort-identity.json",
+                "region2-00125-04-01")
+            # Crash restore: the newest dated backup loads.
+            daemon._vg36c_save_dir = "region2-00125-04-01-00125-04-02"
+            fort, live, done = daemon._accounting_restart_seed()
+            self.assertEqual(fort, "region2-00125-04-01-00125-04-02")
+            self.assertEqual(live, {7, 8})
+            self.assertEqual(
+                self._events(daemon, "fort_changed_reset"), [])
+            self._close(daemon)
+
+    def test_unknown_current_fort_defers_to_poller_check(self):
+        import dfagent_harness.daemon as daemon_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(tmp, ["region2-00125-04-01"])
+            self._seed_store(daemon)
+            daemon_mod._write_fort_identity(
+                tmp / "state" / "fort-identity.json",
+                "region2-00125-04-01")
+            # DF down at start: no live read, seeds stand.
+            daemon._vg36c_save_dir = None
+            fort, live, done = daemon._accounting_restart_seed()
+            self.assertEqual(fort, "region2-00125-04-01")
+            self.assertEqual(live, {7, 8})
+            self.assertEqual(
+                self._events(daemon, "fort_changed_reset"), [])
+            self._close(daemon)
+
+    def test_missing_identity_file_is_migration_not_a_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(tmp, ["region2-00125-04-01"])
+            self._seed_store(daemon)
+            daemon._vg36c_save_dir = "region2-00125-04-01"
+            fort, live, done = daemon._accounting_restart_seed()
+            self.assertEqual(fort, "region2-00125-04-01")
+            self.assertEqual(live, {7, 8})
+            self.assertEqual(
+                self._events(daemon, "fort_changed_reset"), [])
+            import dfagent_harness.daemon as daemon_mod
+            self.assertEqual(
+                daemon_mod._read_fort_identity(
+                    tmp / "state" / "fort-identity.json"),
+                "region2-00125-04-01")
+            self._close(daemon)
+
+    def test_corrupt_identity_file_degrades_to_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(tmp, ["region2-00125-04-01"])
+            self._seed_store(daemon)
+            (tmp / "state" / "fort-identity.json").write_text(
+                "{not json", encoding="utf-8")
+            daemon._vg36c_save_dir = "region2-00125-04-01"
+            fort, live, done = daemon._accounting_restart_seed()
+            self.assertEqual(fort, "region2-00125-04-01")
+            self.assertEqual(live, {7, 8})
+            self.assertEqual(
+                self._events(daemon, "fort_changed_reset"), [])
+            self._close(daemon)
+
+    def test_corrupt_store_seed_degrades_to_empty(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(tmp, ["region2-00125-04-01"])
+            daemon._vg36c_save_dir = "region2-00125-04-01"
+            with mock.patch.object(
+                    daemon.store, "known_live_job_ids",
+                    side_effect=sqlite3.DatabaseError("bad db")):
+                fort, live, done = daemon._accounting_restart_seed()
+            self.assertEqual(fort, "region2-00125-04-01")
+            self.assertEqual(live, set())
+            errors = self._events(daemon, "daemon_error")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("accounting seed unavailable", errors[0])
+            self._close(daemon)
+
+    def test_on_fort_change_wipes_journals_and_records(self):
+        import dfagent_harness.daemon as daemon_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(tmp, ["gen2-region7-00332-01-15"])
+            self._seed_store(daemon)
+            daemon._on_fort_change("region2-00125-04-01",
+                                   "gen2-region7-00332-01-15")
+            self.assertEqual(daemon.store.known_live_job_ids(), set())
+            self.assertEqual(
+                daemon.store.take_job_accounting([], consume=False),
+                {})
+            reset = self._events(daemon, "fort_changed_reset")
+            self.assertEqual(len(reset), 1, reset)
+            self.assertEqual(
+                daemon_mod._read_fort_identity(
+                    tmp / "state" / "fort-identity.json"),
+                "gen2-region7-00332-01-15")
+            self._close(daemon)
+
+    def test_on_fort_change_store_failure_still_records(self):
+        import dfagent_harness.daemon as daemon_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(tmp, ["gen2-region7-00332-01-15"])
+            with mock.patch.object(
+                    daemon.store, "reset_job_accounting",
+                    side_effect=RuntimeError("db gone")):
+                # Never raises: the poller calls this mid-poll.
+                daemon._on_fort_change("region2-00125-04-01",
+                                       "gen2-region7-00332-01-15")
+            errors = self._events(daemon, "daemon_error")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertEqual(
+                len(self._events(daemon, "fort_changed_reset")), 1)
+            self.assertEqual(
+                daemon_mod._read_fort_identity(
+                    tmp / "state" / "fort-identity.json"),
+                "gen2-region7-00332-01-15")
+            self._close(daemon)
+
+    def test_identity_file_helpers(self):
+        import dfagent_harness.daemon as daemon_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            path = tmp / "fort-identity.json"
+            self.assertIsNone(daemon_mod._read_fort_identity(path))
+            daemon_mod._write_fort_identity(path, "region2")
+            self.assertEqual(
+                daemon_mod._read_fort_identity(path), "region2")
+            path.write_text("{not json", encoding="utf-8")
+            self.assertIsNone(daemon_mod._read_fort_identity(path))
+            path.write_text(json.dumps({"fort": ""}),
+                            encoding="utf-8")
+            self.assertIsNone(daemon_mod._read_fort_identity(path))
+            path.write_text(json.dumps({"fort": 7}), encoding="utf-8")
+            self.assertIsNone(daemon_mod._read_fort_identity(path))
+            path.write_text(json.dumps(["region2"]),
+                            encoding="utf-8")
+            self.assertIsNone(daemon_mod._read_fort_identity(path))
+
+
+if __name__ == "__main__":
+    unittest.main()

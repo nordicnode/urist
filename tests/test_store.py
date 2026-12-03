@@ -462,6 +462,47 @@ class TestJobAccounting(unittest.TestCase):
         deltas = self.store.take_job_accounting(7, consume=False)
         self.assertIn("?", deltas)
 
+class TestStoreJobAccountingReset(unittest.TestCase):
+    """M7 residuals: the live-job seed read + the fort-change
+    wipe (job_accounting tallies + job_first_seen ages)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "world.db")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_known_live_job_ids_round_trip(self):
+        self.store.job_ages(1000, [7, 8, 9])
+        self.assertEqual(self.store.known_live_job_ids(), {7, 8, 9})
+        self.store.job_ages(2000, [8])
+        self.assertEqual(self.store.known_live_job_ids(), {8})
+
+    def test_known_live_job_ids_empty_on_fresh_store(self):
+        self.assertEqual(self.store.known_live_job_ids(), set())
+
+    def test_reset_job_accounting_wipes_both_tables(self):
+        self.store.job_ages(1000, [7, 8])
+        self.store.record_job_queued("FellTree", 2)
+        self.store.record_job_outcome("FellTree", "completed")
+        self.store.reset_job_accounting()
+        self.assertEqual(self.store.known_live_job_ids(), set())
+        self.assertEqual(
+            self.store.take_job_accounting([], consume=False), {})
+        rows = self.store.conn.execute(
+            "SELECT COUNT(*) FROM job_accounting").fetchone()
+        self.assertEqual(rows[0], 0)
+        # The wipe is a clean slate, not a broken Store: the
+        # new fort's baseline re-seeds from its first sample.
+        self.store.job_ages(3000, [600])
+        self.assertEqual(self.store.known_live_job_ids(), {600})
+        self.store.seed_job_accounting("FellTree", 1)
+        self.assertEqual(
+            self.store.take_job_accounting(["FellTree"],
+                                           consume=False), {})
+
 
 if __name__ == "__main__":
     unittest.main()

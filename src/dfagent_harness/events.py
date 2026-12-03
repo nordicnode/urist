@@ -55,6 +55,7 @@ Thresholds — measured live on Athelunol 2026-11-26, not guessed
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from collections import deque
@@ -89,6 +90,8 @@ __all__ = [
     "drain_watch_log",
     "watcher_record_to_event",
     "known_arrival_ids_from_journal",
+    "known_completed_jobs_from_journal",
+    "same_fort_save",
     "install_watcher",
     "uninstall_watcher",
     "watcher_status",
@@ -407,6 +410,124 @@ def known_arrival_ids_from_journal(path: Path | str) -> set[int]:
     return out
 
 
+def known_completed_jobs_from_journal(path: Path | str
+                                      ) -> set[tuple[int, str]]:
+    """(job_id, job_type) pairs already published as
+    ``job_completed`` in a bus journal (``events.jsonl``): the
+    seed a fresh :class:`DiffDetector` needs so a daemon restart
+    cannot re-count them.
+
+    Every watcher completion the poller drains is published to
+    the bus before the detector sees it, so a pair in the journal
+    was already handled by a previous run — either counted
+    event-side or corroborated for the diff. The pair is what
+    guards the drain-offset hazard: a missing/corrupt
+    ``drain-offset.json`` restarts the drainer at offset 0
+    (``WatcherDrainer``), replaying the whole watcher log, and
+    without this seed every replayed completion would count
+    queued + completed a second time. A missing journal means a
+    fresh fort: an empty set. Malformed lines are skipped, like
+    :func:`known_arrival_ids_from_journal` — a corrupt line must
+    not kill daemon start.
+
+    The pair is (id, type), not the bare id: ids alone are not
+    unique across forts (finding: id 540 was an Eat job on S1
+    and a PrepareMeal job on S3). The residual, stated honestly:
+    the same (id, type) can occur on two different forts, so a
+    genuinely new completion on a new fort whose pair an older
+    fort already published is corroborated-only (a lost count,
+    never a double count) — and the seed is consulted only for
+    pre-baseline drains, never for steady-state counting.
+    """
+    out: set[tuple[int, str]] = set()
+    try:
+        lines = Path(path).read_text().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") != "job_completed":
+            continue
+        data = event.get("data")
+        if not isinstance(data, dict):
+            continue
+        jid = data.get("job_id")
+        jtype = data.get("job_type")
+        if type(jid) is int and isinstance(jtype, str) \
+                and jtype.strip():
+            out.add((jid, jtype.strip()))
+    return out
+
+
+# Dated AUTOBACKUP folders: ``<base>-YYYYY-MM-DD`` — the same
+# shape as ``reload_fort._DATE_RE`` / ``daemon._dated_backup_name``;
+# keep the three in sync. DF truncates a long base's backup stem
+# to 20 chars (live 2026-12-03: S2's ``gen2-region7-00332-01-15``
+# backs up as ``gen2-region7-00332-0-YYYYY-MM-DD``); the same
+# constant lives in ``reload_fort`` / ``fort_watch`` / ``daemon``.
+_FORT_DATE_RE = re.compile(r"^(.+)-(\d{5})-(\d{2})-(\d{2})$")
+_FORT_BACKUP_STEM_MAX_LEN = 20
+
+
+def _fort_backup_stems(save: str) -> tuple[str, ...]:
+    """Stems DF may use for ``save``'s autobackups: the full
+    folder name, plus its first 20 chars when it is longer."""
+    if len(save) > _FORT_BACKUP_STEM_MAX_LEN:
+        return (save, save[:_FORT_BACKUP_STEM_MAX_LEN])
+    return (save,)
+
+
+def same_fort_save(old: Any, new: Any) -> bool:
+    """True when two loaded save-dir names are the SAME fort.
+
+    The raw dir name changes across a same-fort reload: a crash
+    restore loads the newest dated backup (``<base>-YYYYY-MM-DD``,
+    under the full base name — or its first 20 chars when the
+    base is longer), and a restore aside (``<base>-dup``,
+    ``<base>-dead-...``, ``<base>-clean``) is a copy of the same
+    fort's content. All of those share the fort's job-id space,
+    so none of them may reset the accounting. A different fort
+    is a name that is none of those: a different base
+    (``region2-00125-04-01`` vs ``region2-00125-04-12``), a
+    different world (``region2-...`` vs ``gen2-region7-...``).
+    A non-string or empty name carries no information and is
+    never the same fort — the caller treats it as "unknown", not
+    as a change. The rule is pairwise (old vs new), not a
+    canonical key: a dated folder's name alone cannot say
+    whether it is a base (``region2-00125-04-12`` is a base) or
+    another base's backup (``region2-00125-04-01-00125-04-02``
+    is a backup of ``region2-00125-04-01``) — the pair can.
+    The one shape the pair cannot separate is a dated folder
+    read as a backup of the BARE region (``region2-00125-04-12``
+    vs ``region2``): both readings are the same world, so the
+    id space is shared either way and no id can collide — the
+    only cost of unifying them is window pollution, never id
+    corruption.
+    """
+    if not isinstance(old, str) or not old:
+        return False
+    if not isinstance(new, str) or not new:
+        return False
+    if old == new:
+        return True
+    # A dated backup of the other, either direction (loading
+    # the backup after the base, or the base after a backup).
+    for first, second in ((old, new), (new, old)):
+        m = _FORT_DATE_RE.match(second)
+        if m and m.group(1) in _fort_backup_stems(first):
+            return True
+    # A derived aside/copy of the other: <base>-dup,
+    # <base>-dead-..., <base>-crash-..., <base>-clean.
+    if new.startswith(old + "-") or old.startswith(new + "-"):
+        return True
+    return False
+
+
 class DiffDetector:
     """Compares consecutive observe snapshots and emits catalog events.
 
@@ -467,13 +588,31 @@ class DiffDetector:
     def __init__(self,
                  known_arrival_ids: Optional[set[int] | frozenset[int]]
                  = None,
-                 accounting: Any = None) -> None:
+                 accounting: Any = None,
+                 known_live_job_ids: Optional[
+                     set[int] | frozenset[int]] = None,
+                 known_completed_jobs: Optional[
+                     set[tuple[int, str]] | frozenset[tuple[int, str]]
+                     ] = None,
+                 fort_name: Optional[str] = None) -> None:
         # ``accounting`` is the job-accounting sink (the Store's
         # record_job_queued / record_job_outcome /
         # seed_job_accounting — error surfacing M7). None means no
         # accounting: the detector behaves exactly as before.
         # Duck-typed, so tests can pass a fake; no import of the
         # Store here (it would cycle).
+        # ``known_live_job_ids`` / ``known_completed_jobs`` are
+        # the restart-baseline seeds (see
+        # :meth:`note_watcher_completions`): job ids the previous
+        # run saw live at its last sample (the Store's
+        # job_first_seen table), and (job_id, job_type) pairs it
+        # already published as completed (the bus journal). The
+        # daemon builds both at start; None means unseeded, and
+        # the detector behaves exactly as before (pre-baseline
+        # completions corroborate only). ``fort_name`` is the
+        # loaded save dir the seeds belong to (None = unknown);
+        # :meth:`note_fort` keeps it current and resets the
+        # per-fort state when the fort changes.
         self._accounting = accounting
         # job_id -> poll index of the watcher completion for it.
         self._completed_ids: dict[int, int] = {}
@@ -497,6 +636,57 @@ class DiffDetector:
                     "known_arrival_ids must contain only ints, got "
                     f"{bad[0]!r}")
             self._known_arrivals = set(known_arrival_ids)
+        if known_live_job_ids is None:
+            self._known_live_ids: set[int] = set()
+        else:
+            if not isinstance(known_live_job_ids, (set, frozenset)):
+                raise TypeError(
+                    "known_live_job_ids must be a set of ints, got "
+                    f"{type(known_live_job_ids).__name__}")
+            bad_live = [v for v in known_live_job_ids
+                        if type(v) is not int]
+            if bad_live:
+                raise TypeError(
+                    "known_live_job_ids must contain only ints, got "
+                    f"{bad_live[0]!r}")
+            self._known_live_ids = set(known_live_job_ids)
+        if known_completed_jobs is None:
+            self._known_completed_jobs: set[tuple[int, str]] = set()
+        else:
+            if not isinstance(known_completed_jobs,
+                              (set, frozenset)):
+                raise TypeError(
+                    "known_completed_jobs must be a set of "
+                    "(job_id, job_type) pairs, got "
+                    f"{type(known_completed_jobs).__name__}")
+            bad_done = [v for v in known_completed_jobs
+                        if not (isinstance(v, tuple) and len(v) == 2
+                                and type(v[0]) is int
+                                and isinstance(v[1], str)
+                                and v[1].strip())]
+            if bad_done:
+                raise TypeError(
+                    "known_completed_jobs must contain only "
+                    "(int, non-blank str) pairs, got "
+                    f"{bad_done[0]!r}")
+            self._known_completed_jobs = {
+                (jid, jtype.strip())
+                for jid, jtype in known_completed_jobs}
+        if fort_name is not None and not isinstance(fort_name, str):
+            raise TypeError(
+                "fort_name must be a str or None, got "
+                f"{type(fort_name).__name__}")
+        self._fort_name: Optional[str] = fort_name
+        # Whether this detector holds a valid seed for the
+        # current fort: True only when BOTH seeds were provided.
+        # An unseeded detector (None — no persisted state was
+        # available) cannot tell a previously-counted job from a
+        # genuinely new one, so it keeps the old corroborate-only
+        # behaviour pre-baseline. Empty sets are a valid seed, not
+        # "no seed": they mean the previous run knew nothing (a
+        # fresh fort, or a Store wiped on a fort change).
+        self._seeded = (known_live_job_ids is not None
+                        and known_completed_jobs is not None)
         self._prev: Optional[dict[str, Any]] = None
         # unit_id -> {kind: severity} currently active
         self._distress: dict[int, dict[str, str]] = {}
@@ -578,10 +768,41 @@ class DiffDetector:
           when the job vanishes; this path counts nothing.
         * the job is in no sample and the detector has no
           baseline yet (first poll after a daemon restart):
-          corroborate only. A completion drained before the
-          baseline may belong to a job the previous run already
-          counted as queued, and counting queued again would
-          double-count it — losing the count is the safe side.
+          seeded, or corroborate only. A completion drained
+          before the baseline may belong to a job the previous
+          run already counted as queued, and counting queued
+          again would double-count it — so the detector starts
+          from what the previous run knew, not from empty. Two
+          seeds, both built by the daemon at start: the previous
+          run's live job ids (the Store's job_first_seen table —
+          every job the diff ever saw live is recorded there on
+          every sample, see :meth:`detect`) and the (job_id,
+          job_type) pairs it already published as completed (the
+          bus journal — the guard against a lost/corrupt drain
+          offset replaying the whole watcher log). An unseeded
+          detector — no persisted state was available at
+          construction — cannot distinguish the two at all, so
+          it keeps the old corroborate-only behaviour for every
+          pre-baseline completion. A completion
+          whose id the previous run saw live, or whose pair it
+          already published, is corroborated only. A completion
+          for a job in neither seed is genuinely new — created
+          and completed while the daemon was down, never live
+          at any sample — so it counts queued + completed here,
+          exactly like the baseline-exists case. The seeds are
+          consulted ONLY pre-baseline, never in steady state:
+          a (job_id, job_type) pair can recur on a different
+          fort, and consulting the journal mid-run would
+          suppress genuinely new completions on the new fort.
+          The honest residual: a job live at a restart
+          baseline whose type already had a row was never
+          counted queued (``seed_job_accounting`` inserts only
+          types with no row yet), so the persisted state cannot
+          tell it from a job that WAS counted queued — both
+          are corroborated only, and the count is lost rather
+          than risked. Likewise a job the previous run counted
+          queued in a sample the Store never recorded is
+          impossible: every sample records its live ids.
         * the job is in no sample and a baseline exists: the
           watcher completion proves the job both existed and
           completed, so count queued AND completed together,
@@ -649,8 +870,23 @@ class DiffDetector:
                 self._completed_ids[jid] = self._poll_index
                 continue
             if self._prev is None:
-                self._completed_ids[jid] = self._poll_index
-                continue
+                # Restart-baseline seeding (above): an unseeded
+                # detector cannot distinguish the two, so it
+                # corroborates only, exactly as before. A seeded
+                # id or pair was already handled by the previous
+                # run — corroborate only. A seeded-but-unlisted
+                # completion is genuinely new and falls through
+                # to the count below. With no accounting sink the
+                # count cannot land, so corroborate exactly as
+                # before.
+                if not self._seeded or \
+                        jid in self._known_live_ids or \
+                        (jid, key) in self._known_completed_jobs:
+                    self._completed_ids[jid] = self._poll_index
+                    continue
+                if self._accounting is None:
+                    self._completed_ids[jid] = self._poll_index
+                    continue
             if self._accounting is None:
                 continue
             record_queued = getattr(
@@ -702,6 +938,44 @@ class DiffDetector:
                     if v <= cutoff]:
             del self._completed_ids[jid]
 
+    def _record_live_job_ids(self, state: dict[str, Any]) -> None:
+        """Record this sample's live job ids in the accounting
+        sink's first-seen table (``Store.job_ages``) — the seed
+        the next daemon run judges pre-baseline completions
+        against (see :meth:`note_watcher_completions`).
+
+        Every detector sample records, not just planner-tick
+        assembles: a job the diff counts queued in a poller-only
+        collect must be in the seed, or its downtime completion
+        would count queued a second time after a restart. Only
+        when the jobs section is actually present as a list — a
+        failed section leaves no ``jobs`` key (observe.collect),
+        and recording an absent section would prune live ids the
+        sink still holds. A malformed clock, a sink without the
+        method, or any failure degrades to silence: accounting
+        must never kill the tick.
+        """
+        if self._accounting is None:
+            return
+        jobs = state.get("jobs")
+        if not isinstance(jobs, dict):
+            return
+        listing = jobs.get("list")
+        if not isinstance(listing, list):
+            return
+        record = getattr(self._accounting, "job_ages", None)
+        if record is None:
+            return
+        tick = absolute_tick_from_state(state)
+        if tick is None:
+            return
+        try:
+            record(tick, [j.get("id") for j in listing
+                          if isinstance(j, dict)])
+        except Exception:  # noqa: BLE001 - accounting must
+            # never kill the tick.
+            pass
+
     def _seed_accounting(self, state: dict[str, Any]) -> None:
         """Opening balance for the accounting window (M7): the
         jobs live at the baseline, counted as queued. The Store
@@ -737,6 +1011,7 @@ class DiffDetector:
         tick, year = self._tick_year(state)
         self._poll_index += 1
         self._age_completed_ids()
+        self._record_live_job_ids(state)
         if self._prev is None:
             self._prev = state
             self._baseline_reports(state)
@@ -763,6 +1038,86 @@ class DiffDetector:
     def known_arrival_ids(self) -> set[int]:
         """Unit ids seeded as already-announced arrivals (a copy)."""
         return set(self._known_arrivals)
+
+    @property
+    def fort_name(self) -> Optional[str]:
+        """Loaded save dir this detector's state belongs to
+        (None = unknown yet)."""
+        return self._fort_name
+
+    @property
+    def known_live_job_ids(self) -> set[int]:
+        """Job ids seeded as live at the previous run's last
+        sample (a copy)."""
+        return set(self._known_live_ids)
+
+    @property
+    def known_completed_jobs(self) -> set[tuple[int, str]]:
+        """(job_id, job_type) pairs seeded as already published
+        as completed (a copy)."""
+        return set(self._known_completed_jobs)
+
+    def note_fort(self, save_dir: Any) -> Optional[tuple[str, str]]:
+        """Record the loaded save dir; reset on a fort change.
+
+        Returns ``(old, new)`` when the fort changed to a
+        DIFFERENT fort (see :func:`same_fort_save`), and the
+        detector's per-fort state was reset — or None when
+        nothing changed. A missing/malformed name carries no
+        information and is ignored, never a reset: the game
+        reports no save dir while loading, and a reload must
+        not look like a fort change. The first sighting only
+        sets the name (the daemon seeds this detector for that
+        fort at construction, so there is nothing to reset).
+        The caller (the poller) reports a returned change to
+        the daemon — the Store-side reset lives there, not here.
+        """
+        if not isinstance(save_dir, str) or not save_dir:
+            return None
+        if self._fort_name is None:
+            self._fort_name = save_dir
+            return None
+        if same_fort_save(self._fort_name, save_dir):
+            return None
+        old = self._fort_name
+        self.reset_for_fort()
+        self._fort_name = save_dir
+        return (old, save_dir)
+
+    def reset_for_fort(self) -> None:
+        """Clear all per-fort state for a DIFFERENT fort.
+
+        Job ids are not unique across forts (id 540 was an Eat
+        job on S1 and a PrepareMeal job on S3), so the baseline,
+        the counted ids, the job ages' seed, and every other
+        diff memory belong to the old fort and would corrupt the
+        new fort's accounting and events. The accounting sink
+        itself is kept (the daemon wipes its tables through the
+        fort-change callback); the fort name is NOT cleared here
+        — :meth:`note_fort` sets it to the new fort right after
+        the reset. Never raises: the poller calls this mid-poll.
+        """
+        self._prev = None
+        self._completed_ids = {}
+        self._event_counted_ids = {}
+        self._known_live_ids = set()
+        self._known_completed_jobs = set()
+        # _seeded is KEPT, not cleared: the seeds are now empty,
+        # and that empty seed is valid for the new fort — the
+        # poller drains the old-fort tail BEFORE this reset in
+        # the same poll, so every completion drained after it
+        # belongs to the new fort and counts as genuinely new.
+        self._known_arrivals = set()
+        self._distress = {}
+        self._distress_activations = {}
+        self._wounds = {}
+        self._seen_reports = set()
+        self._stock_state = {"drink": "ok", "food": "ok"}
+        self._stock_activations = {}
+        self._seen_mandates = set()
+        self._arrivals = []
+        self._arrival_activations = {}
+        self._poll_index = 0
 
     @property
     def arrivals(self) -> list[dict[str, Any]]:
@@ -1735,7 +2090,15 @@ class EventPoller:
                      Callable[[dict[str, Any]], None]] = None,
                  known_arrival_ids: Optional[
                      set[int] | frozenset[int]] = None,
-                 accounting: Any = None) -> None:
+                 accounting: Any = None,
+                 known_live_job_ids: Optional[
+                     set[int] | frozenset[int]] = None,
+                 known_completed_jobs: Optional[
+                     set[tuple[int, str]] | frozenset[tuple[int, str]]
+                     ] = None,
+                 fort_name: Optional[str] = None,
+                 on_fort_change: Optional[
+                     Callable[[str, str], None]] = None) -> None:
         self.client = client
         self.bus = bus
         self.drainer = drainer
@@ -1755,9 +2118,21 @@ class EventPoller:
         # detector behaves exactly as before.
         # ``accounting`` is the M7 job-accounting sink (the Store),
         # passed through to the detector; None means no accounting.
+        # ``known_live_job_ids`` / ``known_completed_jobs`` are the
+        # restart-baseline seeds for pre-baseline watcher
+        # completions (see DiffDetector.note_watcher_completions);
+        # ``fort_name`` is the loaded save dir they belong to.
+        # ``on_fort_change`` is called (old, new) when a collect
+        # shows a DIFFERENT fort loaded (the daemon wipes the
+        # Store's per-fort accounting there); None means the
+        # detector still resets, only the Store side is skipped.
+        self.on_fort_change = on_fort_change
         self.detector = DiffDetector(
             known_arrival_ids=known_arrival_ids,
-            accounting=accounting)
+            accounting=accounting,
+            known_live_job_ids=known_live_job_ids,
+            known_completed_jobs=known_completed_jobs,
+            fort_name=fort_name)
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_state: Optional[dict[str, Any]] = None
@@ -1922,6 +2297,25 @@ class EventPoller:
             self.poll_count += 1
             with self._last_state_lock:
                 self._last_state = state
+            # Fort-change reset: the collect's status carries the
+            # loaded save dir (status.lua: cur_savegame.save_dir).
+            # The drain above already ran, so an old-fort tail
+            # completion was judged against the old fort's state
+            # (correct — it IS an old-fort job); the reset below
+            # clears the detector BEFORE this state is diffed, so
+            # the new fort starts from a clean baseline instead
+            # of diffing against the old fort's jobs. A same-fort
+            # reload (base <-> dated backup, restore aside) does
+            # NOT reset (same_fort_save). The daemon's callback
+            # wipes the Store's per-fort tables; a failing
+            # callback must not kill the poll or the diff.
+            status = state.get("status") or {}
+            changed = self.detector.note_fort(status.get("save_dir"))
+            if changed is not None and self.on_fort_change is not None:
+                try:
+                    self.on_fort_change(changed[0], changed[1])
+                except Exception:  # noqa: BLE001 - advisory
+                    pass
             for event in self.detector.detect(state):
                 stamped = self.bus.publish(event)
                 if stamped is not None:

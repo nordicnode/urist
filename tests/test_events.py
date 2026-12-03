@@ -1173,6 +1173,452 @@ class TestDiffDetectorJobAccounting(unittest.TestCase):
             self.store.take_job_accounting([], consume=False), {})
 
 
+class TestSameFortSave(unittest.TestCase):
+    """The fort-change predicate: a same-fort reload (base <->
+    dated backup, restore aside) is one fort; a different base
+    or world is not. Names grounded in the live save dirs
+    (2026-12-03): S2's base gen2-region7-00332-01-15 with its
+    truncated-stem backups gen2-region7-00332-0-00332-04-27,
+    region2's region2-00125-04-01 base with full-stem backups
+    region2-00125-04-01-00125-04-02, and the second region2 fort
+    region2-00125-04-12."""
+
+    def test_identical_names(self):
+        self.assertTrue(ev.same_fort_save(
+            "region2-00125-04-01", "region2-00125-04-01"))
+
+    def test_base_to_dated_backup_full_stem(self):
+        self.assertTrue(ev.same_fort_save(
+            "region2-00125-04-01",
+            "region2-00125-04-01-00125-04-02"))
+
+    def test_dated_backup_to_base(self):
+        self.assertTrue(ev.same_fort_save(
+            "region2-00125-04-01-00125-04-02",
+            "region2-00125-04-01"))
+
+    def test_base_to_dated_backup_truncated_stem(self):
+        # S2 live: the 24-char base backs up under its first 20
+        # chars, cut mid-token ("01" -> "0").
+        self.assertTrue(ev.same_fort_save(
+            "gen2-region7-00332-01-15",
+            "gen2-region7-00332-0-00332-04-27"))
+
+    def test_dated_backup_to_base_truncated_stem(self):
+        self.assertTrue(ev.same_fort_save(
+            "gen2-region7-00332-0-00332-04-27",
+            "gen2-region7-00332-01-15"))
+
+    def test_restore_asides_are_the_same_fort(self):
+        self.assertTrue(ev.same_fort_save(
+            "region2-00125-04-12",
+            "region2-00125-04-12-dup"))
+        self.assertTrue(ev.same_fort_save(
+            "region2-00125-04-12",
+            "region2-00125-04-12-dead-20261203-164342"))
+        self.assertTrue(ev.same_fort_save(
+            "region2-00125-04-12-crash-00129-05-24",
+            "region2-00125-04-12"))
+
+    def test_different_bases_are_different_forts(self):
+        self.assertFalse(ev.same_fort_save(
+            "region2-00125-04-01", "region2-00125-04-12"))
+        self.assertFalse(ev.same_fort_save(
+            "region2-00125-04-01-00125-04-02",
+            "region2-00125-04-12-00125-07-11"))
+
+    def test_different_worlds_are_different_forts(self):
+        self.assertFalse(ev.same_fort_save(
+            "region2-00125-04-01", "gen2-region7-00332-01-15"))
+        self.assertFalse(ev.same_fort_save(
+            "region5-00238-04-01", "region2-00125-04-01"))
+
+    def test_unknown_names_are_never_the_same(self):
+        self.assertFalse(ev.same_fort_save(None, "region2"))
+        self.assertFalse(ev.same_fort_save("region2", None))
+        self.assertFalse(ev.same_fort_save("", "region2"))
+        self.assertFalse(ev.same_fort_save("region2", ""))
+        self.assertFalse(ev.same_fort_save(7, "region2"))
+        self.assertFalse(ev.same_fort_save(None, None))
+
+
+class TestKnownCompletedJobsFromJournal(unittest.TestCase):
+    def _journal(self, tmp, lines):
+        path = Path(tmp) / "events.jsonl"
+        path.write_text("".join(
+            (json.dumps(line) if not isinstance(line, str) else line)
+            + "\n" for line in lines), encoding="utf-8")
+        return path
+
+    def test_missing_journal_is_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(
+                ev.known_completed_jobs_from_journal(
+                    Path(tmp) / "events.jsonl"), set())
+
+    def test_completed_pairs_collected_malformed_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._journal(tmp, [
+                {"type": "job_completed", "data": {
+                    "job_id": 540, "job_type": "PrepareMeal"}},
+                {"type": "job_completed", "data": {
+                    "job_id": 540, "job_type": "Eat"}},
+                {"type": "report", "data": {"job_id": 1}},
+                {"type": "job_completed", "data": {
+                    "job_id": "x", "job_type": "Drink2"}},
+                {"type": "job_completed", "data": {
+                    "job_id": 7, "job_type": "  "}},
+                {"type": "job_completed", "data": {"job_id": 8}},
+                {"type": "job_completed"},
+                "this line is not json",
+                ["not", "a", "dict"],
+            ])
+            self.assertEqual(
+                ev.known_completed_jobs_from_journal(path),
+                {(540, "PrepareMeal"), (540, "Eat")})
+
+
+class TestRestartBaselineSeeding(unittest.TestCase):
+    """Residual 1: the detector starts from what the previous
+    run knew. A pre-baseline completion for a job the previous
+    run saw live (seeded live ids) or already published as
+    completed (seeded pairs) corroborates only; a completion
+    for a genuinely new job counts queued + completed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        from dfagent_harness.store import Store
+        self.store = Store(Path(self.tmp.name) / "world.db")
+        self.base = load_base()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _jobs_state(self, jobs):
+        s = copy.deepcopy(self.base)
+        s["jobs"]["list"] = jobs
+        s["jobs"]["count"] = len(jobs)
+        return s
+
+    def _completion(self, job_id, job_type):
+        return ev.make_event(
+            "job_completed", "info",
+            {"job_id": job_id, "job_type": job_type},
+            source="eventful")
+
+    def test_previously_live_job_corroborates_only(self):
+        # Job 7 was live at the previous run's last sample (in
+        # the seed) and is still live at the new baseline: its
+        # downtime completion must NOT count queued again — the
+        # diff counts the outcome when it vanishes, and the
+        # window must reconcile at 1 queued / 1 completed.
+        det = ev.DiffDetector(accounting=self.store,
+                              known_live_job_ids={7})
+        det.note_watcher_completions([self._completion(7, "Drink2")])
+        det.detect(self._jobs_state([{"id": 7, "type": "Drink2"}]))
+        det.note_completed([7])
+        det.detect(self._jobs_state([]))
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["Drink2"],
+                         {"queued": 1, "completed": 1,
+                          "cancelled": 0, "vanished": 0})
+
+    def test_genuinely_new_job_counts_pre_baseline(self):
+        # Live shape: a Drink2 job created and completed while
+        # the daemon was down — in neither seed, in no sample.
+        det = ev.DiffDetector(accounting=self.store,
+                              known_live_job_ids={7},
+                              known_completed_jobs={(9, "Eat")})
+        det.note_watcher_completions([
+            self._completion(9001, "Drink2"),
+            self._completion(9001, "Drink2")])
+        det.detect(self._jobs_state([]))
+        det.detect(self._jobs_state([]))
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["Drink2"],
+                         {"queued": 1, "completed": 1,
+                          "cancelled": 0, "vanished": 0})
+
+    def test_already_published_pair_corroborates_only(self):
+        # Offset-loss replay guard: the pair was already
+        # published by a previous run, so the re-drained
+        # completion counts nothing — but the same id under a
+        # different type is a different job (id 540: Eat on S1,
+        # PrepareMeal on S3) and counts.
+        det = ev.DiffDetector(
+            accounting=self.store,
+            known_live_job_ids=set(),
+            known_completed_jobs={(540, "Eat")})
+        det.note_watcher_completions([
+            self._completion(540, "Eat"),
+            self._completion(540, "PrepareMeal")])
+        det.detect(self._jobs_state([]))
+        det.detect(self._jobs_state([]))
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertNotIn("Eat", deltas)
+        self.assertEqual(deltas["PrepareMeal"],
+                         {"queued": 1, "completed": 1,
+                          "cancelled": 0, "vanished": 0})
+
+    def test_malformed_seeds_rejected(self):
+        with self.assertRaises(TypeError):
+            ev.DiffDetector(known_live_job_ids=[7])
+        with self.assertRaises(TypeError):
+            ev.DiffDetector(known_live_job_ids={7, "x"})
+        with self.assertRaises(TypeError):
+            ev.DiffDetector(known_completed_jobs=[(7, "Drink2")])
+        with self.assertRaises(TypeError):
+            ev.DiffDetector(
+                known_completed_jobs={(7, "Drink2"), (8, "  ")})
+        with self.assertRaises(TypeError):
+            ev.DiffDetector(known_completed_jobs={(7, 8)})
+        with self.assertRaises(TypeError):
+            ev.DiffDetector(fort_name=7)
+
+    def test_detect_records_live_job_ids_for_next_restart(self):
+        # Every sample records its live ids in the Store, so the
+        # next run's seed is exactly "what the diff saw live".
+        det = ev.DiffDetector(accounting=self.store)
+        det.detect(self._jobs_state(
+            [{"id": 7, "type": "FellTree"},
+             {"id": 8, "type": "FellTree"}]))
+        self.assertEqual(self.store.known_live_job_ids(), {7, 8})
+        det.detect(self._jobs_state([{"id": 8, "type": "FellTree"}]))
+        self.assertEqual(self.store.known_live_job_ids(), {8})
+        # A state with no jobs section at all (failed section)
+        # must not prune the seed away.
+        no_jobs = copy.deepcopy(self.base)
+        del no_jobs["jobs"]
+        det.detect(no_jobs)
+        self.assertEqual(self.store.known_live_job_ids(), {8})
+
+    def test_detect_without_accounting_records_nothing(self):
+        det = ev.DiffDetector()
+        det.detect(self._jobs_state([{"id": 7, "type": "FellTree"}]))
+        # No sink, no raise, no state to check — the call above
+        # is the assertion (it used to be a plain diff).
+
+
+class TestFortChangeReset(unittest.TestCase):
+    """Residual 2: when the loaded save changes to a DIFFERENT
+    fort, the detector's per-fort state resets; a same-fort
+    reload (base <-> dated backup) must NOT reset."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        from dfagent_harness.store import Store
+        self.store = Store(Path(self.tmp.name) / "world.db")
+        self.base = load_base()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _jobs_state(self, jobs, save_dir="region2-00125-04-01"):
+        s = copy.deepcopy(self.base)
+        s["jobs"]["list"] = jobs
+        s["jobs"]["count"] = len(jobs)
+        s["status"]["save_dir"] = save_dir
+        return s
+
+    def _detector_with_state(self):
+        det = ev.DiffDetector(accounting=self.store,
+                              fort_name="region2-00125-04-01")
+        det.detect(self._jobs_state([{"id": 7, "type": "FellTree"}]))
+        det.note_completed([7])
+        return det
+
+    def test_same_fort_reload_does_not_reset(self):
+        det = self._detector_with_state()
+        self.assertIsNone(det.note_fort(
+            "region2-00125-04-01-00125-04-02"))
+        self.assertEqual(det.fort_name, "region2-00125-04-01")
+        # The corroboration survived: the vanishing counts as
+        # a completion, not a vanishing.
+        det.detect(self._jobs_state([]))
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["FellTree"],
+                         {"queued": 1, "completed": 1,
+                          "cancelled": 0, "vanished": 0})
+
+    def test_different_fort_resets(self):
+        det = self._detector_with_state()
+        changed = det.note_fort("gen2-region7-00332-01-15")
+        self.assertEqual(changed, ("region2-00125-04-01",
+                                   "gen2-region7-00332-01-15"))
+        self.assertEqual(det.fort_name, "gen2-region7-00332-01-15")
+        # The old fort's corroboration is gone: the new fort's
+        # first state is a clean baseline (no spurious
+        # job_vanished for the old fort's jobs), and a job id the
+        # new fort reuses vanishes uncorroborated — completed
+        # stays 0, vanished 1. (The daemon's Store wipe erases
+        # the old queued count too; at detector level the row
+        # survives, so queued stays 1.)
+        found = det.detect(self._jobs_state(
+            [{"id": 7, "type": "FellTree"}],
+            save_dir="gen2-region7-00332-01-15"))
+        self.assertEqual(by_type(found, "job_vanished"), [])
+        det.detect(self._jobs_state(
+            [], save_dir="gen2-region7-00332-01-15"))
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["FellTree"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 0, "vanished": 1})
+
+    def test_reset_clears_seeds_and_counted_ids(self):
+        det = ev.DiffDetector(
+            accounting=self.store,
+            known_live_job_ids={7},
+            known_completed_jobs={(9, "Eat")},
+            fort_name="region2-00125-04-01")
+        det.detect(self._jobs_state([{"id": 7, "type": "FellTree"}]))
+        det.reset_for_fort()
+        self.assertEqual(det.known_live_job_ids, set())
+        self.assertEqual(det.known_completed_jobs, set())
+        # After the reset the detector has no baseline, so a
+        # completion for the old fort's id counts as a genuinely
+        # new job of the new fort (seeds were the old fort's).
+        det.note_watcher_completions([ev.make_event(
+            "job_completed", "info",
+            {"job_id": 7, "job_type": "Drink2"},
+            source="eventful")])
+        det.detect(self._jobs_state([]))
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["Drink2"],
+                         {"queued": 1, "completed": 1,
+                          "cancelled": 0, "vanished": 0})
+
+    def test_note_fort_ignores_missing_names(self):
+        det = self._detector_with_state()
+        for bad in (None, "", 7):
+            self.assertIsNone(det.note_fort(bad))
+        self.assertEqual(det.fort_name, "region2-00125-04-01")
+
+    def test_note_fort_first_sighting_sets_without_reset(self):
+        det = ev.DiffDetector(accounting=self.store)
+        self.assertIsNone(det.note_fort("region2-00125-04-01"))
+        self.assertEqual(det.fort_name, "region2-00125-04-01")
+        # Nothing was reset: the detector still has no baseline,
+        # so the next state baselines normally.
+        det.detect(self._jobs_state([{"id": 7, "type": "FellTree"}]))
+        deltas = self.store.take_job_accounting(["FellTree"],
+                                                consume=False)
+        self.assertEqual(deltas, {})
+
+
+class TestPollerFortChange(unittest.TestCase):
+    """The poller is the single gate for detector input: a
+    collect showing a different fort resets the detector (and
+    calls the daemon's callback) BEFORE the state is diffed —
+    the drain above already judged the old-fort tail against
+    the old state."""
+
+    class _FakeDrainer:
+        def __init__(self):
+            self.offset = 0
+
+        def drain(self, resolve_unit=None):
+            return []
+
+    def _poller(self, store, changes):
+        from unittest import mock
+        from dfagent_harness.events import EventBus, EventPoller
+        return EventPoller(
+            client=mock.Mock(), bus=EventBus(),
+            drainer=self._FakeDrainer(), accounting=store,
+            fort_name="region2-00125-04-01",
+            on_fort_change=lambda o, n: changes.append((o, n)))
+
+    def _state(self, jobs, save_dir):
+        s = copy.deepcopy(load_base())
+        s["jobs"]["list"] = jobs
+        s["jobs"]["count"] = len(jobs)
+        s["status"]["save_dir"] = save_dir
+        s["status"]["paused"] = True
+        return s
+
+    def _poll(self, poller, state):
+        from unittest import mock
+        observe = mock.Mock()
+        observe.collect.return_value = state
+        with mock.patch("dfagent_harness.ui.get_focus",
+                        return_value={"ok": True,
+                                      "focus": "dwarfmode/Default"}), \
+                mock.patch("dfagent_harness.actions.get_paused",
+                           return_value=True):
+            return poller._poll_once_locked(observe=observe)
+
+    def test_fort_change_resets_before_diff_and_wipes_first(self):
+        # A real on_fort_change (the Store wipe) must land
+        # before the new baseline seeds, or the old fort's
+        # tallies would survive into the new fort's window.
+        import tempfile
+        from pathlib import Path as _Path
+        from dfagent_harness.store import Store
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            store = Store(_Path(tmp.name) / "world.db")
+            changes = []
+            poller = self._poller(store, changes)
+            poller.on_fort_change = lambda o, n: (
+                changes.append((o, n)),
+                store.reset_job_accounting())
+            self._poll(poller, self._state(
+                [{"id": 500, "type": "FellTree"}],
+                "region2-00125-04-01"))
+            self._poll(poller, self._state(
+                [{"id": 600, "type": "FellTree"}],
+                "gen2-region7-00332-01-15"))
+            self.assertEqual(
+                changes,
+                [("region2-00125-04-01",
+                  "gen2-region7-00332-01-15")])
+            rows = store.conn.execute(
+                "SELECT queued FROM job_accounting "
+                "WHERE job_type='FellTree'").fetchone()
+            # One queued (the new fort's baseline seed), not two.
+            self.assertEqual(rows[0], 1)
+        finally:
+            tmp.cleanup()
+
+    def test_same_fort_backup_reload_does_not_reset(self):
+        import tempfile
+        from pathlib import Path as _Path
+        from dfagent_harness.store import Store
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            store = Store(_Path(tmp.name) / "world.db")
+            changes = []
+            poller = self._poller(store, changes)
+            self._poll(poller, self._state(
+                [{"id": 500, "type": "FellTree"}],
+                "region2-00125-04-01"))
+            published = self._poll(poller, self._state(
+                [{"id": 500, "type": "FellTree"}],
+                "region2-00125-04-01-00125-04-02"))
+            self.assertEqual(changes, [])
+            self.assertEqual(by_type(published, "job_vanished"), [])
+        finally:
+            tmp.cleanup()
+
+    def test_failing_callback_does_not_kill_poll(self):
+        import tempfile
+        from pathlib import Path as _Path
+        from dfagent_harness.store import Store
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            store = Store(_Path(tmp.name) / "world.db")
+            poller = self._poller(store, [])
+            poller.on_fort_change = lambda o, n: 1 / 0
+            self._poll(poller, self._state(
+                [], "region2-00125-04-01"))
+            self._poll(poller, self._state(
+                [], "gen2-region7-00332-01-15"))
+            self.assertEqual(poller.detector.fort_name,
+                             "gen2-region7-00332-01-15")
+        finally:
+            tmp.cleanup()
+
+
 class TestEventBus(unittest.TestCase):
     def test_order_seq_and_subscribers(self):
         bus = ev.EventBus()

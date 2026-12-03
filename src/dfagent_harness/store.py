@@ -754,6 +754,21 @@ class Store:
         return {r[0]: max(0, tick - r[1]) for r in rows
                 if r[0] in ids}
 
+    @_locked
+    def known_live_job_ids(self) -> set[int]:
+        """Job ids live at the last sample (the job_first_seen
+        table, unpruned): the restart-baseline seed the detector
+        judges pre-baseline watcher completions against — a job
+        the previous run saw live may already be counted queued,
+        so its downtime completion corroborates only. Never
+        raises on a missing/empty table (a fresh Store seeds an
+        empty set); a corrupt database raises, and the daemon
+        catches that at start and seeds empty instead.
+        """
+        rows = self.conn.execute(
+            "SELECT job_id FROM job_first_seen").fetchall()
+        return {r[0] for r in rows if type(r[0]) is int}
+
     # -- job accounting (error surfacing M7) ------------------------
     @_locked
     def record_job_queued(self, job_type: Any, n: int = 1) -> None:
@@ -812,6 +827,27 @@ class Store:
             "INSERT OR IGNORE INTO job_accounting "
             "(job_type, queued) VALUES (?, ?)",
             (key, n))
+        self.conn.commit()
+
+    @_locked
+    def reset_job_accounting(self) -> None:
+        """Fort-change reset: wipe the per-fort job accounting.
+
+        Job ids are not unique across forts, so when a DIFFERENT
+        fort loads, the old fort's tallies (job_accounting) and
+        its live-job seed (job_first_seen) would corrupt the new
+        fort's windows — the old tallies would render into them,
+        and the old live ids would corroborate the new fort's
+        genuinely new completions. Both tables are wiped in one
+        transaction; the new fort's baseline re-seeds them from
+        its first sample. The old fort's unrendered windows are
+        lost with the wipe — the fort is gone, so they can never
+        close. Only ever called on a confirmed fort change (the
+        detector's note_fort / the daemon's start-time identity
+        check), never on a same-fort reload or a restart.
+        """
+        self.conn.execute("DELETE FROM job_accounting")
+        self.conn.execute("DELETE FROM job_first_seen")
         self.conn.commit()
 
     @_locked

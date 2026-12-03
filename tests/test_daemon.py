@@ -5131,6 +5131,257 @@ class TestQuicksaveCollision(unittest.TestCase):
             self._close(daemon)
 
 
+class _Gen2Client(_SaveClient):
+    """Fake DFHack client for gen2 quicksave tests: answers the
+    save-dir probe with the S2 fort dir, the in-game date probe,
+    and the focus probe; records whether the autosave flag was
+    ever set."""
+
+    SAVE_DIR = "gen2-region7-00332-01-15"
+    # In-game date 333-07-16 (year_tick 220636): the next
+    # autosave writes gen2-region7-00332-0-00333-07-16 under
+    # the truncated 20-char stem, not the full dir name.
+    DATE = "333 220636"
+    EXPECTED_BACKUP = "gen2-region7-00332-0-00333-07-16"
+
+    def __init__(self, date=DATE, focus="dwarfmode/Default",
+                 fail_probe=False):
+        self.date = date
+        self.focus = focus
+        self.fail_probe = fail_probe
+        self.flag_set = False
+
+    def run_lua(self, code, timeout=None):
+        if "cur_savegame" in code:
+            if self.fail_probe:
+                raise RuntimeError("RPC down")
+            return self.SAVE_DIR
+        if "cur_year" in code:
+            return self.date
+        if "autosave_request = true" in code:
+            self.flag_set = True
+            return ""
+        return ""
+
+    def run_lua_json(self, code, timeout=None):
+        return {"ok": True, "focus": self.focus}
+
+
+class TestQuicksaveGen2SaveDir(unittest.TestCase):
+    """Probe-guard fix (2026-12-03): the quicksave probe must
+    resolve the S2 fort dir gen2-region7-00332-01-15 — which
+    does not start with "region" — and the verification must
+    see its dated backups, which DF writes under the truncated
+    20-char stem gen2-region7-00332-0. The old code watched
+    the stale bare region2 and failed every S2 attempt
+    unverified (5 attempts, 0 verified, 2026-12-03)."""
+
+    def _daemon(self, tmp, date=_Gen2Client.DATE,
+                focus="dwarfmode/Default", fail_probe=False,
+                backup_bytes=None):
+        # The live save is gen2-region7-00332-01-15; the 07-16
+        # dated backup is the restore point (date 333 220636
+        # == 07-16), written under the truncated stem.
+        df_dir = tmp / "df"
+        save_root = df_dir / "data" / "save"
+        (save_root / _Gen2Client.SAVE_DIR).mkdir(parents=True)
+        (save_root / _Gen2Client.SAVE_DIR / "world.sav") \
+            .write_bytes(b"live")
+        backup = None
+        if backup_bytes is not None:
+            backup = save_root / _Gen2Client.EXPECTED_BACKUP
+            backup.mkdir(parents=True)
+            (backup / "world.sav").write_bytes(backup_bytes)
+        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir)),
+                        state_dir=tmp / "state")
+        daemon.client = _Gen2Client(
+            date=date, focus=focus, fail_probe=fail_probe)
+        return daemon, df_dir, backup
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _events(self, daemon, kind):
+        return [e["detail"] for e in daemon.journal.recent_events()
+                if e["kind"] == kind]
+
+    def _run_quicksave(self, daemon, clock, force=True):
+        import dfagent_harness.daemon as daemon_mod
+        with mock.patch.object(daemon_mod, "set_paused",
+                               lambda client, paused: None), \
+                mock.patch.object(daemon_mod, "time", clock):
+            daemon._quicksave_if_due(force=force)
+
+    def test_backup_stems(self):
+        # The stem rule, mirrored from reload_fort/fort_watch:
+        # a short name has one stem; a long name backs up under
+        # its first 20 chars too.
+        import dfagent_harness.daemon as daemon_mod
+        self.assertEqual(daemon_mod._backup_stems("region2"),
+                         ("region2",))
+        self.assertEqual(
+            daemon_mod._backup_stems("region2-00125-04-12"),
+            ("region2-00125-04-12",))
+        self.assertEqual(
+            daemon_mod._backup_stems("gen2-region7-00332-01-15"),
+            ("gen2-region7-00332-01-15", "gen2-region7-00332-0"))
+
+    def test_expected_backup_name_uses_truncated_stem(self):
+        # The VG-44 collision pre-check must name the dir DF
+        # actually writes, or it is blind for long-named saves.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon, _df_dir, _backup = self._daemon(Path(tmp))
+            self.assertEqual(
+                daemon._expected_backup_name(
+                    "gen2-region7-00332-01-15"),
+                "gen2-region7-00332-0-00333-07-16")
+            self.assertEqual(
+                daemon._expected_backup_name("region2-00125-04-12"),
+                "region2-00125-04-12-00333-07-16")
+            self._close(daemon)
+
+    def test_snapshot_lists_truncated_backups(self):
+        # The save-dir snapshot sees the truncated-stem backup
+        # set, so the baseline names the gen2 dir and its
+        # backups instead of "mtime absent; backups: none".
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, df_dir, _backup = self._daemon(
+                tmp, backup_bytes=b"pinned-07-16")
+            mtime, backups = daemon._vg36c_snapshot_save_dir()
+            save_path = (df_dir / "data" / "save"
+                         / _Gen2Client.SAVE_DIR / "world.sav")
+            self.assertEqual(mtime, save_path.stat().st_mtime)
+            self.assertIn(_Gen2Client.SAVE_DIR, backups)
+            self.assertIn(_Gen2Client.EXPECTED_BACKUP, backups)
+            self.assertEqual(daemon._vg36c_save_dir,
+                             _Gen2Client.SAVE_DIR)
+            self._close(daemon)
+
+    def test_new_truncated_backup_is_silent(self):
+        # A new dated backup under the truncated stem verifies
+        # the save: no loud failure, no soft warning.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, df_dir, _backup = self._daemon(tmp)
+            created = []
+
+            def _drop_backup():
+                if not created:
+                    created.append(True)
+                    (df_dir / "data" / "save"
+                     / _Gen2Client.EXPECTED_BACKUP).mkdir()
+
+            self._run_quicksave(daemon, _FastClock(_drop_backup))
+            self.assertTrue(daemon.client.flag_set)
+            self.assertEqual(self._events(daemon, "daemon_error"),
+                             [])
+            self._close(daemon)
+
+    def test_sav_advanced_without_backup_is_soft_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, df_dir, _backup = self._daemon(tmp)
+            save_path = (df_dir / "data" / "save"
+                         / _Gen2Client.SAVE_DIR / "world.sav")
+            bumped = []
+
+            def _bump_once():
+                if not bumped:
+                    bumped.append(True)
+                    future = time.time() + 3600
+                    os.utime(save_path, (future, future))
+
+            self._run_quicksave(daemon, _FastClock(_bump_once))
+            errors = self._events(daemon, "daemon_error")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertNotIn("QUICKSAVE FAILED", errors[0])
+            self.assertIn("world.sav advanced", errors[0])
+            self.assertIn(_Gen2Client.SAVE_DIR, errors[0])
+            self._close(daemon)
+
+    def test_no_backup_no_sav_advance_is_loud_failure(self):
+        # The S2 shape, fixed: the failure names the gen2 dir,
+        # not the stale bare region2.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon, _df_dir, _backup = self._daemon(Path(tmp))
+            self._run_quicksave(daemon, _FastClock())
+            errors = self._events(daemon, "daemon_error")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("QUICKSAVE FAILED", errors[0])
+            self.assertIn(_Gen2Client.SAVE_DIR, errors[0])
+            self.assertNotIn("no new region2 backup", errors[0])
+            self._close(daemon)
+
+    def test_same_date_truncated_backup_is_not_overwritten(self):
+        # The VG-44 pre-check works for long names too: the
+        # same-date backup under the truncated stem blocks the
+        # save and is left byte-identical.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, _df_dir, backup = self._daemon(
+                tmp, backup_bytes=b"pinned-07-16")
+            before = (backup / "world.sav").read_bytes()
+            self._run_quicksave(daemon, _FastClock())
+            self.assertFalse(daemon.client.flag_set)
+            self.assertEqual((backup / "world.sav").read_bytes(),
+                             before)
+            skipped = self._events(daemon, "quicksave_skipped")
+            self.assertEqual(len(skipped), 1, skipped)
+            self.assertIn(_Gen2Client.EXPECTED_BACKUP, skipped[0])
+            self.assertEqual(self._events(daemon, "daemon_error"),
+                             [])
+            self._close(daemon)
+
+    def test_overwrite_tripwire_names_truncated_backup(self):
+        # The tripwire snapshot covers truncated-stem backups:
+        # with a different date (no skip), a pre-existing
+        # backup whose world.sav changes mid-poll is named.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            # year_tick 221836 is one in-game day later: 07-17.
+            daemon, df_dir, backup = self._daemon(
+                tmp, date="333 221836", backup_bytes=b"pinned-07-16")
+            save_path = (df_dir / "data" / "save"
+                         / _Gen2Client.SAVE_DIR / "world.sav")
+            bumped = []
+
+            def _bump_both():
+                if not bumped:
+                    bumped.append(True)
+                    future = time.time() + 3600
+                    os.utime(backup / "world.sav",
+                             (future, future))
+                    os.utime(save_path, (future, future))
+
+            self._run_quicksave(daemon, _FastClock(_bump_both))
+            errors = self._events(daemon, "daemon_error")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("QUICKSAVE OVERWROTE", errors[0])
+            self.assertIn(_Gen2Client.EXPECTED_BACKUP, errors[0])
+            self.assertNotIn("dated backups are off", errors[0])
+            self._close(daemon)
+
+    def test_unknown_save_dir_fails_loud_without_attempt(self):
+        # No live read and no dir ever read: the save is not
+        # attempted against a guessed dir — the failure names
+        # the reason instead of burning the 90 s poll on a
+        # stale dir.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon, _df_dir, _backup = self._daemon(
+                Path(tmp), fail_probe=True)
+            self._run_quicksave(daemon, _FastClock())
+            self.assertFalse(daemon.client.flag_set)
+            errors = self._events(daemon, "daemon_error")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("QUICKSAVE FAILED", errors[0])
+            self.assertIn("save dir unknown", errors[0])
+            self.assertEqual(
+                self._events(daemon, "quicksave_skipped"), [])
+            self._close(daemon)
+
+
 class TestParseGameDate(unittest.TestCase):
     """VG-44: _parse_game_date / _dated_backup_name — the
     malformed-input table (AGENTS.md rule)."""
@@ -5794,7 +6045,11 @@ class TestVG36eSaveDirFallback(unittest.TestCase):
         # Malformed-input rule: the resolver parses untrusted
         # Lua output, so every malformed shape degrades to the
         # last-known dir (or None), never raises, never guesses
-        # a dir the game did not name.
+        # a dir the game did not name. The probe-guard fix: a
+        # live read is accepted when it names a real dir under
+        # the save root (region2, region2-*, gen2-*), so the
+        # accepted cases have their dirs created below and the
+        # missing-dir cases really test absence.
         cases = [
             # (raw Lua output, last-known, expected)
             ("region2-00125-04-12", None, "region2-00125-04-12"),
@@ -5803,6 +6058,10 @@ class TestVG36eSaveDirFallback(unittest.TestCase):
             ("foo\nregion2-00125-04-12", None,
              "region2-00125-04-12"),
             ("region2", "region2-00125-04-12", "region2"),
+            # The S2 fort dir does not start with "region" and
+            # resolves by existence.
+            ("gen2-region7-00332-01-15", None,
+             "gen2-region7-00332-01-15"),
             ("", "region2-00125-04-12", "region2-00125-04-12"),
             ("   ", "region2-00125-04-12", "region2-00125-04-12"),
             (None, "region2-00125-04-12", "region2-00125-04-12"),
@@ -5812,6 +6071,15 @@ class TestVG36eSaveDirFallback(unittest.TestCase):
              "region2-00125-04-12"),
             ("region2 extra", "region2-00125-04-12",
              "region2-00125-04-12"),
+            # A name that names no dir on disk is not a save
+            # dir, even when it looks like one — nor is a path
+            # escaping the save root.
+            ("gen2-region7-00332-99-99", "region2-00125-04-12",
+             "region2-00125-04-12"),
+            ("../region2", "region2-00125-04-12",
+             "region2-00125-04-12"),
+            ("a/b", "region2-00125-04-12",
+             "region2-00125-04-12"),
             ("", None, None),
             (None, None, None),
             ("notaregion", None, None),
@@ -5820,15 +6088,43 @@ class TestVG36eSaveDirFallback(unittest.TestCase):
             with self.subTest(raw=repr(raw),
                               last_known=last_known):
                 with tempfile.TemporaryDirectory() as tmp:
+                    tmp = Path(tmp)
+                    # Dirs a live read may legitimately return:
+                    # the bare region2, the pinned region2-*,
+                    # and the S2 gen2 fort dir. Anything else a
+                    # case names is absent by design, so the
+                    # missing-dir cases really test absence.
+                    save_root = tmp / "df" / "data" / "save"
+                    for name in ("region2", "region2-00125-04-12",
+                                 "gen2-region7-00332-01-15"):
+                        (save_root / name).mkdir(parents=True)
                     daemon = Daemon(
                         config=DaemonConfig(
-                            df_dir=str(Path(tmp) / "df")),
-                        state_dir=Path(tmp) / "state")
+                            df_dir=str(tmp / "df")),
+                        state_dir=tmp / "state")
                     daemon.client = _FlagClient(save_dir=raw)
                     daemon._vg36c_save_dir = last_known
                     self.assertEqual(
                         daemon._vg36c_resolve_save_dir(), expected)
                     self._close(daemon)
+
+    def test_resolve_rejects_save_dir_name_that_is_a_file(self):
+        # A name that exists as a file, not a dir, is not a save
+        # dir — the resolver falls back to last-known, never
+        # watches the file.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            save_root = tmp / "df" / "data" / "save"
+            save_root.mkdir(parents=True)
+            (save_root / "region2").write_bytes(b"not a dir")
+            daemon = Daemon(
+                config=DaemonConfig(df_dir=str(tmp / "df")),
+                state_dir=tmp / "state")
+            daemon.client = _FlagClient(save_dir="region2")
+            daemon._vg36c_save_dir = self._PINNED
+            self.assertEqual(daemon._vg36c_resolve_save_dir(),
+                             self._PINNED)
+            self._close(daemon)
 
     def test_resolve_rpc_failure_falls_back_to_last_known(self):
         # run_lua raising (dead RPC) is the crash-6 shape: the

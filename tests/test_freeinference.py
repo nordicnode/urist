@@ -2,15 +2,25 @@
 
 Mirrors test_freepi.py: same chat/chat_full interface and the same
 retry policy (imported from freepi), plus the one thing Free Pi
-cannot do — a real GET /v1/models. No network is touched: urlopen
-is mocked, and the client reads its key from a temp file.
+cannot do — a real GET /v1/models. No network is touched: the
+http.client connection is faked.
+
+Transport (2026-12-03): the client goes through http.client,
+not urllib — urllib adds "Connection: close" to every request
+and Cloudflare honours it by closing the connection after the
+response, which races the chunked body read into IncompleteRead
+(27% of live FreeInference calls, 57% in the last hour; urllib
+failed all 5 long-body probes while http.client went 9/9).
+These tests pin that: no Connection header is sent, the env
+proxy is honoured (tunnel + auth), and no_proxy bypasses it.
 """
 
-import io
+import base64
+import http.client
 import json
+import os
 import sys
 import unittest
-import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -19,26 +29,89 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from dfagent_harness import freeinference  # noqa: E402
 
 
-class _Resp:
-    """Minimal urlopen context manager returning canned JSON."""
+class _FakeHTTPResponse:
+    """Minimal http.client response returning canned JSON."""
 
-    def __init__(self, payload):
-        self._payload = json.dumps(payload).encode()
+    def __init__(self, payload, status=200, headers=None,
+                 read_error=None):
+        if isinstance(payload, dict):
+            payload = json.dumps(payload).encode()
+        self._payload = payload
+        self.status = status
+        # Plain dict: _retry_wait only needs .get("Retry-After").
+        self.msg = dict(headers or {})
+        self._read_error = read_error
 
     def read(self):
+        if self._read_error is not None:
+            raise self._read_error
         return self._payload
 
-    def __enter__(self):
-        return self
 
-    def __exit__(self, *exc):
-        return False
+class _FakeHTTPSConnection:
+    """Stand-in for http.client.HTTPSConnection: records the
+    request the way http.client builds it (putrequest adds Host
+    + Accept-Encoding: identity) and returns canned responses
+    in order. Class-level ``next_responses`` configures the
+    next connection(s); ``created`` holds every instance."""
+
+    created: list = []
+    next_responses: list = []
+
+    @classmethod
+    def reset(cls):
+        cls.created = []
+        cls.next_responses = []
+
+    def __init__(self, host, port=None, timeout=None,
+                 context=None):
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        self.context = context
+        self.tunnel = None
+        self.method = None
+        self.url = None
+        self.headers: dict = {}
+        self.body = None
+        type(self).created.append(self)
+
+    def set_tunnel(self, host, port, headers=None):
+        self.tunnel = (host, port, headers or {})
+
+    def putrequest(self, method, url, **kw):
+        self.method = method
+        self.url = url
+        # http.client adds these itself in putrequest:
+        self.headers.setdefault("Host", self.host)
+        self.headers.setdefault("Accept-Encoding", "identity")
+
+    def putheader(self, name, value):
+        self.headers[name] = value
+
+    def endheaders(self, body=None):
+        self.body = body
+
+    def getresponse(self):
+        if not type(self).next_responses:
+            raise AssertionError("no canned response left")
+        item = type(self).next_responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    def close(self):
+        pass
 
 
-def _http_error(code, url="https://freeinference.org/v1/chat/completions",
-                headers=None):
-    return urllib.error.HTTPError(
-        url, code, "error", headers or {}, io.BytesIO(b"detail"))
+def _ok(content="hello"):
+    return _FakeHTTPResponse(
+        {"choices": [{"message": {"content": content}}]})
+
+
+def _err(status, headers=None):
+    return _FakeHTTPResponse(b"detail", status=status,
+                             headers=headers)
 
 
 class TestFreeInferenceChat(unittest.TestCase):
@@ -61,8 +134,20 @@ class TestFreeInferenceChat(unittest.TestCase):
         self.addCleanup(self.sleep_patcher.stop)
         self.client = freeinference.FreeInferenceClient()
 
-    def _chat(self):
-        return self.client.chat([{"role": "user", "content": "hi"}])
+    def _chat(self, responses, env=None):
+        """Run chat() against the fake connection with a
+        controlled proxy env (clear=True: the real env's proxy
+        never leaks in). Returns (last connection, result)."""
+        _FakeHTTPSConnection.reset()
+        _FakeHTTPSConnection.next_responses = list(responses)
+        with mock.patch.dict(
+                os.environ, env if env is not None else {},
+                clear=True), mock.patch.object(
+                    http.client, "HTTPSConnection",
+                    _FakeHTTPSConnection):
+            result = self.client.chat(
+                [{"role": "user", "content": "hi"}])
+        return _FakeHTTPSConnection.created[-1], result
 
     def test_default_model_is_qwen(self):
         self.assertEqual(self.client.model, "qwen3.6-35b")
@@ -70,52 +155,106 @@ class TestFreeInferenceChat(unittest.TestCase):
                          "https://freeinference.org")
 
     def test_posts_to_freeinference_with_bearer_key(self):
-        ok = _Resp({"choices": [{"message": {"content": "hello"}}]})
-        with mock.patch.object(
-                freeinference.urllib.request, "urlopen",
-                return_value=ok) as urlopen:
-            self.assertEqual(self._chat(), "hello")
-        req = urlopen.call_args.args[0]
-        self.assertEqual(
-            req.full_url,
-            "https://freeinference.org/v1/chat/completions")
-        self.assertEqual(req.get_header("Authorization"),
+        conn, result = self._chat([_ok()])
+        self.assertEqual(result, "hello")
+        self.assertEqual(conn.method, "POST")
+        self.assertEqual(conn.url, "/v1/chat/completions")
+        self.assertEqual(conn.host, "freeinference.org")
+        self.assertEqual(conn.port, 443)
+        self.assertIsNone(conn.tunnel)
+        self.assertEqual(conn.headers["authorization"],
                          "Bearer test-key")
         # Cloudflare 1010 blocks urllib's default UA (verified
         # live 2026-11-28): the client must send its own UA.
-        self.assertEqual(req.get_header("User-agent"),
+        self.assertEqual(conn.headers["user-agent"],
                          freeinference.USER_AGENT)
         self.assertNotIn("Python-urllib",
-                         req.get_header("User-agent"))
-        body = json.loads(req.data.decode())
+                         conn.headers["user-agent"])
+        # The urllib flaw (2026-12-03): no Connection header.
+        self.assertFalse(
+            any(k.lower() == "connection"
+                for k in conn.headers),
+            f"Connection header sent: {conn.headers}")
+        self.assertEqual(
+            conn.headers["content-length"], str(len(conn.body)))
+        self.assertEqual(conn.timeout, 180)
+        body = json.loads(conn.body.decode())
         self.assertEqual(body["model"], "qwen3.6-35b")
         self.assertEqual(body["temperature"], 0.2)
+        self.assertEqual(body["max_tokens"], 8192)
+
+    def test_large_body_reads_whole(self):
+        # The live failure truncated ~10 KB bodies after the
+        # first chunk; with keep-alive the read must return the
+        # whole body.
+        big = "x" * 20000
+        _conn, result = self._chat([_FakeHTTPResponse(
+            {"choices": [{"message": {"content": big}}]})])
+        self.assertEqual(result, big)
+
+    def test_proxy_tunnel_is_used(self):
+        conn, _result = self._chat(
+            [_ok()], env={"https_proxy": "http://proxy:3128"})
+        self.assertEqual(conn.host, "proxy")
+        self.assertEqual(conn.port, 3128)
+        self.assertEqual(conn.tunnel,
+                         ("freeinference.org", 443, {}))
+
+    def test_proxy_auth_is_sent(self):
+        conn, _result = self._chat(
+            [_ok()],
+            env={"https_proxy": "http://user:pass@proxy:3128"})
+        self.assertEqual(conn.tunnel[2], {
+            "Proxy-Authorization":
+                "Basic " + base64.b64encode(
+                    b"user:pass").decode()})
+
+    def test_no_proxy_bypasses(self):
+        conn, _result = self._chat(
+            [_ok()],
+            env={"https_proxy": "http://proxy:3128",
+                 "no_proxy": "freeinference.org"})
+        self.assertEqual(conn.host, "freeinference.org")
+        self.assertIsNone(conn.tunnel)
 
     def test_429_then_success(self):
-        ok = _Resp({"choices": [{"message": {"content": "hello"}}]})
-        with mock.patch.object(
-                freeinference.urllib.request, "urlopen",
-                side_effect=[_http_error(429), ok]) as urlopen:
-            self.assertEqual(self._chat(), "hello")
-        self.assertEqual(urlopen.call_count, 2)
+        _conn, result = self._chat([_err(429), _ok()])
+        self.assertEqual(result, "hello")
+        self.assertEqual(len(_FakeHTTPSConnection.created), 2)
         self.assertEqual(self.sleep.call_count, 1)
 
+    def test_429_retry_after_is_honoured(self):
+        _conn, result = self._chat(
+            [_err(429, {"Retry-After": "7"}), _ok()])
+        self.assertEqual(result, "hello")
+        self.sleep.assert_called_once_with(7.0)
+
+    def test_incomplete_read_retries(self):
+        # IncompleteRead comes from resp.read() — transient,
+        # same retry policy as a network failure.
+        flaky = _FakeHTTPResponse(
+            {}, read_error=http.client.IncompleteRead(b"", 100))
+        _conn, result = self._chat([flaky, _ok()])
+        self.assertEqual(result, "hello")
+        self.assertEqual(len(_FakeHTTPSConnection.created), 2)
+
+    def test_network_error_retries(self):
+        # http.client raises OSError bare (urllib used to wrap
+        # it in URLError).
+        _conn, result = self._chat(
+            [OSError("connection reset"), _ok()])
+        self.assertEqual(result, "hello")
+
     def test_401_raises_at_once_without_retry(self):
-        with mock.patch.object(
-                freeinference.urllib.request, "urlopen",
-                side_effect=_http_error(401)) as urlopen:
-            with self.assertRaises(RuntimeError):
-                self._chat()
-        self.assertEqual(urlopen.call_count, 1)
+        with self.assertRaises(RuntimeError):
+            self._chat([_err(401)])
+        self.assertEqual(len(_FakeHTTPSConnection.created), 1)
         self.assertEqual(self.sleep.call_count, 0)
 
     def test_persistent_429_gives_up_after_max_attempts(self):
-        with mock.patch.object(
-                freeinference.urllib.request, "urlopen",
-                side_effect=_http_error(429)) as urlopen:
-            with self.assertRaises(RuntimeError):
-                self._chat()
-        self.assertEqual(urlopen.call_count,
+        with self.assertRaises(RuntimeError):
+            self._chat([_err(429)] * 4)
+        self.assertEqual(len(_FakeHTTPSConnection.created),
                          freeinference.MAX_ATTEMPTS)
 
     def test_chat_full_keeps_usage_and_model(self):
@@ -124,9 +263,12 @@ class TestFreeInferenceChat(unittest.TestCase):
             "choices": [{"message": {"content": "hello"}}],
             "usage": {"prompt_tokens": 37, "completion_tokens": 13,
                       "total_tokens": 50}}
-        with mock.patch.object(
-                freeinference.urllib.request, "urlopen",
-                return_value=_Resp(payload)):
+        _FakeHTTPSConnection.reset()
+        _FakeHTTPSConnection.next_responses = [
+            _FakeHTTPResponse(payload)]
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(http.client, "HTTPSConnection",
+                                  _FakeHTTPSConnection):
             res = self.client.chat_full(
                 [{"role": "user", "content": "hi"}])
         self.assertEqual(res["content"], "hello")
@@ -137,9 +279,12 @@ class TestFreeInferenceChat(unittest.TestCase):
     def test_missing_usage_is_none(self):
         payload = {"model": "glm-5.3-flash",
                    "choices": [{"message": {"content": "hello"}}]}
-        with mock.patch.object(
-                freeinference.urllib.request, "urlopen",
-                return_value=_Resp(payload)):
+        _FakeHTTPSConnection.reset()
+        _FakeHTTPSConnection.next_responses = [
+            _FakeHTTPResponse(payload)]
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(http.client, "HTTPSConnection",
+                                  _FakeHTTPSConnection):
             res = self.client.chat_full(
                 [{"role": "user", "content": "hi"}])
         self.assertIsNone(res["usage"])
@@ -148,20 +293,20 @@ class TestFreeInferenceChat(unittest.TestCase):
         payload = {"model": "glm-5.3-flash",
                    "choices": [{"message": {"content": "hello"}}],
                    "usage": "not-a-dict"}
-        with mock.patch.object(
-                freeinference.urllib.request, "urlopen",
-                return_value=_Resp(payload)):
+        _FakeHTTPSConnection.reset()
+        _FakeHTTPSConnection.next_responses = [
+            _FakeHTTPResponse(payload)]
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(http.client, "HTTPSConnection",
+                                  _FakeHTTPSConnection):
             res = self.client.chat_full(
                 [{"role": "user", "content": "hi"}])
         self.assertIsNone(res["usage"])
 
     def test_no_choices_raises(self):
         payload = {"model": "glm-5.3-flash", "choices": []}
-        with mock.patch.object(
-                freeinference.urllib.request, "urlopen",
-                return_value=_Resp(payload)):
-            with self.assertRaises(RuntimeError):
-                self._chat()
+        with self.assertRaises(RuntimeError):
+            self._chat([_FakeHTTPResponse(payload)])
 
 
 class TestListModels(unittest.TestCase):
@@ -177,39 +322,57 @@ class TestListModels(unittest.TestCase):
         self.addCleanup(self._patcher.stop)
         self.client = freeinference.FreeInferenceClient()
 
+    def _list_models(self, responses, env=None):
+        _FakeHTTPSConnection.reset()
+        _FakeHTTPSConnection.next_responses = list(responses)
+        with mock.patch.dict(
+                os.environ, env if env is not None else {},
+                clear=True), mock.patch.object(
+                    http.client, "HTTPSConnection",
+                    _FakeHTTPSConnection):
+            result = self.client.list_models()
+        return _FakeHTTPSConnection.created[-1], result
+
     def test_parses_model_ids(self):
         payload = {"object": "list", "data": [
             {"id": "glm-5.3-flash", "object": "model"},
             {"id": "deepseek-v4-flash", "object": "model"},
             {"id": "qwen3.6-35b", "object": "model"}]}
-        with mock.patch.object(
-                freeinference.urllib.request, "urlopen",
-                return_value=_Resp(payload)) as urlopen:
-            self.assertEqual(
-                self.client.list_models(),
-                ["glm-5.3-flash", "deepseek-v4-flash",
-                 "qwen3.6-35b"])
-        req = urlopen.call_args.args[0]
-        self.assertEqual(req.full_url,
-                         "https://freeinference.org/v1/models")
-        self.assertEqual(req.get_method(), "GET")
+        conn, result = self._list_models([_FakeHTTPResponse(payload)])
+        self.assertEqual(
+            result,
+            ["glm-5.3-flash", "deepseek-v4-flash",
+             "qwen3.6-35b"])
+        self.assertEqual(conn.method, "GET")
+        self.assertEqual(conn.url, "/v1/models")
+        self.assertIsNone(conn.body)
+        self.assertEqual(conn.headers["authorization"],
+                         "Bearer test-key")
+        self.assertEqual(conn.headers["user-agent"],
+                         freeinference.USER_AGENT)
+        self.assertFalse(
+            any(k.lower() == "connection"
+                for k in conn.headers))
 
     def test_non_list_data_raises(self):
         payload = {"object": "list", "data": "not-a-list"}
-        with mock.patch.object(
-                freeinference.urllib.request, "urlopen",
-                return_value=_Resp(payload)):
-            with self.assertRaises(RuntimeError):
-                self.client.list_models()
+        with self.assertRaises(RuntimeError):
+            self._list_models([_FakeHTTPResponse(payload)])
 
     def test_404_raises_at_once_without_retry(self):
-        err = _http_error(404, url="https://freeinference.org/v1/models")
+        with self.assertRaises(RuntimeError):
+            self._list_models([_err(404)])
+        self.assertEqual(len(_FakeHTTPSConnection.created), 1)
+
+    def test_429_retries(self):
+        payload = {"object": "list", "data": [
+            {"id": "qwen3.6-35b", "object": "model"}]}
         with mock.patch.object(
-                freeinference.urllib.request, "urlopen",
-                side_effect=err) as urlopen:
-            with self.assertRaises(RuntimeError):
-                self.client.list_models()
-        self.assertEqual(urlopen.call_count, 1)
+                freeinference.time, "sleep"):
+            _conn, result = self._list_models(
+                [_err(429), _FakeHTTPResponse(payload)])
+        self.assertEqual(result, ["qwen3.6-35b"])
+        self.assertEqual(len(_FakeHTTPSConnection.created), 2)
 
 
 class TestCost(unittest.TestCase):

@@ -13,10 +13,12 @@ from this module.
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
+import ssl
 import time
-import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -41,7 +43,7 @@ RETRYABLE_STATUS = (429, 500, 502, 503, 504)
 #: Max completion tokens sent on every chat completion — the
 #: runaway guard (2026-12-02). A live S1 decider call streamed
 #: 251,400 output tokens over 1501 s because nothing bounded
-#: the generation: urlopen's timeout is per-read, so steady
+#: the generation: the timeout is per-read, so steady
 #: token streaming defeats it, and the 90 s / 75 s budget is
 #: only consulted between calls. max_tokens is the bound that
 #: makes a streaming runaway impossible, not the timeout.
@@ -67,7 +69,12 @@ def _retry_wait(exc: object, attempt: int) -> float:
     capped), else exponential backoff 1s, 2s, 4s, ... capped.
     ``attempt`` is 1-based (the attempt that just failed)."""
     if exc is not None:
-        headers = getattr(exc, "headers", None) or {}
+        headers = getattr(exc, "headers", None)
+        if headers is None and hasattr(exc, "get"):
+            # A bare response-headers mapping (http.client's
+            # HTTPMessage, passed straight from _post_json).
+            headers = exc
+        headers = headers or {}
         raw = headers.get("Retry-After")
         if raw is not None:
             try:
@@ -77,6 +84,122 @@ def _retry_wait(exc: object, attempt: int) -> float:
             except (TypeError, ValueError):
                 pass
     return min(BACKOFF_BASE_S * (2 ** (attempt - 1)), BACKOFF_MAX_S)
+
+
+def _proxy_for(host: str) -> tuple[str, int, str | None] | None:
+    """The env proxy for one origin host, or None for a direct
+    connection. Mirrors urllib's proxy handling
+    (``getproxies_environment`` + ``proxy_bypass_environment``),
+    so the harness keeps honouring ``https_proxy`` / ``no_proxy``
+    exactly as before — only the request itself moves off
+    urllib (see :func:`_post_json`). Returns (proxy host, proxy
+    port, ``Proxy-Authorization`` value or None). Only
+    ``http://`` proxies are supported: that is what the VM's
+    egress is, and an ``https://`` CONNECT proxy cannot be
+    spoken by http.client — a different scheme is a ValueError,
+    never a silent direct connection. (decision_llm carries its
+    own copy raising ModelCallError; this one raises ValueError
+    so both standalone clients share it without importing the
+    decider.)"""
+    proxies = urllib.request.getproxies_environment()
+    proxy_url = proxies.get("https")
+    if not proxy_url:
+        return None
+    if urllib.request.proxy_bypass_environment(host):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(proxy_url)
+        proxy_host = parsed.hostname
+        proxy_port = parsed.port or 80
+    except ValueError as exc:
+        raise ValueError(f"malformed proxy URL: {exc}") from exc
+    if parsed.scheme != "http":
+        raise ValueError(
+            f"unsupported proxy scheme {parsed.scheme!r} for {host}")
+    if not proxy_host:
+        raise ValueError(f"proxy URL has no host: {proxy_url!r}")
+    auth: str | None = None
+    if parsed.username is not None:
+        user = urllib.parse.unquote(parsed.username)
+        password = urllib.parse.unquote(parsed.password or "")
+        auth = "Basic " + base64.b64encode(
+            f"{user}:{password}".encode()).decode()
+    return proxy_host, proxy_port, auth
+
+
+def _post_json(base: str, path: str, headers: dict[str, str],
+               data: bytes | None, method: str, timeout: float,
+               label: str) -> tuple[int, object, bytes]:
+    """One HTTP attempt against ``base + path`` via
+    :mod:`http.client`, returning (status, response headers,
+    raw body). No ``Connection`` header is sent — see below.
+    ``label`` names the caller in proxy errors (``"Free Pi
+    chat"`` / ``"FreeInference chat"``). Raises
+    :class:`http.client.HTTPException`, :class:`TimeoutError`
+    and :class:`OSError` bare (the caller's retry loop
+    classifies them); a malformed/unsupported proxy URL raises
+    RuntimeError at once, never retried.
+
+    The request goes through :mod:`http.client` directly, NOT
+    :mod:`urllib.request`: urllib unconditionally adds
+    ``Connection: close`` to every request (stdlib, "we don't
+    support persistent connections yet"), and Cloudflare
+    honours it by closing the TCP connection after the
+    response — the close races the chunked body read and lands
+    mid-body as ``IncompleteRead`` (2026-12-03: 27% of live
+    FreeInference calls failed this way, 57% in the last hour;
+    direct probes the same day: urllib failed all 5 long-body
+    attempts with a known outcome, while curl and raw
+    http.client succeeded 9 of 9 over the same egress proxy,
+    same endpoint, same prompt). http.client sends no
+    ``Connection`` header, the server answers keep-alive, and
+    the chunked terminator ends the read. The proxy handling
+    is urllib's own env logic (see :func:`_proxy_for`), so
+    ``https_proxy`` / ``no_proxy`` keep working; only the
+    request construction changed. Shared by both standalone
+    clients (freeinference imports it); the decider has its
+    own equivalent in decision_llm._chat_once."""
+    parts = urllib.parse.urlsplit(base)
+    host = parts.hostname or ""
+    port = parts.port or 443
+    if not host:
+        raise RuntimeError(
+            f"{label} -> network error: "
+            f"provider base has no host: {base!r}")
+    try:
+        proxy = _proxy_for(host)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"{label} -> network error: {exc}") from exc
+    context = ssl.create_default_context()
+    if proxy is None:
+        conn = http.client.HTTPSConnection(
+            host, port, timeout=timeout, context=context)
+    else:
+        proxy_host, proxy_port, proxy_auth = proxy
+        conn = http.client.HTTPSConnection(
+            proxy_host, proxy_port, timeout=timeout,
+            context=context)
+        tunnel_headers: dict[str, str] = {}
+        if proxy_auth is not None:
+            tunnel_headers["Proxy-Authorization"] = proxy_auth
+        conn.set_tunnel(host, port, headers=tunnel_headers)
+    try:
+        # putrequest adds Host + Accept-Encoding: identity;
+        # no Connection header is sent (see the docstring).
+        conn.putrequest(method, path)
+        for name, value in headers.items():
+            conn.putheader(name, value)
+        if data is not None:
+            conn.putheader("content-length", str(len(data)))
+        conn.endheaders(data)
+        resp = conn.getresponse()
+        raw = resp.read()
+        # .msg is the response-headers message; a minimal fake
+        # without one behaves as no headers.
+        return resp.status, getattr(resp, "msg", None) or {}, raw
+    finally:
+        conn.close()
 
 
 class FreePiClient:
@@ -121,58 +244,61 @@ class FreePiClient:
         body = {"model": self.model, "messages": messages,
                 "temperature": self.TEMPERATURE,
                 "max_tokens": max_tokens}
-        req = urllib.request.Request(
-            self.base + "/v1/chat/completions",
-            data=json.dumps(body).encode(),
-            headers={"content-type": "application/json",
-                     "authorization": f"Bearer {self.token}"},
-            method="POST")
+        data = json.dumps(body).encode()
+        headers = {"content-type": "application/json",
+                   "authorization": f"Bearer {self.token}"}
         last_exc: Exception | None = None
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
-                # NOTE: urlopen's timeout is per-read, not a
-                # total deadline — steady token streaming
-                # defeats it (a live call streamed 251,400
-                # tokens over 1501 s under a 20 s timeout,
-                # 2026-12-02). max_tokens in the body above
-                # is the bound that makes a streaming runaway
-                # impossible; the timeout only bounds a stalled
-                # read. Do not rely on the timeout alone.
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    data = json.loads(resp.read().decode())
-                break
-            except urllib.error.HTTPError as e:
-                if e.code not in RETRYABLE_STATUS \
-                        or attempt == MAX_ATTEMPTS:
-                    detail = e.read().decode()[:500]
-                    raise RuntimeError(
-                        f"Free Pi chat -> HTTP {e.code}: {detail}")
-                last_exc = e
-                wait = _retry_wait(e, attempt)
-            except urllib.error.URLError as e:
-                # Network failure (DNS, connect, reset): transient.
+                # NOTE: the timeout is per-read, not a total
+                # deadline — steady token streaming defeats it
+                # (a live call streamed 251,400 tokens over
+                # 1501 s under a 20 s timeout, 2026-12-02).
+                # max_tokens in the body above is the bound
+                # that makes a streaming runaway impossible;
+                # the timeout only bounds a stalled read. Do
+                # not rely on the timeout alone. The request
+                # itself goes via http.client, not urllib
+                # (see freepi._post_json): urllib adds
+                # "Connection: close" and Cloudflare's close
+                # races the chunked body read into
+                # IncompleteRead.
+                status, resp_headers, raw = _post_json(
+                    self.base, "/v1/chat/completions", headers,
+                    data, "POST", timeout, "Free Pi chat")
+            except (http.client.HTTPException, TimeoutError,
+                    OSError) as e:
+                # Dropped connection mid-response
+                # (IncompleteRead, RemoteDisconnected) or a
+                # connect/DNS/TLS failure: transient, same
+                # retry policy as before. (http.client raises
+                # these bare; urllib used to wrap the network
+                # ones in URLError.)
                 if attempt == MAX_ATTEMPTS:
                     raise RuntimeError(
                         f"Free Pi chat -> network error: {e}") from e
                 last_exc = e
                 wait = _retry_wait(None, attempt)
-            except http.client.HTTPException as e:
-                # Dropped connection mid-response (IncompleteRead,
-                # RemoteDisconnected): resp.read() raises these
-                # OUTSIDE urlopen, so they are not wrapped in
-                # URLError and used to escape with no retry at all
-                # (the 04-02 diary rewrite failed 8 straight times
-                # on IncompleteRead while direct calls with the
-                # identical prompt succeeded — transient, not
-                # content). Same retry policy as URLError.
+                time.sleep(wait)
+                continue
+            if status in RETRYABLE_STATUS:
                 if attempt == MAX_ATTEMPTS:
+                    detail = raw.decode(errors="replace")[:500]
                     raise RuntimeError(
-                        f"Free Pi chat -> network error: {e}") from e
-                last_exc = e
-                wait = _retry_wait(None, attempt)
-            time.sleep(wait)
+                        f"Free Pi chat -> HTTP {status}: {detail}")
+                last_exc = RuntimeError(
+                    f"Free Pi chat -> HTTP {status}")
+                wait = _retry_wait(resp_headers, attempt)
+                time.sleep(wait)
+                continue
+            if status != 200:
+                detail = raw.decode(errors="replace")[:500]
+                raise RuntimeError(
+                    f"Free Pi chat -> HTTP {status}: {detail}")
+            break
         else:  # pragma: no cover - the loop always breaks or raises
             raise RuntimeError(f"Free Pi chat failed: {last_exc}")
+        data = json.loads(raw.decode())
         choices = data.get("choices") or []
         if not choices:
             raise RuntimeError(f"Free Pi chat: no choices in {data}")

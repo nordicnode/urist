@@ -289,26 +289,27 @@ class TestCmdDaemonOrdering(unittest.TestCase):
 
 
 class TestWaitHealthyTimeout(unittest.TestCase):
-    """H11: _wait_healthy must wait 240 s, not 60 s — the LP-9
-    death backfill takes ~115-150 s (once ~3.5 min) before HTTP
-    binds, so a 60 s wait reported failure on a healthy start.
-    Grounding (coordinator log, supervised daemon starts):
-    restart -> first healthy 225 s (2026-12-01 09:19:58 ->
-    09:23:43), 226 s (11:39:41 -> 11:43:27), 217 s (12:32:41 ->
-    12:36:18, ~3.6 min); the 2026-12-02 deploy came up on its own
-    ~4 min after missing the 60 s window. 240 s covers the
-    observed worst case (~3.5 min backfill) with margin."""
+    """H11-further-raise: _wait_healthy must wait 600 s, not
+    240 s. H11's 240 s covered the design's backfill worst case
+    (~3.5 min) but cold starts on a loaded machine regularly
+    exceed it: measured spawn -> healthy 2026-12-03 is 214 s
+    (H11 scratch, 1500 deaths), 224 s (11:56 unloaded, 2820
+    deaths), ~239-270 s (15:09, 3053 deaths), ~262-270 s
+    (17:47, 3137 deaths), ~325-330 s (18:53, 3224 deaths),
+    458 s (20:18 H9 deploy, 3264 deaths, 3 DFs loaded) — 4 of
+    6 cold starts past 240 s, warm starts 27-56 s. 600 s
+    covers the observed max (458 s) with 142 s / 31% margin."""
 
-    def test_default_timeout_is_240s(self):
-        self.assertEqual(dfh.HEALTH_WAIT_TIMEOUT_S, 240.0)
+    def test_default_timeout_is_600s(self):
+        self.assertEqual(dfh.HEALTH_WAIT_TIMEOUT_S, 600.0)
         default = inspect.signature(
             dfh._wait_healthy).parameters["timeout"].default
-        self.assertEqual(default, 240.0)
+        self.assertEqual(default, 600.0)
 
     def test_failing_daemon_still_reports_failure(self):
         # A genuinely-failing daemon still fails — the test uses
-        # a short override, never the 240 s default, so the
-        # suite does not wait 4 minutes.
+        # a short override, never the 600 s default, so the
+        # suite does not wait 10 minutes.
         config = dfh.DaemonConfig()
         with mock.patch.object(dfh, "_http_get", return_value=None):
             t0 = time.monotonic()
@@ -329,7 +330,7 @@ class TestWaitHealthyTimeout(unittest.TestCase):
                 dfh._wait_healthy(config, None, timeout=30))
         self.assertEqual(calls["n"], 3)
 
-    def test_start_failure_message_names_240s(self):
+    def test_start_failure_message_names_600s(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp)
 
@@ -346,7 +347,7 @@ class TestWaitHealthyTimeout(unittest.TestCase):
                  contextlib.redirect_stderr(err):
                 rc = dfh._cmd_start(_args(state_dir=str(state_dir)))
             self.assertEqual(rc, 1)
-            self.assertIn("240s", err.getvalue())
+            self.assertIn("600s", err.getvalue())
 
 
 class TestStopWaitTimeout(unittest.TestCase):

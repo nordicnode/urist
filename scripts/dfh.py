@@ -60,13 +60,34 @@ from dfagent_harness.daemon import (  # noqa: E402
 DEFAULT_DF_DIR = Path(__file__).resolve().parent.parent / "third_party" / "df_47_05"
 
 # How long `dfh start` waits for /v1/health before reporting
-# failure (H11): the LP-9 death backfill takes ~115-150 s (once
-# ~3.5 min) before HTTP binds, so the old 60 s reported failure
-# on a healthy start. 240 s covers the observed worst case
-# (~3.5 min) with margin. A genuinely-failing daemon now just
-# takes longer to report (240 s instead of 60 s); the systemd
-# unit has no health gate and is unaffected.
-HEALTH_WAIT_TIMEOUT_S = 240.0
+# failure (H11 raised 60 s -> 240 s; H11-further-raise 240 s ->
+# 600 s): the wait's clock starts at daemon spawn, so the
+# relevant interval is spawn -> healthy, NOT restart-issued ->
+# healthy (the latter includes the old daemon's stop-time
+# quicksave, up to 120 s of TimeoutStopSec). Measured
+# spawn -> healthy, 2026-12-03 (live S2 journal
+# daemon_started/deaths_backfilled/areas_warmed rows +
+# coordinator-log restart times; first-healthy is ~areas_warmed
+# — HTTP serves only after _warm_areas returns — plus up to
+# ~30 s of observer poll lag; daemon_started -> areas_warmed
+# was 19-63 s on the cold starts below):
+# warm starts (backfill ~0): 27-56 s. Cold starts (Store
+# startup write storm 800-938 MB + LP-9 backfill): 214 s (H11
+# scratch, 1500 deaths), 224 s (11:56, unloaded, 2820 deaths),
+# ~239-270 s (15:09, 3053 deaths; spawn ~ SIGKILL 15:05:26),
+# ~262-270 s (17:47, 3137 deaths; spawn ~ restart 17:41 +
+# 120 s SIGKILL), ~325-330 s (18:53, 3224 deaths; spawn
+# 18:49:00), 458 s (20:18 H9 deploy, 3264 deaths, 3 DFs
+# loaded). 4 of 6 cold starts exceed 240 s on observed
+# first-healthy (15:09 is marginal: 239 s to areas_warmed,
+# ~270 s observed), so 240 s still false-fails most cold
+# starts. 600 s covers the observed max (458 s) with 142 s /
+# 31% margin; the storm grows with journal/world.db size, so
+# the margin is for growth too.
+# A genuinely-failing daemon now just takes longer to report
+# (600 s instead of 240 s); the systemd unit has no health
+# gate and is unaffected, and the operator can Ctrl-C.
+HEALTH_WAIT_TIMEOUT_S = 600.0
 
 
 # How long `dfh stop` waits for the daemon to exit after SIGTERM

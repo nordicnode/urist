@@ -460,7 +460,7 @@ class DaemonConfig:
                 f"bad decider: {self.decider!r} "
                 f"(want 'rule' or 'llm')")
     backoff_s: float = 180.0
-    quicksave_interval: float = 3600.0
+    quicksave_interval: float = 1800.0
     drink_warn: int = 20
     drink_critical: int = 5
     food_warn: int = 15

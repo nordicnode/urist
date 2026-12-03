@@ -5,6 +5,10 @@
 local ok, err = pcall(function()
   local x, y, z = PARAMS.x, PARAMS.y, PARAMS.z
   local b = dfhack.maps.getTileBlock(x, y, z)
+  if b == nil then
+    error('map block not allocated at ' .. x .. ',' .. y .. ',' .. z
+      .. ' (outside the allocated map)')
+  end
   local des = b.designation[x % 16][y % 16]
   local tt = b.tiletype[x % 16][y % 16]
   local out = {

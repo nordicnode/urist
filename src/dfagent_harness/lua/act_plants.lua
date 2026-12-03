@@ -34,10 +34,13 @@ local function des_tile(p)
   for x = p.pos.x - math.floor(dx / 2), p.pos.x + math.floor(dx / 2) do
     for y = p.pos.y - math.floor(dy / 2), p.pos.y + math.floor(dy / 2) do
       local b = dfhack.maps.getTileBlock(x, y, p.pos.z)
-      local tt = b.tiletype[x % 16][y % 16]
-      if df.tiletype.attrs[tt].material == df.tiletype_material.TREE then
-        if best_x == nil or x > best_x or (x == best_x and y > best_y) then
-          best_x, best_y = x, y
+      -- Unallocated block: no trunk tile here.
+      if b then
+        local tt = b.tiletype[x % 16][y % 16]
+        if df.tiletype.attrs[tt].material == df.tiletype_material.TREE then
+          if best_x == nil or x > best_x or (x == best_x and y > best_y) then
+            best_x, best_y = x, y
+          end
         end
       end
     end
@@ -67,12 +70,18 @@ local ok, err = pcall(function()
       found = found + 1
       local dx, dy, dz = des_tile(p)
       local b = dfhack.maps.getTileBlock(dx, dy, dz)
-      local d = b.designation[dx % 16][dy % 16]
+      -- Unallocated designation tile: nothing to mark or
+      -- unmark. A live plant's tile is always allocated, so
+      -- this is unreachable in practice — the guard only
+      -- stops one bad tile erroring the whole act.
+      local d = b and b.designation[dx % 16][dy % 16] or nil
       local entry = {
         pos = dfh_arr({p.pos.x, p.pos.y, p.pos.z}),
         des = dfh_arr({dx, dy, dz}),
       }
-      if PARAMS.mark then
+      if d == nil then
+        already[#already+1] = entry
+      elseif PARAMS.mark then
         if d.dig == df.tile_dig_designation.Default then
           already[#already+1] = entry
         else

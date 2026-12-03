@@ -60,38 +60,48 @@ local ok, err = pcall(function()
     for x = PARAMS.x, PARAMS.x + PARAMS.width - 1 do
       for y = PARAMS.y, PARAMS.y + PARAMS.height - 1 do
         local b = dfhack.maps.getTileBlock(x, y, PARAMS.z)
-        local tt = b.tiletype[x % 16][y % 16]
-        local shape = tostring(df.tiletype_shape[df.tiletype.attrs[tt].shape])
-        if shape ~= 'FLOOR' and shape ~= 'PEBBLES' then
-          problems[#problems+1] = 'tile ' .. x .. ',' .. y .. ' is ' .. shape
-        end
-        -- occupancy.building is numeric (0 = free, 2 = occupied here);
-        -- a deconstructed building leaves it set, and constructBuilding
-        -- refuses the tile until it is cleared.
-        if b.occupancy[x % 16][y % 16].building ~= 0 then
+        if b == nil then
+          -- Unallocated block: no tile exists, so the site is
+          -- not free here. The tile still counts in the cover /
+          -- farm totals so the ratios keep area denominators.
           problems[#problems+1] = 'tile ' .. x .. ',' .. y
-            .. ' has stale building occupancy'
-        end
-        local des = b.designation[x % 16][y % 16]
-        cover.total_tiles = cover.total_tiles + 1
-        if des.outside then cover.outside_tiles = cover.outside_tiles + 1 end
-        if des.light then cover.light_tiles = cover.light_tiles + 1 end
-        if farm then
-          farm.total_tiles = farm.total_tiles + 1
-          local mat = tostring(df.tiletype_material[
-            df.tiletype.attrs[tt].material])
-          if mat == 'SOIL' then
-            farm.soil_tiles = farm.soil_tiles + 1
-          elseif mat == 'STONE' or mat == 'MINERAL' then
-            farm.stone_tiles = farm.stone_tiles + 1
-          else
-            farm.other_tiles = farm.other_tiles + 1
+            .. ' is unallocated (no map block)'
+          cover.total_tiles = cover.total_tiles + 1
+          if farm then farm.total_tiles = farm.total_tiles + 1 end
+        else
+          local tt = b.tiletype[x % 16][y % 16]
+          local shape = tostring(df.tiletype_shape[df.tiletype.attrs[tt].shape])
+          if shape ~= 'FLOOR' and shape ~= 'PEBBLES' then
+            problems[#problems+1] = 'tile ' .. x .. ',' .. y .. ' is ' .. shape
           end
-          if des.light then farm.light_tiles = farm.light_tiles + 1 end
-          local biome = tostring(df.biome_type[des.biome])
-          if not seen_biome[biome] then
-            seen_biome[biome] = true
-            farm.biomes[#farm.biomes+1] = biome
+          -- occupancy.building is numeric (0 = free, 2 = occupied here);
+          -- a deconstructed building leaves it set, and constructBuilding
+          -- refuses the tile until it is cleared.
+          if b.occupancy[x % 16][y % 16].building ~= 0 then
+            problems[#problems+1] = 'tile ' .. x .. ',' .. y
+              .. ' has stale building occupancy'
+          end
+          local des = b.designation[x % 16][y % 16]
+          cover.total_tiles = cover.total_tiles + 1
+          if des.outside then cover.outside_tiles = cover.outside_tiles + 1 end
+          if des.light then cover.light_tiles = cover.light_tiles + 1 end
+          if farm then
+            farm.total_tiles = farm.total_tiles + 1
+            local mat = tostring(df.tiletype_material[
+              df.tiletype.attrs[tt].material])
+            if mat == 'SOIL' then
+              farm.soil_tiles = farm.soil_tiles + 1
+            elseif mat == 'STONE' or mat == 'MINERAL' then
+              farm.stone_tiles = farm.stone_tiles + 1
+            else
+              farm.other_tiles = farm.other_tiles + 1
+            end
+            if des.light then farm.light_tiles = farm.light_tiles + 1 end
+            local biome = tostring(df.biome_type[des.biome])
+            if not seen_biome[biome] then
+              seen_biome[biome] = true
+              farm.biomes[#farm.biomes+1] = biome
+            end
           end
         end
       end

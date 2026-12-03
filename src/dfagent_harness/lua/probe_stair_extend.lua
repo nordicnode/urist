@@ -26,6 +26,10 @@ local ok, err = pcall(function()
     error('unknown dig mode: ' .. tostring(PARAMS.mode))
   end
   local b = dfhack.maps.getTileBlock(x, y, z)
+  if b == nil then
+    error('map block not allocated at ' .. x .. ',' .. y .. ',' .. z
+      .. ' (outside the allocated map)')
+  end
   local tt = b.tiletype[x % 16][y % 16]
   local shape = tostring(df.tiletype_shape[
     df.tiletype.attrs[tt].shape])

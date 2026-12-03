@@ -127,8 +127,10 @@ local ok, err = pcall(function()
       for x = x0, x1 do
         local b = block_at(x, y, zz)
         local lx, ly = x % 16, y % 16
-        local d = b.designation[lx][ly]
-        if d.hidden then
+        -- Unallocated block: no tile to read; count it hidden
+        -- (unseen, unusable), never as open or solid.
+        local d = b and b.designation[lx][ly] or nil
+        if d == nil or d.hidden then
           c.hidden = c.hidden + 1
         elseif d.flow_size > 0 then
           if d.liquid_type then c.magma = c.magma + 1
@@ -156,9 +158,11 @@ local ok, err = pcall(function()
       local key = x .. ',' .. y
       local b = block_at(x, y, z)
       local lx, ly = x % 16, y % 16
-      local d = b.designation[lx][ly]
+      -- Unallocated block: blank, counted hidden (same as
+      -- an unrevealed tile).
+      local d = b and b.designation[lx][ly] or nil
       local g
-      if d.hidden then
+      if d == nil or d.hidden then
         g = ' '
         hidden = hidden + 1
       elseif layer == 'water' then

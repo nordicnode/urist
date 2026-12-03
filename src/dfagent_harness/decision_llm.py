@@ -37,12 +37,14 @@ path, so the decider makes single-attempt HTTP calls
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import http.client
 import inspect
 import json
+import ssl
 import time
-import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -637,6 +639,51 @@ FREEPI_PROVIDER = _Provider(
 TEMPERATURE = 0.2
 
 
+def _proxy_for(host: str) -> tuple[str, int, str | None] | None:
+    """The env proxy for one origin host, or None for a direct
+    connection. Mirrors urllib's proxy handling
+    (``getproxies_environment`` + ``proxy_bypass_environment``),
+    so the harness keeps honouring ``https_proxy`` / ``no_proxy``
+    exactly as before — only the request itself moves off
+    urllib (see :func:`_chat_once`). Returns (proxy host, proxy
+    port, ``Proxy-Authorization`` value or None). Only
+    ``http://`` proxies are supported: that is what the VM's
+    egress is, and an ``https://`` CONNECT proxy cannot be
+    spoken by http.client — a different scheme is a network
+    error, never a silent direct connection. Raises
+    ModelCallError, never a raw parsing exception."""
+    proxies = urllib.request.getproxies_environment()
+    proxy_url = proxies.get("https")
+    if not proxy_url:
+        return None
+    if urllib.request.proxy_bypass_environment(host):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(proxy_url)
+        proxy_host = parsed.hostname
+        proxy_port = parsed.port or 80
+    except ValueError as exc:
+        raise ModelCallError(
+            "network", "transport",
+            f"malformed proxy URL: {exc}") from exc
+    if parsed.scheme != "http":
+        raise ModelCallError(
+            "network", "transport",
+            f"unsupported proxy scheme {parsed.scheme!r} "
+            f"for {host}")
+    if not proxy_host:
+        raise ModelCallError(
+            "network", "transport",
+            f"proxy URL has no host: {proxy_url!r}")
+    auth: str | None = None
+    if parsed.username is not None:
+        user = urllib.parse.unquote(parsed.username)
+        password = urllib.parse.unquote(parsed.password or "")
+        auth = "Basic " + base64.b64encode(
+            f"{user}:{password}".encode()).decode()
+    return proxy_host, proxy_port, auth
+
+
 def _chat_once(provider: _Provider, messages: list[dict],
                timeout: float) -> tuple[str, str | None]:
     """One chat completion against one provider: a single HTTP
@@ -650,7 +697,25 @@ def _chat_once(provider: _Provider, messages: list[dict],
     None when the API omits it. The body carries
     ``max_tokens`` (:data:`freepi.MAX_COMPLETION_TOKENS`): the
     runaway guard. Raises ModelCallError, classified — never a
-    raw urllib exception, never a retry."""
+    raw transport exception, never a retry.
+
+    The request goes through :mod:`http.client` directly, NOT
+    :mod:`urllib.request`: urllib unconditionally adds
+    ``Connection: close`` to every request (stdlib, "we don't
+    support persistent connections yet"), and Cloudflare
+    honours it by closing the TCP connection after the
+    response — the close races the chunked body read and lands
+    mid-body as ``IncompleteRead`` (2026-12-03: 27% of live
+    FreeInference calls failed this way, 57% in the last hour;
+    direct probes the same day: urllib failed all 5 long-body
+    attempts with a known outcome, while curl and raw
+    http.client succeeded 9 of 9 over the same egress proxy,
+    same endpoint, same prompt).
+    http.client sends no ``Connection`` header, the server
+    answers keep-alive, and the chunked terminator ends the
+    read. The proxy handling is urllib's own env logic (see
+    :func:`_proxy_for`), so ``https_proxy`` / ``no_proxy``
+    keep working; only the request construction changed."""
     try:
         token = provider.key_path.read_text().strip()
     except OSError as exc:
@@ -665,18 +730,20 @@ def _chat_once(provider: _Provider, messages: list[dict],
     body = {"model": provider.model, "messages": messages,
             "temperature": TEMPERATURE,
             "max_tokens": MAX_COMPLETION_TOKENS}
-    headers = {"content-type": "application/json",
-               "authorization": f"Bearer {token}"}
-    if provider.user_agent:
-        headers["user-agent"] = provider.user_agent
-    req = urllib.request.Request(
-        provider.base + "/v1/chat/completions",
-        data=json.dumps(body).encode(), headers=headers,
-        method="POST")
+    data = json.dumps(body).encode()
+    base = urllib.parse.urlsplit(provider.base)
+    host = base.hostname or ""
+    port = base.port or 443
+    if not host:
+        raise ModelCallError(
+            "network", "transport",
+            f"provider base has no host: {provider.base!r}")
+    proxy = _proxy_for(host)
+    context = ssl.create_default_context()
     try:
-        # NOTE: urlopen's timeout is per-read, not a total
-        # deadline — steady token streaming defeats it (a live
-        # call streamed 251,400 tokens over 1501 s under a 20 s
+        # NOTE: the timeout is per-read, not a total deadline —
+        # steady token streaming defeats it (a live call
+        # streamed 251,400 tokens over 1501 s under a 20 s
         # timeout, 2026-12-02). max_tokens in the body above is
         # the bound that makes a streaming runaway impossible;
         # the timeout only bounds a stalled read. Do not rely
@@ -685,64 +752,86 @@ def _chat_once(provider: _Provider, messages: list[dict],
         # ignore max_tokens (both providers honour it — probe
         # 2026-12-02: max_tokens=10 truncates with
         # finish_reason "length" on Free Pi and FreeInference).
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        if proxy is None:
+            conn = http.client.HTTPSConnection(
+                host, port, timeout=timeout, context=context)
+        else:
+            proxy_host, proxy_port, proxy_auth = proxy
+            conn = http.client.HTTPSConnection(
+                proxy_host, proxy_port, timeout=timeout,
+                context=context)
+            tunnel_headers: dict[str, str] = {}
+            if proxy_auth is not None:
+                tunnel_headers["Proxy-Authorization"] = proxy_auth
+            conn.set_tunnel(host, port, headers=tunnel_headers)
+        try:
+            # putrequest adds Host + Accept-Encoding: identity;
+            # no Connection header is sent (see the docstring).
+            conn.putrequest("POST", "/v1/chat/completions")
+            conn.putheader("content-type", "application/json")
+            conn.putheader("authorization", f"Bearer {token}")
+            if provider.user_agent:
+                conn.putheader("user-agent", provider.user_agent)
+            conn.putheader("content-length", str(len(data)))
+            conn.endheaders(data)
+            resp = conn.getresponse()
             raw = resp.read()
-        try:
-            data = json.loads(raw.decode())
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise ModelCallError("no_content", "model",
-                                 f"reply is not JSON: {exc}"
-                                 ) from exc
-    except urllib.error.HTTPError as exc:
-        try:
-            detail = exc.read().decode()[:300]
-        except Exception:  # noqa: BLE001 - detail is best-effort
-            detail = ""
-        if exc.code == 401:
-            raise ModelCallError("http_401", "auth", detail) from exc
-        if exc.code == 429:
+            status = resp.status
+        finally:
+            conn.close()
+    except TimeoutError as exc:
+        raise ModelCallError("timeout", "transport",
+                             str(exc)[:200]) from exc
+    except http.client.HTTPException as exc:
+        # Dropped connection mid-response (IncompleteRead,
+        # RemoteDisconnected): resp.read() raises these, never
+        # wrapped in URLError.
+        raise ModelCallError("network", "transport",
+                             str(exc)[:200]) from exc
+    except OSError as exc:
+        # Connect / DNS / TLS failures (urllib used to wrap
+        # these in URLError; http.client raises them bare).
+        # TimeoutError is an OSError subclass but is caught by
+        # the clause above, so this is a genuine network error.
+        raise ModelCallError("network", "transport",
+                             str(exc)[:200]) from exc
+    if status != 200:
+        detail = raw.decode(errors="replace")[:300]
+        if status == 401:
+            raise ModelCallError("http_401", "auth", detail)
+        if status == 429:
             if "concurrent" in detail.lower():
                 raise ModelCallError(
                     "http_429_concurrent", "transport",
-                    detail) from exc
+                    detail)
             breaker = ("rate_limited"
                        if provider.name == "freeinference"
                        else "transport")
             raise ModelCallError("http_429", breaker,
-                                 detail) from exc
-        if exc.code in (500, 502, 503, 504):
-            raise ModelCallError(f"http_{exc.code}", "transport",
-                                 detail) from exc
-        raise ModelCallError(f"http_{exc.code}", "model",
-                             detail) from exc
-    except TimeoutError as exc:
-        raise ModelCallError("timeout", "transport",
-                             str(exc)[:200]) from exc
-    except urllib.error.URLError as exc:
-        # A timeout surfaces here too (reason is a TimeoutError)
-        # when urlopen wraps it — classify by the reason.
-        if isinstance(getattr(exc, "reason", None), TimeoutError):
-            raise ModelCallError("timeout", "transport",
-                                 str(exc)[:200]) from exc
-        raise ModelCallError("network", "transport",
-                             str(exc)[:200]) from exc
-    except http.client.HTTPException as exc:
-        # Dropped connection mid-response (IncompleteRead,
-        # RemoteDisconnected): resp.read() raises these outside
-        # urlopen, so they are not wrapped in URLError.
-        raise ModelCallError("network", "transport",
-                             str(exc)[:200]) from exc
-    choices = data.get("choices") if isinstance(data, dict) else None
+                                 detail)
+        if status in (500, 502, 503, 504):
+            raise ModelCallError(f"http_{status}", "transport",
+                                 detail)
+        raise ModelCallError(f"http_{status}", "model",
+                             detail)
+    try:
+        payload = json.loads(raw.decode())
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ModelCallError("no_content", "model",
+                             f"reply is not JSON: {exc}") from exc
+    choices = payload.get("choices") \
+        if isinstance(payload, dict) else None
     if not isinstance(choices, list) or not choices:
         raise ModelCallError("no_content", "model",
-                             f"no choices in {str(data)[:200]}")
+                             f"no choices in {str(payload)[:200]}")
     first = choices[0]
     content = (first.get("message") or {}).get("content") \
         if isinstance(first, dict) else None
     if not isinstance(content, str):
         raise ModelCallError("no_content", "model",
                              "reply has no text content")
-    response_id = data.get("id") if isinstance(data, dict) else None
+    response_id = payload.get("id") \
+        if isinstance(payload, dict) else None
     return content, response_id if isinstance(response_id, str) \
         else None
 

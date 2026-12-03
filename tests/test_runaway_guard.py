@@ -9,15 +9,23 @@ fixes it. Offline only — urlopen is stubbed, the transport is
 faked; the server-side enforcement (a provider honouring
 max_tokens) is verified live by the probe, not by a stub (see
 the module docstring in freepi.py).
+
+The file also pins _chat_once's transport (no
+"Connection: close", env proxy handling): urllib adds that
+header to every request and Cloudflare honours it by closing
+the connection after the response, which races the chunked
+body read into IncompleteRead (2026-12-03).
 """
 
+import base64
+import http.client
 import inspect
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
-import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -107,6 +115,83 @@ class _Resp:
         return False
 
 
+class _FakeHTTPResponse:
+    """Minimal http.client response returning canned JSON."""
+
+    def __init__(self, payload, status=200, read_error=None):
+        if isinstance(payload, dict):
+            payload = json.dumps(payload).encode()
+        self._payload = payload
+        self.status = status
+        self._read_error = read_error
+
+    def read(self):
+        if self._read_error is not None:
+            raise self._read_error
+        return self._payload
+
+
+class _FakeHTTPSConnection:
+    """Stand-in for http.client.HTTPSConnection: records the
+    request the way http.client builds it (putrequest adds Host
+    + Accept-Encoding: identity) and returns a canned response.
+    Class-level ``next_*`` configures the next connection the
+    test creates; ``created`` holds every instance."""
+
+    created: list = []
+    next_payload: dict = {}
+    next_status: int = 200
+    next_read_error: Exception | None = None
+    next_getresponse_error: Exception | None = None
+
+    @classmethod
+    def reset(cls):
+        cls.created = []
+        cls.next_payload = {}
+        cls.next_status = 200
+        cls.next_read_error = None
+        cls.next_getresponse_error = None
+
+    def __init__(self, host, port=None, timeout=None,
+                 context=None):
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        self.context = context
+        self.tunnel = None
+        self.method = None
+        self.url = None
+        self.headers: dict = {}
+        self.body = None
+        type(self).created.append(self)
+
+    def set_tunnel(self, host, port, headers=None):
+        self.tunnel = (host, port, headers or {})
+
+    def putrequest(self, method, url, **kw):
+        self.method = method
+        self.url = url
+        # http.client adds these itself in putrequest:
+        self.headers.setdefault("Host", self.host)
+        self.headers.setdefault("Accept-Encoding", "identity")
+
+    def putheader(self, name, value):
+        self.headers[name] = value
+
+    def endheaders(self, body=None):
+        self.body = body
+
+    def getresponse(self):
+        if type(self).next_getresponse_error is not None:
+            raise type(self).next_getresponse_error
+        return _FakeHTTPResponse(
+            type(self).next_payload, type(self).next_status,
+            type(self).next_read_error)
+
+    def close(self):
+        pass
+
+
 class TestGuardNumbersLiveInOnePlace(unittest.TestCase):
     """The guard numbers are defined once and shared: the cap
     is one constant (freepi defines it, decision_llm imports
@@ -175,17 +260,19 @@ class TestRunawayBounded(unittest.TestCase):
                                 provider.base, token,
                                 provider.user_agent,
                                 provider.decider)
+                _FakeHTTPSConnection.reset()
+                _FakeHTTPSConnection.next_payload = payload
                 with mock.patch.object(
-                        urllib.request, "urlopen",
-                        return_value=_Resp(payload)) as urlopen:
+                        http.client, "HTTPSConnection",
+                        _FakeHTTPSConnection):
                     content, response_id = _chat_once(
                         leg, [{"role": "user", "content": "hi"}],
                         75.0)
-                body = self._captured_body(urlopen)
+                conn = _FakeHTTPSConnection.created[-1]
+                body = json.loads(conn.body.decode())
                 self.assertEqual(body["max_tokens"], 8192)
                 self.assertEqual(body["model"], provider.model)
-                self.assertEqual(
-                    urlopen.call_args[1]["timeout"], 75.0)
+                self.assertEqual(conn.timeout, 75.0)
                 self.assertEqual(content, '{"reasoning": "x')
                 self.assertEqual(response_id, "chatcmpl-cap-test")
 
@@ -246,6 +333,225 @@ class TestRunawayBounded(unittest.TestCase):
                         max_tokens=10)
                 self.assertEqual(
                     self._captured_body(urlopen)["max_tokens"], 10)
+
+
+class TestChatOnceTransport(unittest.TestCase):
+    """_chat_once goes through http.client, not urllib: urllib
+    adds "Connection: close" to every request and Cloudflare
+    honours it by closing the TCP connection after the
+    response — the close races the chunked body read and lands
+    mid-body as IncompleteRead (2026-12-03: 27% of live
+    FreeInference calls). These tests pin the transport: no
+    Connection header is sent, the env proxy is honoured
+    (tunnel + auth), no_proxy bypasses it, and the error
+    classification is unchanged."""
+
+    def _leg(self, tmp, provider=FREEINFERENCE_PROVIDER):
+        token = Path(tmp) / "token.txt"
+        token.write_text("test-token")
+        return _Provider(provider.name, provider.model,
+                         provider.base, token,
+                         provider.user_agent, provider.decider)
+
+    def _run(self, payload, status=200, env=None,
+             provider=None, read_error=None,
+             getresponse_error=None):
+        """Run _chat_once against the fake connection with a
+        controlled proxy env (clear=True: the real env's proxy
+        never leaks in). Returns (conn, (content, response_id));
+        a ModelCallError propagates to the caller."""
+        _FakeHTTPSConnection.reset()
+        _FakeHTTPSConnection.next_payload = payload
+        _FakeHTTPSConnection.next_status = status
+        _FakeHTTPSConnection.next_read_error = read_error
+        _FakeHTTPSConnection.next_getresponse_error = \
+            getresponse_error
+        with tempfile.TemporaryDirectory() as tmp:
+            leg = self._leg(tmp, provider or
+                            FREEINFERENCE_PROVIDER)
+            with mock.patch.dict(
+                    os.environ, env if env is not None else {},
+                    clear=True), mock.patch.object(
+                        http.client, "HTTPSConnection",
+                        _FakeHTTPSConnection):
+                result = _chat_once(
+                    leg, [{"role": "user", "content": "hi"}],
+                    75.0)
+        return _FakeHTTPSConnection.created[-1], result
+
+    def _ok_payload(self, content="hi"):
+        return {"id": "chatcmpl-test",
+                "choices": [{"message": {"content": content},
+                             "finish_reason": "stop"}]}
+
+    def test_no_connection_close_header_sent(self):
+        conn, (content, response_id) = self._run(
+            self._ok_payload())
+        self.assertEqual(content, "hi")
+        self.assertEqual(response_id, "chatcmpl-test")
+        # The whole point: no Connection header at all.
+        # http.client sends keep-alive by default when none is
+        # given; urllib forced "Connection: close".
+        self.assertFalse(
+            any(k.lower() == "connection"
+                for k in conn.headers),
+            f"Connection header sent: {conn.headers}")
+        self.assertEqual(conn.method, "POST")
+        self.assertEqual(conn.url, "/v1/chat/completions")
+        self.assertEqual(conn.headers["content-type"],
+                         "application/json")
+        self.assertEqual(conn.headers["authorization"],
+                         "Bearer test-token")
+        self.assertEqual(conn.headers["user-agent"],
+                         "Urist/1.0 (Dwarf Fortress harness)")
+        body = json.loads(conn.body.decode())
+        self.assertEqual(body["model"], "deepseek-v4-flash")
+        self.assertEqual(body["max_tokens"], 8192)
+        self.assertEqual(
+            conn.headers["content-length"],
+            str(len(conn.body)))
+        self.assertEqual(conn.timeout, 75.0)
+
+    def test_large_body_reads_whole(self):
+        # The live failure truncated ~10 KB bodies after the
+        # first chunk; with keep-alive the read must return the
+        # whole body.
+        big = "x" * 20000
+        _conn, (content, _rid) = self._run(
+            self._ok_payload(big))
+        self.assertEqual(content, big)
+
+    def test_proxy_tunnel_from_env(self):
+        env = {"https_proxy":
+               "http://user:pass@proxy.example:3128",
+               "no_proxy": ""}
+        conn, _res = self._run(self._ok_payload(), env=env)
+        self.assertEqual(conn.host, "proxy.example")
+        self.assertEqual(conn.port, 3128)
+        expected_auth = "Basic " + base64.b64encode(
+            b"user:pass").decode()
+        self.assertEqual(
+            conn.tunnel,
+            ("freeinference.org", 443,
+             {"Proxy-Authorization": expected_auth}))
+
+    def test_no_proxy_bypasses_proxy(self):
+        env = {"https_proxy":
+               "http://user:pass@proxy.example:3128",
+               "no_proxy": "freeinference.org"}
+        conn, _res = self._run(self._ok_payload(), env=env)
+        self.assertEqual(conn.host, "freeinference.org")
+        self.assertEqual(conn.port, 443)
+        self.assertIsNone(conn.tunnel)
+
+    def test_no_proxy_env_is_direct(self):
+        conn, _res = self._run(self._ok_payload(), env={})
+        self.assertEqual(conn.host, "freeinference.org")
+        self.assertEqual(conn.port, 443)
+        self.assertIsNone(conn.tunnel)
+
+    def test_unsupported_proxy_scheme_is_network_error(self):
+        env = {"https_proxy": "https://proxy.example:3128"}
+        with self.assertRaises(ModelCallError) as ctx:
+            self._run(self._ok_payload(), env=env)
+        self.assertEqual(ctx.exception.error_class, "network")
+        self.assertEqual(ctx.exception.breaker, "transport")
+        self.assertEqual(_FakeHTTPSConnection.created, [])
+
+    def test_malformed_proxy_port_is_network_error(self):
+        env = {"https_proxy": "http://proxy.example:99999/"}
+        with self.assertRaises(ModelCallError) as ctx:
+            self._run(self._ok_payload(), env=env)
+        self.assertEqual(ctx.exception.error_class, "network")
+
+    def test_http_error_classification(self):
+        cases = [
+            # (status, detail, provider, error_class, breaker)
+            (401, "bad key", FREEINFERENCE_PROVIDER,
+             "http_401", "auth"),
+            (401, "bad key", FREEPI_PROVIDER,
+             "http_401", "auth"),
+            (429, "rate limit", FREEINFERENCE_PROVIDER,
+             "http_429", "rate_limited"),
+            (429, "rate limit", FREEPI_PROVIDER,
+             "http_429", "transport"),
+            (429, "too many concurrent requests",
+             FREEINFERENCE_PROVIDER, "http_429_concurrent",
+             "transport"),
+            (500, "boom", FREEINFERENCE_PROVIDER,
+             "http_500", "transport"),
+            (502, "boom", FREEPI_PROVIDER,
+             "http_502", "transport"),
+            (418, "teapot", FREEINFERENCE_PROVIDER,
+             "http_418", "model"),
+        ]
+        for status, detail, provider, want_class, want_breaker \
+                in cases:
+            with self.subTest(status=status,
+                              provider=provider.name,
+                              detail=detail):
+                payload = {"error": detail}
+                with self.assertRaises(ModelCallError) as ctx:
+                    self._run(payload, status=status,
+                              provider=provider)
+                self.assertEqual(ctx.exception.error_class,
+                                 want_class)
+                self.assertEqual(ctx.exception.breaker,
+                                 want_breaker)
+                self.assertIn(detail, ctx.exception.detail)
+
+    def test_incomplete_read_is_network(self):
+        with self.assertRaises(ModelCallError) as ctx:
+            self._run(
+                self._ok_payload(),
+                read_error=http.client.IncompleteRead(
+                    b"partial-bytes"))
+        self.assertEqual(ctx.exception.error_class, "network")
+        self.assertEqual(ctx.exception.breaker, "transport")
+
+    def test_timeout_is_timeout(self):
+        with self.assertRaises(ModelCallError) as ctx:
+            self._run(
+                self._ok_payload(),
+                getresponse_error=TimeoutError("timed out"))
+        self.assertEqual(ctx.exception.error_class, "timeout")
+        self.assertEqual(ctx.exception.breaker, "transport")
+
+    def test_connection_refused_is_network(self):
+        with self.assertRaises(ModelCallError) as ctx:
+            self._run(
+                self._ok_payload(),
+                getresponse_error=ConnectionRefusedError(
+                    "refused"))
+        self.assertEqual(ctx.exception.error_class, "network")
+        self.assertEqual(ctx.exception.breaker, "transport")
+
+    def test_non_json_reply_is_no_content(self):
+        with self.assertRaises(ModelCallError) as ctx:
+            self._run(b"not json")
+        self.assertEqual(ctx.exception.error_class, "no_content")
+        self.assertEqual(ctx.exception.breaker, "model")
+
+    def test_empty_choices_is_no_content(self):
+        with self.assertRaises(ModelCallError) as ctx:
+            self._run({"id": "x", "choices": []})
+        self.assertEqual(ctx.exception.error_class, "no_content")
+
+    def test_missing_credential_file_is_auth_error(self):
+        leg = _Provider("freeinference", "deepseek-v4-flash",
+                        "https://freeinference.org",
+                        Path("/nonexistent/token.txt"),
+                        "Urist/1.0 (Dwarf Fortress harness)",
+                        "llm:deepseek-v4-flash")
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(http.client,
+                                  "HTTPSConnection",
+                                  _FakeHTTPSConnection):
+            with self.assertRaises(ModelCallError) as ctx:
+                _chat_once(leg, [{"role": "user",
+                                  "content": "hi"}], 75.0)
+        self.assertEqual(ctx.exception.error_class, "http_401")
+        self.assertEqual(ctx.exception.breaker, "auth")
 
 
 class TestCappedTraceFailsSafe(unittest.TestCase):

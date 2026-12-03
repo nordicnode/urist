@@ -26,6 +26,14 @@ import fort_watch as fw  # noqa: E402
 SAVE = "region2-00125-04-12"
 NOW = 1700000000.0
 
+#: Fixture backup sizes (bytes). Both clear the 1 MB integrity
+#: floor and are within 2x of each other, so the H6 check
+#: passes; the newer is larger, so "newest wins" stays provable
+#: by size. Live saves are far larger (region2 ~15.5 MB,
+#: S1 35,928,968 bytes) — the H6 tests use the live S1 sizes.
+OLD_BACKUP_SIZE = 1_200_000
+NEW_BACKUP_SIZE = 1_250_000
+
 _JOURNAL_SCHEMA = """
 CREATE TABLE daemon_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -64,13 +72,15 @@ def _live_journal(tmp: Path, at: float = NOW,
 
 
 def _make_save_tree(tmp: Path, base: str = "dat_only",
-                    backups=(("00125-07-01", b"old-backup"),
-                             ("00129-07-03", b"new-backup"))
+                    backups=(("00125-07-01", OLD_BACKUP_SIZE),
+                             ("00129-07-03", NEW_BACKUP_SIZE))
                     ) -> tuple[Path, Path]:
     """Temp DF dir + save dir. ``base`` is "dat_only" (fallen /
     crashed: world.dat, no world.sav), "loadable" (world.sav
     present) or "missing" (no base folder at all). Backups are
-    (in-game date, world.sav bytes); the newest date wins."""
+    (in-game date, world.sav byte count); the newest date wins.
+    Sizes are filler bytes — the content is never read, only
+    the size (H6) and the date (newest wins)."""
     df_dir = tmp / "df"
     save_dir = df_dir / "data" / "save"
     if base in ("dat_only", "loadable"):
@@ -80,10 +90,10 @@ def _make_save_tree(tmp: Path, base: str = "dat_only",
             (base_dir / "world.dat").write_bytes(b"fallen-world")
         else:
             (base_dir / "world.sav").write_bytes(b"live-world")
-    for date, content in backups:
+    for date, size in backups:
         d = save_dir / f"{SAVE}-{date}"
         d.mkdir(parents=True, exist_ok=True)
-        (d / "world.sav").write_bytes(content)
+        (d / "world.sav").write_bytes(b"x" * size)
     return df_dir, save_dir
 
 
@@ -160,6 +170,15 @@ def _journal_kinds(db: Path) -> list[str]:
         "SELECT kind FROM daemon_events ORDER BY id").fetchall()
     conn.close()
     return [r[0] for r in rows]
+
+
+def _journal_details(db: Path) -> list[tuple[str, str]]:
+    conn = sqlite3.connect(str(db))
+    rows = conn.execute(
+        "SELECT kind, detail FROM daemon_events ORDER BY id"
+        ).fetchall()
+    conn.close()
+    return [(r[0], r[1]) for r in rows]
 
 
 def _load_continuity(tmp: Path) -> fw.Continuity:
@@ -242,8 +261,8 @@ class TestRestore(unittest.TestCase):
         self.assertEqual(backup, f"{SAVE}-00129-07-03")
         self.assertIsNone(error)
         base = save_dir / SAVE
-        self.assertEqual((base / "world.sav").read_bytes(),
-                         b"new-backup")
+        self.assertEqual((base / "world.sav").stat().st_size,
+                         NEW_BACKUP_SIZE)
         # The fallen save is preserved aside, never deleted.
         asides = list(save_dir.glob(f"{SAVE}-dead-*"))
         self.assertEqual(len(asides), 1)
@@ -253,7 +272,7 @@ class TestRestore(unittest.TestCase):
         # as-is, never written into).
         self.assertEqual(
             (save_dir / f"{SAVE}-00129-07-03" / "world.sav"
-             ).read_bytes(), b"new-backup")
+             ).stat().st_size, NEW_BACKUP_SIZE)
 
     def test_restore_missing_base_needs_no_aside(self):
         _, save_dir = _make_save_tree(self.tmp, base="missing")
@@ -262,8 +281,8 @@ class TestRestore(unittest.TestCase):
         self.assertEqual(backup, f"{SAVE}-00129-07-03")
         self.assertIsNone(error)
         self.assertEqual(
-            (save_dir / SAVE / "world.sav").read_bytes(),
-            b"new-backup")
+            (save_dir / SAVE / "world.sav").stat().st_size,
+            NEW_BACKUP_SIZE)
         self.assertEqual(list(save_dir.glob(f"{SAVE}-dead-*")), [])
 
     def test_restore_refuses_loadable_base(self):
@@ -567,8 +586,8 @@ class TestCrashTriggerPoll(unittest.TestCase):
         self.assertEqual(state.resurrections, 1)
         # Restored from the NEWEST dated backup, into the base.
         self.assertEqual(
-            (save_dir / SAVE / "world.sav").read_bytes(),
-            b"new-backup")
+            (save_dir / SAVE / "world.sav").stat().st_size,
+            NEW_BACKUP_SIZE)
         self.assertEqual(len(list(save_dir.glob(f"{SAVE}-dead-*"))),
                          1)
         self.assertIn(fr.JOURNAL_RESURRECTED, _journal_kinds(db))
@@ -808,8 +827,8 @@ class TestCrashTriggerPoll(unittest.TestCase):
                                    fw.DEFAULT_DAEMON_UNIT])
         self.assertEqual(state.resurrections, 2)
         self.assertEqual(
-            (save_dir / SAVE / "world.sav").read_bytes(),
-            b"new-backup")
+            (save_dir / SAVE / "world.sav").stat().st_size,
+            NEW_BACKUP_SIZE)
         cont = _load_continuity(self.tmp)
         self.assertIsNone(cont.pending_crash)
         self.assertNotEqual(cont.last_handled_crash_signature,
@@ -945,8 +964,8 @@ class TestCrashTriggerPoll(unittest.TestCase):
         self.assertEqual(state.last_handled_event_id, 2)
         self.assertIsNone(state.pending_event_id)
         self.assertEqual(
-            (save_dir / SAVE / "world.sav").read_bytes(),
-            b"new-backup")
+            (save_dir / SAVE / "world.sav").stat().st_size,
+            NEW_BACKUP_SIZE)
 
     def test_reload_request_skips_crash_check(self):
         db, df_dir, save_dir, _ = self._setup()
@@ -1210,8 +1229,8 @@ class TestDaemonRestartVG10b(unittest.TestCase):
                          1)
         self.assertIsNone(_load_continuity(self.tmp).pending_crash)
         self.assertEqual(
-            (save_dir / SAVE / "world.sav").read_bytes(),
-            b"new-backup")
+            (save_dir / SAVE / "world.sav").stat().st_size,
+            NEW_BACKUP_SIZE)
 
     def test_deliberate_stop_after_pending_crash_never_fires(self):
         # (d) A pending crash exists (df restart failed), then
@@ -1545,8 +1564,8 @@ class TestDrinkGuardLiveSourceVG11b(unittest.TestCase):
                                    fw.DEFAULT_DAEMON_UNIT])
         self.assertEqual(state.resurrections, 1)
         self.assertEqual(
-            (save_dir / SAVE / "world.sav").read_bytes(),
-            b"new-backup")
+            (save_dir / SAVE / "world.sav").stat().st_size,
+            NEW_BACKUP_SIZE)
         self.assertIn(fr.JOURNAL_RESURRECTED, _journal_kinds(db))
         self.assertNotIn(fr.JOURNAL_FAILED, _journal_kinds(db))
 
@@ -1588,6 +1607,370 @@ class TestUnitHelpers(unittest.TestCase):
 
     def test_default_df_alive_unknown_without_run_df(self):
         self.assertIsNone(fw.default_df_alive(None))
+
+
+class TestUserFlag(unittest.TestCase):
+    """H4: the three systemctl helpers thread --user through."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def test_restart_df_unit_user_flag(self):
+        with mock.patch("subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="",
+                                         stderr="")
+            self.assertTrue(fw.restart_df_unit("u", user=True))
+            self.assertEqual(run.call_args[0][0],
+                             ["systemctl", "--user", "restart", "u"])
+        with mock.patch("subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="",
+                                         stderr="")
+            self.assertTrue(fw.restart_df_unit("u"))
+            self.assertEqual(run.call_args[0][0],
+                             ["systemctl", "restart", "u"])
+
+    def test_unit_active_state_user_flag(self):
+        with mock.patch("subprocess.run") as run:
+            run.return_value = mock.Mock(
+                returncode=0, stdout="failed\n", stderr="")
+            self.assertEqual(fw.unit_active_state("u", user=True),
+                             "failed")
+            self.assertEqual(run.call_args[0][0],
+                             ["systemctl", "--user", "show", "u",
+                              "--property=ActiveState", "--value"])
+
+    def test_reset_failed_unit_user_flag(self):
+        with mock.patch("subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="",
+                                         stderr="")
+            self.assertTrue(fw.reset_failed_unit("u", user=True))
+            self.assertEqual(run.call_args[0][0],
+                             ["systemctl", "--user", "reset-failed",
+                              "u"])
+
+    def test_context_binds_user_flag_to_helpers(self):
+        df_dir = self.tmp / "df"
+        save_dir = df_dir / "data" / "save"
+        ctx = fw.WatchContext(
+            state_dir=self.tmp, save=SAVE, df_dir=df_dir,
+            save_dir=save_dir, systemctl_user=True)
+        for helper, func in (
+                (ctx.restarter, fw.restart_df_unit),
+                (ctx.unit_state, fw.unit_active_state),
+                (ctx.unit_resetter, fw.reset_failed_unit)):
+            self.assertIs(helper.func, func)
+            self.assertEqual(helper.keywords, {"user": True})
+        ctx = fw.WatchContext(
+            state_dir=self.tmp, save=SAVE, df_dir=df_dir,
+            save_dir=save_dir)
+        for helper in (ctx.restarter, ctx.unit_state,
+                       ctx.unit_resetter):
+            self.assertEqual(helper.keywords, {"user": False})
+
+    def test_context_user_helpers_call_systemctl_user(self):
+        # End to end through the bound partial: a restart via
+        # the context runs `systemctl --user restart ...`.
+        df_dir = self.tmp / "df"
+        save_dir = df_dir / "data" / "save"
+        ctx = fw.WatchContext(
+            state_dir=self.tmp, save=SAVE, df_dir=df_dir,
+            save_dir=save_dir, systemctl_user=True)
+        with mock.patch("subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="",
+                                         stderr="")
+            self.assertTrue(ctx.restarter("u"))
+            self.assertEqual(run.call_args[0][0],
+                             ["systemctl", "--user", "restart", "u"])
+
+    def test_parser_user_and_dead_saves_flags(self):
+        parsed = fw.build_parser().parse_args(
+            ["--user", "--dead-saves", "/tmp/x.txt",
+             "--save", SAVE, "run"])
+        self.assertTrue(parsed.user)
+        self.assertEqual(parsed.dead_saves, "/tmp/x.txt")
+        parsed = fw.build_parser().parse_args(["--save", SAVE,
+                                               "run"])
+        self.assertFalse(parsed.user)
+        self.assertIsNone(parsed.dead_saves)
+
+
+class TestDeadSaves(unittest.TestCase):
+    """H5: the dead-end denylist (read_dead_saves +
+    newest_intact_backup's skip)."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def test_read_missing_file_is_empty(self):
+        self.assertEqual(
+            fw.read_dead_saves(self.tmp / "dead-saves.txt"), set())
+
+    def test_read_parses_comments_blanks_whitespace(self):
+        path = self.tmp / "dead-saves.txt"
+        path.write_text(
+            "# S1 has no known dead ends yet\n"
+            "\n"
+            f"  {SAVE}-00129-07-03  \n"
+            f"{SAVE}-00129-07-13\n"
+            "# region2 names do not apply to S1\n")
+        self.assertEqual(
+            fw.read_dead_saves(path),
+            {f"{SAVE}-00129-07-03", f"{SAVE}-00129-07-13"})
+
+    def test_read_unreadable_is_empty(self):
+        # A directory in place of the file: OSError, not a crash.
+        self.assertEqual(
+            fw.read_dead_saves(self.tmp), set())
+
+    def test_denied_newest_falls_back(self):
+        _, save_dir = _make_save_tree(self.tmp)
+        self.assertEqual(
+            fw.newest_intact_backup(
+                save_dir, SAVE, {f"{SAVE}-00129-07-03"}),
+            f"{SAVE}-00125-07-01")
+
+    def test_all_denied_returns_none(self):
+        _, save_dir = _make_save_tree(self.tmp)
+        self.assertIsNone(fw.newest_intact_backup(
+            save_dir, SAVE,
+            {f"{SAVE}-00125-07-01", f"{SAVE}-00129-07-03"}))
+
+    def test_denied_non_newest_changes_nothing(self):
+        _, save_dir = _make_save_tree(self.tmp)
+        self.assertEqual(
+            fw.newest_intact_backup(
+                save_dir, SAVE, {f"{SAVE}-00125-07-01"}),
+            f"{SAVE}-00129-07-03")
+
+    def test_restore_skips_denied_newest(self):
+        _, save_dir = _make_save_tree(self.tmp)
+        backup, error = fw.restore_base_from_newest_backup(
+            save_dir, SAVE, now=NOW,
+            denied={f"{SAVE}-00129-07-03"})
+        self.assertEqual(backup, f"{SAVE}-00125-07-01")
+        self.assertIsNone(error)
+        self.assertEqual(
+            (save_dir / SAVE / "world.sav").stat().st_size,
+            OLD_BACKUP_SIZE)
+
+    def test_crash_flow_uses_denylist(self):
+        # Full poll: the denied newest must not be restored.
+        db = _live_journal(self.tmp)
+        df_dir, save_dir = _make_save_tree(self.tmp)
+        _seed_state(self.tmp)
+        get, post = _healthy_http()
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   denied_saves={f"{SAVE}-00129-07-03"},
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True,
+                   http_get=get, http_post=post)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT])
+        self.assertEqual(state.resurrections, 1)
+        self.assertEqual(
+            (save_dir / SAVE / "world.sav").stat().st_size,
+            OLD_BACKUP_SIZE)
+
+    def test_status_reports_denied_saves(self):
+        import io
+        from contextlib import redirect_stdout
+        db = _live_journal(self.tmp)
+        df_dir, save_dir = _make_save_tree(self.tmp)
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   denied_saves={f"{SAVE}-00129-07-03"})
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(fw.cmd_status(ctx), 0)
+        out = json.loads(buf.getvalue())
+        self.assertEqual(out["crash"]["denied_saves"],
+                         [f"{SAVE}-00129-07-03"])
+        self.assertEqual(out["crash"]["newest_backup"],
+                         f"{SAVE}-00125-07-01")
+        # The presence-only newest is still the denied one —
+        # the contrast is what shows a skip happened.
+        self.assertEqual(out["crash"]["newest_dated"],
+                         f"{SAVE}-00129-07-03")
+
+
+#: Live S1 world.sav sizes (bytes), read off Mikey's machine
+#: 2026-12-02: base save region6-01050-01-15 and its dated
+#: backups, newest first. Growth over ~2.5 in-game years is
+#: +2.6% — the 2x integrity band is generous against these.
+S1_SIZES = (("01053-02-08", 35_928_968),
+            ("01052-12-25", 35_900_340),
+            ("01052-12-04", 35_878_425),
+            ("01052-11-04", 35_822_601),
+            ("01050-06-15", 35_028_792))
+
+
+class TestBackupIntegrity(unittest.TestCase):
+    """H6: the backup integrity check on restore selection,
+    grounded in live S1 world.sav sizes."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _sized_tree(self, backups):
+        """Save tree whose world.sav files are sparse files of
+        the given sizes — st_size is real, no bytes are written
+        (a 36 MB fixture must not cost 36 MB of writes)."""
+        df_dir = self.tmp / "df"
+        save_dir = df_dir / "data" / "save"
+        base_dir = save_dir / SAVE
+        base_dir.mkdir(parents=True, exist_ok=True)
+        (base_dir / "world.dat").write_bytes(b"fallen-world")
+        for date, size in backups:
+            d = save_dir / f"{SAVE}-{date}"
+            d.mkdir(parents=True, exist_ok=True)
+            with open(d / "world.sav", "wb") as fh:
+                fh.truncate(size)
+        return df_dir, save_dir
+
+    def test_all_good_picks_newest_live_sizes(self):
+        _, save_dir = self._sized_tree(S1_SIZES)
+        self.assertEqual(
+            fw.newest_intact_backup(save_dir, SAVE),
+            f"{SAVE}-01053-02-08")
+
+    def test_torn_newest_falls_back(self):
+        backups = (("01053-02-08", 123_456),) + S1_SIZES[1:]
+        _, save_dir = self._sized_tree(backups)
+        self.assertEqual(
+            fw.newest_intact_backup(save_dir, SAVE),
+            f"{SAVE}-01052-12-25")
+
+    def test_zero_newest_falls_back(self):
+        backups = (("01053-02-08", 0),) + S1_SIZES[1:]
+        _, save_dir = self._sized_tree(backups)
+        self.assertEqual(
+            fw.newest_intact_backup(save_dir, SAVE),
+            f"{SAVE}-01052-12-25")
+
+    def test_oversize_newest_falls_back(self):
+        # 100 MB is >2x the largest older backup (35,900,340):
+        # not a plausible save, a corrupt one.
+        backups = (("01053-02-08", 100_000_000),) + S1_SIZES[1:]
+        _, save_dir = self._sized_tree(backups)
+        self.assertEqual(
+            fw.newest_intact_backup(save_dir, SAVE),
+            f"{SAVE}-01052-12-25")
+
+    def test_single_good_backup_passes(self):
+        _, save_dir = self._sized_tree(S1_SIZES[:1])
+        self.assertEqual(
+            fw.newest_intact_backup(save_dir, SAVE),
+            f"{SAVE}-01053-02-08")
+
+    def test_single_tiny_backup_rejected(self):
+        _, save_dir = self._sized_tree((("01053-02-08", 500_000),))
+        self.assertIsNone(fw.newest_intact_backup(save_dir, SAVE))
+
+    def test_ratio_boundaries(self):
+        # Reference is the older backup (20,000,000 bytes):
+        # exactly 2x passes, one byte over fails; exactly
+        # half passes, one byte under fails.
+        _, save_dir = self._sized_tree(
+            (("01052-12-25", 20_000_000),
+             ("01053-02-08", 40_000_000)))
+        self.assertEqual(
+            fw.newest_intact_backup(save_dir, SAVE),
+            f"{SAVE}-01053-02-08")
+        _, save_dir = self._sized_tree(
+            (("01052-12-25", 20_000_000),
+             ("01053-02-08", 40_000_001)))
+        self.assertEqual(
+            fw.newest_intact_backup(save_dir, SAVE),
+            f"{SAVE}-01052-12-25")
+        _, save_dir = self._sized_tree(
+            (("01052-12-25", 20_000_000),
+             ("01053-02-08", 10_000_000)))
+        self.assertEqual(
+            fw.newest_intact_backup(save_dir, SAVE),
+            f"{SAVE}-01053-02-08")
+        _, save_dir = self._sized_tree(
+            (("01052-12-25", 20_000_000),
+             ("01053-02-08", 9_999_999)))
+        self.assertEqual(
+            fw.newest_intact_backup(save_dir, SAVE),
+            f"{SAVE}-01052-12-25")
+
+    def test_torn_reference_does_not_poison_newest(self):
+        # The middle backup is torn-small (5 MB); the newest is
+        # a good 35,928,968. The reference is the LARGEST older
+        # backup, so the torn middle one cannot reject the good
+        # newest.
+        _, save_dir = self._sized_tree(
+            (("01052-12-25", 35_900_340),
+             ("01052-12-26", 5_000_000),
+             ("01053-02-08", 35_928_968)))
+        self.assertEqual(
+            fw.newest_intact_backup(save_dir, SAVE),
+            f"{SAVE}-01053-02-08")
+
+    def test_newest_dated_backup_is_presence_only(self):
+        # The primitive still returns a torn newest — only the
+        # intact pick (what the restore path uses) rejects it.
+        _, save_dir = self._sized_tree(
+            (("01053-02-08", 123_456),) + S1_SIZES[1:])
+        self.assertEqual(fw.newest_dated_backup(save_dir, SAVE),
+                         f"{SAVE}-01053-02-08")
+
+    def test_restore_refuses_when_all_rejected(self):
+        _, save_dir = self._sized_tree(
+            (("01052-12-25", 100), ("01053-02-08", 200)))
+        backup, error = fw.restore_base_from_newest_backup(
+            save_dir, SAVE, now=NOW)
+        self.assertIsNone(backup)
+        self.assertIn("human must pick", error)
+        # The fallen base is untouched.
+        self.assertEqual(
+            (save_dir / SAVE / "world.dat").read_bytes(),
+            b"fallen-world")
+
+    def test_restore_records_chosen_size_in_journal(self):
+        # Full crash flow with live S1 sizes: the resurrection
+        # journal event names the chosen backup and its
+        # world.sav size.
+        db = _live_journal(self.tmp)
+        df_dir, save_dir = self._sized_tree(S1_SIZES)
+        _seed_state(self.tmp)
+        get, post = _healthy_http()
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True,
+                   http_get=get, http_post=post)
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                   fw.DEFAULT_DAEMON_UNIT])
+        self.assertEqual(state.resurrections, 1)
+        self.assertEqual(
+            (save_dir / SAVE / "world.sav").stat().st_size,
+            35_928_968)
+        resurrected = [
+            detail for kind, detail in _journal_details(db)
+            if kind == fr.JOURNAL_RESURRECTED]
+        self.assertEqual(len(resurrected), 1)
+        self.assertIn(f"{SAVE}-01053-02-08", resurrected[0])
+        self.assertIn("35928968", resurrected[0])
 
 
 if __name__ == "__main__":

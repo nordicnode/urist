@@ -96,6 +96,19 @@ ticked. ``GET /v1/snapshot`` was rejected as the drink source
 the stocks section to "unchanged"), as was reload_fort's own
 probe (a second RPC client from the watcher, with its own
 300 s timeout). See ``verify_post_restore_guards``.
+
+Fourth change (H4/H5/H6, reliability hardening): the watcher
+runs against the S1 scratch fort on Mikey's machine as a user
+unit — ``--user`` threads ``systemctl --user`` through the
+three systemctl helpers, and the unit passes explicit
+``--df-dir`` / ``--save-dir`` (the repo default is the VM's
+``third_party/df_47_05``, wrong on his machine). A dead-end
+denylist (``<state-dir>/dead-saves.txt``, one dated-backup
+folder name per line, human-edited only) makes restore
+selection skip known-bad saves, and the integrity check
+requires a backup's ``world.sav`` to be non-trivial and within
+2x of the largest older backup's size. The chosen backup's
+size is recorded in the resurrection journal event.
 """
 
 from __future__ import annotations
@@ -112,6 +125,7 @@ import sys
 import time
 import urllib.error
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -160,6 +174,20 @@ CONTINUITY_FILENAME_PREFIX = "fort-watch-continuity-"
 #: reload_fort.py's _DATE_RE, duplicated so the watcher stays
 #: import-independent of reload_fort).
 _DATE_RE = re.compile(r"^(.+)-(\d{5})-(\d{2})-(\d{2})$")
+#: Minimum world.sav size (bytes) for a dated backup to count
+#: as intact (H6). Live saves are far larger — region2 ~15.5 MB
+#: (design doc §1.1), S1 35,928,968 bytes for the newest backup
+#: region6-01050-01-15-01053-02-08 (2026-12-02) — so 1 MB only
+#: rejects torn/partial writes, never a real save.
+MIN_BACKUP_SAV_BYTES = 1_000_000
+#: A candidate backup's world.sav must be within this factor of
+#: the largest older backup's world.sav (H6). Live growth is
+#: slow (S1: 35,028,792 -> 35,928,968 over ~2.5 in-game years,
+#: +2.6%), so 2x is generous; a torn save is far smaller.
+BACKUP_SIZE_RATIO_MAX = 2.0
+#: Dead-end denylist filename (H5), under the state dir. One
+#: dated-backup folder name per line; only a human edits it.
+DEAD_SAVES_FILENAME = "dead-saves.txt"
 
 
 def default_df_dir() -> Path:
@@ -215,6 +243,12 @@ class WatchContext:
     df_dir: Optional[Path] = None
     save_dir: Optional[Path] = None
     harness_root: Optional[Path] = None
+    # H4: True when the stack runs as user units — the three
+    # systemctl helpers are then bound with ``--user``.
+    systemctl_user: bool = False
+    # H5: dated-backup folder names that must never be
+    # auto-restored (read from dead-saves.txt by main()).
+    denied_saves: frozenset[str] = frozenset()
     unit_state: Callable[[str], Any] = None  # type: ignore[assignment]
     unit_resetter: Callable[[str], bool] = None  # type: ignore[assignment]
     df_alive: Callable[[], Any] = None  # type: ignore[assignment]
@@ -228,15 +262,18 @@ class WatchContext:
         if self.journal_db is None:
             self.journal_db = self.state_dir / "journal.db"
         if self.restarter is None:
-            self.restarter = restart_df_unit
+            self.restarter = partial(
+                restart_df_unit, user=self.systemctl_user)
         if self.harness_root is None:
             self.harness_root = default_harness_root()
         if self.save_dir is None and self.df_dir is not None:
             self.save_dir = Path(self.df_dir) / "data" / "save"
         if self.unit_state is None:
-            self.unit_state = unit_active_state
+            self.unit_state = partial(
+                unit_active_state, user=self.systemctl_user)
         if self.unit_resetter is None:
-            self.unit_resetter = reset_failed_unit
+            self.unit_resetter = partial(
+                reset_failed_unit, user=self.systemctl_user)
         if self.df_alive is None:
             self.df_alive = lambda: default_df_alive(self.df_dir)
 
@@ -259,26 +296,62 @@ def _read_token(state_dir: Path) -> Optional[str]:
     return token or None
 
 
+def read_dead_saves(path: Path | str) -> set[str]:
+    """The H5 dead-end denylist: one dated-backup folder name
+    per line. Blank lines and ``#`` comments are skipped;
+    entries are matched exactly against backup folder names.
+    A missing file reads as empty (no denylist configured yet
+    — S1 has no known dead ends); an unreadable file also reads
+    as empty, logged. Never raises. Only a human edits the
+    file's contents; the watcher only reads it."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError) as exc:
+        _log(f"dead-saves denylist {path} unreadable ({exc}); "
+             f"treating as empty")
+        return set()
+    denied = set()
+    for line in text.splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        denied.add(entry)
+    return denied
+
+
+def _systemctl_base(user: bool) -> list[str]:
+    """``["systemctl", "--user"]`` for user units (H4 — the S1
+    stack on Mikey's machine), else plain ``["systemctl"]``."""
+    return ["systemctl", "--user"] if user else ["systemctl"]
+
+
 def restart_df_unit(unit: str,
-                    timeout: float = fr.RESTART_TIMEOUT_S) -> bool:
+                    timeout: float = fr.RESTART_TIMEOUT_S,
+                    user: bool = False) -> bool:
     """``systemctl restart <unit>`` (argv, never a shell). True
     on exit 0; any failure (nonzero exit, timeout, missing
-    systemctl) is False, never an exception."""
+    systemctl) is False, never an exception. ``user=True`` runs
+    ``systemctl --user`` (H4)."""
+    base = _systemctl_base(user)
+    label = " ".join(base)
     try:
-        proc = subprocess.run(["systemctl", "restart", unit],
+        proc = subprocess.run(base + ["restart", unit],
                               timeout=timeout, capture_output=True,
                               text=True)
     except (subprocess.TimeoutExpired, OSError) as exc:
-        _log(f"systemctl restart {unit} failed: {exc}")
+        _log(f"{label} restart {unit} failed: {exc}")
         return False
     if proc.returncode != 0:
-        _log(f"systemctl restart {unit} exited {proc.returncode}: "
+        _log(f"{label} restart {unit} exited {proc.returncode}: "
              f"{(proc.stderr or '').strip()}")
         return False
     return True
 
 
-def unit_active_state(unit: str, timeout: float = 15) -> Optional[str]:
+def unit_active_state(unit: str, timeout: float = 15,
+                      user: bool = False) -> Optional[str]:
     """``systemctl show <unit> --property=ActiveState --value``.
 
     Returns the state (``active``, ``inactive``, ``failed``,
@@ -288,12 +361,13 @@ def unit_active_state(unit: str, timeout: float = 15) -> Optional[str]:
     "no crash evidence", not a crash. Silent on failure — the
     ``status`` command surfaces the state (or "unknown") for an
     operator, and a failed lookup must not spam the journal
-    every poll."""
+    every poll. ``user=True`` runs ``systemctl --user`` (H4)."""
     try:
         proc = subprocess.run(
-            ["systemctl", "show", unit, "--property=ActiveState",
-             "--value"], timeout=timeout, capture_output=True,
-            text=True)
+            _systemctl_base(user) + ["show", unit,
+                                     "--property=ActiveState",
+                                     "--value"], timeout=timeout,
+            capture_output=True, text=True)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if proc.returncode != 0:
@@ -304,23 +378,27 @@ def unit_active_state(unit: str, timeout: float = 15) -> Optional[str]:
     return state
 
 
-def reset_failed_unit(unit: str, timeout: float = 30) -> bool:
+def reset_failed_unit(unit: str, timeout: float = 30,
+                      user: bool = False) -> bool:
     """``systemctl reset-failed <unit>`` (best-effort). A
     start-limit-hit unit refuses new starts until its failure
     state is cleared — the coordinator's proven manual pattern
     is reset-failed THEN start, so the crash path does the same
     before its restart. True on exit 0; any failure is False,
     never an exception (the caller still attempts the restart).
+    ``user=True`` runs ``systemctl --user`` (H4).
     """
+    base = _systemctl_base(user)
+    label = " ".join(base)
     try:
-        proc = subprocess.run(["systemctl", "reset-failed", unit],
+        proc = subprocess.run(base + ["reset-failed", unit],
                               timeout=timeout, capture_output=True,
                               text=True)
     except (subprocess.TimeoutExpired, OSError) as exc:
-        _log(f"systemctl reset-failed {unit} failed: {exc}")
+        _log(f"{label} reset-failed {unit} failed: {exc}")
         return False
     if proc.returncode != 0:
-        _log(f"systemctl reset-failed {unit} exited "
+        _log(f"{label} reset-failed {unit} exited "
              f"{proc.returncode}: {(proc.stderr or '').strip()}")
         return False
     return True
@@ -407,18 +485,19 @@ def base_save_state(save_dir: Path, save: str) -> str:
     return "missing"
 
 
-def newest_dated_backup(save_dir: Path, save: str) -> Optional[str]:
-    """Newest dated autobackup folder for ``save`` — a folder
-    named ``<save>-YYYYY-MM-DD`` holding a ``world.sav``,
-    newest by the in-game date in the suffix, NOT by mtime
-    (same rule as reload_fort.resolve_save; mtime is
-    unreliable after a copy). Returns the folder name, or None
-    when no dated backup with a ``world.sav`` exists. Raises
-    ValueError on a bad save name."""
+def _dated_backups(save_dir: Path, save: str
+                    ) -> list[tuple[tuple[int, int, int], str,
+                                    Optional[int]]]:
+    """Dated autobackup folders for ``save`` — ``(in-game date,
+    folder name, world.sav size in bytes or None when its size
+    cannot be read)`` — ascending by in-game date, NOT mtime
+    (mtime is unreliable after a copy). Only folders named
+    ``<save>-YYYYY-MM-DD`` holding a ``world.sav`` file. Empty
+    when the save dir does not exist."""
     fr.validate_save_name(save)
     if not Path(save_dir).is_dir():
-        return None
-    best: Optional[tuple[tuple[int, int, int], str]] = None
+        return []
+    found = []
     for entry in sorted(Path(save_dir).iterdir()):
         if not entry.is_dir():
             continue
@@ -427,10 +506,86 @@ def newest_dated_backup(save_dir: Path, save: str) -> Optional[str]:
             continue
         if not (entry / "world.sav").is_file():
             continue
+        try:
+            size = (entry / "world.sav").stat().st_size
+        except OSError:
+            size = None
         date = (int(m.group(2)), int(m.group(3)), int(m.group(4)))
-        if best is None or date > best[0]:
-            best = (date, entry.name)
-    return best[1] if best else None
+        found.append((date, entry.name, size))
+    found.sort(key=lambda item: item[0])
+    return found
+
+
+def newest_dated_backup(save_dir: Path, save: str) -> Optional[str]:
+    """Newest dated autobackup folder for ``save`` — a folder
+    named ``<save>-YYYYY-MM-DD`` holding a ``world.sav``,
+    newest by the in-game date in the suffix, NOT by mtime
+    (same rule as reload_fort.resolve_save; mtime is
+    unreliable after a copy). Returns the folder name, or None
+    when no dated backup with a ``world.sav`` exists. Raises
+    ValueError on a bad save name. Presence-only: it does NOT
+    apply the denylist (H5) or the integrity check (H6) — the
+    restore path uses ``newest_intact_backup`` for that."""
+    cands = _dated_backups(save_dir, save)
+    return cands[-1][1] if cands else None
+
+
+def backup_sav_size(save_dir: Path, backup: str) -> Optional[int]:
+    """``world.sav`` size (bytes) of one dated backup folder,
+    or None when it cannot be read."""
+    try:
+        return (Path(save_dir) / backup / "world.sav").stat().st_size
+    except OSError:
+        return None
+
+
+def newest_intact_backup(save_dir: Path, save: str,
+                         denied: frozenset[str] = frozenset(),
+                         log: bool = True
+                         ) -> Optional[str]:
+    """Newest dated backup that is safe to restore (H5 + H6):
+    newest by in-game date, skipping — with a loud log line for
+    each skip — (a) backups on the dead-end denylist and (b)
+    backups failing the integrity check: ``world.sav`` must be
+    at least ``MIN_BACKUP_SAV_BYTES`` and within
+    ``BACKUP_SIZE_RATIO_MAX`` of the largest older backup's
+    ``world.sav`` (the largest older size is the reference so
+    one torn older backup cannot poison a good newest; a
+    candidate with no older backup is judged on the floor
+    alone). Returns the folder name, or None when nothing
+    passes — the caller then stops and a human picks a save.
+    ``log=False`` silences the skip lines (``status`` prints
+    JSON to stdout, which the lines would corrupt)."""
+    fr.validate_save_name(save)
+    cands = _dated_backups(save_dir, save)
+    for i in range(len(cands) - 1, -1, -1):
+        _date, name, size = cands[i]
+        if name in denied:
+            if log:
+                _log(f"DENIED-BACKUP {name}: on the dead-end "
+                     f"denylist; skipping")
+            continue
+        if size is None or size < MIN_BACKUP_SAV_BYTES:
+            if log:
+                _log(f"REJECTED-BACKUP {name}: world.sav size "
+                     f"{size} bytes is below the "
+                     f"{MIN_BACKUP_SAV_BYTES}-byte floor (torn or "
+                     f"partial save); skipping")
+            continue
+        older = [s for (_d, _n, s) in cands[:i]
+                 if s is not None and s >= MIN_BACKUP_SAV_BYTES]
+        if older:
+            ref = max(older)
+            if (size < ref / BACKUP_SIZE_RATIO_MAX
+                    or size > ref * BACKUP_SIZE_RATIO_MAX):
+                if log:
+                    _log(f"REJECTED-BACKUP {name}: world.sav "
+                         f"{size} bytes is outside "
+                         f"{BACKUP_SIZE_RATIO_MAX}x of the largest "
+                         f"older backup ({ref} bytes); skipping")
+                continue
+        return name
+    return None
 
 
 def crash_signature(save: str, save_dir: Path,
@@ -484,7 +639,8 @@ def preserve_crash_evidence(df_dir: Path,
 
 
 def restore_base_from_newest_backup(
-        save_dir: Path, save: str, now: Optional[float] = None
+        save_dir: Path, save: str, now: Optional[float] = None,
+        denied: frozenset[str] = frozenset()
         ) -> tuple[Optional[str], Optional[str]]:
     """Restore the pinned base folder from its newest dated
     backup — the coordinator's proven manual pattern (4th time
@@ -492,11 +648,13 @@ def restore_base_from_newest_backup(
     backup into the base folder. The supervisor pin keeps
     pointing at the base folder; a backup folder is NEVER
     loaded as-is (its autosaves would overwrite the only good
-    copy). Returns ``(backup_folder, None)`` on success or
-    ``(None, error)`` on failure. The aside folder is
-    ``<save>-dead-<UTC ts>`` (UTC wall time — the watcher
-    cannot know the fallen save's in-game date; the manual
-    pattern used the in-game date, e.g.
+    copy). The backup is the newest INTACT one
+    (``newest_intact_backup``: denylist + integrity check, H5 +
+    H6), never a denied or torn save. Returns ``(backup_folder,
+    None)`` on success or ``(None, error)`` on failure. The
+    aside folder is ``<save>-dead-<UTC ts>`` (UTC wall time —
+    the watcher cannot know the fallen save's in-game date; the
+    manual pattern used the in-game date, e.g.
     ``region2-00125-04-12-dead-00129-07-15``). A failed copy
     rolls the aside folder back into place, so the base is
     never left half-restored."""
@@ -506,9 +664,14 @@ def restore_base_from_newest_backup(
     if state not in ("dat_only", "missing"):
         return None, (f"base save {save} is {state}, not "
                       f"world.dat-only; refusing to restore over it")
-    backup = newest_dated_backup(save_dir, save)
+    backup = newest_intact_backup(save_dir, save, denied)
     if backup is None:
-        return None, (f"no dated backup with world.sav for {save}")
+        if newest_dated_backup(save_dir, save) is None:
+            return None, (f"no dated backup with world.sav for "
+                          f"{save}")
+        return None, (f"no dated backup for {save} passed the "
+                      f"denylist/integrity checks; a human must "
+                      f"pick a save")
     aside = None
     if state == "dat_only":
         ts = time.strftime("%Y%m%d-%H%M%S",
@@ -1243,7 +1406,8 @@ def detect_crash(ctx: WatchContext, state: fr.ResurrectionState,
             return None
         already_counted = already_counted or bool(
             pending["counted"])
-    backup = newest_dated_backup(ctx.save_dir, ctx.save)
+    backup = newest_intact_backup(ctx.save_dir, ctx.save,
+                                  ctx.denied_saves)
     return {"signature": signature, "backup": backup,
             "base_state": base_state,
             "last_live_tick": row["tick"],
@@ -1312,6 +1476,17 @@ def handle_crash(ctx: WatchContext, state: fr.ResurrectionState,
         return new_state, handled
     # action == "restart"
     backup = crash["backup"]
+    # H6: record the chosen backup's world.sav size in the
+    # resurrection journal event, so a bad pick is diagnosable
+    # after the fact. A retry already knows it (Branch A records
+    # the restored size); otherwise stat the backup now — the
+    # size is of the file that is about to be restored.
+    backup_size = crash.get("restored_sav_size")
+    if not backup_size:
+        backup_size = backup_sav_size(ctx.save_dir, backup)
+    if backup_size is not None:
+        detail = (f"{detail}; backup {backup} world.sav "
+                  f"{backup_size} bytes")
     if crash["restored_already"]:
         # The restore already landed on an earlier attempt;
         # only the restart/recovery failed. Restart alone —
@@ -1335,7 +1510,8 @@ def handle_crash(ctx: WatchContext, state: fr.ResurrectionState,
              f"({', '.join(copied)})")
     if not crash["restored_already"]:
         restored, error = restore_base_from_newest_backup(
-            ctx.save_dir, ctx.save, now=now)
+            ctx.save_dir, ctx.save, now=now,
+            denied=ctx.denied_saves)
         if restored is None:
             _log(f"crash {signature}: RESTORE FAILED ({error}); "
                  f"will retry after the "
@@ -1450,7 +1626,9 @@ def handle_crash(ctx: WatchContext, state: fr.ResurrectionState,
         return new_state, pending
     _log(f"RESURRECTED-OK-CRASH save={state.save} "
          f"count={new_state.resurrections}/{fr.MAX_RESURRECTIONS} "
-         f"crash={signature} backup={restored}")
+         f"crash={signature} backup={restored}"
+         + (f" world.sav {restored_stat[1]} bytes"
+            if restored_stat[1] is not None else ""))
     # A pending game_over event for the same fall (the blind
     # reload already counted it) is now handled via the crash
     # path: advance past it so the game_over path does not
@@ -1568,6 +1746,11 @@ def run_loop(ctx: WatchContext, once: bool = False) -> int:
     _log(f"watching save={ctx.save} journal={ctx.journal_db} "
          f"unit={ctx.df_unit} interval={ctx.poll_interval:.0f}s "
          f"{crash_note}")
+    if ctx.denied_saves:
+        _log(f"denylist: {len(ctx.denied_saves)} denied backup(s): "
+             f"{', '.join(sorted(ctx.denied_saves))}")
+    else:
+        _log("denylist: empty (no dead-saves.txt entries)")
     try:
         while True:
             try:
@@ -1638,11 +1821,24 @@ def cmd_status(ctx: WatchContext) -> int:
             crash_info["base_save_state"] = None
             crash_info["base_save_state_error"] = str(exc)
         try:
-            crash_info["newest_backup"] = newest_dated_backup(
-                ctx.save_dir, ctx.save)
+            crash_info["newest_backup"] = newest_intact_backup(
+                ctx.save_dir, ctx.save, ctx.denied_saves, log=False)
         except Exception as exc:  # noqa: BLE001 - read-only
             crash_info["newest_backup"] = None
             crash_info["newest_backup_error"] = str(exc)
+        try:
+            # The presence-only newest, for contrast: when it
+            # differs from newest_backup, a denylisted or torn
+            # backup was skipped (see the journal for why).
+            crash_info["newest_dated"] = newest_dated_backup(
+                ctx.save_dir, ctx.save)
+        except Exception as exc:  # noqa: BLE001 - read-only
+            crash_info["newest_dated"] = None
+            crash_info["newest_dated_error"] = str(exc)
+        # H5: what the denylist holds (a denied newest is why
+        # newest_backup may be older than the newest dated
+        # folder, or None).
+        crash_info["denied_saves"] = sorted(ctx.denied_saves)
         try:
             unit = ctx.unit_state(ctx.df_unit)
             crash_info["df_unit_state"] = unit if isinstance(
@@ -1694,6 +1890,16 @@ def build_parser() -> argparse.ArgumentParser:
                          "VG-10 DF-death crash trigger")
     ap.add_argument("--save-dir", default=None,
                     help="save dir (default: <df-dir>/data/save)")
+    ap.add_argument("--user", action="store_true",
+                    help="use systemctl --user for the DF/daemon "
+                         "units (H4: the S1 stack on Mikey's "
+                         "machine runs as user units, not system "
+                         "units)")
+    ap.add_argument("--dead-saves", default=None,
+                    help="dead-end denylist file (H5; default: "
+                         "<state-dir>/dead-saves.txt, one "
+                         "dated-backup folder name per line, "
+                         "human-edited only)")
     sub = ap.add_subparsers(dest="command", required=True)
     run_p = sub.add_parser("run", help="poll for falls and resurrect")
     run_p.add_argument("--poll-interval", type=float,
@@ -1717,6 +1923,8 @@ def main(argv: list[str] | None = None) -> int:
     df_dir = Path(args.df_dir) if args.df_dir else default_df_dir()
     save_dir = (Path(args.save_dir) if args.save_dir else
                 df_dir / "data" / "save")
+    dead_path = (Path(args.dead_saves) if args.dead_saves
+                 else state_dir / DEAD_SAVES_FILENAME)
     ctx = WatchContext(
         state_dir=state_dir,
         save=args.save,
@@ -1730,6 +1938,8 @@ def main(argv: list[str] | None = None) -> int:
         token=_read_token(state_dir),
         df_dir=df_dir,
         save_dir=save_dir,
+        systemctl_user=args.user,
+        denied_saves=frozenset(read_dead_saves(dead_path)),
     )
     if args.command == "run":
         return run_loop(ctx, once=args.once)

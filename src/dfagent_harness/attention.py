@@ -146,20 +146,30 @@ def describe_unit(rec: dict[str, Any],
         elif job.get("type"):
             doing = _JOB_VERBS.get(job["type"],
                                    f"doing {job['type']}")
-        state = _counter_words(rec.get("counters") or {})
-        stress = rec.get("stress") or {}
+        # Per-value coercion (events per-value track): a malformed
+        # counters / stress dict reads as empty, a non-int counter
+        # or stress category reads as absent — one bad value drops
+        # only that citizen's state words, never the snapshot.
+        # Bool is not an int.
+        counters = rec.get("counters")
+        state = _counter_words(
+            counters if isinstance(counters, dict) else {})
+        stress = rec.get("stress")
+        stress = stress if isinstance(stress, dict) else {}
         cat = stress.get("category")
-        if isinstance(cat, int):
+        if isinstance(cat, int) and not isinstance(cat, bool):
             if cat <= 1:
                 state.append("highly stressed")
             elif cat == 2:
                 state.append("stressed")
         wounds = rec.get("wound_count")
-        if isinstance(wounds, int) and wounds > 0:
+        if isinstance(wounds, int) and not isinstance(wounds, bool) \
+                and wounds > 0:
             state.append(f"wounded ({wounds} wound"
                          f"{'s' if wounds != 1 else ''})")
         mood_name = rec.get("mood_name")
-        if mood_name and mood_name != "none":
+        if isinstance(mood_name, str) and mood_name \
+                and mood_name != "none":
             state.append(f"in a {mood_name.lower()} mood")
         text = f"{who} is {loc}"
         if doing:
@@ -186,7 +196,7 @@ def describe_unit(rec: dict[str, Any],
         noun = f"{name}, {noun}"
     text = f"{noun} is {loc}"
     dist = rec.get("dist_nearest_citizen")
-    if isinstance(dist, int):
+    if isinstance(dist, int) and not isinstance(dist, bool):
         text += (f", {dist} tile{'s' if dist != 1 else ''} from "
                  f"the nearest dwarf")
     return text + "."
@@ -377,13 +387,23 @@ def build_attention(state: dict[str, Any],
         })
     # Breaking dwarves (priority 1, LP-stress): a dwarf at
     # breaking point gets no production proposed — the model
-    # must see WHY, not a silent fort. Citizens without a stress
-    # dict carry no classifiable stress (never from a real
-    # collect — units.lua always emits it) and are skipped.
-    from .stress import breaking_dwarf_items
-    items.extend(breaking_dwarf_items(
-        [c for c in (units.get("citizens") or [])
-         if isinstance(c, dict) and isinstance(c.get("stress"), dict)]))
+    # must see WHY, not a silent fort. A citizen classify()
+    # rejects (missing/non-dict stress, non-int level/category)
+    # carries no classifiable stress and is skipped, never
+    # counted — the attention list is advisory and must never
+    # raise out of the snapshot. Same degrade as
+    # stress_guard._breaking_citizens; classify()'s own
+    # fail-loud contract is untouched.
+    from .stress import breaking_dwarf_item
+    for c in (units.get("citizens") or []):
+        if not isinstance(c, dict):
+            continue
+        try:
+            item = breaking_dwarf_item(c)
+        except TypeError:
+            continue
+        if item is not None:
+            items.append(item)
     # Threats (priority 1): hostiles, nearest distance to a citizen.
     for h in units.get("hostiles") or []:
         if not isinstance(h, dict):

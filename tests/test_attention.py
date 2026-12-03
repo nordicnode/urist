@@ -186,6 +186,63 @@ class TestDescribeUnit(unittest.TestCase):
             "kind": "hostile"}, surface_z=175)
         self.assertIn("(HOSTILE)", text)
 
+    def test_describe_unit_malformed_values(self):
+        # Per-value coercion (events per-value track): each bad
+        # value degrades only its own state words, never the
+        # description and never the snapshot. Bool is not an int.
+        base = {
+            "id": 2, "name": "Udil Sodelkosh", "profession": "Miner",
+            "pos": [97, 91, 175], "idle": True,
+            "counters": {"hunger": 25000, "thirst": 12000,
+                         "sleepiness": 10000},
+            "stress": {"category": 4, "level": 0}, "wound_count": 0,
+            "mood_name": "none"}
+        # (label, overrides, words that must NOT appear)
+        cases = [
+            ("counters str", {"counters": "x"}, ("Hungry",)),
+            ("counters None", {"counters": None}, ("Hungry",)),
+            ("hunger str",
+             {"counters": {"hunger": "60000", "thirst": 12000,
+                           "sleepiness": 10000}},
+             ("Hungry",)),
+            ("hunger bool",
+             {"counters": {"hunger": True, "thirst": 12000,
+                           "sleepiness": 10000}},
+             ("Hungry",)),
+            ("stress str", {"stress": "x"}, ("stressed",)),
+            ("stress None", {"stress": None}, ("stressed",)),
+            ("category str 0",
+             {"stress": {"category": "0", "level": 0}},
+             ("Highly stressed",)),
+            ("category bool True",
+             {"stress": {"category": True, "level": 0}},
+             ("Highly stressed",)),
+            ("category float 0",
+             {"stress": {"category": 0.0, "level": 0}},
+             ("Highly stressed",)),
+            ("wound str", {"wound_count": "2"}, ("wounded",)),
+            ("wound bool", {"wound_count": True},
+             ("wounded", "True")),
+            ("mood int", {"mood_name": 5}, ("mood",)),
+        ]
+        for label, overrides, absent in cases:
+            with self.subTest(label=label):
+                rec = dict(base)
+                rec.update(overrides)
+                text = at.describe_unit(rec, surface_z=175)
+                self.assertIsInstance(text, str)
+                for word in absent:
+                    self.assertNotIn(word, text)
+
+    def test_describe_unit_malformed_dist_bool(self):
+        # A True distance is malformed, not 1 tile away.
+        text = at.describe_unit({
+            "id": 7001, "race": "CRUNDLE", "pos": [38, 176, 124],
+            "kind": "wildlife", "dist_nearest_citizen": True},
+            surface_z=175)
+        self.assertNotIn("tiles from the nearest dwarf", text)
+        self.assertNotIn("True", text)
+
 
 class TestBuildAttention(WikiFixtureMixin, unittest.TestCase):
     # Runs against the repo-local fixture dfq.py (see wiki_fixture.py),
@@ -372,6 +429,45 @@ class TestBreakingDwarfItem(unittest.TestCase):
         items = at.build_attention(state, None)
         self.assertFalse([i for i in items
                           if i["kind"] == "breaking_dwarf"])
+
+    def test_malformed_stress_is_skipped_not_raised(self):
+        # Per-value coercion (events per-value track): a citizen
+        # classify() rejects carries no classifiable stress and
+        # is skipped — same degrade as
+        # stress_guard._breaking_citizens. classify()'s own
+        # fail-loud contract is untouched.
+        shapes = [
+            ("stress str", "x"),
+            ("stress None", None),
+            ("category str", {"level": 0, "category": "0"}),
+            ("category bool", {"level": 0, "category": True}),
+            ("category float", {"level": 0, "category": 0.0}),
+            ("level str", {"level": "high", "category": 0}),
+            ("level bool", {"level": True, "category": 0}),
+        ]
+        for label, stress in shapes:
+            with self.subTest(label=label):
+                state = self._state([
+                    {"id": 5073, "name": "Logem",
+                     "pos": [95, 97, 175], "stress": stress},
+                ])
+                items = at.build_attention(state, None)
+                self.assertFalse([i for i in items
+                                  if i["kind"] == "breaking_dwarf"])
+
+    def test_malformed_citizen_does_not_block_genuine_breaking(self):
+        state = self._state([
+            {"id": 5073, "name": "Logem Uzolònul",
+             "pos": [95, 97, 175],
+             "stress": {"level": 99994, "category": 0}},
+            {"id": 5074, "name": "Broken",
+             "pos": [96, 97, 175],
+             "stress": {"level": 0, "category": True}},
+        ])
+        items = at.build_attention(state, None)
+        breaking = [i for i in items if i["kind"] == "breaking_dwarf"]
+        self.assertEqual(len(breaking), 1)
+        self.assertEqual(breaking[0]["unit_id"], 5073)
 
 
 if __name__ == "__main__":

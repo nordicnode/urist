@@ -383,7 +383,9 @@ def _status(state: dict[str, Any]) -> tuple[str, str]:
     # the hardening is the fix: one predicate, one field.)
     wounded = sum(
         1 for c in citizens
-        if (c.get("wound_count") if isinstance(c.get("wound_count"), int)
+        if (c.get("wound_count")
+            if isinstance(c.get("wound_count"), int)
+            and not isinstance(c.get("wound_count"), bool)
             else len(c.get("wounds") or [])) > 0)
     total = (units.get("total_active_units")
              or len(citizens) + len(ghosts) + len(dead) + len(hostiles)
@@ -632,15 +634,32 @@ def _units(state: dict[str, Any]) -> tuple[str, str]:
     # Exception list only: distressed, wounded, or idle with a
     # problem — max 8, compact. The full citizen list is NEVER
     # pushed (it grows linearly with population).
+    # Per-value coercion (events per-value track): a malformed
+    # counters / stress dict reads as empty, a non-int counter or
+    # stress level reads as 0 — one bad value drops only that
+    # citizen from the exceptions list, never the snapshot.
+    # Bool is not an int.
+    def _counter(counters: dict[str, Any], key: str) -> int:
+        value = counters.get(key, 0)
+        return (value if isinstance(value, int)
+                and not isinstance(value, bool) else 0)
+
     exceptions = []
     for c in citizens:
-        counters = c.get("counters") or {}
-        stress = (c.get("stress") or {}).get("level", 0)
+        counters = c.get("counters")
+        if not isinstance(counters, dict):
+            counters = {}
+        stress = c.get("stress")
+        stress = (stress.get("level", 0) if isinstance(stress, dict)
+                  else 0)
+        if not (isinstance(stress, int)
+                and not isinstance(stress, bool)):
+            stress = 0
         wounds = c.get("wounds") or []
         if (stress >= 10000 or wounds
-                or (counters.get("thirst", 0) or 0) >= 15000
-                or (counters.get("hunger", 0) or 0) >= 30000
-                or (counters.get("sleepiness", 0) or 0) >= 40000):
+                or _counter(counters, "thirst") >= 15000
+                or _counter(counters, "hunger") >= 30000
+                or _counter(counters, "sleepiness") >= 40000):
             exceptions.append(c)
     lines = [f"Units: {len(citizens)} citizens."]
     ghost_line = _ghost_line(ghosts)

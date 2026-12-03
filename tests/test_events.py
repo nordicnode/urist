@@ -864,6 +864,328 @@ class TestEventReadersMalformed(unittest.TestCase):
         self.assertEqual(det._prev, {"status": {"paused": False}})
 
 
+class TestDistressPerValueCoercion(unittest.TestCase):
+    """_distress_for per-value coercion: each bad value degrades
+    only its own kind, never the citizen and never the tick.
+    Bool is not an int; a str / float / None counter is not a
+    counter; a non-dict counters / stress reads as empty."""
+
+    def _citizen(self, **overrides):
+        c = {"id": 1, "name": "Udil",
+             "counters": {"hunger": 0, "thirst": 0, "sleepiness": 0},
+             "stress": {"category": 3, "level": 0},
+             "wound_count": 0, "mood_name": "none"}
+        for key, value in overrides.items():
+            if key in ("hunger", "thirst", "sleepiness"):
+                c["counters"][key] = value
+            elif key == "stress_category":
+                c["stress"]["category"] = value
+            elif key == "stress_level":
+                c["stress"]["level"] = value
+            else:
+                c[key] = value
+        return c
+
+    # (label, citizen overrides, expected distress kinds)
+    DISTRESS_SHAPES = [
+        ("counters str", {"counters": "x"}, set()),
+        ("counters list", {"counters": [1]}, set()),
+        ("counters int", {"counters": 5}, set()),
+        ("counters None", {"counters": None}, set()),
+        ("hunger str", {"hunger": "60000"}, set()),
+        ("hunger bool", {"hunger": True}, set()),
+        ("hunger float", {"hunger": 60000.5}, set()),
+        ("hunger NaN", {"hunger": float("nan")}, set()),
+        ("hunger None", {"hunger": None}, set()),
+        ("thirst str", {"thirst": "40000"}, set()),
+        ("thirst bool", {"thirst": True}, set()),
+        ("sleepiness str", {"sleepiness": "70000"}, set()),
+        ("sleepiness bool", {"sleepiness": True}, set()),
+        ("stress str", {"stress": "x"}, set()),
+        ("stress list", {"stress": [0]}, set()),
+        ("stress None", {"stress": None}, set()),
+        ("category str 0", {"stress_category": "0"}, set()),
+        ("category bool True", {"stress_category": True}, set()),
+        ("category bool False", {"stress_category": False}, set()),
+        ("category float 0", {"stress_category": 0.0}, set()),
+        ("category 2", {"stress_category": 2}, set()),
+        ("wound str", {"wound_count": "2"}, set()),
+        ("wound bool", {"wound_count": True}, set()),
+        ("wound float", {"wound_count": 2.5}, set()),
+        ("wound None", {"wound_count": None}, set()),
+        ("mood int", {"mood_name": 5}, set()),
+        # Mixed: one bad value among good ones — the good ones
+        # still read.
+        ("bad hunger, good thirst",
+         {"hunger": "60000", "thirst": 40000}, {"thirsty"}),
+        ("bad thirst, good hunger + wounds",
+         {"thirst": True, "hunger": 51000, "wound_count": 2},
+         {"starving", "wounded"}),
+        ("bad category, good hunger",
+         {"stress_category": "0", "hunger": 71000}, {"starving"}),
+        ("bad counters, good wounds",
+         {"counters": "x", "wound_count": 1}, {"wounded"}),
+        ("bad stress, good hunger",
+         {"stress": "x", "hunger": 51000}, {"starving"}),
+    ]
+
+    def test_distress_malformed_table(self):
+        for label, overrides, expected in self.DISTRESS_SHAPES:
+            with self.subTest(label=label):
+                self.assertEqual(
+                    set(ev._distress_for(self._citizen(**overrides))),
+                    expected)
+
+    def test_distress_happy_path_exact(self):
+        # The coercion must not change well-formed input: pin the
+        # kinds, severities, and the wound detail.
+        kinds = ev._distress_for(self._citizen(
+            hunger=51000, thirst=31000, sleepiness=61000,
+            stress_category=0, stress_level=60000, wound_count=2))
+        self.assertEqual(sorted(kinds),
+                         ["exhausted", "starving", "tantrum_risk",
+                          "thirsty", "wounded"])
+        self.assertEqual(kinds["starving"]["severity"], "warning")
+        self.assertEqual(kinds["wounded"]["detail"], "2 wound(s)")
+        self.assertEqual(kinds["tantrum_risk"]["detail"],
+                         "stress level 60000 "
+                         "(category 0, most stressed)")
+
+    def test_malformed_distress_never_raises_through_detect(self):
+        # One bad value among good citizens: the good citizen's
+        # distress still fires, the bad one degrades silently.
+        det = ev.DiffDetector()
+        det.detect(load_base())
+        s2 = copy.deepcopy(load_base())
+        s2["units"]["citizens"][0]["counters"]["hunger"] = "60000"
+        s2["units"]["citizens"][1]["counters"]["hunger"] = 51000
+        found = det.detect(s2)
+        distress = by_type(found, "dwarf_distress")
+        self.assertEqual(len(distress), 1)
+        self.assertEqual(distress[0]["data"]["unit_id"], 15197)
+        self.assertEqual(distress[0]["data"]["kind"], "starving")
+
+    def test_malformed_wound_count_no_flip_flop(self):
+        # A malformed wound count reads as 0 at baseline AND at
+        # diff time, so the stored count cannot flip-flop when the
+        # shape alternates between ticks.
+        det = ev.DiffDetector()
+        s1 = copy.deepcopy(load_base())
+        s1["units"]["citizens"][0]["wound_count"] = "3"
+        det.detect(s1)
+        s2 = copy.deepcopy(s1)
+        s2["units"]["citizens"][0]["wound_count"] = 3
+        found = det.detect(s2)
+        distress = by_type(found, "dwarf_distress")
+        self.assertEqual(len(distress), 1)
+        self.assertEqual(distress[0]["data"]["kind"], "wounded")
+        # Back to the malformed shape: reads as 0 again, clears
+        # without an event.
+        self.assertEqual(det.detect(copy.deepcopy(s1)), [])
+
+
+class TestStockLevelsPerValueCoercion(unittest.TestCase):
+    """_stock_levels / _diff_stocks per-value coercion: a malformed
+    stock reads as "unknown" — never an invented shortage, never a
+    false all-clear — and the diff skips that kind only, keeping
+    the last known-good level."""
+
+    # (label, stocks, items, expected levels)
+    STOCK_SHAPES = [
+        ("drink str", {"drink_units": "19", "food_units": 30,
+                       "edible_raw_units": 30}, None,
+         {"drink": "unknown", "food": "ok"}),
+        ("drink bool", {"drink_units": True, "food_units": 30,
+                        "edible_raw_units": 30}, None,
+         {"drink": "unknown", "food": "ok"}),
+        ("drink float", {"drink_units": 19.5, "food_units": 30,
+                         "edible_raw_units": 30}, None,
+         {"drink": "unknown", "food": "ok"}),
+        ("drink None", {"drink_units": None, "food_units": 30,
+                        "edible_raw_units": 30}, None,
+         {"drink": "unknown", "food": "ok"}),
+        ("drink missing", {"food_units": 30,
+                           "edible_raw_units": 30}, None,
+         {"drink": "unknown", "food": "ok"}),
+        ("drink warning", {"drink_units": 19, "food_units": 30,
+                           "edible_raw_units": 30}, None,
+         {"drink": "warning", "food": "ok"}),
+        ("drink critical", {"drink_units": 4, "food_units": 30,
+                            "edible_raw_units": 30}, None,
+         {"drink": "critical", "food": "ok"}),
+        ("drink ok", {"drink_units": 30, "food_units": 30,
+                      "edible_raw_units": 30}, None,
+         {"drink": "ok", "food": "ok"}),
+        ("food raw str + legacy str",
+         {"drink_units": 30, "edible_raw_units": "2",
+          "food_units": "300"}, None,
+         {"drink": "ok", "food": "unknown"}),
+        ("food raw bool + legacy bool",
+         {"drink_units": 30, "edible_raw_units": True,
+          "food_units": True}, None,
+         {"drink": "ok", "food": "unknown"}),
+        ("food raw float + legacy float",
+         {"drink_units": 30, "edible_raw_units": 2.5,
+          "food_units": 300.5}, None,
+         {"drink": "ok", "food": "unknown"}),
+        ("food keys missing",
+         {"drink_units": 30}, None,
+         {"drink": "ok", "food": "unknown"}),
+        ("food raw critical",
+         {"drink_units": 30, "edible_raw_units": 2,
+          "food_units": 300}, None,
+         {"drink": "ok", "food": "critical"}),
+        # A malformed NEW key falls back to the legacy total (the
+        # documented eat_now_units behaviour): the fallback is a
+        # value, not a coercion failure.
+        ("food raw str + legacy valid",
+         {"drink_units": 30, "edible_raw_units": "2",
+          "food_units": 300}, None,
+         {"drink": "ok", "food": "ok"}),
+        ("food raw bool + legacy warning",
+         {"drink_units": 30, "edible_raw_units": True,
+          "food_units": 10}, None,
+         {"drink": "ok", "food": "warning"}),
+        # Mixed: one bad kind, the other still levels.
+        ("bad drink, critical food",
+         {"drink_units": "4", "edible_raw_units": 2,
+          "food_units": 300}, None,
+         {"drink": "unknown", "food": "critical"}),
+        ("bad food, warning drink",
+         {"drink_units": 19, "edible_raw_units": "2",
+          "food_units": "300"}, None,
+         {"drink": "warning", "food": "unknown"}),
+    ]
+
+    def test_stock_levels_malformed_table(self):
+        for label, stocks, items, expected in self.STOCK_SHAPES:
+            with self.subTest(label=label):
+                self.assertEqual(
+                    ev.DiffDetector._stock_levels(stocks, items),
+                    expected)
+
+    def test_malformed_drink_no_false_alarm_state_survives(self):
+        det = ev.DiffDetector()
+        det.detect(load_base())  # drink 39 / food 38: ok
+        s2 = copy.deepcopy(load_base())
+        s2["stocks"]["drink_units"] = "4"
+        self.assertEqual(det.detect(s2), [])
+        # The last known-good level survived the malformed tick:
+        # a good critical reading still fires, with the coerced
+        # units (never the raw malformed value) in the event.
+        s3 = copy.deepcopy(s2)
+        s3["stocks"]["drink_units"] = 4
+        found = det.detect(s3)
+        low = by_type(found, "stock_low")
+        self.assertEqual(len(low), 1)
+        self.assertEqual(low[0]["data"],
+                         {"kind": "drink", "units": 4, "threshold": 20})
+        self.assertEqual(low[0]["severity"], "critical")
+
+    def test_malformed_food_no_false_critical(self):
+        # The old code turned an uncoercible food reading into 0
+        # — an invented critical shortage. Now it is unknown.
+        det = ev.DiffDetector()
+        det.detect(load_base())
+        s2 = copy.deepcopy(load_base())
+        s2["stocks"]["edible_raw_units"] = "2"
+        s2["stocks"]["food_units"] = "300"
+        self.assertEqual(det.detect(s2), [])
+        s3 = copy.deepcopy(s2)
+        s3["stocks"]["edible_raw_units"] = 2
+        s3["stocks"]["food_units"] = 300
+        found = det.detect(s3)
+        low = by_type(found, "stock_low")
+        self.assertEqual(len(low), 1)
+        self.assertEqual(low[0]["data"]["kind"], "food")
+        self.assertEqual(low[0]["data"]["units"], 2)
+        self.assertEqual(low[0]["severity"], "critical")
+
+    def test_malformed_drink_does_not_block_food(self):
+        det = ev.DiffDetector()
+        det.detect(load_base())
+        s2 = copy.deepcopy(load_base())
+        s2["stocks"]["drink_units"] = "4"
+        s2["stocks"]["edible_raw_units"] = 2
+        found = det.detect(s2)
+        low = by_type(found, "stock_low")
+        self.assertEqual([e["data"]["kind"] for e in low], ["food"])
+
+    def test_unknown_baseline_still_fires_on_good_reading(self):
+        det = ev.DiffDetector()
+        s1 = copy.deepcopy(load_base())
+        s1["stocks"]["drink_units"] = "39"
+        self.assertEqual(det.detect(s1), [])
+        self.assertEqual(det._stock_state["drink"], "unknown")
+        s2 = copy.deepcopy(s1)
+        s2["stocks"]["drink_units"] = 4
+        found = det.detect(s2)
+        low = by_type(found, "stock_low")
+        self.assertEqual(len(low), 1)
+        self.assertEqual(low[0]["severity"], "critical")
+
+
+class TestNeighbourValueCoercion(unittest.TestCase):
+    """Neighbouring readers, same pattern: a bool is not an int
+    wherever a value is trusted as one after its section passed
+    the guard."""
+
+    def test_wildlife_dist_bool_is_not_close(self):
+        det = ev.DiffDetector()
+        state = copy.deepcopy(load_base())
+        state["units"]["wildlife"] = [{
+            "id": 9001, "name": "Wolf", "race": "WOLF",
+            "kind": "wildlife", "role": None, "pos": [1, 2, 3],
+            "dist_nearest_citizen": True}]
+        found = det.detect(state)
+        arrival = by_type(found, "new_arrival")
+        self.assertEqual(len(arrival), 1)
+        self.assertEqual(arrival[0]["severity"], "info")
+        self.assertNotIn("dist_nearest_citizen", arrival[0]["data"])
+
+    def test_wildlife_dist_int_and_str(self):
+        for dist, severity, carried in (
+                (10, "warning", True), ("5", "info", False),
+                (None, "info", False)):
+            with self.subTest(dist=dist):
+                det = ev.DiffDetector()
+                state = copy.deepcopy(load_base())
+                state["units"]["wildlife"] = [{
+                    "id": 9001, "name": "Wolf", "race": "WOLF",
+                    "kind": "wildlife", "role": None, "pos": [1, 2, 3],
+                    "dist_nearest_citizen": dist}]
+                found = det.detect(state)
+                arrival = by_type(found, "new_arrival")
+                self.assertEqual(len(arrival), 1)
+                self.assertEqual(arrival[0]["severity"], severity)
+                self.assertEqual(
+                    "dist_nearest_citizen" in arrival[0]["data"],
+                    carried)
+
+    def test_caravan_bool_id_skipped_int_id_fires(self):
+        for cid, expected in ((True, []), (5, ["caravan"])):
+            with self.subTest(caravan_id=cid):
+                det = ev.DiffDetector()
+                s1 = copy.deepcopy(load_base())
+                s1["caravans"] = {"list": []}
+                det.detect(s1)
+                s2 = copy.deepcopy(s1)
+                s2["caravans"] = {"list": [{
+                    "id": cid, "state": "at_depot",
+                    "summary": "Traders at the depot"}]}
+                self.assertEqual(types(det.detect(s2)), expected)
+
+    def test_watcher_death_bool_uid_not_resolved(self):
+        # A True uid is not unit 1: the resolver must not run.
+        resolved = ev.watcher_record_to_event(
+            {"kind": "UNIT_DEATH", "unit_id": True,
+             "tick": 1, "year": 306},
+            resolve_unit=lambda uid: {"name": "Udil", "citizen": True,
+                                      "race": "DWARF", "pos": [1, 2, 3]})
+        self.assertNotIn("name", resolved["data"])
+        self.assertEqual(resolved["data"]["unit_id"], True)
+
+
 class TestDiffDetectorJobAccounting(unittest.TestCase):
     """M7: the detector tallies job appearances / disappearances
     at diff time, and a vanishing is a vanishing — never a

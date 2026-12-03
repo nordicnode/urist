@@ -314,18 +314,39 @@ def _report_key(entry: dict[str, Any]) -> str:
                          entry.get("text"))
 
 
+def _coerced_int(value: Any, default: Any = 0) -> Any:
+    """A Lua-collect int, or ``default`` when the value is not a real
+    int. Bool is not an int (``True`` is not a hunger of 1), and
+    neither are str / float / None — a malformed value degrades to
+    the default, never raises, never poisons a neighbouring value.
+    ``type(...) is int`` (not ``isinstance``) is what excludes bool:
+    ``isinstance(True, int)`` is True."""
+    return value if type(value) is int else default
+
+
 def _distress_for(citizen: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Active distress kinds for one citizen.
 
     Returns ``{kind: {"severity": ..., "detail": ...}}``. Edge-triggered
     by the detector: a kind fires when it appears or its severity
     rises, and re-arms when it clears.
+
+    Per-value coercion: every value read here is coerced on its
+    own, so one malformed value degrades only its own kind, never
+    the whole citizen and never the tick. A non-dict ``counters`` /
+    ``stress`` reads as empty; a non-int counter / wound count
+    reads as 0 (that kind does not fire — a malformed reading must
+    not invent distress); a non-int stress category fires no
+    stress kind (``True`` is not category 1, ``"0"`` is not
+    category 0).
     """
     out: dict[str, dict[str, Any]] = {}
-    counters = citizen.get("counters") or {}
-    hunger = counters.get("hunger") or 0
-    thirst = counters.get("thirst") or 0
-    sleepiness = counters.get("sleepiness") or 0
+    counters = citizen.get("counters")
+    if not isinstance(counters, dict):
+        counters = {}
+    hunger = _coerced_int(counters.get("hunger"))
+    thirst = _coerced_int(counters.get("thirst"))
+    sleepiness = _coerced_int(counters.get("sleepiness"))
     if hunger >= STARVING_CRITICAL:
         out["starving"] = {"severity": "critical",
                            "detail": f"hunger timer {hunger} "
@@ -346,19 +367,21 @@ def _distress_for(citizen: dict[str, Any]) -> dict[str, dict[str, Any]]:
         out["exhausted"] = {"severity": "warning",
                             "detail": f"sleepiness timer {sleepiness} "
                             f"(sleep trigger ~{SLEEP_TRIGGER})"}
-    stress = citizen.get("stress") or {}
+    stress = citizen.get("stress")
+    if not isinstance(stress, dict):
+        stress = {}
     category = stress.get("category")
-    if category == 0:
+    if type(category) is int and category == 0:
         out["tantrum_risk"] = {
             "severity": "warning",
             "detail": f"stress level {stress.get('level')} "
             "(category 0, most stressed)"}
-    elif category == 1:
+    elif type(category) is int and category == 1:
         out["unhappy"] = {
             "severity": "warning",
             "detail": f"stress level {stress.get('level')} "
             "(category 1)"}
-    wounds = citizen.get("wound_count") or 0
+    wounds = _coerced_int(citizen.get("wound_count"))
     if wounds > 0:
         out["wounded"] = {"severity": "warning",
                           "detail": f"{wounds} wound(s)"}
@@ -700,6 +723,11 @@ class DiffDetector:
         # Report keys already emitted (announcements + combat reports).
         self._seen_reports: set[str] = set()
         # Stock level state: "ok" | "warning" | "critical" per kind.
+        # "unknown" is transient: a malformed reading at baseline
+        # (see _stock_levels) — the next good reading diffs against
+        # it like any other previous level, and _diff_stocks never
+        # stores it (an unknown kind keeps its last known-good
+        # level).
         self._stock_state: dict[str, str] = {"drink": "ok", "food": "ok"}
         # Mandate keys already emitted.
         self._seen_mandates: set[str] = set()
@@ -1177,7 +1205,7 @@ class DiffDetector:
             if kinds:
                 self._distress[uid] = {k: v["severity"]
                                        for k, v in kinds.items()}
-            self._wounds[uid] = c.get("wound_count") or 0
+            self._wounds[uid] = _coerced_int(c.get("wound_count"))
 
     def _baseline_stocks(self, state: dict[str, Any]) -> None:
         stocks = state.get("stocks")
@@ -1209,7 +1237,9 @@ class DiffDetector:
             return "warning"
         if kind == "wildlife":
             dist = rec.get("dist_nearest_citizen")
-            if isinstance(dist, int) and dist <= 15:
+            # Bool is not an int: a True distance is malformed,
+            # not 1 tile away.
+            if type(dist) is int and dist <= 15:
                 return "warning"
             return "info"
         return "info"  # livestock: a birth, good news
@@ -1226,7 +1256,7 @@ class DiffDetector:
             "at_baseline": at_baseline,
         }
         dist = rec.get("dist_nearest_citizen")
-        if isinstance(dist, int):
+        if type(dist) is int:
             data["dist_nearest_citizen"] = dist
         event = make_event(
             "new_arrival", self._arrival_severity(rec), data,
@@ -1281,8 +1311,7 @@ class DiffDetector:
                 return {}
             out = {}
             for car in lst:
-                if isinstance(car, dict) and isinstance(car.get("id"),
-                                                        int):
+                if isinstance(car, dict) and type(car.get("id")) is int:
                     out[car["id"]] = car
             return out
 
@@ -1374,7 +1403,7 @@ class DiffDetector:
             active = self._distress.setdefault(uid, {})
             for kind, info in kinds.items():
                 prev_sev = active.get(kind)
-                wounds_now = c.get("wound_count") or 0
+                wounds_now = _coerced_int(c.get("wound_count"))
                 wounds_changed = (
                     kind == "wounded"
                     and self._wounds.get(uid) != wounds_now)
@@ -1394,7 +1423,7 @@ class DiffDetector:
                 active[kind] = info["severity"]
             for kind in [k for k in active if k not in kinds]:
                 del active[kind]
-            self._wounds[uid] = c.get("wound_count") or 0
+            self._wounds[uid] = _coerced_int(c.get("wound_count"))
         for uid in [u for u in self._distress if u not in cc]:
             del self._distress[uid]
         return events
@@ -1603,15 +1632,31 @@ class DiffDetector:
         # callers without it get edible_raw alone, and a collect
         # predating edible_raw falls back to food_units (see
         # materials.eat_now_units).
+        #
+        # Per-value coercion: a stock whose units cannot be coerced
+        # to a real int (str / float / bool / None — bool is not an
+        # int, and the old ``or 0`` default turned a malformed food
+        # reading into an invented critical shortage) reads as
+        # "unknown", not "ok" and not "critical". _diff_stocks skips
+        # an unknown kind entirely — no event, no state update — so
+        # the last known-good level survives until a good reading
+        # arrives, and the neighbouring kind still updates.
         from .materials import eat_now_units
-        drink = stocks.get("drink_units") or 0
+        drink = stocks.get("drink_units")
+        drink = drink if type(drink) is int else None
         food = eat_now_units(stocks, items)
-        food = food if isinstance(food, int) else 0
+        food = food if type(food) is int else None
+
+        def _level(units: Optional[int], warn: int,
+                   crit: int) -> str:
+            if units is None:
+                return "unknown"
+            return ("critical" if units <= crit
+                    else "warning" if units <= warn else "ok")
+
         return {
-            "drink": ("critical" if drink <= DRINK_LOW_CRITICAL
-                      else "warning" if drink <= DRINK_LOW_WARN else "ok"),
-            "food": ("critical" if food <= FOOD_LOW_CRITICAL
-                     else "warning" if food <= FOOD_LOW_WARN else "ok"),
+            "drink": _level(drink, DRINK_LOW_WARN, DRINK_LOW_CRITICAL),
+            "food": _level(food, FOOD_LOW_WARN, FOOD_LOW_CRITICAL),
         }
 
     def _diff_stocks(self, state, tick, year):
@@ -1622,10 +1667,18 @@ class DiffDetector:
         from .materials import eat_now_units
         levels = self._stock_levels(stocks, state.get("items"))
         for kind, level in levels.items():
+            if level == "unknown":
+                # Malformed reading for this kind only: keep the
+                # last known-good level (do not invent a shortage
+                # and do not clear a real one); the other kind
+                # still diffs below.
+                continue
             prev_level = self._stock_state.get(kind, "ok")
             if level != "ok" and level != prev_level:
                 if kind == "drink":
-                    units = stocks.get("drink_units")
+                    # Coerced, not raw: level != "unknown" means
+                    # the coercion in _stock_levels succeeded.
+                    units = _coerced_int(stocks.get("drink_units"))
                 else:
                     # VG-17: the event carries the eat-now number,
                     # matching the level above.
@@ -1840,7 +1893,7 @@ def watcher_record_to_event(
     if kind == "UNIT_DEATH":
         uid = record.get("unit_id")
         data: dict[str, Any] = {"unit_id": uid}
-        if resolve_unit is not None and isinstance(uid, int):
+        if resolve_unit is not None and type(uid) is int:
             resolved = resolve_unit(uid)
             if resolved:
                 data.update({"name": resolved.get("name"),

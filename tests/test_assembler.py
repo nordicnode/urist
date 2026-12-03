@@ -111,6 +111,98 @@ class TestAssemble(unittest.TestCase):
         self.assertIn("Erushtathtat", snap["text"])
         self.assertIn("125-06-02", snap["text"])
 
+    def test_assemble_malformed_distress_stock_table(self):
+        # Per-value coercion (events per-value track): the
+        # snapshot assembles against every malformed distress /
+        # stock value the events readers coerce — one bad value
+        # degrades only its own reading, never the snapshot.
+        # Bool is not an int.
+        def _mutate(state, shape):
+            c0 = state["units"]["citizens"][0]
+            kind, value = shape
+            if kind == "counters":
+                c0["counters"] = value
+            elif kind in ("hunger", "thirst", "sleepiness"):
+                c0["counters"][kind] = value
+            elif kind == "stress":
+                c0["stress"] = value
+            elif kind in ("category", "level"):
+                c0["stress"][kind] = value
+            elif kind == "wound_count":
+                c0["wound_count"] = value
+            elif kind == "mood_name":
+                c0["mood_name"] = value
+            elif kind == "drink_units":
+                state["stocks"]["drink_units"] = value
+            elif kind == "food_keys":
+                state["stocks"]["edible_raw_units"] = value[0]
+                state["stocks"]["food_units"] = value[1]
+            else:  # pragma: no cover - table typo guard
+                raise AssertionError(kind)
+
+        shapes = [
+            ("counters str", ("counters", "x")),
+            ("counters None", ("counters", None)),
+            ("hunger str", ("hunger", "60000")),
+            ("hunger bool", ("hunger", True)),
+            ("hunger float", ("hunger", 60000.5)),
+            ("stress str", ("stress", "x")),
+            ("stress None", ("stress", None)),
+            ("category str", ("category", "0")),
+            ("category bool", ("category", True)),
+            ("category float", ("category", 0.0)),
+            ("level str", ("level", "high")),
+            ("level bool", ("level", True)),
+            ("wound str", ("wound_count", "2")),
+            ("wound bool", ("wound_count", True)),
+            ("wound float", ("wound_count", 2.5)),
+            ("mood int", ("mood_name", 5)),
+            ("drink str", ("drink_units", "4")),
+            ("drink bool", ("drink_units", True)),
+            ("drink None", ("drink_units", None)),
+            ("food keys str", ("food_keys", ("2", "300"))),
+        ]
+        sections = ("header", "attention", "goals", "status",
+                    "stocks", "units", "entities", "buildings",
+                    "jobs", "stuck", "reports", "areas", "events",
+                    "history", "placement", "trade", "military",
+                    "levers")
+        for label, shape in shapes:
+            with self.subTest(label=label):
+                state = _state()
+                _mutate(state, shape)
+                snap = assemble(state, store=self.store,
+                                detector=_Detector())
+                for name in sections:
+                    self.assertIn(name, snap["sections"], name)
+                self.assertGreater(snap["tokens"], 0)
+
+    def test_assemble_all_malformed_at_once_genuine_still_reads(self):
+        # Every malformed value at once, plus genuine distress
+        # on good citizens: the snapshot still assembles, and
+        # the genuine readings still land — the starving dwarf
+        # in the Units exceptions list, the breaking dwarf in
+        # attention.
+        state = _state()
+        citizens = state["units"]["citizens"]
+        citizens[0]["counters"] = "x"
+        citizens[1]["counters"]["hunger"] = "60000"
+        citizens[2]["stress"] = "x"
+        citizens[3]["stress"]["category"] = True
+        citizens[4]["wound_count"] = "2"
+        citizens[5]["mood_name"] = 5
+        citizens[6]["counters"]["hunger"] = 51000
+        citizens[7]["stress"] = {"level": 99994, "category": 0}
+        state["stocks"]["drink_units"] = "4"
+        state["stocks"]["edible_raw_units"] = "2"
+        state["stocks"]["food_units"] = "300"
+        snap = assemble(state, store=self.store,
+                        detector=_Detector())
+        self.assertIn("Exceptions (distressed / wounded / needy)",
+                      snap["sections"]["units"])
+        self.assertIn("breaking point",
+                      snap["sections"]["attention"])
+
     def test_military_section_renders_quiet_fort(self):
         # R2-10 wiring: the Military section is in the snapshot.
         # Readiness is unknown until phase 2, so the first line

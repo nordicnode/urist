@@ -2121,10 +2121,13 @@ def detect_loop_patterns(
 
 # Per-action guidance for a loop-pattern line: what the
 # re-designation cannot fix, and the correct thing, in the
-# model's own terms. The gather diagnostic (gather_box_diag)
-# is journal-only, not in the snapshot, so the line does not
-# point the model at it — a different area, or waiting, is
-# the advice the snapshot can support.
+# model's own terms. For designate_gather the snapshot can
+# now name a concrete alternative: the daemon's cached
+# derived box (the richest unmarked brewable shrubs — see
+# _loop_pattern_line's gather_box), so "a different area"
+# is a coordinate, not a guess. The other actions keep the
+# generic advice — there is no derived alternative for
+# them.
 _LOOP_PATTERN_GUIDANCE = {
     "designate_gather": ("The shrubs there are already marked — "
                          "re-designating the same area adds no new "
@@ -2141,12 +2144,26 @@ _LOOP_PATTERN_GUIDANCE = {
 }
 
 
-def _loop_pattern_line(pattern: dict[str, Any]) -> str:
+def _loop_pattern_line(pattern: dict[str, Any],
+                         gather_box: Any = None) -> str:
     """One LOOP line for one detected pattern: what (the repeated
     designation + count), why (the area is already marked — a
     re-mark adds nothing), and the correct thing (a different
     area, or wait). A malformed pattern renders as "" (skipped
-    by _history), never a raise."""
+    by _history), never a raise.
+
+    ``gather_box`` is the daemon's cached derived gather box
+    (the previous tick's _derive_gather_box — the richest
+    unmarked brewable shrubs). For a designate_gather pattern
+    it names the concrete alternative area, so the model has
+    coordinates to use instead of re-marking the same box
+    while claiming "a new area" (live S2 decisions 505/507/
+    508/510). It renders only when it is a well-formed 6-int
+    box DIFFERENT from the looped box: None (no derivation
+    yet, or no unmarked brewable shrubs), malformed, or equal
+    to the looped box renders the generic guidance with no
+    alternative — never a stale box, never a guess. Other
+    actions never get a gather alternative."""
     action = pattern.get("action")
     box = pattern.get("box")
     count = pattern.get("count")
@@ -2167,8 +2184,18 @@ def _loop_pattern_line(pattern: dict[str, Any]) -> str:
         "adds no new work. Try a different area, or wait for "
         "the current jobs.")
     box_text = "[" + ", ".join(str(v) for v in box) + "]"
-    return (f"  LOOP: {action} {box_text} has been designated "
+    line = (f"  LOOP: {action} {box_text} has been designated "
             f"{count} times{since}. {guidance}")
+    if action == "designate_gather" and isinstance(
+            gather_box, (list, tuple)) and len(gather_box) == 6 \
+            and all(isinstance(v, int)
+                    and not isinstance(v, bool)
+                    for v in gather_box) \
+            and list(gather_box) != box:
+        alt_text = "[" + ", ".join(str(v) for v in gather_box) + "]"
+        line += (f" Try {alt_text} instead — the richest "
+                 f"unmarked brewable shrubs are there.")
+    return line
 
 
 #: Designate action -> the DF job type it spawns (jobs.lua
@@ -2253,7 +2280,8 @@ def _futile_loop_patterns(
 
 
 def _history(decisions: Optional[list[dict[str, Any]]],
-             patterns: Optional[list[dict[str, Any]]] = None
+             patterns: Optional[list[dict[str, Any]]] = None,
+             gather_box: Any = None
              ) -> tuple[str, str]:
     rows = ([d for d in decisions if isinstance(d, dict)]
             if decisions else [])
@@ -2276,7 +2304,7 @@ def _history(decisions: Optional[list[dict[str, Any]]],
     if patterns:
         for pattern in patterns:
             if isinstance(pattern, dict):
-                line = _loop_pattern_line(pattern)
+                line = _loop_pattern_line(pattern, gather_box)
                 if line:
                     lines.append(line)
     return "\n".join(lines), \
@@ -2633,6 +2661,7 @@ def assemble(state: dict[str, Any],
              blocked: Optional[list[dict[str, Any]]] = None,
              stuck: Optional[list[dict[str, Any]]] = None,
              patterns: Optional[list[dict[str, Any]]] = None,
+             gather_box: Optional[Any] = None,
              suppressed: Optional[list[dict[str, Any]]] = None,
              live: bool = False,
              accountant: Optional[TokenAccountant] = None,
@@ -2688,6 +2717,14 @@ def assemble(state: dict[str, Any],
     nothing — a count alone cannot tell a loop from
     production, and the Stuck section's stale bar
     (STUCK_AFTER_TICKS) is the bar here too.
+    ``gather_box`` is the daemon's cached derived gather box
+    (daemon._gather_box, the previous tick's
+    _derive_gather_box — the snapshot is assembled before
+    planner.tick runs, the same convention as dig_site): the
+    LOOP line for a designate_gather pattern names it as the
+    concrete alternative area. None (no derivation yet, or no
+    unmarked brewable shrubs) renders the line without an
+    alternative, never a guessed box.
     ``suppressed`` is the daemon's suppression registry
     (daemon.suppressed_jobs_snapshot, part (b) v1, same
     previous-tick convention): the Stuck jobs section gains a
@@ -2759,7 +2796,8 @@ def assemble(state: dict[str, Any],
     # the live jobs + ages from this same collect before they
     # reach History — a draining queue renders no line.
     history_text, history_short = _history(
-        decisions, _futile_loop_patterns(patterns, state, ages))
+        decisions, _futile_loop_patterns(patterns, state, ages),
+        gather_box)
     # Placement (verified free + reachable sites, compact): a few
     # named options per kind with what makes each one good — not a
     # dump of every free tile. The full detail lives behind

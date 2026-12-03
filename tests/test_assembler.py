@@ -2376,11 +2376,13 @@ class TestLoopPatternFutility(unittest.TestCase):
                  "kwargs": {"box": list(self.BOX)}, "ok": 1}
                 for i in range(28, -1, -1)]
 
-    def _history(self, state, patterns, store="default"):
+    def _history(self, state, patterns, store="default",
+                 gather_box=None):
         snap = assemble(
             state,
             store=self.store if store == "default" else store,
-            decisions=[], patterns=patterns)
+            decisions=[], patterns=patterns,
+            gather_box=gather_box)
         return snap["sections"]["history"]
 
     def _patterns_29(self):
@@ -2418,6 +2420,91 @@ class TestLoopPatternFutility(unittest.TestCase):
             "the same area adds no new plants. Gather in a "
             "different area, or wait for the current jobs.",
             history)
+
+    def test_stale_gather_loop_names_derived_box(self):
+        # Gather-box guidance (live S2 shape): the same 29
+        # repeats with stale jobs, and the daemon's derived
+        # box available — the LOOP line names it as the
+        # concrete alternative. The box is the live latest
+        # derivation (journal gather_box_diag id 1002:
+        # 11x11 at (171, 127), disjoint from the model's
+        # 55x55 [70, 70, 65, 125, 125, 65]).
+        state = _state(jobs={"list": self._jobs(311, 55905),
+                             "manager_orders": []})
+        history = self._history(
+            state, self._patterns_29(),
+            gather_box=(171, 127, 65, 181, 137, 65))
+        self.assertIn(
+            "LOOP: designate_gather [70, 70, 65, 125, 125, 65] "
+            "has been designated 29 times since tick 1000. The "
+            "shrubs there are already marked — re-designating "
+            "the same area adds no new plants. Gather in a "
+            "different area, or wait for the current jobs. "
+            "Try [171, 127, 65, 181, 137, 65] instead — the "
+            "richest unmarked brewable shrubs are there.",
+            history)
+
+    def test_no_derived_box_renders_no_alternative(self):
+        # No derivation yet, or no unmarked brewable shrubs:
+        # the LOOP line renders with the generic guidance and
+        # no alternative box — never a guessed one.
+        state = _state(jobs={"list": self._jobs(311, 55905),
+                             "manager_orders": []})
+        history = self._history(state, self._patterns_29(),
+                                gather_box=None)
+        self.assertIn("LOOP: designate_gather", history)
+        self.assertNotIn("Try [", history)
+
+    def test_derived_box_equal_to_looped_box_renders_no_alternative(
+            self):
+        # The derived box IS the looped box: suggesting it
+        # would send the model back to the same area, so no
+        # alternative renders.
+        state = _state(jobs={"list": self._jobs(311, 55905),
+                             "manager_orders": []})
+        history = self._history(
+            state, self._patterns_29(),
+            gather_box=[70, 70, 65, 125, 125, 65])
+        self.assertIn("LOOP: designate_gather", history)
+        self.assertNotIn("Try [", history)
+
+    def test_malformed_gather_box_renders_no_alternative(self):
+        # Malformed-input rule: a bad cached box degrades to
+        # the generic guidance, never a raise and never a
+        # half-rendered alternative. _history renders the
+        # pattern lines directly (no Store diffing — repeat
+        # assemble calls on one Store render later sections
+        # "unchanged", which would mask the line under test).
+        patterns = self._patterns_29()
+        for bad in ([1, 2, 3],
+                    [70, 70, "65", 125, 125, 65],
+                    [70, 70, True, 125, 125, 65],
+                    [70, 70, 65, 125, 125],
+                    "not a box",
+                    42,
+                    (171, 127, 65, 181, 137)):
+            history, _ = assembler._history(
+                [], patterns, gather_box=bad)
+            self.assertIn("LOOP: designate_gather", history)
+            self.assertNotIn("Try [", history)
+
+    def test_chop_pattern_gets_no_gather_alternative(self):
+        # The derived box is a gather box: a chop loop gets
+        # the chop guidance and no gather coordinates.
+        rows = [{"id": i, "tick": 100 * i,
+                 "action": "designate_chop",
+                 "kwargs": {"box": [70, 70, 65, 80, 80, 65]},
+                 "ok": 1} for i in range(3, 0, -1)]
+        patterns = assembler.detect_loop_patterns(rows)
+        self.assertEqual(len(patterns), 1)
+        state = _state(jobs={"list": self._jobs(10, 55905,
+                                                "FellTree"),
+                             "manager_orders": []})
+        history = self._history(
+            state, patterns,
+            gather_box=(171, 127, 65, 181, 137, 65))
+        self.assertIn("LOOP: designate_chop", history)
+        self.assertNotIn("Try [", history)
 
     def test_stale_bar_boundary(self):
         # Oldest age exactly STUCK_AFTER_TICKS is not stale

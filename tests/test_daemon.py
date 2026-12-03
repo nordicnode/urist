@@ -1007,7 +1007,8 @@ class SuspendedConstructionReachableTests(unittest.TestCase):
                 set())
             self._close(daemon)
 
-    def _drive_tick(self, daemon, state, probe_result):
+    def _drive_tick(self, daemon, state, probe_result,
+                    gather_box=None):
         """One full _planner_tick on dwarfmode/Default with the
         planner stubbed to capture its kwargs (mirrors
         MenuStallTests._drive_map_tick, with a state argument)."""
@@ -1029,7 +1030,7 @@ class SuspendedConstructionReachableTests(unittest.TestCase):
         daemon._manager_present = lambda: True
         daemon._derive_sites = lambda state: []
         daemon._derive_dig_site = lambda state: None
-        daemon._derive_gather_box = lambda state: None
+        daemon._derive_gather_box = lambda state: gather_box
         daemon._diagnose_suspended_jobs = \
             lambda state, recent_events=None: None
         daemon._sweep_traps = lambda state: None
@@ -1079,6 +1080,42 @@ class SuspendedConstructionReachableTests(unittest.TestCase):
                 {"ok": True, "reachable": False})
             self.assertEqual(captured.get("suspended_reachable"),
                              set())
+            self._close(daemon)
+
+    def test_planner_tick_caches_derived_gather_box(self):
+        # Gather-box guidance: one derivation serves both
+        # consumers — the rule engine receives the derived box
+        # (unchanged behaviour) and the daemon caches the same
+        # value for the next tick's snapshot LOOP line.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            box = (171, 127, 65, 181, 137, 65)
+            captured = self._drive_tick(
+                daemon, self._state(),
+                {"ok": True, "reachable": True},
+                gather_box=box)
+            self.assertEqual(captured.get("gather_box"), box)
+            self.assertEqual(daemon._gather_box, box)
+            self._close(daemon)
+
+    def test_planner_tick_clears_cached_box_when_none_derived(self):
+        # A None derivation overwrites the cache: once no
+        # unmarked brewable shrubs remain, the LOOP line must
+        # not keep suggesting the previous tick's box.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._drive_tick(
+                daemon, self._state(),
+                {"ok": True, "reachable": True},
+                gather_box=(171, 127, 65, 181, 137, 65))
+            self.assertEqual(daemon._gather_box,
+                             (171, 127, 65, 181, 137, 65))
+            captured = self._drive_tick(
+                daemon, self._state(),
+                {"ok": True, "reachable": True},
+                gather_box=None)
+            self.assertIsNone(captured.get("gather_box"))
+            self.assertIsNone(daemon._gather_box)
             self._close(daemon)
 
 
@@ -2535,6 +2572,44 @@ class HistoryWiringTests(unittest.TestCase):
                           if e["kind"] == "death_record_error")
             self.assertIn("boom", detail)
             self.assertIn("RuntimeError", detail)
+            self._close(daemon)
+
+    def test_record_snapshot_passes_cached_gather_box(self):
+        # Gather-box guidance: the snapshot carries the
+        # daemon's cached derived box (the previous tick's —
+        # the snapshot is recorded before planner.tick runs),
+        # so the LOOP line can name the alternative area. A
+        # fresh daemon has no box yet and passes None.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = None
+            daemon.poller = None
+            daemon.planner = None
+            box = (171, 127, 65, 181, 137, 65)
+            daemon._gather_box = box
+            with mock.patch(
+                    "dfagent_harness.assembler.assemble",
+                    return_value=self._snap()) as assemble, \
+                    mock.patch(
+                        "dfagent_harness.assembler.sample_daily_days",
+                        return_value=[]):
+                text = daemon._record_snapshot(
+                    self._snapshot_state())
+            self.assertEqual(text, "SNAP")
+            self.assertEqual(
+                assemble.call_args.kwargs["gather_box"], box)
+            daemon._gather_box = None
+            with mock.patch(
+                    "dfagent_harness.assembler.assemble",
+                    return_value=self._snap()) as assemble, \
+                    mock.patch(
+                        "dfagent_harness.assembler.sample_daily_days",
+                        return_value=[]):
+                text = daemon._record_snapshot(
+                    self._snapshot_state())
+            self.assertEqual(text, "SNAP")
+            self.assertIsNone(
+                assemble.call_args.kwargs["gather_box"])
             self._close(daemon)
 
     def test_boundary_write_lands_complete_record(self):

@@ -323,6 +323,13 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             # parses.
             dig_site=getattr(ctx.daemon, "_dig_site", None)
             if ctx.daemon is not None else None,
+            # The derived gather box (gather-box guidance):
+            # the daemon's cached box, so the HTTP snapshot's
+            # LOOP line names the same alternative area the
+            # live decider gets — a gather the model cannot
+            # see is a gather it re-marks.
+            gather_box=getattr(ctx.daemon, "_gather_box", None)
+            if ctx.daemon is not None else None,
             # The attention's vertical-distance text ("174
             # levels below the fort") needs the fort's
             # surface z — without it _where returns "" and

@@ -905,6 +905,20 @@ class Daemon:
         # the first derivation — with no entrance known the gate
         # fails closed.
         self._dig_site: Optional[dict[str, Any]] = None
+        # The derived gather box (_derive_gather_box), cached
+        # by _planner_tick on each planner tick: the 11x11 rect
+        # around the richest cluster of unmarked brewable
+        # shrubs. The snapshot is recorded BEFORE planner.tick
+        # runs, so it reads the previous tick's box (the same
+        # convention as _dig_site) and the LOOP line can name
+        # it as the concrete alternative area when the model
+        # re-marks one box. None until the first derivation, or
+        # when no unmarked brewable shrubs remain — with no box
+        # the LOOP line renders without an alternative, never
+        # a stale one. (Initialized here, not only on first
+        # assignment in _planner_tick: _record_snapshot reads
+        # it before _derive_gather_box runs on tick 1.)
+        self._gather_box: Optional[tuple[int, ...]] = None
         # R2-3: one suspended-job diagnoser per daemon run, fed once
         # per planner tick from the full paused collect. Pure state
         # (no I/O), so it lives in __init__ next to the other
@@ -2267,11 +2281,18 @@ class Daemon:
         # fires this tick, and the block is still logged.
         suspended_reachable = \
             self._suspended_construction_reachable(state)
+        # Gather-box guidance: cache this tick's derived box
+        # for the NEXT tick's snapshot (the snapshot is recorded
+        # before planner.tick runs) and pass the same value to
+        # the rule engine — one derivation, both consumers. A
+        # None derivation overwrites the cache, so a box whose
+        # shrubs are all marked/jobbed is never suggested again.
+        self._gather_box = self._derive_gather_box(state)
         records = self.planner.tick(
             state, list(self._recent_events),
             manager=manager, dig_site=self._derive_dig_site(state),
             sites=sites,
-            gather_box=self._derive_gather_box(state),
+            gather_box=self._gather_box,
             placement=self._placement_cache,
             from_pos=tuple(_from) if _from else None,
             trends=_trends, ghost_name=_ghost_name,
@@ -3264,6 +3285,7 @@ class Daemon:
                             placement=self._placement_cache,
                             sites=self._sites_cache,
                             dig_site=self._dig_site,
+                            gather_box=self._gather_box,
                             stuck=stuck,
                             patterns=_patterns,
                             # Part (b) v1: the suppression

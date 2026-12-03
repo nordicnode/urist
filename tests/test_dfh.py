@@ -349,5 +349,78 @@ class TestWaitHealthyTimeout(unittest.TestCase):
             self.assertIn("240s", err.getvalue())
 
 
+class TestStopWaitTimeout(unittest.TestCase):
+    """dfh stop wait raise: _cmd_stop must wait 180 s, not 75 s —
+    the graceful stop runs a forced quicksave first plus a lock
+    wait behind an in-flight tick, so a 75 s wait reported failure
+    on a healthy stop. Grounding (coordinator log + H11 track):
+    scratch graceful stop ~85 s (past the old 75 s wait); live
+    supervised stops 53-77 s after the probe-guard fix, ~130 s
+    before it (unverified save burning the full 90 s poll).
+    180 s covers the observed worst case (~130 s) with margin and
+    matches the systemd TimeoutStopSec=180 that bounds the
+    daemon's graceful stop."""
+
+    def test_default_timeout_is_180s(self):
+        self.assertEqual(dfh.STOP_WAIT_TIMEOUT_S, 180.0)
+        default = inspect.signature(
+            dfh._cmd_stop).parameters["timeout"].default
+        self.assertEqual(default, 180.0)
+
+    def test_failing_daemon_still_reports_failure(self):
+        # A genuinely-failing daemon still fails — the test uses
+        # a short override, never the 180 s default, so the
+        # suite does not wait 3 minutes.
+        with tempfile.TemporaryDirectory() as tmp:
+            def _never_dies(pid, sig):
+                return None
+
+            err = io.StringIO()
+            with mock.patch.object(dfh, "_read_pid",
+                                   return_value=424242), \
+                 mock.patch.object(dfh.os, "kill",
+                                   side_effect=_never_dies), \
+                 contextlib.redirect_stderr(err):
+                t0 = time.monotonic()
+                rc = dfh._cmd_stop(_args(state_dir=str(tmp)),
+                                   timeout=0.2)
+                self.assertLess(time.monotonic() - t0, 30)
+            self.assertEqual(rc, 1)
+
+    def test_stopped_before_timeout_returns_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            (state_dir / "daemon.pid").write_text("424242")
+
+            def _dies_at_once(pid, sig):
+                if sig == dfh.signal.SIGTERM:
+                    return None
+                raise ProcessLookupError
+
+            out = io.StringIO()
+            with mock.patch.object(dfh, "_read_pid",
+                                   return_value=424242), \
+                 mock.patch.object(dfh.os, "kill",
+                                   side_effect=_dies_at_once), \
+                 contextlib.redirect_stdout(out):
+                rc = dfh._cmd_stop(_args(state_dir=str(tmp)))
+            self.assertEqual(rc, 0)
+            self.assertIn("stopped", out.getvalue())
+            self.assertFalse((state_dir / "daemon.pid").exists())
+
+    def test_stop_failure_message_names_180s(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            err = io.StringIO()
+            with mock.patch.object(dfh, "_read_pid",
+                                   return_value=424242), \
+                 mock.patch.object(dfh.os, "kill",
+                                   return_value=None), \
+                 contextlib.redirect_stderr(err):
+                rc = dfh._cmd_stop(_args(state_dir=str(tmp)),
+                                   timeout=0.2)
+            self.assertEqual(rc, 1)
+            self.assertIn("180s", err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

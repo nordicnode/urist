@@ -69,6 +69,25 @@ DEFAULT_DF_DIR = Path(__file__).resolve().parent.parent / "third_party" / "df_47
 HEALTH_WAIT_TIMEOUT_S = 240.0
 
 
+# How long `dfh stop` waits for the daemon to exit after SIGTERM
+# before reporting failure (stop-wait raise): the graceful stop
+# runs a forced quicksave first (landings 35-60 s after the flag
+# is set, up to ~45 s for the region1 mtime check) plus a lock
+# wait behind an in-flight planner tick (34-58 s observed) and
+# drain/flush. Observed graceful stops: ~85 s on scratch (H11,
+# past the old 75 s wait — false failure), 53-77 s on the live
+# supervised stops after the probe-guard fix, ~130 s before it
+# (unverified save burning the full 90 s poll). 180 s covers the
+# observed worst case (~130 s) with margin, and matches the
+# systemd TimeoutStopSec=180 that bounds the daemon's graceful
+# stop, so `dfh stop` never reports failure while the daemon is
+# still inside its allowed stop window. A genuinely-failing
+# daemon now just takes longer to report (180 s instead of 75 s);
+# the supervisor stops the daemon with SIGTERM directly (never
+# via `dfh stop`) and is unaffected.
+STOP_WAIT_TIMEOUT_S = 180.0
+
+
 def _resolve_state_dir(raw) -> Path:
     """Resolve a ``--state-dir`` value to an absolute path.
 
@@ -207,16 +226,15 @@ def _cmd_start(args: argparse.Namespace) -> int:
     return 1
 
 
-def _cmd_stop(args: argparse.Namespace) -> int:
+def _cmd_stop(args: argparse.Namespace,
+              timeout: float = STOP_WAIT_TIMEOUT_S) -> int:
     state_dir = _state_dir(args)
     pid = _read_pid(state_dir)
     if pid is None:
         print("dfh: no daemon running")
         return 1
     os.kill(pid, signal.SIGTERM)
-    # Graceful stop runs a forced quicksave first (up to ~45s for
-    # the region1 mtime check), so 20s was too short to ever succeed.
-    deadline = time.time() + 75
+    deadline = time.time() + timeout
     while time.time() < deadline:
         try:
             os.kill(pid, 0)
@@ -225,7 +243,8 @@ def _cmd_stop(args: argparse.Namespace) -> int:
             _pid_file(state_dir).unlink(missing_ok=True)
             return 0
         time.sleep(1)
-    print(f"dfh: daemon (pid {pid}) did not stop in 75s",
+    print(f"dfh: daemon (pid {pid}) did not stop in "
+          f"{STOP_WAIT_TIMEOUT_S:.0f}s",
           file=sys.stderr)
     return 1
 

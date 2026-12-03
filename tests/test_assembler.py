@@ -2308,5 +2308,131 @@ class TestLoopPatterns(unittest.TestCase):
         self.assertNotIn("LOOP:", snap["sections"]["history"])
 
 
+class TestSuppressedSection(unittest.TestCase):
+    """Part (b) v1 Suppressed line (design §6.4, U-7): the
+    snapshot names the suppressed (type, workshop, reaction)
+    triple, the cause, the site, what NOT to do, and how to
+    undo it — and a suppressed job is never counted in the
+    "Stuck jobs: N" total. Fixture values are the live S1
+    ones (design §2): brew jobs 4560–4564 at Still #5, 3305
+    ticks, Rîsen idle with BREWER."""
+
+    def _brew_suppressed(self, job_id, pending=3305):
+        return {"job_id": job_id, "job_type": "CustomReaction",
+                "reaction": "BREW_DRINK_FROM_PLANT",
+                "cause": "not_taken", "workshop": "Still",
+                "building_id": 5,
+                "first_suppressed_tick": 302453,
+                "pending_ticks_at_suppression": pending}
+
+    def _brew_stuck(self, job_id, pending=3305):
+        return {"job_id": job_id, "job_type": "CustomReaction",
+                "reaction": "BREW_DRINK_FROM_PLANT",
+                "cause": "not_taken",
+                "detail": f"Job {job_id} (CustomReaction) has sat "
+                          f"unassigned for {pending} ticks.",
+                "suggestion": "Check the site is reachable.",
+                "pending_ticks": pending, "checks": []}
+
+    def test_suppressed_line_names_triple_cause_site(self):
+        from dfagent_harness.assembler import _stuck_jobs
+        suppressed = [self._brew_suppressed(4560 + i)
+                      for i in range(3)]
+        text, short = _stuck_jobs([], _state(), suppressed=suppressed)
+        self.assertIn(
+            "Suppressed (harness): 3 CustomReaction / "
+            "BREW_DRINK_FROM_PLANT jobs at Still #5 (not_taken)",
+            text)
+        self.assertIn("do not re-queue brews at Still #5", text)
+        self.assertIn("Resume with resume_job", text)
+        self.assertEqual(short, "0 stuck, 3 suppressed")
+
+    def test_job_in_both_inputs_renders_once_suppressed(self):
+        # U-7: the diagnoser hands stuck_now() the suppressed
+        # set, but a caller passing both unfiltered must still
+        # render the job once, under Suppressed — never in the
+        # stuck total.
+        from dfagent_harness.assembler import _stuck_jobs
+        stuck = [self._brew_stuck(4560), self._brew_stuck(4561)]
+        suppressed = [self._brew_suppressed(4560)]
+        text, short = _stuck_jobs(stuck, _state(),
+                                  suppressed=suppressed)
+        self.assertIn("Stuck jobs: 1 stuck across 1 type(s)", text)
+        self.assertIn("CustomReaction / BREW_DRINK_FROM_PLANT: "
+                      "1 stuck", text)
+        self.assertIn(
+            "Suppressed (harness): 1 CustomReaction / "
+            "BREW_DRINK_FROM_PLANT jobs at Still #5", text)
+        self.assertEqual(short, "1 stuck, 1 suppressed")
+
+    def test_no_suppressed_renders_no_line(self):
+        from dfagent_harness.assembler import _stuck_jobs
+        text, short = _stuck_jobs([], _state(), suppressed=[])
+        self.assertNotIn("Suppressed", text)
+        self.assertEqual(short, "0 stuck")
+        text, short = _stuck_jobs([], _state(), suppressed=None)
+        self.assertNotIn("Suppressed", text)
+        self.assertEqual(short, "0 stuck")
+
+    def test_unknown_site_renders_without_at_clause(self):
+        from dfagent_harness.assembler import _stuck_jobs
+        row = self._brew_suppressed(4560)
+        del row["workshop"]
+        del row["building_id"]
+        text, _short = _stuck_jobs([], _state(), suppressed=[row])
+        self.assertIn(
+            "Suppressed (harness): 1 CustomReaction / "
+            "BREW_DRINK_FROM_PLANT jobs (not_taken)", text)
+        self.assertIn("do not re-queue brews until the site is "
+                      "reachable", text)
+
+    def test_malformed_suppressed_rows_degrade(self):
+        from dfagent_harness.assembler import _stuck_jobs
+        text, short = _stuck_jobs(
+            [], _state(),
+            suppressed=["not a dict",
+                        {"job_id": 4560},
+                        {"job_id": "4560",
+                         "job_type": "CustomReaction",
+                         "reaction": "BREW_DRINK_FROM_PLANT",
+                         "cause": "not_taken",
+                         "workshop": "Still",
+                         "building_id": "five"}])
+        # Two dict rows (one bare, one with a string id and a
+        # string building id): both render, the bare one as "?".
+        self.assertIn("Suppressed (harness): 1 ? jobs", text)
+        self.assertIn(
+            "Suppressed (harness): 1 CustomReaction / "
+            "BREW_DRINK_FROM_PLANT jobs at Still (not_taken)",
+            text)
+        self.assertEqual(short, "0 stuck, 2 suppressed")
+
+    def test_groups_capped_with_more_line(self):
+        from dfagent_harness.assembler import _stuck_jobs
+        suppressed = []
+        for i in range(6):
+            row = self._brew_suppressed(4560 + i)
+            row["reaction"] = f"BREW_{i}"
+            suppressed.append(row)
+        text, short = _stuck_jobs([], _state(),
+                                  suppressed=suppressed)
+        self.assertIn("BREW_0 jobs", text)
+        self.assertIn("BREW_4 jobs", text)
+        self.assertNotIn("BREW_5 jobs", text)
+        self.assertIn("1 more suppressed group(s) (1 jobs)", text)
+        self.assertEqual(short, "0 stuck, 6 suppressed")
+
+    def test_assemble_includes_suppressed_section(self):
+        suppressed = [self._brew_suppressed(4560 + i)
+                      for i in range(3)]
+        snap = assemble(_state(), stuck=[], suppressed=suppressed)
+        self.assertIn(
+            "Suppressed (harness): 3 CustomReaction / "
+            "BREW_DRINK_FROM_PLANT jobs at Still #5",
+            snap["sections"]["stuck"])
+        snap = assemble(_state(), stuck=[])
+        self.assertNotIn("Suppressed", snap["sections"]["stuck"])
+
+
 if __name__ == "__main__":
     unittest.main()

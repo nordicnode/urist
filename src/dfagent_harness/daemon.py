@@ -879,6 +879,16 @@ class Daemon:
         # per-daemon state — not in start(), which the offline tests
         # never call.
         self._suspended_jobs = SuspendedJobDiagnoser()
+        # Part (b) v1 auto-suppress (design §6.5): job id -> the
+        # suppression record (job id, type, reaction, cause,
+        # workshop, building id, first tick suppressed, pending
+        # ticks at suppression). Per-run, like the diagnoser's
+        # _first_seen: a daemon restart drops it, and a job still
+        # suspended re-ages from the stuck gate; the restart is
+        # journaled in start() (job_suppressed_reset) so the gap
+        # is visible. Pruned every tick against the live jobs
+        # list by _prune_suppressed_jobs.
+        self._suppressed_jobs: dict[int, dict[str, Any]] = {}
         # Trap maintenance (R2-13): trap id -> last journaled
         # needs_attention status, so a jammed trap is journaled
         # once per status, not every tick. Dropped when the trap
@@ -1160,6 +1170,16 @@ class Daemon:
             source="daemon"))
         self.journal.log_event("daemon_started",
                                f"pid {os.getpid()}")
+        # Part (b) v1: the suppression registry is per-run, so a
+        # restart drops it — journal the reset so the gap is
+        # visible (design §6.5). A job the previous run
+        # suspended is still suspended in the game; it re-ages
+        # from the stuck gate and suppresses again at 4800.
+        self.journal.log_event(
+            "job_suppressed_reset",
+            "suppression registry reset on daemon start "
+            "(per-run record): any job a previous run "
+            "suspended re-ages from the stuck gate.")
         self.server = create_server(
             self.bus, host=self.config.http_host,
             port=self.config.http_port, client=self.client,
@@ -3059,6 +3079,17 @@ class Daemon:
                             dig_site=self._dig_site,
                             stuck=stuck,
                             patterns=_patterns,
+                            # Part (b) v1: the suppression
+                            # registry rides the snapshot as the
+                            # Suppressed line, the same
+                            # previous-tick convention as stuck
+                            # (this snapshot is recorded BEFORE
+                            # _diagnose_suspended_jobs runs
+                            # below) — the model sees which jobs
+                            # the harness suspended and what not
+                            # to re-queue.
+                            suppressed=self
+                            .suppressed_jobs_snapshot(),
                             live=True)
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
@@ -5363,9 +5394,29 @@ class Daemon:
         announcement and the job's disappearance may land on
         different ticks, so the window, not one tick, is the
         signal source.
+
+        Part (b) v1 auto-suppress (design §6): after the
+        diagnosis, the registry is pruned against this tick's
+        jobs list and the oldest eligible stuck jobs are
+        suspended (see :meth:`_auto_suppress_stuck_jobs`). The
+        diagnoser is handed the suppressed id set so
+        ``stuck_now()`` excludes them, and a suppressed job's
+        diagnosis is never journaled as ``job_stuck`` again —
+        one job, one line, never two. If the diagnoser is
+        unavailable (the observe raises), suppression is skipped
+        for the tick — never act on a diagnosis that was not
+        produced.
         """
+        diagnosed = True
         try:
-            for diagnosis in self._suspended_jobs.observe(state):
+            for diagnosis in self._suspended_jobs.observe(
+                    state, suppressed=set(self._suppressed_jobs)):
+                if diagnosis.get("job_id") in self._suppressed_jobs:
+                    # A suppressed job's cause changed: it is not
+                    # stuck any more, it is suppressed — the
+                    # registry (and the snapshot's Suppressed
+                    # line) owns it, so it journals nothing here.
+                    continue
                 if (diagnosis.get("job_type") == "ConstructBuilding"
                         and diagnosis.get("cause") == "suspended"):
                     self.journal.log_event(
@@ -5384,6 +5435,246 @@ class Daemon:
             # advisory; a bad state must not end the tick.
             print(f"dfh planner: suspended-job diagnosis failed: "
                   f"{exc}", flush=True)
+            diagnosed = False
+        if not diagnosed:
+            # No diagnosis was produced this tick: never act on
+            # one that was not produced (design §6.3.5).
+            return
+        try:
+            self._prune_suppressed_jobs(state)
+        except Exception as exc:  # noqa: BLE001 - pruning is
+            # advisory; a bad state must not end the tick.
+            print(f"dfh planner: suppressed-job prune failed: "
+                  f"{exc}", flush=True)
+        try:
+            self._auto_suppress_stuck_jobs(state)
+        except Exception as exc:  # noqa: BLE001 - suppression
+            # is advisory; a bad state must not end the tick.
+            print(f"dfh planner: auto-suppress failed: {exc}",
+                  flush=True)
+
+    def suppressed_jobs_snapshot(self) -> list[dict[str, Any]]:
+        """The suppression registry as snapshot rows (part (b)
+        v1, design §6.4): one dict per suppressed job — job id,
+        type, reaction, cause, workshop, building id, first
+        tick suppressed, pending ticks at suppression. Copies:
+        the assembler must never mutate the registry. A
+        malformed registry row (a bug, or a hand-built daemon)
+        degrades to its job id; the assembler degrades further,
+        never raises."""
+        rows: list[dict[str, Any]] = []
+        for job_id, record in self._suppressed_jobs.items():
+            row = dict(record) if isinstance(record, dict) else {}
+            row.setdefault("job_id", job_id)
+            rows.append(row)
+        return rows
+
+    def _prune_suppressed_jobs(self, state: dict[str, Any]) -> None:
+        """Drop suppression records the game has ended (part (b)
+        v1, design §6.5): a suppressed job that leaves the jobs
+        list journals ``job_suppressed_cleared`` with outcome
+        ``gone``; one whose suspend flag reads clear while still
+        listed journals it with outcome ``resumed`` (the model
+        resumed it via ``resume_job``). A clearance the journal
+        cannot write is a lost row, not a dead tick."""
+        from .suspended_job import prune_suppressed
+        jobs = state.get("jobs") or {}
+        job_list = jobs.get("list") if isinstance(jobs, dict) else None
+        kept, clearances = prune_suppressed(self._suppressed_jobs,
+                                            job_list)
+        self._suppressed_jobs = kept
+        tick = (state.get("status") or {}).get("year_tick")
+        tick = tick if isinstance(tick, int) \
+            and not isinstance(tick, bool) else None
+        for clearance in clearances:
+            job_id = clearance.get("job_id")
+            job_type = clearance.get("job_type")
+            job_type = job_type if isinstance(job_type, str) \
+                and job_type else "?"
+            reaction = clearance.get("reaction")
+            label = job_type
+            if isinstance(reaction, str) and reaction:
+                label += f" / {reaction}"
+            cause = clearance.get("cause")
+            cause_txt = f" (cause {cause})" \
+                if isinstance(cause, str) and cause else ""
+            site = self._suppressed_site_text(clearance)
+            outcome = clearance.get("outcome")
+            if outcome == "resumed":
+                detail = (f"Suppressed job {job_id} ({label}) at "
+                          f"{site}{cause_txt}: suspension cleared "
+                          f"at tick {tick} — the flag reads clear, "
+                          "so the model resumed it (resume_job); "
+                          "suppression record dropped.")
+            else:
+                detail = (f"Suppressed job {job_id} ({label}) at "
+                          f"{site}{cause_txt}: job left the jobs "
+                          f"list at tick {tick} — the game cleared "
+                          "it; suppression record dropped.")
+            try:
+                self.journal.log_event("job_suppressed_cleared",
+                                       detail, tick=tick)
+            except Exception as exc:  # noqa: BLE001 - a lost
+                # row is not a dead tick.
+                print(f"dfh planner: suppressed clearance journal "
+                      f"failed: {exc}", flush=True)
+
+    @staticmethod
+    def _suppressed_site_text(record: dict[str, Any]) -> str:
+        """The site text for a suppression record: "Still #5"
+        when the workshop and building id are both known, the
+        workshop alone, or "unknown site". Never raises."""
+        workshop = record.get("workshop")
+        workshop = workshop if isinstance(workshop, str) \
+            and workshop else None
+        building_id = record.get("building_id")
+        building_id = building_id if isinstance(building_id, int) \
+            and not isinstance(building_id, bool) else None
+        if workshop is not None and building_id is not None:
+            return f"{workshop} #{building_id}"
+        if workshop is not None:
+            return workshop
+        return "unknown site"
+
+    def _auto_suppress_stuck_jobs(self, state: dict[str, Any]
+                                  ) -> None:
+        """Suspend the oldest eligible stuck jobs (part (b) v1,
+        design §6).
+
+        Eligibility: cause ``not_taken`` or ``unknown``,
+        pending at least ``AUTO_SUPPRESS_AFTER_TICKS`` (4800),
+        never a ``ConstructBuilding``, never a job with a worker
+        — see :func:`suspended_job.select_suppressions`. At most
+        3 per tick, oldest first.
+
+        Interlocks (design §6.3): the game must read paused in
+        this tick's state (the tick runs paused for the
+        decision; never write the flag while the game runs
+        unpaused); each candidate is re-verified from this
+        tick's state immediately before writing (the job still
+        listed, still unworked, still the same eligible cause —
+        the game is paused, so the collect is fresh); each
+        suppression is its own :func:`actions.suspend_job` call
+        via :func:`actions.act`, which re-verifies from fresh
+        reads (VG-26) and verifies the flag on re-read. A
+        precondition failure (the job vanished) is a clean skip;
+        any other failure journals ``job_suppress_failed`` and
+        stops this tick's suppressions. Every suppression
+        journals ``job_suppressed`` (job id, type, reaction,
+        cause, pending ticks, workshop/building, tick) and is
+        recorded in ``_suppressed_jobs``. No suppression while
+        the client is missing. Never raises.
+        """
+        from .suspended_job import (
+            SUPPRESSIBLE_CAUSES, diagnose_job, select_suppressions,
+            suppression_site)
+        status = state.get("status") or {}
+        if not isinstance(status, dict):
+            return
+        # Interlock 3 — paused only.
+        if status.get("paused") is not True:
+            return
+        if self.client is None:
+            return
+        tick = status.get("year_tick")
+        if not isinstance(tick, int) or isinstance(tick, bool):
+            return
+        candidates = select_suppressions(
+            self._suspended_jobs.stuck_now())
+        if not candidates:
+            return
+        jobs = state.get("jobs") or {}
+        job_list = jobs.get("list") if isinstance(jobs, dict) \
+            else []
+        live = {}
+        if isinstance(job_list, list):
+            for job in job_list:
+                if not isinstance(job, dict):
+                    continue
+                job_id = job.get("id")
+                if isinstance(job_id, int) \
+                        and not isinstance(job_id, bool) \
+                        and job_id not in live:
+                    live[job_id] = job
+        for diagnosis in candidates:
+            job_id = diagnosis["job_id"]
+            job = live.get(job_id)
+            if job is None:
+                # Vanished between diagnose and suppress (the
+                # re-mark churn: re-designating spawns fresh ids
+                # and the game cancels the old ones) — a clean
+                # skip, never a write.
+                continue
+            if job.get("suspend") is True \
+                    or job.get("suspended") is True:
+                # Already suspended — the model or the game got
+                # there first. Record nothing; the diagnoser
+                # will report it as suspended next tick.
+                continue
+            # Interlock 1 — re-verify from this tick's state
+            # immediately before writing: still unworked, still
+            # the same eligible cause. A recheck that raises
+            # (a malformed job record) is a clean skip, never a
+            # write and never a dead tick.
+            try:
+                recheck = diagnose_job(
+                    job, state, diagnosis["pending_ticks"])
+            except Exception:  # noqa: BLE001 - a bad record
+                continue
+            if recheck is None \
+                    or recheck.get("cause") not in SUPPRESSIBLE_CAUSES:
+                continue
+            # The journal rows below must never raise on a
+            # malformed reaction (a suppression with no journal
+            # row is a bug, design §6.3.4): degrade to no
+            # reaction suffix.
+            _reaction = diagnosis.get("reaction")
+            reaction_txt = f" / {_reaction}" \
+                if isinstance(_reaction, str) and _reaction else ""
+            result = act(self.client, "suspend_job", job_id=job_id,
+                         state=state)
+            if not result.ok:
+                if result.error_kind == "precondition":
+                    # VG-26 stale race: the job finished or was
+                    # cancelled between the decision and the
+                    # action — flag NOT written, clean skip.
+                    continue
+                # A failed postcondition (or an unknown
+                # outcome): journal it and stop this tick's
+                # suppressions — never write blind past a
+                # failure.
+                self.journal.log_event(
+                    "job_suppress_failed",
+                    f"Suppression of job {job_id} "
+                    f"({diagnosis['job_type']}{reaction_txt}) "
+                    f"failed ({result.error_kind}): "
+                    f"{result.reason} — stopping this tick's "
+                    f"suppressions; the flag was not verified "
+                    f"set.", tick=tick)
+                break
+            site = suppression_site(job, state)
+            self._suppressed_jobs[job_id] = {
+                "job_id": job_id,
+                "job_type": diagnosis["job_type"],
+                "reaction": diagnosis.get("reaction"),
+                "cause": diagnosis["cause"],
+                "workshop": site["workshop"],
+                "building_id": site["building_id"],
+                "first_suppressed_tick": tick,
+                "pending_ticks_at_suppression":
+                    diagnosis["pending_ticks"],
+            }
+            self.journal.log_event(
+                "job_suppressed",
+                f"Job {job_id} ({diagnosis['job_type']}"
+                f"{reaction_txt}) "
+                f"suppressed after "
+                f"{diagnosis['pending_ticks']} ticks (cause "
+                f"{diagnosis['cause']}) at "
+                f"{self._suppressed_site_text(self._suppressed_jobs[job_id])} "
+                f"— the harness suspended it; the game remains "
+                f"the only thing that ever frees the job.",
+                tick=tick)
 
     def _journal_construction_clearance(
             self, state: dict[str, Any], clearance: dict[str, Any],

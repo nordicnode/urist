@@ -960,5 +960,314 @@ class TestTablesGrounded(unittest.TestCase):
                           f"materials counterpart")
 
 
+class TestSuppressEligibility(unittest.TestCase):
+    """Part (b) v1 eligibility (design §6.2): cause not_taken
+    or unknown, pending at least AUTO_SUPPRESS_AFTER_TICKS
+    (4800), never a ConstructBuilding. Fixture values are the
+    live S1 ones (design §2): brew jobs 4560–4564, tick
+    302453, 3305 ticks unassigned, Rîsen idle with BREWER."""
+
+    def _diagnosis(self, **over):
+        diagnosis = {"job_id": 4560, "job_type": "CustomReaction",
+                     "reaction": "BREW_DRINK_FROM_PLANT",
+                     "cause": "not_taken", "pending_ticks": 4800}
+        diagnosis.update(over)
+        return diagnosis
+
+    def test_threshold_is_twice_stuck_gate(self):
+        self.assertEqual(
+            suspended_job.AUTO_SUPPRESS_AFTER_TICKS,
+            2 * STUCK_AFTER_TICKS)
+
+    def test_eligible_at_threshold(self):
+        self.assertTrue(suspended_job.eligible_for_suppression(
+            self._diagnosis()))
+
+    def test_not_eligible_one_tick_early(self):
+        self.assertFalse(suspended_job.eligible_for_suppression(
+            self._diagnosis(pending_ticks=4799)))
+
+    def test_unknown_is_eligible(self):
+        self.assertTrue(suspended_job.eligible_for_suppression(
+            self._diagnosis(cause="unknown")))
+
+    def test_eligibility_table(self):
+        # Every other cause is explicitly NOT eligible.
+        for cause in ("suspended", "worker_gone",
+                      "workshop_missing", "no_material",
+                      "no_worker", "breaking_point"):
+            self.assertFalse(
+                suspended_job.eligible_for_suppression(
+                    self._diagnosis(cause=cause, pending_ticks=9000)),
+                cause)
+
+    def test_construction_never_eligible(self):
+        self.assertFalse(suspended_job.eligible_for_suppression(
+            self._diagnosis(job_type="ConstructBuilding",
+                            reaction=None, pending_ticks=9000)))
+
+    def test_malformed_rows_are_not_eligible(self):
+        for bad in (None, "nope", [], {},
+                    self._diagnosis(job_id="4560"),
+                    self._diagnosis(job_id=None),
+                    self._diagnosis(job_type=None),
+                    self._diagnosis(job_type=""),
+                    self._diagnosis(pending_ticks="4800"),
+                    self._diagnosis(pending_ticks=-1),
+                    self._diagnosis(cause=None)):
+            self.assertFalse(
+                suspended_job.eligible_for_suppression(bad), bad)
+
+
+class TestSelectSuppressions(unittest.TestCase):
+    """Part (b) v1 selection (design §6.2): at most 3 per tick,
+    oldest first, deterministic on ties."""
+
+    def _diagnosis(self, job_id, pending, **over):
+        diagnosis = {"job_id": job_id, "job_type": "CustomReaction",
+                     "reaction": "BREW_DRINK_FROM_PLANT",
+                     "cause": "not_taken", "pending_ticks": pending}
+        diagnosis.update(over)
+        return diagnosis
+
+    def test_cap_three_oldest_first(self):
+        stuck = [self._diagnosis(4560 + i, 4800 + i * 100)
+                 for i in range(5)]
+        got = suspended_job.select_suppressions(stuck)
+        self.assertEqual([d["job_id"] for d in got],
+                         [4564, 4563, 4562])
+
+    def test_cap_is_a_parameter(self):
+        stuck = [self._diagnosis(4560 + i, 4800 + i)
+                 for i in range(5)]
+        self.assertEqual(
+            len(suspended_job.select_suppressions(stuck, limit=1)),
+            1)
+
+    def test_ineligible_filtered_before_cap(self):
+        # Four ineligible rows must not eat the cap: only the
+        # one eligible row suppresses.
+        stuck = [self._diagnosis(4600 + i, 9000, cause="no_material")
+                 for i in range(4)]
+        stuck.append(self._diagnosis(4560, 4800))
+        got = suspended_job.select_suppressions(stuck)
+        self.assertEqual([d["job_id"] for d in got], [4560])
+
+    def test_ties_break_by_job_id(self):
+        stuck = [self._diagnosis(4562, 5000),
+                 self._diagnosis(4560, 5000),
+                 self._diagnosis(4561, 5000)]
+        got = suspended_job.select_suppressions(stuck)
+        self.assertEqual([d["job_id"] for d in got],
+                         [4560, 4561, 4562])
+
+    def test_malformed_input_degrades(self):
+        self.assertEqual(suspended_job.select_suppressions(None), [])
+        self.assertEqual(suspended_job.select_suppressions("nope"),
+                         [])
+        self.assertEqual(
+            suspended_job.select_suppressions([None, "x", {}]), [])
+        self.assertEqual(
+            suspended_job.select_suppressions(
+                [self._diagnosis(4560, 4800)], limit="three"),
+            [self._diagnosis(4560, 4800)])
+
+
+class TestSuppressionSite(unittest.TestCase):
+    """Part (b) v1 site derivation: the workshop subtype from
+    the job's reaction/type, the building id from the building
+    at the job's position — Still #5 for the live brew jobs
+    (design §2)."""
+
+    def _state(self, buildings):
+        return _state(buildings=buildings)
+
+    def test_brew_at_still_five(self):
+        job = _job(id=4560, type="CustomReaction",
+                   reaction="BREW_DRINK_FROM_PLANT",
+                   pos=[97, 101, 175])
+        state = self._state(
+            buildings=[_building(id=5, subtype="Still",
+                                 x1=95, y1=95, x2=99, y2=108,
+                                 z=175, center=[97, 101, 175])])
+        self.assertEqual(suspended_job.suppression_site(job, state),
+                         {"workshop": "Still", "building_id": 5})
+
+    def test_no_building_at_pos_is_unknown_site(self):
+        job = _job(id=4560, type="CustomReaction",
+                   reaction="BREW_DRINK_FROM_PLANT",
+                   pos=[97, 101, 175])
+        self.assertEqual(
+            suspended_job.suppression_site(job, self._state([])),
+            {"workshop": "Still", "building_id": None})
+
+    def test_wrong_subtype_at_pos_names_no_building(self):
+        # The Still is gone; a Kitchen stands at the pos — the
+        # job's workshop is gone, so no building id is named.
+        job = _job(id=4560, type="CustomReaction",
+                   reaction="BREW_DRINK_FROM_PLANT",
+                   pos=[97, 101, 175])
+        state = self._state(
+            buildings=[_building(id=9, subtype="Kitchen",
+                                 x1=95, y1=95, x2=99, y2=108,
+                                 z=175, center=[97, 101, 175])])
+        self.assertEqual(suspended_job.suppression_site(job, state),
+                         {"workshop": "Still", "building_id": None})
+
+    def test_designation_job_has_no_workshop(self):
+        job = _job(id=3300, type="GatherPlants", pos=[70, 70, 55])
+        self.assertEqual(
+            suspended_job.suppression_site(job, self._state([])),
+            {"workshop": None, "building_id": None})
+
+    def test_malformed_input_degrades(self):
+        self.assertEqual(
+            suspended_job.suppression_site(None, self._state([])),
+            {"workshop": None, "building_id": None})
+        self.assertEqual(
+            suspended_job.suppression_site(_job(), None),
+            {"workshop": None, "building_id": None})
+
+
+class TestPruneSuppressed(unittest.TestCase):
+    """Part (b) v1 registry pruning (design §6.5): a suppressed
+    job that leaves the list is ``gone``; one whose flag reads
+    clear is ``resumed``; a still-suspended job is kept."""
+
+    def _record(self, job_id, **over):
+        record = {"job_id": job_id, "job_type": "CustomReaction",
+                  "reaction": "BREW_DRINK_FROM_PLANT",
+                  "cause": "not_taken", "workshop": "Still",
+                  "building_id": 5, "first_suppressed_tick": 100,
+                  "pending_ticks_at_suppression": 4800}
+        record.update(over)
+        return record
+
+    def test_gone_and_resumed_and_kept(self):
+        registry = {4560: self._record(4560),
+                    4561: self._record(4561),
+                    4562: self._record(4562)}
+        jobs = [_job(id=4560, suspend=True),
+                _job(id=4561, suspend=False)]
+        kept, clearances = suspended_job.prune_suppressed(registry,
+                                                          jobs)
+        self.assertEqual(list(kept), [4560])
+        self.assertEqual(
+            [(c["job_id"], c["outcome"]) for c in clearances],
+            [(4561, "resumed"), (4562, "gone")])
+        # The clearance carries the record, for the journal.
+        self.assertEqual(clearances[0]["workshop"], "Still")
+        self.assertEqual(clearances[1]["building_id"], 5)
+
+    def test_suspended_field_name_honoured(self):
+        job = _job(id=4560)
+        del job["suspend"]
+        job["suspended"] = True
+        kept, clearances = suspended_job.prune_suppressed(
+            {4560: self._record(4560)}, [job])
+        self.assertEqual(list(kept), [4560])
+        self.assertEqual(clearances, [])
+
+    def test_non_list_jobs_list_prunes_nothing(self):
+        # A failed collect must not mass-clear the registry.
+        registry = {4560: self._record(4560)}
+        kept, clearances = suspended_job.prune_suppressed(
+            registry, None)
+        self.assertEqual(kept, registry)
+        self.assertEqual(clearances, [])
+        kept, clearances = suspended_job.prune_suppressed(
+            registry, "nope")
+        self.assertEqual(kept, registry)
+        self.assertEqual(clearances, [])
+
+    def test_malformed_registry_and_jobs_degrade(self):
+        kept, clearances = suspended_job.prune_suppressed(
+            "nope", [])
+        self.assertEqual((kept, clearances), ({}, []))
+        kept, clearances = suspended_job.prune_suppressed(
+            {4560: "not a dict"}, [])
+        self.assertEqual(kept, {})
+        self.assertEqual(
+            [(c["job_id"], c["outcome"]) for c in clearances],
+            [(4560, "gone")])
+        kept, clearances = suspended_job.prune_suppressed(
+            {4560: self._record(4560)},
+            ["not a dict", _job(id="4560", suspend=True)])
+        self.assertEqual(kept, {})
+        self.assertEqual(
+            [(c["job_id"], c["outcome"]) for c in clearances],
+            [(4560, "gone")])
+
+
+class TestDiagnoserSuppressedSet(unittest.TestCase):
+    """Part (b) v1 diagnoser handover (design §6.5): the
+    suppressed id set handed to observe() excludes those jobs
+    from stuck_now() — one job, one line — while the diagnoser
+    keeps ageing them."""
+
+    def _brew_state(self, tick, job_ids=(4560, 4561)):
+        # Live shape (design §2): brew jobs at a Still, Rîsen
+        # idle with BREWER. Stocks carry no keys, so the
+        # no-material check skips and the idle brewer yields
+        # not_taken.
+        brewer = _citizen(id=1, name="Rîsen Erithkûbuk",
+                          labors=["BREWER"])
+        jobs = [_job(id=job_id, type="CustomReaction",
+                     reaction="BREW_DRINK_FROM_PLANT",
+                     pos=[97, 101, 175])
+                for job_id in job_ids]
+        buildings = [_building(id=5, subtype="Still",
+                               x1=95, y1=95, x2=99, y2=108, z=175,
+                               center=[97, 101, 175])]
+        return _state(tick=tick, jobs=jobs, citizens=[brewer],
+                      buildings=buildings)
+
+    def test_suppressed_excluded_from_stuck_now(self):
+        d = SuspendedJobDiagnoser()
+        d.observe(self._brew_state(tick=100))
+        found = d.observe(self._brew_state(
+            tick=100 + suspended_job.AUTO_SUPPRESS_AFTER_TICKS))
+        self.assertEqual(len(found), 2)
+        self.assertTrue(all(f["cause"] == "not_taken"
+                            for f in found))
+        # Suppress one: it leaves stuck_now, the other stays.
+        d.observe(self._brew_state(tick=100 + 4800),
+                  suppressed={4560})
+        stuck = d.stuck_now()
+        self.assertEqual([s["job_id"] for s in stuck], [4561])
+
+    def test_ageing_continues_while_suppressed(self):
+        d = SuspendedJobDiagnoser()
+        d.observe(self._brew_state(tick=100))
+        d.observe(self._brew_state(tick=100 + 4800),
+                  suppressed={4560, 4561})
+        self.assertEqual(d.stuck_now(), [])
+        # The set is per observe call: without it the jobs are
+        # stuck again, and their pending time kept growing.
+        later = d.observe(self._brew_state(tick=100 + 9600))
+        self.assertEqual(later, [])
+        stuck = d.stuck_now()
+        self.assertEqual(len(stuck), 2)
+        self.assertTrue(all(s["pending_ticks"] == 9600
+                            for s in stuck))
+
+    def test_malformed_suppressed_raises(self):
+        d = SuspendedJobDiagnoser()
+        with self.assertRaises(TypeError):
+            d.observe(self._brew_state(tick=100), suppressed=4560)
+        # A non-int entry inside the set is skipped, never
+        # counted.
+        d.observe(self._brew_state(tick=100),
+                  suppressed={4560, "nope", None})
+        self.assertEqual(d._suppressed_ids, {4560})
+
+    def test_reset_clears_suppressed_set(self):
+        d = SuspendedJobDiagnoser()
+        d.observe(self._brew_state(tick=100), suppressed={4560})
+        d.reset()
+        self.assertEqual(d._suppressed_ids, set())
+        self.assertEqual(d.stuck_now(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

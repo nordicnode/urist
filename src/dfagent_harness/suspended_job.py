@@ -159,6 +159,19 @@ ends: a flag-clear is a ``resumed`` clearance, a vanished job a
 suspended verdict for a construction also carries ``pos`` and
 ``building_id`` so the journal row names the workshop.
 
+Part (b) v1 — auto-suppress (design §6): the daemon suspends a
+stuck job once it has sat past ``AUTO_SUPPRESS_AFTER_TICKS``
+(4800) with cause ``not_taken`` or ``unknown``, at most 3 per
+tick, oldest first, never a ``ConstructBuilding`` and never a
+job with a worker. The pure selection lives here
+(:func:`eligible_for_suppression`, :func:`select_suppressions`,
+:func:`suppression_site`, :func:`prune_suppressed`); the daemon
+owns the registry, the ``suspend_job`` call, and the journal
+(``job_suppressed`` / ``job_suppressed_cleared``). The diagnoser
+is handed the suppressed id set each tick so
+:meth:`SuspendedJobDiagnoser.stuck_now` excludes them — one
+job, one line, never two.
+
 Assumptions (the R2-3 register entry is one line — "a diagnosis
 path for suspended jobs" — so the shape above is the author's
 choice, to be confirmed live by the coordinator):
@@ -185,6 +198,39 @@ from typing import Any, Optional
 #: docstring). A brew takes ~2600 ticks once worked, so the gate
 #: never fires on a job that is actually being worked.
 STUCK_AFTER_TICKS = 2400
+
+#: Game ticks after which a stuck job is auto-suppressed (part
+#: (b) v1, design §6.2): 4800 is 4 in-game days, 2x
+#: STUCK_AFTER_TICKS. The model sees the job as stuck from
+#: 2400; the daemon acts only after a further 2400 ticks of it
+#: still sitting — part (a) is the model's chance, part (b) is
+#: the harness's hygiene. Do not lower it without re-arguing
+#: design §6.2.
+AUTO_SUPPRESS_AFTER_TICKS = 4800
+
+#: Causes eligible for auto-suppression (design §6.2): the
+#: shapes where an able dwarf is idle and the job still sits
+#: (the Rîsen signature) — the job is unreachable or otherwise
+#: untakeable and will not start on its own. Every other cause
+#: is explicitly NOT eligible: ``suspended`` (already stopped),
+#: ``worker_gone`` (re-queue is the fix), ``workshop_missing``
+#: (leave it visible so the model rebuilds), ``no_material``
+#: (may run when stock arrives), ``no_worker`` (the fix is a
+#: labor toggle), ``breaking_point`` (the fix is dwarf
+#: recovery).
+SUPPRESSIBLE_CAUSES = frozenset({"not_taken", "unknown"})
+
+#: Job types never auto-suppressed (design §6.2):
+#: ConstructBuilding — a suspended construction strands a
+#: half-built building and the VG-35b journal already tracks
+#: its lifecycle; constructions stay model-owned.
+NEVER_SUPPRESS_TYPES = frozenset({"ConstructBuilding"})
+
+#: Max suppressions per daemon tick (design §6.2): a flood of
+#: stuck jobs (169 gather jobs once) drains over many ticks,
+#: not in one bulk write — both to bound the blast radius of
+#: a bug and to keep the snapshot's Suppressed line readable.
+MAX_SUPPRESSIONS_PER_TICK = 3
 
 #: Job type (df.job_type name, optionally with a reaction prefix)
 #: -> the df.unit_labor enum name a dwarf needs to take the job.
@@ -485,23 +531,161 @@ def _unavailable_reason(citizen: dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _id_set(value: Any, what: str) -> set[int]:
+    """A caller-supplied job-id collection as a set of ints, or
+    the empty set when the caller supplied nothing. A
+    non-collection raises TypeError (malformed input fails
+    loudly, like the rest of this module); a non-int entry
+    inside a collection is skipped, never counted (same
+    coercion as survival's)."""
+    if value is None:
+        return set()
+    if not isinstance(value, (set, frozenset, list, tuple)):
+        raise TypeError(
+            f"{what} must be a collection of job ids or None, "
+            f"got {type(value).__name__}")
+    return {j for j in value if _is_int(j)}
+
+
 def _reachable_ids(reachable: Any) -> set[int]:
     """A reachability probe result as a set of job ids, or the
     empty set when the caller probed nothing. ``reachable`` is
     the caller's canWalkBetween set (same shape as
     survival.suspended_construction_actions' ``reachable``):
-    a set/frozenset/list/tuple of job ids with a verified path.
-    A non-collection raises TypeError (malformed input fails
-    loudly, like the rest of this module); a non-int entry
-    inside a collection is skipped, never counted (same
-    coercion as survival's)."""
-    if reachable is None:
-        return set()
-    if not isinstance(reachable, (set, frozenset, list, tuple)):
-        raise TypeError(
-            f"reachable must be a collection of job ids or None, "
-            f"got {type(reachable).__name__}")
-    return {j for j in reachable if _is_int(j)}
+    a set/frozenset/list/tuple of job ids with a verified path."""
+    return _id_set(reachable, "reachable")
+
+
+def _suppressed_ids(suppressed: Any) -> set[int]:
+    """The daemon's suppressed job ids as a set of ints, or the
+    empty set when nothing is suppressed. Same coercion as
+    :func:`_reachable_ids`."""
+    return _id_set(suppressed, "suppressed")
+
+
+def eligible_for_suppression(diagnosis: Any) -> bool:
+    """True when a stuck-job diagnosis may be auto-suppressed
+    (part (b) v1, design §6.2): cause ``not_taken`` or
+    ``unknown``, pending at least ``AUTO_SUPPRESS_AFTER_TICKS``,
+    a real job id and type, and not a ``ConstructBuilding``.
+    Anything else — any other cause, too young, malformed —
+    is False, never a raise: the daemon selects from a list
+    that may hold hand-built rows."""
+    if not isinstance(diagnosis, dict):
+        return False
+    if diagnosis.get("cause") not in SUPPRESSIBLE_CAUSES:
+        return False
+    job_type = diagnosis.get("job_type")
+    if not isinstance(job_type, str) or not job_type:
+        return False
+    if job_type in NEVER_SUPPRESS_TYPES:
+        return False
+    if not _is_int(diagnosis.get("job_id")):
+        return False
+    pending = diagnosis.get("pending_ticks")
+    return (_is_int(pending)
+            and pending >= AUTO_SUPPRESS_AFTER_TICKS)
+
+
+def select_suppressions(stuck: Any,
+                        limit: int = MAX_SUPPRESSIONS_PER_TICK
+                        ) -> list[dict[str, Any]]:
+    """The eligible diagnoses to suppress this tick, oldest
+    first, capped at ``limit`` (part (b) v1, design §6.2).
+    ``stuck`` is the diagnoser's ``stuck_now()`` list; a
+    non-list input, a non-dict row, or an ineligible row is
+    skipped, never a raise. Ties on pending ticks break by
+    job id, so the order is deterministic. The returned dicts
+    are the caller's own rows, in suppression order."""
+    if not isinstance(stuck, (list, tuple)):
+        return []
+    rows = [d for d in stuck if eligible_for_suppression(d)]
+    rows.sort(key=lambda d: (-d["pending_ticks"], d["job_id"]))
+    if not _is_int(limit) or limit < 0:
+        limit = MAX_SUPPRESSIONS_PER_TICK
+    return rows[:limit]
+
+
+def suppression_site(job: dict[str, Any], state: dict[str, Any]
+                     ) -> dict[str, Any]:
+    """Where a job runs, for the suppression record and the
+    snapshot's Suppressed line: ``{"workshop", "building_id"}``.
+    ``workshop`` is the workshop subtype the job runs at (from
+    its reaction/type); ``building_id`` is the building at the
+    job's position, but only when its subtype agrees with the
+    job's workshop — a building of another subtype at the pos
+    means the workshop is gone, so no id is named. Either
+    field is None when unknown; never raises."""
+    if not isinstance(job, dict) or not isinstance(state, dict):
+        return {"workshop": None, "building_id": None}
+    workshop = _workshop_for(job)
+    building = _building_at(job.get("pos"), state)
+    building_id = None
+    if isinstance(building, dict):
+        subtype = building.get("subtype")
+        if workshop is not None and subtype != workshop:
+            # The workshop the job belongs to is gone; the
+            # building at its position is something else.
+            return {"workshop": workshop, "building_id": None}
+        if _is_int(building.get("id")):
+            building_id = building.get("id")
+        if workshop is None and isinstance(subtype, str) \
+                and subtype:
+            workshop = subtype
+    return {"workshop": workshop, "building_id": building_id}
+
+
+def prune_suppressed(suppressed: Any, jobs_list: Any
+                     ) -> tuple[dict[int, dict[str, Any]],
+                                list[dict[str, Any]]]:
+    """Prune a suppression registry against the live jobs list
+    (part (b) v1, design §6.5).
+
+    Returns ``(kept, clearances)``: ``kept`` is the registry
+    minus the cleared jobs (the same record dicts, not copies);
+    each clearance is the cleared job's record plus
+    ``"outcome"`` — ``gone`` (left the jobs list: the game
+    cleared it) or ``resumed`` (still listed but the suspend
+    flag reads clear: the model resumed it via ``resume_job``).
+    A non-dict registry is treated as empty; a non-list jobs
+    list means the collect failed, so nothing is pruned (a
+    failed read must not mass-clear the registry); a malformed
+    registry record clears with just its job id and outcome.
+    Never raises."""
+    if not isinstance(suppressed, dict):
+        return {}, []
+    if not isinstance(jobs_list, list):
+        return suppressed, []
+    live: dict[int, dict[str, Any]] = {}
+    for job in jobs_list:
+        if not isinstance(job, dict):
+            continue
+        job_id = job.get("id")
+        if _is_int(job_id) and job_id not in live:
+            live[job_id] = job
+    kept: dict[int, dict[str, Any]] = {}
+    clearances: list[dict[str, Any]] = []
+    for job_id, record in suppressed.items():
+        if not _is_int(job_id):
+            continue
+        if job_id not in live:
+            clearance = dict(record) \
+                if isinstance(record, dict) else {}
+            clearance["job_id"] = job_id
+            clearance["outcome"] = "gone"
+            clearances.append(clearance)
+            continue
+        job = live[job_id]
+        if job.get("suspend") is True \
+                or job.get("suspended") is True:
+            kept[job_id] = record
+            continue
+        clearance = dict(record) \
+            if isinstance(record, dict) else {}
+        clearance["job_id"] = job_id
+        clearance["outcome"] = "resumed"
+        clearances.append(clearance)
+    return kept, clearances
 
 
 def _building_at(pos: Any, state: dict[str, Any]
@@ -999,6 +1183,13 @@ class SuspendedJobDiagnoser:
     with the bus job_cancelled text and the building). Drain
     them with :meth:`suspended_construction_clearances`, once
     per tick, right after :meth:`observe`.
+
+    Part (b) v1: the daemon hands :meth:`observe` the set of
+    job ids it has auto-suppressed, and :meth:`stuck_now`
+    excludes them — a suppressed job is not stuck any more, it
+    is suppressed (design §6.5: one job, one line, never two).
+    The diagnoser still ages suppressed jobs (``_first_seen``
+    keeps them) so the registry's pending time stays honest.
     """
 
     def __init__(self) -> None:
@@ -1006,6 +1197,9 @@ class SuspendedJobDiagnoser:
         self._first_seen: dict[int, int] = {}
         # job id -> last diagnosis dict, for change detection.
         self._diagnosed: dict[int, dict[str, Any]] = {}
+        # Part (b) v1: the daemon's suppressed job ids, from
+        # the last observe call — stuck_now() excludes them.
+        self._suppressed_ids: set[int] = {}
         # VG-35b: job id -> the suspended-construction record
         # (job id, building id, pos, cause, first tick seen
         # suspended), for jobs currently diagnosed suspended
@@ -1019,15 +1213,21 @@ class SuspendedJobDiagnoser:
         return len(self._first_seen)
 
     def reset(self) -> None:
-        """Clear all state: tracked jobs and diagnoses."""
+        """Clear all state: tracked jobs, diagnoses, and the
+        suppressed set."""
         self._first_seen.clear()
         self._diagnosed.clear()
+        self._suppressed_ids.clear()
         self._suspended_cb.clear()
         self._cb_clearances.clear()
 
     def stuck_now(self) -> list[dict[str, Any]]:
-        """Every currently stuck job with its latest diagnosis."""
-        return [dict(d) for d in self._diagnosed.values()]
+        """Every currently stuck job with its latest diagnosis,
+        excluding the daemon's suppressed jobs (part (b) v1):
+        a suppressed job is reported as suppressed, never as
+        stuck — one job, one line, never two."""
+        return [dict(d) for d in self._diagnosed.values()
+                if d.get("job_id") not in self._suppressed_ids]
 
     def suspended_construction_clearances(self) -> list[dict[str, Any]]:
         """Drain the suspended-construction clearances recorded
@@ -1048,7 +1248,8 @@ class SuspendedJobDiagnoser:
 
     def observe(self, state: dict[str, Any],
                 workers: Optional[dict[Any, Any]] = None,
-                reachable: Any = None
+                reachable: Any = None,
+                suppressed: Any = None
                 ) -> list[dict[str, Any]]:
         """Observe one snapshot. Returns the new or changed
         diagnoses (possibly empty).
@@ -1061,6 +1262,12 @@ class SuspendedJobDiagnoser:
         the diagnoser has no probe result to report, and the
         breaking_point check (from the citizens' own stress/mood
         records) is what carries a breaking fort.
+        ``suppressed`` is the optional set of job ids the daemon
+        has auto-suppressed (part (b) v1): it is remembered for
+        :meth:`stuck_now`, which excludes those jobs — a
+        suppressed job is not stuck any more. The set is
+        validated like ``reachable`` (a non-collection raises
+        TypeError); a non-int entry inside it is skipped.
         """
         if not isinstance(state, dict):
             raise TypeError(
@@ -1075,6 +1282,7 @@ class SuspendedJobDiagnoser:
         jobs = state.get("jobs")
         if not isinstance(jobs, dict):
             raise ValueError("state has no jobs section")
+        self._suppressed_ids = _suppressed_ids(suppressed)
         job_list = jobs.get("list") or []
         if not isinstance(job_list, list):
             raise ValueError(

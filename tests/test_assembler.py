@@ -1854,6 +1854,53 @@ class TestHistoryAndEventsWiring(unittest.TestCase):
         self.assertIn("no decisions recorded yet",
                       snap["sections"]["history"])
 
+    def test_history_outcome_truncated_to_300_chars(self):
+        # M2 (error surfacing): one long result must not drown
+        # the history section. The cap is the same bound as the
+        # model's own reason field (decision_llm.py:
+        # reason[:300]).
+        long_result = "x" * 500
+        snap = assemble(
+            _state(), store=None,
+            decisions=[{"decision": "queue brew x5",
+                        "action": "queue_job", "ok": 1,
+                        "result": long_result}])
+        history = snap["sections"]["history"]
+        line = [ln for ln in history.splitlines()
+                if "queue brew x5" in ln][0]
+        outcome = line.split(": ", 1)[1]
+        self.assertEqual(len(outcome), 300)
+        self.assertEqual(outcome, "x" * 300)
+        # A short outcome passes through unchanged.
+        snap = assemble(
+            _state(), store=None,
+            decisions=[{"decision": "queue brew x5",
+                        "action": "queue_job", "ok": 1,
+                        "result": "ok"}])
+        self.assertIn("queue brew x5: ok",
+                      snap["sections"]["history"])
+
+    def test_history_designate_summary_line_is_short(self):
+        # M2 (error surfacing): the designate reason the action
+        # layer now produces — a count, not the job list — keeps
+        # the history line short. Grounding (live, decision
+        # 640): the old reason embedded all 232 spawned
+        # GatherPlants job dicts (7,978 chars, ~2,687
+        # accountant tokens) in one history line; the new
+        # reason carries the same count in ~90 chars.
+        snap = assemble(
+            _state(), store=None,
+            decisions=[{"decision": "designate gather",
+                        "action": "designate_gather", "ok": 1,
+                        "result": ("marked 232 shrub(s) in "
+                                   "[70, 70, 55, 125, 125, 55]; "
+                                   "232 GatherPlants job(s) spawned")}])
+        history = snap["sections"]["history"]
+        line = [ln for ln in history.splitlines()
+                if "designate gather" in ln][0]
+        self.assertLessEqual(len(line), 350)
+        self.assertIn("232 GatherPlants job(s) spawned", line)
+
     def test_events_renders_bus_events_p0_first(self):
         snap = assemble(_state(), store=None,
                         events=self._bus_events())

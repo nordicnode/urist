@@ -92,6 +92,14 @@ MAX_AREAS = 15
 # decisions; the renderer dropped the oldest. 3 costs one line
 # and is the model's whole cross-tick failure memory.
 MAX_HISTORY = 3
+# History outcomes are capped at the same bound as the model's
+# own reason field (decision_llm.py: reason[:300]): one long
+# result must not drown the other history rows (M2, error
+# surfacing: decision 640's 7,978-char designate result was
+# ~2,687 accountant tokens in a single history line). The
+# journal keeps the full text behind /v1/journal — this cap
+# is render-time only.
+MAX_HISTORY_OUTCOME_CHARS = 300
 # The Buildings section lists every building with its id; a
 # large fort has dozens, so the non-workshop / non-plot tail
 # is capped (workshops and farm plots are never capped — they
@@ -1767,7 +1775,11 @@ def _decision_outcome(decision: dict[str, Any]) -> str:
     just the ok flag when no result text was recorded)."""
     outcome = decision.get("outcome") or decision.get("result")
     if isinstance(outcome, str) and outcome.strip():
-        return outcome.strip()
+        # Render-time backstop (M2): cap each outcome at the
+        # reason-field bound so one long result cannot drown
+        # the history section. The journal row keeps the full
+        # text; only the snapshot line is cut.
+        return outcome.strip()[:MAX_HISTORY_OUTCOME_CHARS]
     ok = decision.get("ok")
     # The journal stores ok as INTEGER 1/0 (log_decision writes
     # `1 if ok else 0`; sqlite3 returns int, never bool), so the

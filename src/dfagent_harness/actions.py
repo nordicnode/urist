@@ -1101,6 +1101,36 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                 "verify": done})
 
 
+def _summarize_seen(seen: Any, job_type: str) -> str:
+    """One short clause for what the game did with a new plant
+    marking — a count, never the payload. The mark-path ``seen``
+    value is the full spawn evidence (decision 640 live: 232
+    GatherPlants job dicts, 7,978 chars, ~2,687 accountant
+    tokens in one history line); embedding it in the reason
+    drowns the model's failure memory. The full payload stays
+    in detail["job_evidence"] (journal behind /v1/journal) —
+    this only shapes the human/model-facing reason. Handles all
+    three shapes _job_or_gone returns; anything unrecognised
+    gets a generic clause, never a dump of the payload."""
+    if not isinstance(seen, dict):
+        return "game saw the designation"
+    jobs = seen.get("jobs")
+    if isinstance(jobs, list):
+        return f"{len(jobs)} {job_type} job(s) spawned"
+    if seen.get("harvested") is True:
+        total_now = seen.get("total_now")
+        # bool is an int subclass: a True total_now is not a
+        # count, so exclude it explicitly.
+        if isinstance(total_now, int) and not isinstance(total_now, bool):
+            return f"plants harvested (total now {total_now})"
+        return "plants harvested"
+    unmarked = seen.get("unmarked_plants")
+    if isinstance(unmarked, list):
+        return (f"{len(unmarked)} plant(s) already "
+                "gathered/felled")
+    return "game saw the designation"
+
+
 def _plants_action(client: DFHackClient, kind: str,
                    box: tuple[int, ...], mark: bool,
                    job_timeout: float = DEFAULT_JOB_TIMEOUT,
@@ -1294,7 +1324,7 @@ def _plants_action(client: DFHackClient, kind: str,
         before={"total": before["total"], "marked": before["marked"]},
         after={"total": after["total"], "marked": after["marked"]},
         reason=(f"marked {after['marked']} {kind}(s) in {list(box)}; "
-                f"game spawned {job_type} work {seen}"),
+                f"{_summarize_seen(seen, job_type)}"),
         took_ms=took_ms,
         detail={"box": list(box), "kind": kind, "mark": mark,
                 "changed": len(out.get("changed") or []),

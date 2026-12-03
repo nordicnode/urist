@@ -1194,6 +1194,24 @@ class TestPlants(unittest.TestCase):
         self.assertTrue(r.ok, r.reason)
         self.assertEqual(r.after, {"total": 1, "marked": 1})
 
+    def test_gather_reason_summarizes_jobs_and_keeps_evidence(self):
+        # M2 (error surfacing): the reason carries the spawn
+        # count, not the job dicts; the full list stays in
+        # detail["job_evidence"] for the journal behind
+        # /v1/journal.
+        box = (95, 96, 42, 99, 100, 42)
+        r = actions.act(self.client, "designate_gather", box=box,
+                        job_timeout=5.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertIn("1 GatherPlants job(s) spawned", r.reason)
+        self.assertNotIn("{'id'", r.reason)
+        self.assertNotIn("pos", r.reason)
+        evidence = r.detail["job_evidence"]
+        self.assertEqual(list(evidence.keys()), ["jobs"])
+        self.assertEqual(len(evidence["jobs"]), 1)
+        self.assertEqual(evidence["jobs"][0]["type"],
+                         "GatherPlants")
+
     def test_chop_no_trees_is_precondition(self):
         r = actions.act(self.client, "designate_chop",
                         box=(50, 50, 42, 55, 55, 42))
@@ -1282,6 +1300,61 @@ class TestPlants(unittest.TestCase):
         self.assertEqual(r2.detail["remaining_jobs"][0]["type"],
                          "GatherPlants")
         self.assertTrue(self.game.paused, "game must be re-paused")
+
+
+class TestSummarizeSeen(unittest.TestCase):
+    """M2 (error surfacing): the mark-path reason summarizes the
+    spawn evidence as a count; the full payload stays in
+    detail["job_evidence"]."""
+
+    def test_jobs_shape_counts(self):
+        # Grounding (live, decision 640): 232 GatherPlants job
+        # dicts, 7,978 chars as one result string. The fixture
+        # mirrors the live probe_jobs_at.lua job shape
+        # (id/type/pos/suspend/worker).
+        jobs = [{"id": 1000 + i, "type": "GatherPlants",
+                 "pos": [70 + (i % 56), 70 + (i // 56), 55],
+                 "suspend": False, "worker": None}
+                for i in range(232)]
+        self.assertEqual(
+            actions._summarize_seen({"jobs": jobs}, "GatherPlants"),
+            "232 GatherPlants job(s) spawned")
+        self.assertEqual(
+            actions._summarize_seen(
+                {"jobs": jobs[:1]}, "FellTree"),
+            "1 FellTree job(s) spawned")
+
+    def test_harvested_shape(self):
+        self.assertEqual(
+            actions._summarize_seen(
+                {"harvested": True, "total_now": 210},
+                "GatherPlants"),
+            "plants harvested (total now 210)")
+
+    def test_unmarked_plants_shape_counts(self):
+        plants = [{"pos": [70, 70, 55], "marked": False}
+                  for _ in range(3)]
+        self.assertEqual(
+            actions._summarize_seen(
+                {"unmarked_plants": plants}, "GatherPlants"),
+            "3 plant(s) already gathered/felled")
+
+    def test_malformed_seen_never_dumps_payload(self):
+        # Untrusted/malformed shapes get a generic clause, never
+        # the payload itself.
+        for bad in (None, "jobs", 42, {}, {"jobs": "not-a-list"},
+                    {"harvested": True},
+                    {"unmarked_plants": "not-a-list"}):
+            summary = actions._summarize_seen(bad, "GatherPlants")
+            self.assertNotIn("not-a-list", summary)
+            self.assertLess(len(summary), 100)
+        # bool is an int subclass: a True total_now is not a
+        # count and must not render as "total now True".
+        self.assertEqual(
+            actions._summarize_seen(
+                {"harvested": True, "total_now": True},
+                "GatherPlants"),
+            "plants harvested")
 
 
 class TestOrders(unittest.TestCase):

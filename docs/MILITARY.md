@@ -53,8 +53,13 @@ Detection exists. Response does not. That is the whole gap.
 
 - `events.py` has an INVASION handler that fires a critical event when
   eventful reports an invasion. The planner has threat tiers: near at
-  15 tiles, critical at 5 tiles, and at critical it holds the game
-  paused until the threat moves away.
+  15 tiles, critical at 5 tiles, and at critical the planner
+  issues a hold (pause) decision while the daemon journals
+  `threat_hold` and keeps the game paused through decide — but
+  since the 2026-12-02 hold-and-decide fix the tick still decides
+  and still unpauses at the end, it no longer holds the game
+  paused until the threat moves away (the old early return froze
+  S1 for ~1h).
 - `briefings.py` has invasion, hostile, new_arrival, and
   cavern_creature briefings. They promise things that do not exist:
   "muster the military", "seal the entrance (raise the drawbridge /

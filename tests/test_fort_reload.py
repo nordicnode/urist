@@ -679,6 +679,9 @@ class TestResetAndStatusCommands(unittest.TestCase):
         # subcommand) — the watcher crash-looped with exit 2
         # until a coordinator caught it live. The unit's
         # ExecStart args must parse under the real parser.
+        # The unit targets the S1 scratch fort on Mikey's
+        # machine (H4): user units, scratch DF dir/save dir,
+        # port 8766 — NOT the retired region2 main fort.
         unit = (Path(__file__).resolve().parent.parent
                 / "systemd" / "urist-fort-watch.service")
         execstart = None
@@ -689,7 +692,21 @@ class TestResetAndStatusCommands(unittest.TestCase):
         args = execstart.split()[2:]  # drop interpreter + script
         parsed = fw.build_parser().parse_args(args)
         self.assertEqual(parsed.command, "run")
-        self.assertEqual(parsed.save, SAVE)
+        self.assertEqual(parsed.save, "region6-01050-01-15")
+        self.assertTrue(parsed.user)
+        self.assertEqual(parsed.df_unit,
+                         "urist-df-scratch.service")
+        self.assertEqual(parsed.daemon_unit,
+                         "urist-daemon-scratch.service")
+        self.assertEqual(parsed.base_url, "http://127.0.0.1:8766")
+        self.assertEqual(parsed.df_dir,
+                         "/home/mikey/urist/scratch/m2-embark/df")
+        self.assertEqual(
+            parsed.save_dir,
+            "/home/mikey/urist/scratch/m2-embark/df/data/save")
+        self.assertEqual(
+            parsed.state_dir,
+            "/home/mikey/.config/df-agent-harness-scratch-s1")
 
     def test_run_before_save_is_rejected(self):
         # The order the old unit used: argparse puts --save

@@ -1,0 +1,32 @@
+# urist-daemon-scratch — the S1 harness daemon (HTTP 127.0.0.1:8766),
+# foreground mode. User unit on Mikey's machine (reliability
+# hardening H4): the S1 daemon runs manually today
+# (`dfh.py daemon --port 8766 --df-port 5001 --state-dir
+# ~/.config/df-agent-harness-scratch-s1`); this unit is the
+# supervised form the S1 watcher restarts on the crash path
+# (VG-10b — the daemon does NOT auto-start on a DF restart).
+# Mirrors urist-daemon.service (main, port 8765) but for the S1
+# scratch fort: DF unit urist-df-scratch.service, RPC 5001,
+# display :98, state dir df-agent-harness-scratch-s1.
+# Requires= also stops the daemon when the DF unit stops.
+# TimeoutStopSec=120 lets the graceful stop finish its quicksave.
+# No EnvironmentFile: his machine has direct internet, no egress proxy.
+[Unit]
+Description=Urist S1 harness daemon (port 8766)
+Requires=urist-df-scratch.service
+After=urist-df-scratch.service
+PartOf=urist-stack.target
+StartLimitBurst=20
+StartLimitIntervalSec=1800
+
+[Service]
+Type=simple
+Environment=HOME=/home/mikey
+WorkingDirectory=/home/mikey/urist
+ExecStart=/home/mikey/urist/.venv/bin/python /home/mikey/urist/scripts/dfh.py daemon --port 8766 --df-port 5001 --state-dir /home/mikey/.config/df-agent-harness-scratch-s1
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=120
+
+[Install]
+WantedBy=default.target

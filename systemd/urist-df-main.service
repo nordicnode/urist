@@ -1,24 +1,34 @@
-# urist-df-main — main DF (Erushtathtat) under supervisor control.
+# urist-df-main — main DF (S2 Mörulthad) under supervisor control.
 #
 # The wrapper (scripts/supervisor/run_df.py) kills any stale DF in
 # this dir, runs reload_fort.py --exact to launch ./dfhack and load
-# region2-00125-04-12 with GUARD 1 (pause) and GUARD 2 (drink floor)
-# verified, then watches the DF pid. Type=notify: the wrapper calls
-# systemd-notify --ready only once the fort is loaded and paused, so
-# urist-daemon.service (After= this unit) starts against a live fort,
-# not a title screen. If DF dies, the wrapper exits nonzero and
-# systemd restarts the whole reload sequence.
+# gen2-region7-00332-01-15 with GUARD 1 (pause) and GUARD 2 (drink
+# floor) verified, then watches the DF pid. Type=notify: the wrapper
+# calls systemd-notify --ready only once the fort is loaded and
+# paused, so urist-daemon.service (After= this unit) starts against
+# a live fort, not a title screen. If DF dies, the wrapper exits
+# nonzero and systemd restarts the whole reload sequence.
 #
-# The save is pinned --exact on purpose: a bare region2 reload would
-# resolve to the NEWEST dated backup, which is the preserved drink-0
-# 125-07-01 fort (2026-11-26). Change the save here, never by editing
-# the wrapper.
+# The save is pinned --exact on purpose: the live loop runs the
+# 00332-01-15 base folder, and a bare reload must never silently
+# resolve elsewhere. (Note: today the dated-backup rule finds no
+# S2 backups at all — S2's backups use a different stem, see the
+# watcher unit's known limitation — so --exact is also what keeps
+# the load deterministic. Once that rule learns the S2 stem, a
+# bare reload would resolve to the newest dated backup,
+# 00333-01-01, instead of the base.) Change the save here, never
+# by editing the wrapper.
+#
+# Repointed 2026-12-03 from the retired region2 Erushtathtat fort
+# to S2: after a VM replacement the supervisor must bring back the
+# live fort, not the old one. The retired region2 save is untouched
+# on disk; only this unit's pin changed.
 #
 # Runs as root (the runtime user), matching the manual stack.
 # HOME is set explicitly: the daemon state dir and several tools
 # follow $HOME, and systemd would otherwise set HOME=/root.
 [Unit]
-Description=Urist main DF (Erushtathtat, region2-00125-04-12)
+Description=Urist main DF (S2 Mörulthad, gen2-region7-00332-01-15)
 Requires=urist-xvfb-main.service
 After=urist-xvfb-main.service
 PartOf=urist-stack.target
@@ -36,7 +46,7 @@ StartLimitIntervalSec=1800
 Type=notify
 Environment=HOME=/home/hatch
 WorkingDirectory=/home/hatch/workspace/df-agent-harness
-ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/supervisor/run_df.py --df-dir /home/hatch/workspace/df-agent-harness/third_party/df_47_05 --display :99 --reload-cmd "/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/reload_fort.py region2-00125-04-12 --exact" --name main
+ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/supervisor/run_df.py --df-dir /home/hatch/workspace/df-agent-harness/third_party/df_47_05 --display :99 --reload-cmd "/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/reload_fort.py gen2-region7-00332-01-15 --exact" --name main
 Restart=on-failure
 # H3: a missing save exits 2 (reload_fort pre-flight) and must NOT
 # burn the restart burst — the unit fails at once, loudly, instead

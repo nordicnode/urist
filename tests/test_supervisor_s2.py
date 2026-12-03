@@ -1,0 +1,136 @@
+"""Offline tests for the supervisor repoint to S2 (2026-12-03).
+
+After three VM replacements in one day, each costing ~10k game
+ticks plus a manual recovery, the supervisor stack was repointed
+from the retired region2 fort to the live S2 fort (Mörulthad):
+the stack must bring up exactly the live S2 configuration after
+a replacement — Xvfb :99, DF loading gen2-region7-00332-01-15
+--exact, daemon on 8766 / RPC 5000 with the scratch-s2 state
+dir, plus the watcher pointed at S2. These tests pin that
+configuration in the repo files: a future edit that silently
+re-pins the stack to another save, port, or state dir fails
+here instead of on the next replacement.
+
+No game, no systemd, no root needed: the unit files and the
+install script are parsed as text.
+"""
+import re
+import shlex
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SYSTEMD = ROOT / "systemd"
+SCRIPT = ROOT / "scripts" / "install-supervisor.sh"
+
+S2_SAVE = "gen2-region7-00332-01-15"
+S2_STATE_DIR = "/home/hatch/.config/df-agent-harness-scratch-s2"
+S2_UNITS = (
+    "urist-xvfb-main.service",
+    "urist-df-main.service",
+    "urist-daemon.service",
+    "urist-fort-watch.service",
+)
+SCRATCH_UNITS = (
+    "urist-xvfb-scratch.service",
+    "urist-df-scratch.service",
+    "urist-daemon-scratch.service",
+)
+
+
+def _execstart_argv(unit_name: str) -> list[str]:
+    """The unit's ExecStart line, parsed as an argv list."""
+    text = (SYSTEMD / unit_name).read_text()
+    for line in text.splitlines():
+        if line.startswith("ExecStart="):
+            return shlex.split(line[len("ExecStart="):])
+    raise AssertionError(f"{unit_name} has no ExecStart=")
+
+
+def _wants(target_name: str) -> list[str]:
+    text = (SYSTEMD / target_name).read_text()
+    for line in text.splitlines():
+        if line.startswith("Wants="):
+            return line[len("Wants="):].split()
+    raise AssertionError(f"{target_name} has no Wants=")
+
+
+class TestSupervisorS2Repoint(unittest.TestCase):
+    def test_df_main_loads_s2_save_exact(self):
+        argv = _execstart_argv("urist-df-main.service")
+        self.assertIn("--display", argv)
+        self.assertEqual(argv[argv.index("--display") + 1], ":99")
+        reload_cmd = argv[argv.index("--reload-cmd") + 1]
+        self.assertIn(S2_SAVE, reload_cmd)
+        self.assertIn("--exact", reload_cmd.split())
+        # The pin must be the S2 save and nothing else: no
+        # retired region2 save, no bare region name that would
+        # resolve to the newest dated backup.
+        self.assertNotIn("region2", reload_cmd)
+        self.assertNotIn("region6", reload_cmd)
+
+    def test_daemon_serves_s2_on_8766(self):
+        argv = _execstart_argv("urist-daemon.service")
+        self.assertEqual(argv[argv.index("--port") + 1], "8766")
+        self.assertEqual(argv[argv.index("--df-port") + 1], "5000")
+        self.assertEqual(argv[argv.index("--state-dir") + 1],
+                         S2_STATE_DIR)
+
+    def test_stack_target_is_exactly_the_s2_stack(self):
+        wants = _wants("urist-stack.target")
+        self.assertEqual(sorted(wants), sorted(S2_UNITS))
+        for scratch in SCRATCH_UNITS:
+            self.assertNotIn(scratch, wants)
+
+    def test_install_script_stack_matches_target(self):
+        # install-supervisor.sh's STACK_UNITS must be the same
+        # list the target Wants=, or step 2 repairs / step 5
+        # verifies a different stack than the target starts.
+        text = SCRIPT.read_text()
+        m = re.search(r"STACK_UNITS=\(\n(.*?)\n\)", text, re.S)
+        self.assertIsNotNone(m, "STACK_UNITS block not found")
+        units = re.findall(r"(\S+\.service)", m.group(1))
+        self.assertEqual(sorted(units), sorted(S2_UNITS))
+
+    def test_install_script_health_check_is_8766(self):
+        # The handover path waits for the daemon on the port the
+        # daemon unit actually serves; 8765 is the retired main
+        # port and would time out after 5 minutes.
+        text = SCRIPT.read_text()
+        self.assertIn("http://127.0.0.1:8766/v1/health", text)
+        self.assertNotIn("http://127.0.0.1:8765/v1/health", text)
+
+    def test_install_script_stops_the_s2_daemon(self):
+        # A bare `dfh.py stop` targets the default state dir
+        # (the retired main fort) and would leave the live S2
+        # daemon on 8766 running to fight the supervised one.
+        text = SCRIPT.read_text()
+        self.assertIn(f"dfh.py\" stop --state-dir {S2_STATE_DIR}",
+                      text)
+
+    def test_watcher_is_a_vm_system_unit_for_s2(self):
+        text = (SYSTEMD / "urist-fort-watch.service").read_text()
+        # No Mikey-machine paths anywhere in the file: the S1 user
+        # unit this replaced is gone from the VM stack.
+        self.assertNotIn("/home/mikey", text)
+        # No --user flag on the ExecStart line (the header comment
+        # may mention it in prose; the command itself must not
+        # carry it — this is a system unit, not a user unit).
+        argv = _execstart_argv("urist-fort-watch.service")
+        self.assertNotIn("--user", argv)
+        self.assertIn(S2_SAVE, text)
+        self.assertIn(S2_STATE_DIR, text)
+        self.assertIn("WantedBy=multi-user.target", text)
+
+    def test_no_unit_points_at_the_retired_region2_save(self):
+        # The retired fort must not be loadable by any unit the
+        # stack starts. (The scratch units are out of the stack
+        # and carry their own saves; the check is the S2 units.)
+        for name in S2_UNITS:
+            text = (SYSTEMD / name).read_text()
+            self.assertNotIn("region2-00125-04-12", text, name)
+            self.assertNotIn("region6-01050-01-15", text, name)
+
+
+if __name__ == "__main__":
+    unittest.main()

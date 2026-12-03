@@ -1,12 +1,33 @@
-# urist-stack — the whole Urist stack as one target: both Xvfbs,
-# both DFs, the daemon, and the fort-fall watcher. Enable this target
-# and the stack comes up on boot in dependency order; stop it and
-# everything stops in reverse order (daemon first, so its stop-time
-# quicksave lands while the main DF is still up).
+# urist-stack — the whole Urist stack as one target: the Xvfb, the
+# DF, the daemon, and the fort-fall watcher for the live S2 fort.
+# Enable this target and the stack comes up on boot in dependency
+# order; stop it and everything stops in reverse order (daemon
+# first, so its stop-time quicksave lands while the main DF is
+# still up).
+#
+# HANDOVER RULE (2026-12-03): after a VM replacement EITHER the
+# supervisor brings the stack up OR the coordinator runs the
+# manual recovery (recover.sh + reload_fort.py + dfh.py start) —
+# never both. Both paths fight for :99 / RPC 5000 / port 8766.
+# The supervisor is the default: recover.sh installs these units
+# --install-only and a reboot/replacement lets the target take
+# over. The manual path is the FALLBACK only, for when the target
+# is inactive AND the supervisor cannot bring the stack up; if
+# the manual path is ever taken, the coordinator must stop the
+# manual stack before starting the target again (or leave the
+# target disabled until the next replacement).
+#
+# The scratch units (urist-xvfb-scratch, urist-df-scratch,
+# urist-daemon-scratch) are deliberately NOT in this target: the
+# scratch DF is eval/scratch work and the scratch daemon unit is
+# a user unit for Mikey's machine, dead on the VM. They stay in
+# the repo and are still copied to /etc by install-supervisor.sh,
+# but the stack neither starts nor checks them; a future track
+# that needs a supervised scratch fort re-adds them deliberately.
 [Unit]
-Description=Urist DF harness stack
-Wants=urist-xvfb-main.service urist-xvfb-scratch.service urist-df-main.service urist-df-scratch.service urist-daemon.service urist-fort-watch.service
-After=urist-xvfb-main.service urist-xvfb-scratch.service urist-df-main.service urist-df-scratch.service urist-daemon.service urist-fort-watch.service
+Description=Urist DF harness stack (S2)
+Wants=urist-xvfb-main.service urist-df-main.service urist-daemon.service urist-fort-watch.service
+After=urist-xvfb-main.service urist-df-main.service urist-daemon.service urist-fort-watch.service
 
 [Install]
 WantedBy=multi-user.target

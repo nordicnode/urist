@@ -20,7 +20,7 @@
 # 2026-11-29): the target can read active while a member unit is
 # failed (df-main hit its start limit after a second manual DF was
 # launched, and the old target-only check exited 0 repairing
-# nothing). So step 2 checks all six units: a healthy stack is a
+# nothing). So step 2 checks all four units: a healthy stack is a
 # no-op, a partially-failed stack is repaired in place (reset-failed
 # + start just the non-active units), and only a fully inactive
 # target takes the handover path (steps 3-5).
@@ -32,13 +32,14 @@
 set -euo pipefail
 
 HARNESS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# The six supervised services (same list as urist-stack.target's
-# Wants= and step 5's final check). Keep in sync.
+# The four supervised services (same list as urist-stack.target's
+# Wants= and step 5's final check). Keep in sync. The scratch
+# units are NOT supervised: they are still copied to /etc by
+# step 1 (available for manual use) but the stack neither starts
+# nor checks them — see urist-stack.target.
 STACK_UNITS=(
   urist-xvfb-main.service
-  urist-xvfb-scratch.service
   urist-df-main.service
-  urist-df-scratch.service
   urist-daemon.service
   urist-fort-watch.service
 )
@@ -82,12 +83,15 @@ fi
 # target being active does NOT mean every unit is (VG-9,
 # 2026-11-29: df-main went failed on start-limit-hit while the
 # target still read active, so the old target-only check exited 0
-# and repaired nothing). Check all six units:
-#   - all six active -> no-op, exit 0 (the old correct behavior);
+# and repaired nothing). Check all four units: a healthy stack is
+# a no-op, a partially-failed stack is repaired in place
+# (reset-failed + start just the non-active units), and only a
+# fully inactive target takes the handover path (steps 3-5).
+#   - all four active -> no-op, exit 0 (the old correct behavior);
 #   - one or more not active (failed / inactive / activating) ->
 #     repair just those units in place: reset-failed for the failed
-#     ones, then start the non-active ones, then verify all six.
-#     Do NOT take the handover path here: step 4 kills DFs by
+#     ones, then start the non-active ones, then verify all four.
+#     Do NOT take the handover path here: step 4 kills the DF by
 #     PID+cwd and stops the daemon, which would kill supervised
 #     processes that are currently healthy.
 #     `start` (not `restart`) is deliberate: on an activating unit
@@ -121,7 +125,7 @@ if systemctl is-active --quiet urist-stack.target; then
   done
   if [[ "$repair_ok" == "1" ]] \
       && systemctl is-active --quiet "${STACK_UNITS[@]}"; then
-    echo "install-supervisor: REPAIR-OK — all six units active"
+    echo "install-supervisor: REPAIR-OK — all four units active"
     exit 0
   fi
   echo "install-supervisor: repair failed — stack still not fully active:" >&2
@@ -136,27 +140,33 @@ if pgrep -f "m1_driver.py" >/dev/null; then
   exit 3
 fi
 
-# 4. Stop the manual stack: daemon first (clean stop quicksaves the
-# main fort), then DFs by PID+cwd (never bare pkill), then Xvfbs.
+# 4. Stop the manual S2 stack: daemon first (clean stop quicksaves
+# the fort), then the DF by PID+cwd (never bare pkill), then Xvfb :99.
+# The daemon stop names the S2 state dir explicitly: a bare
+# `dfh.py stop` targets the default state dir (~/.config/
+# df-agent-harness, the retired main fort) and would leave the live
+# S2 daemon on 8766 running to fight the supervised one.
+# The scratch stack is NOT stopped here — the supervisor does not
+# own it. A scratch DF/Xvfb still running trips the guard below
+# (exit 4); stop it by hand first.
 echo "install-supervisor: stopping the manual stack ..."
-"$HARNESS/.venv/bin/python" "$HARNESS/scripts/dfh.py" stop || true
+"$HARNESS/.venv/bin/python" "$HARNESS/scripts/dfh.py" stop --state-dir /home/hatch/.config/df-agent-harness-scratch-s2 || true
 "$HARNESS/.venv/bin/python" -c "
 import sys
 sys.path.insert(0, '$HARNESS/scripts')
 import reload_fort as rf
 from pathlib import Path
 print('killed main DF:', rf.kill_df(Path('$HARNESS/third_party/df_47_05')))
-print('killed scratch DF:', rf.kill_df(Path('$HARNESS/scratch/m2-embark/df')))
 " || true
-for disp in 99 98; do
-  pkill -f "Xvfb :$disp( |$)" 2>/dev/null || true
-done
+pkill -f "Xvfb :99( |$)" 2>/dev/null || true
 sleep 2
 # Handover guard: do not start the target while a manual DF or
-# Xvfb is still alive. Scope the Xvfb check to the displays the
-# stack owns (:99 main, :98 scratch) — the gen display :97 may
-# already be up and must not block the handover (2026-11-28:
-# :97 being up made this guard exit 4).
+# Xvfb is still alive. The stack owns :99 only — the gen display
+# :97 may already be up and must not block the handover
+# (2026-11-28: :97 being up made this guard exit 4) — but a
+# scratch DF/Xvfb (:98) DOES block it: run_df kills only the DF
+# in its own dir, so a stray scratch DF would survive alongside
+# the supervised stack. Stop scratch work by hand first.
 if pgrep -f "Xvfb :99( |$)" >/dev/null || pgrep -f "Xvfb :98( |$)" >/dev/null || pgrep -x Dwarf_Fortress >/dev/null; then
   echo "install-supervisor: WARNING — manual processes still alive:" >&2
   pgrep -a -f "Xvfb :9[89]( |$)" >&2 || true
@@ -169,7 +179,7 @@ fi
 echo "install-supervisor: starting urist-stack.target ..."
 systemctl start urist-stack.target
 for i in $(seq 1 150); do
-  if curl -sf --max-time 3 http://127.0.0.1:8765/v1/health >/dev/null 2>&1; then
+  if curl -sf --max-time 3 http://127.0.0.1:8766/v1/health >/dev/null 2>&1; then
     echo "install-supervisor: daemon healthy"
     break
   fi

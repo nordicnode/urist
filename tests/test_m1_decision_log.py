@@ -404,7 +404,10 @@ class TestParseRunLogDecisionJoin(unittest.TestCase):
         # (stamped by _log since the emission spec landed), but
         # there are no model_turn records — the overall reasoning
         # is "not recorded" for those turns, never invented.
-        real = (Path(__file__).resolve().parent.parent / "logs"
+        # Preserved as a fixture (moved from logs/ by the logs
+        # cleanup — the eval logs are untracked, the test still
+        # needs a real old log).
+        real = (Path(__file__).resolve().parent / "fixtures"
                 / "m1-qwen-day1-20261128-172301.jsonl")
         run = parse_run_log(real)
         self.assertGreater(len(run["model_calls"]), 0)

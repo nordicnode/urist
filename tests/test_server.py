@@ -1243,6 +1243,68 @@ class TestSnapshotLoopWarnings(_HttpCase):
         self.assertEqual(status, 200, raw)
         self.assertEqual(captured.get("stuck"), stuck)
 
+    def test_snapshot_passes_suppression_registry(self):
+        # Stuck-job part (b) v1: GET /v1/snapshot (the route the
+        # model reads) must pass the daemon's suppression
+        # registry to the assembler, so the Suppressed line
+        # reaches the snapshot. The daemon's _record_snapshot
+        # already does; this route assembled fresh and dropped
+        # it. Fixture values are the live scratch ones: jobs
+        # 15233 (GiveWater) and 15235 (RecoverWounded),
+        # suppressed at tick 131180 after 6036 ticks, cause
+        # unknown.
+        suppressed = [{"job_id": 15233, "job_type": "GiveWater",
+                       "reaction": None, "cause": "unknown",
+                       "workshop": None, "building_id": None,
+                       "first_suppressed_tick": 131180,
+                       "pending_ticks_at_suppression": 6036},
+                      {"job_id": 15235,
+                       "job_type": "RecoverWounded",
+                       "reaction": None, "cause": "unknown",
+                       "workshop": None, "building_id": None,
+                       "first_suppressed_tick": 131180,
+                       "pending_ticks_at_suppression": 6036}]
+
+        class _Planner:
+            def loop_warnings(self):
+                return []
+
+            def deferred_queue(self):
+                return []
+
+            def blocked_goals(self):
+                return []
+
+        class _Daemon:
+            def __init__(self):
+                self.planner = _Planner()
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+
+            def suppressed_jobs_snapshot(self):
+                return list(suppressed)
+
+        captured = {}
+
+        def fake_assemble(state, **kw):
+            captured.update(kw)
+            return {"text": "snap", "tokens": 1, "sections": {},
+                    "wire_tokens": 1, "tick": 1000, "cuts": [],
+                    "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(captured.get("suppressed"), suppressed)
+
     def test_snapshot_without_planner_has_no_loops(self):
         # A missing planner (before start) means no loop has been
         # detected: the route must still serve the snapshot, with

@@ -181,6 +181,7 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
         deferred = None
         blocked = None
         stuck = None
+        suppressed = None
         if ctx.daemon is not None:
             planner = getattr(ctx.daemon, "planner", None)
             if planner is not None:
@@ -225,6 +226,17 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
                     if diagnoser is not None else None
             except Exception:  # noqa: BLE001 - no diagnosis
                 stuck = None  # is "no diagnosis", not fatal
+            # Stuck-job part (b) v1: the suppression registry
+            # rides the snapshot as the Suppressed line, the same
+            # way the stuck jobs do — this route assembles fresh,
+            # so it must pass it too, or the model — which reads
+            # via this route — never sees what is suppressed.
+            # A daemon without the registry (before start) leaves
+            # the line absent, never a failed route.
+            try:
+                suppressed = ctx.daemon.suppressed_jobs_snapshot()
+            except Exception:  # noqa: BLE001 - no registry
+                suppressed = None  # is "no suppression", not fatal
         # LP-13 (VG-16): the ghost list rides the snapshot the
         # same way the loop blocks do — the daemon's
         # _record_snapshot passes its _ghosts_cache, and this
@@ -297,6 +309,7 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             decisions=decisions, events=events,
             deferred=deferred, blocked=blocked, stuck=stuck,
             patterns=patterns,
+            suppressed=suppressed,
             # M7: a peek, not the decider's snapshot — render the
             # accounting delta without marking it rendered, or a
             # read here would eat the live decider's line.

@@ -7560,11 +7560,19 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
     reports section provably holds no announcement, or its newest
     announcement is provably STALE (older than the current game
     clock — a live popup freezes the clock at its firing tick).
-    A fresh announcement, a wrong focus, an unreadable reports
-    section, or an unreadable game clock must still fail loudly
-    with no keypress — the VG-42 hole stays closed there. At most
+    A wrong focus, an unreadable reports section, or an
+    unreadable game clock must still fail loudly with no keypress
+    — the VG-42 hole stays closed there. A FRESH announcement
+    blocks the Space retry too, but it is a live-popup candidate,
+    not the flake: the LP-17 capture/dismiss path is attempted
+    AT ONCE instead of waiting for the counter threshold, so a
+    real popup on its first tick recovers the tick — and the tick
+    fails loudly only when the resolve does not clear it. At most
     VG46_MAX_SPACE_RETRIES consecutive failed Space retries per
-    episode, then loud failure with no further Space."""
+    episode, then loud failure with no further Space. Every retry
+    decision (fired / blocked + which input blocked it) is
+    printed AND journalled as a ``vg46_guard`` event, so a
+    blocked guard never again declines silently."""
 
     _EMPTY_REPORTS = {"announcements": [], "announcement_count": 0}
     # A FRESH langur interruption (age 0 against the patched
@@ -7676,8 +7684,10 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
     def test_reports_nonempty_fails_loudly_no_space(self):
         # VG-42 case: the newest announcement is FRESH (age 0
         # against the patched clock — the true live-popup shape),
-        # so a popup may be up — no Space is sent and the _Fail
-        # propagates.
+        # so a popup may be up — no Space is sent. The LP-17
+        # resolve is attempted AT ONCE (a fresh announcement is
+        # a live-popup candidate, not the flake); when it does
+        # not clear the popup the _Fail still propagates.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             client = _VG46PauseToggleClient(paused=True)
@@ -7688,12 +7698,139 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 with self.assertRaises(actions._Fail) as caught, \
-                    focus_patch, reports_patch, clock_patch:
+                    focus_patch, reports_patch, clock_patch, \
+                    mock.patch.object(
+                        daemon, "_resolve_announcement_popup",
+                        return_value=False) as resolve:
                     daemon._unpause_at_tick_end()
             self.assertIn("did not stick", str(caught.exception))
             self.assertEqual(actions.space_fallback_count(), before)
             self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
             self.assertEqual(daemon._popup_detector.counter.count, 1)
+            resolve.assert_called_once_with()
+            self.assertIn("dfh vg46", buf.getvalue())
+            self.assertIn("fresh-announcement", buf.getvalue())
+            guard_rows = [e for e in daemon.journal.recent_events()
+                          if e["kind"] == "vg46_guard"]
+            self.assertEqual(len(guard_rows), 1)
+            self.assertIn("fresh-announcement",
+                          guard_rows[0]["detail"])
+            self.assertIn("newest age 0 ticks",
+                          guard_rows[0]["detail"])
+            self.assertIn("clock 333/38539", guard_rows[0]["detail"])
+            self.assertEqual(guard_rows[0]["tick"], 38539)
+            self._close(daemon)
+
+    # The live 2026-12-04 tick-218906 shape (journal
+    # daemon_events row 2903): Kib Rakustzim's strange-mood
+    # claim at 334/218900, guard-time clock at most 334/218907
+    # — newest age 6, fresh — so the Space retry blocked and
+    # the tick failed loudly with the LP-17 counter still at 1.
+    _MOOD_CLAIM_REPORTS = {"announcements": [
+        {"text": "Kib Rakustzim, Carpenter withdraws from "
+                 "society...",
+         "year": 334, "time": 218700},
+        {"text": "Kib Rakustzim has claimed a Carpenter's "
+                 "Workshop.",
+         "year": 334, "time": 218900}],
+        "announcement_count": 3}
+
+    def test_fresh_announcement_resolves_at_once_and_recovers(self):
+        # Replays the live tick-218906 shape: the guard blocks
+        # on the fresh mood claim, the LP-17 resolve is
+        # attempted on the FIRST failure (not at threshold 3),
+        # and when it clears the popup the tick recovers — no
+        # daemon_error, no counted LP-17 failure left behind.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            client = _VG46PauseToggleClient(paused=True)
+            daemon.client = client
+            before = actions.space_fallback_count()
+            fail = actions._Fail("verification",
+                                 "pause flag did not stick")
+
+            def fake_set(client, paused, send_space=True):
+                if not send_space:
+                    raise fail
+                return False
+
+            def fake_resolve():
+                # The real resolve resets the counter on
+                # success (resolve_popup calls note_success).
+                daemon._popup_detector.counter.note_success()
+                return True
+
+            focus_patch, reports_patch, clock_patch = self._guard(
+                reports=self._MOOD_CLAIM_REPORTS, now=(334, 218906))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with mock.patch("dfagent_harness.daemon.get_paused",
+                                return_value=True), \
+                    mock.patch("dfagent_harness.daemon.set_paused",
+                               side_effect=fake_set), \
+                    focus_patch, reports_patch, clock_patch, \
+                    mock.patch.object(
+                        daemon, "_resolve_announcement_popup",
+                        side_effect=fake_resolve) as resolve:
+                    daemon._unpause_at_tick_end()
+            # No Space was sent (the guard blocked it) and no
+            # Enter either (the resolve is mocked here — its
+            # real keypress is covered by test_announcement_popup).
+            self.assertEqual(actions.space_fallback_count(), before)
+            self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
+            resolve.assert_called_once_with()
+            self.assertEqual(daemon._popup_detector.counter.count, 0)
+            self.assertEqual(daemon._vg46_space_retries, 0)
+            self.assertIn("fresh-announcement", buf.getvalue())
+            self.assertIn("newest age 6 ticks", buf.getvalue())
+            guard_rows = [e for e in daemon.journal.recent_events()
+                          if e["kind"] == "vg46_guard"]
+            self.assertEqual(len(guard_rows), 1)
+            self.assertIn("fresh-announcement",
+                          guard_rows[0]["detail"])
+            self.assertIn("newest age 6 ticks",
+                          guard_rows[0]["detail"])
+            self.assertIn("clock 334/218906", guard_rows[0]["detail"])
+            self.assertEqual(guard_rows[0]["tick"], 218906)
+            self._close(daemon)
+
+    def test_fresh_announcement_unresolved_still_fails_loudly(self):
+        # Same live shape, but the popup does not clear: the
+        # _Fail still propagates after the at-once resolve
+        # attempt — a stuck popup is a loud failure, never a
+        # silent one.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            client = _VG46PauseToggleClient(paused=True)
+            daemon.client = client
+            before = actions.space_fallback_count()
+            fail = actions._Fail("verification",
+                                 "pause flag did not stick")
+
+            def fake_set(client, paused, send_space=True):
+                if not send_space:
+                    raise fail
+                return False
+
+            focus_patch, reports_patch, clock_patch = self._guard(
+                reports=self._MOOD_CLAIM_REPORTS, now=(334, 218906))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with self.assertRaises(actions._Fail) as caught, \
+                    mock.patch("dfagent_harness.daemon.get_paused",
+                               return_value=True), \
+                    mock.patch("dfagent_harness.daemon.set_paused",
+                               side_effect=fake_set), \
+                    focus_patch, reports_patch, clock_patch, \
+                    mock.patch.object(
+                        daemon, "_resolve_announcement_popup",
+                        return_value=False) as resolve:
+                    daemon._unpause_at_tick_end()
+            self.assertIn("did not stick", str(caught.exception))
+            self.assertEqual(actions.space_fallback_count(), before)
+            self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
+            self.assertEqual(daemon._popup_detector.counter.count, 1)
+            resolve.assert_called_once_with()
             self._close(daemon)
 
     def test_stale_reports_fire_space_retry(self):
@@ -7727,6 +7864,14 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
             self.assertEqual(daemon._popup_detector.counter.count, 0)
             self.assertEqual(daemon._vg46_space_retries, 0)
             self.assertIn("dfh vg46", buf.getvalue())
+            guard_rows = [e for e in daemon.journal.recent_events()
+                          if e["kind"] == "vg46_guard"]
+            self.assertEqual(len(guard_rows), 1)
+            self.assertIn("fired", guard_rows[0]["detail"])
+            self.assertIn("newest age 251 ticks",
+                          guard_rows[0]["detail"])
+            self.assertIn("clock 333/38790", guard_rows[0]["detail"])
+            self.assertEqual(guard_rows[0]["tick"], 38790)
             self._close(daemon)
 
     def test_stale_reports_recovered_with_real_set_paused(self):
@@ -7754,6 +7899,9 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
     def test_stale_reports_clock_unreadable_fails_loudly_no_space(self):
         # Stale log, unreadable game clock: staleness cannot be
         # proven, so the guard fails safe — no Space, loud _Fail.
+        # The block reason is not a fresh announcement, so the
+        # LP-17 resolve is NOT attempted at once (below
+        # threshold, it is only counted).
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             client = _VG46PauseToggleClient(paused=True)
@@ -7764,17 +7912,27 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 with self.assertRaises(actions._Fail) as caught, \
-                    focus_patch, reports_patch, clock_patch:
+                    focus_patch, reports_patch, clock_patch, \
+                    mock.patch.object(
+                        daemon, "_resolve_announcement_popup",
+                        return_value=False) as resolve:
                     daemon._unpause_at_tick_end()
             self.assertIn("did not stick", str(caught.exception))
             self.assertEqual(actions.space_fallback_count(), before)
             self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
             self.assertEqual(daemon._popup_detector.counter.count, 1)
+            resolve.assert_not_called()
+            guard_rows = [e for e in daemon.journal.recent_events()
+                          if e["kind"] == "vg46_guard"]
+            self.assertEqual(len(guard_rows), 1)
+            self.assertIn("clock-unreadable", guard_rows[0]["detail"])
             self._close(daemon)
 
     def test_wrong_focus_fails_loudly_no_space(self):
         # A non-map focus means some other screen is up: no Space,
-        # even with empty reports.
+        # even with empty reports. The block reason is not a fresh
+        # announcement, so the LP-17 resolve is NOT attempted at
+        # once (it would refuse on the focus anyway).
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             client = _VG46PauseToggleClient(paused=True)
@@ -7785,16 +7943,28 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 with self.assertRaises(actions._Fail), \
-                    focus_patch, reports_patch, clock_patch:
+                    focus_patch, reports_patch, clock_patch, \
+                    mock.patch.object(
+                        daemon, "_resolve_announcement_popup",
+                        return_value=False) as resolve:
                     daemon._unpause_at_tick_end()
             self.assertEqual(actions.space_fallback_count(), before)
             self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
             self.assertEqual(daemon._popup_detector.counter.count, 1)
+            resolve.assert_not_called()
+            guard_rows = [e for e in daemon.journal.recent_events()
+                          if e["kind"] == "vg46_guard"]
+            self.assertEqual(len(guard_rows), 1)
+            self.assertIn("blocked: focus", guard_rows[0]["detail"])
+            self.assertIn("focus dwarfmode/UnitList",
+                          guard_rows[0]["detail"])
             self._close(daemon)
 
     def test_reports_read_failure_fails_loudly_no_space(self):
         # An unreadable reports section is NOT an empty one: the
-        # guard fails safe and no Space is sent.
+        # guard fails safe and no Space is sent. The block reason
+        # is not a fresh announcement, so the LP-17 resolve is
+        # NOT attempted at once.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             client = _VG46PauseToggleClient(paused=True)
@@ -7805,11 +7975,20 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 with self.assertRaises(actions._Fail), \
-                    focus_patch, reports_patch, clock_patch:
+                    focus_patch, reports_patch, clock_patch, \
+                    mock.patch.object(
+                        daemon, "_resolve_announcement_popup",
+                        return_value=False) as resolve:
                     daemon._unpause_at_tick_end()
             self.assertEqual(actions.space_fallback_count(), before)
             self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
             self.assertEqual(daemon._popup_detector.counter.count, 1)
+            resolve.assert_not_called()
+            guard_rows = [e for e in daemon.journal.recent_events()
+                          if e["kind"] == "vg46_guard"]
+            self.assertEqual(len(guard_rows), 1)
+            self.assertIn("reports-read-failed",
+                          guard_rows[0]["detail"])
             self._close(daemon)
 
     def test_flag_sticks_first_try_reads_nothing_extra(self):
@@ -7879,6 +8058,19 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
             # threshold (ticks 3 and 4).
             self.assertEqual(daemon._popup_detector.counter.count, 4)
             self.assertEqual(resolve.call_count, 2)
+            # The 4th tick's guard decision is journalled with
+            # its reason, so the spent budget is visible in the
+            # record instead of silent — and the failed Space
+            # retries are recorded as fired-but-unstuck, never
+            # as blocked (a Space WAS sent on those ticks).
+            guard_rows = [e for e in daemon.journal.recent_events()
+                          if e["kind"] == "vg46_guard"]
+            self.assertTrue(any("budget-spent" in e["detail"]
+                                for e in guard_rows))
+            self.assertTrue(any("fired but did not stick"
+                                in e["detail"] for e in guard_rows))
+            self.assertFalse(any("blocked: unknown" in e["detail"]
+                                 for e in guard_rows))
             self._close(daemon)
 
     def test_success_resets_space_retry_budget(self):

@@ -25,6 +25,7 @@ __all__ = [
     "derive_areas", "find_path", "resolve_area", "area_summary",
     "describe_area", "area_descriptions", "render_overview",
     "modal_building_z", "ground_building_z", "max_building_z",
+    "surface_area",
 ]
 
 # -- slice ---------------------------------------------------------------
@@ -437,10 +438,18 @@ def derive_areas(state: dict[str, Any],
     for region in regions:
         bbox = _region_bbox(region, xb, yb)
         in_region = _buildings_in(region, buildings, xb, yb)
-        if centre_block is not None and centre_block in region:
+        if (centre_block is not None and centre_block in region
+                and not in_region):
             # The region holding the fort centre IS the surface,
             # whatever its z-range (the hills rise above the embark
-            # level; a z heuristic alone would mislabel them).
+            # level; a z heuristic alone would mislabel them) —
+            # but ONLY when the region holds no buildings. A region
+            # holding buildings is labelled by its contents
+            # (_label_region: a stockpile is a stockpile): the
+            # unguarded override let one dwarf's warm-time position
+            # relabel the whole fort region as surface, emptying
+            # lived_blocks and shrinking the flood scan to the
+            # building rects (S2/region5, 2026-12-04).
             kind, name, purpose, conf = (
                 "surface", "Surface",
                 "the embark surface, open ground", 0.9)
@@ -987,7 +996,40 @@ def _surface_z(state: dict[str, Any],
 
 
 def _fort_centre(state: dict[str, Any]) -> Optional[tuple[int, int, int]]:
-    """The fort centre: the first citizen's position, if known."""
+    """The fort centre: the buildings' centroid at the ground
+    building z, if known.
+
+    The centre anchors the surface label (the region holding it
+    is the embark surface) and the single-block keep rule, so it
+    must not move between restarts of the same fort. The old
+    derivation — the first citizen's position — moved with
+    wherever that dwarf happened to stand at warm time: on S2 the
+    same fort warmed area_0001 as stockpile (lived_blocks 565) or
+    surface (lived_blocks empty) depending on the dwarf, and the
+    flood scan + classification followed the label, not the fort
+    (2026-12-04). Buildings do not move between restarts, so the
+    centroid of their centres is stable; the z is the ground
+    building z (the highest corroborated building level —
+    ground_building_z), the same anchor placement_anchor uses.
+    With no buildings the first citizen's position stands (a fort
+    with no buildings has no lived rooms to mislabel); with
+    neither, None.
+    """
+    buildings = ((state.get("buildings") or {}).get("list")) or []
+    centres: list[tuple[int, int, int]] = []
+    for b in buildings:
+        if not isinstance(b, dict):
+            continue
+        c = b.get("center") or []
+        if (len(c) == 3 and all(isinstance(v, int)
+                               and not isinstance(v, bool) for v in c)):
+            centres.append((c[0], c[1], c[2]))
+    if centres:
+        z = ground_building_z(buildings)
+        if z is not None:
+            cx = sum(c[0] for c in centres) // len(centres)
+            cy = sum(c[1] for c in centres) // len(centres)
+            return (cx, cy, z)
     units = ((state.get("units") or {}).get("citizens")) or []
     for u in units:
         pos = u.get("pos") or []
@@ -1003,6 +1045,33 @@ def _tick(state: dict[str, Any]) -> Optional[int]:
 
 
 # -- queries -------------------------------------------------------------
+
+def surface_area(areas: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The Surface area, or the fort's main region when there is
+    none.
+
+    Areas are relevance-sorted (buildings first, then size), so
+    the first area is the fort's main region. On a fort whose
+    embark surface and dug fort are one connected region (S2:
+    area_0001 holds the wagon, the stockpiles and the surface
+    ground in one 565-block region, labelled stockpile by its
+    contents since the area-label-lottery fix), there is no
+    kind=="surface" area at all — but that region IS the embark
+    surface for the dig path's purposes (its bbox is the ground
+    the fort starts on, and the graph is read against it). The
+    fallback fires only when no surface area exists, so a fort
+    with a real surface area reads exactly as before. None when
+    there are no areas at all.
+    """
+    area_list = areas.get("areas") or []
+    for a in area_list:
+        if isinstance(a, dict) and a.get("kind") == "surface":
+            return a
+    for a in area_list:
+        if isinstance(a, dict):
+            return a
+    return None
+
 
 def resolve_area(areas: list[dict[str, Any]],
                  ref: str) -> Optional[dict[str, Any]]:

@@ -57,6 +57,42 @@ class TestSitesOffline(unittest.TestCase):
         self.assertEqual(s["food_stockpile_box"][2], 175)
         self.assertEqual(s["food_stockpile_box"][5], 175)
 
+    def test_sites_derive_without_a_surface_area(self):
+        # S2 (area-label-lottery): no kind=="surface" area — the
+        # fort's main region stands in, so the planner still gets
+        # sites (clamped into the region's bbox) instead of a
+        # ValueError that would stop all building.
+        areas = {"areas": [
+            {"id": "area_0001", "kind": "stockpile",
+             "bbox": {"x0": 0, "y0": 0, "z0": 63,
+                      "x1": 191, "y1": 191, "z1": 69}},
+        ], "surface_z": 65}
+        out = sites.derive_sites(areas, (97, 97), 65)
+        self.assertEqual(len(out["workshop_sites"]), 8)
+        for pos in out["workshop_sites"]:
+            self.assertEqual(pos[2], 65)
+        self.assertEqual(out["bed_origin"][2], 65)
+        self.assertEqual(out["farm_site"][2], 65)
+        with self.assertRaises(ValueError):
+            sites.derive_sites({"areas": []}, (97, 97), 65)
+
+    def test_fort_centre_falls_back_to_main_region(self):
+        # S2 (area-label-lottery): no kind=="surface" area — the
+        # fort's main region (first, relevance-sorted) stands in,
+        # so the dig site survives the label fix. No areas at all
+        # still yields no centre.
+        from dfagent_harness.daemon import _fort_centre
+        areas = {"areas": [
+            {"id": "area_0001", "kind": "stockpile",
+             "bbox": {"x0": 0, "y0": 0, "z0": 63,
+                      "x1": 191, "y1": 191, "z1": 69}},
+            {"id": "area_0002", "kind": "cavern",
+             "bbox": {"x0": 0, "y0": 0, "z0": 45,
+                      "x1": 191, "y1": 191, "z1": 50}},
+        ]}
+        self.assertEqual(_fort_centre(areas), (95, 95))
+        self.assertIsNone(_fort_centre({"areas": []}))
+
     def test_sites_are_near_the_fort_centre(self):
         s = sites.derive_sites(FAKE_AREAS, (97, 97), 175)
         # The workshop candidates are within ~12 tiles of the centre.

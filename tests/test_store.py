@@ -300,6 +300,71 @@ class TestStoreUnitHistoryDeaths(unittest.TestCase):
         self.assertEqual(got[0]["cause"], "died of thirst")
         self.assertEqual(got[0]["history_ref"], "1200")
 
+    def test_deaths_record_fort(self):
+        # Fort attribution (2026-12-04): the loaded save-dir
+        # name is recorded with the death; the default is ''
+        # (unattributed).
+        self.store.record_death(2400, 42, "died of thirst",
+                                fort="region5-00245-04-20")
+        self.store.record_death(2400, 43, "died of hunger")
+        got = {d["unit_id"]: d for d in self.store.deaths()}
+        self.assertEqual(got[42]["fort"], "region5-00245-04-20")
+        self.assertEqual(got[43]["fort"], "")
+
+    def test_deaths_malformed_fort_stored_empty(self):
+        # A non-string fort (a malformed caller) stores as ''
+        # — it must not poison the row or raise.
+        self.store.record_death(2400, 42, "died of thirst",
+                                fort=123)  # type: ignore[arg-type]
+        self.assertEqual(self.store.deaths()[0]["fort"], "")
+
+    def test_deaths_rerecord_empty_fort_keeps_fort(self):
+        # A re-record with an empty fort (e.g. a daemon start
+        # that could not resolve the save dir) never clobbers
+        # the attribution a live sweep wrote; a re-record with
+        # a fort updates it, like cause/history_ref.
+        self.store.record_death(2400, 42, "died of thirst",
+                                fort="region5-00245-04-20")
+        self.store.record_death(2400, 42, "died of thirst")
+        self.assertEqual(self.store.deaths()[0]["fort"],
+                         "region5-00245-04-20")
+        self.store.record_death(
+            2400, 42, "died of thirst",
+            fort="region5-00245-04-20-00245-06-05")
+        self.assertEqual(self.store.deaths()[0]["fort"],
+                         "region5-00245-04-20-00245-06-05")
+
+    def test_deaths_migration_adds_fort_column(self):
+        # A DB created before the fort column (raw CREATE
+        # without it) gains the column on open, and its old
+        # rows read as unattributed ('').
+        import sqlite3
+
+        path = Path(self.tmp.name) / "old.db"
+        conn = sqlite3.connect(str(path))
+        conn.execute(
+            "CREATE TABLE deaths (unit_id INTEGER NOT NULL,"
+            " tick INTEGER NOT NULL, cause TEXT NOT NULL,"
+            " history_ref TEXT NOT NULL DEFAULT '',"
+            " PRIMARY KEY (unit_id, tick))")
+        conn.execute(
+            "INSERT INTO deaths (unit_id, tick, cause) "
+            "VALUES (42, 2400, 'died of thirst')")
+        conn.commit()
+        conn.close()
+        old = Store(path)
+        try:
+            got = old.deaths()
+            self.assertEqual(len(got), 1)
+            self.assertEqual(got[0]["fort"], "")
+            old.record_death(2500, 43, "died of hunger",
+                             fort="region2-00125-04-01")
+            got = {d["unit_id"]: d for d in old.deaths()}
+            self.assertEqual(got[43]["fort"],
+                             "region2-00125-04-01")
+        finally:
+            old.close()
+
 
 class TestDiagnoseDeath(unittest.TestCase):
     def test_thirst(self):

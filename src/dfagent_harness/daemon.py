@@ -1317,9 +1317,17 @@ class Daemon:
         # new deaths.
         try:
             refuted: list = []
+            # Fort attribution (2026-12-04): the start-time
+            # baseline above already resolved the loaded save
+            # dir (self._vg36c_save_dir); deaths the journal
+            # backfill records belong to it. None when DF was
+            # unreachable at start — the backfill records them
+            # unattributed and the diary falls back to the year
+            # filter, as before.
             backfilled = record_missing_deaths(
                 self.store, self.state_dir / "events.jsonl",
-                journal=self.journal, refuted=refuted)
+                journal=self.journal, refuted=refuted,
+                fort=self._vg36c_save_dir or "")
         except Exception as exc:  # noqa: BLE001 - best-effort backfill
             self.journal.log_event(
                 "daemon_error", f"death backfill failed: {exc}")
@@ -3532,8 +3540,15 @@ class Daemon:
     def _record_recent_deaths(
             self, tick: Optional[int],
             reports: list[dict[str, Any]],
-            year: Optional[int] = None) -> None:
+            year: Optional[int] = None,
+            fort: str = "") -> None:
         """Record Store deaths from the recent UNIT_DEATH bus events.
+
+        ``fort`` is the loaded save-dir name the deaths are
+        recorded under (the snapshot's collect ``save_dir``);
+        '' leaves them unattributed and the diary falls back to
+        the year filter. The Store coerces a non-string fort to
+        ''.
 
         LP-9 (2026-11-29): this loop read ev["kind"] while bus
         events built by make_event carry "type" (events.py) — the
@@ -3591,7 +3606,8 @@ class Daemon:
             self._deaths_recorded.add(uid)
             history = self.store.unit_history(uid)
             cause, ref = diagnose_death(uid, history, reports)
-            self.store.record_death(dtick, uid, cause, ref)
+            self.store.record_death(dtick, uid, cause, ref,
+                                    fort=fort)
 
     def _record_snapshot(self, state: dict[str, Any]
                          ) -> Optional[str]:
@@ -3894,6 +3910,7 @@ class Daemon:
                 # with no data (reload / cap-drop): it is skipped,
                 # never invented.
                 fort = (state.get("status") or {}).get("fort_name") or ""
+                save_dir = (state.get("status") or {}).get("save_dir") or ""
                 ended = [days[0] - _TPD] + days[:-1]
                 for _i, _d in enumerate(ended):
                     if _d <= 0:
@@ -3906,7 +3923,7 @@ class Daemon:
                         year = _d // TICKS_PER_YEAR
                         feed = build_diary_feed(
                             self.store, self.journal, prev_start,
-                            fort, year,
+                            fort, year, save_dir,
                             state_dir=self.state_dir,
                             watch_log_path=self.watch_log,
                             run_logs_dir=self.repo_dir / "logs")
@@ -4028,9 +4045,16 @@ class Daemon:
         reports = (state.get("reports") or {}).get("announcements") \
             or []
         try:
+            # Fort attribution (2026-12-04): the snapshot's
+            # collect carries the loaded save dir — the death's
+            # fort. '' when the collect has none (DF loading):
+            # the Store records the death unattributed and the
+            # diary falls back to the year filter.
             self._record_recent_deaths(
                 tick, reports,
-                year=(state.get("status") or {}).get("year"))
+                year=(state.get("status") or {}).get("year"),
+                fort=(state.get("status") or {}).get("save_dir")
+                or "")
         except Exception as exc:  # noqa: BLE001 - never kill tick
             # Death recording killed 8 planner ticks (2026-12-02,
             # daemon_error 2026, 2027, 2193, 2194, 2221, 2222,

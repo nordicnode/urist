@@ -2482,6 +2482,34 @@ class HistoryWiringTests(unittest.TestCase):
             self.assertEqual(len(daemon.store.deaths()), 1)
             self._close(daemon)
 
+    def test_record_recent_deaths_records_fort(self):
+        # Fort attribution (2026-12-04): the sweep records the
+        # death under the fort the daemon passes (the snapshot's
+        # collect save_dir); without one the row is
+        # unattributed ('') and the diary falls back to the year
+        # filter.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._recent_events = [
+                {"type": "unit_death", "tick": 60000,
+                 "data": {"unit_id": 7}},
+            ]
+            daemon._record_recent_deaths(
+                60000, [], fort="region5-00245-04-20-00245-06-05")
+            deaths = daemon.store.deaths()
+            self.assertEqual(len(deaths), 1)
+            self.assertEqual(
+                deaths[0]["fort"],
+                "region5-00245-04-20-00245-06-05")
+            daemon._recent_events = [
+                {"type": "unit_death", "tick": 60000,
+                 "data": {"unit_id": 8}},
+            ]
+            daemon._record_recent_deaths(60000, [])
+            got = {d["unit_id"]: d for d in daemon.store.deaths()}
+            self.assertEqual(got[8]["fort"], "")
+            self._close(daemon)
+
     def test_record_recent_deaths_with_dict_announcements(self):
         # Death-diagnosis tick-kill (2026-12-02): the reports
         # passed to _record_recent_deaths are the collect's

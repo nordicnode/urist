@@ -62,6 +62,27 @@ def _day_start(year: int, month: int, day: int) -> int:
     return (month - 1) * diary.TICKS_PER_MONTH + (day - 1) * diary.TICKS_PER_DAY
 
 
+def _read_fort_identity(state_dir: Path) -> str:
+    """The loaded save-dir name recorded in the state dir's
+    fort-identity.json (``{"fort": "<save_dir>"}``, written by
+    the daemon), or '' when the file is missing, corrupt, or
+    holds no usable name. Best effort — a rebuild without it
+    falls back to the diary's year filter, as before. Same
+    shape as the daemon's _read_fort_identity; kept local so
+    this script does not import the daemon."""
+    try:
+        import json
+
+        data = json.loads(
+            (Path(state_dir) / "fort-identity.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    name = data.get("fort")
+    return name if isinstance(name, str) and name else ""
+
+
 def _parse_entry_phrases(body: str) -> list[dict]:
     """The run's decision phrases from an old entry's text. Each
     "I decided to <phrase>. <reason> (<result>)" line yields one
@@ -382,6 +403,12 @@ def rebuild(state_dir: Path, log_dir: Path,
     snap_counts = _snapshot_group_counts(Path(log_dir).expanduser())
     store = Store(state_dir / "world.db")
     journal = Journal(state_dir / "journal.db")
+    # Fort attribution (2026-12-04): rebuilds read the same
+    # fort the daemon recorded, so a rebuilt entry excludes
+    # another fort's same-year deaths exactly like the live
+    # feed. '' when the state dir never recorded one — the
+    # year filter applies, as before.
+    fort_save_dir = _read_fort_identity(state_dir)
     client = None
     if ai:
         # One shared model client for the whole rebuild (a fresh
@@ -420,7 +447,8 @@ def rebuild(state_dir: Path, log_dir: Path,
             day_start = _day_start(year, month, day)
             summary = diary.build_daily_summary(
                 store, journal, day_start,
-                "Erushtathtat", year)
+                "Erushtathtat", year,
+                fort_save_dir=fort_save_dir)
             # Stocks, in priority order: run snapshots first, the
             # old entry's ledger second, the Store's trend samples
             # last. WITHOUT the run override the feed is wrong:
@@ -541,6 +569,7 @@ def rebuild(state_dir: Path, log_dir: Path,
                 repo_root = Path(__file__).resolve().parent.parent
                 feed = diary.build_diary_feed(
                     store, journal, day_start, "Erushtathtat", year,
+                    fort_save_dir=fort_save_dir,
                     state_dir=state_dir, population=pop,
                     watch_log_path=(repo_root / "third_party"
                                     / "df_47_05" / "dfh-events.jsonl"),
@@ -659,7 +688,8 @@ def rebuild(state_dir: Path, log_dir: Path,
             int(v) for v in GAP_DATE.split("-"))
         gap_summary = diary.build_daily_summary(
             store, journal, _day_start(gap_year, gap_month, gap_day),
-            "Erushtathtat", gap_year)
+            "Erushtathtat", gap_year,
+            fort_save_dir=fort_save_dir)
         if dry_run:
             print(f"{GAP_DATE}: gap marker (dry run, not written)")
             print(GAP_BODY)

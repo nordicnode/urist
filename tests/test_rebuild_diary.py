@@ -34,6 +34,27 @@ def _write_log(log_dir, name, records):
     return path
 
 
+class TestReadFortIdentity(unittest.TestCase):
+    def test_reads_recorded_fort(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "fort-identity.json").write_text(
+                json.dumps({"fort": "region5-00245-04-20"}))
+            self.assertEqual(rb._read_fort_identity(Path(d)),
+                             "region5-00245-04-20")
+
+    def test_missing_corrupt_or_malformed_is_empty(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(rb._read_fort_identity(Path(d)), "")
+            Path(d, "fort-identity.json").write_text("{not json")
+            self.assertEqual(rb._read_fort_identity(Path(d)), "")
+            Path(d, "fort-identity.json").write_text(
+                json.dumps({"fort": 123}))
+            self.assertEqual(rb._read_fort_identity(Path(d)), "")
+            Path(d, "fort-identity.json").write_text(
+                json.dumps(["region5-00245-04-20"]))
+            self.assertEqual(rb._read_fort_identity(Path(d)), "")
+
+
 class TestRunDecisionsByDate(unittest.TestCase):
     def test_one_run_per_date_diary_attempt_wins(self):
         # 04-01 was played by many runs; the feed must carry ONE

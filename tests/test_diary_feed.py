@@ -45,10 +45,15 @@ class FakeStore:
     def trend_samples(self, metric):
         return sorted(self._trends.get(metric, []))
 
-    def add_death(self, tick, unit_id, cause, history_ref=""):
-        self._deaths.append({"tick": tick, "unit_id": unit_id,
-                             "cause": cause,
-                             "history_ref": history_ref})
+    def add_death(self, tick, unit_id, cause, history_ref="",
+                  fort=None):
+        # fort=None omits the key: a pre-column (unattributed)
+        # row. Any other value is stored as-is.
+        row = {"tick": tick, "unit_id": unit_id,
+               "cause": cause, "history_ref": history_ref}
+        if fort is not None:
+            row["fort"] = fort
+        self._deaths.append(row)
 
     def deaths(self):
         return list(self._deaths)
@@ -163,6 +168,32 @@ def _seven(day_start=100800):
 
 
 class TestFeed(unittest.TestCase):
+    def test_fort_save_dir_filters_summary_deaths(self):
+        # Fort attribution (2026-12-04): build_diary_feed
+        # threads fort_save_dir into the summary — another
+        # fort's same-year death is excluded, the current
+        # fort's is kept, and an unknown save dir fails open
+        # to the year filter.
+        day_start = 106 * 1200  # day 107 of year 245
+        tick = absolute_tick(245, day_start + 300)
+        store = FakeStore()
+        store.add_death(tick, 42, "died of thirst",
+                        fort="region2-00125-04-01")
+        store.add_death(tick, 43, "died of hunger",
+                        fort="region5-00245-04-20-00245-06-05")
+        feed = diary.build_diary_feed(
+            store, FakeJournal(), day_start, "SomeFort", 245,
+            fort_save_dir="region5-00245-04-20-00245-06-05")
+        self.assertEqual(
+            [d["unit_id"] for d in feed["summary"]["deaths"]],
+            [43])
+        feed = diary.build_diary_feed(
+            store, FakeJournal(), day_start, "SomeFort", 245)
+        self.assertEqual(
+            sorted(d["unit_id"]
+                   for d in feed["summary"]["deaths"]),
+            [42, 43])
+
     def test_stress_jump_is_featured(self):
         store = _olons()
         feed = diary.build_diary_feed(store, FakeJournal(), 100800,

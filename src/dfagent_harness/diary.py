@@ -4548,9 +4548,12 @@ def _day_is_quiet(feed: dict[str, Any]) -> bool:
     a death, an arrival or departure, a cancellation, a stock
     alert, or a threat; when a completion names the dwarf who did
     it (a named dwarf doing something today is the day's news,
-    re-check 8, 06-12: as ate once today); or when a thread
+    re-check 8, 06-12: as ate once today); when a thread
     records a same-day first sighting (re-check 8, 06-02: as's
-    wound, first recorded today). Anonymous routine completions
+    wound, first recorded today); or when a fresh per-dwarf
+    record carries a featured dwarf (a change inside the day --
+    a featured dwarf on a stale record is yesterday's news and
+    does not count). Anonymous routine completions
     (drinking, eating, sleeping, gathering by "someone") do not
     make a day eventful: every re-check 8 eventless day carries
     them. has_events is deliberately NOT the gate: it is true
@@ -4572,6 +4575,21 @@ def _day_is_quiet(feed: dict[str, Any]) -> bool:
             continue
         if c.get("name") or _as_list(c.get("workers")):
             return False
+    # A fresh per-dwarf record with a featured dwarf is today's
+    # news, not a quiet day: featured means the dwarf's top change
+    # since the previous sample is notable or major (a wound, a
+    # stress move, a newly unmet need, a new relation), and fresh
+    # means that change falls inside the day. A featured dwarf on
+    # a stale record (re-check 8, 06-22: wounds first recorded
+    # the day before) is yesterday's news and does not lift the
+    # cap. TestAIWriter's GOOD entry is the live case: Olon's
+    # stress rose and a Drink need appeared inside the day, and
+    # the entry runs four sentences about it. A feed with no
+    # feed_fresh flag carries no signal and stays quiet.
+    if feed.get("feed_fresh") is True:
+        for r in _as_list(feed.get("dwarves")):
+            if isinstance(r, dict) and r.get("featured"):
+                return False
     summary = _as_dict(feed.get("summary"))
     if _as_list(summary.get("decisions")):
         return False

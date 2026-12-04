@@ -5786,12 +5786,18 @@ class TestQuicksaveGen2SaveDir(unittest.TestCase):
                     future = time.time() + 3600
                     os.utime(save_path, (future, future))
 
-            self._run_quicksave(daemon, _FastClock(_bump_once))
+            clock = _FastClock(_bump_once)
+            self._run_quicksave(daemon, clock)
             errors = self._events(daemon, "daemon_error")
             self.assertEqual(len(errors), 1, errors)
             self.assertNotIn("QUICKSAVE FAILED", errors[0])
             self.assertIn("world.sav advanced", errors[0])
             self.assertIn(_Gen2Client.SAVE_DIR, errors[0])
+            # The failure still fires, but only after the
+            # grace: one 5 s poll iteration (the bump breaks
+            # it out at once) + the 2 s grace re-list, which
+            # finds nothing new.
+            self.assertAlmostEqual(clock.now - 1_000_000.0, 7.0)
             self._close(daemon)
 
     def test_no_backup_no_sav_advance_is_loud_failure(self):
@@ -6038,7 +6044,10 @@ class TestQuicksaveShutdownFlake(unittest.TestCase):
 
             clock = _FastClock(_grow)
             self._run_quicksave(daemon, clock)
-            self.assertAlmostEqual(clock.now - 1_000_000.0, 180.0)
+            # 150 s poll + 30 s extension + the 2 s grace
+            # re-list, which the failure verdict pays before
+            # declaring INCOMPLETE.
+            self.assertAlmostEqual(clock.now - 1_000_000.0, 182.0)
             errors = self._events(daemon, "daemon_error")
             self.assertEqual(len(errors), 1, errors)
             self.assertIn("QUICKSAVE INCOMPLETE", errors[0])
@@ -6106,6 +6115,52 @@ class TestQuicksaveShutdownFlake(unittest.TestCase):
                                 set_paused_impl=_set_paused)
             self.assertTrue(daemon.client.flag_set)
             self.assertEqual(self._events(daemon, "daemon_error"), [])
+            self._close(daemon)
+
+    def test_late_backup_in_grace_is_not_a_false_alarm(self):
+        # Live 2026-12-04, daemon_error 2772: world.sav had
+        # advanced, the poll broke out, and the dated backup
+        # landed ~0.6 s after the poll's final listing (dir
+        # mtime 06:25:34.7, error 06:25:35.3) — the check
+        # declared "no new backup appeared" for a save that
+        # was never lost. The grace re-list must see the
+        # late backup and stay silent.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, df_dir = self._daemon(tmp)
+            save_root = df_dir / "data" / "save"
+            save_path = (save_root / _Gen2Client.SAVE_DIR
+                         / "world.sav")
+            state = {"bumped": False, "dropped": False}
+            clock = _FastClock()
+
+            def _race():
+                if not state["bumped"]:
+                    state["bumped"] = True
+                    future = time.time() + 3600
+                    os.utime(save_path, (future, future))
+                elif not state["dropped"]:
+                    # The first sleep after the bump is the
+                    # grace sleep: the poll already broke out
+                    # in the iteration that saw world.sav
+                    # advance, so no poll listing can see
+                    # this dir — only the grace re-list can.
+                    state["dropped"] = True
+                    (save_root
+                     / "gen2-region7-00332-0-00333-07-17").mkdir()
+
+            clock.on_sleep = _race
+            self._run_quicksave(daemon, clock)
+            self.assertTrue(state["dropped"])
+            self.assertTrue(
+                (save_root / "gen2-region7-00332-0-00333-07-17")
+                .is_dir())
+            self.assertEqual(self._events(daemon, "daemon_error"),
+                             [])
+            # One 5 s poll iteration (the bump breaks it out
+            # at once) + the 2 s grace: the silence above is
+            # the grace re-list's doing, not a poll sighting.
+            self.assertAlmostEqual(clock.now - 1_000_000.0, 7.0)
             self._close(daemon)
 
 

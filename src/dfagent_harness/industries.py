@@ -644,7 +644,11 @@ def alloy_have_need(stocks: Any, alloy: Any) -> dict[str, Any]:
             need = amount
             label = f"ore {name}"
         elif kind == "bar":
-            have = _by_material_units(stocks, "BAR|METAL:" + name)
+            # Bars decode to INORGANIC:<metal> (live 2026-12-04:
+            # BAR|INORGANIC:GOLD 4 on the region2 scratch fort).
+            # METAL: is not a material class: the live matinfo
+            # probe finds no METAL:GOLD / METAL:COPPER.
+            have = _by_material_units(stocks, "BAR|INORGANIC:" + name)
             # 150 bar-units = 1 bar item; a non-multiple rounds
             # up (a partial bar cannot satisfy a reagent).
             need = -(-amount // 150)
@@ -658,7 +662,11 @@ def alloy_have_need(stocks: Any, alloy: Any) -> dict[str, Any]:
             need = -(-amount // 150)
             label = "coal bar (fuel)"
         elif kind == "thread":
-            have = _by_material_units(stocks, "THREAD|METAL:" + name)
+            # Same prefix: thread rows keep the full token, and the
+            # adamantine material token is INORGANIC:ADAMANTINE
+            # (live matinfo probe 2026-12-04). No adamantine
+            # thread row has been observed on any fort yet.
+            have = _by_material_units(stocks, "THREAD|INORGANIC:" + name)
             need = amount
             label = f"thread {name}"
         else:  # pragma: no cover - the table is fixed above

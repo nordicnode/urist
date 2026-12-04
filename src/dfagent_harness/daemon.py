@@ -773,6 +773,19 @@ DEPOT_PLAN_REPROBE_S = 600.0
 #: probe is cached.
 ITEM_VALUES_REPROBE_S = 600.0
 
+#: Column classes a dig-site stair tile may stand on (dig-ok1,
+#: 2026-12-04): the ground a dwarf stands on to dig a down-stair,
+#: or the already-dug stair itself ("passage"). The vocabulary is
+#: column.lua's classify(): floor/soil/stone/mineral are solid
+#: ground, passage is a stair/ramp. Everything else — air, open
+#: space/sky, cavern space, water, magma, aquifer, a plant — is
+#: not a stair tile, and an unknown class fails closed the same
+#: way: a level is only accepted when its stair tile reads one of
+#: these, never on an unrecognised label.
+_DIG_STAIRS_GROUND_CLASSES = frozenset((
+    "floor", "soil", "stone", "mineral", "passage",
+))
+
 
 def _step_label(step: Any) -> str:
     """One step as a short label ("task:brew", "build_furniture",
@@ -4596,7 +4609,6 @@ class Daemon:
         if not levels:
             self._dig_site = None
             return None
-        surface_z = levels[0]
         # The fort centre is the Surface area's bbox centre (the
         # embark centre, where the wagon lands) — NOT the median
         # citizen position. The citizens scatter (gathering, fishing)
@@ -4608,21 +4620,124 @@ class Daemon:
         if centre is None:
             self._dig_site = None
             return None
-        try:
-            # G3: the buildings list rides along so the derivation
-            # skips tiles a building stands on — the clamped centre
-            # is the embark centre, where the wagon lands, and
-            # deriving the wagon tile retries a doomed dig forever.
-            # A missing / malformed buildings section is None (no
-            # building data): the old centre stands.
-            _bldgs = state.get("buildings")
-            _bldgs = _bldgs.get("list") \
-                if isinstance(_bldgs, dict) else None
-            site = digging.derive_dig_site(
-                areas, centre, surface_z, buildings=_bldgs)
-        except Exception:  # noqa: BLE001 - no site is "no dig"
-            self._dig_site = None
+        # Ground-level overshoot (dig-ok1, 2026-12-04, live
+        # scratch): _ground_levels' first candidate is the
+        # highest corroborated building z — on a hilly embark the
+        # beds/stockpile on a hill terrace corroborate a level
+        # ABOVE the fort centre's ground, so the stair lands in
+        # open air and the dig fails every tick forever ("tile at
+        # z176 is air", stone 0, zero designations). A ground
+        # level is only real at the stair tile itself, so try
+        # each candidate level in order and take the first whose
+        # stair tile is standable solid ground (floor/soil/stone/
+        # mineral, or passage for an already-dug stair). An
+        # unreadable column skips the level; when no level
+        # validates but one was unreadable, the old first level
+        # stands and the site check is the backstop (the pre-fix
+        # behaviour). When every level is definitively open or
+        # hazardous, there is no dig site: return None instead of
+        # emitting a doomed dig every tick — the planner then logs
+        # "no derived dig site" and the prerequisite chain holds
+        # the build with that reason. The candidate list itself
+        # can converge on the wrong level (anchor, areas, modal
+        # and max all read 176 once most buildings sit on the
+        # hill), so when no candidate validates, the centre
+        # column itself is the fallback: the highest ground-class
+        # level in the Surface area's z-range at the fort centre
+        # is the ground at that tile, whatever the buildings say.
+        # G3: the buildings list rides along so the derivation
+        # skips tiles a building stands on — the clamped centre
+        # is the embark centre, where the wagon lands, and
+        # deriving the wagon tile retries a doomed dig forever.
+        # A missing / malformed buildings section is None (no
+        # building data): the old centre stands.
+        _bldgs = state.get("buildings")
+        _bldgs = _bldgs.get("list") \
+            if isinstance(_bldgs, dict) else None
+        site = None
+        _site_classes: dict[int, Optional[str]] = {}
+        _unreadable = False
+
+        def _try_level(_z: int):
+            """(site, classes) for one candidate level, or None
+            when the level cannot host the stair. An unreadable
+            column marks _unreadable (nonlocal) and skips the
+            level; a definitively open/hazardous stair tile just
+            fails the level."""
+            nonlocal _unreadable
+            try:
+                _cand = digging.derive_dig_site(
+                    areas, centre, _z, buildings=_bldgs)
+            except Exception:  # noqa: BLE001 - try the next level
+                return None
+            try:
+                _cls = digging.column_classes_at(
+                    self.client, _cand["stairs"][0],
+                    _cand["stairs"][1],
+                    [_cand["stairs"][2], _cand["room"][2]])
+            except Exception:  # noqa: BLE001 - unreadable level
+                _unreadable = True
+                return None
+            _stair_cls = _cls.get(_cand["stairs"][2])
+            if _stair_cls is None:
+                _unreadable = True
+                return None
+            if _stair_cls not in _DIG_STAIRS_GROUND_CLASSES:
+                return None
+            return _cand, _cls
+
+        def _column_ground_level() -> Optional[int]:
+            """The highest ground-class level in the Surface
+            area's z-range at the fort centre, or None. One
+            column read covers the whole range; the column is
+            the ground truth for this tile, so it recovers the
+            level when every building-derived candidate is
+            wrong."""
+            _area_list = areas.get("areas") or []
+            _surf = next((a for a in _area_list
+                          if isinstance(a, dict)
+                          and a.get("kind") == "surface"), None)
+            if _surf is None:
+                return None
+            _bbox = _surf.get("bbox") or {}
+            _z0, _z1 = _bbox.get("z0"), _bbox.get("z1")
+            if (not isinstance(_z0, int) or isinstance(_z0, bool)
+                    or not isinstance(_z1, int)
+                    or isinstance(_z1, bool) or _z1 < _z0):
+                return None
+            try:
+                _col = digging.column_classes_at(
+                    self.client, centre[0], centre[1],
+                    list(range(_z0, _z1 + 1)))
+            except Exception:  # noqa: BLE001 - no column fallback
+                return None
+            for _z in range(_z1, _z0 - 1, -1):
+                if _col.get(_z) in _DIG_STAIRS_GROUND_CLASSES:
+                    return _z
             return None
+
+        for _z in levels:
+            _hit = _try_level(_z)
+            if _hit is not None:
+                site, _site_classes = _hit
+                break
+        if site is None and not _unreadable:
+            _col_z = _column_ground_level()
+            if _col_z is not None and _col_z not in levels:
+                _hit = _try_level(_col_z)
+                if _hit is not None:
+                    site, _site_classes = _hit
+        if site is None:
+            if not _unreadable:
+                self._dig_site = None
+                return None
+            try:
+                site = digging.derive_dig_site(
+                    areas, centre, levels[0], buildings=_bldgs)
+            except Exception:  # noqa: BLE001 - no site is "no dig"
+                self._dig_site = None
+                return None
+        surface_z = site["surface_z"]
         # Cache it: the HTTP route injects the planned entrance
         # into dig actions from here (§7.2 gate).
         # Stage the dig on the live tile classes (LP-10, 2026-11-29):
@@ -4641,12 +4756,19 @@ class Daemon:
         # stage "room". An unreadable column defaults to "stairs":
         # the gate is the backstop and refuses a wrong guess as a
         # precondition, never a crash.
-        try:
-            classes = digging.column_classes_at(
-                self.client, site["stairs"][0], site["stairs"][1],
-                [site["stairs"][2], site["room"][2]])
-        except Exception:  # noqa: BLE001 - unknown stage is "stairs"
-            classes = {}
+        # The level loop above already read this column for the
+        # accepted level — reuse it instead of reading twice. A
+        # fallback site (unreadable columns) reads it here, as
+        # before.
+        if _site_classes:
+            classes = _site_classes
+        else:
+            try:
+                classes = digging.column_classes_at(
+                    self.client, site["stairs"][0], site["stairs"][1],
+                    [site["stairs"][2], site["room"][2]])
+            except Exception:  # noqa: BLE001 - unknown stage is "stairs"
+                classes = {}
         stair_cls = classes.get(site["stairs"][2])
         room_cls = classes.get(site["room"][2])
         _open = ("floor", "passage", "air", "open space", "open sky",

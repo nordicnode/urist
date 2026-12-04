@@ -756,10 +756,18 @@ def test_find_sites_deadline_mid_search_keeps_verified_sites():
     client = _SlowProbeClient()
     client.slices[(90, 90, 175, 104, 104)] = _free_rect_slice(
         90, 90, 104, 104)
+    # Gate fix (coordinator, 2026-12-04): the 0.06 s budget left
+    # ~0.01 s of margin over render (~0.012 s, file reads) + one
+    # 0.05 s probe, and on a loaded VM the sleep alone overshoots
+    # to ~0.08 s — the test then failed 2/5 runs with zero sites
+    # verified (the deadline expired before the first probe),
+    # though placement.py is byte-identical to the green
+    # 7719001 tree. 0.15 s keeps the shape (render + probes fit,
+    # the deadline still expires mid-search) with real headroom.
     out = placement.find_sites(
         client, "workshop", 3, 3, centre=(97, 97, 175),
         surface_z=175, from_pos=(97, 97, 175), limit=8,
-        deadline=time.monotonic() + 0.06)
+        deadline=time.monotonic() + 0.15)
     assert out["deadline_hit"] is True
     assert out["sites"], "sites verified before the deadline stay"
     assert all(s["reachable"] is True for s in out["sites"])

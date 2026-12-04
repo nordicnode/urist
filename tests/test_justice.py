@@ -92,6 +92,40 @@ def _probe_crime(**over):
     return crime
 
 
+def _live_crime(**over):
+    """Live crime shape, scratch 2026-12-04: Avuz's tantrum
+    assaults — mode 5 (no r8 enum name; the justice screen
+    labels it 'Disorderly Conduct'), no accused or victim unit
+    id on the crime struct, witness with no type field,
+    punishment already carrying 1 month prison."""
+    crime = {"id": 0, "mode": 5, "criminal": 2650, "accused": None,
+             "victim": None, "victim_hf": 7171,
+             "flags": {"needs_trial": True, "sentenced": False,
+                       "discovered": True},
+             "incident_id": 0, "event_year": 125, "event_time": 138850,
+             "discovered_year": 125, "discovered_time": 140495,
+             "witnesses": [{"witness_id": 1778, "incident_id": 0,
+                            "crime_id": 0, "accused_id": 2650}],
+             "punishment": {"hammerstrikes": 0, "prison_time": 1,
+                            "flags": {}}}
+    crime.update(over)
+    return crime
+
+
+def _live_incident(**over):
+    """Live incident shape, scratch 2026-12-04: hf values as the
+    probe used to emit them — stringified incident_hfid
+    userdata (the probe now reads .hfid instead)."""
+    incident = {"id": 0, "type": 1, "type_name": "Crime",
+                "witnesses": [1778, 1714, 1700, 5538], "victim": 1714,
+                "criminal": 2650,
+                "victim_hf": "<incident_hfid: 0x7fff71b14ba0>",
+                "criminal_hf": "<incident_hfid: 0x7fff71b14be0>",
+                "crime_id": 0, "event_year": 125, "event_time": 138850}
+    incident.update(over)
+    return incident
+
+
 def _probe_incident(**over):
     incident = {"id": 5, "type": 1, "type_name": "Crime",
                 "witnesses": [3], "victim": 2, "criminal": 1,
@@ -711,6 +745,32 @@ class TestParseJusticeProbe(unittest.TestCase):
             parse_justice_probe(_justice_section(
                 officers={"LAW_ENFORCEMENT": ["sheriff"]}))
 
+    def test_live_crime_section_parses(self):
+        # The first real crimes (scratch 2026-12-04) used to
+        # fail the whole section: the incident hf strings.
+        out = parse_justice_probe(_justice_section(
+            justice_active=True,
+            crimes=[_live_crime()],
+            incidents=[_live_incident()]))
+        self.assertTrue(out["justice_active"])
+        self.assertEqual(len(out["crimes"]), 1)
+        self.assertEqual(out["crimes"][0]["mode"], 5)
+        self.assertIsNone(out["crimes"][0]["victim"])
+        self.assertEqual(len(out["incidents"]), 1)
+
+    def test_live_incident_hf_string_degrades_to_none(self):
+        out = parse_justice_probe(_justice_section(
+            incidents=[_live_incident()]))
+        self.assertIsNone(out["incidents"][0]["victim_hf"])
+        self.assertIsNone(out["incidents"][0]["criminal_hf"])
+
+    def test_live_incident_hf_dict_hfid(self):
+        out = parse_justice_probe(_justice_section(
+            incidents=[_live_incident(victim_hf={"hfid": 7171},
+                                      criminal_hf={"hfid": 6274})]))
+        self.assertEqual(out["incidents"][0]["victim_hf"], 7171)
+        self.assertEqual(out["incidents"][0]["criminal_hf"], 6274)
+
 
 class TestDetectNewCrimes(unittest.TestCase):
     def test_new_crime_found_with_raw_mode(self):
@@ -735,6 +795,17 @@ class TestDetectNewCrimes(unittest.TestCase):
         crime = _probe_crime(flags={"sentenced": True})
         found = detect_new_crimes([], [crime])
         self.assertFalse(found[0]["open"])
+
+    def test_live_mode_5_needs_trial(self):
+        found = detect_new_crimes([], [_live_crime()])
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["mode"], 5)
+        # The justice screen's label for mode 5 (live 2026-12-04),
+        # not an r8 enum name — the enum has no 5.
+        self.assertEqual(found[0]["mode_name"], "Disorderly Conduct")
+        self.assertEqual(found[0]["criminal"], 2650)
+        self.assertTrue(found[0]["needs_trial"])
+        self.assertTrue(found[0]["open"])
 
     def test_unknown_flags_count_as_open(self):
         crime = _probe_crime(flags=None)
@@ -767,6 +838,36 @@ class TestSummarizeCase(unittest.TestCase):
     def test_no_incident_link(self):
         out = summarize_case(_probe_crime(incident_id=77), [], [])
         self.assertIsNone(out["linked_incident_type"])
+
+    def test_live_crime_what_is_screen_label(self):
+        out = summarize_case(_live_crime(),
+                             [_live_incident()], [])
+        self.assertEqual(out["what"], "Disorderly Conduct")
+        self.assertIn("Disorderly Conduct", out["summary"])
+
+    def test_victim_from_linked_incident(self):
+        # The r8 crime struct has no victim unit id; the case
+        # record is the linked incident (live 2026-12-04, case 0).
+        citizens = [_citizen(id=2650, name="Avuz Vucaroshur"),
+                    _citizen(id=1714, name="Zasit Bistoklòr"),
+                    _citizen(id=1778, name="Cog Letmossazir")]
+        out = summarize_case(_live_crime(),
+                             [_live_incident()], citizens)
+        self.assertEqual(out["victim_id"], 1714)
+        self.assertEqual(out["victim_name"], "Zasit Bistoklòr")
+        self.assertIn("Zasit Bistoklòr", out["summary"])
+
+    def test_victim_from_victim_hf(self):
+        # No linked incident victim: resolve victim_hf against
+        # the citizens' histfig ids.
+        citizens = [_citizen(id=2650, name="Avuz Vucaroshur"),
+                    _citizen(id=1714, name="Zasit Bistoklòr",
+                             histfig_id=7171)]
+        out = summarize_case(
+            _live_crime(incident_id=77),
+            [_live_incident(victim=None, crime_id=99)], citizens)
+        self.assertEqual(out["victim_id"], 1714)
+        self.assertEqual(out["victim_name"], "Zasit Bistoklòr")
 
 
 class TestPunishmentReadiness(unittest.TestCase):

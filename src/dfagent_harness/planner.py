@@ -3099,7 +3099,8 @@ def decide(state: dict[str, Any],
                     f"{_row['reason']}. Build the missing piece "
                     f"({_row['missing']}) before the sentence "
                     f"lands; no Chain/Cage build step exists yet "
-                    f"(RESTRAINT_PROBE open).")
+                    f"(DUNGEON_PROBE open — a Chain outside a dungeon "
+                    f"may not count).")
                 decisions.append(Decision(
                     1, "needs",
                     f"punishment for unit {_row['criminal']} "
@@ -3118,7 +3119,8 @@ def decide(state: dict[str, Any],
                     f"wiki rule). Build restraints first — a "
                     f"beating is what an unprepared fort gets; no "
                     f"Chain/Cage build step exists yet "
-                    f"(RESTRAINT_PROBE open).")
+                    f"(DUNGEON_PROBE open — a Chain outside a dungeon "
+                    f"may not count).")
                 decisions.append(Decision(
                     2, "needs", "jail short of restraints",
                     _detail, "log", {"message": _detail},

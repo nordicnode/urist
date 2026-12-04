@@ -710,15 +710,78 @@ attention item.
   the harness does not read.
 
 ### What is still UNVERIFIED (open probes)
-- **CRIME_READBACK_SPEC**: the first live `crime` struct dump
-  (mode raw number mapped to a name, `punishment` compound,
-  `witnesses` vector, `flags` bits) and the first live
-  `punishment` (`lawactionst`) dump. Needs a real crime + a real
-  sentence on a scratch fort with a sheriff appointed (UI) and a
-  jail built. Two forced breakdowns (~17 min unpaused) produced
-  tantrums + insanity and 0 crimes — stress is a poor forcing
-  tool; most plausible is a UI-appointed sheriff + a witnessed
-  vandalism, or a scenario fort with a mandate-issuing noble.
+- **CRIME_READBACK_SPEC** (PROVEN 2026-12-04, scratch fort,
+  resume half): three live crimes, all by Avuz Vucaroshur (unit
+  2650, animal trainer, stress forced to 500000) in one tantrum:
+  punches on Zasit Bistöklòr (unit 1714) + two grabs of a stray
+  cat (unit 5416). All mode 5. The r8 `df.crime_type` enum has
+  NO 5 (only NONE -1, Bribery 0, BringIntoNetwork 1,
+  Corruption 2, Embezzlement 3) — never name mode 5 from the
+  df-structures master list. The justice screen labels mode-5
+  cases **"Disorderly Conduct"** (open-cases tab, all three
+  cases) — that screen label is the `CRIME_MODE_NAMES[5]`
+  entry, marked as a screen label, not an enum value. The
+  crime struct has NO `accused` field (criminal == accused)
+  and NO victim unit id — only `victim_hf` (7171 for case 0);
+  the victim unit id lives on the linked Crime incident
+  (`victim` 1714 / 5416), and `summarize_case` resolves it
+  from there (then from `victim_hf` against citizens'
+  histfig ids). Witness `type` is unreadable (no such field
+  in r8's `witness_reportst`); the witness raw dump's
+  `accused_identity_id` values are garbage. `punishment` is
+  `{hammerstrikes 0, prison_time 1}` plus a `give_beating: 1`
+  field the probe does not surface. Flags: `discovered` true,
+  `needs_trial` true, `sentenced` false at creation — and
+  `needs_trial` STAYS true after sentencing; openness is
+  decided by `sentenced`, never by `needs_trial`. The
+  `sentenced` flag flips only once the game RUNS after the
+  conviction (it was still false while paused on the justice
+  screen showing "Convicted"). The incident's `victim_hf` /
+  `criminal_hf` are `incident_hfid` compounds, not ints —
+  the probe reads `.hfid` (7171 / 6274) and the validator
+  degrades any other shape to None instead of killing the
+  section (the first live crimes' stringified
+  `'<incident_hfid: 0x...>'` values used to drop every crime
+  event, attention item, and snapshot line). Thîkut Koganesis
+  is an incident witness but NOT a reporter — he cancelled
+  "Report Crime: Too depressed" en route — and the screen
+  lists only the 3 reporters. Forcing notes: stress-setting
+  alone produced 0 crimes in two attempts (~17 min); the
+  crimes came from a migrant-wave tantrum (Avuz, stress
+  500000, staged at a workshop with witnesses adjacent).
+- **PUNISHMENT_FLOW** (PROVEN 2026-12-04, scratch fort,
+  resume half): conviction is a UI probe action, never a
+  harness feature. Path on 0.47.05: `z` status screen, `6`
+  moves the tab highlight right (highlight starts on
+  Animals; the screen remembers the last tab), `Enter`
+  opens the tab — 4x `6` + `Enter` from Animals opens
+  Justice (`j` is the JOB LIST in 0.47.05, not justice;
+  `Tab` does nothing on this screen; mouse clicks on the
+  tabs do nothing; the DFHack `status_overlay` forwards
+  keys to the vanilla screen). On a case: `Enter` opens the
+  suspect list (Avuz first, "3 witnesses"), `Enter` on the
+  suspect opens a DFHack "Confirm conviction" dialog
+  ("irreversible"), `Enter` confirms. The screen then shows
+  the case green + "Convicted: Avuz Vucaroshur". On the
+  next run the `sentenced` flag flips true and a
+  `ui.punishments` record appears: `{criminal 2650,
+  officer 5411 (Zulban, the sheriff), hammer_strikes 0,
+  beating 0, prison_counter 0, chain -1, unk_10 10080}`.
+  The sentence was NOT served as prison: with Chain #10
+  the fort's only restraint and no dungeon, the game
+  downgraded to a beating — gamelog: "Zulban Rithgemesh:
+  I beat somebody as a punishment", "Avuz Vucaroshur: I
+  was beaten as a punishment", Avuz took 2 wounds, the
+  punishment record cleared, and Avuz (stress 100000)
+  went stark raving mad. That is the downgrade path the
+  planner already predicts, now live-proven: a prison
+  sentence with no valid jail becomes a beating. The
+  `punishment` event firing live was NOT observed (the
+  record cleared before a detect ran); the record's shape
+  is live-proven and the detector branch is unit-tested.
+  Cases 1–2 were left open deliberately (a second beating
+  on a mad, wounded dwarf, for a detector branch that
+  shares the proven crime-event code path).
 - **MANDATE_READBACK_SPEC**: the first live `mandate` struct
   dump. Needs a mandate-issuing noble (mayor at 50 population,
   or a baron) — a long chain on a scratch fort.
@@ -735,7 +798,13 @@ attention item.
   lands, `create_zone` gains no `dungeon` kind and the
   planner cannot designate a dungeon. (The name route is
   dead: `df.civzone_type.Dungeon` does not resolve in r8, so
-  assigning it fails "integer expected".)
+  assigning it fails "integer expected".) NEGATIVE result
+  live 2026-12-04: a Chain OUTSIDE a dungeon does NOT count
+  as jail — Avuz's 1-month prison sentence downgraded to a
+  beating with Chain #10 built and standing (the screen
+  counts it as inventory, "Cages&Chains: 0 of 1", but the
+  sentence still downgraded). The positive case — a dungeon
+  that DOES count — is still open.
 - **RESTRAINT_PROBE** (Chain proven 2026-12-04, Cage open):
   `build_furniture` with kind `Chain` works through the
   furniture route — Chain #10 built at (95, 104, 175) from a
@@ -750,40 +819,55 @@ attention item.
   has been run. Note for the planner: the Chain *route* is
   proven, but the planner still emits log-only decisions —
   the game counts only restraints inside a dungeon, and the
-  dungeon is not yet proven to count, so a Chain in an
-  unverified spot may not prevent a downgrade.
-- **SHERIFF_APPOINT_PROBE** (read-only half done 2026-12-04,
-  write NOT attempted): the fort's site-government entity is
-  id 601 "Engigast" (type 1) — proven by the expedition
-  leader's position link pointing at entity 601, assignment 8
-  (entity 68 is a second site-government entity with the same
-  13 position codes; it is NOT the fort's — do not write to
-  it). SHERIFF is position id 6, number 1, vacant (no
-  assignment with position_id 6); next_assignment_id is 12.
-  Assignment struct fields in r8: flags, histfig, histfig2,
-  id, position_id, squad_id, unk_1..unk_6 — there is NO
-  `position_vector_idx` field on the assignment. Live
-  assignments have histfig == histfig2 (except -1
-  placeholders); the expedition-leader assignment (id 8) has
-  histfig -1/-1, so the holder is recorded ONLY via the
-  histfig's entity link. That link is a
-  `histfig_entity_link_positionst` (type 10) on the histfig:
-  {entity_id, assignment_id, link_strength=100, start_year}.
-  `dfhack.units.getNoblePositions(unit)` returns structs with
-  `assignment` / `entity` / `position` pointer fields (not
-  ids); it finds the leader's 1 position and none for the
-  other 6 citizens. `df.new` CANNOT construct
-  `entity_position_assignmentst` or
-  `histfig_entity_link_positionst` ("invalid option") — the
-  write must go through vector `:insert` with a table, or
-  another route, still unproven. The write probe (insert the
-  assignment + the histfig link, read back via
-  `getNoblePositions` / `probe_nobles.lua`, watch
-  `justice_active` flip) is the next step. Until it lands,
-  appointment is UI-only, and the harness NEVER appoints a
-  sheriff speculatively: appointing one activates
-  punishments, and an unprepared fort (no jail) turns every
-  sentence into a beating.
+  dungeon is not yet proven to count. The downgrade is now
+  live-proven, not hypothetical: Chain #10 standing outside
+  a dungeon did NOT prevent Avuz's prison sentence becoming
+  a beating (see PUNISHMENT_FLOW).
+- **SHERIFF_APPOINT_PROBE** (PROVEN 2026-12-04, scratch fort,
+  resume half): the fort's site-government entity is id 601
+  "Engigast" (type 1) — proven by the expedition leader's
+  position link pointing at entity 601, assignment 8 (entity
+  68 is a second site-government entity with the same 13
+  position codes; it is NOT the fort's — do not write to it).
+  SHERIFF is position id 6; its assignment row EXISTS vacant
+  (id 10, histfig -1/-1) — there is no need to insert a new
+  row, and `next_assignment_id` (12) is NOT consumed by the
+  appointment. Assignment struct fields in r8: flags,
+  histfig, histfig2, id, position_id, squad_id, unk_1..unk_6
+  — there is NO `position_vector_idx` field on the
+  assignment. Live assignments carry histfig == histfig2 ==
+  the holder (the expedition-leader row, id 8, carries 10614
+  / 10614); -1/-1 is what VACANT rows carry. The programmatic
+  appointment is two writes, no construction: (a) fill the
+  existing vacant row (`histfig = histfig2 = <holder hf id>`,
+  mirroring the leader row); (b) insert the row POINTER into
+  `ent.assignments_by_type[1]` (LAW_ENFORCEMENT — the only
+  responsibility the SHERIFF raw carries; the index lists
+  FILLED rows only, and its entries are the same objects as
+  the `positions.assignments` rows, same address). Proven
+  live: Zulban Rithgemesh (unit 5411, hf 10615) appointed
+  sheriff this way — the nobles screen lists him as sheriff
+  (screenshot), the `justice` section reports him as the
+  LAW_ENFORCEMENT officer, the appointment survives quicksave
+  + full DF restart + load-save (row and bucket both intact),
+  and `justice_active` reads true afterwards. CAVEATS, all
+  live-verified: `df.new` CANNOT construct the assignment
+  (`entity_position_assignment` — the `-st` name does not
+  exist in r8 Lua) or the link (`histfig_entity_link_positionst`,
+  "invalid option" for both), so the histfig's position link
+  (`{entity_id, assignment_id, link_strength=100, start_year}`)
+  is NOT created by this route, the game does NOT rebuild it
+  on ticks or on load, and `dfhack.units.getNoblePositions`
+  (which reads the link, not the rows) still returns nil for
+  the appointee — it is NOT a valid read-back for a
+  programmatic appointment; the nobles screen and
+  `assignments_by_type` are. Whether any game system that
+  reads the link (rather than the assignments) treats the
+  appointee as sheriff is open — only a live crime +
+  punishment flow settles the functional side. The harness
+  still NEVER appoints a sheriff speculatively: appointing
+  one activates punishments, and an unprepared fort (no jail)
+  turns every sentence into a beating.
 - **GUARD_SQUAD_PROBE**: whether appointing a captain of the
   guard creates the fortress guard squad, and how the squad
   reads back (first squad in `ui.squads.list`).

@@ -174,6 +174,42 @@ class DrainOffsetTests(unittest.TestCase):
             self.assertEqual(len(events2), 1)
             self.assertEqual(events2[0]["data"]["text"], "c")
 
+    def test_read_saved_drain_offset(self):
+        # The resume predicate the accounting seed keys off:
+        # missing / corrupt / non-object is "no saved offset"
+        # (full replay), a saved 0 is a resume (a previous drain
+        # saw an empty log), a saved N is a resume.
+        from dfagent_harness.events import read_saved_drain_offset
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            missing = tmp / "missing.json"
+            self.assertIsNone(read_saved_drain_offset(missing))
+            corrupt = tmp / "corrupt.json"
+            corrupt.write_text("{not json", encoding="utf-8")
+            self.assertIsNone(read_saved_drain_offset(corrupt))
+            array = tmp / "array.json"
+            array.write_text("[1, 2]", encoding="utf-8")
+            self.assertIsNone(read_saved_drain_offset(array))
+            wrong_type = tmp / "wrong.json"
+            wrong_type.write_text('{"offset": "abc"}',
+                                  encoding="utf-8")
+            self.assertIsNone(read_saved_drain_offset(wrong_type))
+            zero = tmp / "zero.json"
+            zero.write_text('{"offset": 0}', encoding="utf-8")
+            self.assertEqual(read_saved_drain_offset(zero), 0)
+            numbered = tmp / "numbered.json"
+            numbered.write_text('{"offset": 1234}', encoding="utf-8")
+            self.assertEqual(read_saved_drain_offset(numbered), 1234)
+            # A corrupt offset file still drains from 0, never
+            # raises at construction.
+            log = tmp / "dfh-events.jsonl"
+            log.write_text(
+                '{"kind": "REPORT", "text": "a", "tick": 1, '
+                '"year": 306}\n')
+            d = WatcherDrainer(log, offset_path=corrupt)
+            self.assertEqual(d.offset, 0)
+            self.assertEqual(len(d.drain()), 1)
+
 
 class _FakeClient:
     def get_version(self):
@@ -8893,6 +8929,15 @@ class TestAccountingRestartSeed(unittest.TestCase):
                      if not isinstance(line, str) else line) + "\n"
                     for line in lines), encoding="utf-8")
 
+    def _write_offset(self, state_dir, value=0):
+        # A saved drain offset: the state dir of an intact
+        # same-fort restart, whose first drain is a bounded delta
+        # (see _accounting_restart_seed). Tests that expect seeded
+        # results must write one — without it the detector is
+        # unseeded, whatever the Store/journal hold.
+        (state_dir / "drain-offset.json").write_text(
+            json.dumps({"offset": value}), encoding="utf-8")
+
     def test_same_fort_seeds_from_persisted_state(self):
         import dfagent_harness.daemon as daemon_mod
         with tempfile.TemporaryDirectory() as tmp:
@@ -8901,6 +8946,7 @@ class TestAccountingRestartSeed(unittest.TestCase):
                 tmp, ["region2-00125-04-01"])
             self._seed_store(daemon)
             self._write_journal(tmp / "state")
+            self._write_offset(tmp / "state")
             daemon_mod._write_fort_identity(
                 tmp / "state" / "fort-identity.json",
                 "region2-00125-04-01")
@@ -8961,6 +9007,7 @@ class TestAccountingRestartSeed(unittest.TestCase):
                 "region2-00125-04-01")
             # Crash restore: the newest dated backup loads.
             daemon._vg36c_save_dir = "region2-00125-04-01-00125-04-02"
+            self._write_offset(tmp / "state")
             fort, live, done = daemon._accounting_restart_seed()
             self.assertEqual(fort, "region2-00125-04-01-00125-04-02")
             self.assertEqual(live, {7, 8})
@@ -8979,6 +9026,7 @@ class TestAccountingRestartSeed(unittest.TestCase):
                 "region2-00125-04-01")
             # DF down at start: no live read, seeds stand.
             daemon._vg36c_save_dir = None
+            self._write_offset(tmp / "state")
             fort, live, done = daemon._accounting_restart_seed()
             self.assertEqual(fort, "region2-00125-04-01")
             self.assertEqual(live, {7, 8})
@@ -8992,6 +9040,7 @@ class TestAccountingRestartSeed(unittest.TestCase):
             daemon = self._daemon(tmp, ["region2-00125-04-01"])
             self._seed_store(daemon)
             daemon._vg36c_save_dir = "region2-00125-04-01"
+            self._write_offset(tmp / "state")
             fort, live, done = daemon._accounting_restart_seed()
             self.assertEqual(fort, "region2-00125-04-01")
             self.assertEqual(live, {7, 8})
@@ -9012,6 +9061,7 @@ class TestAccountingRestartSeed(unittest.TestCase):
             (tmp / "state" / "fort-identity.json").write_text(
                 "{not json", encoding="utf-8")
             daemon._vg36c_save_dir = "region2-00125-04-01"
+            self._write_offset(tmp / "state")
             fort, live, done = daemon._accounting_restart_seed()
             self.assertEqual(fort, "region2-00125-04-01")
             self.assertEqual(live, {7, 8})
@@ -9025,6 +9075,7 @@ class TestAccountingRestartSeed(unittest.TestCase):
             tmp = Path(tmp)
             daemon = self._daemon(tmp, ["region2-00125-04-01"])
             daemon._vg36c_save_dir = "region2-00125-04-01"
+            self._write_offset(tmp / "state")
             with mock.patch.object(
                     daemon.store, "known_live_job_ids",
                     side_effect=sqlite3.DatabaseError("bad db")):
@@ -9034,6 +9085,88 @@ class TestAccountingRestartSeed(unittest.TestCase):
             errors = self._events(daemon, "daemon_error")
             self.assertEqual(len(errors), 1, errors)
             self.assertIn("accounting seed unavailable", errors[0])
+            self._close(daemon)
+
+    def test_fresh_state_dir_no_offset_is_unseeded(self):
+        # The stale-replay case (2026-12-04 scratch retry): a
+        # fresh state dir has no drain offset, so the first drain
+        # replays the whole watcher log — and the log lives in the
+        # DF dir, shared across forts, its rows carrying no fort
+        # identity. Empty seeds would count that replay as
+        # genuinely new; the detector goes in unseeded instead.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(tmp, ["region2-00125-04-01"])
+            daemon._vg36c_save_dir = "region2-00125-04-01"
+            fort, live, done = daemon._accounting_restart_seed()
+            self.assertEqual(fort, "region2-00125-04-01")
+            self.assertIsNone(live)
+            self.assertIsNone(done)
+            self.assertEqual(
+                self._events(daemon, "accounting_seeded"), [])
+            unseeded = self._events(daemon, "accounting_unseeded")
+            self.assertEqual(len(unseeded), 1, unseeded)
+            self.assertIn("no saved drain offset", unseeded[0])
+            self._close(daemon)
+
+    def test_no_offset_unseeded_even_with_journal_pairs(self):
+        # A non-empty journal does not rescue a full replay: it
+        # covers only the pairs a previous run published, and a
+        # replayed completion it never saw is unattributable —
+        # this fort's downtime work or another fort's history.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(tmp, ["region2-00125-04-01"])
+            self._seed_store(daemon)
+            self._write_journal(tmp / "state")
+            daemon._vg36c_save_dir = "region2-00125-04-01"
+            fort, live, done = daemon._accounting_restart_seed()
+            self.assertEqual(fort, "region2-00125-04-01")
+            self.assertIsNone(live)
+            self.assertIsNone(done)
+            self.assertEqual(
+                len(self._events(daemon, "accounting_unseeded")),
+                1)
+            self._close(daemon)
+
+    def test_corrupt_offset_file_is_unseeded(self):
+        # A corrupt offset file replays from 0 exactly like a
+        # missing one, so it unseeds exactly like a missing one.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(tmp, ["region2-00125-04-01"])
+            self._seed_store(daemon)
+            self._write_journal(tmp / "state")
+            (tmp / "state" / "drain-offset.json").write_text(
+                "{not json", encoding="utf-8")
+            daemon._vg36c_save_dir = "region2-00125-04-01"
+            fort, live, done = daemon._accounting_restart_seed()
+            self.assertEqual(fort, "region2-00125-04-01")
+            self.assertIsNone(live)
+            self.assertIsNone(done)
+            self.assertEqual(
+                len(self._events(daemon, "accounting_unseeded")),
+                1)
+            self._close(daemon)
+
+    def test_zero_offset_is_a_saved_offset(self):
+        # A saved offset of 0 is a resume, not a full replay: a
+        # previous drain saw an empty log, so the replay is
+        # bounded to what was appended since — empty seeds are
+        # valid here, and the detector is seeded.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(tmp, ["region2-00125-04-01"])
+            self._write_offset(tmp / "state", 0)
+            daemon._vg36c_save_dir = "region2-00125-04-01"
+            fort, live, done = daemon._accounting_restart_seed()
+            self.assertEqual(fort, "region2-00125-04-01")
+            self.assertEqual(live, set())
+            self.assertEqual(done, set())
+            self.assertEqual(
+                self._events(daemon, "accounting_unseeded"), [])
+            self.assertEqual(
+                len(self._events(daemon, "accounting_seeded")), 1)
             self._close(daemon)
 
     def test_on_fort_change_wipes_journals_and_records(self):

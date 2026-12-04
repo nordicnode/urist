@@ -873,6 +873,12 @@ class Store:
         JOB_COMPLETED, 9,102 distinct pairs on the 2026-12-04
         scratch retry) — ~18,000 commits inside one poller pass,
         12+ minutes holding the daemon lock, no health, no tick.
+
+        Whether that replay counts at all is the daemon's call,
+        not this method's: with no saved drain offset the
+        detector is unseeded and the replay corroborates only
+        (see ``Daemon._accounting_restart_seed``) — this method
+        only ever counts what the detector hands it.
         """
         if not isinstance(counts, Mapping):
             return

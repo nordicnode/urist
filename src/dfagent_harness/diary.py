@@ -4157,6 +4157,449 @@ def _ledger_echo(body: str) -> str | None:
     return m.group(0) if m else None
 
 
+def _split_sentences(body: str) -> list[str]:
+    """The body's sentences, split on terminal punctuation. A run
+    of . ! ? is one break ("..." ends one sentence, not three).
+    Diary prose writes numbers as words and never uses
+    abbreviations, so no decimal or abbreviation guard is
+    needed. A non-string body returns [] (the validator already
+    established the body is a string; this is a pure text check,
+    never a crash)."""
+    if not isinstance(body, str):
+        return []
+    return [s.strip() for s in re.split(r"[.!?]+", body)
+            if s.strip()]
+
+
+# Re-check 8 blind spots (R3-P1-4): the validator passed 13/13
+# while re-check 8 failed 2/13, because it could not check
+# relationship direction, stock-interval dating, or quiet-day
+# shape. The three checks below close those gaps, one per blind
+# spot. Each fails the entry the way the existing validator
+# failures do (a diary_error, day skipped, tick continues).
+# Every check skips when its feed signal is absent: no ground
+# truth, no guess.
+
+# A "close friend" claim is directional: the feed's social ties
+# are one-way (Zulban counts Lor a close friend; Lor counts
+# Zulban a friend), so "A and B are close friends" is false
+# when either direction is weaker, and "A counts B a close
+# friend" is false when A's tie to B is weaker. A kindred spirit
+# (love >= 100) is closer than a close friend, so it satisfies
+# a close-friend claim. A tie the feed does not carry at all is
+# no signal: the feed is lossy, and silence is not a
+# contradiction -- only a present-but-weaker label fails.
+_CLOSE_LABELS = frozenset({"close friend", "kindred spirit"})
+
+
+def _mentioned_dwarves(sentence: str, dwarves: list[dict[str, Any]],
+                       token_counts: dict[str, int]
+                       ) -> list[tuple[dict[str, Any], int, int]]:
+    """[(record, start, end)] for every occurrence of each feed
+    dwarf named in the lowered sentence, by full name or by a
+    single token of their name that no other dwarf in the feed
+    shares (the same rule _dwarf_named uses: a shared token names
+    no one in particular). All occurrences are returned, not just
+    the first: a dwarf can appear twice in one sentence ("Lor
+    Mebzuthkin ... who counts Lor a close friend"), and the
+    directional patterns need the occurrence in the right span.
+    A full name beats its own token at the same spot."""
+    out: list[tuple[dict[str, Any], int, int]] = []
+    for r in dwarves:
+        name = r.get("name") or ""
+        if not isinstance(name, str) or not name:
+            continue
+        low = name.lower()
+        spans = [(m.start(), m.end()) for m in re.finditer(
+            re.escape(low), sentence)]
+        if not spans:
+            for tok in _name_tokens(name):
+                t = tok.lower()
+                if token_counts.get(t, 0) != 1:
+                    continue
+                spans = [(m.start(), m.end()) for m in re.finditer(
+                    rf"\b{re.escape(t)}\b", sentence)]
+                if spans:
+                    break
+        out.extend((r, s, e) for s, e in spans)
+    out.sort(key=lambda p: p[1])
+    return out
+
+
+def _tie_label(record: dict[str, Any], target: dict[str, Any],
+               token_counts: dict[str, int]) -> str | None:
+    """The label of record's social tie to target, or None when
+    the feed carries no such tie. A tie names its target by full
+    name; a token unique to the target also matches (the feed's
+    names and the entry's names are the same strings)."""
+    target_name = target.get("name") or ""
+    if not isinstance(target_name, str) or not target_name:
+        return None
+    target_low = target_name.lower()
+    unique = {tok.lower() for tok in _name_tokens(target_name)
+              if token_counts.get(tok.lower(), 0) == 1}
+    for tie in _as_list(record.get("social")):
+        if not isinstance(tie, dict):
+            continue
+        label = tie.get("label")
+        if not isinstance(label, str):
+            continue
+        tname = tie.get("name") or ""
+        if not isinstance(tname, str) or not tname:
+            continue
+        tlow = tname.lower()
+        if tlow == target_low:
+            return label.lower()
+        if any(re.search(rf"\b{re.escape(t)}\b", tlow)
+               for t in unique):
+            return label.lower()
+    return None
+
+
+def _directional_close_claims(
+        sentence: str, mentioned: list[tuple[dict[str, Any], int, int]]
+        ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """(counter, target) pairs for "close friend" claims in the
+    lowered sentence whose direction the grammar states: "A
+    counts B a close friend", "B, whom A counts a close friend",
+    "B, who counts A a close friend", "A's close friend B", and
+    "B, a close friend of A". A claim whose counter or target
+    cannot be resolved to a feed dwarf is not returned: a
+    pronoun counter ("his close friend Rakust") has no
+    antecedent the validator can see, so it is uncheckable, not
+    a pass and not a fail."""
+    claims: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    def _nearest_before(pos: int, exclude: Any = None
+                        ) -> dict[str, Any] | None:
+        before = [r for r, _s, e in mentioned
+                  if e <= pos and r is not exclude]
+        return before[-1] if before else None
+
+    def _in_span(start: int, end: int, exclude: Any = None
+                 ) -> list[dict[str, Any]]:
+        return [r for r, s, _e in mentioned
+                if s >= start and s < end and r is not exclude]
+
+    for m in re.finditer(r"\bcounts\b", sentence):
+        cf = sentence.find("close friend", m.end())
+        if cf == -1:
+            continue
+        counter = _nearest_before(m.start())
+        if counter is None:
+            continue
+        targets = _in_span(m.end(), cf, exclude=counter)
+        if not targets:
+            # "B, whom A counts a close friend": the target sits
+            # before "counts" with the counter (the relative
+            # pronoun's antecedent), not after it.
+            other = _nearest_before(m.start(), exclude=counter)
+            if other is not None:
+                targets = [other]
+        for t in targets:
+            claims.append((counter, t))
+    for m in re.finditer(r"'s\s+close friends?\b", sentence):
+        owner = _nearest_before(m.start())
+        if owner is None:
+            continue
+        after = _in_span(m.end(), len(sentence), exclude=owner)
+        if after:
+            claims.append((owner, after[0]))
+            continue
+        before = _nearest_before(m.start(), exclude=owner)
+        if before is not None:
+            claims.append((owner, before))
+    for m in re.finditer(r"close friends?\s+of\b", sentence):
+        target = _nearest_before(m.start())
+        if target is None:
+            continue
+        span_end = len(sentence)
+        for stop in (",", ";"):
+            at = sentence.find(stop, m.end())
+            if at != -1:
+                span_end = min(span_end, at)
+        counters = _in_span(m.end(), span_end, exclude=target)
+        if counters:
+            claims.append((counters[0], target))
+    return claims
+
+
+def _check_relationships(body: str, feed: dict[str, Any]) -> None:
+    """Raise ValueError when the entry states a close friendship
+    the feed's directional ties contradict (re-check 8, 06-22:
+    "Lor and Zulban are close friends" passed while the feed has
+    Zulban counting Lor a close friend and Lor counting Zulban a
+    friend). Mutual claims need both directions close; a stated
+    direction needs that direction close. Only "close friend"
+    claims are checked: a plain "friends" claim is loose prose,
+    and the feed's weaker labels (acquaintance, long-term
+    acquaintance) are not friendship claims at all."""
+    dwarves = [r for r in _as_list(feed.get("dwarves"))
+               if isinstance(r, dict)]
+    if not dwarves:
+        return
+    token_counts: dict[str, int] = {}
+    for r in dwarves:
+        name = r.get("name") or ""
+        if not isinstance(name, str):
+            continue
+        for tok in _name_tokens(name):
+            t = tok.lower()
+            token_counts[t] = token_counts.get(t, 0) + 1
+    lowered = body.lower() if isinstance(body, str) else ""
+    for sentence in _split_sentences(lowered):
+        if "close friend" not in sentence:
+            continue
+        mentioned = _mentioned_dwarves(sentence, dwarves,
+                                        token_counts)
+        claims = _directional_close_claims(sentence, mentioned)
+        if claims:
+            for counter, target in claims:
+                label = _tie_label(counter, target, token_counts)
+                if label is None or label in _CLOSE_LABELS:
+                    continue
+                raise ValueError(
+                    f"diary AI entry says "
+                    f"{counter.get('name')} counts "
+                    f"{target.get('name')} a close friend but the "
+                    f"feed has {counter.get('name')} counting "
+                    f"{target.get('name')} a {label}")
+            continue
+        if "close friends" not in sentence:
+            # Singular "close friend" with no resolvable
+            # direction (a pronoun counter, a bare mention):
+            # uncheckable, not a pass. The mutual form is
+            # always plural, so nothing checkable is skipped.
+            continue
+        named = [r for r, _s, _e in mentioned]
+        seen: set[str] = set()
+        pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for i, a in enumerate(named):
+            for b in named[i + 1:]:
+                key = (str(a.get("name")), str(b.get("name")))
+                if key in seen:
+                    continue
+                seen.add(key)
+                pairs.append((a, b))
+        if not pairs:
+            continue
+        checked = False
+        for a, b in pairs:
+            for counter, target in ((a, b), (b, a)):
+                label = _tie_label(counter, target, token_counts)
+                if label is None:
+                    continue
+                checked = True
+                if label not in _CLOSE_LABELS:
+                    raise ValueError(
+                        f"diary AI entry says "
+                        f"{a.get('name')} and {b.get('name')} are "
+                        f"close friends but the feed has "
+                        f"{counter.get('name')} counting "
+                        f"{target.get('name')} a {label}")
+        if not checked:
+            # No direction carries a tie in the feed: no signal.
+            continue
+
+
+# A stock-change sentence ("Drink fell from nine to six") is
+# either a same-day change -- the day's events account for it --
+# or a ledger interval, which must carry both endpoint dates
+# (re-check 8, 06-12: an undated 10-day interval presented as
+# the day's change). Exact accounting is impossible from the
+# feed: completions are clustered (one drinker can drink three
+# times at one barrel and count once) and brews offset the drop
+# (04-01: four drinks, drink down one). The checkable form is
+# weak accounting: a decrease needs at least one same-day
+# completion consuming the stock, an increase at least one
+# producing it. Wood and stone have no unambiguous consuming or
+# producing job in the feed, so they are not checked -- a
+# wood/stone interval is uncheckable offline, not a pass.
+_STOCK_CONSUMERS = {
+    "drink": frozenset({"drink", "drink2"}),
+    "food": frozenset({"eat"}),
+}
+_STOCK_PRODUCERS = {
+    "drink": frozenset({"customreaction"}),
+    "food": frozenset({"gatherplants", "fish"}),
+}
+
+
+def _stock_change_pairs(sentence: str
+                        ) -> list[tuple[str, int, int, int, int,
+                                        int, int]]:
+    """[(stock, start, end, start_end, to_pos, end_end, end_pos)]
+    for each "from <n> to <m>" stock change in the lowered
+    sentence. The stock is the last drink/food word before the
+    "from" (a sentence that never names its stock -- "The store
+    dropped from thirteen to eleven" -- is unattributed and
+    skipped). "none"/"nothing" read as zero ("to none by the
+    20th"). Digit ordinals ("the 2nd") are dates, not numbers,
+    and _find_numbers already skips them. A non-string sentence
+    returns [] (never a crash on model output)."""
+    if not isinstance(sentence, str):
+        return []
+    numbers: list[tuple[int, int, int]] = list(
+        _find_numbers(sentence))
+    for m in re.finditer(r"\b(?:none|nothing)\b", sentence):
+        numbers.append((0, m.start(), m.end()))
+    numbers.sort(key=lambda p: p[1])
+    pairs: list[tuple[str, int, int, int, int, int, int]] = []
+    for m in re.finditer(r"\bfrom\b", sentence):
+        window = sentence[:m.start()]
+        stock_at = -1
+        stock = None
+        for word in ("drink", "food"):
+            at = window.rfind(word)
+            if at > stock_at:
+                stock_at, stock = at, word
+        if stock is None:
+            continue
+        after_from = [n for n in numbers if n[1] > m.end()]
+        if not after_from:
+            continue
+        start, start_s, start_e = after_from[0]
+        to_m = re.search(r"\bto\b", sentence[start_e:])
+        if not to_m:
+            continue
+        to_pos = start_e + to_m.start()
+        after_to = [n for n in numbers if n[1] > to_pos + 2]
+        if not after_to:
+            continue
+        end, end_s, end_e = after_to[0]
+        pairs.append((stock, start, end, start_e, to_pos,
+                      end_e, end_s))
+    return pairs
+
+
+def _endpoint_dated(sentence: str, num_end: int,
+                    bound: int | None) -> bool:
+    """Is there a digit ordinal ("2nd", "12th") after the endpoint
+    number and before bound (the "to" for a start value, or 40
+    characters out for an end value)? The date must ride with its
+    own endpoint: an ordinal after the end value does not date
+    the start ("from nine to six by the 12th" carries one date,
+    not two)."""
+    window = sentence[num_end:bound] if bound is not None \
+        else sentence[num_end:num_end + 40]
+    return re.search(r"\b\d+(?:st|nd|rd|th)\b", window) is not None
+
+
+def _check_stock_intervals(body: str, feed: dict[str, Any]) -> None:
+    """Raise ValueError when the entry states a stock change the
+    day's events cannot account for without dating its interval
+    (re-check 8, 06-12). A dated interval (both endpoints carry a
+    day ordinal) passes whatever the events say; an undated one
+    needs a same-day completion moving that stock in that
+    direction. The values themselves are _check_numbers' job --
+    this check only asks whether the change is dated or
+    accounted for."""
+    events = feed.get("events")
+    if not isinstance(events, dict):
+        return
+    counts: dict[str, int] = {}
+    for c in _as_list(events.get("completions")):
+        if not isinstance(c, dict):
+            continue
+        job = c.get("job")
+        if not isinstance(job, str):
+            continue
+        n = c.get("count")
+        counts[job.lower()] = counts.get(job.lower(), 0) + (
+            n if type(n) is int else 1)
+    lowered = body.lower() if isinstance(body, str) else ""
+    for sentence in _split_sentences(lowered):
+        if "from" not in sentence or " to " not in sentence:
+            continue
+        for (stock, start, end, start_e, to_pos,
+             end_e, _end_s) in _stock_change_pairs(sentence):
+            if start == end:
+                continue
+            if _endpoint_dated(sentence, start_e, to_pos) \
+                    and _endpoint_dated(sentence, end_e, None):
+                continue
+            jobs = (_STOCK_CONSUMERS[stock] if start > end
+                    else _STOCK_PRODUCERS[stock])
+            if any(counts.get(job, 0) > 0 for job in jobs):
+                continue
+            if start > end:
+                missing = ("no drinking" if stock == "drink"
+                           else "no eating")
+            else:
+                missing = ("no brewing" if stock == "drink"
+                           else "no gathering or fishing")
+            direction = "fell" if start > end else "rose"
+            raise ValueError(
+                f"diary AI entry says {stock} {direction} from "
+                f"{start} to {end} but {missing} was recorded "
+                f"today -- a stock change the day's events "
+                f"cannot account for must carry both endpoint "
+                f"dates")
+
+
+def _day_is_quiet(feed: dict[str, Any]) -> bool:
+    """Is this a quiet day -- nothing in the feed a sentence
+    could be about except the stale record and anonymous routine?
+    A day is NOT quiet when it has a report, a decision, distress,
+    a death, an arrival or departure, a cancellation, a stock
+    alert, or a threat; when a completion names the dwarf who did
+    it (a named dwarf doing something today is the day's news,
+    re-check 8, 06-12: as ate once today); or when a thread
+    records a same-day first sighting (re-check 8, 06-02: as's
+    wound, first recorded today). Anonymous routine completions
+    (drinking, eating, sleeping, gathering by "someone") do not
+    make a day eventful: every re-check 8 eventless day carries
+    them. has_events is deliberately NOT the gate: it is true
+    whenever any completion exists, including anonymous routine
+    ones, so it cannot tell a quiet day from an event day. A feed
+    with no "events" section at all carries no signal and is not
+    quiet (old hand-built feeds keep passing). Weather alone does
+    not make a day eventful: it is background, not a deed."""
+    events = feed.get("events")
+    if not isinstance(events, dict):
+        return False
+    for key in ("reports", "cancellations", "arrivals",
+                "departures", "deaths", "distress",
+                "stock_alerts", "threats"):
+        if _as_list(events.get(key)):
+            return False
+    for c in _as_list(events.get("completions")):
+        if not isinstance(c, dict):
+            continue
+        if c.get("name") or _as_list(c.get("workers")):
+            return False
+    summary = _as_dict(feed.get("summary"))
+    if _as_list(summary.get("decisions")):
+        return False
+    date = summary.get("date")
+    if isinstance(date, str):
+        for t in _as_list(feed.get("threads")):
+            if isinstance(t, dict) and t.get("first_sighting") \
+                    and t.get("since") == date:
+                return False
+    return True
+
+
+def _check_quiet_day_shape(body: str, feed: dict[str, Any]) -> None:
+    """Raise ValueError when a quiet day's entry runs past three
+    sentences (re-check 8, 06-22: five sentences on a quiet day).
+    The bar is two or three lines, then stop; the machine form is
+    three sentences, the count the fixed entries all meet (06-20,
+    06-22, 06-25, 06-27, 07-02, 07-04, 07-07 are two or three).
+    Event days have no cap: only _day_is_quiet gates this."""
+    if not _day_is_quiet(feed):
+        return
+    if not isinstance(body, str):
+        return
+    sentences = _split_sentences(body)
+    if len(sentences) > 3:
+        raise ValueError(
+            f"diary AI entry has {len(sentences)} sentences on a "
+            f"quiet day (no event, decision, or named deed in "
+            f"the feed); a quiet day is two or three lines, "
+            f"then stop")
+
+
 def _validate_ai_entry(text: str, feed: dict[str, Any]) -> str:
     """Validate the model's diary prose. Returns the cleaned body.
     Raises ValueError when the output is unusable — the caller logs
@@ -4203,6 +4646,9 @@ def _validate_ai_entry(text: str, feed: dict[str, Any]) -> str:
                 "diary AI entry names none of the featured dwarves")
     _check_group_claims(body, feed)
     _check_numbers(body, feed)
+    _check_relationships(body, feed)
+    _check_stock_intervals(body, feed)
+    _check_quiet_day_shape(body, feed)
     return body
 
 

@@ -4376,6 +4376,8 @@ def _check_relationships(body: str, feed: dict[str, Any]) -> None:
         pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
         for i, a in enumerate(named):
             for b in named[i + 1:]:
+                if a is b:
+                    continue
                 key = (str(a.get("name")), str(b.get("name")))
                 if key in seen:
                     continue
@@ -4475,13 +4477,15 @@ def _stock_change_pairs(sentence: str
 def _endpoint_dated(sentence: str, num_end: int,
                     bound: int | None) -> bool:
     """Is there a digit ordinal ("2nd", "12th") after the endpoint
-    number and before bound (the "to" for a start value, or 40
-    characters out for an end value)? The date must ride with its
-    own endpoint: an ordinal after the end value does not date
-    the start ("from nine to six by the 12th" carries one date,
-    not two)."""
+    number and before bound (the "to" for a start value, or 25
+    characters out for an end value -- "at the end of the 12th"
+    puts the ordinal 20 characters out, and a wider window would
+    let a stray ordinal from another clause date the endpoint)?
+    The date must ride with its own endpoint: an ordinal after
+    the end value does not date the start ("from nine to six by
+    the 12th" carries one date, not two)."""
     window = sentence[num_end:bound] if bound is not None \
-        else sentence[num_end:num_end + 40]
+        else sentence[num_end:num_end + 25]
     return re.search(r"\b\d+(?:st|nd|rd|th)\b", window) is not None
 
 

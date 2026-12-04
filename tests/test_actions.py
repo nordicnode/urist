@@ -226,6 +226,14 @@ class FakeGame:
         # census-unavailable path.
         self.picks = []
         self.picks_fail = False
+        # Smelt-ore track: noble appointments (probe_nobles.lua
+        # shape: responsibility -> [{unit_id, name, ...}]) and
+        # the inorganic raws (ore_index.lua: 0-based scan of
+        # raws.inorganics — the fake table is small and the
+        # tests name its indices, never the live world's: gold
+        # is 189 there, 2 here; the shape is what is tested).
+        self.nobles = {}
+        self.inorganics = ["LIMONITE", "GARNIERITE", "NATIVE_GOLD"]
         # R2-15: burrows + civilian alerts — the fake fort starts
         # like a fresh fort: no burrows, the two default alerts,
         # Inactive active.
@@ -562,11 +570,15 @@ class FakeGame:
                     {"id": oid, "job_type": params["job_type"],
                      "job_type_name": params["job_type"],
                      "amount_left": params["amount"],
-                     "amount_total": params["amount"]})
+                     "amount_total": params["amount"],
+                     "mat_type": params.get("mat_type", -1),
+                     "mat_index": params.get("mat_index", -1)})
                 return {"ok": True, "action": "order", "mode": "create",
                         "id": oid, "job_type": params["job_type"],
                         "amount_left": params["amount"],
-                        "amount_total": params["amount"]}
+                        "amount_total": params["amount"],
+                        "mat_type": params.get("mat_type", -1),
+                        "mat_index": params.get("mat_index", -1)}
             keep = [o for o in self.orders
                     if o["id"] != params["order_id"]]
             if len(keep) == len(self.orders):
@@ -580,6 +592,46 @@ class FakeGame:
             return {"ok": True, "action": "order", "mode": "remove",
                     "id": params["order_id"],
                     "job_type": gone["job_type"]}
+        if name == "ore_index.lua":
+            # Mirrors the real helper: 0-based scan of
+            # raws.inorganics. Unknown token -> ok False, like
+            # the live probe.
+            token = params.get("token")
+            if token in self.inorganics:
+                return {"ok": True, "token": token,
+                        "index": self.inorganics.index(token)}
+            return {"ok": False, "token": token,
+                    "error": f"no inorganic raw {token!r}"}
+        if name == "probe_nobles.lua":
+            return {"ok": True, "nobles": dict(self.nobles)}
+        if name == "rooms.lua":
+            rooms = []
+            for b in self.buildings:
+                if b.get("type") != "Chair":
+                    continue
+                is_room = bool(b.get("is_room"))
+                owner = b.get("owner_id", -1)
+                rooms.append({
+                    "building_id": b["id"], "type": "Chair",
+                    "pos": list(b.get("center", [0, 0, 0])),
+                    "description": ("Meager Office"
+                                    if is_room and owner != -1 else ""),
+                    "owner_id": owner, "is_room": is_room})
+            return {"ok": True, "rooms": rooms}
+        if name == "assign_office.lua":
+            target = next((b for b in self.buildings
+                           if b["id"] == params["building_id"]
+                           and b.get("type") == "Chair"), None)
+            if target is None:
+                return {"ok": False,
+                        "error": "no chair building #"
+                        f"{params['building_id']}"}
+            target["is_room"] = True
+            target["owner_id"] = params["unit_id"]
+            return {"ok": True, "building_id": target["id"],
+                    "unit_id": params["unit_id"],
+                    "description": "Meager Office",
+                    "owner_id": params["unit_id"]}
         if name == "probe_bldg_mat.lua":
             target = next((b for b in self.buildings
                            if b["id"] == params["building_id"]), None)
@@ -902,7 +954,8 @@ class FakeClient:
                      "act_furniture.lua", "act_job.lua",
                      "act_job_suspend.lua", "act_link_lever.lua",
                      "act_item_forbid.lua", "act_burrow.lua",
-                     "act_alert.lua"):
+                     "act_alert.lua", "ore_index.lua", "rooms.lua",
+                     "assign_office.lua", "probe_nobles.lua"):
             if header.startswith(f"-- {name}"):
                 return self.game.run_helper(name, params)
         raise AssertionError("no helper marker found in Lua code")
@@ -1942,6 +1995,156 @@ class TestOrders(unittest.TestCase):
         r = actions.act(self.client, "manager_order_remove", order_id=99)
         self.assertFalse(r.ok)
         self.assertEqual(r.error_kind, "precondition")
+
+
+class TestManagerOrderSmelt(unittest.TestCase):
+    def setUp(self):
+        self.game = FakeGame()
+        self.client = _run_with_fake(self, self.game)
+
+    def test_smelt_order_with_ore_token_resolves_index(self):
+        r = actions.act(self.client, "manager_order_create",
+                        job_type="SmeltOre", amount=1,
+                        ore_token="NATIVE_GOLD")
+        self.assertTrue(r.ok, r.reason)
+        # The fake's inorganics table is [LIMONITE, GARNIERITE,
+        # NATIVE_GOLD] — the index is 0-based, like the live
+        # world's (gold is 189 there; the value here is the fake
+        # table's, the shape is what is tested).
+        self.assertEqual(r.detail["mat_type"], 0)
+        self.assertEqual(r.detail["mat_index"], 2)
+        self.assertEqual(self.game.orders[0]["mat_index"], 2)
+        self.assertEqual(self.game.orders[0]["mat_type"], 0)
+        self.assertEqual(r.detail["ore_token"], "NATIVE_GOLD")
+
+    def test_smelt_order_with_explicit_index(self):
+        r = actions.act(self.client, "manager_order_create",
+                        job_type="SmeltOre", amount=2,
+                        mat_type=0, mat_index=189)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.detail["mat_index"], 189)
+        self.assertEqual(self.game.orders[0]["mat_index"], 189)
+
+    def test_bare_smelt_order_is_refused(self):
+        # A bare SmeltOre order dispatches as "Smelt unknown
+        # material Ore" and produces no bar (live 2026-12-04) —
+        # the action refuses it instead of creating it.
+        r = actions.act(self.client, "manager_order_create",
+                        job_type="SmeltOre", amount=1)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("unknown material", r.reason)
+        self.assertEqual(self.game.orders, [])
+
+    def test_smelt_order_unknown_token_is_refused(self):
+        r = actions.act(self.client, "manager_order_create",
+                        job_type="SmeltOre", amount=1,
+                        ore_token="UNOBTANIUM")
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("UNOBTANIUM", r.reason)
+        self.assertEqual(self.game.orders, [])
+
+    def test_plain_order_without_material_is_unaffected(self):
+        r = actions.act(self.client, "manager_order_create",
+                        job_type="MakeBarrel", amount=5)
+        self.assertTrue(r.ok, r.reason)
+        self.assertNotIn("mat_index", r.detail)
+
+
+class TestEnsureManagerOffice(unittest.TestCase):
+    def setUp(self):
+        self.game = FakeGame()
+        self.client = _run_with_fake(self, self.game)
+        self.game.nobles = {"MANAGE_PRODUCTION": {
+            "1": {"id": 6, "position_id": 10, "histfig_id": 100,
+                  "unit_id": 1, "name": "Udil Testdwarf"}}}
+        self.game.buildings += [
+            {"id": 7, "type": "Workshop", "subtype": "Carpenters",
+             "x1": 90, "y1": 90, "x2": 92, "y2": 92, "z": 42,
+             "center": [91, 91, 42], "construction_stage": 3,
+             "jobs": 0, "contained_items": 0}]
+
+    def _chair(self, bid, is_room=False, owner_id=-1):
+        self.game.buildings.append(
+            {"id": bid, "type": "Chair", "type_id": 0,
+             "x1": 95, "y1": 95, "x2": 95, "y2": 95, "z": 42,
+             "center": [95, 95, 42], "construction_stage": 3,
+             "jobs": 0, "contained_items": 0,
+             "is_room": is_room, "owner_id": owner_id})
+
+    def test_already_has_office(self):
+        self._chair(10, is_room=True, owner_id=1)
+        r = actions.act(self.client, "ensure_manager_office")
+        self.assertTrue(r.ok, r.reason)
+        self.assertIn("already has", r.reason)
+        self.assertEqual(r.after["building_id"], 10)
+        self.assertEqual(len(self.game.buildings), 3)
+
+    def test_assigns_unassigned_chair(self):
+        self._chair(10)
+        r = actions.act(self.client, "ensure_manager_office")
+        self.assertTrue(r.ok, r.reason)
+        chair = next(b for b in self.game.buildings if b["id"] == 10)
+        self.assertTrue(chair["is_room"])
+        self.assertEqual(chair["owner_id"], 1)
+        self.assertIn("Meager Office", r.reason)
+
+    def test_makes_chair_when_none(self):
+        self.game.material["CHAIR"] = {"total": 1, "accessible": 1,
+                                       "mat_type": 0, "mat_index": 0}
+        r = actions.act(self.client, "ensure_manager_office",
+                        build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        chairs = [b for b in self.game.buildings
+                  if b.get("type") == "Chair"]
+        self.assertEqual(len(chairs), 1)
+        self.assertTrue(chairs[0]["is_room"])
+        self.assertEqual(chairs[0]["owner_id"], 1)
+
+    def test_no_manager_fails(self):
+        self.game.nobles = {}
+        r = actions.act(self.client, "ensure_manager_office")
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("no manager appointed", r.reason)
+
+    def test_no_chair_no_carpenter_fails(self):
+        self.game.buildings = [b for b in self.game.buildings
+                               if b.get("subtype") != "Carpenters"]
+        r = actions.act(self.client, "ensure_manager_office")
+        self.assertFalse(r.ok)
+        self.assertIn("Carpenter", r.reason)
+
+
+class TestNoblesNormalization(unittest.TestCase):
+    """probe_nobles returns each responsibility as a dict keyed by
+    assignment id ({"1": {...}}), not a list — nobles() normalizes
+    each to a list sorted by assignment id (live 2026-12-04:
+    ensure_manager_office iterated the raw dict, read its keys,
+    and failed "no manager appointed" with Olon appointed)."""
+
+    def setUp(self):
+        self.game = FakeGame()
+        self.client = _run_with_fake(self, self.game)
+
+    def test_dict_shape_becomes_sorted_list(self):
+        self.game.nobles = {"MANAGE_PRODUCTION": {
+            "2": {"unit_id": 2, "name": "Second"},
+            "1": {"unit_id": 1, "name": "First"}}}
+        out = actions.nobles(self.client)
+        self.assertTrue(out["ok"])
+        self.assertEqual(
+            [a["unit_id"]
+             for a in out["nobles"]["MANAGE_PRODUCTION"]], [1, 2])
+
+    def test_list_shape_passes_through(self):
+        self.game.nobles = {"MANAGE_PRODUCTION": [
+            {"unit_id": 1, "name": "First"}]}
+        out = actions.nobles(self.client)
+        self.assertEqual(
+            [a["unit_id"]
+             for a in out["nobles"]["MANAGE_PRODUCTION"]], [1])
 
 
 class TestBuild(unittest.TestCase):

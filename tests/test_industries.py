@@ -215,14 +215,30 @@ class TestOreHaveNeed(unittest.TestCase):
     def test_galena_from_by_material(self):
         stocks = _scratch_state()["stocks"]
         stocks = dict(stocks, by_material=_bmat(
-            ("BOULDER", "GALENA", 3),
-            ("BOULDER", "LIMESTONE", 6),
-            ("BOULDER", "MARBLE", 6)))
+            ("BOULDER", "INORGANIC:GALENA", 3),
+            ("BOULDER", "INORGANIC:LIMESTONE", 6),
+            ("BOULDER", "INORGANIC:MARBLE", 6)))
         res = ind.ore_have_need(stocks, "GALENA", 2)
         self.assertEqual(res["have"], 3)
-        self.assertEqual(res["need"], 2)
+        # One boulder smelts to FOUR bars (live 2026-12-04:
+        # 1 native-gold boulder -> 4 gold bars), so 2 bars want
+        # 1 boulder — the old 1:1 need (2) was wrong.
+        self.assertEqual(res["need"], 1)
         self.assertEqual(res["shortfall"], 0)
         self.assertEqual(res["flux_have"], 12)
+
+    def test_four_bar_yield_rounds_up(self):
+        stocks = _scratch_state()["stocks"]
+        stocks = dict(stocks, by_material=_bmat(
+            ("BOULDER", "INORGANIC:GALENA", 3)))
+        # 4 bars want 1 boulder, 5 bars want 2, 0 bars want 0.
+        self.assertEqual(ind.ore_have_need(stocks, "GALENA", 4)["need"], 1)
+        self.assertEqual(ind.ore_have_need(stocks, "GALENA", 5)["need"], 2)
+        self.assertEqual(ind.ore_have_need(stocks, "GALENA", 0)["need"], 0)
+        self.assertEqual(
+            ind.ore_have_need(stocks, "GALENA", 5)["shortfall"], 0)
+        self.assertEqual(
+            ind.ore_have_need(stocks, "GALENA", 13)["shortfall"], 1)
 
     def test_absent_ore_is_unknown_not_zero(self):
         # Galena was consumed in the failed smelt tests: no row.
@@ -241,6 +257,33 @@ class TestOreHaveNeed(unittest.TestCase):
                          False)
         self.assertEqual(ind.ore_have_need(stocks, "GALENA", "1")["available"],
                          False)
+
+
+class TestSmeltProduct(unittest.TestCase):
+    def test_known_ores_map_to_their_metal(self):
+        # DF wiki, Ore page, "Metal created" column; gold proven
+        # live 2026-12-04 (1 native-gold boulder -> 4 gold bars).
+        self.assertEqual(ind.smelt_product("NATIVE_GOLD"),
+                         {"ore": "NATIVE_GOLD", "product": "GOLD",
+                          "bars": 4})
+        self.assertEqual(ind.smelt_product("GALENA")["product"], "LEAD")
+        self.assertEqual(ind.smelt_product("HEMATITE")["product"], "IRON")
+        self.assertEqual(ind.smelt_product("TETRAHEDRITE")["product"],
+                         "COPPER")
+        self.assertEqual(ind.smelt_product("CASSITERITE")["product"], "TIN")
+
+    def test_unsmeltable_ore_is_none_not_guessed(self):
+        # PYROLUSITE / RUTILE / CHROMITE / COBALTITE / ILMENITE
+        # are in ORE_TOKENS but the Ore page lists no metal for
+        # them — no smelt rule fires, never a guessed product.
+        for token in ("PYROLUSITE", "RUTILE", "CHROMITE",
+                      "COBALTITE", "ILMENITE", "HORNBLENDE", ""):
+            self.assertIsNone(ind.smelt_product(token))
+        self.assertIsNone(ind.smelt_product(None))
+        self.assertIsNone(ind.smelt_product(189))
+
+    def test_four_bars_per_boulder(self):
+        self.assertEqual(ind.ORE_BARS_PER_BOULDER, 4)
 
 
 class TestAlloyHaveNeed(unittest.TestCase):
@@ -440,19 +483,55 @@ class TestOreOnHand(unittest.TestCase):
     def test_ore_rows_only(self):
         stocks = copy.deepcopy(_scratch_state()["stocks"])
         stocks["by_material"] = [
-            {"type": "BOULDER", "material": "GALENA", "units": 3},
-            {"type": "BOULDER", "material": "LIMESTONE", "units": 6},
-            {"type": "BOULDER", "material": "NATIVE_GOLD", "units": 1},
+            {"type": "BOULDER", "material": "INORGANIC:GALENA",
+             "units": 3},
+            {"type": "BOULDER", "material": "INORGANIC:LIMESTONE",
+             "units": 6},
+            {"type": "BOULDER", "material": "INORGANIC:NATIVE_GOLD",
+             "units": 1},
             {"type": "BAR", "material": "METAL:GOLD", "units": 150},
         ]
         res = ind.ore_on_hand(stocks)
         self.assertEqual(res["ore"], {"GALENA": 3, "NATIVE_GOLD": 1})
         self.assertEqual(res["total"], 4)
 
+    def test_prefixed_materials_read(self):
+        # Live 2026-12-04: by_material rows carry the material
+        # with its prefix (INORGANIC:NATIVE_GOLD); a bare-token
+        # comparison read no ore at all and the smelt task failed
+        # "no BOULDER row" with 6 gold boulders on the fort.
+        stocks = {"by_material": _bmat(
+            ("BOULDER", "INORGANIC:NATIVE_GOLD", 6),
+            ("BOULDER", "INORGANIC:GALENA", 2))}
+        res = ind.ore_on_hand(stocks)
+        self.assertEqual(res["ore"],
+                         {"NATIVE_GOLD": 6, "GALENA": 2})
+
+    def test_bare_token_matches_prefixed_row(self):
+        # _by_material_units: exact match wins, else the bare
+        # token matches a prefixed live row.
+        stocks = {"by_material": _bmat(
+            ("BOULDER", "INORGANIC:LIMESTONE", 6),
+            ("BOULDER", "INORGANIC:MARBLE", 4))}
+        self.assertEqual(ind.flux_have(stocks), 10)
+        self.assertEqual(
+            ind._by_material_units(stocks, "BOULDER|LIMESTONE"), 6)
+        self.assertIsNone(
+            ind._by_material_units(stocks, "BOULDER|GNEISS"))
+        exact = {"by_material": _bmat(
+            ("BOULDER", "LIMESTONE", 3),
+            ("BOULDER", "INORGANIC:LIMESTONE", 6))}
+        self.assertEqual(
+            ind._by_material_units(exact, "BOULDER|LIMESTONE"), 3)
+
     def test_headline_wins(self):
         stocks = {"ore_by_kind": {"GALENA": 2, "LIMESTONE": 9}}
         res = ind.ore_on_hand(stocks)
         self.assertEqual(res["ore"], {"GALENA": 2})
+        # A prefixed headline key reads the same way.
+        stocks = {"ore_by_kind": {"INORGANIC:GALENA": 2}}
+        self.assertEqual(ind.ore_on_hand(stocks)["ore"],
+                         {"GALENA": 2})
 
     def test_malformed(self):
         self.assertFalse(ind.ore_on_hand(None)["available"])

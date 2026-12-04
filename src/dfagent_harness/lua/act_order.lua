@@ -1,11 +1,18 @@
 -- act_order.lua — create or remove a manager order.
 -- PARAMS: mode ('create'|'remove'), job_type (df.job_type name, create
--- only), amount (create only), order_id (remove only).
+-- only), amount (create only), order_id (remove only),
+-- mat_type / mat_index (create only, optional; default -1).
 -- Create follows DFHack's own workorder.lua pattern: take the next id
 -- from world.manager_order_next_id, fill a fresh df.manager_order, insert
 -- it into world.manager_orders. Frequency is OneTime; validation is left
 -- to the game (the manager noble validates orders on ticks — an order
 -- with validated=false will not dispatch until then; see docs/ACTIONS.md).
+-- Material specificity (live 2026-12-04, smelt-ore track): a SmeltOre
+-- order with mat_index -1 dispatches as "Smelt unknown material Ore" —
+-- it completes vacuously, consuming 1 fuel + 1 arbitrary boulder
+-- (a hornblende) and producing NO bar. A working SmeltOre order names
+-- the ore: mat_type 0 (inorganic), mat_index the ore's index in
+-- raws.inorganics (0-based; the gold boulder's own mat_index is 189).
 -- Prints one JSON object.
 local ok, err = pcall(function()
   local w = df.global.world
@@ -23,9 +30,12 @@ local ok, err = pcall(function()
     o.amount_left = PARAMS.amount
     o.amount_total = PARAMS.amount
     o.frequency = df.manager_order.T_frequency.OneTime
+    if PARAMS.mat_type ~= nil then o.mat_type = PARAMS.mat_type end
+    if PARAMS.mat_index ~= nil then o.mat_index = PARAMS.mat_index end
     w.manager_orders:insert('#', o)
     result = {ok = true, action = 'order', mode = 'create', id = id,
       job_type = PARAMS.job_type,
+      mat_type = o.mat_type, mat_index = o.mat_index,
       amount_left = o.amount_left, amount_total = o.amount_total}
   elseif PARAMS.mode == 'remove' then
     local idx = nil

@@ -3522,7 +3522,7 @@ def decide(state: dict[str, Any],
                 goal_key="production:make_bed"))
 
     # -- 4d. Industries (R2-20, INTEGRATION-R2-20.md §4) ---------------
-    # Rules 1-8, in order. Each fires only on the fresh
+    # Rules 1-9, in order. Each fires only on the fresh
     # industries summary — a missing section abstains
     # everywhere — and only one job per rule per tick (the
     # _count_jobs gates keep a queued job from being duplicated
@@ -3542,8 +3542,10 @@ def decide(state: dict[str, Any],
     #    forge build fires here.
     # 4. Alloy choice is owed to the model (attention
     #    alloy_choice): the planner never picks an alloy by
-    #    default and never queues a smelt without a named
-    #    reaction.
+    #    default and never queues an ALLOY smelt without a named
+    #    reaction. A plain ore smelt is not an alloy smelt — it
+    #    has no reaction (reaction_name "" on the live-proven
+    #    job) — and rule 9 fires those, with the ore named.
     # 5. Steel is gated on flux + iron bars
     #    (industries.alloy_have_need refuses without flux
     #    named) — no steel job fires here.
@@ -3563,10 +3565,19 @@ def decide(state: dict[str, Any],
     #    attention industry_blocked item, not retried — the
     #    _count_jobs gate plus the chain_status can_run check
     #    keep a blocked chain from being re-queued.
+    # 9. Smelt: a MATERIAL-SPECIFIC SmeltOre manager order for
+    #    the most plentiful smeltable ore, capped at fuel on
+    #    hand (one boulder burns one fuel, yields four bars —
+    #    live 2026-12-04, job #1271). Never queue_job (direct
+    #    path disproved) and never a bare order (smelts
+    #    "unknown material", no bar). Held when no manager, no
+    #    smelter, no fuel, no smeltable ore, or a smelt is
+    #    already in flight; the task ensures the office.
     try:
         from .industries import (chain_status as _ind_status,
                                  fuel_have_need as _ind_fuel,
-                                 ore_on_hand as _ind_ore)
+                                 ore_on_hand as _ind_ore,
+                                 smelt_product as _ind_smelt)
         _ind_ok = True
     except Exception:  # noqa: BLE001 - no module, no rules
         _ind_ok = False
@@ -3639,6 +3650,63 @@ def decide(state: dict[str, Any],
                         "build_workshop",
                         {"kind": "smelter", "pos": list(_site)},
                         goal_key="production:smelter"))
+            # Rule 9: smelt — a MATERIAL-SPECIFIC SmeltOre manager
+            # order for the most plentiful smeltable ore, one order
+            # per tick, capped at fuel on hand (each boulder burns
+            # one fuel and yields FOUR bars — live 2026-12-04:
+            # 1 native-gold boulder + 1 charcoal -> 4 gold bars,
+            # "Smelt native gold Ore (1) has been completed").
+            # The order is the manager route, never queue_job:
+            # the direct path is disproved (four shapes consumed
+            # ore+fuel, no bar) and a BARE order (no ore named)
+            # dispatches as "Smelt unknown material Ore" and eats
+            # 1 fuel + 1 arbitrary boulder with no bar. The
+            # manager_order_create action refuses a bare SmeltOre
+            # order and resolves ore_token live to the ore's
+            # 0-based raws.inorganics index (the index is
+            # world-specific; an ipairs scan reads one too low —
+            # 188 is GARNIERITE, gold is 189). Held when: no
+            # manager (the appoint decision is the surfaced
+            # prerequisite — an order with no manager sits
+            # unvalidated), no smelter, no fuel (rule 1 makes
+            # charcoal first), no smeltable ore on hand (an ore
+            # with no known product is never picked), or a smelt
+            # already in flight (a queued SmeltOre job or a
+            # pending SmeltOre order — one smelt at a time, so the
+            # fuel/ore counts are never double-spent). No office
+            # check here — the snapshot carries no office field;
+            # the task ensures the office at runtime instead.
+            if (has_b and has_s and has_j and _smelter is not None
+                    and manager is not False
+                    and _ore.get("available")
+                    and isinstance(_fuel_have, int) and _fuel_have >= 1
+                    and _count_jobs(s, "SmeltOre") == 0
+                    and _pending_manager_order_amount(s, "SmeltOre")
+                    == 0):
+                _smelt_pick = None
+                for _token in sorted((_ore.get("ore") or {}).keys()):
+                    if _ind_smelt(_token) is None:
+                        continue
+                    if (_smelt_pick is None
+                            or (_ore["ore"][_token]
+                                > _ore["ore"][_smelt_pick])):
+                        _smelt_pick = _token
+                if _smelt_pick is not None:
+                    _take = min(_ore["ore"][_smelt_pick], _fuel_have)
+                    _product = _ind_smelt(_smelt_pick)["product"]
+                    decisions.append(Decision(
+                        4, "production",
+                        f"smelt {_smelt_pick} ore",
+                        f"smelter stands, "
+                        f"{_ore['ore'][_smelt_pick]} {_smelt_pick} "
+                        f"boulder(s) and {_fuel_have} fuel on hand — "
+                        f"a material-specific SmeltOre order "
+                        f"({_take} x {_smelt_pick} -> "
+                        f"{_take * 4} {_product} bars)",
+                        "manager_order_create",
+                        {"job_type": "SmeltOre", "amount": _take,
+                         "ore_token": _smelt_pick},
+                        goal_key="production:smelt_ore"))
             # Rule 6: DORMANT (gate fix-up 2026-12-04) —
             # make_lye has no JOB_SPEC (never proven live), so
             # queue_job would fail "unknown job" every tick once

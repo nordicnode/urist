@@ -394,6 +394,36 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # stays recorded — the catalog steers the model away from
     # queue_job cook, and the task/planner never emit it.
     "cook": {"job_type": 115, "reaction_name": None, "skill": "COOK"},
+    # Smelter (plain SmeltOre job 90). Ground truth (live 2026-12-04,
+    # smelt-ore track, scratch fort, job #1271 dumped — see
+    # docs/ADVANCED_MECHANICS.md §9): the WORKING job is
+    # manager-created (by_manager, order_id set) with mat_type 0 /
+    # mat_index the ore's 0-based raws.inorganics index, and two
+    # job_items — [BOULDER, mat 0/<ore>, qty 1] + [BAR, mat 7
+    # (COAL), mat_index -1, qty 1] — metal_ore -1 and
+    # reaction_id/reagent_index -1 on both. (The live job's
+    # reaction_name reads "" — the game's empty marker for "no
+    # reaction" — which the harness records as None, the plain-job
+    # marker, like cook.) One boulder + one fuel smelts to FOUR
+    # bars (gold: 1 native-gold boulder + 1 charcoal -> 4 gold
+    # bars, "Smelt native gold Ore (1) has been completed"). NO
+    # job_items here on purpose: the direct queue_job path is
+    # DISPROVED for SmeltOre — four direct shapes (ore+fuel,
+    # reversed, metal_ore=1, ore-only) all consumed the inputs
+    # and produced no bar (r2-20), and a BARE manager order is no
+    # better: it dispatches as "Smelt unknown material Ore",
+    # completes vacuously, and eats 1 fuel + 1 arbitrary boulder
+    # (a hornblende) with no bar. Smelt routes through a
+    # MATERIAL-SPECIFIC manager order instead (task:smelt_ore +
+    # the planner smelt rule): manager_order_create with ore_token
+    # (resolved live to the ore's index), needs an appointed
+    # manager WITH an office (orders sit unvalidated without one
+    # on forts with 20+ dwarves), a smelter, ore on hand, and fuel.
+    # The spec stays so queue_job keeps rejecting unknown jobs the
+    # same way and the disproof stays recorded — the catalog steers
+    # the model away from queue_job smelt_ore, and the task/planner
+    # never emit it.
+    "smelt_ore": {"job_type": 90, "reaction_name": None, "skill": "SMELT"},
     # Carpenter (one log per job).
     "make_bed": {"job_type": 211, "reaction_name": "MAKE WOODEN BED",
                  "skill": "CARPENTRY"},
@@ -2013,15 +2043,61 @@ def designate_gather(client: DFHackClient, box: tuple[int, ...],
 
 def manager_order_create(client: DFHackClient, job_type: str,
                          amount: int = 1,
-                         timeout: float = 30.0) -> ActionResult:
-    """Create a manager order; verify it appears in the jobs section."""
+                         timeout: float = 30.0,
+                         mat_type: Optional[int] = None,
+                         mat_index: Optional[int] = None,
+                         ore_token: Optional[str] = None) -> ActionResult:
+    """Create a manager order; verify it appears in the jobs section.
+
+    ``mat_type`` / ``mat_index`` name the order's material (the
+    vanilla manager screen's per-ore choice): a SmeltOre order MUST
+    carry them — a bare SmeltOre order (both -1) dispatches as
+    "Smelt unknown material Ore", completes vacuously, and consumes
+    1 fuel + 1 arbitrary boulder while producing NO bar (live
+    2026-12-04, scratch fort: hornblende + charcoal gone, no bar).
+    ``ore_token`` is the caller-friendly form: an inorganic token
+    (e.g. ``"NATIVE_GOLD"``) resolved live to its 0-based
+    raws.inorganics index (mat_type 0) by ``ore_index.lua`` — the
+    index is world-specific and must never be guessed or cached
+    across forts (an ipairs scan reads one too low: 188 is
+    GARNIERITE, the gold boulder's own mat_index is 189). An
+    explicit mat_type/mat_index pair wins over ore_token when both
+    are given; a SmeltOre order with neither is refused (it would
+    be the unknown-material trap, not an order).
+    """
     started = time.monotonic()
     if amount < 1:
         raise _Fail("precondition", f"amount must be >= 1, got {amount}")
+    if job_type == "SmeltOre" and mat_index is None \
+            and ore_token is None:
+        raise _Fail(
+            "precondition",
+            "a SmeltOre manager order needs its ore named "
+            "(ore_token or mat_index): a bare order smelts "
+            "\"unknown material\" and produces no bar "
+            "(live 2026-12-04)")
+    resolved_type = mat_type
+    resolved_index = mat_index
+    if ore_token is not None and resolved_index is None:
+        if not isinstance(ore_token, str) or not ore_token:
+            raise _Fail("precondition",
+                        "ore_token must be a non-empty string")
+        resolved = _run_helper(client, "ore_index.lua",
+                               {"token": ore_token}, timeout=timeout)
+        if not resolved.get("ok", False):
+            raise _Fail("precondition",
+                        f"cannot resolve ore token {ore_token!r}: "
+                        f"{resolved.get('error')}")
+        resolved_type = 0
+        resolved_index = resolved["index"]
     before = _read_section(client, "jobs", timeout=timeout)
-    out = _helper_or_fail(client, "act_order.lua",
-                          {"mode": "create", "job_type": job_type,
-                           "amount": amount},
+    params: dict[str, Any] = {"mode": "create", "job_type": job_type,
+                              "amount": amount}
+    if resolved_type is not None:
+        params["mat_type"] = resolved_type
+    if resolved_index is not None:
+        params["mat_index"] = resolved_index
+    out = _helper_or_fail(client, "act_order.lua", params,
                           timeout=timeout)
     after = _read_section(client, "jobs", timeout=timeout)
     took_ms = round((time.monotonic() - started) * 1000)
@@ -2029,6 +2105,11 @@ def manager_order_create(client: DFHackClient, job_type: str,
                   if o.get("id") == out["id"]), None)
     base = {"job_type": job_type, "amount": amount,
             "order_id": out["id"]}
+    if resolved_index is not None:
+        base["mat_type"] = resolved_type
+        base["mat_index"] = resolved_index
+    if ore_token is not None:
+        base["ore_token"] = ore_token
     if order is None:
         return ActionResult(
             ok=False, action="manager_order_create",
@@ -3929,6 +4010,251 @@ _TRAP_MECHANISM_ITEM_TYPE: dict[str, str] = {
 }
 
 
+def ensure_manager_office(client: DFHackClient,
+                          build_timeout: float = DEFAULT_BUILD_TIMEOUT,
+                          timeout: float = 30.0) -> ActionResult:
+    """Make sure the appointed manager has an office.
+
+    With 20+ dwarves the manager must go to his office to
+    "validate" each work order before it is acted on (DF wiki,
+    Manager page); without an office the orders sit unvalidated
+    indefinitely — live 2026-12-04, scratch fort: a SmeltOre and
+    a MakeCharcoal order sat for 150 s+ and 13+ game days with a
+    manager appointed but no office, and dispatched within ~30 s
+    of the office being assigned. The office need only be meager
+    (one chair suffices).
+
+    Steps: read the manager's unit id from the nobles probe
+    (fails when no manager is appointed — appoint one first with
+    ui:appoint_noble); read the rooms (rooms.lua); return ok at
+    once when an office is already owned by the manager; else
+    assign an unassigned chair (assign_office.lua — the Lua write
+    route, is_room + owner_id, verified live 2026-12-04: chair
+    #17 reads back "Meager Office"); else make a chair at the
+    Carpenter's workshop (queue_job make_chair, wait for the
+    CHAIR item), place it on a free tile beside the carpenter's,
+    and assign it. Every step is verified by a rooms re-read —
+    the action never claims an office the game does not show.
+    """
+    started = time.monotonic()
+
+    def _fail(msg: str, fix: Optional[str] = None,
+              kind: str = "precondition") -> ActionResult:
+        return ActionResult(
+            ok=False, action="ensure_manager_office", reason=msg,
+            error_kind=kind, took_ms=round(
+                (time.monotonic() - started) * 1000),
+            detail={"manager_id": manager_id}, fix=fix)
+
+    probe = nobles(client, timeout=timeout)
+    if not probe.get("ok", False):
+        return ActionResult(
+            ok=False, action="ensure_manager_office",
+            reason=(f"cannot ensure the manager's office: nobles "
+                    f"probe failed ({probe.get('error')})"),
+            error_kind="transport",
+            took_ms=round((time.monotonic() - started) * 1000),
+            detail={})
+    manager_id: Optional[int] = None
+    for entry in (probe.get("nobles") or {}).get(
+            "MANAGE_PRODUCTION") or []:
+        if isinstance(entry, dict) and entry.get("unit_id") is not None:
+            manager_id = int(entry["unit_id"])
+            break
+    if manager_id is None:
+        return ActionResult(
+            ok=False, action="ensure_manager_office",
+            reason=("cannot ensure the manager's office: no manager "
+                    "appointed — manager orders are never worked "
+                    "without one"),
+            error_kind="precondition",
+            took_ms=round((time.monotonic() - started) * 1000),
+            detail={},
+            fix=("Fix: appoint a manager (ui:appoint_noble), then "
+                 "retry."))
+    rooms = _run_helper(client, "rooms.lua", {}, timeout=timeout)
+    if not rooms.get("ok", False):
+        return ActionResult(
+            ok=False, action="ensure_manager_office",
+            reason=(f"cannot ensure the manager's office: rooms "
+                    f"probe failed ({rooms.get('error')})"),
+            error_kind="transport",
+            took_ms=round((time.monotonic() - started) * 1000),
+            detail={"manager_id": manager_id})
+    room_list = rooms.get("rooms") or []
+    for room in room_list:
+        if not isinstance(room, dict):
+            continue
+        if (room.get("is_room") and room.get("owner_id") == manager_id
+                and "Office" in str(room.get("description") or "")):
+            return ActionResult(
+                ok=True, action="ensure_manager_office",
+                before={"manager_id": manager_id},
+                after={"manager_id": manager_id,
+                       "building_id": room.get("building_id"),
+                       "description": room.get("description")},
+                reason=(f"manager #{manager_id} already has an "
+                        f"office (chair #{room.get('building_id')}, "
+                        f"{room.get('description')})"),
+                took_ms=round((time.monotonic() - started) * 1000),
+                detail={"manager_id": manager_id,
+                        "building_id": room.get("building_id")})
+    # An unassigned chair is the cheap path: assign it.
+    for room in room_list:
+        if not isinstance(room, dict):
+            continue
+        if room.get("type") != "Chair":
+            continue
+        if room.get("is_room"):
+            continue
+        assigned = _run_helper(
+            client, "assign_office.lua",
+            {"building_id": room.get("building_id"),
+             "unit_id": manager_id}, timeout=timeout)
+        if not assigned.get("ok", False):
+            continue
+        verify = _run_helper(client, "rooms.lua", {}, timeout=timeout)
+        for v in verify.get("rooms") or []:
+            if (isinstance(v, dict)
+                    and v.get("building_id") == room.get("building_id")
+                    and v.get("owner_id") == manager_id
+                    and "Office" in str(v.get("description") or "")):
+                return ActionResult(
+                    ok=True, action="ensure_manager_office",
+                    before={"manager_id": manager_id},
+                    after={"manager_id": manager_id,
+                           "building_id": room.get("building_id"),
+                           "description": v.get("description")},
+                    reason=(f"assigned chair "
+                            f"#{room.get('building_id')} as manager "
+                            f"#{manager_id}'s office "
+                            f"({v.get('description')})"),
+                    took_ms=round((time.monotonic() - started) * 1000),
+                    detail={"manager_id": manager_id,
+                            "building_id": room.get("building_id")})
+    # No chair at all: make one at the Carpenter's, place it beside
+    # the workshop, and assign it.
+    buildings = _read_section(client, "buildings", timeout=timeout)
+    carpenter = next(
+        (b for b in buildings.get("list") or []
+         if isinstance(b, dict) and b.get("type") == "Workshop"
+         and b.get("subtype") == "Carpenters"),
+        None)
+    if carpenter is None:
+        return _fail("cannot ensure the manager's office: no chair "
+                     "on the fort and no Carpenter's workshop to "
+                     "make one at",
+                     fix=("Fix: build a Carpenter's workshop, then "
+                          "retry."))
+    made = queue_job(client, int(carpenter["id"]), "make_chair",
+                     count=1)
+    if not made.ok:
+        return ActionResult(
+            ok=False, action="ensure_manager_office",
+            reason=(f"cannot ensure the manager's office: making a "
+                    f"chair failed — {made.reason}"),
+            error_kind=made.error_kind or "precondition",
+            took_ms=round((time.monotonic() - started) * 1000),
+            detail={"manager_id": manager_id},
+            fix=made.fix)
+    chair_here = _wait_for_paused(
+        client,
+        lambda: _chair_accessible(client, timeout),
+        build_timeout)
+    if not chair_here:
+        return _fail("cannot ensure the manager's office: the chair "
+                     "was queued but no CHAIR item became available "
+                     f"within {build_timeout}s",
+                     kind="timeout")
+    z = carpenter.get("z")
+    x1 = carpenter.get("x1")
+    y1 = carpenter.get("y1")
+    x2 = carpenter.get("x2")
+    y2 = carpenter.get("y2")
+    if any(v is None for v in (z, x1, y1, x2, y2)):
+        return _fail("cannot ensure the manager's office: the "
+                     "Carpenter's workshop has no footprint in the "
+                     "buildings read, so no tile beside it can be "
+                     "chosen for the chair",
+                     kind="verification")
+    z, x1, y1, x2, y2 = (int(z), int(x1), int(y1), int(x2), int(y2))
+    candidates = [(x, y, z)
+                  for y in (y1 - 1, y2 + 1)
+                  for x in range(x1 - 1, x2 + 2)]
+    candidates += [(x, y, z)
+                   for x in (x1 - 1, x2 + 1)
+                   for y in range(y1, y2 + 1)]
+    placed = None
+    last_error: Optional[str] = None
+    for pos in candidates:
+        try:
+            placed = build_furniture(client, "Chair", pos,
+                                     build_timeout=build_timeout,
+                                     timeout=timeout)
+            break
+        except Exception as exc:  # noqa: BLE001 - try next tile
+            last_error = str(exc)
+            continue
+    if placed is None:
+        return _fail("cannot ensure the manager's office: no free "
+                     "tile beside the Carpenter's workshop took the "
+                     f"chair ({last_error})")
+    if not placed.ok:
+        return _fail("cannot ensure the manager's office: placing "
+                     f"the chair failed — {placed.reason}")
+    chair_id = (placed.after or {}).get("building", {}).get("id")
+    if not isinstance(chair_id, int):
+        chair_id = (placed.detail or {}).get("building_id")
+    if not isinstance(chair_id, int):
+        return _fail("cannot ensure the manager's office: the chair "
+                     "was placed but its building id did not read "
+                     "back")
+    assigned = _run_helper(
+        client, "assign_office.lua",
+        {"building_id": chair_id, "unit_id": manager_id},
+        timeout=timeout)
+    if not assigned.get("ok", False):
+        return _fail("cannot ensure the manager's office: assigning "
+                     f"chair #{chair_id} failed "
+                     f"({assigned.get('error')})",
+                     kind="verification")
+    verify = _run_helper(client, "rooms.lua", {}, timeout=timeout)
+    for v in verify.get("rooms") or []:
+        if (isinstance(v, dict) and v.get("building_id") == chair_id
+                and v.get("owner_id") == manager_id
+                and "Office" in str(v.get("description") or "")):
+            return ActionResult(
+                ok=True, action="ensure_manager_office",
+                before={"manager_id": manager_id},
+                after={"manager_id": manager_id,
+                       "building_id": chair_id,
+                       "description": v.get("description")},
+                reason=(f"made and placed chair #{chair_id} and "
+                        f"assigned it as manager #{manager_id}'s "
+                        f"office ({v.get('description')})"),
+                took_ms=round((time.monotonic() - started) * 1000),
+                detail={"manager_id": manager_id,
+                        "building_id": chair_id})
+    return _fail("cannot ensure the manager's office: chair "
+                 f"#{chair_id} was assigned but the office did not "
+                 "read back on re-read",
+                 kind="verification")
+
+
+def _chair_accessible(client: DFHackClient, timeout: float) -> bool:
+    """True when a CHAIR item is accessible (placeable) right now."""
+    try:
+        probe = _run_helper(client, "probe_material.lua",
+                            {"item_type": "CHAIR"}, timeout=timeout)
+    except Exception:  # noqa: BLE001 - a failed probe is "not yet"
+        return False
+    if not probe.get("ok", False):
+        return False
+    have = probe.get("accessible", 0)
+    return isinstance(have, int) and not isinstance(have, bool) \
+        and have >= 1
+
+
 def build_trap(client: DFHackClient, trap_type: str,
                pos: tuple[int, int, int],
                weapons: int = 1,
@@ -4742,8 +5068,39 @@ def nobles(client: DFHackClient,
            timeout: float = 30.0) -> dict[str, Any]:
     """Read noble appointments (read-only probe). Returns the raw
     probe result: ``{"ok": true, "nobles": {responsibility: [...]}}``.
+
+    The probe returns each responsibility as a dict keyed by
+    assignment id (``{"1": {...}}``, see ui.appoint_noble) — this
+    normalizes each to a list of the appointment dicts, sorted by
+    assignment id, so callers can iterate appointments directly:
+    iterating the raw dict yields its keys ("1", ...), not the
+    appointments, and every consumer that iterated it read no
+    manager at all (live 2026-12-04: ensure_manager_office
+    failed "no manager appointed" with Olon appointed). A list
+    value passes through unchanged.
     """
-    return _run_helper(client, "probe_nobles.lua", {}, timeout=timeout)
+    raw = _run_helper(client, "probe_nobles.lua", {}, timeout=timeout)
+    if not isinstance(raw, dict) or not raw.get("ok", False):
+        return raw
+    inner = raw.get("nobles")
+    if not isinstance(inner, dict):
+        return raw
+    norm: dict[str, Any] = {}
+    for key, val in inner.items():
+        if isinstance(val, dict):
+            def _ikey(k: Any) -> int:
+                try:
+                    return int(k)
+                except (TypeError, ValueError):
+                    return 0
+            norm[key] = [val[k] for k in sorted(val, key=_ikey)]
+        elif isinstance(val, list):
+            norm[key] = val
+        else:
+            norm[key] = []
+    out = dict(raw)
+    out["nobles"] = norm
+    return out
 
 
 # -- entry point ------------------------------------------------------------
@@ -4774,6 +5131,7 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "lock_door": lock_door,
     "unlock_door": unlock_door,
     "build_furniture": build_furniture,
+    "ensure_manager_office": ensure_manager_office,
     "deconstruct_building": deconstruct_building,
     "create_stockpile": create_stockpile,
     "create_zone": create_zone,

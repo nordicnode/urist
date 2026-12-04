@@ -87,14 +87,14 @@ runtime-only per H11 — the split is unchanged.
 
 `init` / `start` / `stop` / `status`, delegating to `dfh.main()`
 with `--state-dir`. Defaults: state dir
-`~/.config/df-agent-harness-scratch`, HTTP 8766, DFHack 5001,
+`~/.config/df-agent-harness-scratch`, HTTP 8770, DFHack 5001,
 display `:98`, df_dir `<repo>/scratch/m2-embark/df`
 (derived from this file's location, so it works on the VM and
 on Mikey's machine wherever the repo is checked out;
 `--df-dir` / `--state-dir` override). `init` writes
 config.json with:
 
-* `http_port` 8766, `df_port` 5001, `display` `:98`,
+* `http_port` 8770, `df_port` 5001, `display` `:98`,
   `df_dir` the scratch DF dir;
 * `diary_enabled: false` — proof runs are instrument runs, not
   story runs; a diary would spend model calls narrating a
@@ -103,14 +103,14 @@ config.json with:
   diary is never polluted);
 * `loop_paused: true` — the first start must not decide before
   the coordinator has verified the fort and resumed the loop
-  deliberately (POST `/v1/control/daemon/resume` on :8766).
+  deliberately (POST `/v1/control/daemon/resume` on :8770).
 
 Guards (`validate_setup`, all fail-closed with a named live
 thing protected):
 
 * state dir must not be the live state dir
   (`dfh.default_state_dir()`);
-* HTTP port must not be 8765, DF port must not be 5000;
+* HTTP port must not be 8766, DF port must not be 5000;
 * df_dir must not be the main DF tree (`third_party/df_47_05`)
   — the daemon's quicksave/backup guardrails (VG-36c/VG-44:
   `daemon.py:3899, 4281`, `df_dir/data/save`) would otherwise
@@ -151,7 +151,7 @@ reading (0 crossed / 3 not crossed — for the preflight).
 `--timeout` gives up (exit 2); 3 consecutive fetch/parse
 failures give up (exit 1). Token resolution: `--token`, then
 `DFH_AGENT_TOKEN`, then `<state-dir>/token`. Defaults target
-the scratch daemon (`http://127.0.0.1:8766`, scratch state
+the scratch daemon (`http://127.0.0.1:8770`, scratch state
 dir) — the defaults must match `scratch_daemon.py` and are
 pinned by a comment + the doc.
 
@@ -169,19 +169,19 @@ startup path, not by assuming:
 | journal.db, token, config.json, daemon.pid, daemon.log, world.db, diary.md, events.jsonl drain state | Under `state_dir` (`Daemon.__init__`, daemon.py:763-787; `diary_md_path`, diary.py:854). Separate per instance. The scratch journal is `<scratch-state-dir>/journal.db` — THAT file is where LP-26 proof is read from, never the live one. |
 | `dfh-events.jsonl` (watch log) | Under `df_dir` (daemon.py:767-770). With `df_dir` = scratch DF, separate. |
 | Quicksave / dated backups / VG-44 tripwire / `d_init.txt` AUTOSAVE read | Under `df_dir/data/save` and `df_dir/data/init` (daemon.py:3899, 4004, 4281). Separate once `df_dir` is set — this is why the main-DF-tree guard exists. |
-| HTTP port, DFHack RPC port, X display | Config values, separate (8766 / 5001 / `:98`). `display` reaches the planner (daemon.py:1136, planner.py:2794) so UI-driven actions target the scratch X display. |
+| HTTP port, DFHack RPC port, X display | Config values, separate (8770 / 5001 / `:98`). `display` reaches the planner (daemon.py:1136, planner.py:2794) so UI-driven actions target the scratch X display. |
 | `Leaderboard` / scores.db | NOT used by the daemon — only `eval_run.py` / `score_run.py` construct it (scoring.py:1552-1572). No daemon cross-talk. |
 | `ServerContext.default_store()` fallback | Falls back to the LIVE world.db path — but only when the server runs WITHOUT a daemon (`dfh-events --serve`, `dfh-mcp`). The daemon passes `daemon=self` to `create_server` (daemon.py:1153), and `get_areas` prefers `daemon.store` (server/context.py). No cross-talk from the scratch daemon itself. |
 | `m1_driver.py` / `eval_run.py` / `score_run.py` | Hardcode the live URL, live token path, and/or live world.db path (§1). They read/write LIVE state even when a scratch daemon runs. Do not point them at scratch. |
 | `run_df.py` requested-reload file | `~/.config/df-agent-harness/reload-request` is the DEFAULT for both DF units; `--request-file` exists (run_df.py:190) but the installed scratch unit does not pass it. A requested reload written for the main DF could be consumed by the scratch wrapper on its next restart (and vice versa). LP-26 runs do not use requested reloads — do not write one while the scratch DF is supervised, or give the scratch unit its own `--request-file` first. Not fixed here (out of scope, pre-existing). |
 | `DFH_AGENT_TOKEN` in the environment | Shadows the token file in `load_or_create_token` (daemon.py:422-448). The wrapper refuses to start with it set. The focus watch reads it second (after `--token`) — a stale env token against the scratch daemon just 401s, loudly. |
 
-## 4. Preflight (before the loop is resumed — run once, on :8766)
+## 4. Preflight (before the loop is resumed — run once, on :8770)
 
 Token: `~/.config/df-agent-harness-scratch/token`
 (`--no-auth` was NOT used; the scratch daemon requires its own
 bearer token). All reads below are GETs against
-`http://127.0.0.1:8766` unless stated.
+`http://127.0.0.1:8770` unless stated.
 
 1. **Daemon is the scratch one.** `GET /v1/health` answers;
    `scratch_daemon.py status` shows pid + health. Confirm the
@@ -325,7 +325,7 @@ unpaused by the loop itself at the end of each tick. Pause
 at the end of a session, so a later restart does not decide
 before the preflight. All proof reads are against the SCRATCH
 journal: `sqlite3 <state-dir>/journal.db`, or
-`GET /v1/decisions` / `GET /v1/journal` on :8766. Decision
+`GET /v1/decisions` / `GET /v1/journal` on :8770. Decision
 table columns (planner.py:2250): `id, at, tick, year,
 priority, domain, decision, reason, action, goal_key, ok,
 result, took_ms, kwargs, status`. `job_stuck` rows are

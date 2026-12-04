@@ -63,7 +63,7 @@ binary:
 
 ```sh
 .venv/bin/python scripts/scratch_daemon.py init    # writes the scratch config.json
-.venv/bin/python scripts/scratch_daemon.py start   # HTTP :8766, DFHack :5001, display :98
+.venv/bin/python scripts/scratch_daemon.py start   # HTTP :8770, DFHack :5001, display :98
 .venv/bin/python scripts/scratch_daemon.py status
 .venv/bin/python scripts/scratch_daemon.py stop
 ```
@@ -75,7 +75,7 @@ quicksave/backup guardrails then read the scratch saves, not
 the live ones), `diary_enabled` false, and `loop_paused` true
 (the loop starts paused — resume it deliberately after the
 preflight). The wrapper refuses a setup that would touch the
-live state dir, the live ports (8765/5000), or the main DF
+live state dir, the live ports (8766/5000), or the main DF
 tree, and refuses to start when the scratch DF's RPC does not
 answer or `DFH_AGENT_TOKEN` is set (it would shadow the
 scratch token file). The underlying flag is

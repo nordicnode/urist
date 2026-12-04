@@ -998,9 +998,12 @@ def plan_drain_channel(cluster: Any, *, outlets: Any,
     nearest outlet at the same or a lower z. The proposal is
     checked with ``drain_check`` before it is returned: a path
     that fails the check is returned as a refusal (``ok: False``)
-    with the reason and fix, never as a diggable plan. The
-    channel is a ``Channel`` designation per tile (``act_dig.lua``
-    modes; ``dig_to_completion`` wraps it). Returns ``{"ok":
+    with the reason and fix, never as a diggable plan. The path
+    executes as a Default (tunnel) dig per tile, not a Channel
+    designation — proven live 2026-12-04 (R2-14 wiring): a Channel
+    needs FLOOR tiles one level above the path, and a real path
+    crosses non-FLOOR surface tiles (shrubs, saplings, pebbles,
+    boulders), which would plug the drain. Returns ``{"ok":
     True, "path": [...], "outlet": [...], "tiles": n}`` or a
     refusal.
     """

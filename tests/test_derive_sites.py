@@ -274,3 +274,66 @@ class TestGetPlacementSubtypeCache(unittest.TestCase):
         # the fake probe reports no cover.
         self.assertEqual(refuse["sites"], [])
         self.assertNotEqual(refuse.get("cached"), True)
+
+
+class _JournalStub:
+    """Journal stand-in recording log_event calls."""
+
+    def __init__(self):
+        self.events = []
+
+    def log_event(self, kind, detail, tick=None):
+        self.events.append((kind, detail))
+
+
+class TestDeriveSitesSliceSharing(unittest.TestCase):
+    """Region5 stall (2026-12-04): the five searches in one
+    derivation share slice renders — the same z-level rect was
+    rendered once per kind."""
+
+    def test_one_derivation_renders_each_rect_once(self):
+        server = _FakeServer(_areas_dict())
+        client = _FakeClientPausable()
+        d = _daemon(server, client)
+        out = d._derive_sites(_state())
+        self.assertIsNotNone(out)
+        slice_calls = [c for c in client.lua_calls
+                       if "slice.lua" in c]
+        # One render of the surface-z rect (workshop, stockpile,
+        # bed, surface farm share it) + one of the z-1 rect
+        # (underground farm) — not one per kind.
+        self.assertEqual(len(slice_calls), 2,
+                         f"expected 2 slice renders, got "
+                         f"{len(slice_calls)}")
+        self.assertTrue(out["workshop_sites"],
+                        "sharing must not lose workshop sites")
+        self.assertTrue(out["bed_sites"],
+                        "sharing must not lose bed sites")
+        self.assertNotIn("derive_partial", out)
+
+
+class TestDeriveSitesDeadline(unittest.TestCase):
+    """Region5 stall (2026-12-04): the derivation is bounded —
+    a budget already spent returns partial verified sites (here
+    none) with derive_partial set and one journal row, instead
+    of burning sequential RPC timeouts."""
+
+    def test_expired_budget_returns_partial_not_a_dead_tick(self):
+        import dfagent_harness.daemon as daemon_mod
+
+        server = _FakeServer(_areas_dict())
+        d = _daemon(server, _FakeClientPausable())
+        d.journal = _JournalStub()
+        with mock.patch.object(daemon_mod, "_DERIVE_SITES_BUDGET_S",
+                               -1.0):
+            out = d._derive_sites(_state())
+        self.assertIsNotNone(out)
+        self.assertTrue(out.get("derive_partial"),
+                        "an expired budget must mark the result partial")
+        self.assertEqual(out["workshop_sites"], [])
+        self.assertEqual(out["bed_sites"], [])
+        kinds = [k for k, _ in d.journal.events]
+        self.assertIn("derive_sites_deadline", kinds)
+        detail = next(detail for k, detail in d.journal.events
+                      if k == "derive_sites_deadline")
+        self.assertIn("workshop", detail)

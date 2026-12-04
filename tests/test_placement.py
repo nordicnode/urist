@@ -682,3 +682,84 @@ def test_build_score_context_never_raises_on_empty_state():
                                "workshop", ctx=ctx)
     assert out["refused"] is False
     assert 0 <= out["score"] <= 100
+
+def test_find_sites_shares_slice_renders_via_cache():
+    # Region5 stall (2026-12-04): _derive_sites runs five
+    # searches over the same centre/radius, and each rendered the
+    # same z-level rect again (~1.7 s wall per render under load).
+    # A shared slice_cache renders each distinct rect once: two
+    # searches over the same rect issue one slice.lua call and
+    # return identical sites.
+    client = _FakeClient()
+    client.slices[(90, 90, 175, 104, 104)] = _free_rect_slice(
+        90, 90, 104, 104)
+    cache: dict = {}
+    first = placement.find_sites(
+        client, "workshop", 3, 3, centre=(97, 97, 175),
+        surface_z=175, from_pos=(97, 97, 175), limit=3,
+        slice_cache=cache)
+    second = placement.find_sites(
+        client, "stockpile", 5, 5, centre=(97, 97, 175),
+        surface_z=175, from_pos=(97, 97, 175), limit=3,
+        slice_cache=cache)
+    slice_calls = [c for c in client.lua_calls if "slice.lua" in c]
+    assert len(slice_calls) == 1, (
+        f"the shared rect must render once, got {len(slice_calls)}")
+    assert first["sites"], "first search must still find sites"
+    assert second["sites"], "second search must still find sites"
+    assert first["deadline_hit"] is False
+    assert second["deadline_hit"] is False
+    # The cache key is the exact rect: a different z-level still
+    # renders (the underground farm search needs its own level).
+    third = placement.find_sites(
+        client, "farm_plot", 3, 3, centre=(97, 97, 175),
+        surface_z=175, from_pos=(97, 97, 175), limit=3,
+        z_levels=(174,), slice_cache=cache)
+    slice_calls = [c for c in client.lua_calls if "slice.lua" in c]
+    assert len(slice_calls) == 2, (
+        f"a new z-level must render once more, got {len(slice_calls)}")
+    assert third["sites"]
+
+
+def test_find_sites_deadline_returns_verified_so_far():
+    # Region5 stall (2026-12-04): an already-passed deadline
+    # stops the search before any RPC runs and reports it — the
+    # tick gets an empty (but honest) result instead of burning
+    # sequential 30-60 s timeouts.
+    import time
+
+    client = _FakeClient()
+    out = placement.find_sites(
+        client, "workshop", 3, 3, centre=(97, 97, 175),
+        surface_z=175, from_pos=(97, 97, 175), limit=3,
+        deadline=time.monotonic() - 1.0)
+    assert out["sites"] == []
+    assert out["deadline_hit"] is True
+    assert client.lua_calls == [], "no RPC may run past the deadline"
+
+
+def test_find_sites_deadline_mid_search_keeps_verified_sites():
+    # A deadline that expires mid-search keeps the sites verified
+    # before it expired: the result is partial, never unverified.
+    # The fake client's probes are instant, so the first probe is
+    # slowed to burn the budget (render + one probe fit inside
+    # it, the next probe does not).
+    import time
+
+    class _SlowProbeClient(_FakeClient):
+        def run_lua_json(self, code, timeout=None):
+            if "probe_site" in code:
+                # Burn most of the remaining budget in one probe.
+                time.sleep(0.05)
+            return super().run_lua_json(code, timeout=timeout)
+
+    client = _SlowProbeClient()
+    client.slices[(90, 90, 175, 104, 104)] = _free_rect_slice(
+        90, 90, 104, 104)
+    out = placement.find_sites(
+        client, "workshop", 3, 3, centre=(97, 97, 175),
+        surface_z=175, from_pos=(97, 97, 175), limit=8,
+        deadline=time.monotonic() + 0.06)
+    assert out["deadline_hit"] is True
+    assert out["sites"], "sites verified before the deadline stay"
+    assert all(s["reachable"] is True for s in out["sites"])

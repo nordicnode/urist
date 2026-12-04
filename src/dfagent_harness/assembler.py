@@ -2172,13 +2172,24 @@ def _event_priority(event: dict[str, Any]) -> int:
     return 99
 
 
-def _event_text(event: dict[str, Any]) -> str:
+def _event_text(event: dict[str, Any],
+                  deaths_by_unit: Optional[dict[int, str]] = None
+                  ) -> str:
     """One-line text for one event row. Display rows carry
     ``text`` directly; bus rows carry it in ``data`` (report /
     job_cancelled events) or as structured fields (job_completed,
     stock_low, new_arrival, mandate), which render as compact
     ``k=v`` pairs. Nested values are skipped, not stringified —
-    a mandate's full dict lives behind /v1/journal."""
+    a mandate's full dict lives behind /v1/journal.
+
+    ``deaths_by_unit`` maps a unit id to the Store's diagnosed
+    cause for that unit's death: a ``unit_death`` row renders
+    its cause (``cause=<diagnosis>``) so the model learns WHY
+    the dwarf died. A death with no Store row renders exactly
+    as before — an undiagnosed death never invents a cause —
+    and a malformed row or map degrades to the current line,
+    never a raise.
+    """
     text = event.get("text")
     if isinstance(text, str) and text.strip():
         return text.strip()[:200]
@@ -2193,12 +2204,20 @@ def _event_text(event: dict[str, Any]) -> str:
             if isinstance(val, (str, int, float, bool)) \
                     and val is not None:
                 parts.append(f"{key}={val}")
+        if event.get("type") == "unit_death" \
+                and isinstance(deaths_by_unit, dict):
+            uid = data.get("unit_id")
+            cause = deaths_by_unit.get(uid) \
+                if type(uid) is int else None
+            if isinstance(cause, str) and cause.strip():
+                parts.append(f"cause={cause.strip()}")
         if parts:
             return ", ".join(parts)[:200]
     return ""
 
 
-def _events(events: Optional[list[dict[str, Any]]]
+def _events(events: Optional[list[dict[str, Any]]],
+            deaths_by_unit: Optional[dict[int, str]] = None
             ) -> tuple[str, str]:
     if not events:
         return "Events: nothing new.", "0 events"
@@ -2212,7 +2231,8 @@ def _events(events: Optional[list[dict[str, Any]]]
     lines = ["Events (most urgent first):"]
     for e in ordered:
         lines.append(f"  [P{_event_priority(e)}] "
-                     f"{e.get('type')}: {_event_text(e)}")
+                     f"{e.get('type')}: "
+                     f"{_event_text(e, deaths_by_unit)}")
     return "\n".join(lines), f"{len(events)} events"
 
 
@@ -3539,6 +3559,7 @@ def assemble(state: dict[str, Any],
              suppressed: Optional[list[dict[str, Any]]] = None,
              model_events: Optional[list[dict[str, Any]]] = None,
              live: bool = False,
+             fort_save_dir: str = "",
              accountant: Optional[TokenAccountant] = None,
              accounting_consume: bool = True
              ) -> dict[str, Any]:
@@ -3638,6 +3659,11 @@ def assemble(state: dict[str, Any],
     the suggestion names catalog actions instead of composed
     tasks and never names a query (G6) — the M1 driver keeps
     live=False.
+    ``fort_save_dir`` is the loaded save-dir name the deaths
+    are attributed to (the daemon passes its resolved save
+    dir): the death attention items are filtered to this fort,
+    the same rule the planner's death rule uses. '' means
+    unknown — the year + recency guards still apply.
     ``accounting_consume`` (M7): when true (the daemon's tick
     snapshot — the model decider's prompt input) rendering a job
     accounting line marks its tallies rendered, so the line fires
@@ -3690,6 +3716,62 @@ def assemble(state: dict[str, Any],
     # dict (same numbers the planner's trend rules see) and the
     # ghost list ride the same call, so the trend/distress/ghost
     # items agree with the trend decisions.
+    # Death diagnoses, read once and shared by the Events
+    # section (the cause on the death line) and Attention (the
+    # death item): the Store's diagnosed deaths, or [] when
+    # there is no Store or the read fails — no deaths is "no
+    # death lines", never a dead snapshot. The death item also
+    # carries the dwarf's name when one is resolvable (the dead
+    # unit is gone from the living lists, so the Store row
+    # alone has no name): first the death event's resolution,
+    # then the state's own dead / ghost / citizen lists.
+    try:
+        _deaths = store.deaths() if store is not None else []
+    except Exception:  # noqa: BLE001 - no deaths is "no death lines"
+        _deaths = []
+    _deaths_by_unit: dict[int, str] = {}
+    _deaths_for_attention: list[dict[str, Any]] = []
+    if isinstance(_deaths, list):
+        for _d in _deaths:
+            if not isinstance(_d, dict):
+                continue
+            if type(_d.get("unit_id")) is int \
+                    and isinstance(_d.get("cause"), str):
+                _deaths_by_unit[_d["unit_id"]] = _d["cause"]
+            _deaths_for_attention.append(dict(_d))
+    _death_names: dict[int, str] = {}
+    if isinstance(events, (list, tuple)):
+        for _ev in events:
+            if not isinstance(_ev, dict) \
+                    or _ev.get("type") != "unit_death":
+                continue
+            _data = _ev.get("data")
+            if not isinstance(_data, dict):
+                continue
+            _uid = _data.get("unit_id")
+            _nm = _data.get("name")
+            if type(_uid) is int and isinstance(_nm, str) \
+                    and _nm.strip():
+                _death_names.setdefault(_uid, _nm.strip())
+    _units_state = state.get("units") \
+        if isinstance(state, dict) else None
+    if isinstance(_units_state, dict):
+        for _key in ("citizens", "dead", "ghosts"):
+            _lst = _units_state.get(_key)
+            if not isinstance(_lst, list):
+                continue
+            for _rec in _lst:
+                if not isinstance(_rec, dict):
+                    continue
+                _uid = _rec.get("id")
+                _nm = _rec.get("name")
+                if type(_uid) is int and isinstance(_nm, str) \
+                        and _nm.strip():
+                    _death_names.setdefault(_uid, _nm.strip())
+    for _row in _deaths_for_attention:
+        _nm = _death_names.get(_row.get("unit_id"))
+        if _nm:
+            _row["name"] = _nm
     # A raise here degrades the Attention section: the items are
     # [] on that path, never a stale or partial list, so the
     # suggestion falls back to its state-derived defaults
@@ -3698,7 +3780,8 @@ def assemble(state: dict[str, Any],
         att_items = build_attention(
             state, detector, surface_z=surface_z, loops=loops,
             trends=trends_dict(store, abs_tick, state.get("stocks")),
-            ghosts=ghosts)
+            ghosts=ghosts, deaths=_deaths_for_attention,
+            fort_save_dir=fort_save_dir)
         att_text, att_short = _attention_items(att_items)
     except Exception as exc:  # noqa: BLE001 - attention degrades, never kills
         _note("attention", exc)
@@ -3742,7 +3825,8 @@ def assemble(state: dict[str, Any],
     areas_text, areas_short = _guard(
         "areas", lambda: _areas(areas, survey, tick))
     events_text, events_short = _guard("events",
-                                       lambda: _events(events))
+                                       lambda: _events(
+                                           events, _deaths_by_unit))
     # M1 futility half: the count-only patterns are gated on
     # the live jobs + ages from this same collect before they
     # reach History — a draining queue renders no line.

@@ -388,3 +388,61 @@ class TestLedgerSourceFallback(unittest.TestCase):
             # dry run prints it), not consumed by the loop.
             self.assertIn("gap marker (dry run, not written)",
                           out.getvalue())
+
+
+class TestAiFailureKeepsOldEntry(unittest.TestCase):
+    """A rebuild AI write that fails keeps the old entry: the
+    date still has a real entry, so no gap marker is written
+    for it — a marker would destroy the old entry to record a
+    failed rewrite, and the reader would lose a day that is
+    not missing. The rebuild's only skip that leaves a hole
+    would be a day with no entry at all, which the loop never
+    visits (and backfilling those is out of scope)."""
+
+    def test_ai_failure_keeps_old_entry_no_marker(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+        from dfagent_harness.store import Store
+        from dfagent_harness.planner import Journal
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state"
+            state.mkdir()
+            logs = Path(tmp) / "logs"
+            logs.mkdir()
+            store = Store(state / "world.db")
+            # LP-14: the Store holds absolute ticks.
+            store.sample_trend(absolute_tick(125, 100800), "drink", 39)
+            store.sample_trend(absolute_tick(125, 100800), "food", 32)
+            store.sample_trend(absolute_tick(125, 100800), "wood", 124)
+            store.sample_trend(absolute_tick(125, 100800),
+                               "population", 7)
+            store.close()
+            Journal(state / "journal.db").close()
+            old_body = ("The 22nd of Galena, 125.\n\n"
+                        "Drink: 0 Food: 23 Wood: 211 Stone: 0 "
+                        "Citizens: 10.\n\n"
+                        "A quiet day. Nothing happened that the "
+                        "fort felt the need to record.\n")
+            (state / "diary.md").write_text(
+                "# Diary of Erushtathtat\n\n"
+                "## 125-06-22 — 22nd of Galena, 125\n\n" + old_body)
+            client = mock.Mock()
+            client.chat.side_effect = RuntimeError("model down")
+            out = io.StringIO()
+            with redirect_stdout(out), \
+                    mock.patch("dfagent_harness.freepi.FreePiClient",
+                               return_value=client):
+                rb.rebuild(state, logs, dry_run=False, ai=True,
+                           dates=["125-06-22"])
+            self.assertIn("125-06-22: AI write failed, kept old "
+                          "entry", out.getvalue())
+            text = (state / "diary.md").read_text()
+            # The old entry is intact, once, with no marker.
+            self.assertEqual(text.count("## 125-06-22"), 1)
+            self.assertIn(old_body.strip(), text)
+            entries = diary.parse_entries(text)
+            body_0622 = [e["body"] for e in entries
+                         if e["date"] == "125-06-22"][0]
+            self.assertNotIn("GAP —", body_0622)

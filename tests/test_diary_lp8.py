@@ -473,6 +473,168 @@ class TestGapMarker(unittest.TestCase):
         self.assertNotIn("GAP —", text)
         self.assertEqual(text.count("## 129-05-18"), 1)
 
+    def test_failure_reason_names_stage_and_message(self):
+        self.assertEqual(
+            diary.failure_reason(RuntimeError("model down"),
+                                 "write"),
+            "the diary writer failed: model down")
+        self.assertEqual(
+            diary.failure_reason(
+                IndexError("tuple index out of range"), "feed"),
+            "the day's feed could not be built: "
+            "tuple index out of range")
+        # Only the first line: a traceback never lands in a marker.
+        self.assertEqual(
+            diary.failure_reason(
+                ValueError("bad output\nTraceback (most recent "
+                           "call last):\n  File \"x\", line 1"),
+                "write"),
+            "the diary writer failed: bad output")
+        # An empty message still names something.
+        self.assertEqual(
+            diary.failure_reason(RuntimeError(), "write"),
+            "the diary writer failed: RuntimeError")
+        # A long message is capped.
+        long = diary.failure_reason(ValueError("x" * 500), "write")
+        self.assertTrue(len(long) <= len("the diary writer "
+                                         "failed: ") + 200)
+
+    def test_failure_marker_written_dated_and_named(self):
+        feed = self._refused_feed()
+        summary = feed["summary"]
+        reason = diary.failure_reason(
+            RuntimeError("model down"), "write")
+        with tempfile.TemporaryDirectory() as d:
+            path = diary.write_failure_marker(d, summary, reason)
+            self.assertIsNotNone(path)
+            text = Path(d, "diary.md").read_text()
+            entries = diary.parse_entries(text)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["date"], "129-05-18")
+        self.assertIn("GAP — no diary entry for this day:", text)
+        self.assertIn("the diary writer failed: model down", text)
+        self.assertIn("The entry could not be written", text)
+        # A marker carries no ledger line.
+        self.assertEqual(diary.ledger_stocks(entries[0]["body"]),
+                         ({}, {}))
+
+    def test_failure_marker_never_overwrites_real_entry(self):
+        # A failure after the entry landed (e.g. the HTML render
+        # raising) must not replace the entry with a marker.
+        feed = self._refused_feed()
+        summary = feed["summary"]
+        with tempfile.TemporaryDirectory() as d:
+            diary.write_entry(d, {**summary,
+                                  "fort_name": "E",
+                                  "deaths": [], "decisions": [],
+                                  "events": [], "observations": [],
+                                  "distress": [], "arrivals": 0,
+                                  "threats": 0,
+                                  "stocks_start": {"drink": 25},
+                                  "stocks_end": {"drink": 25}})
+            before = Path(d, "diary.md").read_text()
+            got = diary.write_failure_marker(
+                d, summary, diary.failure_reason(
+                    RuntimeError("model down"), "write"))
+            after = Path(d, "diary.md").read_text()
+        self.assertIsNone(got)
+        self.assertEqual(before, after)
+        self.assertNotIn("GAP —", after)
+
+    def test_failure_marker_never_overwrites_existing_marker(self):
+        # The first failure stands: a day is never marked twice.
+        feed = self._refused_feed()
+        summary = feed["summary"]
+        with tempfile.TemporaryDirectory() as d:
+            diary.write_gap_marker(
+                d, summary, diary.feed_gap_detail(feed))
+            before = Path(d, "diary.md").read_text()
+            got = diary.write_failure_marker(
+                d, summary, diary.failure_reason(
+                    RuntimeError("model down"), "write"))
+            after = Path(d, "diary.md").read_text()
+        self.assertIsNone(got)
+        self.assertEqual(before, after)
+        self.assertIn("no fresh per-dwarf record", after)
+        self.assertNotIn("model down", after)
+
+    def test_ai_body_replaces_failure_marker(self):
+        # A successful retry replaces the marker with the entry
+        # (no duplicate): the AI write path stores through the
+        # same _store_entry idempotence as the template path.
+        feed = self._refused_feed()
+        summary = feed["summary"]
+        with tempfile.TemporaryDirectory() as d:
+            diary.write_failure_marker(
+                d, summary, diary.failure_reason(
+                    RuntimeError("model down"), "write"))
+            self.assertIn("GAP —",
+                          Path(d, "diary.md").read_text())
+            diary.write_ai_body(d, summary, "A real entry.\n")
+            text = Path(d, "diary.md").read_text()
+        self.assertNotIn("GAP —", text)
+        self.assertIn("A real entry.", text)
+        self.assertEqual(text.count("## 129-05-18"), 1)
+
+    def test_marker_has_no_ledger_scan_back_skips_it(self):
+        # The flatten scan-back (_last_published_moves) scans
+        # back past flat ledgers; a marker carries no ledger, so
+        # it must scan back past the marker too, to the earlier
+        # day's move — the silently missing day is not invisible
+        # twice over.
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "diary.md").write_text(
+                "# Diary of E\n\n"
+                "## 129-05-16 — 16th of Malachite, 129\n\n"
+                "Drink: 28 -> 22 Food: 42 -> 36.\n\n"
+                "A real entry.\n\n"
+                "## 129-05-17 — 17th of Malachite, 129\n\n"
+                "GAP — no diary entry for this day: the diary "
+                "writer failed: model down. The entry could not "
+                "be written, so nothing was invented to fill the "
+                "day. A later entry for this date replaces this "
+                "marker.\n")
+            moves = diary._last_published_moves(d, "129-05-18")
+        self.assertEqual(moves.get("drink"), (28, 22))
+        self.assertEqual(moves.get("food"), (42, 36))
+
+    def test_marker_excluded_from_todays_feed(self):
+        # The recent-entries exclusion covers markers: a marker
+        # for today never reaches today's prompt, while a marker
+        # for a past day is carried as context — the model reads
+        # that the previous day has no story, so it does not
+        # invent one for it.
+        with tempfile.TemporaryDirectory() as d:
+            store = FakeStore()
+            for tick in (DAY, DAY + 500):
+                store.add_unit(101, tick, name="Logem Uzolònul",
+                               profession="Miner", mood=-1,
+                               mood_name="none", stress_category=0,
+                               needs=[], wounds=[], job="",
+                               relations=[])
+            for metric, value in (("drink", 25), ("food", 17),
+                                  ("population", 1)):
+                store.add_trend(metric, DAY, value)
+                store.add_trend(metric, DAY + 1199, value)
+            (Path(d) / "diary.md").write_text(
+                "# Diary of E\n\n"
+                "## 129-05-16 — 16th of Malachite, 129\n\n"
+                "A real entry.\n\n"
+                "## 129-05-17 — 17th of Malachite, 129\n\n"
+                "GAP — no diary entry for this day: the diary "
+                "writer failed: model down.\n\n"
+                "## 129-05-18 — 18th of Malachite, 129\n\n"
+                "GAP — no diary entry for this day: the diary "
+                "writer failed: model down again.\n")
+            feed = diary.build_diary_feed(
+                store, FakeJournal(), DAY, "E", YEAR, state_dir=d)
+        dates = [e["date"] for e in feed["recent_entries"]]
+        self.assertIn("129-05-17", dates)
+        self.assertNotIn("129-05-18", dates)
+        marker = [e for e in feed["recent_entries"]
+                  if e["date"] == "129-05-17"][0]
+        self.assertTrue(marker["body"].startswith("GAP —"))
+
 
 def _diary_text(entries):
     """diary.md text from [(date, date_words, body)]."""

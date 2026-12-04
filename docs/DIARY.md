@@ -145,9 +145,29 @@ the rebuild's marker format): it names what was missing
 (`feed_gap_detail` lists each absent anchor) and says nothing was
 invented. A later real entry for the same date replaces the marker,
 and the rebuild skips GAP bodies instead of rewriting them with the
-model. The daemon wiring (call the marker in the skip branch,
-daemon.py, where the diary_error is logged) is a one-call step for
-the coordinator — see docs/integrations/INTEGRATION-LP8.md.
+model.
+
+A day whose write FAILS gets a marker too, not just a day whose feed
+is refused (`write_failure_marker` in diary.py, R3-P2-1): a feed
+that cannot be built and a model write that fails — the model call
+failing, or the model kept failing validation — both leave a dated
+marker naming the failure (`failure_reason` collapses the exception
+to one line, never a stack trace). The marker is written by the
+daemon's per-day failure handler, best-effort, and never overwrites
+an entry the day already has: a failure after the entry landed
+leaves the entry in place, and the first marker stands. A marker
+carries no ledger line, so it contributes no move to the flatten
+scan-back (`_last_published_moves` scans back past it the way it
+scans past flat ledgers), and the feed's recent-entries exclusion
+covers it — a marker for today never reaches today's prompt, while
+a marker for a past day is carried as context, so the model reads
+that the previous day has no story instead of inventing one. Diary
+disabled (`diary_enabled: false`) writes no marker at all: a day
+skipped deliberately is not a failure.
+
+The rebuild writes no failure marker: its AI write failing keeps
+the old entry in place, so the date is not missing and a marker
+would destroy a real entry to record a failed rewrite.
 
 ## Rewinds: the old future is void
 

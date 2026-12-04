@@ -1884,6 +1884,63 @@ def write_gap_marker(state_dir: str | Path,
     return write_ai_body(state_dir, summary, body)
 
 
+def failure_reason(exc: Exception, stage: str) -> str:
+    """A failed diary write as one line for a gap marker: what
+    failed and why. ``stage`` is "feed" (the day's feed could
+    not be built) or "write" (the feed was built but the entry
+    could not be written — the model call failed, or the model
+    kept failing validation). Only the exception's first
+    non-blank line is used, collapsed to one line and capped —
+    a marker names the failure, never a stack trace. An empty
+    message falls back to the exception's class name, so the
+    marker still names something."""
+    text = ""
+    for line in str(exc).splitlines():
+        if line.strip():
+            text = " ".join(line.split())
+            break
+    text = text or exc.__class__.__name__
+    if len(text) > 200:
+        text = text[:200]
+    if stage == "feed":
+        return f"the day's feed could not be built: {text}"
+    return f"the diary writer failed: {text}"
+
+
+def write_failure_marker(state_dir: str | Path,
+                         summary: dict[str, Any],
+                         reason: str) -> Path | None:
+    """Write a dated gap marker for summary['date'] into diary.md
+    when the day's diary write failed (feed build or model
+    write), naming the failure — the same "GAP — " format as
+    write_gap_marker, but the middle sentence says the entry
+    could not be written rather than that the feed held nothing
+    (the feed may have been fine; the writer is what failed).
+    Written via write_ai_body, so it carries no ledger line: a
+    marker contributes no move to _last_published_moves, which
+    scans back past it the way it scans past flat ledgers.
+    Returns the diary.md path, or None when the day already has
+    an entry: a real entry is never overwritten by a marker (a
+    failure after the entry landed leaves the entry in place),
+    and an existing marker already names the first failure —
+    the first failure stands, so a day is never marked twice.
+    A later successful write replaces the marker (the same
+    idempotence as write_entry)."""
+    date = summary.get("date") or ""
+    if not date:
+        return None
+    md_path = diary_md_path(state_dir)
+    if md_path.exists():
+        for e in parse_entries(md_path.read_text()):
+            if _date_key(e["date"]) == _date_key(date):
+                return None
+    body = (f"GAP — no diary entry for this day: {reason}. The "
+            f"entry could not be written, so nothing was invented "
+            f"to fill the day. A later entry for this date replaces "
+            f"this marker.")
+    return write_ai_body(state_dir, summary, body)
+
+
 def last_entry_date(state_dir: str | Path) -> Optional[str]:
     """The latest diary entry date, canonical ``YYYY-MM-DD``, or
     None when diary.md is missing, unreadable, or holds no entry

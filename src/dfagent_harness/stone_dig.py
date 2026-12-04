@@ -80,6 +80,8 @@ __all__ = [
     "deep_room_box",
     "deep_column_tile",
     "deep_dig_plan",
+    "shallow_dig_plan",
+    "next_dig_plan",
 ]
 
 #: The deep stages, in order. The planner's goal_key for all three
@@ -275,3 +277,95 @@ def deep_dig_plan(dig_site: Any, deep_stage: Any,
         "reason": (f"stone 0u — stair column open to z{room_z - 1}, "
                    "dig the room out below it for stone"),
     }
+
+
+def shallow_dig_plan(dig_site: Any) -> Optional[dict[str, Any]]:
+    """The next shallow-dig plan, or None when there is none.
+
+    The shallow stages (LP-10, FARMING.md sequence) off the
+    daemon's derived dig site: "stairs" digs the down-stair at
+    the surface; "upstairs" carves the up-stair on the tile
+    directly below it (a down-stair does NOT open the tile
+    below); "room" digs the room out below it. The stage comes
+    from ``dig_site["stage"]`` (the daemon stages it fresh every
+    tick from the tile classes at the stair column); an unknown
+    or missing stage means "stairs" — the gate is the backstop
+    and refuses a wrong guess as a precondition, never a crash.
+
+    Returns the same plan shape as :func:`deep_dig_plan`
+    ({"stage", "box", "mode", "surface_z", "entrance",
+    "reason"}) — the dig_to_completion kwargs plus the stage
+    name and a reason. The box/mode/stage construction is the
+    same table the planner's §5 rule uses inline: the
+    agreement test in tests/test_prerequisite_chain.py pins
+    the two together, so a change to one without the other
+    fails the suite instead of drifting silently. A malformed
+    site (no stairs/room/surface_z, or a non-flat room) is
+    None — digging blind is worse than not digging.
+    """
+    if not isinstance(dig_site, dict):
+        return None
+    stairs = _ints(dig_site.get("stairs"), 3)
+    room = _ints(dig_site.get("room"), 6)
+    surface_z = dig_site.get("surface_z")
+    if stairs is None or room is None:
+        return None
+    if not isinstance(surface_z, int) or isinstance(surface_z, bool):
+        return None
+    if room[2] != room[5]:
+        return None
+    sx, sy, sz = stairs
+    entrance = [sx, sy]
+    stage = dig_site.get("stage")
+    if stage == "upstairs":
+        return {
+            "stage": "upstairs",
+            "box": [sx, sy, sz - 1, sx, sy, sz - 1],
+            "mode": "up-stair",
+            "surface_z": surface_z,
+            "entrance": entrance,
+            "reason": ("stone 0u — the down-stair is dug, so "
+                       "carve the up-stair on the tile directly "
+                       "below it (a down-stair does not open the "
+                       "tile below)"),
+        }
+    if stage == "room":
+        return {
+            "stage": "room",
+            "box": list(room),
+            "mode": "dig",
+            "surface_z": surface_z,
+            "entrance": entrance,
+            "reason": ("stone 0u — the down-stair is dug, so dig "
+                       "the 7x7 room out below it for stone and "
+                       "farm space"),
+        }
+    return {
+        "stage": "stairs",
+        "box": [sx, sy, sz, sx, sy, sz],
+        "mode": "down-stair",
+        "surface_z": surface_z,
+        "entrance": entrance,
+        "reason": ("stone 0u — no mason/kitchen/still-from-stone "
+                   "until the fort digs below the surface"),
+    }
+
+
+def next_dig_plan(dig_site: Any) -> Optional[dict[str, Any]]:
+    """The next dig plan for a derived dig site, shallow or deep.
+
+    A ``deep`` site goes through :func:`deep_dig_plan` (the
+    deep fields ride on the site dict: deep_stage, deep_room,
+    deep_room_centre_class); anything else goes through
+    :func:`shallow_dig_plan`. Returns None when the site is
+    malformed or exhausted (a finished deep room). Never raises.
+    """
+    if not isinstance(dig_site, dict):
+        return None
+    if dig_site.get("deep") is True:
+        return deep_dig_plan(
+            dig_site, dig_site.get("deep_stage"),
+            deep_room=dig_site.get("deep_room"),
+            deep_room_centre_class=dig_site.get(
+                "deep_room_centre_class"))
+    return shallow_dig_plan(dig_site)

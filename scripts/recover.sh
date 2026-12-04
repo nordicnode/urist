@@ -22,6 +22,22 @@ HARNESS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DF="$HARNESS/third_party/df_47_05"
 mkdir -p "$HARNESS/logs"
 
+# A Dwarf_Fortress process is the MAIN one only when its cwd is
+# $DF (third_party/df_47_05). A bare pgrep matches the tracks'
+# scratch DFs too (2026-12-04: two scratch DFs made this step
+# skip the main DF launch and the RPC check failed) — same class
+# as the bare-pkill rule in AGENTS.md.
+_main_df_running() {
+  local pid cwd
+  for pid in $(pgrep -x Dwarf_Fortress 2>/dev/null); do
+    cwd="$(readlink /proc/$pid/cwd 2>/dev/null || true)"
+    if [ "$cwd" = "$DF" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # 1. System packages. Every one of these vanishes on VM replacement.
 #    (xvfb is listed explicitly: SETUP.md's apt lines omitted it and it
 #    only survived the last replacement because the base image had it.)
@@ -121,13 +137,13 @@ if ! ldconfig -p 2>/dev/null | grep -q libSDL-1.2.so.0; then
   export LD_LIBRARY_PATH="$DEBLIBS/libsdl1.2debian/usr/lib/x86_64-linux-gnu:$DEBLIBS/libsdl-image1.2/usr/lib/x86_64-linux-gnu:$DEBLIBS/libsdl-ttf2.0-0/usr/lib/x86_64-linux-gnu:$DEBLIBS/libgtk2.0-0t64/usr/lib/x86_64-linux-gnu:$DEBLIBS/libglu1-mesa/usr/lib/x86_64-linux-gnu:$DEBLIBS/libgl1/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   echo "libsdl missing system-wide; using extracted libs from $DEBLIBS"
 fi
-if ! pgrep -x Dwarf_Fortress >/dev/null; then
+if ! _main_df_running; then
   cd "$DF"
   export TERM=xterm
   DISPLAY=:99 ./dfhack >"$HARNESS/logs/dfhack.log" 2>&1 &
   cd "$HARNESS"
 else
-  echo "Dwarf_Fortress already running, leaving it alone"
+  echo "Main Dwarf_Fortress already running, leaving it alone"
 fi
 
 # 4. Verify: wait for the DFHack remote server (TCP 5000), then run the

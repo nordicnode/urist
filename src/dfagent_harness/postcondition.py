@@ -1655,6 +1655,29 @@ def _task_job_present(state: dict[str, Any], job_type: int,
     return count is not None and count >= 1
 
 
+def _task_job_item_count(state: dict[str, Any], job_type: int,
+                         reaction: str | None) -> int | None:
+    """job_items carried by the first matching queued job, or None
+    when no such job is queued, the jobs section is missing, or the
+    collect predates the ``job_item_count`` field (jobs.lua,
+    2026-12-04). A bare plain job carries 0 — the defect
+    signature: it runs its timer and vanishes producing nothing,
+    so a check that only asks "is the job queued" passes a job
+    that can never complete. Callers treat 0 as a fail and None
+    as unverifiable, never as a pass."""
+    entries = _job_list(state)
+    if entries is None:
+        return None
+    for job in entries:
+        if isinstance(job, dict) and _job_matches(job, job_type,
+                                                  reaction):
+            count = job.get("job_item_count")
+            if isinstance(count, int) and not isinstance(count, bool):
+                return count
+            return None
+    return None
+
+
 def _check_task_brew(kwargs: dict[str, Any],
                      before: dict[str, Any],
                      after: dict[str, Any]) -> Verdict:
@@ -1686,6 +1709,13 @@ def _check_task_brew(kwargs: dict[str, Any],
 def _check_task_cook(kwargs: dict[str, Any],
                      before: dict[str, Any],
                      after: dict[str, Any]) -> Verdict:
+    # The product is the proof: a completed cook raises food.
+    # A still-queued cook passes ONLY when it carries its
+    # material — a bare PrepareMeal (0 job_items) is claimed,
+    # "worked", and vanishes with no food transformed (live
+    # 2026-12-04), so "job queued" alone must not pass. A
+    # collect without job_item_count cannot tell the two apart
+    # and is unverifiable, never a pass.
     _optional_int(kwargs, "count", 1)
     food_before = _stock_number(before, "food_units")
     food_after = _stock_number(after, "food_units")
@@ -1694,13 +1724,26 @@ def _check_task_cook(kwargs: dict[str, Any],
     if food_after > food_before:
         return _pass(
             f"cook completed: food {food_before} -> {food_after}")
-    if _task_job_present(after, 115, None):
+    if not _task_job_present(after, 115, None):
+        return _fail(
+            f"expected food to increase after cooking, but food "
+            f"went {food_before} -> {food_after} and no cook job "
+            f"is queued")
+    items = _task_job_item_count(after, 115, None)
+    if items is None:
+        return _cannot(
+            "the queued cook job carries no job-item count in "
+            "this state — a bare cook (0 items) produces nothing "
+            "and cannot be told from a real one")
+    if items >= 1:
         return _pass(
-            f"cook job queued (food {food_before} -> {food_after}, "
-            f"no increase yet — the job is still running)")
+            f"cook job queued carrying {items} item(s) "
+            f"(food {food_before} -> {food_after}, no increase "
+            f"yet — the job is still running)")
     return _fail(
-        f"expected food to increase after cooking, but food went "
-        f"{food_before} -> {food_after} and no cook job is queued")
+        "cook job queued bare (0 job_items): a PrepareMeal "
+        "with no items runs its timer and vanishes producing "
+        "nothing, so this is not a cook in progress")
 
 
 def _check_task_make_bed(kwargs: dict[str, Any],
@@ -1745,11 +1788,16 @@ def _check_task_make_slab(kwargs: dict[str, Any],
                           before: dict[str, Any],
                           after: dict[str, Any]) -> Verdict:
     # LP-13: ConstructSlab is job_type 212, a plain job (no
-    # reaction). Same shape as make_bed: the queued job is the
-    # effect, else the SLAB item count must have risen.
+    # reaction). The product is the proof: a finished slab raises
+    # the SLAB count. A still-queued slab passes ONLY when it
+    # carries its stone — the old check ("job queued" = pass)
+    # masked the bare-slab defect for days: 8 bare jobs queued,
+    # 0 slabs, stone untouched (2026-12-03). A bare queued job
+    # (0 job_items) FAILS: it runs its timer and vanishes
+    # producing nothing, so it is not work in progress. A collect
+    # without job_item_count cannot tell the two apart and is
+    # unverifiable, never a pass.
     _optional_int(kwargs, "count", 1)
-    if _task_job_present(after, 212, None):
-        return _pass("make-slab job queued")
     slabs_before = _item_units(before, "SLAB")
     slabs_after = _item_units(after, "SLAB")
     if slabs_before is None or slabs_after is None:
@@ -1757,26 +1805,60 @@ def _check_task_make_slab(kwargs: dict[str, Any],
     if slabs_after > slabs_before:
         return _pass(f"slab made: SLAB items {slabs_before} -> "
                      f"{slabs_after}")
+    if not _task_job_present(after, 212, None):
+        return _fail(
+            f"expected a slab to be made, but SLAB items went "
+            f"{slabs_before} -> {slabs_after} and no make-slab "
+            f"job is queued")
+    items = _task_job_item_count(after, 212, None)
+    if items is None:
+        return _cannot(
+            "the queued make-slab job carries no job-item count "
+            "in this state — a bare slab (0 items) produces "
+            "nothing and cannot be told from a real one")
+    if items >= 1:
+        return _pass(
+            f"make-slab job queued carrying {items} item(s) "
+            f"(SLAB items {slabs_before} -> {slabs_after}, no "
+            f"increase yet — the job is still running)")
     return _fail(
-        f"expected a slab to be made, but SLAB items went "
-        f"{slabs_before} -> {slabs_after} and no make-slab job is "
-        f"queued")
+        "make-slab job queued bare (0 job_items): a "
+        "ConstructSlab with no items runs its timer and "
+        "vanishes producing nothing, so this is not a slab in "
+        "progress")
 
 
 def _check_task_engrave_slab(kwargs: dict[str, Any],
                              before: dict[str, Any],
                              after: dict[str, Any]) -> Verdict:
-    # LP-13: EngraveSlab is job_type 213, a plain job. The queued
-    # job is the verifiable effect — the items section cannot tell
-    # a blank slab from an engraved one, so a finished engraving
-    # with no queued job is unverifiable here (the daemon counts
-    # completed slab:engrave decisions from the journal instead).
+    # LP-13: EngraveSlab is job_type 213, a plain job. The items
+    # section cannot tell a blank slab from an engraved one, so a
+    # finished engraving with no queued job is unverifiable here
+    # (the daemon counts completed slab:engrave decisions from the
+    # journal instead). A still-queued engraving passes ONLY when
+    # it carries its slab — a bare EngraveSlab (0 job_items)
+    # vanishes in under 20 s with the slab still blank (live
+    # 2026-12-04), so "job queued" alone must not pass. A
+    # collect without job_item_count cannot tell the two apart
+    # and is unverifiable, never a pass.
     _optional_int(kwargs, "count", 1)
-    if _task_job_present(after, 213, None):
-        return _pass("engrave-slab job queued")
-    return _cannot(
-        "engraved slabs cannot be read from state — the items "
-        "section cannot tell blank from engraved")
+    if not _task_job_present(after, 213, None):
+        return _cannot(
+            "engraved slabs cannot be read from state — the items "
+            "section cannot tell blank from engraved")
+    items = _task_job_item_count(after, 213, None)
+    if items is None:
+        return _cannot(
+            "the queued engrave-slab job carries no job-item "
+            "count in this state — a bare engraving (0 items) "
+            "produces nothing and cannot be told from a real one")
+    if items >= 1:
+        return _pass(
+            f"engrave-slab job queued carrying {items} item(s)")
+    return _fail(
+        "engrave-slab job queued bare (0 job_items): an "
+        "EngraveSlab with no items vanishes producing nothing, "
+        "so this is not an engraving in progress")
 
 
 def _check_task_gather(kwargs: dict[str, Any],

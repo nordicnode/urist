@@ -1155,6 +1155,37 @@ def _flood_int(value: Any) -> Optional[int]:
     return None
 
 
+def _building_rects(state: dict[str, Any]) -> list[dict[str, int]]:
+    """Precise lived rects: one ``{x1, y1, x2, y2, z}`` per building
+    in the buildings section (workshops, stockpiles, zones,
+    furniture). These are the rects the flood drain is measured
+    from (``drain_check`` clearance + the path-through rule) and
+    the rects the lived-room test touches — a building rect is a
+    real room, unlike a spatial area bbox, which spans the whole
+    map (S2 2026-12-04: area_0001 x0..x191, y0..y191 made the
+    drain clearance unpassable and every pocket a flood). A
+    malformed rect is skipped, never guessed."""
+    rects: list[dict[str, int]] = []
+    seen: set[tuple[int, int, int, int, int]] = set()
+    for b in (state.get("buildings") or {}).get("list") or []:
+        if not isinstance(b, dict):
+            continue
+        coords = [_flood_int(b.get(k))
+                  for k in ("x1", "y1", "x2", "y2", "z")]
+        if any(v is None for v in coords):
+            continue
+        x1, y1, x2, y2, z = coords  # type: ignore[misc]
+        if x1 > x2 or y1 > y2:
+            continue
+        key = (x1, y1, x2, y2, z)
+        if key in seen:
+            continue
+        seen.add(key)
+        rects.append({"x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                      "z": z})
+    return rects
+
+
 def _fort_area_rects(state: dict[str, Any],
                      areas: Optional[list[dict[str, Any]]] = None
                      ) -> list[dict[str, int]]:
@@ -1174,10 +1205,20 @@ def _fort_area_rects(state: dict[str, Any],
     that hold a building (lived levels): an area bbox spanning the
     whole fort height would otherwise drag the scan bbox across
     levels nobody lives on. A malformed rect is skipped, never
-    guessed.
+    guessed. These rects are COARSE — an area bbox spans the
+    whole map — so they feed the scan bbox only: the scan is
+    bounded to the bbox they union to, and the detector
+    classifies every scanned cluster by the lived-room test
+    (which clusters are real floods) instead of by rect. The
+    drain clearance (how far the outlet stands from the fort)
+    uses the precise ``_building_rects`` instead; measuring it
+    from these bboxes re-creates the S2 false positive
+    (2026-12-04).
     """
-    rects: list[dict[str, int]] = []
-    seen: set[tuple[int, int, int, int, int]] = set()
+    rects = _building_rects(state)
+    lived_z = {r["z"] for r in rects}
+    seen: set[tuple[int, int, int, int, int]] = {
+        (r["x1"], r["y1"], r["x2"], r["y2"], r["z"]) for r in rects}
 
     def _add(x1: int, y1: int, x2: int, y2: int, z: int) -> None:
         if x1 > x2 or y1 > y2:
@@ -1189,18 +1230,6 @@ def _fort_area_rects(state: dict[str, Any],
         rects.append({"x1": x1, "y1": y1, "x2": x2, "y2": y2,
                       "z": z})
 
-    buildings = (state.get("buildings") or {}).get("list") or []
-    lived_z: set[int] = set()
-    for b in buildings:
-        if not isinstance(b, dict):
-            continue
-        coords = [_flood_int(b.get(k))
-                  for k in ("x1", "y1", "x2", "y2", "z")]
-        if any(v is None for v in coords):
-            continue
-        x1, y1, x2, y2, z = coords  # type: ignore[misc]
-        lived_z.add(z)
-        _add(x1, y1, x2, y2, z)
     for a in areas or []:
         if not isinstance(a, dict) or a.get("kind") == "surface":
             continue
@@ -1680,6 +1709,10 @@ class Daemon:
         self._flood_detection: Optional[dict[str, Any]] = None
         self._flood_plan: Optional[dict[str, Any]] = None
         self._flood_known_clusters: set[tuple[Any, ...]] = set()
+        # Isolated-pocket signatures already journaled as
+        # flood_watch (same once-per-signature rule as the flood
+        # clusters above — a persisting pocket journals once).
+        self._flood_known_isolated: set[tuple[Any, ...]] = set()
         self._flood_scan_due: bool = False
         self._flood_no_areas_journaled: bool = False
         self._flood_bbox_refused: set[tuple[int, ...]] = set()
@@ -8468,6 +8501,35 @@ class Daemon:
         surface_z = (cache.get("areas") or {}).get("surface_z")
         return areas, surface_z
 
+    def _spatial_lived_blocks(self) -> tuple[
+            Optional[set[int]], Optional[tuple[int, int]]]:
+        """The cached derivation's lived blocks + block dimensions
+        (None, None when the cache is cold, malformed, or predates
+        the lived-blocks field). The detector degrades gracefully
+        without them (building rects + citizens only), so a cold
+        cache never kills a tick — it only narrows the lived test
+        to what the state alone can prove."""
+        cache = getattr(self.server, "spatial_cache", None) \
+            if self.server is not None else None
+        if not cache:
+            return None, None
+        deriv = cache.get("areas") or {}
+        if not isinstance(deriv, dict):
+            return None, None
+        raw = deriv.get("lived_blocks")
+        xb = _flood_int(deriv.get("x_blocks"))
+        yb = _flood_int(deriv.get("y_blocks"))
+        if not isinstance(raw, list) or xb is None or yb is None \
+                or xb < 1 or yb < 1:
+            return None, None
+        blocks: set[int] = set()
+        for b in raw:
+            v = _flood_int(b)
+            if v is None or v < 0:
+                return None, None
+            blocks.add(v)
+        return blocks, (xb, yb)
+
     def _run_water_scan(self, state: dict[str, Any],
                         bbox: tuple[int, ...]
                         ) -> Optional[list[dict[str, Any]]]:
@@ -8618,10 +8680,13 @@ class Daemon:
                 except Exception:  # noqa: BLE001 - not rising then
                     rising = False
         try:
+            lived_blocks, map_blocks = \
+                self._spatial_lived_blocks()
             detection = detect_flood(
                 self._flood_scan, fort_areas=rects,
                 normal_water=normal, state=state, tick=game_tick,
-                rising=rising)
+                rising=rising, lived_blocks=lived_blocks,
+                map_blocks=map_blocks)
         except ValueError as exc:
             self.journal.log_event(
                 "flood_error", f"detect_flood failed: {exc}")
@@ -8643,12 +8708,45 @@ class Daemon:
         self._flood_no_areas_journaled = False
         self._flood_detection = detection
         state["flood"] = detection
+        # Isolated pockets: no event, no plan — but journal once
+        # per new pocket signature, so a pocket is visible in the
+        # log without sitting in attention as a P1. This runs
+        # whether or not a flood is also active: a pocket that
+        # appears while the rooms are flooded is still worth one
+        # log line, and the snapshot names it every tick once the
+        # flood clears. The detail names the NEW pockets (not the
+        # detection summary — when a flood is active that summary
+        # describes the flood, not the pocket).
+        iso_sigs: list[tuple[Any, dict[str, Any]]] = []
+        for cluster in detection.get("isolated_clusters") or []:
+            if not isinstance(cluster, dict):
+                continue
+            sig = _flood_cluster_signature(cluster)
+            if sig is not None:
+                iso_sigs.append((sig, cluster))
+        new_iso = [(sig, c) for sig, c in iso_sigs
+                   if sig not in self._flood_known_isolated]
+        self._flood_known_isolated = {sig for sig, _ in iso_sigs}
+        if new_iso:
+            parts = []
+            for _sig, c in new_iso:
+                centroid = c.get("centroid") or (0, 0, 0)
+                parts.append(
+                    f"isolated water pocket: "
+                    f"{c.get('tile_count', '?')} tiles, max depth "
+                    f"{c.get('max_depth', '?')}, at "
+                    f"({centroid[0]}, {centroid[1]}, "
+                    f"z{centroid[2]}) — no lived room threatened.")
+            self.journal.log_event(
+                "flood_watch", "; ".join(parts),
+                tick=game_tick if isinstance(game_tick, int)
+                else None)
         if not detection.get("flood"):
             if self._flood_known_clusters:
                 self.journal.log_event(
                     "flood_cleared",
-                    "no water in fort areas on the latest scan — "
-                    "the flood is gone",
+                    "no water touching a lived room on the latest "
+                    "scan — the flood is gone",
                     tick=game_tick if isinstance(game_tick, int)
                     else None)
                 self._flood_known_clusters = set()
@@ -8659,13 +8757,16 @@ class Daemon:
         # plan_drain_channel truncates to a sump because the edge
         # tiles themselves are undiggable; map_size for the source
         # heuristics and the edge rule) and put the steps in the
-        # journal.
+        # journal. The drain is measured from the precise building
+        # rects, not the coarse area rects — the clearance from a
+        # whole-map bbox can never pass (S2 2026-12-04).
         outlets = _flood_outlets(state, detection)
         map_size = _flood_map_size(state)
         try:
             plan = plan_response(
                 detection, state=state, outlets=outlets or None,
-                fort_areas=rects, map_size=map_size)
+                fort_areas=_building_rects(state),
+                map_size=map_size)
         except ValueError as exc:
             self.journal.log_event(
                 "flood_error", f"plan_response failed: {exc}")
@@ -8862,13 +8963,18 @@ class Daemon:
                 f"drain step is malformed: {exc}",
                 "Fix: wait for the next detection — a malformed "
                 "cached plan refuses, never digs.")
-        areas, surface_z = self._spatial_areas()
-        rects = _fort_area_rects(state, areas)
+        _areas, surface_z = self._spatial_areas()
+        # The drain is re-checked here against the PRECISE building
+        # rects, like the plan was — the coarse area rects would
+        # refuse every outlet on a fort whose area bbox spans the
+        # map (S2 2026-12-04). (The flood-edge-outlet track owns
+        # drain_check's outlet model; this change is only the
+        # rects it is measured from.)
         # map_size: the edge rule — a path ending on a map-edge
         # tile is refused (undiggable by game rule), so a drain
         # planned to a sump end passes and an edge-ending one
         # fails here with the rule named, never dug anyway.
-        check = drain_check(path, fort_areas=rects,
+        check = drain_check(path, fort_areas=_building_rects(state),
                             outlets=[outlet],
                             map_size=_flood_map_size(state))
         if not check.get("ok", False):

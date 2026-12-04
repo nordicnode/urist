@@ -455,6 +455,17 @@ def derive_areas(state: dict[str, Any],
     areas: list[dict[str, Any]] = []
     region_of_block: dict[int, str] = {}
     surface_blocks: list[int] = []
+    # Lived blocks (flood detection, 2026-12-04): the block indices
+    # of the non-surface areas holding buildings or citizens — the
+    # open tiles connected to a lived room through the region's
+    # flood-fill. A water cluster in one of these blocks threatens
+    # the fort; water in any other open block (an isolated dug
+    # pocket, a cavern) does not. Surface areas are excluded, like
+    # _fort_area_rects excludes them: the embark surface holds the
+    # brook and ponds. A lone open block with no buildings is
+    # dropped before this loop (see above), so an isolated pocket
+    # never lands here. Sorted list, like surface_blocks.
+    lived_blocks: set[int] = set()
     for i, (region, bbox, in_region, kind, name, purpose,
             conf) in enumerate(labelled):
         area_id = f"area_{i + 1:04d}"
@@ -490,6 +501,8 @@ def derive_areas(state: dict[str, Any],
                 units_present += 1
         if units_present:
             contents["units_present"] = units_present
+        if kind != "surface" and (in_region or units_present):
+            lived_blocks.update(region)
         areas.append({
             "id": area_id, "name": name, "kind": kind,
             "bbox": bbox, "purpose": purpose,
@@ -544,6 +557,13 @@ def derive_areas(state: dict[str, Any],
         "areas": areas,
         "graph": {k: sorted(v) for k, v in graph.items()},
         "surface_blocks": surface_blocks,
+        # Lived blocks + block dimensions (flood detection): a tile
+        # maps to a block index with (x_blocks, y_blocks) via
+        # _block_index, so the detector can test membership without
+        # the raw scan.
+        "lived_blocks": sorted(lived_blocks),
+        "x_blocks": xb,
+        "y_blocks": yb,
         "derived_at_tick": _tick(state),
         "surface_z": surface_z,
         "region_count": len(areas),

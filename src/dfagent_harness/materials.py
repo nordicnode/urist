@@ -180,6 +180,34 @@ _SLAB_1 = {
               "— 1 stone each)",
 }
 
+#: 1 ore boulder — one smelt at the smelter. The ore is
+#: token-specific (GALENA, NATIVE_GOLD, ...), so no single
+#: stocks headline can count it: "ore_boulders" is NOT a
+#: stocks-section key, and stock_count returns None for it, so
+#: the generic check skips this row as unknown (the SLAB
+#: precedent above) and checks the fuel exactly. The per-token
+#: ore check lives in the smelt task (industries.ore_on_hand),
+#: not here — and the direct queue_job path is disproved anyway,
+#: so this row documents the need for the drift test and the
+#: catalog, never gates a real queue.
+_ORE_BOULDER_1 = {
+    "stock": "ore_boulders",
+    "per_job": 1,
+    "label": "1 ore boulder",
+    "gather": "mine ore (a BOULDER row for the named ore in "
+              "stocks) — the smelt names its ore, never a bare "
+              "smelt",
+}
+
+#: 1 fuel bar (charcoal or coke) — one smelt at the smelter.
+_FUEL_1 = {
+    "stock": "fuel_units",
+    "per_job": 1,
+    "label": "1 fuel",
+    "gather": "make charcoal at the wood furnace first "
+              "(1 wood each)",
+}
+
 JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     "brew": [_PLANT_1, _STACK_1, _BARREL_1],
     # brew_fruit brews PLANT_GROWTH, whose drink stock is not split
@@ -193,6 +221,10 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     # fruit units).
     "brew_fruit": [_PLANT_1, _STACK_1, _BARREL_1],
     "cook": [_RAW_FOOD_STACKS_1],
+    # Smelt (live 2026-12-04, job #1271): 1 native-gold boulder
+    # + 1 charcoal -> 4 gold bars. One boulder + one fuel per
+    # smelt; the ore row is token-specific (see _ORE_BOULDER_1).
+    "smelt_ore": [_ORE_BOULDER_1, _FUEL_1],
     "make_bed": [_WOOD_1],
     "make_table": [_WOOD_1],
     "make_chair": [_WOOD_1],

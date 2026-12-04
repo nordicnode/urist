@@ -450,6 +450,35 @@ def _item_stacks(state: dict[str, Any], item_type: str) -> int | None:
     return 0
 
 
+def _bar_units(state: dict[str, Any], product: str) -> int | None:
+    """Units of BAR|INORGANIC:<product> from the stocks section's
+    by_material, or None when the section is missing.
+
+    The twin of :func:`_item_units` for bars: by_material rows
+    are {type, material, units} (stocks.lua), and a bar reads as
+    BAR|INORGANIC:GOLD — never BAR|METAL:GOLD. An absent row
+    reads as 0 bars (the section is present and lists every
+    material it saw), while a missing stocks section reads as
+    None (unverifiable). This module inlines its tables (no
+    harness imports), so the product token comes from kwargs —
+    never from an ore->metal table here.
+    """
+    section = _section(state, "stocks")
+    if section is None:
+        return None
+    entries = section.get("by_material")
+    if not isinstance(entries, list):
+        return None
+    want = "INORGANIC:" + str(product or "").upper()
+    for entry in entries:
+        if (isinstance(entry, dict) and entry.get("type") == "BAR"
+                and entry.get("material") == want):
+            units = entry.get("units")
+            if isinstance(units, int) and not isinstance(units, bool):
+                return units
+    return 0
+
+
 def _pending_manager_order_amount(state: dict[str, Any],
                                   job_type_name: str,
                                   order_id: Any = None) -> int | None:
@@ -1676,6 +1705,11 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
                     ("brewable_stacks", 1, "brewable stacks"),
                     ("empty_barrels", 1, "empty barrels")),),
     "cook": ((("raw_food_stacks", 1, "raw food stacks"),),),
+    # Smelt (live 2026-12-04, job #1271): 1 ore boulder + 1
+    # fuel per smelt (see materials.JOB_MATERIALS — the ore row
+    # is token-specific and unresolvable by a generic check).
+    "smelt_ore": ((("ore_boulders", 1, "ore boulders"),
+                   ("fuel_units", 1, "fuel")),),
     "make_bed": ((("wood_units", 1, "wood"),),),
     "make_table": ((("wood_units", 1, "wood"),),),
     "make_chair": ((("wood_units", 1, "wood"),),),
@@ -2134,6 +2168,106 @@ def _check_task_cook(kwargs: dict[str, Any],
         f"FOOD stacks went {food_before} -> {food_after} and no "
         f"cook job is queued and no PrepareMeal manager order "
         f"is pending")
+
+
+def _check_task_smelt_ore(kwargs: dict[str, Any],
+                          before: dict[str, Any],
+                          after: dict[str, Any]) -> Verdict:
+    # The product is the proof — BAR units of the named metal.
+    # Live 2026-12-04 (scratch fort, job #1271 dumped — see
+    # docs/ADVANCED_MECHANICS.md §9): 1 native-gold boulder +
+    # 1 charcoal -> 4 gold bars, "Smelt native gold Ore (1) has
+    # been completed". One boulder yields FOUR bars, so
+    # completion is BAR|INORGANIC:<product> units up by 4 *
+    # count. Still in flight is a queued SmeltOre carrying two
+    # job_items (the manager-created job carries [BOULDER ore] +
+    # [BAR fuel]) or a pending SmeltOre manager order (its
+    # amount_left has not run out yet). A queued smelt with
+    # fewer than 2 job_items still fails: a direct SmeltOre
+    # with no items runs its timer and vanishes producing
+    # nothing (r2-20), and a one-item smelt is not the working
+    # shape either. ``product`` is REQUIRED in kwargs (a
+    # ValueError when missing, per the module's malformed-input
+    # rule): without the metal named no bar row can be read,
+    # and this module never guesses a product from the ore.
+    count = _optional_int(kwargs, "count", 1)
+    product = kwargs.get("product")
+    if not isinstance(product, str) or not product:
+        raise ValueError(
+            "task:smelt_ore needs 'product' in kwargs (the bar "
+            "the ore yields, e.g. 'GOLD') — without it no bar "
+            "row can be read")
+    bars_before = _bar_units(before, product)
+    bars_after = _bar_units(after, product)
+    if bars_before is None or bars_after is None:
+        return _cannot("one of the states has no stocks section")
+    if bars_after - bars_before >= count * 4:
+        return _pass(
+            f"smelt completed: {count} smelt(s) produced "
+            f"{bars_after - bars_before} {product} bar(s) "
+            f"(BAR {bars_before} -> {bars_after})")
+    # Still in flight: a queued SmeltOre carrying 2 job_items
+    # (a manager-created job carries exactly two and smelts)
+    # or a pending SmeltOre manager order (its amount_left has
+    # not run out yet). The order check comes before the bare-job
+    # fail: a pending order is real work in progress even if a
+    # separate bare direct job is also queued. When kwargs names
+    # order_id (the daemon's task:smelt_ore path), only that
+    # order counts — a stale pending order from an earlier
+    # timed-out task must not pass this one (see
+    # _pending_manager_order_amount).
+    if _task_job_present(after, 90, None):
+        items = _task_job_item_count(after, 90, None)
+        if items is not None and items >= 2:
+            return _pass(
+                f"smelt job queued carrying {items} item(s) "
+                f"({product} bars {bars_before} -> {bars_after}, "
+                f"no bar landed yet — the job is still running)")
+    pending = _pending_manager_order_amount(
+        after, "SmeltOre", kwargs.get("order_id"))
+    if pending is not None and pending > 0:
+        scoped = (f"manager order #{kwargs['order_id']} "
+                  if kwargs.get("order_id") is not None
+                  else "manager order ")
+        return _pass(
+            f"{scoped}for SmeltOre pending "
+            f"({pending} smelt(s) left; {product} bars "
+            f"{bars_before} -> {bars_after}, no bar landed yet "
+            f"— the order is still being worked)")
+    if _task_job_present(after, 90, None):
+        items = _task_job_item_count(after, 90, None)
+        if items is None:
+            return _cannot(
+                "the queued smelt job carries no job-item count in "
+                "this state — a bare smelt (0 items) produces "
+                "nothing and cannot be told from a real one")
+        return _fail(
+            f"smelt job queued with fewer than 2 job_items "
+            f"({items}): the working SmeltOre job carries an ore "
+            f"boulder and a fuel bar, so this is not a smelt in "
+            "progress")
+    return _fail(
+        f"expected {count * 4} {product} bar(s) after smelting, "
+        f"but BAR went {bars_before} -> {bars_after} and no "
+        f"smelt job is queued and no SmeltOre manager order "
+        f"is pending")
+
+
+def _check_ensure_manager_office(kwargs: dict[str, Any],
+                                 before: dict[str, Any],
+                                 after: dict[str, Any]) -> Verdict:
+    # The office lives in the rooms read (rooms.lua), not in any
+    # observe section — the buildings section carries no is_room
+    # / owner_id — so no observe state can show it. The action
+    # verifies itself by a rooms re-read before returning ok;
+    # this check stays unverifiable rather than claiming an
+    # office from a state that cannot show one. The registry
+    # entry exists so the coverage test knows the gap is
+    # deliberate, not an oversight.
+    return _cannot(
+        "the manager's office is not visible in an observe state "
+        "(rooms.lua is not an observe section); the action "
+        "verifies it by a rooms re-read instead")
 
 
 def _check_task_make_bed(kwargs: dict[str, Any],
@@ -2644,6 +2778,7 @@ _CHECKS: dict[str, Any] = {
     "lock_door": _check_lock_door,
     "unlock_door": _check_unlock_door,
     "build_furniture": _check_build_furniture,
+    "ensure_manager_office": _check_ensure_manager_office,
     "deconstruct_building": _check_deconstruct_building,
     "create_stockpile": _check_create_stockpile,
     "create_zone": _check_create_zone,
@@ -2651,6 +2786,7 @@ _CHECKS: dict[str, Any] = {
     "set_civilian_alert": _check_set_civilian_alert,
     "task:brew": _check_task_brew,
     "task:cook": _check_task_cook,
+    "task:smelt_ore": _check_task_smelt_ore,
     "task:make_bed": _check_task_make_bed,
     "task:make_barrel": _check_task_make_barrel,
     "task:make_slab": _check_task_make_slab,

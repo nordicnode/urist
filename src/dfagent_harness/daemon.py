@@ -718,6 +718,29 @@ TASK_DEFS: dict[str, dict[str, Any]] = {
     "cook": {"action": "manager_order_create", "job": "cook",
              "job_type": "PrepareMeal",
              "need": "kitchen", "wait_job": "PrepareMeal"},
+    # Smelter. Smelt routes through a MATERIAL-SPECIFIC manager
+    # order (SmeltOre), not queue_job: four direct SmeltOre
+    # shapes consumed ore + fuel and produced no bar (r2-20),
+    # and a BARE order (no ore named) dispatches as "Smelt
+    # unknown material Ore", completes vacuously, and eats 1
+    # fuel + 1 arbitrary boulder with no bar. The working job
+    # (live 2026-12-04, scratch fort, job #1271 dumped — see
+    # docs/ADVANCED_MECHANICS.md §9) is manager-created with
+    # mat_type 0 / mat_index the ore's 0-based raws.inorganics
+    # index, job_items [BOULDER 0/<ore> x1] + [BAR 7 (COAL) x1],
+    # and yields FOUR bars per boulder (gold proven: 1 boulder +
+    # 1 charcoal -> 4 gold bars). The route needs an appointed
+    # manager WITH an office (orders sit unvalidated without an
+    # office on forts with 20+ dwarves — the task ensures the
+    # office at runtime), a smelter, ore on hand, and fuel.
+    # "job" stays the JOB_SPECS key for the shared family/material
+    # accounting; "job_type" is the manager-order job type the
+    # branch creates. The task's kwargs carry "ore_token" (the
+    # ore to smelt) and "product" (the bar it yields, for the
+    # postcondition) — both required, both named, never guessed.
+    "smelt_ore": {"action": "manager_order_create", "job": "smelt_ore",
+                  "job_type": "SmeltOre",
+                  "need": "smelter", "wait_job": "SmeltOre"},
     "make_bed": {"action": "queue_job", "job": "make_bed",
                  "need": "carpenter", "wait_job": "CustomReaction"},
     "make_barrel": {"action": "queue_job", "job": "make_barrel",
@@ -1173,6 +1196,69 @@ def _pending_prepare_meal_orders(state: dict[str, Any]) -> int:
         if isinstance(left, int) and not isinstance(left, bool):
             total += left
     return total
+
+
+def _bar_units(state: dict[str, Any], product: str) -> Optional[int]:
+    """Units of BAR|INORGANIC:<product> in a collected state, or
+    None when the stocks section is missing. The smelt task's
+    counter: one ore boulder smelts to four bars (live
+    2026-12-04: 1 native-gold boulder + 1 charcoal -> 4 gold
+    bars), so this is the number that moves when smelting works.
+    by_material rows are {type, material, units}; a missing row
+    reads 0 (no bars of that metal on hand), a missing section
+    reads None (unknown, not zero)."""
+    section = state.get("stocks") if isinstance(state, dict) else None
+    if not isinstance(section, dict):
+        return None
+    entries = section.get("by_material")
+    if not isinstance(entries, list):
+        return None
+    want = "INORGANIC:" + str(product or "").upper()
+    for entry in entries:
+        if (isinstance(entry, dict) and entry.get("type") == "BAR"
+                and entry.get("material") == want):
+            units = entry.get("units")
+            if isinstance(units, int) and not isinstance(units, bool):
+                return units
+    return 0
+
+
+def _pending_smelt_orders(state: dict[str, Any]) -> int:
+    """amount_left on pending SmeltOre manager orders (0 when
+    the jobs section is missing — the caller treats a missing
+    section as no hold, never as a shortage)."""
+    jobs = state.get("jobs") if isinstance(state, dict) else None
+    if not isinstance(jobs, dict):
+        return 0
+    total = 0
+    for order in jobs.get("manager_orders") or []:
+        if not isinstance(order, dict):
+            continue
+        name = order.get("job_type_name")
+        if not isinstance(name, str) or name.lower() != "smeltore":
+            continue
+        left = order.get("amount_left")
+        if isinstance(left, int) and not isinstance(left, bool):
+            total += left
+    return total
+
+
+def _task_fail(name: str, started: float, msg: str,
+               fix: Optional[str] = None,
+               evidence: Optional[dict[str, Any]] = None,
+               took_ms: Optional[int] = None) -> dict[str, Any]:
+    """The standard single-task failure dict (``task:<name>``,
+    ok False, reason == detail == msg, optional fix and
+    evidence). The manager-order task paths (cook, smelt) share
+    it instead of rebuilding the dict at every fail-fast."""
+    out: dict[str, Any] = {
+        "ok": False, "action": f"task:{name}",
+        "reason": msg, "detail": msg, "evidence": evidence,
+        "took_ms": took_ms if took_ms is not None else round(
+            (time.monotonic() - started) * 1000)}
+    if fix:
+        out["fix"] = fix
+    return out
 
 
 def _fort_centre(areas: dict[str, Any]) -> Optional[tuple[int, int]]:
@@ -10223,6 +10309,199 @@ class Daemon:
                 "evidence": {"order_id": order_id},
                 "took_ms": took_ms}
 
+    def _run_smelt_task(self, name: str, state: dict[str, Any],
+                        started: float, wait: float, count: int,
+                        kwargs: dict[str, Any]) -> dict[str, Any]:
+        """The manager-order smelt path for task:smelt_ore.
+
+        Creates a MATERIAL-SPECIFIC SmeltOre manager order
+        (amount ``count``, ore named by ``ore_token``) and waits —
+        bounded, burst pattern — for the bars to land. One ore
+        boulder burns one fuel and yields FOUR bars of its metal
+        (live 2026-12-04, scratch fort: 1 native-gold boulder +
+        1 charcoal -> 4 gold bars, "Smelt native gold Ore (1)
+        has been completed"), so the material check is 1 boulder
+        + 1 fuel per smelt, counting boulders/fuel already held by
+        queued SmeltOre jobs and pending SmeltOre orders. The
+        order is only worked with an appointed manager WITH an
+        office — the dispatch branch fail-fasts on no manager,
+        and this task ensures the office (ensure_manager_office)
+        before creating the order, because an order with no
+        office sits unvalidated on forts with 20+ dwarves (live
+        2026-12-04: SmeltOre + MakeCharcoal orders sat 13+ game
+        days until the office was assigned, then dispatched
+        within ~30 s). ``ore_token`` and ``product`` are both
+        required kwargs, and the product is cross-checked against
+        industries.smelt_product — a mismatch fails before any
+        ore is burned, because the wrong product name would make
+        the postcondition unprovable.
+
+        The wait ends when the bars are in stock or the order is
+        done (gone, or amount_left 0). Bars smelted and then
+        consumed before the final read still count: the wait
+        records the peak BAR units it observed, and the peak
+        overrides a postcondition fail that only says the bars
+        are gone now (the cook shape). A cancellation (reports
+        naming Smelt after the task started) fails, like the
+        generic path.
+        """
+        from . import materials as _materials_mod
+        from .actions import _wait_for_paused
+        from .industries import (fuel_have_need as _ind_fuel,
+                                 ore_on_hand as _ind_ore,
+                                 smelt_product as _ind_smelt)
+
+        ore_token = kwargs.get("ore_token")
+        product = kwargs.get("product")
+        if not isinstance(ore_token, str) or not ore_token:
+            msg = ("cannot smelt: ore_token is required — a "
+                   "SmeltOre order with no ore named dispatches as "
+                   "\"Smelt unknown material Ore\" and produces no "
+                   "bar (live 2026-12-04)")
+            return {**_task_fail(name, started, msg)}
+        if not isinstance(product, str) or not product:
+            msg = ("cannot smelt: product is required — the "
+                   "postcondition needs the bar the ore yields "
+                   f"({ore_token}) to verify against")
+            return {**_task_fail(name, started, msg)}
+        expected = _ind_smelt(ore_token)
+        if expected is None or expected.get("product") != product:
+            msg = (f"cannot smelt: {ore_token} does not smelt to "
+                   f"{product} "
+                   f"({expected.get('product') if expected else 'no known product'}) — refusing to burn ore on a "
+                   f"mismatched product")
+            return {**_task_fail(name, started, msg)}
+        stocks = state.get("stocks") or {}
+        ore = _ind_ore(stocks)
+        have_ore = (ore.get("ore") or {}).get(ore_token)
+        if not isinstance(have_ore, int) or isinstance(have_ore, bool):
+            msg = (f"cannot smelt: {ore_token} ore unreadable "
+                   f"({ore.get('reason') or 'no BOULDER row'})")
+            return {**_task_fail(name, started, msg)}
+        jobs_list = (state.get("jobs") or {}).get("list") or []
+        fuel = _ind_fuel(stocks, jobs_list)
+        have_fuel = fuel.get("have")
+        if not isinstance(have_fuel, int) or isinstance(have_fuel, bool):
+            msg = ("cannot smelt: fuel unreadable "
+                   f"({fuel.get('reason') or 'no fuel row'})")
+            return {**_task_fail(name, started, msg)}
+        held = (_materials_mod.queued_count(
+                    state.get("jobs"), 90, None)
+                + _pending_smelt_orders(state))
+        free_ore = have_ore - held
+        free_fuel = have_fuel - held
+        if free_ore < count or free_fuel < count:
+            msg = (f"cannot smelt: need {count} {ore_token} "
+                   f"boulder(s) + {count} fuel, have {free_ore} "
+                   f"free boulder(s) of {have_ore} and {free_fuel} "
+                   f"free fuel of {have_fuel} ({held} held by "
+                   f"queued smelts)")
+            return {**_task_fail(name, started, msg,
+                                 fix=("Fix: mine more " + ore_token +
+                                      " ore or make more charcoal "
+                                      "first, then retry the smelt."))}
+        office = act(self.client, "ensure_manager_office")
+        if not office.ok:
+            msg = (f"cannot smelt: the manager has no office — "
+                   f"{office.reason}")
+            return {**_task_fail(name, started, msg,
+                                 fix=office.fix)}
+        before_bars = _bar_units(state, product)
+        if before_bars is None:
+            before_bars = 0
+        result = act(self.client, "manager_order_create",
+                     job_type="SmeltOre", amount=count,
+                     ore_token=ore_token)
+        if not result.ok:
+            return {**result.to_dict(), "action": f"task:{name}"}
+        order_id = (result.detail or {}).get("order_id")
+        peak = [before_bars]
+
+        def _order_done() -> bool:
+            cur = observe.collect(self.client,
+                                  sections=("jobs", "stocks"))
+            bars = _bar_units(cur, product)
+            if bars is not None:
+                peak[0] = max(peak[0], bars)
+                if bars >= before_bars + count * 4:
+                    return True
+            orders = (cur.get("jobs") or {}).get("manager_orders") or []
+            mine = [o for o in orders
+                    if isinstance(o, dict)
+                    and o.get("id") == order_id]
+            if not mine:
+                return True
+            return all((o.get("amount_left") or 0) == 0 for o in mine)
+
+        finished = _wait_for_paused(self.client, _order_done, wait)
+        took_ms = round((time.monotonic() - started) * 1000)
+        if not finished:
+            msg = (f"manager order #{order_id} for SmeltOre "
+                   f"x{count} ({ore_token}) did not finish within "
+                   f"{wait}s ({product} bars {before_bars} -> "
+                   f"{peak[0]}, order still pending)")
+            return {**_task_fail(name, started, msg,
+                                 evidence={"order_id": order_id},
+                                 took_ms=took_ms)}
+        try:
+            cur = observe.collect(self.client, sections=("reports",))
+            reports = (cur.get("reports") or {}).get("reports") or []
+            start_tick = (state.get("status") or {}).get("year_tick")
+            for rep in reports:
+                text = str(rep.get("text") or "")
+                lowered = text.lower()
+                if "cancel" not in lowered:
+                    continue
+                if "smelt" not in lowered:
+                    continue
+                if start_tick is not None and rep.get("time") is not None \
+                        and rep["time"] <= start_tick:
+                    continue
+                msg = (f"the SmeltOre order was cancelled: {text}")
+                return {**_task_fail(name, started, msg,
+                                     evidence={"order_id": order_id},
+                                     took_ms=took_ms)}
+        except Exception:  # noqa: BLE001 - a failed report read must
+            # not turn completed smelts into a failure; the order
+            # finished, so report it as completed.
+            pass
+        verdict = self._verify_task_postcondition(
+            f"task:{name}",
+            {"count": count, "order_id": order_id, **kwargs}, state)
+        if verdict is not None and verdict.outcome == "fail":
+            if peak[0] >= before_bars + count * 4:
+                # The bars landed (the wait saw them) and were
+                # consumed before the final read: the smelt
+                # happened, the postcondition only says the bars
+                # are gone now. Pass, naming both facts.
+                return {"ok": True, "action": f"task:{name}",
+                        "reason": (
+                            f"smelt x{count} {ore_token} completed "
+                            f"via manager order #{order_id} "
+                            f"({product} bars peaked at {peak[0]} "
+                            f"during the run, then consumed before "
+                            f"the final read)"),
+                        "detail": (
+                            f"smelt x{count} {ore_token} completed "
+                            f"via manager order #{order_id}"),
+                        "evidence": {"order_id": order_id},
+                        "took_ms": took_ms}
+            msg = (f"task {name} reported success but the effect "
+                   f"is absent: {verdict.reason}")
+            self.journal.log_event("postcondition_failed", msg)
+            return {**_task_fail(name, started, msg,
+                                 evidence={"order_id": order_id},
+                                 took_ms=took_ms)}
+        return {"ok": True, "action": f"task:{name}",
+                "reason": (f"smelt x{count} {ore_token} completed "
+                           f"via manager order #{order_id} "
+                           f"({product} bars {before_bars} -> "
+                           f"{peak[0]})"),
+                "detail": (f"smelt x{count} {ore_token} completed "
+                           f"via manager order #{order_id}"),
+                "evidence": {"order_id": order_id},
+                "took_ms": took_ms}
+
     def _run_single_task(self, name: str, spec: dict[str, Any],
                          started: float, wait: float, count: int,
                          kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -10371,7 +10650,12 @@ class Daemon:
                    "carpenter": "Carpenters",
                    "mason": "Masons", "mechanic": "Mechanics",
                    "loom": "Loom", "clothier": "Clothiers",
-                   "woodfurnace": "WoodFurnace"}[need]
+                   "woodfurnace": "WoodFurnace",
+                   # Smelter is a Furnace, not a Workshop —
+                   # _find_workshop matches both (R2-20), so the
+                   # smelt task's need lookup finds it here and
+                   # the smelt branch below runs after it.
+                   "smelter": "Smelter"}[need]
         workshop = _find_workshop(state, subtype)
         if workshop is None:
             return {"ok": False, "action": f"task:{name}",
@@ -10451,6 +10735,35 @@ class Daemon:
                                          * 1000)}
             return self._run_cook_task(name, state, started,
                                        wait, count, kwargs)
+        if name == "smelt_ore":
+            # Manager-order smelt (live 2026-12-04): create a
+            # material-specific SmeltOre order and wait for the
+            # bars to land. The order is only worked with an
+            # appointed manager, so a missing manager fails fast
+            # here instead of creating an order that sits
+            # unvalidated forever — the planner appoints one
+            # (ui:appoint_noble) on the same tick it holds the
+            # smelt. The office is ensured inside the task
+            # (ensure_manager_office): on forts with 20+ dwarves
+            # an order with no office sits unvalidated too.
+            manager = self._manager_present()
+            if manager is False:
+                msg = ("cannot smelt: no manager appointed — "
+                       "manager orders are never worked without "
+                       "one (verified live); appoint a manager "
+                       "first (ui:appoint_noble)")
+                return {**_task_fail(name, started, msg,
+                                     fix="Fix: appoint a manager "
+                                     "(ui:appoint_noble), then retry "
+                                     "the smelt.")}
+            if manager is None:
+                msg = ("cannot smelt: could not determine whether "
+                       "a manager is appointed (nobles probe "
+                       "failed) — refusing to create a manager "
+                       "order blind")
+                return {**_task_fail(name, started, msg)}
+            return self._run_smelt_task(name, state, started,
+                                        wait, count, kwargs)
         job_name = spec["job"]
         result = act(self.client, "queue_job",
                      building_id=workshop["id"], job=job_name, count=count)

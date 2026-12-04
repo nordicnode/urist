@@ -1783,6 +1783,155 @@ class TestTasks(unittest.TestCase):
         out = verify("task:cook", {}, before, after)
         self.assertEqual(out.outcome, UNVERIFIABLE)
 
+    def _bars(self, units):
+        return {"by_material": [{"type": "BAR",
+                                 "material": "INORGANIC:GOLD",
+                                 "units": units}]}
+
+    def test_smelt_bars_in_stock_pass(self):
+        # Live 2026-12-04 (job #1271): 1 native-gold boulder +
+        # 1 charcoal -> 4 gold bars. Completion is BAR units up
+        # by 4 per smelt.
+        before = _state(stocks=self._bars(0), jobs=[])
+        after = _state(stocks=self._bars(4), jobs=[])
+        out = verify("task:smelt_ore",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_smelt_two_smelts_pass(self):
+        before = _state(stocks=self._bars(0), jobs=[])
+        after = _state(stocks=self._bars(8), jobs=[])
+        out = verify("task:smelt_ore",
+                     {"count": 2, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_smelt_partial_bars_fail(self):
+        # 2 bars is not a smelt: one boulder yields four.
+        before = _state(stocks=self._bars(0), jobs=[])
+        after = _state(stocks=self._bars(2), jobs=[])
+        out = verify("task:smelt_ore",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("4 GOLD bar", out.reason)
+
+    def test_smelt_no_change_fails(self):
+        before = _state(stocks=self._bars(0), jobs=[])
+        after = _state(stocks=self._bars(0), jobs=[])
+        out = verify("task:smelt_ore",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_smelt_order_pending_passes(self):
+        # A pending SmeltOre manager order is a smelt in
+        # progress: the bars have not landed yet, but the order
+        # is being worked.
+        before = _state(stocks=self._bars(0), jobs=[])
+        after = _state(stocks=self._bars(0),
+                       manager_orders=[_order(
+                           "SmeltOre", 1, 2, id=3)])
+        out = verify("task:smelt_ore",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_smelt_stale_pending_order_does_not_pass(self):
+        # The cook gate fix-up, same shape: a timed-out
+        # task:smelt_ore leaves its order pending, and a stale
+        # pending order from the earlier task must not pass
+        # this one when no bar landed.
+        before = _state(stocks=self._bars(0), jobs=[])
+        after = _state(stocks=self._bars(0),
+                       manager_orders=[_order(
+                           "SmeltOre", 1, 2, id=3)])
+        out = verify("task:smelt_ore",
+                     {"count": 1, "product": "GOLD", "order_id": 9},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("BAR went 0 -> 0", out.reason)
+
+    def test_smelt_own_pending_order_passes(self):
+        before = _state(stocks=self._bars(0), jobs=[])
+        after = _state(stocks=self._bars(0),
+                       manager_orders=[_order(
+                           "SmeltOre", 1, 2, id=3)])
+        out = verify("task:smelt_ore",
+                     {"count": 1, "product": "GOLD", "order_id": 3},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+        self.assertIn("#3", out.reason)
+
+    def test_smelt_queued_with_two_items_passes(self):
+        # A queued smelt carrying two items is work in progress:
+        # the manager-created job carries [BOULDER ore] + [BAR
+        # fuel] (job #1271, live 2026-12-04).
+        before = _state(stocks=self._bars(0), jobs=[])
+        after = _state(stocks=self._bars(0),
+                       jobs=[_job(1271, type="SmeltOre",
+                                  job_type=90, job_item_count=2)])
+        out = verify("task:smelt_ore",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_smelt_queued_with_one_item_fails(self):
+        # One item is not the working shape: the live job
+        # carries an ore boulder AND a fuel bar.
+        before = _state(stocks=self._bars(0), jobs=[])
+        after = _state(stocks=self._bars(0),
+                       jobs=[_job(1271, type="SmeltOre",
+                                  job_type=90, job_item_count=1)])
+        out = verify("task:smelt_ore",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("fewer than 2", out.reason)
+
+    def test_smelt_bare_queued_fails(self):
+        # A bare SmeltOre (0 job_items) runs its timer and
+        # vanishes producing nothing (r2-20) — a failure, not
+        # a pass.
+        before = _state(stocks=self._bars(0), jobs=[])
+        after = _state(stocks=self._bars(0),
+                       jobs=[_job(1271, type="SmeltOre",
+                                  job_type=90, job_item_count=0)])
+        out = verify("task:smelt_ore",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_smelt_queued_without_count_is_unverifiable(self):
+        # A collect predating job_item_count cannot tell a bare
+        # smelt from a real one: unverifiable, never a pass.
+        before = _state(stocks=self._bars(0), jobs=[])
+        after = _state(stocks=self._bars(0),
+                       jobs=[_job(1271, type="SmeltOre",
+                                  job_type=90)])
+        out = verify("task:smelt_ore",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_smelt_no_stocks_section_is_unverifiable(self):
+        # Without the stocks section there is no bar count to
+        # compare: unverifiable, never a pass or a fail.
+        before = _state(jobs=[])
+        after = _state(jobs=[])
+        out = verify("task:smelt_ore",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_smelt_missing_product_raises(self):
+        # Without the metal named no bar row can be read, and
+        # this module never guesses a product from the ore.
+        before = _state(stocks=self._bars(0), jobs=[])
+        after = _state(stocks=self._bars(4), jobs=[])
+        with self.assertRaises(ValueError):
+            verify("task:smelt_ore", {"count": 1}, before, after)
+
+    def test_ensure_manager_office_is_unverifiable(self):
+        # Deliberate: the office lives in the rooms read, not in
+        # any observe section, so no observe state can show it.
+        # The action verifies itself by a rooms re-read; this
+        # check never claims an office it cannot see.
+        out = verify("ensure_manager_office", {}, _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+        self.assertIn("not visible", out.reason)
+
     def test_make_slab_product_passes(self):
         before = _state(items=[{"type": "SLAB", "units": 0}],
                         jobs=[])
@@ -2055,6 +2204,7 @@ class TestCoverage(unittest.TestCase):
         "lock_door": {"building_id": 41},
         "unlock_door": {"building_id": 41},
         "build_furniture": {"kind": "Bed", "pos": [100, 100, 175]},
+        "ensure_manager_office": {},
         "deconstruct_building": {"building_id": 8},
         "create_stockpile": {"category": "food",
                              "pos": [98, 98, 175]},
@@ -2065,6 +2215,8 @@ class TestCoverage(unittest.TestCase):
         "set_civilian_alert": {"burrow_name": "Shelter"},
         "task:brew": {},
         "task:cook": {},
+        "task:smelt_ore": {"ore_token": "NATIVE_GOLD",
+                           "product": "GOLD"},
         "task:make_bed": {},
         "task:make_barrel": {},
         "task:make_slab": {},

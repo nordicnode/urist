@@ -163,6 +163,14 @@ NOTES: dict[str, dict[str, Any]] = {
                         "MakeBucket, PrepareMeal. NOT a JOB_SPECS "
                         "key — brew, make_bed, cook are queue_job "
                         "names, not manager-order job types.",
+            "ore_token": "The ore to smelt, for job_type "
+                         "SmeltOre only (e.g. NATIVE_GOLD, GALENA) "
+                         "— resolved live to the ore's index. A "
+                         "SmeltOre order MUST name its ore.",
+            "mat_type": "SmeltOre only: 0 (inorganic). Prefer "
+                        "ore_token.",
+            "mat_index": "SmeltOre only: the ore's 0-based "
+                         "raws.inorganics index. Prefer ore_token.",
         },
         "constraints": [
             "Manager orders NEVER work without a manager noble "
@@ -191,6 +199,14 @@ NOTES: dict[str, dict[str, Any]] = {
             "food_stacks do NOT rise when cooking (a meal "
             "replaces one raw stack 1-for-1), so they cannot "
             "verify a cook.",
+            "Smelting is the second exception (live 2026-12-04, "
+            "job #1271): a direct SmeltOre job produces nothing, "
+            "and a BARE SmeltOre order smelts \"unknown material\" "
+            "and eats 1 fuel + 1 boulder with no bar. Smelt ONLY "
+            "with job_type SmeltOre AND ore_token — 1 boulder + "
+            "1 fuel yields 4 bars. The manager also needs an "
+            "office (ensure_manager_office) or the order sits "
+            "unvalidated on 20+ dwarf forts.",
             "An order consumes the same materials as the queue_job "
             "of the same job (1 wood per carpenter item; 1 brewable "
             "plant + 1 empty barrel per brew) — order only what "
@@ -198,6 +214,15 @@ NOTES: dict[str, dict[str, Any]] = {
             "cancelled.",
         ],
         "example": {"job_type": "MakeBarrel", "amount": 1},
+    },
+    "ensure_manager_office": {
+        "constraints": [
+            "With 20+ dwarves the manager must go to his office "
+            "to validate each order — without one the orders sit "
+            "unvalidated indefinitely (live 2026-12-04). One "
+            "chair suffices. Needs a manager appointed first.",
+        ],
+        "example": {},
     },
     "manager_order_remove": {
         "params": {
@@ -857,6 +882,16 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
         "needs": ("a Kitchen workshop; an appointed manager "
                   "(manager orders are never worked without "
                   "one); 1 raw food stack per meal"),
+    },
+    "smelt_ore": {
+        "about": ("Smelt ore at a Smelter: create a "
+                  "material-specific SmeltOre manager order naming "
+                  "the ore, wait for the bars to land (1 boulder + "
+                  "1 fuel yields 4 bars)."),
+        "needs": ("a Smelter furnace; an appointed manager WITH "
+                  "an office (orders sit unvalidated without one "
+                  "on 20+ dwarf forts); 1 ore boulder + 1 fuel "
+                  "per smelt"),
     },
     "make_bed": {
         "about": ("Make a bed at a Carpenter's workshop."),

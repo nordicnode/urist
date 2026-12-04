@@ -231,8 +231,8 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
 
     def test_compact_catalog_size_measured(self):
         text, _omitted = compact_catalog_text()
-        # 30 actions / 22 tasks at the time of writing; the cap
-        # is 41000 (re-measured 2026-12-04: R2-19 added 7
+        # 31 actions / 23 tasks at the time of writing; the cap
+        # is 43200 (re-measured 2026-12-04: R2-19 added 7
         # clothing tasks + 3 milling-furniture tasks; R2-20
         # added make_charcoal + make_ash and trimmed the catalog
         # prose + task notes to stay under it; gate re-measured
@@ -241,10 +241,15 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # the generic "find the workshop, queue the job, wait"
         # tails from the task abouts, landing at 40439;
         # drain-flood-action re-measured on the rebased tree at
-        # 40631, omitted []). If the
+        # 40631, omitted []; the smelt-ore track added
+        # ensure_manager_office + task:smelt_ore and the SmeltOre
+        # manager-order notes, landing at 42411 after tightening
+        # its own prose — the cap was re-measured to 43200
+        # rather than trimming teaching content the model needs
+        # to smelt at all). If the
         # catalog grows past the cap this fails and the cap
         # choice must be re-measured, not silently kept.
-        self.assertLess(len(text), 41000)
+        self.assertLess(len(text), 43200)
         self.assertGreater(len(text), 20000)
 
 
@@ -566,21 +571,24 @@ class TestLiveCatalogScoping(unittest.TestCase):
     def test_live_catalog_size_measured(self):
         text, _omitted = compact_catalog_text(
             include_tasks=False, include_query_routes=False)
-        # 35,038 chars measured on the merged tree (2026-12-04
-        # gate: R2-19 + cook + flood notes), against the 36000
-        # pin: stripping tasks + query routes bought headroom
-        # over the driver catalog.
-        self.assertLess(len(text), 36000)
+        # 36,772 chars measured on the merged tree (2026-12-04
+        # gate: R2-19 + cook + flood notes, then the smelt-ore
+        # track's ensure_manager_office action + SmeltOre
+        # manager-order notes), against the 37500 pin: stripping
+        # tasks + query routes bought headroom over the driver
+        # catalog.
+        self.assertLess(len(text), 37500)
         self.assertGreater(len(text), 20000)
 
     def test_driver_catalog_unchanged(self):
         text, omitted = compact_catalog_text()
         payload = json.loads(text)
         self.assertIn("tasks", payload)
-        # 22 tasks measured on the merged tree (2026-12-04 gate:
+        # 23 tasks measured on the merged tree (2026-12-04 gate:
         # 19 clothing-base tasks + drain_flood from R2-14 +
-        # make_charcoal + make_ash from R2-20).
-        self.assertEqual(len(payload["tasks"]), 22)
+        # make_charcoal + make_ash from R2-20 + smelt_ore from
+        # the smelt-ore track).
+        self.assertEqual(len(payload["tasks"]), 23)
         self.assertIn("query_routes", payload)
         self.assertEqual(len(payload["query_routes"]), 1)
         self.assertIn("task:brew",

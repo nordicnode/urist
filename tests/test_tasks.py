@@ -61,6 +61,21 @@ class TestTaskDefsOffline(unittest.TestCase):
         self.assertEqual(spec["action"], "manager_order_create")
         self.assertEqual(spec["job_type"], "PrepareMeal")
 
+    def test_smelt_ore_needs_a_smelter(self):
+        self.assertEqual(daemon_mod.TASK_DEFS["smelt_ore"]["need"],
+                         "smelter")
+        self.assertEqual(daemon_mod.TASK_DEFS["smelt_ore"]["wait_job"],
+                         "SmeltOre")
+
+    def test_smelt_routes_through_a_manager_order(self):
+        # Live 2026-12-04 (job #1271): four direct SmeltOre
+        # shapes consumed ore+fuel and produced no bar, while a
+        # material-specific SmeltOre manager order smelted 1
+        # native-gold boulder + 1 charcoal into 4 gold bars.
+        spec = daemon_mod.TASK_DEFS["smelt_ore"]
+        self.assertEqual(spec["action"], "manager_order_create")
+        self.assertEqual(spec["job_type"], "SmeltOre")
+
     def test_failed_task_names_its_reason(self):
         # The mock runs of 2026-11-27 drove task:brew three times
         # and the run log recorded reason "None": run_task's returns
@@ -79,6 +94,218 @@ class TestTaskDefsOffline(unittest.TestCase):
         result = daemon.run_task("brew")
         self.assertFalse(result["ok"])
         self.assertEqual(result["reason"], "daemon has no DFHack client")
+
+
+class TestSmeltTaskOffline(unittest.TestCase):
+    """The manager-order smelt task, offline (the action's own
+    preconditions are tested in test_actions.py; the live path
+    is the scratch-fort proof, job #1271). Helpers are stubbed
+    with canned replies shaped like the live probes (the farm
+    task's pattern above). The postcondition is stubbed — it is
+    tested on its own in test_postcondition.py."""
+
+    def _daemon(self):
+        daemon = daemon_mod.Daemon()
+        daemon.client = mock.Mock()
+        return daemon
+
+    def _state(self, ore=6, fuel=2, bars=0, held=0):
+        return {
+            "status": {"year": 125, "year_tick": 100800,
+                       "date": "125-04-01"},
+            "stocks": {
+                "fuel_units": fuel,
+                "fuel_by_kind": {"charcoal": fuel, "coke": 0},
+                "by_material": [
+                    {"type": "BOULDER",
+                     "material": "INORGANIC:NATIVE_GOLD",
+                     "units": ore},
+                    {"type": "BAR", "material": "INORGANIC:GOLD",
+                     "units": bars},
+                ]},
+            "jobs": {"list": ([{"id": 500, "type": "SmeltOre",
+                                 "job_type": 90}]
+                              if held else []),
+                     "manager_orders": []},
+        }
+
+    def _run(self, state, count=1, bars_after=None,
+             verdict=None, office_ok=True, reports=None,
+             order_pending=False, kwargs=None):
+        if kwargs is None:
+            kwargs = {"ore_token": "NATIVE_GOLD", "product": "GOLD"}
+        if bars_after is None:
+            bars_after = (state["stocks"]["by_material"][1]["units"]
+                          + count * 4)
+        if verdict is None:
+            verdict = Verdict("pass", "smelt completed")
+        calls = {"act": []}
+
+        def fake_act(client, action_name, **kw):
+            calls["act"].append((action_name, kw))
+            if action_name == "ensure_manager_office":
+                if not office_ok:
+                    return actions.ActionResult(
+                        ok=False, action=action_name, before={},
+                        after={}, reason="no chair on the fort",
+                        error_kind="precondition",
+                        detail={"manager_id": 1})
+                return actions.ActionResult(
+                    ok=True, action=action_name, before={},
+                    after={"description": "Meager Office"},
+                    reason="manager already has an office",
+                    detail={"manager_id": 1})
+            return actions.ActionResult(
+                ok=True, action=action_name, before={}, after={},
+                reason="manager order #3: SmeltOre x1",
+                detail={"order_id": 3})
+
+        def fake_collect(client, sections=None):
+            if sections == ("reports",):
+                return {"reports": {"reports": reports or []}}
+            orders = ([{"id": 3, "job_type": "SmeltOre",
+                        "job_type_name": "SmeltOre",
+                        "amount_left": 1, "amount_total": 1}]
+                      if order_pending else [])
+            by_material = [
+                {"type": "BOULDER",
+                 "material": "INORGANIC:NATIVE_GOLD",
+                 "units": state["stocks"]["by_material"][0]["units"]},
+                {"type": "BAR", "material": "INORGANIC:GOLD",
+                 "units": bars_after},
+            ]
+            return {"jobs": {"list": [], "manager_orders": orders},
+                    "stocks": {"by_material": by_material}}
+
+        def fake_wait(client, fn, timeout):
+            return fn()
+
+        daemon = self._daemon()
+        with mock.patch.object(daemon_mod, "act",
+                               side_effect=fake_act), \
+            mock.patch.object(daemon_mod.observe, "collect",
+                              side_effect=fake_collect), \
+            mock.patch.object(actions, "_wait_for_paused",
+                              side_effect=fake_wait), \
+            mock.patch.object(
+                daemon_mod.Daemon, "_verify_task_postcondition",
+                return_value=verdict):
+            return daemon._run_smelt_task(
+                "smelt_ore", state, 0.0, 120.0, count, kwargs), calls
+
+    def test_smelt_completes_via_manager_order(self):
+        res, calls = self._run(self._state())
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(calls["act"][0][0], "ensure_manager_office")
+        self.assertEqual(calls["act"][1][0], "manager_order_create")
+        self.assertEqual(calls["act"][1][1]["job_type"], "SmeltOre")
+        self.assertEqual(calls["act"][1][1]["amount"], 1)
+        self.assertEqual(calls["act"][1][1]["ore_token"], "NATIVE_GOLD")
+        self.assertIn("4", res["reason"])
+        self.assertEqual(res["evidence"]["order_id"], 3)
+
+    def test_smelt_short_on_ore_fails_fast(self):
+        # One boulder on hand, two smelts asked: the shortage
+        # names the free count, and nothing is ordered.
+        res, calls = self._run(self._state(ore=1), count=2)
+        self.assertFalse(res["ok"])
+        self.assertIn("need 2 NATIVE_GOLD boulder", res["reason"])
+        self.assertIn("have 1 free boulder", res["reason"])
+        self.assertEqual(calls["act"], [])
+
+    def test_smelt_no_ore_row_fails_fast(self):
+        # No boulder row at all (ore_on_hand drops 0-unit rows):
+        # the ore is unreadable, not zero — fail, do not order.
+        res, calls = self._run(self._state(ore=0))
+        self.assertFalse(res["ok"])
+        self.assertIn("ore unreadable", res["reason"])
+        self.assertEqual(calls["act"], [])
+
+    def test_smelt_short_on_fuel_fails_fast(self):
+        res, calls = self._run(self._state(fuel=0))
+        self.assertFalse(res["ok"])
+        self.assertIn("need 1 NATIVE_GOLD boulder", res["reason"])
+        self.assertEqual(calls["act"], [])
+
+    def test_smelt_held_ore_does_not_double_spend(self):
+        # One boulder on hand, one already held by a queued
+        # SmeltOre job: nothing free to smelt.
+        res, calls = self._run(self._state(ore=1, held=1))
+        self.assertFalse(res["ok"])
+        self.assertIn("have 0 free boulder", res["reason"])
+        self.assertEqual(calls["act"], [])
+
+    def test_smelt_missing_product_fails(self):
+        res, _ = self._run(self._state(),
+                           kwargs={"ore_token": "NATIVE_GOLD"})
+        self.assertFalse(res["ok"])
+        self.assertIn("product is required", res["reason"])
+
+    def test_smelt_wrong_product_fails(self):
+        res, _ = self._run(
+            self._state(),
+            kwargs={"ore_token": "NATIVE_GOLD", "product": "LEAD"})
+        self.assertFalse(res["ok"])
+        self.assertIn("does not smelt to LEAD", res["reason"])
+
+    def test_smelt_no_office_fails_before_ordering(self):
+        res, calls = self._run(self._state(), office_ok=False)
+        self.assertFalse(res["ok"])
+        self.assertIn("no office", res["reason"])
+        self.assertEqual([c[0] for c in calls["act"]],
+                         ["ensure_manager_office"])
+
+    def test_smelt_timeout_fails(self):
+        # Bars never land and the order stays pending: the wait
+        # returns False and the task fails, naming the order.
+        res, _ = self._run(self._state(), bars_after=0,
+                           order_pending=True)
+        self.assertFalse(res["ok"])
+        self.assertIn("did not finish", res["reason"])
+        self.assertEqual(res["evidence"]["order_id"], 3)
+
+    def test_smelt_cancellation_fails(self):
+        reports = [{"time": 100900,
+                    "text": "äs Oslanlumash, Miner cancels Smelt "
+                            "native gold Ore: Needs galena"}]
+        res, _ = self._run(self._state(), reports=reports)
+        self.assertFalse(res["ok"])
+        self.assertIn("cancelled", res["reason"])
+
+    def test_dispatch_fails_fast_without_manager(self):
+        # The _run_single_task branch: no manager appointed, so
+        # the task fails before any action runs — the order would
+        # sit unvalidated forever.
+        from dfagent_harness import read_safety
+        daemon = self._daemon()
+        state = self._state()
+        # The need lookup runs before the smelt branch: a smelter
+        # must stand, or the failure is "no smelter", not the
+        # manager fail-fast under test.
+        state["buildings"] = {"list": [
+            {"id": 14, "type": "Furnace", "subtype": "Smelter",
+             "construction_stage": 3}]}
+        calls = {"act": []}
+
+        def fake_act(client, action_name, **kw):
+            calls["act"].append((action_name, kw))
+            raise AssertionError("no action may run without a manager")
+
+        with mock.patch.object(daemon_mod, "act",
+                               side_effect=fake_act), \
+            mock.patch.object(daemon_mod.observe, "collect",
+                              return_value=state), \
+            mock.patch.object(read_safety, "paused_read",
+                              side_effect=lambda c, fn: fn()), \
+            mock.patch.object(daemon_mod.Daemon, "_manager_present",
+                              return_value=False):
+            res = daemon._run_single_task(
+                "smelt_ore", daemon_mod.TASK_DEFS["smelt_ore"],
+                0.0, 120.0, 1,
+                {"ore_token": "NATIVE_GOLD", "product": "GOLD"})
+        self.assertFalse(res["ok"])
+        self.assertIn("no manager appointed", res["reason"])
+        self.assertEqual(calls["act"], [])
 
 
 class TestFarmTaskOffline(unittest.TestCase):

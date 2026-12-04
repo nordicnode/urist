@@ -493,19 +493,28 @@ def meeting_area_step(summary: Any, site: Any
                       ) -> Optional[dict[str, Any]]:
     """The meeting-area step for a breaking dwarf, or None.
 
-    Fires when a sane category-0 dwarf's Socialize need is
-    deeply unmet (focus <= NEED_FOCUS_DEEP) and no meeting
-    area exists: create a 3x3 meeting_area zone at the given
-    verified site (a workshop site origin — probe-verified
-    free ground; a zone is abstract, it exists at once, no
-    construction job). DF wiki Zone: idle dwarves congregate
-    in a meeting area, social skills rise, "it makes idle
-    dwarves a little less idle". One decision; once a meeting
+    Fires when a sane category-0 OR category-1 dwarf's
+    Socialize need is deeply unmet (focus <= NEED_FOCUS_DEEP)
+    and no meeting area exists: create a 3x3 meeting_area zone
+    at the given verified site (a workshop site origin —
+    probe-verified free ground; a zone is abstract, it exists
+    at once, no construction job). DF wiki Zone: idle dwarves
+    congregate in a meeting area, social skills rise, "it makes
+    idle dwarves a little less idle". One decision; once a meeting
     area exists the rule goes silent (has_meeting_area reads
     the zone_kind the buildings collect now emits). An insane
     dwarf never fires this: he will not socialize. ``site``
     is the (x, y, z) the caller picked through
     _first_free_site — None or malformed means no step.
+
+    Category 1 is the early band: S2 live, Fikod Mistêmseng
+    was highly stressed (category 1) from the 2nd of Hematite
+    and only tipped into raving on the 9th — a week of sane,
+    reachable time with a deeply unmet need, while the rule
+    fired only at category 0, by when he was already raving.
+    The cost of firing a step early is one 3x3 zone, and the
+    rule goes silent once one exists, so it can fire at most
+    once per fort.
     """
     if not isinstance(summary, dict):
         return None
@@ -516,13 +525,15 @@ def meeting_area_step(summary: Any, site: Any
     if not isinstance(citizens, (list, tuple)):
         return None
     worst: Optional[int] = None
+    worst_category: Optional[int] = None
     worst_citizen: Optional[dict[str, Any]] = None
     for citizen in citizens:
         if not isinstance(citizen, dict):
             continue
         if _is_insane(citizen):
             continue
-        if _stress_category(citizen) != 0:
+        category = _stress_category(citizen)
+        if category not in (0, 1):
             continue
         focus, _ = worst_need_focus([citizen], SOCIALIZE_NEED)
         if focus is None or focus > NEED_FOCUS_DEEP:
@@ -533,18 +544,22 @@ def meeting_area_step(summary: Any, site: Any
                 and _is_int(worst_citizen.get("id"))
                 and cid < worst_citizen["id"]):
             worst = focus
+            worst_category = category
             worst_citizen = citizen
-    if worst_citizen is None or worst is None:
+    if worst_citizen is None or worst is None \
+            or worst_category is None:
         return None
     if has_meeting_area(summary.get("buildings")):
         return None
     name = worst_citizen.get("name") \
         or f"#{worst_citizen.get('id')}"
+    band = ("at breaking point" if worst_category == 0
+            else "highly stressed (one step from breaking point)")
     return {
         "priority": 2, "domain": "needs",
         "decision": f"create a meeting area for {name} "
                     "(breaking-dwarf relief)",
-        "reason": (f"{name} is at breaking point and their "
+        "reason": (f"{name} is {band} and their "
                    f"{SOCIALIZE_NEED} need is deeply unmet "
                    f"(focus {worst}); no meeting area exists — "
                    f"idle dwarves gather and socialize in one, "

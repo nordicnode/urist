@@ -508,10 +508,16 @@ def build_attention(state: dict[str, Any],
     # honest no-route — so the model sees what CAN be done,
     # not only that nothing is proposed. The summary for the
     # interventions is built once here; a failure degrades to
-    # the bare item, never a dead attention section.
+    # the bare item, never a dead attention section. The same
+    # loop also emits the early warning (stress
+    # .stressed_dwarf_item): a sane highly stressed
+    # (category-1) dwarf with a deeply unmet need, one cutoff
+    # step from breaking — Fikod Mistêmseng spent a week of
+    # in-game time there with no item at all, and by category
+    # 0 he was already raving.
     from .idle import breaking_interventions
     from .planner import state_summary as _state_summary_fn
-    from .stress import breaking_dwarf_item
+    from .stress import breaking_dwarf_item, stressed_dwarf_item
     _breaking_summary: Optional[dict[str, Any]] = None
     try:
         _breaking_summary = _state_summary_fn(state)
@@ -529,6 +535,8 @@ def build_attention(state: dict[str, Any],
                 except Exception:  # noqa: BLE001 - bare item
                     _interventions = None
             item = breaking_dwarf_item(c, _interventions)
+            if item is None:
+                item = stressed_dwarf_item(c, _interventions)
         except TypeError:
             continue
         if item is not None:

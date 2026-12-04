@@ -13,7 +13,7 @@ every 30 s, max 2 actions, every decision journalled with its reason
 | 1 | needs | drink/food critical; a dwarf in distress |
 | 2 | threat | hostile 6–15 tiles: watch (log only) |
 | 2 | nobles | appoint a manager (required — manager orders are never worked without one) |
-| 2 | needs | idle hands (rule 1i): mass idleness assigns an idle dwarf to waiting work; meeting area (rule 1h): a breaking dwarf with a deeply unmet Socialize need |
+| 2 | needs | idle hands (rule 1i): mass idleness assigns an idle dwarf to waiting work; meeting area (rule 1h): a breaking or highly stressed dwarf with a deeply unmet Socialize need. Rules 1f/1g/1h/1i also run on model ticks through the safety net (§ below) |
 | 3 | needs | drink/food low (warn level): brew / cook to top up |
 | 4 | needs | stress relief (LP-26): craft / cooked meal when a need is deeply unmet |
 | 4 | production | carpenter, kitchen, beds (make or place), barrels |
@@ -300,16 +300,42 @@ that could unblock it.
   Dig / MINE, PrepareMeal / COOK, MakeCrafts / STONE_CRAFT,
   Fish / FISH, Hunt / HUNT, brew (CustomReaction inside a
   Still rect) / BREWER.
-- Meeting area (rule 1h): a sane category-0 dwarf whose
-  Socialize need is deeply unmet (focus ≤ −20000) gets a
-  3x3 `meeting_area` zone (`create_zone`) at the first free
-  site, priority 2, domain `needs`, goal key
-  `needs:meeting-area`. The breaking-dwarf attention item
-  carries the intervention lines for the dwarf's worst
-  unmet needs (craft / meal relief with its live gate, the
-  meeting area, or the honest no-route for prayer and the
-  rest); an insane dwarf's item says he takes no orders.
-  See STRESS.md §2.4–2.4c.
+- Meeting area (rule 1h): a sane category-0 or category-1
+  dwarf whose Socialize need is deeply unmet (focus ≤ −20000)
+  gets a 3x3 `meeting_area` zone (`create_zone`) at the first
+  free site, priority 2, domain `needs`, goal key
+  `needs:meeting-area`. Category 1 is the early band: Fikod
+  Mistêmseng was highly stressed for a week before he tipped
+  into raving, and by category 0 he was already unreachable —
+  the rule fires while the dwarf is still sane and reachable.
+  The breaking-dwarf attention item carries the intervention
+  lines for the dwarf's worst unmet needs (craft / meal relief
+  with its live gate, the meeting area, or the honest no-route
+  for prayer and the rest); a sane highly stressed dwarf gets
+  a P1 early-warning item of his own (`stressed_dwarf`) with
+  the same lines; an insane dwarf's item says he takes no
+  orders. See STRESS.md §2.4–2.4d.
+- Safety net (2026-12-04): rules 1f/1g/1h/1i run on model
+  ticks too, not only when the model fails. The wiring
+  before this returned the model's decisions whenever the
+  model answered, so these rules only ran on model-failure
+  ticks — and S2 shows they then never fired (zero
+  `idle:` / `needs:meeting-area` decisions ever; decisions
+  785–791 all `llm:deepseek-v4-flash`). On a model tick the
+  same factored steps run and merge in (`_safety_net_decisions`
+  / `_merge_safety_net`): same conditions, same site
+  discipline (the model's decisions count as claimed), a net
+  copy dropped when the model already ordered the same goal /
+  action / build kind, the merged list sorted by (effective
+  priority with aging, domain rank) like decide() sorts, the
+  tick's budget caps still applying. Net rows journal as
+  decider `rule`, fallback_reason `safety_net` — never as the
+  model's — and `safety_net` is not a model failure (no
+  "last tick fell back" notice). When the model fails, the
+  rule engine decides the whole tick as before and the net
+  does not duplicate it. UNVERIFIED live: the next breaking
+  dwarf gets an intervention decision on S2, and rules 1h/1i
+  fire on the live loop (journal evidence).
 - Honest limit: this is breakdown prevention, not a cure. The DF
   wiki Stress page says recovery takes in-game YEARS even under
   ideal conditions, and lists "being unable to craft an item" /

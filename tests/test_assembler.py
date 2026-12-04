@@ -3470,6 +3470,14 @@ class TestFallbackNotice(unittest.TestCase):
             [self._row(500, fallback_reason="decider_rule")], [])
         self.assertNotIn("Last tick fell back", history)
 
+    def test_safety_net_renders_no_notice(self):
+        # A rule guardrail fired alongside a successful model
+        # tick: not a model failure, no notice — the latest
+        # row's rule decider must not read as a fallback.
+        history = self._history(
+            [self._row(500, fallback_reason="safety_net")], [])
+        self.assertNotIn("Last tick fell back", history)
+
     def test_llm_row_renders_no_notice(self):
         # The model decided the previous tick: nothing fell
         # back, even with a failure event in the window.

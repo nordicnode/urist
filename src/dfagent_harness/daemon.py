@@ -56,6 +56,7 @@ from .events import (
     known_arrival_ids_from_journal,
     known_completed_jobs_from_journal,
     make_event,
+    read_saved_drain_offset,
     same_fort_save,
     watcher_status,
 )
@@ -3409,11 +3410,26 @@ class Daemon:
         the previous run's live job ids (the Store's
         job_first_seen table) and the (job_id, job_type) pairs
         it already published as completed (the bus journal).
-        A missing/corrupt persisted baseline degrades to empty
-        seeds — corroborate-only, never a raise, never a guess:
-        a failed Store read journals and seeds empty, a missing
-        journal seeds empty (the journal reader already skips
-        corrupt lines).
+        A failed Store read degrades to empty seeds — never a
+        raise, never a guess: it journals and seeds empty, a
+        missing journal seeds empty (the journal reader already
+        skips corrupt lines). But a missing/corrupt DRAIN
+        OFFSET is different: with no saved offset the first
+        drain replays the whole watcher log, and empty seeds
+        would count that replay as genuinely new — the log
+        lives in the DF dir, shared across forts and state
+        dirs, and its rows carry no fort identity, so a
+        completion the journal never saw may be this fort's
+        downtime work or another fort's history (2026-12-04
+        scratch retry: 9,102 stale pairs baked into a fresh
+        fort's tallies from an empty-seeded detector). The
+        seeds come back as None (unseeded), not empty, and the
+        detector corroborates every pre-baseline completion
+        until its first baseline. A same-fort restart with an
+        intact state dir HAS a saved offset, so this never
+        fires there — including a saved offset of 0 (a previous
+        drain saw an empty log; the replay is bounded to what
+        was appended since).
 
         Fort change across the restart: when the live fort and
         the recorded fort are both known and are DIFFERENT
@@ -3460,6 +3476,32 @@ class Daemon:
                 f"counted ids, ages)")
             _write_fort_identity(identity_path, current)
             return current, None, None
+        fort = current if current is not None else recorded
+        if read_saved_drain_offset(
+                self.state_dir / "drain-offset.json") is None:
+            # No saved drain offset: the first drain replays the
+            # whole watcher log (fresh state dir, or a lost/corrupt
+            # offset file). The seeds below would be empty — or
+            # cover only the pairs the journal remembers — and
+            # either way a replayed completion the journal never
+            # saw is unattributable: this fort's downtime work or
+            # another fort's history, and no persisted state can
+            # tell them apart. Unseeded, not empty: the detector
+            # corroborates every pre-baseline completion until its
+            # first baseline, instead of counting a full-log replay
+            # as the new fort's. The new fort's own jobs still
+            # count from the baseline on. A same-fort restart with
+            # an intact state dir has a saved offset (0 counts —
+            # a previous drain saw an empty log), so this never
+            # fires there.
+            if current is not None and recorded is None:
+                _write_fort_identity(identity_path, current)
+            self.journal.log_event(
+                "accounting_unseeded",
+                "no saved drain offset; first drain replays the "
+                "whole watcher log, pre-baseline completions "
+                "corroborate only")
+            return fort, None, None
         try:
             known_live = self.store.known_live_job_ids()
         except Exception as exc:  # noqa: BLE001 - degrade to
@@ -3470,7 +3512,6 @@ class Daemon:
             known_live = set()
         known_done = known_completed_jobs_from_journal(
             self.state_dir / "events.jsonl")
-        fort = current if current is not None else recorded
         if current is not None and recorded is None:
             _write_fort_identity(identity_path, current)
         self.journal.log_event(

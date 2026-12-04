@@ -1537,6 +1537,42 @@ class TestDiffDetectorJobAccounting(unittest.TestCase):
         self.assertEqual(
             self.store.take_job_accounting([], consume=False), {})
 
+    def test_unseeded_full_replay_counts_nothing_then_own_count(self):
+        # The stale-replay fix at the detector level: an unseeded
+        # detector — what the daemon builds when there is no saved
+        # drain offset, so the first drain replays the whole
+        # watcher log — treats that replay as corroboration only.
+        # Foreign completions, even a whole log's worth, leave the
+        # fresh fort's tallies clean, malformed replay rows
+        # degrade silently, and the fort's own completions still
+        # count once its baseline exists.
+        foreign = ([self._completion(1000 + i, "GatherPlants")
+                    for i in range(50)]
+                   + [self._completion(2000 + i, "Drink2")
+                      for i in range(20)])
+        malformed = [
+            None, "x", {"type": "job_completed"},
+            {"type": "job_completed", "data": {"job_id": "x"}},
+            {"type": "job_completed", "data": {"job_id": True}},
+            {"type": "job_completed",
+             "data": {"job_id": 9, "job_type": "  "}},
+            {"type": "report", "data": {"job_id": 10}},
+        ]
+        self.det.note_watcher_completions(foreign + malformed)
+        self.det.detect(self._jobs_state([]))
+        self.det.detect(self._jobs_state([]))
+        self.assertEqual(
+            self.store.take_job_accounting([], consume=False), {})
+        # The fort's own short-lived jobs, completed after the
+        # baseline, still count.
+        self.det.note_watcher_completions(
+            [self._completion(42, "Drink2")])
+        self.det.detect(self._jobs_state([]))
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["Drink2"],
+                         {"queued": 1, "completed": 1,
+                          "cancelled": 0, "vanished": 0})
+
     def test_same_id_different_type_counts_separately(self):
         # The finding's latent hazard, made concrete: id 540 was
         # an Eat job on S1 and a PrepareMeal job on S3. Dedup is

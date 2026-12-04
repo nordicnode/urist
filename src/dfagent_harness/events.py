@@ -708,7 +708,14 @@ class DiffDetector:
         # genuinely new one, so it keeps the old corroborate-only
         # behaviour pre-baseline. Empty sets are a valid seed, not
         # "no seed": they mean the previous run knew nothing (a
-        # fresh fort, or a Store wiped on a fort change).
+        # fresh fort, or a Store wiped on a fort change) — but
+        # only when the daemon could bound the replay to a delta
+        # (a saved drain offset; see
+        # ``Daemon._accounting_restart_seed``). With no saved
+        # offset the first drain replays the whole watcher log,
+        # whose rows carry no fort identity, so empty seeds would
+        # count another fort's history as this fort's — the
+        # daemon passes None instead.
         self._seeded = (known_live_job_ids is not None
                         and known_completed_jobs is not None)
         self._prev: Optional[dict[str, Any]] = None
@@ -812,7 +819,13 @@ class DiffDetector:
           detector — no persisted state was available at
           construction — cannot distinguish the two at all, so
           it keeps the old corroborate-only behaviour for every
-          pre-baseline completion. A completion
+          pre-baseline completion. That is also what the daemon
+          hands it when there is no saved drain offset (see
+          ``Daemon._accounting_restart_seed``): a full-log replay
+          on a fresh state dir carries no fort identity on its
+          rows, so a seeded-but-empty set would count another
+          fort's history as this fort's (2026-12-04 scratch
+          retry: 9,102 stale pairs). A completion
           whose id the previous run saw live, or whose pair it
           already published, is corroborated only. A completion
           for a job in neither seed is genuinely new — created
@@ -2049,6 +2062,26 @@ def drain_watch_log(path: Path | str,
     return events, new_offset
 
 
+def read_saved_drain_offset(path: Path | str) -> Optional[int]:
+    """The watcher drain's saved byte offset, or None when there
+    is none to resume from.
+
+    A missing, unreadable, or malformed file means the next drain
+    replays the whole watcher log from byte 0 — the daemon treats
+    that as a full replay (see ``Daemon._accounting_restart_seed``),
+    not as a resume. A saved ``0`` IS a resume: a previous drain
+    saw an empty log, so the replay is bounded to what was appended
+    since. A JSON array (or any other non-object) is malformed,
+    never a crash: the daemon must never fail to start on a corrupt
+    offset file.
+    """
+    try:
+        saved = json.loads(Path(path).read_text())
+        return int(saved.get("offset", 0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
 class WatcherDrainer:
     """Stateful drainer over the watcher JSONL file: remembers the byte
     offset so no record is delivered twice.
@@ -2058,7 +2091,7 @@ class WatcherDrainer:
     resumes where it left off instead of replaying the whole log
     (phase-3 known limitation, fixed in phase 4). The file holds one
     JSON object: ``{"offset": <int>}``. A missing/corrupt file starts
-    at 0.
+    at 0 (see :func:`read_saved_drain_offset`).
     """
 
     def __init__(self, path: Path | str = DEFAULT_WATCH_LOG,
@@ -2067,11 +2100,9 @@ class WatcherDrainer:
         self.offset_path = (Path(offset_path) if offset_path else None)
         self.offset = 0
         if self.offset_path is not None:
-            try:
-                saved = json.loads(self.offset_path.read_text())
-                self.offset = int(saved.get("offset", 0))
-            except (OSError, ValueError, TypeError):
-                self.offset = 0
+            saved = read_saved_drain_offset(self.offset_path)
+            if saved is not None:
+                self.offset = saved
 
     def _save_offset(self) -> None:
         if self.offset_path is None:

@@ -491,8 +491,27 @@ NOTES: dict[str, dict[str, Any]] = {
             "propped open by an item on its tile cannot lock "
             "— both refuse with the cause named.",
             "Idempotent: locking an already-locked door "
-            "succeeds without writing. No unlock here — that "
-            "is the follow-up macro.",
+            "succeeds without writing. The stand-down half is "
+            "unlock_door — the planner only issues it once the "
+            "map is clear of hostiles.",
+        ],
+        "example": {"building_id": "bldg_41"},
+    },
+    "unlock_door": {
+        "params": {
+            "building_id": "The door's building id (from the "
+                           "snapshot's Buildings section; bldg_<n>). The "
+                           "building must be a Door.",
+        },
+        "constraints": [
+            "One Lua call clears door_flags.forbidden — the "
+            "game's own lock bit.",
+            "An unlocked door stops nothing: only the stand-down "
+            "path issues this, once the map is clear of hostiles. "
+            "Never fire it while a threat is on the map.",
+            "A captured door cannot change until retaken. "
+            "Idempotent: unlocking an already-unlocked door "
+            "succeeds without writing.",
         ],
         "example": {"building_id": "bldg_41"},
     },

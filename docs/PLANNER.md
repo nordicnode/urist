@@ -9,7 +9,7 @@ every 30 s, max 2 actions, every decision journalled with its reason
 
 | Prio | Domain | What it covers |
 |---|---|---|
-| 1 | threat | hostile ≤5 tiles of a citizen: hold the fort paused, do not send anyone out |
+| 1 | threat | hostile ≤5 tiles of a citizen: unwinnable and a door can be locked — lock the doors (seal) and wait; unwinnable with no door to lock — hold the fort paused, do not send anyone out; winnable — muster is proposed, never auto-executed |
 | 1 | needs | drink/food critical; a dwarf in distress |
 | 2 | threat | hostile 6–15 tiles: watch (log only) |
 | 2 | nobles | appoint a manager (required — manager orders are never worked without one) |

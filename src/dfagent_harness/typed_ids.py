@@ -80,7 +80,7 @@ PREFIXES: dict[str, str] = {
 #: (action, parameter) -> the prefix the parameter's id must
 #: carry. The audit of every id-bearing catalog parameter:
 #: building_id (queue_job, set_farm_crop, deconstruct_building,
-#: lock_door), lever_id and target_id (pull/link_lever — a lever
+#: lock_door, unlock_door), lever_id and target_id (pull/link_lever
 #: and its target ARE buildings, so they share the bldg_
 #: namespace, not a lever_ one), mechanism_ids (link_lever, a
 #: list of item ids), job_id (suspend/resume_job), unit
@@ -93,6 +93,7 @@ ID_PARAMS: dict[str, dict[str, str]] = {
     "set_farm_crop": {"building_id": "bldg"},
     "deconstruct_building": {"building_id": "bldg"},
     "lock_door": {"building_id": "bldg"},
+    "unlock_door": {"building_id": "bldg"},
     "pull_lever": {"lever_id": "bldg"},
     "link_lever": {
         "lever_id": "bldg",

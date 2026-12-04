@@ -679,6 +679,65 @@ class TestLockDoor(unittest.TestCase):
                    _state(), _state())
 
 
+class TestUnlockDoor(unittest.TestCase):
+    """unlock_door is verified from the buildings section the
+    same way as the lock: the door must read not-forbidden in
+    fresh state. Unlike the lock, the door need not read
+    closed — an open door unlocks fine."""
+
+    def _door(self, bid=41, forbidden=None):
+        entry = _building(bid, "Door", center=(90, 95, 175))
+        if forbidden is not None:
+            entry["forbidden"] = forbidden
+        return entry
+
+    def test_unlocked_door_passes(self):
+        out = verify("unlock_door", {"building_id": 41},
+                     _state(), _state(buildings=[self._door(41, False)]))
+        self.assertEqual(out.outcome, PASS)
+        self.assertIn("unlocked", out.reason)
+
+    def test_locked_door_fails(self):
+        out = verify("unlock_door", {"building_id": 41},
+                     _state(), _state(buildings=[self._door(41, True)]))
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("still locked", out.reason)
+
+    def test_missing_door_fails(self):
+        out = verify("unlock_door", {"building_id": 41},
+                     _state(), _state(buildings=[self._door(42, False)]))
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("absent", out.reason)
+
+    def test_non_door_fails(self):
+        out = verify("unlock_door", {"building_id": 41},
+                     _state(),
+                     _state(buildings=[_building(
+                         41, "Workshop", center=(90, 95, 175),
+                         subtype="Carpenters")]))
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("not a Door", out.reason)
+
+    def test_no_forbidden_field_is_unverifiable(self):
+        out = verify("unlock_door", {"building_id": 41},
+                     _state(), _state(buildings=[self._door(41)]))
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+        self.assertIn("forbidden", out.reason)
+
+    def test_no_buildings_section_is_unverifiable(self):
+        out = verify("unlock_door", {"building_id": 41},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_malformed_kwargs_raise(self):
+        with self.assertRaises(ValueError):
+            verify("unlock_door", {"building_id": "bldg_41"},
+                   _state(), _state())
+        with self.assertRaises(ValueError):
+            verify("unlock_door", {"building_id": True},
+                   _state(), _state())
+
+
 class TestBuildFurniture(unittest.TestCase):
     def test_bed_that_appears_passes(self):
         bed = _building(12, "Bed", center=(100, 100, 175))
@@ -1638,6 +1697,7 @@ class TestCoverage(unittest.TestCase):
                                   "exc_type": "cook", "enable": True},
         "set_item_forbidden": {"item_id": 101, "enable": True},
         "lock_door": {"building_id": 41},
+        "unlock_door": {"building_id": 41},
         "build_furniture": {"kind": "Bed", "pos": [100, 100, 175]},
         "deconstruct_building": {"building_id": 8},
         "create_stockpile": {"category": "food",

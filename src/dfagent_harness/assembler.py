@@ -1864,9 +1864,15 @@ def _military(state: dict[str, Any]) -> tuple[str, str]:
     short error line, never a crash — the section is advisory, the
     tick must not die on it.
     """
-    from .military import military_snapshot_lines
+    from .military import military_snapshot_lines, readiness_from_state
     try:
-        lines = military_snapshot_lines(state)
+        # The seal half of readiness, derived from the same
+        # state the planner reads (readiness_from_state), so the
+        # snapshot and the planner agree on whether a seal is
+        # possible. Squads/forge/stocks stay unknown until the
+        # phase-2 observation lands.
+        lines = military_snapshot_lines(
+            state, readiness=readiness_from_state(state))
     except (ValueError, TypeError) as exc:
         return (f"Military: unavailable ({exc}).", "unavailable")
     short = lines[0] if lines else "no military info"

@@ -90,6 +90,10 @@ class TestBriefingsOffline(WikiFixtureMixin, unittest.TestCase):
         # promise "muster the military" and "seal the entrance" —
         # neither exists. The options now name only what the
         # harness can actually do today: watch, hold paused, log.
+        # The seal half has since landed (lock_door), so the
+        # invasion briefing names the real seal instead of
+        # claiming none exists — but "muster the military" is
+        # still a promise nothing can keep.
         hostile = briefings.brief_for("hostile")
         self.assertIn("Watch the hostile and keep work away",
                       hostile["options"])
@@ -98,10 +102,21 @@ class TestBriefingsOffline(WikiFixtureMixin, unittest.TestCase):
         self.assertNotIn("seal the entrance", hostile["options"])
         invasion = briefings.brief_for("invasion")
         self.assertIn("Hold the game paused", invasion["options"])
-        self.assertIn("no entrance seal yet", invasion["options"])
+        self.assertIn("locks the fort's doors", invasion["options"])
+        self.assertIn("no military to muster", invasion["options"])
+        self.assertNotIn("no entrance seal yet",
+                         invasion["options"])
         self.assertNotIn("Seal the entrance immediately",
                          invasion["options"])
         self.assertNotIn("muster the military", invasion["options"])
+        new_arrival = briefings.brief_for("new_arrival")
+        self.assertIn("locks the fort's doors",
+                      new_arrival["options"])
+        self.assertNotIn("muster the military",
+                         new_arrival["options"])
+        cavern = briefings.brief_for("cavern_creature")
+        self.assertIn("locks the fort's doors", cavern["options"])
+        self.assertNotIn("muster the military", cavern["options"])
 
     def test_attention_arrival_carries_briefing(self):
         # build_attention attaches the briefing to arrival items.

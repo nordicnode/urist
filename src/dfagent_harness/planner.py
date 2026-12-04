@@ -45,7 +45,8 @@ from .clock import absolute_tick_from_state
 from .death_backfill import parse_refuted_death_detail
 from .events import same_fort_save
 from .loop_detector import LoopDetector
-from .military import assess_threat, select_response
+from .military import (assess_threat, doors_in_state, locked_doors,
+                       select_response, unlocked_doors)
 from .store import TICKS_PER_DAY, TICKS_PER_YEAR
 
 __all__ = [
@@ -1072,6 +1073,7 @@ def decide(state: dict[str, Any],
            sites: Optional[dict[str, Any]] = None,
            gather_box: Optional[tuple[int, ...]] = None,
            readiness: Optional[dict[str, Any]] = None,
+           threat_sealed_doors: Optional[frozenset] = None,
            trends: Optional[dict[str, Any]] = None,
            ghost_name: Optional[str] = None,
            engraved_slabs: int = 0,
@@ -1119,8 +1121,16 @@ def decide(state: dict[str, Any],
     fallback designated the wrong fort at z42). ``readiness`` is the
     (military._readiness_block shape: squads, forge, sealable,
     traps, weapons/armor stocked); None means "unknown, never
-    zero" — until the phase-2 observation lands, the only threat
-    responses possible are hold_paused, watch, and none.
+    zero". The daemon derives the seal half from the buildings
+    collect (military.readiness_from_state) and passes it, so
+    on the live path a critical unwinnable threat with an
+    unlocked door seals (lock_door) instead of holding; a
+    direct caller passing None still gets hold_paused only.
+    ``threat_sealed_doors`` is the set of door building ids the
+    invasion response itself locked (the Planner maintains it
+    from lock/unlock outcomes); when the map is clear of
+    hostiles, decide() re-opens exactly those doors that still
+    read locked. None means none sealed.
     ``logged_suspended_constructions`` is the set of
     game-suspended construction job ids rule 1e3 already logged
     (VG-35b; the Planner holds it, pruned each tick to jobs
@@ -1246,10 +1256,15 @@ def decide(state: dict[str, Any],
     # -- 1. Threats (safety) -------------------------------------------
     # Military assessment (military.py): the tier and the response
     # come from the module, so the planner's threat decisions and
-    # the snapshot's Military section agree on the numbers. Until
-    # the readiness observation lands (MILITARY.md phase 2), the
-    # only responses possible are hold_paused, watch, and none —
-    # exactly what this section did before. The old inline
+    # the snapshot's Military section agree on the numbers. The
+    # seal half of readiness comes from the buildings collect
+    # (military.readiness_from_state, threaded by the daemon):
+    # a critical unwinnable threat with an unlocked door seals
+    # (one lock_door per door, goal_key threat:seal:bldg_<id>),
+    # and a clear map re-opens the doors the seal locked
+    # (unlock_door, threat:unseal:bldg_<id>). Squads, forge, and
+    # stocks still need the phase-2 observation, so muster never
+    # fires until it lands. The old inline
     # distance block is gone; _nearest_hostile_distance is still
     # used by the daemon's threat-hold in _planner_tick (it
     # journals "threat_hold" at dist <= 5 and the tick still
@@ -1296,8 +1311,17 @@ def decide(state: dict[str, Any],
         try:
             assessment = assess_threat(state, readiness=readiness)
             proposal = select_response(assessment)
+            # The doors the seal can lock, read from the same
+            # state (unlocked_doors is tolerant: a state without
+            # a readable buildings list reads as no plannable
+            # doors, never a raise — the seal branch below
+            # degrades to the logged proposal).
+            seal_doors = (
+                unlocked_doors(state)
+                if proposal["response"] == "seal_and_wait" else [])
         except (TypeError, ValueError):
             proposal = None
+            seal_doors = []
         # proposal None -> malformed units: no threat decision
         # this tick; the rules below still decide.
         if proposal is not None:
@@ -1317,18 +1341,43 @@ def decide(state: dict[str, Any],
                     proposal["reason"],
                     "log", {"message": "hostile near, watching"},
                     goal_key="threat:watch"))
-            elif response in ("seal_and_wait", "muster_at_choke"):
-                # No harness action seals or musters yet (MILITARY.md
+            elif response == "seal_and_wait":
+                # The seal is real now (lock_door, verified by
+                # read-back): one P1 lock per unlocked door, each
+                # with its own goal key so a failed lock backs
+                # off only that door. With no plannable door
+                # (none unlocked, or the buildings section
+                # unreadable) the proposal is logged for the
+                # model, never auto-executed — the old behaviour.
+                if seal_doors:
+                    for _door in seal_doors:
+                        _bid = _door["id"]
+                        decisions.append(Decision(
+                            1, "threat",
+                            "lock the doors against the invasion",
+                            proposal["reason"],
+                            "lock_door", {"building_id": _bid},
+                            goal_key=f"threat:seal:bldg_{_bid}"))
+                else:
+                    text = _proposal_text(proposal)
+                    decisions.append(Decision(
+                        1, "threat",
+                        "seal the entrance and wait (proposal, "
+                        "needs approval)",
+                        text,
+                        "log", {"message": text},
+                        goal_key="threat:propose"))
+            elif response == "muster_at_choke":
+                # No harness action musters yet (MILITARY.md
                 # phases 5/8/9): the proposal is logged for the model
                 # to decide on, never auto-executed. commits_to_fight
                 # is True only for muster — the model must approve it.
                 text = _proposal_text(proposal)
-                title = ("muster at the choke point (proposal, needs "
-                         "approval)" if response == "muster_at_choke"
-                         else "seal the entrance and wait (proposal, "
-                         "needs approval)")
                 decisions.append(Decision(
-                    1, "threat", title, text,
+                    1, "threat",
+                    "muster at the choke point (proposal, needs "
+                    "approval)",
+                    text,
                     "log", {"message": text},
                     goal_key="threat:propose"))
             elif response == "stand_down":
@@ -1339,6 +1388,31 @@ def decide(state: dict[str, Any],
                     "log", {"message": proposal["reason"]},
                     goal_key="threat:stand_down"))
             # "none" -> no decision.
+            #
+            # Stand-down, seal half: when the map is clear of
+            # hostiles, re-open the doors the seal locked. Only
+            # doors the threat response itself locked (the
+            # Planner's sealed set, maintained from lock/unlock
+            # outcomes) and that still read locked — a door the
+            # model locked for its own reasons is never silently
+            # re-opened, and a door already unlocked needs no
+            # action. The hostile-count gate matters: "none" also
+            # covers a far-tier threat, and the seal stays shut
+            # while any hostile is on the map.
+            if (not assessment["hostiles"]
+                    and threat_sealed_doors):
+                _still_locked = {
+                    _d["id"]
+                    for _d in locked_doors(state)}
+                for _bid in sorted(threat_sealed_doors
+                                   & _still_locked):
+                    decisions.append(Decision(
+                        3, "threat",
+                        "re-open the doors: threat clear",
+                        "No hostiles remain; lift the seal the "
+                        "invasion response locked.",
+                        "unlock_door", {"building_id": _bid},
+                        goal_key=f"threat:unseal:bldg_{_bid}"))
 
     # -- 1b. Labor (survival hands) --------------------------------------
     # LP-3, 2026-11-29: when drink or food is critical, the fort
@@ -3819,6 +3893,18 @@ class Planner:
         # unsafe read.
         self._lock = lock
         self._last_attempt: dict[str, float] = {}
+        # Threat seal bookkeeping (military-invasion-response):
+        # door building ids the invasion response itself locked
+        # (goal_key threat:seal:bldg_<id>), maintained from
+        # lock/unlock outcomes in _finish_action. decide() re-opens
+        # exactly these doors — and only ones that still read
+        # locked — once the map is clear of hostiles, so a seal
+        # never strands the fort and a door the model locked for
+        # its own reasons is never silently re-opened. Per daemon
+        # run, never persisted: a restart forgets the seals, and
+        # the doors stay locked until a human or the model
+        # unlocks them — a restart must never silently unseal.
+        self._threat_sealed_doors: set[int] = set()
         # The backoff memory: goal_key -> failure record {"t",
         # "action", "kwargs", "reason"}. A failed goal waits
         # ``backoff_s`` before retry (see tick()). The record
@@ -3922,6 +4008,7 @@ class Planner:
             sites: Optional[dict[str, Any]] = None,
             gather_box: Optional[tuple[int, ...]] = None,
             trends: Optional[dict[str, Any]] = None,
+            readiness: Optional[dict[str, Any]] = None,
             ghost_name: Optional[str] = None,
             engraved_slabs: int = 0,
             slab_site: Optional[tuple[int, int, int]] = None,
@@ -3966,10 +4053,22 @@ class Planner:
                 return (attempt.decisions, attempt.decider, None)
             if fallback is None and attempt is not None:
                 fallback = attempt.fallback_reason
+        # Threat seal bookkeeping: drop sealed doors the
+        # tick-start state no longer shows locked (deconstructed,
+        # or unlocked by another actor) so stand-down never
+        # chases a ghost door. Only when the buildings section
+        # reads: an unreadable section leaves the set untouched
+        # (unknown is never read as "no doors sealed").
+        if self._threat_sealed_doors \
+                and doors_in_state(state) is not None:
+            self._threat_sealed_doors &= {
+                _d["id"] for _d in locked_doors(state)}
         decisions = decide(
             state, events, manager=manager, blocked=blocked,
             dig_site=dig_site, sites=sites,
             gather_box=gather_box, trends=trends,
+            readiness=readiness,
+            threat_sealed_doors=frozenset(self._threat_sealed_doors),
             ghost_name=ghost_name,
             engraved_slabs=engraved_slabs, slab_site=slab_site,
             distress_sig=self._distress_sig,
@@ -4001,6 +4100,7 @@ class Planner:
              placement: Optional[dict[str, Any]] = None,
              from_pos: Optional[tuple[int, int, int]] = None,
              trends: Optional[dict[str, Any]] = None,
+             readiness: Optional[dict[str, Any]] = None,
              ghost_name: Optional[str] = None,
              engraved_slabs: int = 0,
              slab_site: Optional[tuple[int, int, int]] = None,
@@ -4024,7 +4124,10 @@ class Planner:
         both are forwarded to the placement-aware build actions so
         a site-not-free failure names a verified alternative.
         ``trends`` is the Store's burn/days-left dict (LP-13),
-        ``ghost_name`` the haunting ghost's name or None,
+        ``readiness`` the military readiness the daemon derived
+        from the buildings collect (seal half only until the
+        phase-2 observation lands), ``ghost_name`` the haunting
+        ghost's name or None,
         ``engraved_slabs`` the count of engraved slabs in stock
         (from the journal), ``slab_site`` a verified 1x1 furniture
         site for the memorial — all forwarded to decide().
@@ -4149,7 +4252,8 @@ class Planner:
                 state, events, tick=tick, manager=manager,
                 blocked=blocked, dig_site=dig_site,
                 sites=sites, gather_box=gather_box,
-                trends=trends, ghost_name=ghost_name,
+                trends=trends, readiness=readiness,
+                ghost_name=ghost_name,
                 engraved_slabs=engraved_slabs,
                 slab_site=slab_site,
                 depot_plan=depot_plan,
@@ -4523,6 +4627,24 @@ class Planner:
                                     _unit]
                     else:
                         self._eat_suspended.pop(_unit, None)
+        # Threat seal bookkeeping (military-invasion-response):
+        # a lock the seal issued that landed records the door,
+        # an unlock the stand-down issued that landed clears it.
+        # The goal-key prefix is the ownership check: a lock the
+        # model issued (its own goal key) is not the seal's, so
+        # stand-down never claims — or re-opens — it. A failed
+        # lock/unlock leaves the set untouched, so the rule
+        # re-fires next tick (after backoff).
+        if effective_ok and d.action in ("lock_door", "unlock_door"):
+            _bid = d.kwargs.get("building_id")
+            if isinstance(_bid, int) and not isinstance(_bid, bool):
+                if (d.action == "lock_door"
+                        and d.goal_key.startswith("threat:seal:")):
+                    self._threat_sealed_doors.add(_bid)
+                elif (d.action == "unlock_door"
+                        and d.goal_key.startswith(
+                            "threat:unseal:")):
+                    self._threat_sealed_doors.discard(_bid)
         if effective_ok:
             self.actions_ok += 1
         else:

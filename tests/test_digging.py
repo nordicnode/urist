@@ -808,6 +808,75 @@ class TestProbeDigStateJobWalk(unittest.TestCase):
         self.assertNotIn("j.worker", src)
 
 
+class TestCheckDigBoxShapeFallback(unittest.TestCase):
+    """R2-14: the column model cannot see that a stair tile is
+    standable (it reads as 'soil') nor that a shallow-flooded
+    floor is standable (it reads as 'water') — both blocked a
+    real drain whose miners could plainly stand there. The
+    box-level shape fallback counts standable tiletype shapes
+    in wadeable water; anything else still refuses."""
+
+    def setUp(self):
+        self.client = mock.Mock()
+        self.wall = _col(97, 97, [
+            {"z0": 174, "z1": 174, "class": "stone"},
+            {"z0": 0, "z1": 173, "class": "stone"},
+        ])
+
+    def _box(self, shapes):
+        with mock.patch.object(digging.column_mod, "read_column",
+                               return_value=self.wall), \
+                mock.patch.object(digging, "tile_shapes",
+                                  return_value=shapes):
+            return digging.check_dig_box(
+                self.client, (97, 97, 174, 97, 97, 174), "dig")
+
+    def test_stair_neighbour_passes(self):
+        # The neighbour (98, 97) is a down-stair: its column
+        # reads 'soil', but its tiletype shape is STAIR_DOWN.
+        shapes = {(98, 97, 174): ("STAIR_DOWN", 0),
+                  (96, 97, 174): ("WALL", 0),
+                  (97, 96, 174): ("WALL", 0),
+                  (97, 98, 174): ("WALL", 0)}
+        out = self._box(shapes)
+        self.assertTrue(out["ok"], out["reason"])
+        self.assertIn("tiletype shape", out["reason"])
+
+    def test_shallow_flooded_floor_passes(self):
+        # The neighbour floor is under depth-2 water: wadeable.
+        shapes = {(98, 97, 174): ("FLOOR", 2),
+                  (96, 97, 174): ("WALL", 0),
+                  (97, 96, 174): ("WALL", 0),
+                  (97, 98, 174): ("WALL", 0)}
+        out = self._box(shapes)
+        self.assertTrue(out["ok"], out["reason"])
+
+    def test_deep_flooded_floor_refuses(self):
+        # The neighbour floor is under depth-5 water: drowning,
+        # not standable — the fallback must not count it.
+        shapes = {(98, 97, 174): ("FLOOR", 5),
+                  (96, 97, 174): ("WALL", 0),
+                  (97, 96, 174): ("WALL", 0),
+                  (97, 98, 174): ("WALL", 0)}
+        out = self._box(shapes)
+        self.assertFalse(out["ok"])
+        self.assertFalse(out["reachable"])
+
+    def test_all_walls_still_refuses(self):
+        shapes = {(98, 97, 174): ("WALL", 0),
+                  (96, 97, 174): ("WALL", 0),
+                  (97, 96, 174): ("WALL", 0),
+                  (97, 98, 174): ("WALL", 0)}
+        out = self._box(shapes)
+        self.assertFalse(out["ok"])
+        self.assertFalse(out["reachable"])
+
+    def test_shape_probe_failure_fails_closed(self):
+        out = self._box({})
+        self.assertFalse(out["ok"])
+        self.assertFalse(out["reachable"])
+
+
 class TestCheckDigBoxReachableUnknown(unittest.TestCase):
     """H5 (2026-11-27, external review): a box whose tiles only
     said 'unknown' (reachable None) was reported reachable True.

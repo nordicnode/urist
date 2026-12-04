@@ -745,6 +745,62 @@ def build_attention(state: dict[str, Any],
                     "at_baseline": False,
                     "briefing": _briefing_for("strange_mood"),
                 })
+    # Flood (R2-14): water in fort areas where it should not be,
+    # from the daemon's slow-cadence water scan (state["flood"],
+    # the detect_flood result — never derived here). Critical and
+    # danger floods are P1 like a hostile at the door; a watch
+    # flood is P2 like low stocks. The item carries the
+    # decisions_owed the response plan names (isolate / rescue /
+    # refused drain) so the model sees what it must decide, and
+    # the drain task route when the plan has an executable drain
+    # step. The text never uses "drink"/"thirst"/"food"/"hunger":
+    # the suggestion scanner below keys on those words, and a
+    # flood item must suggest the flood response, never brewing.
+    # A malformed flood value degrades to no item, never a false
+    # alarm.
+    try:
+        _flood = state.get("flood")
+        if isinstance(_flood, dict) and _flood.get("ok") is True \
+                and _flood.get("flood") is True:
+            _sev = _flood.get("severity")
+            _summary = _flood.get("summary") \
+                or "water in fort areas"
+            _flood_text = f"FLOOD ({_sev}): {_summary}."
+            _plan = state.get("flood_plan")
+            _owed: list[str] = []
+            _drainable = False
+            if isinstance(_plan, dict):
+                for _d in _plan.get("decisions_owed") or []:
+                    if isinstance(_d, dict) and _d.get("step"):
+                        _owed.append(str(_d["step"]))
+                for _s in _plan.get("steps") or []:
+                    if isinstance(_s, dict) \
+                            and _s.get("task") == "drain the flood" \
+                            and _s.get("executable") is True:
+                        _drainable = True
+            if _owed:
+                _flood_text += (" Decisions owed: "
+                                + ", ".join(_owed) + ".")
+            if _drainable:
+                _flood_text += (" Drain: run the drain_flood task "
+                                "(POST /v1/tasks/drain_flood).")
+            _clusters = _flood.get("clusters") or []
+            _pos = None
+            if _clusters and isinstance(_clusters[0], dict):
+                _c = _clusters[0].get("centroid")
+                if isinstance(_c, (list, tuple)) and len(_c) == 3:
+                    _pos = [int(v) for v in _c]
+            items.append({
+                "priority": 1 if _sev in ("critical", "danger") else 2,
+                "kind": "flood",
+                "text": _flood_text,
+                "unit_id": None, "pos": _pos,
+                "at_baseline": False,
+                "tick": _flood.get("tick"),
+                "briefing": _briefing_for("flood"),
+            })
+    except Exception:  # noqa: BLE001 - attention must not die
+        pass
     # Low stocks (design §6.1: "what is wrong"): low drink/food
     # are the fort's most common killers, and the suggestion maps
     # them to the brew/cook tasks. The thresholds match the

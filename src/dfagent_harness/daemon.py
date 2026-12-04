@@ -708,6 +708,18 @@ TASK_DEFS: dict[str, dict[str, Any]] = {
                "need": None, "wait_job": "GatherPlants"},
     "farm": {"action": "set_farm_crop",
              "need": None, "wait_job": "PlantSeeds"},
+    # R2-14 (flood wiring): the composed drain task. Stateful like
+    # farm/gather: it drains the daemon's CURRENT detected flood
+    # (the cached detection + response plan from the last planner
+    # tick), so it refuses when there is no flood to drain instead
+    # of digging a guessed tunnel. The runner is
+    # _run_drain_flood_task; the spec's need/wait_job describe it
+    # for the catalog (no single workshop; the wait is on Dig
+    # jobs). The drain's safety check is flood.drain_check —
+    # never check_dig_box (the doc's tension: a deliberate drain
+    # tunnel toward water is exactly what that check refuses).
+    "drain_flood": {"action": "drain_flood", "need": None,
+                    "wait_job": "Dig"},
 }
 
 #: Multi-step recipes (R3-P0-4, ADVANCED_MECHANICS §0): a task whose
@@ -763,6 +775,29 @@ _MAX_RECIPE_DEPTH = 3
 #: build, so a doomed site is not re-proposed forever. 600 s is ~9
 #: planner ticks at the live ~60-70 s tick period.
 DEPOT_PLAN_REPROBE_S = 600.0
+
+#: Water-scan cadence (R2-14 flood wiring): the fort-bbox water
+#: scan runs at most once per this many planner ticks (plus a
+#: re-scan after a drain task, plus a forced scan the tick after
+#: a dig warning names water) — never per tick, never full-map.
+#: 10 ticks is ~10 minutes at the live ~60-70 s tick period; a
+#: flood that starts between polls is caught by the next one,
+#: and the per-tick detection on the cached scan costs nothing.
+WATER_SCAN_EVERY_TICKS = 10
+
+#: Largest fort bbox (tiles) the water scan will cover: the scan
+#: reads ~30 us per tile, so this caps it at ~4.5 s of paused
+#: game time. A bigger bbox refuses with a journal note instead
+#: of wedging DF (the survey's full-map lesson: a full-map
+#: per-tile read wedged DF for 180 s+).
+WATER_SCAN_MAX_TILES = 150_000
+
+#: Flood event severity mapping (flood severity -> bus severity):
+#: make_event only accepts critical / warning / notice / info.
+_FLOOD_EVENT_SEVERITY = {"critical": "critical",
+                         "danger": "warning",
+                         "watch": "notice",
+                         "none": "info"}
 
 #: Item-values re-probe interval (seconds of wall clock): the
 #: per-item value probe walks every in-play item, so the grouped
@@ -930,6 +965,49 @@ def task_plan(name: str) -> dict[str, Any] | None:
                 "seeds on hand for a crop that grows there",
             ],
         }
+    if name == "drain_flood":
+        # R2-14: the plan is the runner's own steps (see
+        # _run_drain_flood_task) — the task is stateful, not a
+        # static recipe, so its steps cannot live in TASK_DEFS.
+        return {
+            "task": name,
+            "steps": [
+                "take the daemon's current detected flood and "
+                "its planned drain channel (refuses when there "
+                "is no flood, or no executable drain step)",
+                "check the channel with drain_check (away from "
+                "the fort, toward a safe outlet — never "
+                "check_dig_box)",
+                "dig a stair for dry access, at the dry path "
+                "tile nearest the outlet whose tile above is "
+                "FLOOR — a DownStair when the space below is "
+                "already open, an UpDownStair when it is solid "
+                "rock (the tunnel mouth's only dry neighbour is "
+                "a flooded room floor, which the reachability "
+                "check's column model does not count)",
+                "dig a drainage tunnel through the dry tiles of "
+                "the path (wet tiles are skipped — already open "
+                "water; a Default dig cannot dig a FLOOR tile), "
+                "nearest the stair first so the flood-adjacent "
+                "box is dug last and the water enters only at the "
+                "end (the stair sits at the outlet end, so "
+                "stair-distance order is outlet-first in effect — "
+                "but pure outlet-first fails: the outlet boxes "
+                "have no open neighbour until the stair-adjacent "
+                "box is dug)",
+                "dig each tunnel box to completion "
+                "(dig_to_completion, mode dig)",
+                "re-scan the fort bbox and verify fewer water "
+                "tiles in the flooded area",
+            ],
+            "preconditions": [
+                "a flood the daemon has detected on the "
+                "slow-cadence water scan",
+                "an executable drain step in the flood response "
+                "plan (a safe outlet and a drain_check-passing "
+                "path)",
+            ],
+        }
     return {
         "task": name,
         "steps": [
@@ -967,6 +1045,261 @@ def _fort_centre(areas: dict[str, Any]) -> Optional[tuple[int, int]]:
                         (b["y0"] + b["y1"]) // 2)
             return None
     return None
+
+
+# ----------------------------------------------------------------------
+# Flood wiring (R2-14): pure helpers for the daemon's water scan,
+# detection, and drain composition. No I/O here — the daemon owns
+# the client calls; these are unit-testable on synthetic states.
+# ----------------------------------------------------------------------
+
+def _flood_int(value: Any) -> Optional[int]:
+    """A JSON int that is not a bool, or None when it is not one."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
+def _fort_area_rects(state: dict[str, Any],
+                     areas: Optional[list[dict[str, Any]]] = None
+                     ) -> list[dict[str, int]]:
+    """Fort-area rects for flood detection: the lived and worked
+    rects ``{x1, y1, x2, y2, z}``, one per z level.
+
+    Two sources, unioned: (a) every building's rect from the
+    buildings section (workshops, stockpiles, zones — the module's
+    own "buildings list + zones"); (b) the spatial cache's
+    non-surface areas that hold buildings or citizens — the dug-out
+    rooms and corridors themselves, one rect per lived z level in
+    the area bbox. Surface areas are excluded: the embark surface
+    holds the brook and ponds, and water there is normal water,
+    not a flood (a flood at the surface entrance is the known gap
+    — a surface room's water would need a named normal-water rect
+    to tell it from the brook). Rects are only emitted at z levels
+    that hold a building (lived levels): an area bbox spanning the
+    whole fort height would otherwise drag the scan bbox across
+    levels nobody lives on. A malformed rect is skipped, never
+    guessed.
+    """
+    rects: list[dict[str, int]] = []
+    seen: set[tuple[int, int, int, int, int]] = set()
+
+    def _add(x1: int, y1: int, x2: int, y2: int, z: int) -> None:
+        if x1 > x2 or y1 > y2:
+            return
+        key = (x1, y1, x2, y2, z)
+        if key in seen:
+            return
+        seen.add(key)
+        rects.append({"x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                      "z": z})
+
+    buildings = (state.get("buildings") or {}).get("list") or []
+    lived_z: set[int] = set()
+    for b in buildings:
+        if not isinstance(b, dict):
+            continue
+        coords = [_flood_int(b.get(k))
+                  for k in ("x1", "y1", "x2", "y2", "z")]
+        if any(v is None for v in coords):
+            continue
+        x1, y1, x2, y2, z = coords  # type: ignore[misc]
+        lived_z.add(z)
+        _add(x1, y1, x2, y2, z)
+    for a in areas or []:
+        if not isinstance(a, dict) or a.get("kind") == "surface":
+            continue
+        contents = a.get("contents") or {}
+        if not isinstance(contents, dict):
+            continue
+        if not (contents.get("buildings")
+                or contents.get("units_present")):
+            continue
+        bbox = a.get("bbox") or {}
+        if not isinstance(bbox, dict):
+            continue
+        bb = [_flood_int(bbox.get(k))
+              for k in ("x0", "y0", "x1", "y1", "z0", "z1")]
+        if any(v is None for v in bb):
+            continue
+        x0, y0, x1, y1, z0, z1 = bb  # type: ignore[misc]
+        for z in range(z0, z1 + 1):
+            if z in lived_z:
+                _add(x0, y0, x1, y1, z)
+    return rects
+
+
+def _normal_water_rects(state: dict[str, Any]
+                        ) -> list[dict[str, Any]]:
+    """Legitimate-water rects (well / brook / reservoir / cistern)
+    for the detector's normal-water exclusion: Civzone
+    water_source + pit_pond zones, and Well buildings. Each rect
+    carries its ``kind`` (the module strips it — the kind is for
+    the reader). A malformed rect is skipped, never guessed."""
+    rects: list[dict[str, Any]] = []
+    for b in (state.get("buildings") or {}).get("list") or []:
+        if not isinstance(b, dict):
+            continue
+        kind = None
+        if b.get("type") == "Civzone" \
+                and b.get("zone_kind") in ("water_source", "pit_pond"):
+            kind = b.get("zone_kind")
+        elif b.get("type") == "Well":
+            kind = "well"
+        if kind is None:
+            continue
+        coords = [_flood_int(b.get(k))
+                  for k in ("x1", "y1", "x2", "y2", "z")]
+        if any(v is None for v in coords):
+            continue
+        x1, y1, x2, y2, z = coords  # type: ignore[misc]
+        if x1 > x2 or y1 > y2:
+            continue
+        rects.append({"x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                      "z": z, "kind": kind})
+    return rects
+
+
+def _fort_water_bbox(rects: list[dict[str, int]]
+                     ) -> Optional[tuple[int, int, int, int, int, int]]:
+    """The bounding box (x1, y1, z1, x2, y2, z2) over fort-area
+    rects — the water scan's bbox. None when there are no rects
+    (no scan: without a bbox the scan would be full-map)."""
+    if not rects:
+        return None
+    return (min(r["x1"] for r in rects),
+            min(r["y1"] for r in rects),
+            min(r["z"] for r in rects),
+            max(r["x2"] for r in rects),
+            max(r["y2"] for r in rects),
+            max(r["z"] for r in rects))
+
+
+def _flood_cluster_signature(cluster: dict[str, Any]
+                             ) -> Optional[tuple[Any, ...]]:
+    """Stable identity for a flood cluster across ticks: the
+    liquid + the cluster's lowest tile (min by (z, y, x)).
+    Growth adds tiles around it; the lowest tile stays until the
+    flood drains from the bottom, which is a new flood episode
+    anyway. None when the cluster has no tiles."""
+    tiles = cluster.get("tiles") or []
+    if not isinstance(tiles, list) or not tiles:
+        return None
+    lowest = None
+    for t in tiles:
+        if not isinstance(t, dict):
+            continue
+        x = _flood_int(t.get("x"))
+        y = _flood_int(t.get("y"))
+        z = _flood_int(t.get("z"))
+        if x is None or y is None or z is None:
+            continue
+        key = (z, y, x)
+        if lowest is None or key < lowest[0]:
+            lowest = (key, (x, y, z))
+    if lowest is None:
+        return None
+    return (cluster.get("liquid"),) + lowest[1]
+
+
+def _flood_outlets(state: dict[str, Any],
+                   detection: dict[str, Any]
+                   ) -> list[list[int]]:
+    """Safe-outlet candidates for the drain: the map-edge midpoints
+    at each cluster's z (the map edge is the doc's outlet — water
+    leaves the map). plan_drain_channel picks the nearest at the
+    same or a lower z; drain_check enforces the clearance from
+    the fort. [] when the map size is unreadable — the plan then
+    owes the drain decision with "no safe outlet supplied"."""
+    map_s = state.get("map") or {}
+    if not isinstance(map_s, dict):
+        return []
+    size = map_s.get("size_tiles")
+    if not isinstance(size, (list, tuple)) or len(size) != 2:
+        return []
+    max_x = _flood_int(size[0])
+    max_y = _flood_int(size[1])
+    if max_x is None or max_y is None or max_x < 2 or max_y < 2:
+        return []
+    outlets: list[list[int]] = []
+    seen: set[tuple[int, int, int]] = set()
+    for c in detection.get("clusters") or []:
+        if not isinstance(c, dict):
+            continue
+        centroid = c.get("centroid")
+        if not isinstance(centroid, (list, tuple)) \
+                or len(centroid) != 3:
+            continue
+        cx = _flood_int(centroid[0])
+        cy = _flood_int(centroid[1])
+        z = _flood_int(centroid[2])
+        if cx is None or cy is None or z is None:
+            continue
+        for o in ((0, cy, z), (max_x - 1, cy, z),
+                  (cx, 0, z), (cx, max_y - 1, z)):
+            if o not in seen:
+                seen.add(o)
+                outlets.append([o[0], o[1], o[2]])
+    return outlets
+
+
+def _drain_boxes(path: list[Any],
+                 wet: set[tuple[int, int, int]]
+                 ) -> list[tuple[int, int, int, int, int, int]]:
+    """Group a drain path's dry tiles into 1-layer dig boxes.
+
+    The module track's seam: a drain path starts on a wet tile
+    but check_dig_box refuses water — so the path executes minus
+    its wet tiles. The dry tiles are grouped in path order into
+    maximal straight same-z runs (a run is one 1-wide rect; a
+    turn, a z change, or a wet tile closes the run). A run of one
+    tile is a 1x1x1 box. Malformed path entries are skipped, never
+    guessed — a path that yields no dry box digs nothing.
+    """
+    dry: list[tuple[int, int, int]] = []
+    for p in path or []:
+        if not isinstance(p, (list, tuple)) or len(p) != 3:
+            continue
+        x = _flood_int(p[0])
+        y = _flood_int(p[1])
+        z = _flood_int(p[2])
+        if x is None or y is None or z is None:
+            continue
+        if (x, y, z) not in wet:
+            dry.append((x, y, z))
+
+    def _box_of(run: list[tuple[int, int, int]]
+                ) -> tuple[int, int, int, int, int, int]:
+        xs = [t[0] for t in run]
+        ys = [t[1] for t in run]
+        zs = [t[2] for t in run]
+        return (min(xs), min(ys), min(zs),
+                max(xs), max(ys), max(zs))
+
+    boxes: list[tuple[int, int, int, int, int, int]] = []
+    run: list[tuple[int, int, int]] = []
+    for tile in dry:
+        if not run:
+            run = [tile]
+            continue
+        prev = run[-1]
+        step = (tile[0] - prev[0], tile[1] - prev[1],
+                tile[2] - prev[2])
+        ok = (step[2] == 0
+              and abs(step[0]) + abs(step[1]) == 1)
+        if ok and len(run) >= 2:
+            # The run's established direction: a turn closes it.
+            first = (run[1][0] - run[0][0],
+                     run[1][1] - run[0][1])
+            ok = (step[0], step[1]) == first
+        if ok:
+            run.append(tile)
+        else:
+            boxes.append(_box_of(run))
+            run = [tile]
+    if run:
+        boxes.append(_box_of(run))
+    return boxes
 
 
 def _resolve_hospital_step(step: dict[str, Any],
@@ -1089,6 +1422,17 @@ class Daemon:
         self._ghosts_cache: list[dict[str, Any]] = []
         self.server = None
         self._stop = threading.Event()
+        # Task-active depth (R2-14): how many run_task calls are
+        # currently executing on this daemon (recipes nest, so a
+        # counter, not a flag). While > 0 the pause guard stands
+        # down — a running task IS the driver, and its dig bursts
+        # unpause the game by design; the guard racing a burst
+        # unpause kills the dig (proven live 2026-12-04: the
+        # drain's tunnel dig died on "pause flag did not stick"
+        # in the same second the guard re-paused). Guarded by
+        # self.lock on write; the guard reads it unlocked (a
+        # stale read only delays the guard one cycle).
+        self._task_depth = 0
         # stop() idempotency, separate from _stop: the SIGTERM
         # handler sets _stop BEFORE stop() runs (dfh.py _handle),
         # so guarding stop() on _stop made every SIGTERM shutdown
@@ -1197,6 +1541,27 @@ class Daemon:
         # once per status, not every tick. Dropped when the trap
         # leaves needs_attention, so a recurrence journals again.
         self._last_trap_status: dict[int, str] = {}
+        # Flood wiring (R2-14): the last water scan (tiles) + the
+        # game tick it was taken at, the previous scan (for
+        # diff_scans' rise rate), the latest detection + response
+        # plan, and the cluster signatures already fired as
+        # events. Per-run: a daemon restart drops them, and the
+        # next scan re-fires a flood that is still there (the
+        # signature set restarts empty — a still-present flood
+        # re-fires once, which is the correct "new to this run"
+        # behaviour). _flood_scan_due forces a scan on the next
+        # tick (a dig warning named water).
+        self._flood_scan: Optional[list[dict[str, Any]]] = None
+        self._flood_scan_tick: Optional[int] = None
+        self._flood_prev_scan: Optional[list[dict[str, Any]]] = None
+        self._flood_prev_scan_tick: Optional[int] = None
+        self._flood_scan_bbox: Optional[tuple[int, ...]] = None
+        self._flood_detection: Optional[dict[str, Any]] = None
+        self._flood_plan: Optional[dict[str, Any]] = None
+        self._flood_known_clusters: set[tuple[Any, ...]] = set()
+        self._flood_scan_due: bool = False
+        self._flood_no_areas_journaled: bool = False
+        self._flood_bbox_refused: set[tuple[int, ...]] = set()
         # Trading cache (TRADING.md phases 1-3): the buy list, depot
         # state, caravan state, broker, and liaison agreement plan,
         # computed once per planner tick from the full paused collect
@@ -1781,7 +2146,18 @@ class Daemon:
         'game running free with no driver' hole (2026-11-26: a
         reload loaded the drink-0 backup and the game ran unpaused
         with no driver). A failed guard read must not kill the loop;
-        the next iteration retries."""
+        the next iteration retries. While a task is running the
+        guard stands down: a running task IS the driver, and its
+        dig bursts unpause the game by design — the guard racing
+        a burst unpause kills the dig (R2-14, proven live
+        2026-12-04: the drain's tunnel dig died on "pause flag
+        did not stick" in the same second the guard re-paused).
+        The task's waits restore the entry pause state themselves,
+        so the game is paused again when the task ends."""
+        if not self._loop_paused or self.client is None:
+            return
+        if self._task_depth > 0:
+            return
         if not self._loop_paused or self.client is None:
             return
         try:
@@ -2865,6 +3241,16 @@ class Daemon:
                   f"errors={state.get('errors')}",
                   flush=True)
             return
+        # R2-14 (flood wiring): slow-cadence water scan + per-tick
+        # detection on the cached scan, BEFORE the snapshot so the
+        # Flood section + the attention flood item carry this
+        # tick's detection. Best-effort: a failure degrades to no
+        # flood section, never a dead tick.
+        try:
+            self._detect_flood(state)
+        except Exception as exc:  # noqa: BLE001 - never kill the tick
+            self.journal.log_event(
+                "flood_error", f"flood detection failed: {exc}")
         # H10: capture the game tick of this completed collect —
         # but do NOT note it yet. The note is timestamped at the
         # tick END (after the unpause below): the timestamp is the
@@ -3202,6 +3588,19 @@ class Daemon:
             hospital_step=_hospital_step,
             hospital_zone_site=_hospital_zone_site,
             fort_save_dir=self._vg36c_save_dir or "")
+        # R2-14: a dig warning named water this tick ("aquifer rock
+        # at z{z} — digging here floods the fort" / "water at z{z}
+        # — digging here floods the fort") — force the water scan
+        # on the next tick instead of waiting for the slow poll.
+        # The warning text is the digging module's own (see
+        # digging.HAZARD_CLASSES); a refusal whose reason carries
+        # it is the trigger, never a guess.
+        for _rec in records:
+            _reason = _rec.get("result") or _rec.get("reason") or ""
+            if isinstance(_reason, str) \
+                    and "floods the fort" in _reason:
+                self._flood_scan_due = True
+                break
         self._check_goals(state)
         self._quicksave_if_due()
         # R2-8 tick timing: the "tick done" line carries the
@@ -7878,6 +8277,755 @@ class Daemon:
             print(f"dfh planner: trap sweep failed: {exc}",
                   flush=True)
 
+    # -- flood wiring (R2-14) ---------------------------------------
+    def _spatial_areas(self) -> tuple[
+            Optional[list[dict[str, Any]]], Optional[int]]:
+        """The server's cached spatial areas + surface_z (None, None
+        when unwarmed). The same read _record_snapshot makes — the
+        tick never triggers a scan here."""
+        cache = getattr(self.server, "spatial_cache", None) \
+            if self.server is not None else None
+        if not cache:
+            return None, None
+        areas = (cache.get("areas") or {}).get("areas")
+        surface_z = (cache.get("areas") or {}).get("surface_z")
+        return areas, surface_z
+
+    def _run_water_scan(self, state: dict[str, Any],
+                        bbox: tuple[int, ...]
+                        ) -> Optional[list[dict[str, Any]]]:
+        """Run the bounded fort-bbox water scan NOW (paused read)
+        and shift the scan cache (current -> previous, new ->
+        current). Returns the tiles, or None when the scan failed
+        (the previous scan stays cached — a stale detection beats
+        none, and the next slow poll retries). The caller owns the
+        cadence decision; this only runs.
+        """
+        try:
+            from .clock import absolute_tick_from_status
+            scan_tick = absolute_tick_from_status(
+                state.get("status") or {})
+        except Exception:  # noqa: BLE001 - the tick is advisory
+            scan_tick = None
+        try:
+            from .read_safety import ReadRefused, paused_read
+            with self.lock:
+                scanned = paused_read(
+                    self.client,
+                    lambda: observe.collect(
+                        self.client, sections=("water",),
+                        water_bbox=bbox))
+        except ReadRefused as exc:
+            self.journal.log_event(
+                "flood_scan_failed", f"read refused: {exc}")
+            return None
+        except Exception as exc:  # noqa: BLE001 - scan is advisory
+            self.journal.log_event(
+                "flood_scan_failed", f"scan failed: {exc}")
+            return None
+        water = scanned.get("water") if isinstance(scanned, dict) \
+            else None
+        if not isinstance(water, dict) \
+                or not isinstance(water.get("tiles"), list):
+            errors = scanned.get("errors") if isinstance(
+                scanned, dict) else None
+            detail = ""
+            if isinstance(errors, list) and errors:
+                first = errors[0]
+                detail = (f": {first.get('error')}"
+                          if isinstance(first, dict)
+                          else f": {first!r}")
+            self.journal.log_event(
+                "flood_scan_failed",
+                f"water section missing from collect{detail}")
+            return None
+        self._flood_prev_scan = self._flood_scan
+        self._flood_prev_scan_tick = self._flood_scan_tick
+        self._flood_scan = water["tiles"]
+        self._flood_scan_tick = scan_tick
+        self._flood_scan_bbox = bbox
+        return water["tiles"]
+
+    def _maybe_water_scan(self, state: dict[str, Any]) -> bool:
+        """The slow-cadence water scan (R2-14 wiring point 1).
+
+        Runs FORT_WATER_SCAN_LUA over the fort bbox (derived from
+        the fort-area rects) at most once per WATER_SCAN_EVERY_TICKS
+        planner ticks, or on the next tick after a dig warning named
+        water (_flood_scan_due) — never per tick, never full-map.
+        Stores the last scan + tick in the daemon state so
+        diff_scans can compute the rise rate. Returns True when a
+        scan ran. A refused scan (no fort areas, bbox too large,
+        probe failure) journals once per cause and keeps the
+        previous scan — the tick never dies on it.
+        """
+        ticks = self.planner.ticks if self.planner is not None else 0
+        due = self._flood_scan_due
+        self._flood_scan_due = False
+        if not due and ticks % WATER_SCAN_EVERY_TICKS != 0:
+            return False
+        areas, _surface_z = self._spatial_areas()
+        rects = _fort_area_rects(state, areas)
+        if not rects:
+            if not self._flood_no_areas_journaled:
+                self._flood_no_areas_journaled = True
+                self.journal.log_event(
+                    "flood_scan_failed",
+                    "no fort-area rects — cannot tell a flood from "
+                    "normal water; scan skipped")
+            return False
+        self._flood_no_areas_journaled = False
+        bbox = _fort_water_bbox(rects)
+        if bbox is None:  # unreachable: rects non-empty above
+            return False
+        volume = ((bbox[3] - bbox[0] + 1) * (bbox[4] - bbox[1] + 1)
+                  * (bbox[5] - bbox[2] + 1))
+        if volume > WATER_SCAN_MAX_TILES:
+            if bbox not in self._flood_bbox_refused:
+                self._flood_bbox_refused.add(bbox)
+                self.journal.log_event(
+                    "flood_scan_failed",
+                    f"fort bbox {list(bbox)} is {volume} tiles — "
+                    f"over the {WATER_SCAN_MAX_TILES} cap; scan "
+                    f"skipped rather than wedging DF")
+            return False
+        return self._run_water_scan(state, bbox) is not None
+
+    def _detect_flood(self, state: dict[str, Any]) -> None:
+        """Per-tick flood detection (R2-14 wiring points 2 + 3).
+
+        Runs the slow-cadence scan when due, then calls
+        detect_flood on the cached scan (cheap pure-dict work) and
+        stores the detection + response plan on the state (the
+        snapshot's Flood section and the attention flood item read
+        them) and on the daemon (the drain task reads them). On a
+        flood, plan_response's steps go in the journal and its
+        decisions_owed go to the model as decisions (snapshot +
+        attention) — never auto-executed. A NEW cluster (a
+        signature the daemon has not fired on) publishes the flood
+        event to the bus; a persisting flood fires nothing new.
+        Best-effort: a failure degrades to no flood section, never
+        a dead tick.
+        """
+        from .flood import (detect_flood, diff_scans, flood_event,
+                            plan_response)
+        from .planner import state_summary
+        try:
+            self._maybe_water_scan(state)
+        except Exception as exc:  # noqa: BLE001 - no scan, no detect
+            self.journal.log_event(
+                "flood_error", f"water scan failed: {exc}")
+            return
+        if self._flood_scan is None:
+            self._flood_detection = None
+            self._flood_plan = None
+            return
+        areas, _surface_z = self._spatial_areas()
+        rects = _fort_area_rects(state, areas)
+        normal = _normal_water_rects(state)
+        summary = state_summary(state)
+        game_tick = summary.get("tick")
+        rising = False
+        if self._flood_prev_scan is not None \
+                and self._flood_prev_scan_tick is not None \
+                and self._flood_scan_tick is not None:
+            # The scan ticks are absolute (never the year tick,
+            # which wraps yearly), so the span is the honest
+            # between-scans distance for the rise rate.
+            span = self._flood_scan_tick - self._flood_prev_scan_tick
+            if isinstance(span, int) and span > 0:
+                try:
+                    rising = diff_scans(
+                        self._flood_prev_scan, self._flood_scan,
+                        ticks=span)["rising"]
+                except Exception:  # noqa: BLE001 - not rising then
+                    rising = False
+        try:
+            detection = detect_flood(
+                self._flood_scan, fort_areas=rects,
+                normal_water=normal, state=state, tick=game_tick,
+                rising=rising)
+        except ValueError as exc:
+            self.journal.log_event(
+                "flood_error", f"detect_flood failed: {exc}")
+            return
+        if not detection.get("ok", False):
+            # Refusal (no fort areas): the snapshot carries the
+            # failure line; journal once per run so the gap is
+            # visible without spamming every tick.
+            state["flood"] = detection
+            self._flood_detection = detection
+            self._flood_plan = None
+            if not self._flood_no_areas_journaled:
+                self._flood_no_areas_journaled = True
+                self.journal.log_event(
+                    "flood_error",
+                    f"detection refused: "
+                    f"{detection.get('error')}")
+            return
+        self._flood_no_areas_journaled = False
+        self._flood_detection = detection
+        state["flood"] = detection
+        if not detection.get("flood"):
+            if self._flood_known_clusters:
+                self.journal.log_event(
+                    "flood_cleared",
+                    "no water in fort areas on the latest scan — "
+                    "the flood is gone",
+                    tick=game_tick if isinstance(game_tick, int)
+                    else None)
+                self._flood_known_clusters = set()
+            self._flood_plan = None
+            return
+        # A flood: plan the response (outlets = map-edge
+        # midpoints at each cluster's z; map_size for the source
+        # heuristics) and put the steps in the journal.
+        outlets = _flood_outlets(state, detection)
+        map_size = None
+        map_s = state.get("map") or {}
+        if isinstance(map_s, dict):
+            size = map_s.get("size_tiles")
+            z_levels = _flood_int(map_s.get("z_levels"))
+            if isinstance(size, (list, tuple)) and len(size) == 2 \
+                    and z_levels is not None:
+                mx = _flood_int(size[0])
+                my = _flood_int(size[1])
+                if mx is not None and my is not None:
+                    map_size = (mx, my, z_levels)
+        try:
+            plan = plan_response(
+                detection, state=state, outlets=outlets or None,
+                fort_areas=rects, map_size=map_size)
+        except ValueError as exc:
+            self.journal.log_event(
+                "flood_error", f"plan_response failed: {exc}")
+            return
+        self._flood_plan = plan
+        state["flood_plan"] = plan
+        sigs = set()
+        for cluster in detection.get("clusters") or []:
+            if not isinstance(cluster, dict):
+                continue
+            sig = _flood_cluster_signature(cluster)
+            if sig is not None:
+                sigs.add(sig)
+        new = sigs - self._flood_known_clusters
+        self._flood_known_clusters = sigs
+        if not new:
+            return
+        # A NEW cluster: journal the plan + fire the event (once
+        # per cluster, not on every tick the flood persists).
+        steps_txt = "; ".join(
+            f"{s.get('task')}"
+            f"{'' if s.get('executable') else ' (decision owed)'}"
+            for s in plan.get("steps") or []
+            if isinstance(s, dict) and s.get("task"))
+        owed_txt = "; ".join(
+            f"{d.get('step')}: {d.get('reason')}"
+            for d in plan.get("decisions_owed") or []
+            if isinstance(d, dict) and d.get("step"))
+        self.journal.log_event(
+            "flood_detected", detection.get("summary", ""),
+            tick=game_tick if isinstance(game_tick, int) else None)
+        self.journal.log_event(
+            "flood_plan",
+            (f"steps: {steps_txt}"
+             + (f"; decisions owed: {owed_txt}" if owed_txt else "")),
+            tick=game_tick if isinstance(game_tick, int) else None)
+        event = flood_event(detection)
+        if event is None or self.bus is None:
+            return
+        severity = _FLOOD_EVENT_SEVERITY.get(
+            detection.get("severity"), "warning")
+        clusters = []
+        for c in detection.get("clusters") or []:
+            if not isinstance(c, dict):
+                continue
+            clusters.append({
+                "id": c.get("id"), "liquid": c.get("liquid"),
+                "tile_count": c.get("tile_count"),
+                "max_depth": c.get("max_depth"),
+                "centroid": list(c["centroid"])
+                if isinstance(c.get("centroid"), (list, tuple))
+                else None,
+                "bbox": c.get("bbox")})
+        first_new = sorted(new)[0]
+        self.bus.publish(make_event(
+            "flood", severity,
+            data={"severity": detection.get("severity"),
+                  "summary": detection.get("summary"),
+                  "clusters": clusters,
+                  "decisions_owed": [
+                      d.get("step") for d in
+                      plan.get("decisions_owed") or []
+                      if isinstance(d, dict) and d.get("step")]},
+            tick=game_tick if isinstance(game_tick, int) else None,
+            dedup_key="flood:" + ":".join(str(v) for v in first_new)))
+
+    def _run_drain_flood_task(self, state: dict[str, Any],
+                              started: float, wait: float,
+                              kwargs: dict[str, Any]
+                              ) -> dict[str, Any]:
+        """The drain_flood composed task (R2-14 wiring point 6).
+
+        Drains the daemon's CURRENT detected flood: the cached
+        detection + response plan from the last planner tick. The
+        executable drain step becomes a drainage TUNNEL along
+        the returned path via designate_dig (mode "dig") +
+        dig_to_completion, verified by a re-scan showing fewer
+        water tiles.
+
+        The mode is a deliberate deviation from the brief's
+        "Channel" (and from the module track's Channel-at-z+1
+        execution): a Channel needs FLOOR tiles one level above
+        the path, and this flood's 84-tile path to the west map
+        edge crosses 17 non-FLOOR surface tiles (5 SHRUB, 5
+        SAPLING, 5 PEBBLES, a surface WALL, and a BOULDER on the
+        outlet itself — probed live 2026-12-04) with no clearing
+        route: saplings, pebbles, boulders, and surface rock
+        cannot be cleared by any harness action, and a gap
+        plugs the drain. The tunnel digs the path rock itself
+        (all 84 dry tiles are WALL) at the path's level, so it
+        executes on any path the module plans. The daemon calls
+        drain_check for this — never check_dig_box (a deliberate
+        drain toward water is exactly what that check refuses);
+        dig_to_completion's own per-box check still runs on the
+        DRY boxes only, since the path executes minus its wet
+        tiles (the module track's seam — a wet tile is already
+        open water, and a Default dig cannot dig a FLOOR tile
+        anyway).
+
+        The tunnel needs dry access at its own level (the
+        reachability check demands an open neighbour tile a
+        dwarf can stand on, and a flooded room floor does not
+        count — proven live: the naive 82-tile tunnel was
+        refused for exactly that). So the composition digs a
+        stair first, at the dry path tile nearest the outlet
+        whose tile above is FLOOR. The mode follows the tile
+        below the stair: open space below takes a DownStair
+        (it carves just the roof and opens into the space —
+        an UpDownStair there is purged by the game, proven
+        live 2026-12-04: jobs 1681/1691 at (2,82,50) vanished
+        unclaimed in ~10 s, while the DownStair job 1694 at
+        the same tile was claimed in 15 s); solid rock below
+        takes an UpDownStair (it carves both levels — job 1697
+        over solid rock survived 120 s unclaimed). A lone
+        down-stair over SOLID below is a stair to nowhere
+        (proven live 2026-12-04, the (1,82) down-stair left
+        (1,82,49) WALL), so the mode must match the below
+        tile. The tunnel boxes are dug nearest the stair
+        first, flood-adjacent last: each box is dug from dry
+        open ground, and the flood-adjacent box is dug last,
+        so the water enters only at the end. (Pure
+        outlet-first ordering fails: the outlet boxes have no
+        open neighbour until the stair-adjacent box is dug.)
+        Map-edge tiles are never stair sites: a down-stair
+        designated at x=0 never spawned a job (proven live
+        2026-12-04).
+        The flood's max depth is 2, below DROWNING_DEPTH 4,
+        so the wading at the end is safe.
+        A refused drain, a failed dig, or a re-scan that does
+        not show fewer water tiles fails with the reason named
+        — a drain that only equalizes (source still open) is
+        reported as such, never as "drained".
+        """
+        def _fail(msg: str, fix: Optional[str] = None
+                  ) -> dict[str, Any]:
+            out: dict[str, Any] = {
+                "ok": False, "action": "task:drain_flood",
+                "reason": msg, "detail": msg, "evidence": None,
+                "took_ms": round((time.monotonic() - started) * 1000)}
+            if fix:
+                out["fix"] = fix
+            return out
+
+        from .actions import designate_dig, dig_to_completion
+        from .flood import drain_check
+        if self.client is None:
+            return _fail("daemon has no DFHack client")
+        detection = self._flood_detection
+        plan = self._flood_plan
+        if not isinstance(detection, dict) \
+                or not detection.get("flood"):
+            return _fail(
+                "no current flood detected — the drain task only "
+                "runs on a flood the daemon has detected",
+                "Fix: wait for the next slow-cadence water scan "
+                "(every "
+                f"{WATER_SCAN_EVERY_TICKS} planner ticks) and "
+                "re-run the task.")
+        drain_step = None
+        for step in (plan.get("steps") or []) \
+                if isinstance(plan, dict) else []:
+            if isinstance(step, dict) \
+                    and step.get("task") == "drain the flood" \
+                    and step.get("executable") is True:
+                drain_step = step
+                break
+        if drain_step is None:
+            return _fail(
+                "the current flood has no executable drain step",
+                "Fix: see the Flood section's decisions owed — "
+                "the drain was refused (no safe outlet, or the "
+                "path failed its check) and needs a decision, "
+                "not a dig.")
+        try:
+            action = drain_step.get("action") or {}
+            path = action.get("path")
+            outlet = action.get("outlet")
+            if not isinstance(path, list) or not path \
+                    or not isinstance(outlet, list):
+                raise ValueError(
+                    "drain step carries no path/outlet")
+            # Every entry must be a 3-int tile: the stair
+            # search indexes tile[2] and the box order reads
+            # path indices, so a short or non-int entry would
+            # crash the task instead of refusing it.
+            path = [list(p) for p in path]
+            for p in path:
+                if len(p) != 3 or not all(
+                        isinstance(v, int) for v in p):
+                    raise ValueError(
+                        "drain step path entry is not a 3-int tile")
+        except (ValueError, TypeError, AttributeError) as exc:
+            return _fail(
+                f"drain step is malformed: {exc}",
+                "Fix: wait for the next detection — a malformed "
+                "cached plan refuses, never digs.")
+        areas, surface_z = self._spatial_areas()
+        rects = _fort_area_rects(state, areas)
+        check = drain_check(path, fort_areas=rects,
+                            outlets=[outlet])
+        if not check.get("ok", False):
+            return _fail(
+                f"drain refused: {check.get('reason')}",
+                check.get("fix"))
+        # The flooded area's water count before the dig (the
+        # detection's clusters, on the cached scan).
+        before = sum(
+            c.get("tile_count", 0)
+            for c in detection.get("clusters") or []
+            if isinstance(c, dict)
+            and isinstance(c.get("tile_count"), int))
+        wet = set()
+        for t in self._flood_scan or []:
+            if isinstance(t, dict):
+                x = _flood_int(t.get("x"))
+                y = _flood_int(t.get("y"))
+                z = _flood_int(t.get("z"))
+                if x is not None and y is not None and z is not None:
+                    wet.add((x, y, z))
+        boxes = _drain_boxes(path, wet)
+        if not boxes:
+            return _fail(
+                "drain path is entirely wet — nothing dry to dig",
+                "Fix: the flood covers the whole planned path; "
+                "wait for the water to settle or pick a different "
+                "outlet.")
+        buildings = (state.get("buildings") or {}).get("list")
+        # A dig that fails because no miner claimed the job is
+        # retried (bounded): the job stays posted, and the
+        # dig_to_completion dedupe waits on the EXISTING job
+        # instead of re-designating (LP-13). A claim can be slow
+        # when the one pick-holder is busy (live 2026-12-02: a
+        # pick-holding miner took 15-25k ticks to claim a posted
+        # down-stair while busy farming) — the pick-held claim
+        # failure "does not block and the dig is retried next
+        # tick", and this task is its own tick loop (the planner
+        # loop is paused while it runs). Other failures (a
+        # refusal, a completion timeout) fail at once — retrying
+        # a refused or stuck dig only burns the tick. Three
+        # attempts, each with a 2-minute claim window.
+        def _dig_retry(box: tuple[int, ...], mode: str,
+                       allow_new_entrance: bool = False
+                       ) -> Any:
+            # Exceptions propagate to the call sites' handlers
+            # (they name the failure); only the claim failure
+            # retries here.
+            last = None
+            for _attempt in range(3):
+                res = dig_to_completion(
+                    self.client, box, mode=mode,
+                    complete_timeout=wait,
+                    claim_timeout=120.0,
+                    surface_z=surface_z,
+                    buildings=buildings,
+                    allow_new_entrance=allow_new_entrance)
+                last = res
+                if res.ok:
+                    return res
+                if "was not claimed by any miner" in (
+                        res.reason or ""):
+                    continue
+                return res
+            return last
+        # Stair-assisted tunnel (see the docstring): the tunnel
+        # needs dry access at its own level, and the only open
+        # neighbour of the flood-adjacent mouth is a flooded
+        # room floor — which the reachability check's column
+        # model does not count (the shape fallback in digging
+        # does). So dig a stair first, at the dry path tile
+        # nearest the outlet whose tile above is FLOOR. The
+        # MODE depends on the tile below the stair: when the
+        # space below is already open (the path tile reads
+        # FLOOR/RAMP/stair), a DownStair carves just the roof
+        # tile and opens into it — an UpDownStair there is
+        # purged by the game (proven live 2026-12-04: jobs
+        # 1681/1691 at (2,82,50) vanished unclaimed in ~10 s,
+        # while the DownStair job 1694 at the same tile was
+        # claimed in 15 s). When the tile below is solid rock,
+        # the stair must carve both levels, so it is an
+        # UpDownStair (proven live: job 1697 over solid rock
+        # survived 120 s unclaimed). (A lone down-stair over
+        # SOLID below is a stair to nowhere — proven live
+        # 2026-12-04, the (1,82) down-stair left (1,82,49)
+        # WALL — so the mode must match the below tile.)
+        # The shapes of every path tile at its own level and
+        # one above come from one batch probe: the stair search
+        # and the already-open skip set both read it, so no
+        # per-candidate RPC. A tile whose own shape is already
+        # open (floor/ramp/stair) needs no TUNNEL digging — it
+        # joins the wet tiles in the skip set — but it is still
+        # a stair candidate: a dry open floor tile below is
+        # exactly what a DownStair needs (its roof is the tile
+        # above). Only WET tiles are excluded from the search
+        # (a miner must not wade to dig the stair). A tile the
+        # probe could not read stays diggable (fail honestly at
+        # designation, never silently skipped).
+        # Map-edge tiles are skipped outright as stair sites:
+        # a down-stair designated at x=0 never spawned a job
+        # (proven live 2026-12-04 — designation set, no
+        # CarveDownwardStaircase job in 60 s), and the edge is
+        # the one place the game will not send a miner to dig.
+        from .digging import _STANDABLE_SHAPES, tile_shapes
+        probe_tiles: list[tuple[int, int, int]] = []
+        for p in path:
+            if isinstance(p, (list, tuple)) and len(p) == 3:
+                probe_tiles.append((p[0], p[1], p[2]))
+                probe_tiles.append((p[0], p[1], p[2] + 1))
+        shapes = tile_shapes(self.client, probe_tiles)
+        skip = set(wet)
+        for (x, y, z), (shape, _depth) in shapes.items():
+            if shape in _STANDABLE_SHAPES:
+                skip.add((x, y, z))
+        max_x = max_y = None
+        map_s = state.get("map") or {}
+        if isinstance(map_s, dict):
+            size = map_s.get("size_tiles")
+            if isinstance(size, (list, tuple)) and len(size) == 2:
+                max_x = _flood_int(size[0])
+                max_y = _flood_int(size[1])
+        stair = None
+        stair_exists = False
+        stair_mode = "up-down-stair"
+        stair_checked = 0
+        for tile in reversed(path):
+            if stair_checked >= 10:
+                break
+            tx, ty, tz = tile[0], tile[1], tile[2]
+            if tx == 0 or ty == 0:
+                continue
+            if max_x is not None and tx >= max_x - 1:
+                continue
+            if max_y is not None and ty >= max_y - 1:
+                continue
+            at_shape = shapes.get((tx, ty, tz), (None, 0))[0]
+            if at_shape in ("STAIR_UP", "STAIR_DOWN",
+                            "STAIR_UPDOWN", "RAMP"):
+                # A stair/ramp already exists here (a previous
+                # drain attempt dug it) — reuse it instead of
+                # digging a second stair one tile over. (A lone
+                # down-stair does NOT count: it leaves the level
+                # below WALL, so its at-z shape is WALL, not a
+                # stair — the reuse only fires on a stair that
+                # actually opens this level.) This check runs
+                # BEFORE the wet check below: a stair tile under
+                # shallow water would be skipped as wet, and
+                # skipping it would miss the reuse.
+                stair = (tx, ty, tz)
+                stair_exists = True
+                break
+            above_shape = shapes.get(
+                (tx, ty, tz + 1), (None, 0))[0]
+            if above_shape in ("STAIR_UP", "STAIR_DOWN",
+                               "STAIR_UPDOWN", "RAMP") \
+                    and at_shape in _STANDABLE_SHAPES:
+                # A stair already exists in the tile ABOVE this
+                # path tile (a previous drain attempt dug it),
+                # and the space below it is open — so it already
+                # gives access into this level. Reuse it. (The
+                # at-shape must be open: a stair over SOLID
+                # below is a stair to nowhere — the (1,82)
+                # down-stair — and reusing it would strand the
+                # tunnel with no way down.)
+                stair = (tx, ty, tz)
+                stair_exists = True
+                break
+            if (tx, ty, tz) in wet:
+                continue
+            stair_checked += 1
+            if above_shape == "FLOOR":
+                stair = (tx, ty, tz)
+                # The mode follows the tile below the stair:
+                # open space below takes a DownStair (carves
+                # just the roof); solid rock below takes an
+                # UpDownStair (carves both levels).
+                if at_shape in _STANDABLE_SHAPES:
+                    stair_mode = "down-stair"
+                break
+        if stair is None:
+            return _fail(
+                "no stair site for the drain tunnel: no dry path "
+                "tile near the outlet has a FLOOR tile above it",
+                "Fix: the tunnel cannot be reached from dry "
+                "ground; the drain needs a different outlet or a "
+                "surface route (see the Flood section's decisions "
+                "owed).")
+        sx, sy, sz = stair
+        if not stair_exists:
+            try:
+                res = _dig_retry((sx, sy, sz + 1, sx, sy, sz + 1),
+                                 stair_mode,
+                                 allow_new_entrance=True)
+            except Exception as exc:  # noqa: BLE001 - named failure
+                return _fail(
+                    f"drain stair dig failed at {(sx, sy, sz + 1)}: "
+                    f"{exc}")
+            if not res.ok:
+                return _fail(
+                    f"drain stair dig failed at {(sx, sy, sz + 1)}: "
+                    f"{res.reason}")
+        # The stair tile at path level is open now: exclude it
+        # from the tunnel boxes (it is the tunnel's access, not
+        # a tile to dig). The boxes are ordered by distance from
+        # the stair (nearest first) — see _box_order below.
+        boxes = _drain_boxes(path, skip)
+        if not boxes:
+            return _fail(
+                "drain path is entirely wet — nothing dry to dig",
+                "Fix: the flood covers the whole planned path; "
+                "wait for the water to settle or pick a different "
+                "outlet.")
+        path_index = {}
+        for i, p in enumerate(path):
+            if isinstance(p, (list, tuple)) and len(p) == 3:
+                path_index[(p[0], p[1], p[2])] = i
+
+        def _box_order(box: tuple[int, ...]) -> int:
+            # Dig nearest the stair first, flood-adjacent last:
+            # each box is dug from already-open ground (the stair
+            # and the boxes dug before it), and the water enters
+            # only when the flood-adjacent box goes last. The
+            # stair sits at the outlet end by construction (the
+            # search picks the candidate nearest the outlet), so
+            # the flood-adjacent box is farthest from it and
+            # sorts last. Pure outlet-first ordering fails here:
+            # the outlet boxes (0,83,49)/(0,84,49) have no open
+            # neighbour until the stair-adjacent box is dug
+            # (proven live 2026-12-04 — the naive outlet-first
+            # order was refused for exactly that), so distance
+            # from the stair, not distance from the outlet, is
+            # the order that keeps every box reachable.
+            stair_idx = path_index.get((sx, sy, sz))
+            x1, y1, z1, x2, y2, z2 = box
+            best = None
+            for x in range(x1, x2 + 1):
+                for y in range(y1, y2 + 1):
+                    idx = path_index.get((x, y, z1))
+                    if idx is None:
+                        continue
+                    dist = (abs(idx - stair_idx)
+                            if stair_idx is not None else -idx)
+                    if best is None or dist < best:
+                        best = dist
+            if best is None:
+                return 1 << 30
+            return best
+
+        boxes = sorted(boxes, key=_box_order)
+        # Designate every dry box first (paused, verified per
+        # box), then dig each to completion in path order. The
+        # boxes are the path's own level (a Default tunnel
+        # through the path rock — see the docstring for why the
+        # brief's Channel does not execute on this terrain).
+        for box in boxes:
+            try:
+                res = designate_dig(self.client, box,
+                                    mode="dig")
+            except Exception as exc:  # noqa: BLE001 - named failure
+                return _fail(
+                    f"tunnel designation failed at {list(box)}: "
+                    f"{exc}")
+            if not res.ok:
+                return _fail(
+                    f"tunnel designation failed at {list(box)}: "
+                    f"{res.reason}")
+        for box in boxes:
+            try:
+                # allow_new_entrance: the tunnel deliberately
+                # opens a new entrance to the surface at the
+                # map-edge outlet (drain_check approved the
+                # outlet); without it the §7.2 gate refuses the
+                # outlet box (proven live 2026-12-04).
+                res = _dig_retry(box, "dig",
+                                 allow_new_entrance=True)
+            except Exception as exc:  # noqa: BLE001 - named failure
+                return _fail(
+                    f"tunnel dig failed at {list(box)}: {exc}")
+            if not res.ok:
+                return _fail(
+                    f"tunnel dig failed at {list(box)}: "
+                    f"{res.reason}")
+        # Verify: re-scan the same bbox and count the water left
+        # in the flooded area (the old cluster tiles).
+        cluster_pos = set()
+        for c in detection.get("clusters") or []:
+            if not isinstance(c, dict):
+                continue
+            for t in c.get("tiles") or []:
+                if not isinstance(t, dict):
+                    continue
+                x = _flood_int(t.get("x"))
+                y = _flood_int(t.get("y"))
+                z = _flood_int(t.get("z"))
+                if x is not None and y is not None and z is not None:
+                    cluster_pos.add((x, y, z))
+        bbox = self._flood_scan_bbox
+        if bbox is None:
+            return _fail(
+                "drain dug but no scan bbox is cached — the "
+                "verification re-scan cannot run, so drainage "
+                "is unknown, never claimed")
+        after_tiles = self._run_water_scan(state, bbox)
+        if after_tiles is None:
+            return _fail(
+                "drain dug but the verification re-scan failed — "
+                "drainage is unknown, never claimed")
+        after = sum(
+            1 for t in after_tiles
+            if isinstance(t, dict)
+            and (_flood_int(t.get("x")), _flood_int(t.get("y")),
+                 _flood_int(t.get("z"))) in cluster_pos)
+        took_ms = round((time.monotonic() - started) * 1000)
+        if after >= before:
+            return _fail(
+                f"drain dug but the water did not drop "
+                f"({before} -> {after} tiles in the flooded area) "
+                f"— the source is still open; closing it is "
+                f"decision-owed, not a dig failure",
+                "Fix: close the floodgate or wall off the source "
+                "(see the Flood section's decisions owed), then "
+                "re-run the drain.")
+        reason = (f"drain_flood: tunnel dug ({len(boxes)} boxes, "
+                  f"{len(path)} path tiles) and the flooded area "
+                  f"dropped {before} -> {after} water tiles")
+        return {"ok": True, "action": "task:drain_flood",
+                "reason": reason, "detail": reason,
+                "evidence": {"boxes": [list(b) for b in boxes],
+                             "water_before": before,
+                             "water_after": after},
+                "took_ms": took_ms}
+
     def _verify_task_postcondition(self, name: str,
                                    kwargs: dict[str, Any],
                                    state_before: dict[str, Any]
@@ -7948,24 +9096,35 @@ class Daemon:
                     "evidence": None,
                     "took_ms": 0}
         steps = spec.get("steps")
-        if steps is not None:
-            if _depth > _MAX_RECIPE_DEPTH:
-                msg = (f"recipe {name!r} nests deeper than "
-                       f"{_MAX_RECIPE_DEPTH} levels")
-                return {"ok": False, "action": f"task:{name}",
-                        "reason": msg, "detail": msg,
-                        "evidence": None,
-                        "took_ms": round((time.monotonic() - started)
-                                         * 1000)}
-            if not isinstance(steps, list) or not steps:
-                msg = f"task {name!r} has no steps"
-                return {"ok": False, "action": f"task:{name}",
-                        "reason": msg, "detail": msg,
-                        "evidence": None, "took_ms": 0}
-            return self._run_steps(name, steps, started, wait,
-                                   kwargs, _depth)
-        return self._run_single_task(name, spec, started, wait,
-                                     count, kwargs)
+        # The pause guard stands down while a task runs (see
+        # _pause_guard): a running task is the driver, and its
+        # dig bursts unpause the game by design. The counter
+        # (not a flag) survives recipe nesting — a sub-task's
+        # run_task must not clear the outer task's cover.
+        with self.lock:
+            self._task_depth += 1
+        try:
+            if steps is not None:
+                if _depth > _MAX_RECIPE_DEPTH:
+                    msg = (f"recipe {name!r} nests deeper than "
+                           f"{_MAX_RECIPE_DEPTH} levels")
+                    return {"ok": False, "action": f"task:{name}",
+                            "reason": msg, "detail": msg,
+                            "evidence": None,
+                            "took_ms": round((time.monotonic() - started)
+                                             * 1000)}
+                if not isinstance(steps, list) or not steps:
+                    msg = f"task {name!r} has no steps"
+                    return {"ok": False, "action": f"task:{name}",
+                            "reason": msg, "detail": msg,
+                            "evidence": None, "took_ms": 0}
+                return self._run_steps(name, steps, started, wait,
+                                       kwargs, _depth)
+            return self._run_single_task(name, spec, started, wait,
+                                         count, kwargs)
+        finally:
+            with self.lock:
+                self._task_depth -= 1
 
     def _run_steps(self, name: str, steps: list[Any],
                    started: float, wait: float,
@@ -8252,6 +9411,14 @@ class Daemon:
             # rules, so a wrong override is refused, not planted.
             return self._run_farm_task(state, started, wait,
                                        kwargs)
+        if name == "drain_flood":
+            # R2-14: self-contained like farm — drain the daemon's
+            # current detected flood (see _run_drain_flood_task).
+            # The cached detection + plan come from the last
+            # planner tick, so a run with no flood refuses instead
+            # of digging a guessed tunnel.
+            return self._run_drain_flood_task(state, started, wait,
+                                              kwargs)
         need = spec["need"]
         subtype = {"still": "Still", "kitchen": "Kitchen",
                    "carpenter": "Carpenters",

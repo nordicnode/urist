@@ -131,6 +131,31 @@ BRIEFINGS: dict[str, dict[str, str]] = {
         "cost": ("Ignoring a caravan costs nothing but the trade — "
                  "no penalty, just a missed opportunity."),
     },
+    "flood": {
+        "what": ("Water is inside the fort where it should not "
+                 "be — a flooded room, corridor, or workshop. It "
+                 "came from somewhere: a breached aquifer, a pond "
+                 "or brook that broke in, or a reservoir that "
+                 "overflowed."),
+        "matters": ("How deep it is (depth 4+ can drown a dwarf "
+                    "standing in it), whether it is still rising, "
+                    "and what it is covering — workshops and "
+                    "stockpiles under water stop working. Magma in "
+                    "the fort is always critical and is sealed off, "
+                    "never drained."),
+        "options": ("Drain it with the drain_flood task "
+                    "(POST /v1/tasks/drain_flood) — it channels "
+                    "the water to a safe outlet and verifies the "
+                    "water drops. Closing the floodgate, walling "
+                    "off the source, and moving dwarves out of the "
+                    "water are decisions for you: no lever-link "
+                    "route, wall-build action, or burrow route "
+                    "exists yet."),
+        "cost": ("Ignoring a flood drowns dwarves, floods "
+                 "workshops and stockpiles, and spreads — water "
+                 "that reaches the food and drink stores can end "
+                 "the fort."),
+    },
     "unit_death": {
         "what": ("A dwarf has died. The cause is in the death "
                  "record (see /v1/memory/why/<unit_id>)."),

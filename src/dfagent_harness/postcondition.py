@@ -2181,6 +2181,100 @@ def _check_task_farm(kwargs: dict[str, Any],
         f"and seeds went {seeds_before} -> {seeds_after}")
 
 
+def _check_task_drain_flood(kwargs: dict[str, Any],
+                            before: dict[str, Any],
+                            after: dict[str, Any]) -> Verdict:
+    # The drain's effect is a water drop in the flooded area. The
+    # task verifies it itself with a re-scan (water_before /
+    # water_after in its evidence) — the postcondition collect
+    # carries no water section, so this check can only re-verify
+    # when the caller passes water-bearing states; otherwise it
+    # is unverifiable, never a false pass or fail. When both
+    # states do carry water, the count is taken over the
+    # before-detection's cluster tiles (the flooded area), never
+    # over the whole map — pond/brook water elsewhere is normal
+    # water, not the flood. With no detection in the before state
+    # there is nothing to scope by, so the count falls back to
+    # all before-water tiles (the drain only runs with a
+    # detection, so this is a test/caller fallback, not the live
+    # path).
+    before_water = _water_tiles(before)
+    after_water = _water_tiles(after)
+    if before_water is None or after_water is None:
+        return _cannot(
+            "neither state carries a water section — the drain's "
+            "own re-scan inside the task is the verification")
+    cluster_pos = _flood_cluster_tiles(before)
+    if cluster_pos is None:
+        cluster_pos = {(t["x"], t["y"], t["z"])
+                       for t in before_water}
+    if not cluster_pos:
+        return _cannot("no water in the before state to drain")
+    n_before = sum(1 for t in before_water
+                   if (t["x"], t["y"], t["z"]) in cluster_pos)
+    n_after = sum(1 for t in after_water
+                  if (t["x"], t["y"], t["z"]) in cluster_pos)
+    if n_after < n_before:
+        return _pass(
+            f"drain completed: water in the flooded area "
+            f"{n_before} -> {n_after}")
+    return _fail(
+        f"expected the water to drop after draining, but the "
+        f"flooded area went {n_before} -> {n_after} — the source "
+        f"is still open; closing it is decision-owed, not a dig "
+        f"failure")
+
+
+def _water_tiles(state: dict[str, Any]
+                 ) -> list[dict[str, Any]] | None:
+    """The water section's tile list, or None when the state
+    carries no water section. Malformed tiles are skipped, never
+    counted — a tile without int x/y/z is not a tile."""
+    section = _section(state, "water")
+    if section is None:
+        return None
+    tiles = section.get("tiles")
+    if not isinstance(tiles, list):
+        return None
+    out = []
+    for t in tiles:
+        if not isinstance(t, dict):
+            continue
+        x, y, z = t.get("x"), t.get("y"), t.get("z")
+        if any(not isinstance(v, int) or isinstance(v, bool)
+               for v in (x, y, z)):
+            continue
+        out.append({"x": x, "y": y, "z": z})
+    return out
+
+
+def _flood_cluster_tiles(state: dict[str, Any]
+                         ) -> set[tuple[int, int, int]] | None:
+    """The (x, y, z) positions of the before-detection's flood
+    clusters, or None when the state carries no flood detection.
+    A detection without tile lists reads as an empty set (the
+    cluster positions are unknown), never as a guess."""
+    detection = state.get("flood")
+    if not isinstance(detection, dict):
+        return None
+    clusters = detection.get("clusters")
+    if not isinstance(clusters, list):
+        return set()
+    pos: set[tuple[int, int, int]] = set()
+    for c in clusters:
+        if not isinstance(c, dict):
+            continue
+        for t in c.get("tiles") or []:
+            if not isinstance(t, dict):
+                continue
+            x, y, z = t.get("x"), t.get("y"), t.get("z")
+            if any(not isinstance(v, int) or isinstance(v, bool)
+                   for v in (x, y, z)):
+                continue
+            pos.add((x, y, z))
+    return pos
+
+
 def _check_task_stock_drink(kwargs: dict[str, Any],
                             before: dict[str, Any],
                             after: dict[str, Any]) -> Verdict:
@@ -2266,6 +2360,7 @@ _CHECKS: dict[str, Any] = {
     "task:gather": _check_task_gather,
     "task:farm": _check_task_farm,
     "task:stock_drink": _check_task_stock_drink,
+    "task:drain_flood": _check_task_drain_flood,
     "pause": _check_pause,
     "log": _check_log,
 }

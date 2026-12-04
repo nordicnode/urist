@@ -111,6 +111,10 @@ class FakeGame:
         # Tiles with no allocated map block (live S1 755/756: the
         # deep z-levels). Tests set this per case.
         self.unallocated = set()  # (x, y, z)
+        # Tiles probe_site reports as WALL (verified-sites-and-
+        # gather): a build rect covering one fails site-not-free.
+        # Tests set this per case.
+        self.blocked_tiles = set()  # (x, y, z)
         # When set, probe_dig.lua fails with this error (the live
         # nil-index error, verbatim) instead of returning counts.
         self.probe_dig_error = None
@@ -373,8 +377,15 @@ class FakeGame:
             return {"ok": True, "probe": "material",
                     "item_type": params["item_type"], **m}
         if name == "probe_site.lua":
-            return {"ok": True, "probe": "site", "free": True,
-                    "problems": []}
+            problems = []
+            for x in range(params["x"],
+                           params["x"] + params["width"]):
+                for y in range(params["y"],
+                               params["y"] + params["height"]):
+                    if (x, y, params["z"]) in self.blocked_tiles:
+                        problems.append(f"tile {x},{y} is WALL")
+            return {"ok": True, "probe": "site",
+                    "free": not problems, "problems": problems}
         if name == "probe_crop.lua":
             # Mirrors the real helper: resolves a plant raw id to
             # its live facts (index into raws.plants.all). Unknown
@@ -1321,6 +1332,36 @@ class TestPlants(unittest.TestCase):
         self.assertTrue(r.ok, r.reason)
         self.assertEqual(r.after, {"total": 1, "marked": 1})
 
+    def test_gather_no_shrubs_records_picked_out_and_fail_fasts(self):
+        # Decision 777: the model re-designated a picked-out
+        # gather area. The first attempt fails "no shrubs" and
+        # records the box; the repeat fails fast without touching
+        # the game — proved by the transport failure NOT firing
+        # when the client is made to raise on every call.
+        from dfagent_harness.blocked_sites import PickedOutAreas
+        picked = PickedOutAreas()
+        box = (50, 50, 42, 55, 55, 42)
+        first = actions.act(self.client, "designate_gather",
+                            box=box, picked_out=picked)
+        self.assertFalse(first.ok, first.reason)
+        self.assertTrue(first.reason.startswith("no shrubs in area"),
+                        first.reason)
+        self.assertEqual(len(picked), 1)
+        self.client.raise_transport = True
+        second = actions.act(self.client, "designate_gather",
+                             box=box, picked_out=picked)
+        self.assertFalse(second.ok, second.reason)
+        self.assertIn("picked out", second.reason)
+        self.assertEqual(second.error_kind, "precondition")
+        self.assertTrue(second.detail.get("picked_out"))
+        self.client.raise_transport = False
+        # A sub-box of the picked-out area fail-fasts too.
+        third = actions.act(self.client, "designate_gather",
+                            box=(51, 51, 42, 54, 54, 42),
+                            picked_out=picked)
+        self.assertFalse(third.ok, third.reason)
+        self.assertIn("picked out", third.reason)
+
     def test_gather_reason_summarizes_jobs_and_keeps_evidence(self):
         # M2 (error surfacing): the reason carries the spawn
         # count, not the job dicts; the full list stays in
@@ -1516,6 +1557,77 @@ class TestBuild(unittest.TestCase):
         self.assertTrue(r.ok, r.reason)
         self.assertEqual(r.after["building"]["construction_stage"], 2)
         self.assertTrue(self.game.paused)
+
+    def test_build_blocked_site_records_then_substitutes(self):
+        # S2 decisions 768/771/775: the model retried blocked
+        # sites instead of using the named alternative. The first
+        # attempt fails and records the site; the repeat is
+        # rebuilt at the verified alternative from the placement
+        # cache — the build lands there, it does not fail again.
+        from dfagent_harness.blocked_sites import BlockedSites
+        self.game.blocked_tiles = {(85, 85, 42)}
+        blocked = BlockedSites()
+        placement = {
+            "workshop": [{"pos": [90, 90, 42], "width": 3,
+                          "height": 3, "reachable": True,
+                          "why": "nearest the fort"}],
+            "from": [95, 95, 42],
+        }
+        kwargs = dict(kind="carpenter", pos=(85, 85, 42),
+                      build_timeout=30.0, placement=placement,
+                      from_pos=(95, 95, 42), blocked=blocked)
+        first = actions.act(self.client, "build_workshop", **kwargs)
+        self.assertFalse(first.ok, first.reason)
+        self.assertTrue(first.reason.startswith("site not free:"),
+                        first.reason)
+        self.assertIn("Verified alternative site: (90,90,42)",
+                      first.reason)
+        self.assertEqual(len(blocked), 1)
+        second = actions.act(self.client, "build_workshop", **kwargs)
+        self.assertTrue(second.ok, second.reason)
+        self.assertEqual(second.detail["substituted_from"],
+                         [85, 85, 42])
+        self.assertEqual(second.detail["substituted_to"],
+                         [90, 90, 42])
+        self.assertTrue(second.reason.startswith(
+            "Requested site (85,85,42) was blocked"), second.reason)
+        self.assertIn("verified alternative (90,90,42)",
+                      second.reason)
+        # The workshop stands at the alternative, not the blocked
+        # site: the fake's building centre is pos + (1, 1).
+        self.assertEqual(second.after["building"]["center"],
+                         [91, 91, 42])
+        # The blocked site stays recorded (it is still blocked);
+        # only the executed site is ever cleared.
+        self.assertEqual(len(blocked), 1)
+
+    def test_build_blocked_site_without_alternative_fails_again(self):
+        # No verified alternative on hand (empty cache, no
+        # from-point): the repeat fails the same way instead of
+        # substituting an unverified site — and does not crash.
+        from dfagent_harness.blocked_sites import BlockedSites
+        self.game.blocked_tiles = {(85, 85, 42)}
+        blocked = BlockedSites()
+        kwargs = dict(kind="carpenter", pos=(85, 85, 42),
+                      placement={}, from_pos=None, blocked=blocked)
+        first = actions.act(self.client, "build_workshop", **kwargs)
+        self.assertFalse(first.ok, first.reason)
+        second = actions.act(self.client, "build_workshop", **kwargs)
+        self.assertFalse(second.ok, second.reason)
+        self.assertTrue(second.reason.startswith("site not free:"),
+                        second.reason)
+        self.assertNotIn("substituted_from", second.detail)
+
+    def test_build_bad_pos_with_memory_is_precondition(self):
+        # A malformed position fails open: the memory never
+        # crashes the call, the action raises its own
+        # precondition.
+        from dfagent_harness.blocked_sites import BlockedSites
+        r = actions.act(self.client, "build_workshop",
+                        kind="carpenter", pos=(85, 85),
+                        blocked=BlockedSites())
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
 
     def test_build_no_accessible_material(self):
         self.game.material["WOOD"] = {"total": 3, "accessible": 0}

@@ -1495,53 +1495,64 @@ def manager_order_remove(client: DFHackClient, order_id: int,
                                  "job_type": out.get("job_type")})
 
 
-def _alternative_site(client: DFHackClient, kind: str,
-                      width: int, height: int,
-                      failed_pos: tuple[int, int, int],
-                      placement: Optional[dict[str, Any]],
-                      from_pos: Optional[tuple[int, int, int]],
-                      timeout: float = 30.0) -> str:
-    """Name a VERIFIED alternative site for a failed placement.
+def _verified_alternative(
+        client: DFHackClient, kind: str,
+        width: int, height: int,
+        failed_pos: tuple[int, int, int],
+        placement: Optional[dict[str, Any]],
+        from_pos: Optional[tuple[int, int, int]],
+        blocked: Any = None,
+        timeout: float = 30.0) -> Optional[dict[str, Any]]:
+    """The VERIFIED alternative site for a failed placement.
 
-    Placement system (2026-11-26): a blocked site must never be the
-    only site the model knows about. The alternative comes from the
-    daemon's placement cache (verified free + reachable) if one of
-    the right kind/size is on hand, else from a fresh placement
-    search centred on the failed site. The alternative is only
-    named when it is verified (free AND reachable); if no verified
-    alternative exists, the message says so explicitly and points
-    at the query route — never silently hand the model an
-    unverified site.
+    Placement system (2026-11-26): a blocked site must never be
+    the only site the model knows about. The alternative comes
+    from the daemon's placement cache (verified free +
+    reachable) if one of the right kind/size is on hand, else
+    from a fresh placement search centred on the failed site.
+    Returns {"pos": (x, y, z), "why": str} or None when no
+    verified alternative exists — never an unverified site.
+    A cache candidate the blocked-sites memory already records
+    is skipped (the cache is a tick stale; a site recorded
+    blocked since derivation must not be offered again). The
+    fresh search re-verifies live (probe + reachability), so
+    its sites are not filtered — the probe is ground truth.
     """
     # Deferred import: placement imports _run_helper from here.
     from .placement import find_sites
     failed = tuple(failed_pos)
-
-    def _describe(site: dict[str, Any]) -> str:
-        p = site["pos"]
-        why = site.get("why") or ""
-        return (f"Verified alternative site: ({p[0]},{p[1]},{p[2]})"
-                f" — {why}." if why else
-                f"Verified alternative site: ({p[0]},{p[1]},{p[2]}).")
-
     if placement:
         cands = [s for s in (placement.get(kind) or [])
                  if s.get("width") == width
                  and s.get("height") == height
                  and tuple(s.get("pos") or []) != failed
                  and s.get("reachable") is True]
+        if blocked is not None:
+            kept = []
+            for s in cands:
+                pos = s.get("pos") or []
+                try:
+                    if blocked.lookup(kind, width, height,
+                                      tuple(pos)) is not None:
+                        continue
+                except (TypeError, ValueError, AttributeError):
+                    # A malformed candidate never counts as
+                    # blocked — the action's own probe is the
+                    # backstop for it, not the memory.
+                    pass
+                kept.append(s)
+            cands = kept
         if cands:
             # Nearest the failed site first (the model was already
             # trying there), so it does not have to travel far.
             cands.sort(key=lambda s: (
                 (s["pos"][0] - failed[0]) ** 2
                 + (s["pos"][1] - failed[1]) ** 2))
-            return _describe(cands[0])
+            site = cands[0]
+            return {"pos": tuple(site["pos"]),
+                    "why": site.get("why") or ""}
     if from_pos is None:
-        return ("No verified alternative site on hand (reachability "
-                "cannot be checked without a from-point) — query "
-                f"/v1/sites?kind={kind}&w={width}&h={height} for "
-                "verified sites.")
+        return None
     try:
         found = find_sites(client, kind, width, height,
                            (failed[0], failed[1]), failed[2],
@@ -1550,7 +1561,48 @@ def _alternative_site(client: DFHackClient, kind: str,
         found = {"sites": []}
     sites = found.get("sites") or []
     if sites:
-        return _describe(sites[0])
+        site = sites[0]
+        return {"pos": tuple(site["pos"]),
+                "why": site.get("why") or ""}
+    return None
+
+
+def _alternative_site(client: DFHackClient, kind: str,
+                      width: int, height: int,
+                      failed_pos: tuple[int, int, int],
+                      placement: Optional[dict[str, Any]],
+                      from_pos: Optional[tuple[int, int, int]],
+                      timeout: float = 30.0) -> str:
+    """Name a VERIFIED alternative site for a failed placement.
+
+    The text form of :func:`_verified_alternative`: the
+    alternative is only named when it is verified (free AND
+    reachable); if no verified alternative exists, the message
+    says so explicitly and points at the query route — never
+    silently hand the model an unverified site.
+    """
+    failed = tuple(failed_pos)
+    alt = _verified_alternative(client, kind, width, height,
+                                failed, placement, from_pos,
+                                timeout=timeout)
+
+    def _describe(site: dict[str, Any]) -> str:
+        p = site["pos"]
+        why = site.get("why") or ""
+        return (f"Verified alternative site: ({p[0]},{p[1]},{p[2]})"
+                f" — {why}." if why else
+                f"Verified alternative site: ({p[0]},{p[1]},{p[2]}).")
+
+    if alt is not None:
+        return _describe(alt)
+    if from_pos is None:
+        # The cache had no candidate and reachability cannot be
+        # checked without a from-point, so the search could not
+        # run — say so, never name an unverified site.
+        return ("No verified alternative site on hand (reachability "
+                "cannot be checked without a from-point) — query "
+                f"/v1/sites?kind={kind}&w={width}&h={height} for "
+                "verified sites.")
     return (f"No verified alternative {kind} site found near "
             f"({failed[0]},{failed[1]},{failed[2]}) — query "
             f"/v1/sites?kind={kind}&w={width}&h={height} for "
@@ -3850,6 +3902,106 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
 }
 
 
+# -- harness-side memory (verified-sites-and-gather) -----------------------
+
+#: Placement build actions act() substitutes for: a repeat build at
+#: a recorded blocked site lands on a verified alternative instead
+#: of re-probing the blocked site and failing again.
+_PLACEMENT_ACTIONS = frozenset({
+    "build_workshop", "build_furniture", "create_stockpile",
+    "create_zone", "build_farm_plot",
+})
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _pos_tuple(value: Any) -> Optional[tuple[int, int, int]]:
+    """A [x, y, z] list/tuple as a 3-tuple of ints, else None.
+    Malformed positions fail open (None): the action itself
+    raises its precondition — the memory must never crash the
+    call on a bad coordinate."""
+    if isinstance(value, (list, tuple)) and len(value) == 3 \
+            and all(_is_int(v) for v in value):
+        return (value[0], value[1], value[2])
+    return None
+
+
+def _box_tuple(value: Any) -> Optional[tuple[int, ...]]:
+    """A 6-int box list/tuple, else None (fail open, as above)."""
+    if isinstance(value, (list, tuple)) and len(value) == 6 \
+            and all(_is_int(v) for v in value):
+        return tuple(value)
+    return None
+
+
+def _size_or(value: Any, default: int) -> Optional[int]:
+    """A 1..31 size int, the default when absent (None), else
+    None."""
+    if value is None:
+        return default
+    return value if _is_int(value) and 1 <= value <= 31 else None
+
+
+def _placement_target(
+        name: str, kwargs: dict[str, Any]
+        ) -> Optional[tuple[str, int, int, tuple[int, int, int]]]:
+    """(kind, width, height, pos) for a placement build action's
+    kwargs, or None when the kwargs do not describe one. The
+    workshop kind's footprint comes from WORKSHOP_CATALOG (the
+    same table the action reads); furniture is 1x1; stockpile /
+    zone default 5x5, farm plots 3x3 — the same defaults the
+    actions and the HTTP route use. None is fail-open: the action
+    runs as before and raises its own precondition."""
+    if name == "build_workshop":
+        kind = kwargs.get("kind")
+        if not isinstance(kind, str):
+            return None
+        spec = WORKSHOP_CATALOG.get(kind.strip().lower())
+        if spec is None:
+            return None
+        pos = _pos_tuple(kwargs.get("pos"))
+        if pos is None:
+            return None
+        return ("workshop", spec["width"], spec["height"], pos)
+    if name == "build_furniture":
+        pos = _pos_tuple(kwargs.get("pos"))
+        if pos is None:
+            return None
+        return ("furniture", 1, 1, pos)
+    if name in ("create_stockpile", "create_zone"):
+        pos = _pos_tuple(kwargs.get("pos"))
+        width = _size_or(kwargs.get("width"), 5)
+        height = _size_or(kwargs.get("height"), 5)
+        if pos is None or width is None or height is None:
+            return None
+        return ("stockpile" if name == "create_stockpile" else "zone",
+                width, height, pos)
+    if name == "build_farm_plot":
+        x, y, z = (kwargs.get("x"), kwargs.get("y"), kwargs.get("z"))
+        if not all(_is_int(v) for v in (x, y, z)):
+            return None
+        width = _size_or(kwargs.get("width"), 3)
+        height = _size_or(kwargs.get("height"), 3)
+        if width is None or height is None:
+            return None
+        return ("farm_plot", width, height, (x, y, z))
+    return None
+
+
+def _short_block_reason(reason: str) -> str:
+    """The problems part of a "site not free: ..." failure, for
+    the blocked-sites record — the "Fix:" advice tail and the
+    alternative-site text are derived from the problems, not
+    part of the block's identity."""
+    body = reason
+    if body.startswith("site not free: "):
+        body = body[len("site not free: "):]
+    body = body.split(". Fix:", 1)[0]
+    return body.strip()
+
+
 def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
     """Run one verified action by name; the daemon's entry point.
 
@@ -3908,6 +4060,34 @@ def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
     if "buildings" in _sig.parameters:
         _extra["buildings"] = buildings
     started = time.monotonic()
+    # Harness-side memory (verified-sites-and-gather): the
+    # daemon's BlockedSites / PickedOutAreas, popped like
+    # placement/from_pos and consumed here, never forwarded to
+    # the action functions. None (direct callers, offline tests)
+    # means the old behaviour: no memory, no substitution, no
+    # fail-fast.
+    blocked = kwargs.pop("blocked", None)
+    picked_out = kwargs.pop("picked_out", None)
+    # Picked-out gather fail-fast: a designate_gather on a box
+    # the memory says has no shrubs left never touches the game
+    # — no probe, no re-mark, not even the pause gate. The
+    # snapshot's History section lists the box as picked out, so
+    # the model can see it without re-issuing the action.
+    # mark=False (unmark) is not fail-fasted: unmarking a
+    # picked-out box is a no-op the action itself refuses with
+    # its own "no shrubs" precondition.
+    _gather_box = (_box_tuple(kwargs.get("box"))
+                   if name == "designate_gather" else None)
+    _picked_out_hit = False
+    if (picked_out is not None and _gather_box is not None
+            and kwargs.get("mark", True)):
+        try:
+            _picked_out_hit = picked_out.lookup(
+                _gather_box) is not None
+        except (TypeError, ValueError, AttributeError):
+            # A broken memory fails open: the action runs as
+            # before and its own probe is the ground truth.
+            _picked_out_hit = False
     # Read safety (world-model design §8): the whole action runs
     # under the pause-before-read gate. The action's read-backs
     # (_read_section) and probe helpers (_run_helper: probe_site,
@@ -3920,49 +4100,143 @@ def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
     # (outcome unknown), never reads while running.
     # Deferred import: read_safety imports from this module.
     from .read_safety import ReadRefused, paused_read
-    try:
-        # Typed ids (typed_ids): the boundary normalises every
-        # id kwarg to its bare int — a typed string ("bldg_12")
-        # becomes 12, an int passes through unchanged (the
-        # planner, the rule engine and the validator-normalised
-        # model path all pass ints). A wrong-domain prefix
-        # ("job_7" where a building belongs) is a precondition,
-        # not a transport failure: it wrote nothing, and the
-        # outcome is known. Inside this try so a bad id becomes
-        # a precondition ActionResult like any other _Fail,
-        # never a raise out of act().
-        from .typed_ids import coerce_kwargs
+    # Blocked-site substitution, run inside the pause gate (the
+    # fresh-search fallback reads the game): a repeat build at
+    # a recorded blocked site is rebuilt at a verified
+    # alternative instead of re-probing the blocked site and
+    # failing again — the first attempt already failed and named
+    # the alternative, and the model retried the blocked site
+    # anyway (S2 decisions 768/771/775). The action still
+    # probes the alternative before building, so a stale
+    # alternative fails the same way and is recorded in turn.
+    # ``substitution`` carries the rewrite for the bookkeeping
+    # below (the executed site is the substituted one).
+    substitution: dict[str, Any] = {}
+
+    def _run() -> ActionResult:
+        run_kwargs = kwargs
+        if blocked is not None and name in _PLACEMENT_ACTIONS:
+            target = _placement_target(name, kwargs)
+            if target is not None:
+                kind, width, height, pos = target
+                try:
+                    rec = blocked.lookup(kind, width, height, pos)
+                except (TypeError, ValueError, AttributeError):
+                    rec = None
+                if rec is not None:
+                    alt = _verified_alternative(
+                        client, kind, width, height, pos,
+                        placement, from_pos, blocked=blocked)
+                    if alt is not None:
+                        alt_pos = tuple(alt["pos"])
+                        run_kwargs = dict(kwargs)
+                        if name == "build_farm_plot":
+                            run_kwargs["x"], run_kwargs["y"], \
+                                run_kwargs["z"] = alt_pos
+                        else:
+                            run_kwargs["pos"] = alt_pos
+                        substitution.update({
+                            "requested": list(pos),
+                            "actual": list(alt_pos),
+                            "blocked_reason": _short_block_reason(
+                                rec.get("reason") or ""),
+                            "why": alt.get("why") or "",
+                        })
+        return fn(client, **run_kwargs, **_extra)
+
+    if _picked_out_hit:
+        result = ActionResult(
+            ok=False, action=name,
+            reason=(f"gather area {list(_gather_box)} is picked "
+                    "out — no shrubs were left there when it was "
+                    "last designated. Do not re-designate it; use "
+                    "the snapshot's gather box (the richest "
+                    "unmarked shrubs) or wait for shrubs to "
+                    "regrow."),
+            error_kind="precondition",
+            took_ms=round((time.monotonic() - started) * 1000),
+            detail={"box": list(_gather_box), "picked_out": True})
+    else:
         try:
-            kwargs = coerce_kwargs(name, kwargs)
-        except ValueError as exc:
-            raise _Fail("precondition", str(exc)) from exc
-        result = paused_read(client, lambda: fn(client, **kwargs,
-                                                **_extra))
-    except ReadRefused as exc:
-        result = ActionResult(
-            ok=False, action=name,
-            reason=f"read refused: {exc}",
-            error_kind="transport",
-            took_ms=round((time.monotonic() - started) * 1000))
-    except _Fail as exc:
-        result = ActionResult(
-            ok=False, action=name, reason=exc.reason,
-            error_kind=exc.kind,
-            took_ms=round((time.monotonic() - started) * 1000))
-    except (DFHackError, ValueError, OSError,
-            KeyError, TypeError, IndexError) as exc:
-        # Transport failure or a bad read-back: outcome unknown.
-        # KeyError / TypeError / IndexError belong here too
-        # (2026-11-27, external review Table 5 row 5): a helper
-        # that returns ok without an expected key (out["id"],
-        # out["building"]) raised KeyError, which escaped act()'s
-        # never-raise contract and killed the caller instead of
-        # failing the action.
-        result = ActionResult(
-            ok=False, action=name,
-            reason=f"transport failure: {exc}",
-            error_kind="transport",
-            took_ms=round((time.monotonic() - started) * 1000))
+            # Typed ids (typed_ids): the boundary normalises every
+            # id kwarg to its bare int — a typed string ("bldg_12")
+            # becomes 12, an int passes through unchanged (the
+            # planner, the rule engine and the validator-normalised
+            # model path all pass ints). A wrong-domain prefix
+            # ("job_7" where a building belongs) is a precondition,
+            # not a transport failure: it wrote nothing, and the
+            # outcome is known. Inside this try so a bad id becomes
+            # a precondition ActionResult like any other _Fail,
+            # never a raise out of act().
+            from .typed_ids import coerce_kwargs
+            try:
+                kwargs = coerce_kwargs(name, kwargs)
+            except ValueError as exc:
+                raise _Fail("precondition", str(exc)) from exc
+            result = paused_read(client, _run)
+        except ReadRefused as exc:
+            result = ActionResult(
+                ok=False, action=name,
+                reason=f"read refused: {exc}",
+                error_kind="transport",
+                took_ms=round((time.monotonic() - started) * 1000))
+        except _Fail as exc:
+            result = ActionResult(
+                ok=False, action=name, reason=exc.reason,
+                error_kind=exc.kind,
+                took_ms=round((time.monotonic() - started) * 1000))
+        except (DFHackError, ValueError, OSError,
+                KeyError, TypeError, IndexError) as exc:
+            # Transport failure or a bad read-back: outcome unknown.
+            # KeyError / TypeError / IndexError belong here too
+            # (2026-11-27, external review Table 5 row 5): a helper
+            # that returns ok without an expected key (out["id"],
+            # out["building"]) raised KeyError, which escaped act()'s
+            # never-raise contract and killed the caller instead of
+            # failing the action.
+            result = ActionResult(
+                ok=False, action=name,
+                reason=f"transport failure: {exc}",
+                error_kind="transport",
+                took_ms=round((time.monotonic() - started) * 1000))
+    # Harness-memory bookkeeping (not for the fail-fast above —
+    # it never executed, so there is nothing to record). The
+    # EXECUTED site is what gets recorded or cleared: a success
+    # clears the executed site's record (whatever blocked it is
+    # gone), a site-not-free failure records it; a "no shrubs"
+    # gather failure records the box as picked out. A broken
+    # memory never fails the action (fail open — the result
+    # already stands on its own).
+    if not _picked_out_hit:
+        if blocked is not None and name in _PLACEMENT_ACTIONS:
+            _target = _placement_target(name, kwargs)
+            if _target is not None:
+                _kind, _w, _h, _pos = _target
+                if substitution:
+                    _pos = tuple(substitution["actual"])
+                try:
+                    if result.ok:
+                        blocked.clear(_kind, _w, _h, _pos)
+                    elif result.reason.startswith("site not free:"):
+                        blocked.record(
+                            _kind, _w, _h, _pos,
+                            _short_block_reason(result.reason))
+                except (TypeError, ValueError, AttributeError):
+                    pass
+        if (picked_out is not None and name == "designate_gather"
+                and _gather_box is not None
+                and kwargs.get("mark", True)):
+            # Only the failure records: a success cannot reach
+            # here with a live record (the fail-fast above would
+            # have fired first). A stale record is cleared by
+            # the derivation, not the action — _derive_gather_box
+            # and the gather task clear a box their live probe
+            # just proved has shrubs.
+            try:
+                if result.reason.startswith("no shrubs in area"):
+                    picked_out.record(_gather_box)
+            except (TypeError, ValueError, AttributeError):
+                pass
     # Failure diagnosis (GOAL.md step 5, layer 4): a failed action
     # carries its fix (the corrective action + what it needs), so the
     # agent never repeats it with the same approach. No state, no
@@ -3971,4 +4245,27 @@ def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
         from .diagnose import diagnose_failure
         result.fix = diagnose_failure(
             name, result.reason, result.error_kind, state)
+    # Substitution note: the result says what was asked for and
+    # what actually happened, so the decision log shows the
+    # redirect instead of a build the model did not order. "used"
+    # (not "built") — a substituted workshop build can also land
+    # on the VG-34 guard and wait on a pending workshop instead
+    # of placing. Runs after the diagnosis so the fix is keyed
+    # on the action's own reason.
+    if substitution:
+        if not isinstance(result.detail, dict):
+            result.detail = {}
+        result.detail["substituted_from"] = substitution["requested"]
+        result.detail["substituted_to"] = substitution["actual"]
+        result.detail["blocked_reason"] = \
+            substitution["blocked_reason"]
+        _req = substitution["requested"]
+        _act = substitution["actual"]
+        _verb = "used" if result.ok else "tried"
+        result.reason = (
+            f"Requested site ({_req[0]},{_req[1]},{_req[2]}) was "
+            f"blocked ({substitution['blocked_reason']}); "
+            f"{_verb} verified alternative "
+            f"({_act[0]},{_act[1]},{_act[2]}) instead. "
+            f"{result.reason}")
     return result

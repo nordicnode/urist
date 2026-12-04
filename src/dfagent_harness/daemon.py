@@ -44,6 +44,7 @@ from dfhack_rpc import DFHackClient
 
 from . import observe
 from .actions import act, get_paused, set_paused, space_fallback_count
+from .blocked_sites import BlockedSites, PickedOutAreas
 from .death_backfill import (RefutedDeath, journal_refuted_death,
                              journal_refuted_deaths,
                              record_missing_deaths,
@@ -1009,6 +1010,18 @@ class Daemon:
         # /v1/sites route derive on demand when it is missing.
         self._placement_cache: Optional[dict[str, Any]] = None
         self._placement_cache_at = 0.0
+        # Harness-side memory of failed placement sites and
+        # picked-out gather areas (verified-sites-and-gather):
+        # one instance per daemon run, fed through act() on
+        # every action the daemon executes (planner tick,
+        # run_task steps, the gather task) and read by the
+        # snapshot, so a blocked site is substituted and a
+        # picked-out area is never re-designated. Per-run, like
+        # the diagnoser below: a daemon restart drops it, and a
+        # site that is still blocked re-fails once and is
+        # recorded again.
+        self._blocked_sites = BlockedSites()
+        self._picked_out_areas = PickedOutAreas()
         # The derived sites dict (workshop/bed/farm/stockpile
         # sites, from _derive_sites on each planner tick): the
         # snapshot's suggestion reads it for a concrete build
@@ -2756,6 +2769,8 @@ class Daemon:
             placement=self._placement_cache,
             from_pos=tuple(_from) if _from else None,
             trends=_trends, readiness=_readiness,
+            blocked=self._blocked_sites,
+            picked_out=self._picked_out_areas,
             ghost_name=_ghost_name,
             engraved_slabs=_engraved, slab_site=_slab_site,
             depot_plan=(self._trading_cache or {}).get("depot_plan"),
@@ -3931,6 +3946,14 @@ class Daemon:
                             sites=self._sites_cache,
                             dig_site=self._dig_site,
                             gather_box=self._gather_box,
+                            # Blocked sites + picked-out gather
+                            # areas (verified-sites-and-gather):
+                            # the memories' live records, so the
+                            # snapshot lists what not to retry —
+                            # the same previous-tick convention
+                            # as the placement cache above.
+                            blocked_sites=self._blocked_sites.live(),
+                            picked_out=self._picked_out_areas.live(),
                             stuck=stuck,
                             patterns=_patterns,
                             model_events=_model_events,
@@ -5100,6 +5123,18 @@ class Daemon:
                 if best is None or key > best[0]:
                     best = (key, (x0, y0, surface_z, x1, y1, surface_z))
         box = best[1] if best is not None else None
+        if box is not None:
+            # The live probe just proved shrubs are in this box, so
+            # any picked-out record covering it is stale by
+            # definition — clear_containing, not clear: a recorded
+            # LARGER box would fail-fast the planner's own
+            # designation of a box the probe says is rich. The
+            # fail-fast is for model-issued re-designations,
+            # never for a box derived from a live probe.
+            try:
+                self._picked_out_areas.clear_containing(box)
+            except (TypeError, ValueError, AttributeError):
+                pass
         self._log_gather_box_diag(levels, centre, outcomes, box)
         return box
 
@@ -7156,7 +7191,21 @@ class Daemon:
                         "reason": msg, "detail": msg,
                         "evidence": None, "took_ms": took()}
             try:
+                # Placement-aware steps get the daemon's
+                # verified-site cache + walkable origin + the
+                # blocked-sites / picked-out memories, like the
+                # planner tick and the HTTP route: a recipe step
+                # that builds on a blocked site substitutes the
+                # verified alternative instead of failing again,
+                # and a step that gathers a picked-out area
+                # fails fast.
+                _cache = self._placement_cache
+                _from = _cache.get("from") if _cache else None
                 result = act(self.client, action_name, state=state,
+                             placement=_cache,
+                             from_pos=tuple(_from) if _from else None,
+                             blocked=self._blocked_sites,
+                             picked_out=self._picked_out_areas,
                              **resolved)
             except ValueError as exc:
                 msg = str(exc)
@@ -7297,7 +7346,21 @@ class Daemon:
             sx, sy = shrubs[0]["pos"][0], shrubs[0]["pos"][1]
             box = (max(0, sx - 5), max(0, sy - 5), surface_z,
                    min(191, sx + 5), min(191, sy + 5), surface_z)
-            result = act(self.client, "designate_gather", box=box)
+            # The probe above proved shrubs are in this box — any
+            # picked-out record covering it is stale; clear it
+            # before designating (same rule as _derive_gather_box:
+            # clear_containing, so a recorded larger box cannot
+            # fail-fast a box the probe just proved rich).
+            try:
+                self._picked_out_areas.clear_containing(box)
+            except (TypeError, ValueError, AttributeError):
+                pass
+            # The picked-out memory rides along: a successful mark
+            # clears any stale record for this box (the probe above
+            # proves shrubs are here this run, so the fail-fast
+            # cannot fire on a fresh box).
+            result = act(self.client, "designate_gather", box=box,
+                         picked_out=self._picked_out_areas)
             # The box is returned so the caller can verify where the
             # gathering was designated (the surface z, never z=42).
             return {**result.to_dict(), "action": f"task:{name}",

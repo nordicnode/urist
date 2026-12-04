@@ -573,6 +573,18 @@ class DaemonConfig:
     #: as failed. Bounded by the stop budget when the caller
     #: passes one (stop()).
     quicksave_progress_extension_seconds: float = 30.0
+    #: Grace before the quicksave check declares failure: one
+    #: more backup listing after this many seconds, paid ONLY
+    #: when the poll's verdict would be a failure (a verified
+    #: save never waits for it). Live 2026-12-04,
+    #: daemon_error 2772: the dated backup landed ~0.6 s
+    #: after the poll's final listing (dir mtime 06:25:34.7,
+    #: error 06:25:35.3) and the check false-alarmed on a
+    #: save that was never lost — 2 s covers the observed
+    #: race with margin, and fits the stop window (the 165 s
+    #: stop budget leaves 15 s of the 180 s TimeoutStopSec
+    #: for teardown). Settable via config.json.
+    quicksave_grace_seconds: float = 2.0
     #: H9 disk-space guard: below this many free bytes on the
     #: save filesystem the daemon skips the quicksave (stops
     #: creating backups) and journals a daemon_error — the game
@@ -7210,6 +7222,35 @@ class Daemon:
                     f"{repause_error} — the game may be left "
                     "running; the supervisor pause_guard is the "
                     "backstop")
+        # Grace re-list (2026-12-04, daemon_error 2772): the
+        # dated backup can land ~1 s after the poll's final
+        # listing — the dir's mtime was 06:25:34.7 and the
+        # "no new backup appeared" error 06:25:35.3, for a
+        # save that was never lost. When the poll's verdict
+        # would be a failure, sleep the configured grace and
+        # list once more before declaring it: a backup (or a
+        # world.sav advance) that lands in the grace counts
+        # exactly as if the poll had seen it. The grace is
+        # paid ONLY on the failure path — a verified save, or
+        # a correct skip (which returns long before here),
+        # never waits for it — and the tripwire, the bus
+        # event, and the verdict below all read the re-listed
+        # state, so a backup that is genuinely still missing
+        # after the grace still fails loud.
+        if not saved or not new_backup:
+            time.sleep(self.config.quicksave_grace_seconds)
+            grace_backups = {p.name for p in save_root.iterdir()
+                             if p.is_dir()
+                             and any(p.name.startswith(s)
+                                     for s in stems)}
+            grace_mtime = (save_path.stat().st_mtime
+                           if save_path.exists() else 0.0)
+            if grace_backups - before_backups:
+                new_backup = True
+            if grace_mtime > before_mtime:
+                sav_advanced = True
+            if new_backup or sav_advanced:
+                saved = True
         if self.bus is not None:
             self.bus.publish(make_event(
                 "save", "info", {"saved": saved},

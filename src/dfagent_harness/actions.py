@@ -162,6 +162,47 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
     "craftsdwarf": {"type": "Workshop", "subtype": "Craftsdwarfs",
                     "width": 3, "height": 3, "material": "BOULDER",
                     "materials": ["BOULDER", "WOOD"]},
+    # R2-17 mood workshops: the workshops a strange mood can claim
+    # (moods.WORKSHOP_SUBTYPE_TO_KIND). Stone first, wood second —
+    # the game accepts both for these except the magma forge, which
+    # must be magma-safe (stone only; a wooden magma forge would
+    # burn). Furnace note: glassfurnace is a Furnace, not a
+    # Workshop — act_build.lua does a type-aware subtype lookup.
+    # Material acceptance per kind is verified live on scratch by
+    # the R2-17 track (stone first everywhere; wood second for the
+    # non-magma kinds) — if a kind rejects a material live, the
+    # build action fails loud with the game's error and the list
+    # here is corrected, never silently narrowed.
+    "jeweler": {"type": "Workshop", "subtype": "Jewelers",
+                "width": 3, "height": 3, "material": "BOULDER",
+                "materials": ["BOULDER", "WOOD"]},
+    "forge": {"type": "Workshop", "subtype": "MetalsmithsForge",
+              "width": 3, "height": 3, "material": "BOULDER",
+              "materials": ["BOULDER", "WOOD"]},
+    "magmaforge": {"type": "Workshop", "subtype": "MagmaForge",
+                   "width": 3, "height": 3, "material": "BOULDER",
+                   "materials": ["BOULDER"]},
+    "loom": {"type": "Workshop", "subtype": "Loom",
+             "width": 3, "height": 3, "material": "BOULDER",
+             "materials": ["BOULDER", "WOOD"]},
+    "glassfurnace": {"type": "Furnace", "subtype": "GlassFurnace",
+                     "width": 3, "height": 3, "material": "BOULDER",
+                     "materials": ["BOULDER", "WOOD"]},
+    "butcher": {"type": "Workshop", "subtype": "Butchers",
+                "width": 3, "height": 3, "material": "BOULDER",
+                "materials": ["BOULDER", "WOOD"]},
+    "tanner": {"type": "Workshop", "subtype": "Tanners",
+               "width": 3, "height": 3, "material": "BOULDER",
+               "materials": ["BOULDER", "WOOD"]},
+    "bowyer": {"type": "Workshop", "subtype": "Bowyers",
+               "width": 3, "height": 3, "material": "BOULDER",
+               "materials": ["BOULDER", "WOOD"]},
+    "mechanic": {"type": "Workshop", "subtype": "Mechanics",
+                 "width": 3, "height": 3, "material": "BOULDER",
+                 "materials": ["BOULDER", "WOOD"]},
+    "clothier": {"type": "Workshop", "subtype": "Clothiers",
+                 "width": 3, "height": 3, "material": "BOULDER",
+                 "materials": ["BOULDER", "WOOD"]},
 }
 
 #: Build material (df.item_type, as probe_material.lua returns it)

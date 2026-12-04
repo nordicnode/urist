@@ -784,6 +784,101 @@ class TestDiffDetectorJobsReportsStocks(unittest.TestCase):
         self.assertEqual(self.det.detect(copy.deepcopy(s2)), [])
 
 
+class TestDiffDetectorMoods(unittest.TestCase):
+    """R2-17: a strange mood starting fires a strange_mood event."""
+
+    def setUp(self):
+        self.det = ev.DiffDetector()
+        self.base = load_base()
+
+    def _moody(self, state, uid=None):
+        citizen = copy.deepcopy(state["units"]["citizens"][0])
+        if uid is not None:
+            citizen["id"] = uid
+        citizen["mood"] = 0
+        citizen["mood_name"] = "Fey"
+        citizen["job"] = {"type": "StrangeMoodMason", "id": 77,
+                          "pos": [10, 20, 130]}
+        return citizen
+
+    def test_mood_start_fires_once(self):
+        self.det.detect(self.base)
+        s2 = copy.deepcopy(self.base)
+        moody = self._moody(s2)
+        s2["units"]["citizens"][0] = moody
+        found = self.det.detect(s2)
+        self.assertEqual(types(found), ["strange_mood"])
+        event = found[0]
+        self.assertEqual(event["severity"], "warning")
+        self.assertEqual(event["data"]["dwarf_id"],
+                         moody["id"])
+        self.assertEqual(event["data"]["dwarf_name"],
+                         moody["name"])
+        self.assertEqual(event["data"]["mood_type"], "Fey")
+        self.assertEqual(event["data"]["stage"], "at_workshop")
+        self.assertEqual(event["dedup_key"],
+                         f"strange_mood:{moody['id']}:1")
+        # Persists: no re-fire. The start tick is recorded.
+        self.assertEqual(self.det.detect(copy.deepcopy(s2)), [])
+        self.assertEqual(
+            self.det.mood_started[moody["id"]],
+            s2["status"]["year_tick"])
+
+    def test_mood_already_active_at_baseline_fires_nothing(self):
+        s1 = copy.deepcopy(self.base)
+        moody = self._moody(s1)
+        s1["units"]["citizens"][0] = moody
+        self.assertEqual(self.det.detect(s1), [])
+        # Start tick unknown (None), never guessed from the
+        # baseline tick.
+        self.assertIsNone(self.det.mood_started[moody["id"]])
+        # And a persisting mood still fires nothing.
+        self.assertEqual(self.det.detect(copy.deepcopy(s1)), [])
+
+    def test_mood_ending_clears_the_record(self):
+        self.det.detect(self.base)
+        s2 = copy.deepcopy(self.base)
+        moody = self._moody(s2)
+        s2["units"]["citizens"][0] = moody
+        self.det.detect(s2)
+        self.assertIn(moody["id"], self.det.mood_started)
+        found = self.det.detect(copy.deepcopy(self.base))
+        self.assertEqual(found, [])
+        self.assertNotIn(moody["id"], self.det.mood_started)
+
+    def test_second_mood_after_the_first_gets_a_fresh_key(self):
+        self.det.detect(self.base)
+        s2 = copy.deepcopy(self.base)
+        first = self._moody(s2)
+        s2["units"]["citizens"][0] = first
+        self.det.detect(s2)
+        s3 = copy.deepcopy(self.base)
+        second = self._moody(s3, uid=first["id"] + 1)
+        s3["units"]["citizens"][0] = second
+        found = self.det.detect(s3)
+        # The id swap also fires citizen_new / citizen_gone; the
+        # mood event is what this test checks.
+        moods = by_type(found, "strange_mood")
+        self.assertEqual(len(moods), 1)
+        self.assertEqual(moods[0]["data"]["dwarf_id"],
+                         second["id"])
+        self.assertEqual(moods[0]["dedup_key"],
+                         f"strange_mood:{second['id']}:1")
+
+    def test_announced_mood_fires_too(self):
+        # Stage "announced" (mood set, no job yet) is still a mood
+        # start: the workshop may not exist yet, which is exactly
+        # when the planner must hear about it.
+        self.det.detect(self.base)
+        s2 = copy.deepcopy(self.base)
+        moody = self._moody(s2)
+        moody["job"] = None
+        s2["units"]["citizens"][0] = moody
+        found = self.det.detect(s2)
+        self.assertEqual(types(found), ["strange_mood"])
+        self.assertEqual(found[0]["data"]["stage"], "announced")
+
+
 class TestEventReadersMalformed(unittest.TestCase):
     """events.py section readers: a malformed section degrades to
     empty, never a raise. The detector runs every tick, so a crash

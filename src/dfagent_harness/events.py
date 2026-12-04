@@ -144,6 +144,7 @@ EVENT_TYPES = (
     "task_completed", "task_failed", "goal_satisfied", "save",
     "new_arrival",
     "caravan", "caravan_departed",
+    "strange_mood",
 )
 
 _LUA_DIR = Path(__file__).resolve().parent / "lua"
@@ -744,6 +745,17 @@ class DiffDetector:
         self._wounds: dict[int, int] = {}
         # Report keys already emitted (announcements + combat reports).
         self._seen_reports: set[str] = set()
+        # R2-17: strange-mood tracking. _prev_moods is the previous
+        # tick's detect_moods records; _mood_started maps unit id ->
+        # the tick its mood started (None when the mood was already
+        # active at the baseline — its start tick is unknown, never
+        # guessed). The attention section reads _mood_started for
+        # the insanity-clock line; a mood that ends drops out.
+        self._prev_moods: list[dict[str, Any]] = []
+        self._mood_started: dict[int, Optional[int]] = {}
+        # unit_id -> activation counter, so a second mood (a new
+        # dwarf, after the first ends) gets a fresh dedup key.
+        self._mood_activations: dict[int, int] = {}
         # Stock level state: "ok" | "warning" | "critical" per kind.
         # "unknown" is transient: a malformed reading at baseline
         # (see _stock_levels) — the next good reading diffs against
@@ -1133,12 +1145,14 @@ class DiffDetector:
             self._baseline_stocks(state)
             self._baseline_mandates(state)
             self._seed_accounting(state)
+            self._baseline_moods(state)
             return self._baseline_arrivals(state, tick, year)
         prev = self._prev
         self._prev = state
         events: list[dict[str, Any]] = []
         events.extend(self._diff_status(prev, state, tick, year))
         events.extend(self._diff_citizens(prev, state, tick, year))
+        events.extend(self._diff_moods(prev, state, tick, year))
         events.extend(self._diff_hostiles(prev, state, tick, year))
         events.extend(self._diff_arrivals(prev, state, tick, year))
         events.extend(self._diff_jobs(prev, state, tick, year))
@@ -1305,6 +1319,69 @@ class DiffDetector:
         for m in mandates:
             if isinstance(m, dict):
                 self._seen_mandates.add(self._mandate_key(m))
+
+    @property
+    def mood_started(self) -> dict[int, Optional[int]]:
+        """Unit id -> tick its strange mood started (None when the
+        mood was already active at the baseline). The attention
+        section reads this for the insanity-clock line."""
+        return dict(self._mood_started)
+
+    def _baseline_moods(self, state: dict[str, Any]) -> None:
+        # A mood already active at the baseline fires no event (the
+        # baseline fires nothing but arrivals) — but it is recorded,
+        # with an unknown start tick, so a later end still clears
+        # it and attention still shows it.
+        from . import moods as _moods
+        citizens = (state.get("units") or {}).get("citizens") or []
+        self._prev_moods = _moods.detect_moods(citizens)
+        for mood in self._prev_moods:
+            uid = mood.get("dwarf_id")
+            if isinstance(uid, int):
+                self._mood_started[uid] = None
+
+    def _diff_moods(self, prev, state, tick, year):
+        """R2-17: a strange mood starting fires a ``strange_mood``
+        event (warning) — the way a siege or a breaking dwarf
+        surfaces. Edge-triggered: a persisting mood does not
+        re-fire. The mood-start tick is recorded for attention's
+        insanity-clock line; a mood that ends drops out of the
+        record. Mood announcements also arrive as report text
+        ("taken by a fey mood") — those stay generic report events;
+        this diff is the mood signal, not a reports rebuild.
+        """
+        from . import moods as _moods
+        citizens = (state.get("units") or {}).get("citizens") or []
+        curr = _moods.detect_moods(citizens)
+        prev_moods = self._prev_moods
+        self._prev_moods = curr
+        curr_ids = {m.get("dwarf_id") for m in curr}
+        for mood in curr:
+            uid = mood.get("dwarf_id")
+            if isinstance(uid, int) and uid not in self._mood_started \
+                    and isinstance(tick, int):
+                self._mood_started[uid] = tick
+        for uid in [u for u in self._mood_started
+                    if u not in curr_ids]:
+            del self._mood_started[uid]
+        event = _moods.mood_event(prev_moods, curr, tick=tick)
+        if event is None:
+            return []
+        uid = event.get("dwarf_id")
+        act_n = 0
+        if isinstance(uid, int):
+            act_n = self._mood_activations.get(uid, 0) + 1
+            self._mood_activations[uid] = act_n
+        data = {"dwarf_id": event.get("dwarf_id"),
+                "dwarf_name": event.get("dwarf_name"),
+                "mood_type": event.get("mood_type"),
+                "stage": event.get("stage")}
+        if event.get("note"):
+            data["note"] = event["note"]
+        return [make_event(
+            "strange_mood", "warning", data,
+            tick=tick, year=year,
+            dedup_key=f"strange_mood:{uid}:{act_n}")]
 
     # -- arrivals (wildlife / visitors / livestock) ---------------------
     # The gap that hid the troll (2026-11-26): the watcher drops

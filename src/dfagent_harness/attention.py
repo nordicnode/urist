@@ -645,6 +645,99 @@ def build_attention(state: dict[str, Any],
             "at_baseline": False,
             "briefing": _briefing_for("hostile"),
         })
+    # Strange moods (priority 1, R2-17): a moody dwarf without
+    # their workshop or materials goes insane after 50,000 idle
+    # ticks. The base line comes from moods.mood_snapshot_lines
+    # (capped, exceptions only); the probe's demands (state["moods"],
+    # daemon-run when a mood is active) add the next demanded item
+    # with have/need, and the detector's mood-start tick adds the
+    # insanity-clock line. A mood item carries the strange_mood
+    # briefing. Without the moods module (or without citizens) this
+    # section is skipped, never a crash.
+    try:
+        from .moods import (demand_have_need, detect_moods,
+                            mood_snapshot_lines)
+        _moods_ok = True
+    except Exception:  # noqa: BLE001 - no mood module, no mood items
+        _moods_ok = False
+    if _moods_ok:
+        citizens_list = units.get("citizens") or []
+        moods_now = detect_moods(citizens_list)
+        if moods_now:
+            lines = mood_snapshot_lines(state)
+            probe = state.get("moods") or {}
+            stocks = state.get("stocks") or {}
+            items_section = state.get("items") or {}
+            started = {}
+            if detector is not None:
+                started = getattr(detector, "mood_started", {}) or {}
+            year = status.get("year")
+            for i, mood in enumerate(moods_now):
+                text = lines[i] if i < len(lines) else (
+                    f"{mood.get('name') or 'A dwarf'} is in a "
+                    f"{mood.get('mood_type')} mood")
+                if mood.get("mood_type") == "Fell":
+                    text += (". A Fell mood murders the nearest "
+                             "dwarf and makes a bone/leather object "
+                             "from them.")
+                elif mood.get("mood_type") == "Macabre":
+                    text += (". A Macabre mood needs bones, skulls, "
+                             "or vermin remains; it murders no one.")
+                start_tick = started.get(mood.get("dwarf_id"))
+                if isinstance(start_tick, int) and isinstance(year,
+                                                             int):
+                    text += (f" Mood started "
+                             f"{_date_for_tick(start_tick, year)}; "
+                             f"the dwarf goes insane after 50,000 "
+                             f"ticks idle without the workshop or "
+                             f"materials.")
+                elif start_tick is None and mood.get("dwarf_id") \
+                        in started:
+                    text += (" Mood already active when monitoring "
+                             "started; the dwarf goes insane after "
+                             "50,000 ticks idle without the workshop "
+                             "or materials.")
+                if isinstance(probe, dict) and probe.get("active") \
+                        and probe.get("dwarf_id") == mood.get("dwarf_id"):
+                    demands = probe.get("demands") or []
+                    if not demands:
+                        text += " No materials demanded yet."
+                    elif isinstance(stocks, dict):
+                        assessed = demand_have_need(
+                            demands, stocks,
+                            items_section
+                            if isinstance(items_section, dict) else None)
+                        idx = assessed.get("blocking_index")
+                        if assessed.get("all_satisfied") is True:
+                            text += (" Every demanded material is on "
+                                     "hand.")
+                        elif idx is not None:
+                            blocking = assessed["demands"][idx]
+                            label = blocking["demand"]["label"]
+                            have = blocking.get("have")
+                            need = blocking["demand"]["quantity"]
+                            if have is None:
+                                text += (f" Next demanded: {label} "
+                                         f"(stock unknown).")
+                            else:
+                                text += (f" Next demanded: {label} "
+                                         f"(have {have}, need {need}).")
+                elif mood.get("stage") != "announced":
+                    text += " Demanded materials unknown (the mood " \
+                            "probe has not run yet)."
+                pos = None
+                for c in citizens_list:
+                    if isinstance(c, dict) and c.get("id") == \
+                            mood.get("dwarf_id"):
+                        pos = c.get("pos")
+                        break
+                items.append({
+                    "priority": 1, "kind": "strange_mood",
+                    "text": text,
+                    "unit_id": mood.get("dwarf_id"), "pos": pos,
+                    "at_baseline": False,
+                    "briefing": _briefing_for("strange_mood"),
+                })
     # Low stocks (design §6.1: "what is wrong"): low drink/food
     # are the fort's most common killers, and the suggestion maps
     # them to the brew/cook tasks. The thresholds match the

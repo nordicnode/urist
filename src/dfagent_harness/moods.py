@@ -81,13 +81,15 @@ from ``state["buildings"]["list"]`` (buildings.lua) -- each with
 ``stone_units``, ``by_material`` and ``items.by_type``.
 
 What it cannot see yet (returns "unknown" with the reason, never a
-guess): the demanded materials (no probe reads the mood job's
-``job_items`` -- see MOOD_DEMAND_SPEC), the artifact list (no
-artifact read-back exists -- see ARTIFACT_READBACK_SPEC), the dwarf's
-highest moodable skill (no ``unit.mood_skill`` field was found
-anywhere), and the exact ``df.mood_type`` enum spellings (the repo
-fixture carries no mood_type enum; mood names are treated as opaque
-strings and matched case-insensitively against the five wiki names).
+guess): the artifact list (no artifact read-back exists -- see
+ARTIFACT_READBACK_SPEC), the dwarf's highest moodable skill (no
+``unit.mood_skill`` field was found anywhere), and the exact
+``df.mood_type`` enum spellings (the repo fixture carries no
+mood_type enum; mood names are treated as opaque strings and
+matched case-insensitively against the five wiki names). The
+demanded materials ARE readable now: ``lua/mood.lua`` reads the
+mood job's ``job_items`` (MOOD_DEMAND_SPEC) and
+:func:`parse_mood_probe` validates its output.
 """
 
 from typing import Any
@@ -169,6 +171,29 @@ MOOD_JOB_TO_WORKSHOP: dict[str, Any] = {
                               "subtype": "GlassFurnace"},
     "StrangeMoodMechanics": {"building_type": "Workshop",
                              "subtype": "Mechanics"},
+}
+
+# Workshop subtype -> build_workshop kind (actions.WORKSHOP_CATALOG).
+# The planner builds the mood workshop through the same action as
+# every other workshop; the kind is what build_workshop takes.
+# GlassFurnace is a Furnace, not a Workshop (act_build.lua does a
+# type-aware subtype lookup); every other entry here is a Workshop.
+WORKSHOP_SUBTYPE_TO_KIND: dict[str, str] = {
+    "Masons": "mason",
+    "Carpenters": "carpenter",
+    "Still": "still",
+    "Kitchen": "kitchen",
+    "Jewelers": "jeweler",
+    "MetalsmithsForge": "forge",
+    "MagmaForge": "magmaforge",
+    "Loom": "loom",
+    "GlassFurnace": "glassfurnace",
+    "Butchers": "butcher",
+    "Tanners": "tanner",
+    "Bowyers": "bowyer",
+    "Craftsdwarfs": "craftsdwarf",
+    "Mechanics": "mechanic",
+    "Clothiers": "clothier",
 }
 
 # Highest moodable skill -> workshop the dwarf will claim. Skill
@@ -258,10 +283,13 @@ DEMAND_STOCK_KEY: dict[str, str] = {
 INSANITY_PHRASES = ("stark raving mad", "melancholy", "catatonic",
                     "berserk", "has gone insane")
 
-# The probe the coordinator must land before demands are readable.
-# df.job has job_items (act_job.lua:60 proves it); each df.job_item
-# carries item_type, item_subtype, mat_type, mat_index, quantity,
-# flags1/2/3. No probe reads them today.
+# The probe that reads the demanded materials (R2-17): lua/mood.lua
+# reads the mood job's job_items; each df.job_item carries item_type,
+# item_subtype, mat_type, mat_index, quantity, flags1/2/3. The probe
+# reports the material as a dfhack.matinfo token (the stocks.lua
+# by_material format) and the flags as raw whole values. Parsed by
+# parse_mood_probe below; the MOOD_DEMAND_SPEC contract is the
+# demands list it returns.
 MOOD_DEMAND_SPEC = {
     "probe": "mood job_items read (new Lua, e.g. mood.lua)",
     "input": "the moody dwarf's current StrangeMood*/SeekArtifact job id",
@@ -790,6 +818,10 @@ def plan_mood_response(mood: Any, *, buildings: Any = None,
                     "detail": detail,
                     "executable": True, "decision_owed": False,
                     "reason": None,
+                    "kind": WORKSHOP_SUBTYPE_TO_KIND.get(
+                        target["subtype"]),
+                    "building_type": target["building_type"],
+                    "subtype": target["subtype"],
                 })
     else:
         if demands is None:
@@ -1334,3 +1366,176 @@ def mood_event(prev_moods: Any, curr_moods: Any,
         event["note"] = (f"{len(new)} new moods at once; the game "
                          "allows at most one active mood -- data anomaly")
     return event
+
+
+# Demand labels: item_type -> (singular, plural) plain-words noun.
+# The probe reports structured fields (item_type, material token,
+# quantity); the label is only the readable form, never the lookup
+# key. Unknown item types fall back to the lowercased type name.
+DEMAND_ITEM_NOUNS: dict[str, tuple[str, str]] = {
+    "BOULDER": ("boulder", "boulders"),
+    "WOOD": ("log", "logs"),
+    "BAR": ("bar", "bars"),
+    "CLOTH": ("cloth", "cloth"),
+    "THREAD": ("thread", "thread"),
+    "ROUGH": ("rough gem", "rough gems"),
+    "GEM": ("cut gem", "cut gems"),
+    "SKIN_TANNED": ("leather", "leather"),
+    "BLOCKS": ("block", "blocks"),
+    "BONE": ("bone", "bones"),
+    "SKULL": ("skull", "skulls"),
+    "REMAINS": ("remains", "remains"),
+    "CORPSE": ("corpse", "corpses"),
+    "MEAT": ("meat", "meat"),
+    "PLANT": ("plant", "plants"),
+    "SEEDS": ("seed", "seeds"),
+    "BUCKET": ("bucket", "buckets"),
+    "CHAIN": ("chain", "chains"),
+}
+
+
+def _material_word(token: str | None) -> str | None:
+    """A plain-words material from a matinfo token.
+
+    ``INORGANIC:IRON`` -> "iron", ``WOOD:OAK`` -> "oak",
+    ``PLANT_MAT:MUSHROOM_HELMET_PLUMP:DRINK`` -> "mushroom helmet
+    plump" (the plant, not the DRINK material). Anything else takes
+    the last segment. The token itself stays the lookup key; this
+    word is only the label.
+    """
+    if token is None:
+        return None
+    parts = token.split(":")
+    if not parts:
+        return None
+    if parts[0] in ("INORGANIC", "WOOD"):
+        word = parts[-1]
+    elif parts[0] == "PLANT_MAT" and len(parts) >= 2:
+        word = parts[1]
+    else:
+        word = parts[-1]
+    word = word.strip().lower().replace("_", " ")
+    return word or None
+
+
+def demand_label(demand: Any) -> str:
+    """Plain-words label for one MOOD_DEMAND_SPEC demand.
+
+    ``{"item_type": "BAR", "material": "INORGANIC:IRON",
+    "quantity": 3}`` -> "3 iron bars". A demand with no material
+    is just the noun ("rough gems"); an unknown item type falls
+    back to its lowercased name, never a guessed noun.
+    """
+    demand = _require_mapping(demand, "demand")
+    item_type = demand.get("item_type")
+    if not isinstance(item_type, str) or item_type == "":
+        raise ValueError("demand item_type must be a non-empty str")
+    quantity = _require_int(demand.get("quantity"), "demand quantity")
+    if quantity <= 0:
+        raise ValueError("demand quantity must be positive, got "
+                         f"{quantity}")
+    material = _opt_str(demand.get("material"), "demand material")
+    singular, plural = DEMAND_ITEM_NOUNS.get(
+        item_type, (item_type.lower(), item_type.lower()))
+    noun = singular if quantity == 1 else plural
+    word = _material_word(material)
+    if word:
+        return f"{quantity} {word} {noun}"
+    return f"{quantity} {noun}"
+
+
+def parse_mood_probe(raw: Any) -> dict[str, Any]:
+    """Validate lua/mood.lua output into the MOOD_DEMAND_SPEC shape.
+
+    ``raw`` is the probe's parsed JSON (an untrusted Lua payload:
+    every field is type-checked, never trusted). Returns
+    ``{"active": False, ...}`` when no dwarf is in a mood, else
+    ``{"active": True, "dwarf_id", "name", "mood", "mood_name",
+    "job_type", "job_id", "job_pos", "claimed_workshop",
+    "demands": [...]}`` with one label per demand, in the order
+    the dwarf takes them. Raises ValueError on anything malformed
+    (a failed probe — ok=false — included: the caller surfaces it
+    as a probe error, never as an empty demand list).
+    """
+    raw = _require_mapping(raw, "mood probe output")
+    if raw.get("probe") != "mood":
+        raise ValueError(f"mood probe output has probe "
+                         f"{raw.get('probe')!r}, want 'mood'")
+    if raw.get("ok") is not True:
+        raise ValueError("mood probe failed: "
+                         f"{raw.get('error') or 'unknown error'}")
+    active = raw.get("active")
+    if not isinstance(active, bool):
+        raise ValueError(f"mood probe active must be a bool, got "
+                         f"{active!r}")
+    dwarf_id = _opt_int(raw.get("dwarf_id"), "dwarf_id")
+    name = _opt_str(raw.get("name"), "dwarf name")
+    if not active:
+        return {"active": False, "dwarf_id": dwarf_id,
+                "name": name or "",
+                "mood_name": _opt_str(raw.get("mood_name"),
+                                      "mood_name") or "none"}
+    if dwarf_id is None:
+        raise ValueError("active mood probe has no dwarf_id")
+    mood = _require_int(raw.get("mood"), "mood")
+    mood_name = raw.get("mood_name")
+    if not isinstance(mood_name, str) or mood_name == "":
+        raise ValueError("active mood probe mood_name must be a "
+                         "non-empty str")
+    job_type = _opt_str(raw.get("job_type"), "job_type")
+    job_id = _opt_int(raw.get("job_id"), "job_id")
+    job_pos = raw.get("job_pos")
+    job_pos3 = _pos3(job_pos, "job_pos") if job_pos is not None else None
+    claimed = raw.get("claimed_workshop")
+    claimed_out: dict[str, Any] | None = None
+    if claimed is not None:
+        claimed = _require_mapping(claimed, "claimed_workshop")
+        center = claimed.get("center")
+        center3 = _pos3(center, "claimed workshop center") \
+            if center is not None else None
+        subtype = _opt_str(claimed.get("subtype"),
+                           "claimed workshop subtype")
+        btype = claimed.get("type")
+        if not isinstance(btype, str) or btype == "":
+            raise ValueError("claimed workshop type must be a "
+                             "non-empty str")
+        claimed_out = {
+            "id": _require_int(claimed.get("id"),
+                               "claimed workshop id"),
+            "type": btype, "subtype": subtype, "center": center3,
+        }
+    demands_raw = raw.get("demands")
+    if demands_raw is None:
+        raise ValueError("active mood probe has no demands list")
+    demands_raw = _require_list(demands_raw, "demands")
+    demands: list[dict[str, Any]] = []
+    for entry in demands_raw:
+        entry = _require_mapping(entry, "demand")
+        item_type = entry.get("item_type")
+        if not isinstance(item_type, str) or item_type == "":
+            raise ValueError("demand item_type must be a non-empty str")
+        quantity = _require_int(entry.get("quantity"),
+                                "demand quantity")
+        if quantity <= 0:
+            raise ValueError("demand quantity must be positive, got "
+                             f"{quantity}")
+        material = _opt_str(entry.get("material"), "demand material")
+        item_subtype = _opt_int(entry.get("item_subtype"),
+                                "demand item_subtype")
+        flags: dict[str, int | None] = {}
+        for key in ("flags1", "flags2", "flags3"):
+            flags[key] = _opt_int(entry.get(key), f"demand {key}")
+        demand = {"item_type": item_type,
+                  "item_subtype": item_subtype,
+                  "material": material,
+                  "quantity": quantity,
+                  "flags1": flags["flags1"],
+                  "flags2": flags["flags2"],
+                  "flags3": flags["flags3"]}
+        demand["label"] = demand_label(demand)
+        demands.append(demand)
+    return {"active": True, "dwarf_id": dwarf_id,
+            "name": name or "", "mood": mood, "mood_name": mood_name,
+            "job_type": job_type, "job_id": job_id,
+            "job_pos": job_pos3, "claimed_workshop": claimed_out,
+            "demands": demands}

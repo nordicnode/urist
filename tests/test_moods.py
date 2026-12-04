@@ -15,8 +15,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.moods import (
     MOOD_JOB_TYPES,
+    MOOD_JOB_TO_WORKSHOP,
+    MOODABLE_SKILL_TO_WORKSHOP,
+    WORKSHOP_SUBTYPE_TO_KIND,
     assess_mood_outcome,
     demand_have_need,
+    demand_label,
     detect_moods,
     detect_new_artifacts,
     first_demand_hint,
@@ -25,6 +29,7 @@ from dfagent_harness.moods import (
     mood_readiness,
     mood_snapshot_lines,
     normalize_mood_type,
+    parse_mood_probe,
     plan_mood_response,
     resolve_claimed_workshop,
     summarize_artifacts,
@@ -860,6 +865,186 @@ class TestMalformedInput(unittest.TestCase):
             mood_event([], [None])
         with self.assertRaises(ValueError):
             mood_event([], [], tick="soon")
+
+    def test_parse_mood_probe(self):
+        for bad in (None, {}, "x", [], {"probe": "unit", "ok": True,
+                                        "active": False},
+                    {"probe": "mood", "ok": False, "active": False,
+                     "error": "boom"},
+                    {"probe": "mood", "ok": True, "active": "yes"},
+                    {"probe": "mood", "ok": True, "active": True},
+                    {"probe": "mood", "ok": True, "active": True,
+                     "dwarf_id": 1, "mood": 0, "mood_name": "",
+                     "demands": []},
+                    {"probe": "mood", "ok": True, "active": True,
+                     "dwarf_id": 1, "mood": 0, "mood_name": "Fey",
+                     "demands": None},
+                    {"probe": "mood", "ok": True, "active": True,
+                     "dwarf_id": 1, "mood": 0, "mood_name": "Fey",
+                     "demands": [{"item_type": "BAR"}]},
+                    {"probe": "mood", "ok": True, "active": True,
+                     "dwarf_id": 1, "mood": 0, "mood_name": "Fey",
+                     "demands": [{"item_type": "BAR", "quantity": 0}]},
+                    {"probe": "mood", "ok": True, "active": True,
+                     "dwarf_id": 1, "mood": 0, "mood_name": "Fey",
+                     "demands": [{"item_type": "BAR", "quantity": 1,
+                                  "flags1": "x"}]},
+                    {"probe": "mood", "ok": True, "active": True,
+                     "dwarf_id": 1, "mood": 0, "mood_name": "Fey",
+                     "demands": [{"item_type": "BAR", "quantity": 1}],
+                     "claimed_workshop": {"type": "Workshop"}},
+                    ):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                parse_mood_probe(bad)
+
+    def test_demand_label(self):
+        for bad in (None, {}, {"item_type": ""},
+                    {"item_type": "BAR"},
+                    {"item_type": "BAR", "quantity": 0},
+                    {"item_type": "BAR", "quantity": 1,
+                     "material": 7}):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                demand_label(bad)
+
+
+def _probe(**over):
+    rec = {
+        "ok": True, "probe": "mood", "active": True,
+        "dwarf_id": 1, "name": "Urist McTest", "mood": 0,
+        "mood_name": "Fey",
+        "job_type": "StrangeMoodMason", "job_id": 77,
+        "job_pos": [10, 20, 130],
+        "claimed_workshop": {"id": 5, "type": "Workshop",
+                             "subtype": "Masons",
+                             "center": [10, 20, 130]},
+        "demands": [
+            {"item_type": "BOULDER", "item_subtype": -1,
+             "material": None, "quantity": 3,
+             "flags1": 0, "flags2": 0, "flags3": 0},
+            {"item_type": "BAR", "item_subtype": -1,
+             "material": "INORGANIC:IRON", "quantity": 1,
+             "flags1": 0, "flags2": 0, "flags3": 0},
+        ],
+    }
+    rec.update(over)
+    return rec
+
+
+class TestDemandLabel(unittest.TestCase):
+    def test_labels(self):
+        self.assertEqual(
+            demand_label({"item_type": "BAR",
+                          "material": "INORGANIC:IRON", "quantity": 3}),
+            "3 iron bars")
+        self.assertEqual(
+            demand_label({"item_type": "BAR",
+                          "material": "INORGANIC:IRON", "quantity": 1}),
+            "1 iron bar")
+        self.assertEqual(
+            demand_label({"item_type": "WOOD",
+                          "material": "WOOD:OAK", "quantity": 2}),
+            "2 oak logs")
+        self.assertEqual(
+            demand_label({"item_type": "ROUGH", "material": None,
+                          "quantity": 1}),
+            "1 rough gem")
+        self.assertEqual(
+            demand_label({"item_type": "SKIN_TANNED", "material": None,
+                          "quantity": 4}),
+            "4 leather")
+        # Unknown item type: lowercased name, never a guessed noun.
+        self.assertEqual(
+            demand_label({"item_type": "WHATEVER", "material": None,
+                          "quantity": 2}),
+            "2 whatever")
+        # Plant material names the plant, not the DRINK material.
+        self.assertEqual(
+            demand_label({"item_type": "PLANT",
+                          "material": "PLANT_MAT:MUSHROOM_HELMET_PLUMP"
+                                      ":DRINK",
+                          "quantity": 1}),
+            "1 mushroom helmet plump plant")
+
+
+class TestParseMoodProbe(unittest.TestCase):
+    def test_active_probe(self):
+        out = parse_mood_probe(_probe())
+        self.assertTrue(out["active"])
+        self.assertEqual(out["dwarf_id"], 1)
+        self.assertEqual(out["mood_name"], "Fey")
+        self.assertEqual(out["job_type"], "StrangeMoodMason")
+        self.assertEqual(out["job_pos"], [10, 20, 130])
+        self.assertEqual(out["claimed_workshop"]["subtype"], "Masons")
+        self.assertEqual(len(out["demands"]), 2)
+        self.assertEqual(out["demands"][0]["label"], "3 boulders")
+        self.assertEqual(out["demands"][1]["label"], "1 iron bar")
+        self.assertEqual(out["demands"][1]["material"],
+                         "INORGANIC:IRON")
+
+    def test_inactive_probe(self):
+        out = parse_mood_probe({"ok": True, "probe": "mood",
+                                "active": False})
+        self.assertEqual(out, {"active": False, "dwarf_id": None,
+                               "name": "", "mood_name": "none"})
+
+    def test_inactive_probe_names_the_dwarf(self):
+        out = parse_mood_probe({"ok": True, "probe": "mood",
+                                "active": False, "dwarf_id": 1,
+                                "name": "Urist", "mood_name": "none"})
+        self.assertEqual(out["dwarf_id"], 1)
+        self.assertEqual(out["name"], "Urist")
+
+    def test_no_claimed_workshop_is_none_not_a_guess(self):
+        out = parse_mood_probe(_probe(claimed_workshop=None))
+        self.assertIsNone(out["claimed_workshop"])
+
+    def test_no_job_yet_is_announced(self):
+        out = parse_mood_probe(_probe(job_type=None, job_id=None,
+                                      job_pos=None, demands=[]))
+        self.assertIsNone(out["job_type"])
+        self.assertEqual(out["demands"], [])
+
+
+class TestWorkshopSubtypeToKind(unittest.TestCase):
+    def test_every_moodable_skill_subtype_has_a_kind(self):
+        for skill, target in MOODABLE_SKILL_TO_WORKSHOP.items():
+            self.assertIn(target["subtype"],
+                          WORKSHOP_SUBTYPE_TO_KIND,
+                          msg=skill)
+
+    def test_every_mood_job_subtype_has_a_kind(self):
+        for job, target in MOOD_JOB_TO_WORKSHOP.items():
+            if target is None:
+                continue
+            if "options" in target:
+                for opt in target["options"]:
+                    self.assertIn(opt["subtype"],
+                                  WORKSHOP_SUBTYPE_TO_KIND, msg=job)
+            else:
+                self.assertIn(target["subtype"],
+                              WORKSHOP_SUBTYPE_TO_KIND, msg=job)
+
+    def test_every_kind_exists_in_the_workshop_catalog(self):
+        # The planner builds through build_workshop: a kind with no
+        # catalog entry would fail at execution time, not at plan
+        # time. The catalog's type/subtype must match the mood
+        # module's (a Furnace kind must stay a Furnace).
+        from dfagent_harness.actions import WORKSHOP_CATALOG
+        for subtype, kind in WORKSHOP_SUBTYPE_TO_KIND.items():
+            self.assertIn(kind, WORKSHOP_CATALOG, msg=subtype)
+            spec = WORKSHOP_CATALOG[kind]
+            self.assertEqual(spec["subtype"], subtype, msg=kind)
+
+    def test_plan_build_step_carries_the_kind(self):
+        mood = detect_moods([_citizen(
+            mood=0, mood_name="Fey", job=None,
+            skills=[{"skill": "MASONRY", "rating_num": 5}])])[0]
+        plan = plan_mood_response(mood, buildings=[])
+        build = [s for s in plan["steps"]
+                 if s["action"] == "build_workshop"]
+        self.assertEqual(len(build), 1)
+        self.assertEqual(build[0]["kind"], "mason")
+        self.assertEqual(build[0]["subtype"], "Masons")
 
 
 if __name__ == "__main__":

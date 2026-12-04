@@ -20,16 +20,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.announcement_popup import (  # noqa: E402
     ENTER_SYM,
+    MAX_BOX_FAILED_ATTEMPTS,
     MAX_DISMISS_ATTEMPTS,
     STALE_ANNOUNCEMENT_MIN_AGE_TICKS,
     STUCK_UNPAUSE_THRESHOLD,
     AnnouncementPopupDetector,
+    BoxPopupDetector,
     StuckUnpauseCounter,
+    extract_box_popups,
     extract_newest_announcement,
     newest_announcement_age,
     newest_announcement_is_stale,
+    read_popups,
     reports_have_no_announcement,
+    resolve_box_popup,
     resolve_popup,
+    verify_box_cleared,
     verify_cleared,
 )
 from dfhack_rpc.proto import CoreProtocol_pb2 as core  # noqa: E402
@@ -64,12 +70,22 @@ class FakeClient:
     False the popup ignores it (the failed-dismissal case).
     Every key event and every record-callback call is logged in
     ``order`` so tests can prove capture happened before dismissal.
+
+    ``box_popups`` simulates the BOX shape instead (2026-12-04,
+    artifact box): a queue of popup texts in
+    ``world.status.popups``. A box does NOT force-pause —
+    SetPauseState(False) sticks while one is up and the clock
+    runs on behind it — so a box client has ``popup_up=False``
+    and an Enter pops the queue head (when ``enter_closes``).
     """
 
-    def __init__(self, reports, *, popup_up=True, enter_closes=True):
+    def __init__(self, reports, *, popup_up=True, enter_closes=True,
+                 box_popups=None):
         self.reports = reports
         self.popup_up = popup_up
         self.enter_closes = enter_closes
+        self.popups = [{"text": t, "color": 7, "bright": False}
+                       for t in (box_popups or [])]
         self.paused = True
         self.keys: list[tuple[int, int, int]] = []
         self.order: list[str] = []
@@ -82,6 +98,9 @@ class FakeClient:
         return None
 
     def run_lua_json(self, code, timeout=None):
+        if "world.status.popups" in code:
+            return {"ok": True, "popups": self.popups,
+                    "count": len(self.popups)}
         if "world.status.announcements" in code:
             return {"ok": True, "section": "reports",
                     "reports": self.reports}
@@ -105,6 +124,9 @@ class FakeClient:
                 self.order.append("enter")
                 if self.popup_up and self.enter_closes:
                     self.popup_up = False
+                # The box queue drains one Enter per box, head first.
+                if self.popups and self.enter_closes:
+                    self.popups.pop(0)
             return core.EmptyMessage(), ""
         raise AssertionError(f"unexpected RPC: {method}")
 
@@ -586,3 +608,335 @@ VG46_AGE_REPORTS = [
 def test_newest_announcement_age_table(reports, now, expected):
     assert newest_announcement_age(reports, now[0], now[1]) \
         == expected
+
+
+# -- box popup (BOX announcements, 2026-12-04) -----------------------------
+#
+# The third shape: a BOX announcement (MADE_ARTIFACT and kin) is
+# shown in a box over dwarfmode with "Press Enter to close
+# window". The focus stays dwarfmode/Default and — unlike the
+# LP-17 force-pause popup — SetPauseState(False) STICKS while the
+# box is up, so neither the dialog gate nor the stuck-unpause
+# counter can see it. Live S2 2026-12-04: Kib Rakustzim's artifact
+# box sat up ~2 h while decisions kept landing; only a human
+# watching the screen could see it. The signal is
+# df.global.world.status.popups — one entry per queued box, the
+# FULL text in one entry (the reports list splits the same
+# announcement into line fragments).
+
+ARTIFACT_BOX = (
+    "Kib Rakustzim, Carpenter has created Kánakir Litast Tathtat, "
+    "a almond wood hatch cover! He claims it as an heirloom in the "
+    "name of the family ancestor Mistûm Worshiphalls. "
+    "Press Enter to close window."
+)
+ARTIFACT_BOX_2 = (
+    "Urist McSecond, Mason has created Thakut Lelum, a granite "
+    "door! Press Enter to close window."
+)
+
+
+def _box_client(*texts, enter_closes=True):
+    """A client with the given box queue up, not force-pausing."""
+    return FakeClient(_reports(), popup_up=False,
+                      enter_closes=enter_closes, box_popups=list(texts))
+
+
+# -- box capture parser: malformed-input table ------------------------------
+
+MALFORMED_POPUPS = [
+    (None, "not an object"),
+    ("popups", "not an object"),
+    (42, "not an object"),
+    ([], "not an object"),
+    ({}, "no popups list"),
+    ({"ok": True}, "no popups list"),
+    ({"ok": True, "popups": "nope"}, "no popups list"),
+    ({"ok": True, "popups": None}, "no popups list"),
+    # A failed read names its reason; a bare ok:false names the
+    # failure itself (never an empty reason).
+    ({"ok": False, "reason": "no world status"}, "no world status"),
+    ({"ok": False}, "popups read failed"),
+    ({"ok": False, "reason": ""}, "popups read failed"),
+    ({"ok": False, "reason": 42}, "popups read failed"),
+]
+
+
+@pytest.mark.parametrize("raw,reason", MALFORMED_POPUPS)
+def test_extract_box_popups_malformed(raw, reason):
+    out = extract_box_popups(raw)
+    assert out["ok"] is False
+    assert reason in out["reason"]
+    assert out.get("popups") is None
+
+
+def test_extract_box_popups_empty_list_is_valid():
+    # No box up is a valid read, not a failure — the daemon's
+    # per-tick check sees this on every quiet tick.
+    out = extract_box_popups({"ok": True, "popups": [], "count": 0})
+    assert out["ok"] is True
+    assert out["popups"] == []
+
+
+def test_extract_box_popups_skips_unusable_entries():
+    out = extract_box_popups({"ok": True, "popups": [
+        None, "junk", 7,
+        {"text": ""}, {"text": "   "}, {"text": None}, {"text": 42},
+        {"text": ARTIFACT_BOX, "color": 7, "bright": False},
+        {"text": ARTIFACT_BOX_2, "color": 7, "bright": False},
+    ], "count": 9})
+    assert out["ok"] is True
+    assert [p["text"] for p in out["popups"]] == [
+        ARTIFACT_BOX, ARTIFACT_BOX_2]
+
+
+def test_extract_box_popups_coerces_bad_color_bright_to_none():
+    out = extract_box_popups({"ok": True, "popups": [
+        {"text": ARTIFACT_BOX, "color": "red", "bright": "yes"},
+        {"text": ARTIFACT_BOX_2, "color": True, "bright": 1},
+    ], "count": 2})
+    assert out["ok"] is True
+    assert out["popups"][0] == {
+        "text": ARTIFACT_BOX, "color": None, "bright": None}
+    assert out["popups"][1] == {
+        "text": ARTIFACT_BOX_2, "color": None, "bright": None}
+
+
+# -- box read + shape ---------------------------------------------------------
+
+def test_read_popups_returns_queue_with_full_text():
+    client = _box_client(ARTIFACT_BOX)
+    raw = read_popups(client)
+    assert raw["ok"] is True
+    assert raw["count"] == 1
+    # The popups entry carries the FULL text in one entry — the
+    # reports list splits the same announcement into fragments,
+    # so the popups vector is the box capture source, not reports.
+    assert raw["popups"][0]["text"] == ARTIFACT_BOX
+
+
+def test_box_unpause_sticks_while_box_up():
+    # THE shape distinction (proven on scratch 2026-12-04): a box
+    # does not refuse SetPauseState(False) — the game runs on
+    # behind it — so the LP-17 stuck-unpause counter never trips
+    # for a box and VG-46 never runs. A box client is not
+    # force-paused, unlike the LP-17 fake above.
+    client = _box_client(ARTIFACT_BOX)
+    assert client.paused is True
+    client.call("SetPauseState",
+                rfr.SingleBool(Value=False), core.EmptyMessage)
+    assert client.paused is False
+
+
+# -- box verify ---------------------------------------------------------------
+
+def test_verify_box_cleared_false_while_box_up():
+    client = _box_client(ARTIFACT_BOX)
+    out = verify_box_cleared(client)
+    assert out["cleared"] is False
+    assert out["popups"] == 1
+    assert "still up" in out["reason"]
+    assert client.keys == []
+
+
+def test_verify_box_cleared_true_when_queue_empty():
+    client = _box_client()
+    out = verify_box_cleared(client)
+    assert out["cleared"] is True
+    assert out["popups"] == 0
+    assert out["unpause_sticks"] is True
+    assert client.keys == []
+    assert client.paused is True  # re-paused after the check
+
+
+def test_verify_box_cleared_read_failure_is_not_cleared():
+    client = _box_client()
+
+    def failing_read(_client):
+        raise RuntimeError("RPC dropped")
+
+    out = verify_box_cleared(client, read_fn=failing_read)
+    assert out["cleared"] is False
+    assert out["popups"] is None
+    assert "re-read failed" in out["reason"]
+
+
+# -- box resolve: ordering is the test ----------------------------------------
+
+def test_resolve_box_records_before_dismissal():
+    client = _box_client(ARTIFACT_BOX)
+    record, calls = _recorder(client)
+    out = resolve_box_popup(client, record)
+    assert out["ok"] is True
+    assert out["attempts"] == 1
+    assert out["already_recorded"] is False
+    assert out["remaining"] == 0
+    assert out["empty"] is False
+    assert len(calls) == 1
+    assert calls[0]["text"] == ARTIFACT_BOX
+    assert calls[0]["source"] == "dfhack-popups"
+    assert calls[0]["key"] == ARTIFACT_BOX
+    # THE ordering proof: the record call precedes the first Enter
+    # in the shared call log. Reverse this order and the test fails.
+    assert client.order == ["record", "enter"]
+    assert out["record"]["text"] == ARTIFACT_BOX
+    assert client.popups == []
+    assert client.paused is True  # re-paused after verification
+
+
+def test_resolve_box_record_failure_sends_no_enter():
+    client = _box_client(ARTIFACT_BOX)
+
+    def failing_record(_rec):
+        raise RuntimeError("journal is down")
+
+    out = resolve_box_popup(client, failing_record)
+    assert out["ok"] is False
+    assert out["attempts"] == 0
+    assert "could not record" in out["reason"]
+    # No event data is ever silently discarded: the box was NOT
+    # dismissed, so its text is still there to capture next tick.
+    assert client.keys == []
+    assert client.popups != []
+
+
+def test_resolve_box_empty_sends_no_enter():
+    client = _box_client()
+    record, calls = _recorder(client)
+    out = resolve_box_popup(client, record)
+    assert out["ok"] is False
+    assert out["empty"] is True
+    assert out["attempts"] == 0
+    assert "no box popup up" in out["reason"]
+    assert calls == []
+    assert client.keys == []
+
+
+def test_resolve_box_read_failure_sends_no_enter():
+    client = _box_client(ARTIFACT_BOX)
+    record, calls = _recorder(client)
+
+    def failing_read(_client):
+        raise RuntimeError("RPC dropped")
+
+    out = resolve_box_popup(client, record, read_fn=failing_read)
+    assert out["ok"] is False
+    assert out["attempts"] == 0
+    assert "could not read box popups" in out["reason"]
+    assert calls == []
+    assert client.keys == []
+
+
+def test_resolve_box_queue_drains_one_enter_per_box():
+    client = _box_client(ARTIFACT_BOX, ARTIFACT_BOX_2)
+    record, calls = _recorder(client)
+    out = resolve_box_popup(client, record)
+    assert out["ok"] is True
+    assert out["attempts"] == 2
+    assert out["remaining"] == 0
+    # One record per DISTINCT text, each before its own Enter —
+    # the queue advances one box per Enter, and a head that
+    # appears after an Enter is recorded before ITS Enter.
+    assert [c["text"] for c in calls] == [ARTIFACT_BOX, ARTIFACT_BOX_2]
+    assert client.order == ["record", "enter", "record", "enter"]
+    assert client.popups == []
+
+
+def test_resolve_box_second_head_record_failure_keeps_second_box():
+    client = _box_client(ARTIFACT_BOX, ARTIFACT_BOX_2)
+
+    def failing_second_record(rec):
+        if rec["text"] == ARTIFACT_BOX_2:
+            raise RuntimeError("journal is down")
+        client.order.append("record")
+
+    out = resolve_box_popup(client, failing_second_record)
+    assert out["ok"] is False
+    assert out["attempts"] == 1  # first box dismissed, second held
+    assert "could not record" in out["reason"]
+    # The first box was dismissed (its Enter was sent after its
+    # record); the second was NOT — its text is still up to
+    # capture next tick.
+    downs = [k for k in client.keys if k[1] == 2]
+    assert len(downs) == 1
+    assert [p["text"] for p in client.popups] == [ARTIFACT_BOX_2]
+
+
+def test_resolve_box_failed_dismissal_is_loud_and_capped():
+    client = _box_client(ARTIFACT_BOX, enter_closes=False)
+    record, calls = _recorder(client)
+    out = resolve_box_popup(client, record)
+    assert out["ok"] is False
+    assert out["attempts"] == MAX_DISMISS_ATTEMPTS == 3
+    assert "did not clear" in out["reason"]
+    assert "escalating" in out["reason"]
+    assert out["remaining"] == 1
+    # The text WAS recorded before the failed attempts — it is not
+    # lost with the stuck box.
+    assert len(calls) == 1
+    assert calls[0]["text"] == ARTIFACT_BOX
+    assert client.popups != []
+    downs = [k for k in client.keys if k[1] == 2]
+    assert len(downs) == 3
+    assert all(sym == ENTER_SYM for sym, _, _ in downs)
+
+
+def test_resolve_box_retry_skips_re_record_then_budget_blocks():
+    client = _box_client(ARTIFACT_BOX, enter_closes=False)
+    record, calls = _recorder(client)
+    detector = BoxPopupDetector()
+    # One Enter per call: the budget (3) is spent across ticks,
+    # and each retry re-sends Enter but does NOT re-record the
+    # same box text (the diary feed must not get a duplicate).
+    for _ in range(MAX_BOX_FAILED_ATTEMPTS):
+        out = resolve_box_popup(client, record, detector=detector,
+                                max_attempts=1)
+        assert out["ok"] is False
+        assert out["attempts"] == 1
+    assert len(calls) == 1
+    # The fourth call is refused at once: the budget is spent,
+    # the box is stuck beyond Enter, a human decides.
+    blocked = resolve_box_popup(client, record, detector=detector,
+                                max_attempts=1)
+    assert blocked["ok"] is False
+    assert blocked["attempts"] == 0
+    assert blocked["already_recorded"] is True
+    assert "budget spent" in blocked["reason"]
+    assert len(calls) == 1
+    downs = [k for k in client.keys if k[1] == 2]
+    assert len(downs) == MAX_BOX_FAILED_ATTEMPTS
+
+
+def test_resolve_box_capture_only_holds_the_box():
+    # Kill-switch path (dialog_advance=false): the text is
+    # captured and the box is deliberately left up — no Enter.
+    client = _box_client(ARTIFACT_BOX)
+    record, calls = _recorder(client)
+    out = resolve_box_popup(client, record, capture_only=True)
+    assert out["ok"] is True
+    assert out["captured_only"] is True
+    assert out["attempts"] == 0
+    assert out["remaining"] == 1
+    assert len(calls) == 1
+    assert calls[0]["text"] == ARTIFACT_BOX
+    assert client.keys == []
+    assert client.popups != []
+
+
+def test_box_detector_rejects_bad_max():
+    for bad in (0, -1, "3", 2.5, True, None):
+        with pytest.raises(ValueError):
+            BoxPopupDetector(max_failed_attempts=bad)
+
+
+def test_box_detector_progress_drops_failed_count():
+    detector = BoxPopupDetector()
+    detector.note_failed_attempt(ARTIFACT_BOX)
+    detector.note_failed_attempt(ARTIFACT_BOX)
+    assert detector.blocked(ARTIFACT_BOX) is False
+    # The text left the top of the queue: its count is gone.
+    detector.note_progress(ARTIFACT_BOX)
+    assert detector.failed_attempts == {}
+    assert detector.blocked(ARTIFACT_BOX) is False
+    detector.note_cleared()
+    assert detector.failed_attempts == {}

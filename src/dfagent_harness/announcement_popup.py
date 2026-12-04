@@ -81,6 +81,42 @@ way it does for any other blocking modal. The daemon wiring
 (including the journal + bus recording callback) is specified in
 ``docs/integrations/INTEGRATION-lp17-announcement-popup.md`` — this module never
 touches the daemon, the journal, or the bus itself.
+
+The BOX popup (a third shape, 2026-12-04): an announcement whose
+``announcements.txt`` entry carries BOX (``MADE_ARTIFACT`` and
+kin) is shown in a box over dwarfmode — "Press Enter to close
+window" — and pauses the game, but it is NOT a force-pause: the
+pause is an ordinary pause flag, so ``SetPauseState(False)``
+STICKS while the box is up and the clock runs on behind it. The
+focus stays ``dwarfmode/Default``. Both existing detectors are
+blind to it: the dialog gate only engages non-dwarfmode foci,
+and the LP-17 stuck-unpause counter only counts REFUSED
+unpauses — a box never refuses one. Live S2 2026-12-04: Kib
+Rakustzim's artifact box sat up ~2 h while decisions kept
+landing; only a human watching the screen could see it, and the
+daemon logged nothing about it at all. Proven on scratch the
+same day (``showAutoAnnouncement(MADE_ARTIFACT)`` — the game's
+own announcement path): focus ``dwarfmode/Default``, pause flag
+set but unpause sticks, clock advancing ~100 ticks/s with the
+box up, and the box visible in a screenshot while the daemon
+saw nothing. The signal is ``df.global.world.status.popups`` —
+one entry per queued box, in display order, with the FULL text
+in one entry (the reports list splits the same announcement
+into line fragments, so the popups vector — not reports — is
+the box capture source). One Enter advances the queue by one
+box; the vector drains to empty, which is the "box gone"
+signal (``verify_box_cleared``). :func:`resolve_box_popup`
+mirrors :func:`resolve_popup`'s capture-then-dismiss ordering
+(record first, Enter only after; a failed record sends no
+Enter) and caps Enters per call at ``MAX_DISMISS_ATTEMPTS``,
+with a per-text budget in :class:`BoxPopupDetector` so a box
+that Enter cannot clear never loops silently. The daemon checks the
+queue once per planner tick on a playable screen (see
+``daemon._check_box_popup``); a stuck box journals
+``dialog_blocked`` (deduped) and the tick CONTINUES — the box
+never blocks the clock or the daemon's actions, so it must
+never skip decisions. The VG-46 Space guard is untouched: the
+box path sends Enter only, never Space.
 """
 
 from __future__ import annotations
@@ -602,3 +638,389 @@ def resolve_popup(
                        f"{(verification or {}).get('reason')}; "
                        f"escalating as a stuck popup — the game is "
                        f"still force-paused")}
+
+
+# -- box popup (BOX announcements): read + resolve -------------------------
+#
+# The third modal shape (2026-12-04, artifact BOX): the box lives
+# under dwarfmode/Default and does not refuse unpause, so neither
+# the dialog gate nor the LP-17 counter can see it. The signal is
+# the popups vector itself — see the module docstring.
+
+# Capture source recorded on every captured box popup. Exact
+# DFHack text from the popups vector (the FULL text in one entry),
+# never a reports fragment and never an OCR guess.
+SOURCE_DFHACK_POPUPS = "dfhack-popups"
+
+# Failed Enters on one box text before the detector refuses it.
+# An Enter that leaves the same text on top did nothing; an Enter
+# that shows the next queued box is progress (the old head is
+# gone). Past this many failures on one text the box is stuck
+# beyond Enter — a human decides, never a silent retry loop.
+MAX_BOX_FAILED_ATTEMPTS = 3
+
+
+def read_popups(client: DFHackClient) -> dict[str, Any]:
+    """Read the announcement BOX queue (``status.popups``).
+
+    Runs ``lua/read_popups.lua`` and validates the result: only a
+    dict survives (anything else reads as ok False + reason, never
+    a raise — the Lua JSON is untrusted). Returns the raw result
+    dict (``{"ok": True, "popups": [...], "count": N}`` or
+    ``{"ok": False, "reason": ...}``); :func:`extract_box_popups`
+    validates the entries. The read is GUI state only (like the
+    focus probe), so it is safe while the game is running — the
+    daemon calls it from the planner tick before the full collect
+    pauses the game. It sends no keys and changes no state. An
+    RPC failure raises (the caller treats it as "no capture",
+    never as an empty queue).
+    """
+    from pathlib import Path
+
+    lua_dir = Path(__file__).resolve().parent / "lua"
+    prelude = (lua_dir / "json.lua").read_text()
+    helper = (lua_dir / "read_popups.lua").read_text()
+    raw = client.run_lua_json(prelude + "\n" + helper, timeout=15.0)
+    if not isinstance(raw, dict):
+        return {"ok": False,
+                "reason": "popups read returned non-dict"}
+    return raw
+
+
+def extract_box_popups(raw: Any) -> dict[str, Any]:
+    """Validate a :func:`read_popups` result into a clean popup list.
+
+    Returns ``{"ok": True, "popups": [{text, color, bright}]}`` in
+    display order, or ``{"ok": False, "reason": ...}``. An empty
+    list is a VALID result — no box is up — not a failure. Entries
+    without a non-empty string ``text`` are skipped (there is
+    nothing to record or dismiss on them); a bad ``color`` /
+    ``bright`` degrades to None, never a raise. Malformed input
+    (the Lua JSON is untrusted) never raises.
+    """
+    if not isinstance(raw, dict):
+        return {"ok": False, "reason":
+                f"popups read is not an object: {type(raw).__name__}"}
+    if "ok" in raw and not raw.get("ok"):
+        reason = raw.get("reason")
+        if not isinstance(reason, str) or not reason:
+            reason = "popups read failed"
+        return {"ok": False, "reason": reason}
+    pops = raw.get("popups")
+    if not isinstance(pops, list):
+        return {"ok": False, "reason":
+                "popups read has no popups list"}
+    out: list[dict[str, Any]] = []
+    for entry in pops:
+        if not isinstance(entry, dict):
+            continue
+        text = entry.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        color = entry.get("color")
+        bright = entry.get("bright")
+        out.append({
+            "text": text,
+            "color": color if isinstance(color, int)
+            and not isinstance(color, bool) else None,
+            "bright": bright if isinstance(bright, bool) else None,
+        })
+    return {"ok": True, "popups": out}
+
+
+def _box_record(text: str) -> dict[str, Any]:
+    """The capture record for one box popup's text.
+
+    The popup carries no year/time/id (the struct is just
+    text/color/bright), so the dedup key IS the text — the daemon's
+    record callback publishes it under ``boxpopup:<text>``.
+    """
+    return {"text": text, "source": SOURCE_DFHACK_POPUPS, "key": text}
+
+
+class BoxPopupDetector:
+    """State for one daemon run: box capture dedup + Enter budget.
+
+    ``last_captured_key`` stops the same box text being recorded
+    twice: if a dismissal fails and the box is still up on the
+    next tick, the resolve retries the Enter but skips the record
+    callback — the text is already in the journal and the bus from
+    the first capture, and re-recording it would double it in the
+    diary feed. ``failed_attempts`` counts Enters that did NOT
+    advance the queue, per head text; past
+    ``max_failed_attempts`` on one text the detector refuses it
+    (:meth:`blocked`) — the box is stuck beyond Enter and a human
+    decides, never a silent retry loop.
+    """
+
+    def __init__(self, max_failed_attempts: int =
+                 MAX_BOX_FAILED_ATTEMPTS) -> None:
+        if not isinstance(max_failed_attempts, int) \
+                or isinstance(max_failed_attempts, bool) \
+                or max_failed_attempts < 1:
+            raise ValueError(
+                "max_failed_attempts must be a positive int, got "
+                f"{max_failed_attempts!r}")
+        self.max_failed_attempts = max_failed_attempts
+        self.last_captured_key: str | None = None
+        self.failed_attempts: dict[str, int] = {}
+
+    def blocked(self, key: Any) -> bool:
+        """True when this box text has spent its Enter budget."""
+        return isinstance(key, str) and self.failed_attempts.get(
+            key, 0) >= self.max_failed_attempts
+
+    def note_failed_attempt(self, key: str) -> None:
+        """One Enter left this text on top of the queue."""
+        self.failed_attempts[key] = \
+            self.failed_attempts.get(key, 0) + 1
+
+    def note_progress(self, key: str) -> None:
+        """This text left the top of the queue — it is gone."""
+        self.failed_attempts.pop(key, None)
+
+    def note_cleared(self) -> None:
+        """The queue drained: every tracked text is gone."""
+        self.failed_attempts.clear()
+
+
+def verify_box_cleared(client: DFHackClient, *,
+                       read_fn: Callable[[DFHackClient],
+                                         dict[str, Any]] | None = None
+                       ) -> dict[str, Any]:
+    """Verify the box is gone: popups empty, focus + unpause ok.
+
+    Checks, in order: the popups vector is empty (the box-gone
+    signal — an Enter that only advanced the queue leaves a
+    non-empty vector), then the focus is still the map view and
+    the pause flag sticks False (the shared :func:`verify_cleared`
+    check, which re-pauses afterwards). Returns ``{"cleared":
+    bool, "popups": int|None, "focus": ..., "unpause_sticks":
+    bool, "reason": ...}``. Never raises: a failed re-read is
+    "not verified", not "cleared".
+    """
+    read = read_fn if read_fn is not None else read_popups
+    try:
+        raw = read(client)
+    except Exception as exc:  # noqa: BLE001 - a failed re-read
+        # is "not verified", not "cleared".
+        return {"cleared": False, "popups": None, "focus": None,
+                "unpause_sticks": False,
+                "reason": f"popups re-read failed: {exc}"}
+    parsed = extract_box_popups(raw)
+    if not parsed.get("ok"):
+        return {"cleared": False, "popups": None, "focus": None,
+                "unpause_sticks": False,
+                "reason": parsed.get("reason",
+                                     "popups re-read failed")}
+    pops = parsed["popups"]
+    if pops:
+        return {"cleared": False, "popups": len(pops), "focus": None,
+                "unpause_sticks": False,
+                "reason": f"{len(pops)} box popup(s) still up"}
+    base = verify_cleared(client)
+    return {"cleared": bool(base.get("cleared")), "popups": 0,
+            "focus": base.get("focus"),
+            "unpause_sticks": base.get("unpause_sticks"),
+            "reason": base.get("reason", "")}
+
+
+def resolve_box_popup(
+        client: DFHackClient,
+        record: Callable[[dict[str, Any]], None],
+        *, detector: BoxPopupDetector | None = None,
+        max_attempts: int = MAX_DISMISS_ATTEMPTS,
+        read_fn: Callable[[DFHackClient], dict[str, Any]] | None = None,
+        capture_only: bool = False,
+) -> dict[str, Any]:
+    """Capture-then-dismiss the queued announcement BOX popup(s).
+
+    ``record`` is the daemon's recording callback: it journals the
+    captured text as a ``world_announcement`` event AND publishes
+    it to the event bus as a ``report`` event (the same path other
+    announcements take to the LLM and the diary). It is called
+    with each popup's capture record BEFORE the Enter that
+    dismisses that popup — that ordering is the whole point of
+    this module, and it is enforced here, not left to the caller:
+    if ``record`` raises, no Enter is sent and the resolve fails
+    loudly, because dismissing an unrecorded box would silently
+    discard the event text. The queue drains one Enter per box;
+    a head that appears after an Enter (the queue advanced) is
+    recorded before ITS Enter the same way.
+
+    ``detector`` (optional) carries the capture dedup and the
+    per-text Enter budget across ticks; a fresh one is used when
+    omitted. ``read_fn`` is a seam for tests (defaults to
+    :func:`read_popups`). ``capture_only`` is the kill-switch
+    path (``dialog_advance=false``): the text is captured and the
+    box is deliberately left up — no Enter is sent.
+
+    Returns an audit dict: ``ok``, ``record`` (the FIRST head's
+    capture record, or None), ``recorded`` (True when ``record``
+    was called on this invocation), ``attempts`` (Enter presses
+    sent), ``already_recorded`` (True when the first head's text
+    was captured on an earlier tick and only the dismissal was
+    retried), ``remaining`` (popups still up, 0 when cleared, None
+    when the re-read failed), ``empty`` (True only when no box was
+    up at entry — "nothing to do", not a failure),
+    ``captured_only`` (True only on the kill-switch path),
+    ``verification``, and ``reason``. ``ok`` is False when there
+    was nothing to capture, when recording failed, or when the
+    box did not clear within ``max_attempts`` — in every failure
+    case the reason NAMES the stuck box so the daemon can journal
+    it as ``dialog_blocked`` and escalate, never silently retry.
+    """
+    det = detector if detector is not None else BoxPopupDetector()
+    read = read_fn if read_fn is not None else read_popups
+    try:
+        raw = read(client)
+    except Exception as exc:  # noqa: BLE001 - a failed read is
+        # "no capture", not a crash: the box stays up and the
+        # next tick retries the capture.
+        return {"ok": False, "record": None, "recorded": False,
+                "attempts": 0, "already_recorded": False,
+                "remaining": None, "empty": False, "verification": None,
+                "reason": f"could not read box popups: {exc}"}
+    parsed = extract_box_popups(raw)
+    if not parsed.get("ok"):
+        return {"ok": False, "record": None, "recorded": False,
+                "attempts": 0, "already_recorded": False,
+                "remaining": None, "empty": False, "verification": None,
+                "reason": parsed.get("reason",
+                                     "no box popup captured")}
+    popups = parsed["popups"]
+    if not popups:
+        return {"ok": False, "record": None, "recorded": False,
+                "attempts": 0, "already_recorded": False,
+                "remaining": 0, "empty": True, "verification": None,
+                "reason": "no box popup up"}
+    first_rec = _box_record(popups[0]["text"])
+    already = det.last_captured_key == first_rec["key"]
+    recorded = False
+    if not already:
+        # CAPTURE-THEN-DISMISS (standing rule, Mikey 2026-11-29):
+        # the text is recorded FIRST. If recording fails, the box
+        # is NOT dismissed — dismissing it would silently discard
+        # the event text, and no event data is ever silently
+        # discarded.
+        try:
+            record(first_rec)
+        except Exception as exc:  # noqa: BLE001 - the record
+            # callback owns the journal/bus; its failure is
+            # reported, never swallowed.
+            return {"ok": False, "record": first_rec,
+                    "recorded": False, "attempts": 0,
+                    "already_recorded": False,
+                    "remaining": len(popups), "empty": False,
+                    "verification": None,
+                    "reason": f"could not record box popup text: {exc}"}
+        det.last_captured_key = first_rec["key"]
+        recorded = True
+    if capture_only:
+        # Kill-switch path (dialog_advance=false): the text is
+        # captured, the box is deliberately held for inspection.
+        # No Enter is sent on this path, ever.
+        return {"ok": True, "record": first_rec, "recorded": recorded,
+                "attempts": 0, "already_recorded": already,
+                "remaining": len(popups), "empty": False,
+                "verification": None, "captured_only": True,
+                "reason": "box popup text captured; dismissal held "
+                          "(dialog advance disabled)"}
+    if det.blocked(first_rec["key"]):
+        return {"ok": False, "record": first_rec,
+                "recorded": recorded, "attempts": 0,
+                "already_recorded": already,
+                "remaining": len(popups), "empty": False,
+                "verification": None,
+                "reason": (f"box popup attempt budget spent for "
+                           f"{first_rec['key'][:80]!r}; escalating — "
+                           f"the box did not clear on Enter")}
+    attempts = 0
+    verification: dict[str, Any] | None = None
+    remaining = len(popups)
+    while attempts < max_attempts:
+        head = popups[0]
+        key = head["text"]
+        if det.blocked(key):
+            return {"ok": False, "record": first_rec,
+                    "recorded": recorded, "attempts": attempts,
+                    "already_recorded": already,
+                    "remaining": len(popups), "empty": False,
+                    "verification": verification,
+                    "reason": (f"box popup attempt budget spent for "
+                               f"{key[:80]!r}; escalating — the box "
+                               f"did not clear on Enter")}
+        if det.last_captured_key != key:
+            # The queue advanced on the last Enter: a new head is
+            # on top, and its text is recorded BEFORE the Enter
+            # that dismisses it, same as the first head.
+            rec = _box_record(key)
+            try:
+                record(rec)
+            except Exception as exc:  # noqa: BLE001 - see above.
+                return {"ok": False, "record": first_rec,
+                        "recorded": recorded, "attempts": attempts,
+                        "already_recorded": already,
+                        "remaining": len(popups), "empty": False,
+                        "verification": verification,
+                        "reason": f"could not record box popup text: "
+                                  f"{exc}"}
+            det.last_captured_key = key
+            recorded = True
+        attempts += 1
+        _send_enter_key(client)
+        try:
+            raw = read(client)
+        except Exception as exc:  # noqa: BLE001 - a failed
+            # re-read is "not verified", not "cleared".
+            return {"ok": False, "record": first_rec,
+                    "recorded": recorded, "attempts": attempts,
+                    "already_recorded": already,
+                    "remaining": None, "empty": False,
+                    "verification": None,
+                    "reason": f"could not re-read box popups: {exc}"}
+        parsed = extract_box_popups(raw)
+        if not parsed.get("ok"):
+            return {"ok": False, "record": first_rec,
+                    "recorded": recorded, "attempts": attempts,
+                    "already_recorded": already,
+                    "remaining": None, "empty": False,
+                    "verification": None,
+                    "reason": parsed.get("reason",
+                                         "no box popup captured")}
+        popups = parsed["popups"]
+        remaining = len(popups)
+        if not popups:
+            # The queue drained: the shared focus + unpause check
+            # confirms the game is back to normal (re-paused
+            # afterwards, per the daemon's pause discipline).
+            verification = verify_cleared(client)
+            if verification.get("cleared"):
+                det.note_cleared()
+                return {"ok": True, "record": first_rec,
+                        "recorded": recorded, "attempts": attempts,
+                        "already_recorded": already,
+                        "remaining": 0, "empty": False,
+                        "verification": verification,
+                        "reason": (f"box popup captured and dismissed "
+                                   f"after {attempts} Enter press(es); "
+                                   f"popups empty; unpause sticks")}
+            return {"ok": False, "record": first_rec,
+                    "recorded": recorded, "attempts": attempts,
+                    "already_recorded": already,
+                    "remaining": 0, "empty": False,
+                    "verification": verification,
+                    "reason": (f"box popups empty but verification "
+                               f"failed: {verification.get('reason')}")}
+        if popups[0]["text"] == key:
+            det.note_failed_attempt(key)
+        else:
+            det.note_progress(key)
+    return {"ok": False, "record": first_rec, "recorded": recorded,
+            "attempts": attempts, "already_recorded": already,
+            "remaining": remaining, "empty": False,
+            "verification": verification,
+            "reason": (f"box popup did not clear after "
+                       f"{max_attempts} Enter press(es); "
+                       f"{remaining} popup(s) still up; escalating "
+                       f"as a stuck popup — Enter is not clearing it")}

@@ -7,6 +7,7 @@ measures the acceptance criteria from before/after snapshots.
 Usage (game loaded on the map, daemon running):
     .venv/bin/python scripts/acceptance_run.py [--minutes 10]
         [--out logs/acceptance-<ts>.json]
+        [--daemon-url URL] [--state-dir DIR]
 
 The runner does NOT start/stop the daemon or the game — the
 operator does that. It exits non-zero when the game is down, the
@@ -41,7 +42,12 @@ from dfhack_rpc import DFHackClient  # noqa: E402
 
 HARNESS = Path(__file__).resolve().parent.parent
 STATE_DIR = Path.home() / ".config" / "df-agent-harness"
-DAEMON_URL = "http://127.0.0.1:8765"
+# The live S2 daemon (2026-12-04): HTTP 8766. The old 8765
+# default is dead — nothing the harness runs listens there
+# anymore. A bare invocation targets LIVE; point at scratch
+# with --daemon-url (and --state-dir for the events/journal
+# reads below, so they come from the scratch state dir too).
+DAEMON_URL = "http://127.0.0.1:8766"
 
 
 def snapshot(client) -> dict:
@@ -69,18 +75,23 @@ def snapshot(client) -> dict:
     }
 
 
-def daemon_healthy() -> bool:
+def daemon_healthy(url: str | None = None) -> bool:
+    """True when the daemon at ``url`` (default: the live S2
+    daemon) answers /v1/health with ok. No auth: the health
+    endpoint is unauthenticated, so this needs no token."""
+    url = url or DAEMON_URL
     try:
-        with urllib.request.urlopen(DAEMON_URL + "/v1/health",
+        with urllib.request.urlopen(url + "/v1/health",
                                     timeout=10) as r:
             return json.loads(r.read()).get("ok", False)
     except Exception:
         return False
 
 
-def window_events(tick_start: int, tick_end: int) -> list[dict]:
+def window_events(tick_start: int, tick_end: int,
+                  state_dir: Path | None = None) -> list[dict]:
     """Deaths + dehydration reports in the tick window, from events.jsonl."""
-    path = STATE_DIR / "events.jsonl"
+    path = (state_dir or STATE_DIR) / "events.jsonl"
     out = []
     if not path.exists():
         return out
@@ -126,9 +137,10 @@ def parse_deaths(before: dict, after: dict,
     return deaths
 
 
-def threat_decision_tick(tick_start: int, tick_end: int) -> int | None:
+def threat_decision_tick(tick_start: int, tick_end: int,
+                         state_dir: Path | None = None) -> int | None:
     """First threat decision tick in the window, from the journal."""
-    db = STATE_DIR / "journal.db"
+    db = (state_dir or STATE_DIR) / "journal.db"
     if not db.exists():
         return None
     con = sqlite3.connect(str(db))
@@ -146,10 +158,17 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--minutes", type=float, default=10.0)
     ap.add_argument("--out", type=str, default="")
+    ap.add_argument("--daemon-url", default=None,
+                    help="daemon URL (default: live S2 daemon)")
+    ap.add_argument("--state-dir", default=None,
+                    help="daemon state dir for the events/journal "
+                    "reads (default: live state dir)")
     args = ap.parse_args()
+    url = args.daemon_url or DAEMON_URL
+    state_dir = Path(args.state_dir) if args.state_dir else STATE_DIR
 
-    if not daemon_healthy():
-        print("acceptance: daemon not healthy on " + DAEMON_URL
+    if not daemon_healthy(url):
+        print("acceptance: daemon not healthy on " + url
               + " — start it first (dfh.py start)", file=sys.stderr)
         return 2
     client = DFHackClient("127.0.0.1", 5000, timeout=60.0)
@@ -213,7 +232,7 @@ def main() -> int:
             after = None
 
     tick_end = after["tick"] if after else snapshots[-1]["tick"]
-    events = window_events(before["tick"], tick_end)
+    events = window_events(before["tick"], tick_end, state_dir)
     deaths = parse_deaths(before, after, events) if after else []
     produced = 0
     if after:
@@ -224,7 +243,8 @@ def main() -> int:
         "b": check_stocks(snapshots),
         "c": check_threat_response(
             spawn_tick,
-            threat_decision_tick(before["tick"], tick_end)
+            threat_decision_tick(before["tick"], tick_end,
+                                 state_dir)
             if spawn_tick is not None else None),
         "d": check_expansion(
             {"buildings": before["buildings"],

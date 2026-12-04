@@ -154,18 +154,25 @@ _SURVIVAL_GOAL_KEYS = frozenset({
 THREAT_NEAR_TILES = 15
 THREAT_CRITICAL_TILES = 5
 
-#: Farm crops the planner may set, keyed by plant raw id: the
-#: seasons the crop grows (0-3 spring..winter) and whether it
-#: grows underground. Every row is brewable — the crop's job is
-#: drink first (food second: bilberry, raspberry and turnip are
-#: also edible raw). Brewability + seasons verified against the
-#: DF wiki Crop table ([Drink] column) 2026-11-29; the
-#: set_farm_crop action re-verifies seasons, light, biome and
-#: seeds against the live plant raws before anything is written,
-#: so a wrong row here is refused with a named cause, never
-#: planted. Twin of farm_plan.SURFACE_CANDIDATES (same surface
-#: set, plus the underground staple) — the two lists must agree;
-#: test_planner pins it.
+#: Farm crops the planner recognises as brewable, keyed by plant
+#: raw id: the seasons the crop grows (0-3 spring..winter) and
+#: whether it grows underground. Every row is brewable — the
+#: crop's job is drink first (food second: bilberry, raspberry
+#: and turnip are also edible raw). Brewability + seasons verified
+#: against the DF wiki Crop table ([Drink] column) 2026-11-29.
+#: This table no longer PICKS the crop (planner-farm-rule-
+#: alignment, 2026-12-04): the pick is the season plan's
+#: (farm_plan.compute_season_plan, threaded in as ``farm_plan``),
+#: the same plan the farm task plants from — the old most-seeds
+#: pick disagreed with the task in front of the model. The table
+#: is still the "already planted with a brewable" check, so a plot
+#: growing one of these is left alone; the set_farm_crop action
+#: re-verifies seasons, light, biome and seeds against the live
+#: plant raws before anything is written, so a wrong row here is
+#: refused with a named cause, never planted. Twin of
+#: farm_plan.SURFACE_CANDIDATES (same surface set, plus the
+#: underground staple) — the two lists must agree; test_planner
+#: pins it.
 _FARM_CROPS: dict[str, tuple[frozenset, bool]] = {
     # Underground staple: drink + food, every season.
     "MUSHROOM_HELMET_PLUMP": (frozenset((0, 1, 2, 3)), True),
@@ -695,21 +702,44 @@ def _season_index(status: dict[str, Any]) -> Optional[int]:
     return None
 
 
-def _seeds_by_plant(summary: dict[str, Any]) -> dict[str, int]:
-    """Seed units on hand per plant raw id, from the stocks
-    by_material list (SEEDS entries carry PLANT:<RAW>:SEED)."""
-    out: dict[str, int] = {}
-    for e in summary.get("by_material") or []:
-        if not isinstance(e, dict) or e.get("type") != "SEEDS":
-            continue
-        parts = str(e.get("material") or "").split(":")
-        if len(parts) != 3 or parts[0] != "PLANT" \
-                or parts[2] != "SEED":
-            continue
-        units = e.get("units")
-        if isinstance(units, int) and not isinstance(units, bool):
-            out[parts[1]] = out.get(parts[1], 0) + units
-    return out
+#: The need-naming reason the farm rule logs when no season plan
+#: is on hand at all (a direct caller, or the daemon's probe
+#: failed): the rule defers to the farm task instead of guessing
+#: a crop by seed count. The string is the dedup key in
+#: logged_farm_fallow, so it must stay one fixed literal.
+_FARM_NO_PLAN_WHY = (
+    "no season plan on hand — plant the season plan's crop "
+    "(run the farm task)")
+
+
+def _farm_plan_entry(farm_plan: Any,
+                     plot_id: Any) -> Optional[dict[str, Any]]:
+    """One plot's season-plan entry, or None when the plan has
+    none for it / the entry is malformed.
+
+    ``farm_plan`` is compute_season_plan's ``{plot_id: {"plant":
+    raw | None, "why": str}}``. Keys are ints in-process; a str
+    key is honoured too (a plan that crossed JSON). A non-dict
+    entry, a plant that is neither None nor a non-empty str, or
+    a why that is not a non-empty str is not an entry — the
+    caller fails closed on it, never plants a guessed crop."""
+    if not isinstance(farm_plan, dict):
+        return None
+    entry = farm_plan.get(plot_id)
+    if entry is None and not isinstance(plot_id, str):
+        entry = farm_plan.get(str(plot_id))
+    if not isinstance(entry, dict):
+        return None
+    if "plant" not in entry or "why" not in entry:
+        return None
+    plant = entry.get("plant")
+    if plant is not None and (not isinstance(plant, str)
+                              or not plant):
+        return None
+    why = entry.get("why")
+    if not isinstance(why, str) or not why:
+        return None
+    return entry
 
 
 def _brewable_plant_units(summary: dict[str, Any]) -> dict[str, int]:
@@ -1181,6 +1211,8 @@ def decide(state: dict[str, Any],
            distress_sig: Optional[tuple] = None,
            distress_tick: Optional[int] = None,
            depot_plan: Optional[dict[str, Any]] = None,
+           farm_plan: Optional[dict[Any, Any]] = None,
+           logged_farm_fallow: Optional[Any] = None,
            eat_suspended: Optional[dict[int, int]] = None,
            construction_suspended: Optional[dict[int, Any]] = None,
            logged_suspended_constructions: Optional[Any] = None,
@@ -1270,6 +1302,21 @@ def decide(state: dict[str, Any],
     degrade to a held log naming the missing piece, never a
     blind build or a toggle on nobody. A missing step means
     no hospital rule this tick, never a raise.
+    ``farm_plan`` is the daemon's season plan
+    (farm_plan.compute_season_plan: {plot_id: {"plant": raw |
+    None, "why": str}}), threaded in by the daemon's tick — the
+    farm rule plants the plan's crop for a plot, with the plan's
+    why, so the suggestion is the same crop the farm task plants
+    (one source of truth, in farm_plan.py — the rule carries no
+    ranking of its own). A plan entry with no plant is a named
+    fallow: the rule logs it (action "log", goal_key
+    "needs:farm-fallow") with the plan's reason instead of
+    guessing a crop. ``logged_farm_fallow`` is the Planner's set
+    of (plot_id, why) pairs already journaled (rule 1e3's shape):
+    a fallow already logged stays silent until its reason
+    changes. None for either means no plan on hand — the rule
+    then only names the need ("plant the season plan's crop")
+    and defers to the farm task, never a seed-count guess.
     Returns decisions sorted by (effective priority, domain
     rank), threat first at equal priority.
     """
@@ -3403,79 +3450,103 @@ def decide(state: dict[str, Any],
                 goal_key="expansion:farm"))
 
     # Set the crop on a built farm plot that has none for this
-    # season (LP-2, 2026-11-29). The build rule above makes the
-    # plot; without this one the plot grows nothing and the fort
-    # never brews — that was the live state for weeks (plot #9
-    # built, no crop, drink 0). The plot's current crop rides in
-    # the buildings section (buildings.lua crop_index/crop); a
-    # missing crop_index means "unknown", never "fallow", so the
-    # rule fails closed. Light is read from the plot's z against
-    # the derived surface_z (at/above it is sunlit, below it is
-    # dark); set_farm_crop re-verifies the real light, biome and
-    # season against the live raws before writing, so a wrong
-    # guess is refused with a named cause. One plot per tick; once
+    # season (LP-2, 2026-11-29; planner-farm-rule-alignment,
+    # 2026-12-04). The build rule above makes the plot; without
+    # this one the plot grows nothing and the fort never brews —
+    # that was the live state for weeks (plot #9 built, no crop,
+    # drink 0). The crop comes from the season plan
+    # (farm_plan.compute_season_plan, threaded in as ``farm_plan``
+    # by the daemon — the same plan the farm task plants from),
+    # never from a seed-count ranking here: the old most-seeds
+    # pick disagreed with the task in front of the model (one
+    # crop suggested, another planted). The plot's current crop
+    # rides in the buildings section (buildings.lua crop_index/
+    # crop); a missing crop_index means "unknown", never
+    # "fallow", so the rule fails closed. set_farm_crop
+    # re-verifies the real light, biome and season against the
+    # live raws before writing, so a wrong plan entry is refused
+    # with a named cause, never planted. One plot per tick; once
     # the crop is set the rule stops firing for it. A plot growing
     # a crop outside the brewable table is only overridden while
     # drink is critical — never destroy a growing food crop for a
-    # marginal gain.
+    # marginal gain. When the plan names no crop for the plot (no
+    # seeds, no days left, no workshop) the rule logs the fallow
+    # with the plan's reason instead of guessing a crop (action
+    # "log": journaled, never executed, never an action slot);
+    # one log per (plot, reason) — ``logged_farm_fallow`` dedups
+    # it, like rule 1e3's suspended-construction log. With no
+    # plan on hand at all the rule only names the need and defers
+    # to the farm task, never a seed-count guess. A plot the plan
+    # has no entry for (built after the cached plan) gets no
+    # decision — the next plan refresh covers it, never a guess.
     if has_b and has_s and farm_plots > 0:
-        season = s.get("season")
-        # The surface level: the dig site's when there is one,
-        # else the surface farm site's z (the dig site is None
-        # once the room is dug and the site is exhausted — LP-3:
-        # without this fallback the crop rule stops firing exactly
-        # when the underground staple plot needs its first crop).
-        surface_z = (dig_site or {}).get("surface_z")
-        if surface_z is None and farm_site is not None:
-            surface_z = farm_site[2]
-        if season is not None and surface_z is not None:
-            seeds = _seeds_by_plant(s)
-            for plot in s["buildings"]:
-                if not isinstance(plot, dict):
-                    continue
-                if plot.get("type") != "FarmPlot":
-                    continue
-                if plot.get("construction_stage") not in (None, 3):
-                    continue
-                if "crop_index" not in plot:
-                    continue  # unknown crop state: fail closed
-                current = plot.get("crop")
-                if current is not None and current in _FARM_CROPS:
-                    continue  # already planted with a brewable
-                if current is not None and not (
-                        drink is not None
-                        and drink <= DRINK_CRITICAL):
-                    continue  # growing food; override only when
-                    # drink is known-critical (unknown drink never
-                    # overrides a food crop)
-                z = plot.get("z")
-                if not isinstance(z, int) or isinstance(z, bool):
-                    continue  # malformed plot entry: fail closed
-                underground = z < surface_z
-                best: Optional[tuple[str, int]] = None
-                for raw, (seasons, under) in _FARM_CROPS.items():
-                    if under != underground:
-                        continue
-                    if season not in seasons:
-                        continue
-                    have = seeds.get(raw, 0)
-                    if have < 1:
-                        continue
-                    if best is None or have > best[1]:
-                        best = (raw, have)
-                if best is not None:
+        for plot in s["buildings"]:
+            if not isinstance(plot, dict):
+                continue
+            if plot.get("type") != "FarmPlot":
+                continue
+            if plot.get("construction_stage") not in (None, 3):
+                continue
+            if "crop_index" not in plot:
+                continue  # unknown crop state: fail closed
+            current = plot.get("crop")
+            if current is not None and current in _FARM_CROPS:
+                continue  # already planted with a brewable
+            if current is not None and not (
+                    drink is not None
+                    and drink <= DRINK_CRITICAL):
+                continue  # growing food; override only when
+                # drink is known-critical (unknown drink never
+                # overrides a food crop)
+            pid = plot.get("id")
+            if not isinstance(pid, int) or isinstance(pid, bool):
+                continue  # malformed plot entry: fail closed
+            if farm_plan is not None:
+                entry = _farm_plan_entry(farm_plan, pid)
+                if entry is None:
+                    continue  # no entry / malformed: fail closed
+                plant = entry["plant"]
+                why = entry["why"]
+                if plant is None:
+                    if logged_farm_fallow is not None and (
+                            pid, why) in logged_farm_fallow:
+                        continue  # this fallow already journaled
                     decisions.append(Decision(
-                        2, "needs",
-                        f"plant {best[0]} on farm plot",
-                        f"farm plot #{plot['id']} has no brewable "
-                        f"crop for this season; {best[1]} {best[0]} "
-                        f"seeds on hand (drink {_drink_txt}, food "
+                        5, "needs",
+                        f"farm plot #{pid} lies fallow this season",
+                        f"farm plot #{pid} has no brewable crop for "
+                        f"this season; the season plan names no crop "
+                        f"for it: {why} (drink {_drink_txt}, food "
                         f"{_food_txt})",
-                        "set_farm_crop",
-                        {"building_id": plot["id"],
-                         "plant": best[0]},
-                        goal_key="needs:farm-crop"))
+                        "log",
+                        {"plot_id": pid, "why": why},
+                        goal_key="needs:farm-fallow"))
                     break  # one plot per tick
+                decisions.append(Decision(
+                    2, "needs",
+                    f"plant {plant} on farm plot",
+                    f"farm plot #{pid} has no brewable crop for "
+                    f"this season; the season plan names {plant} "
+                    f"({why}) (drink {_drink_txt}, food "
+                    f"{_food_txt})",
+                    "set_farm_crop",
+                    {"building_id": pid, "plant": plant},
+                    goal_key="needs:farm-crop"))
+                break  # one plot per tick
+            # No plan on hand: name the need, never a crop.
+            if logged_farm_fallow is not None and (
+                    pid, _FARM_NO_PLAN_WHY) in logged_farm_fallow:
+                continue  # this need already journaled
+            decisions.append(Decision(
+                5, "needs",
+                f"farm plot #{pid} needs its season crop",
+                f"farm plot #{pid} has no brewable crop for this "
+                f"season; {_FARM_NO_PLAN_WHY} (drink {_drink_txt}, "
+                f"food {_food_txt})",
+                "log",
+                {"plot_id": pid, "why": _FARM_NO_PLAN_WHY},
+                goal_key="needs:farm-fallow"))
+            break  # one plot per tick
 
     # -- Trade depot (TRADING.md §8, depot track f32cb13) ----------
     # Lowest priority: a depot is infrastructure, never survival.
@@ -4568,6 +4639,14 @@ class Planner:
         # (and the diagnoser re-journals construction_suspended
         # the same way).
         self._suspended_construction_logged: set[int] = set()
+        # planner-farm-rule-alignment (2026-12-04): (plot_id,
+        # why) pairs whose farm-fallow log the rule already
+        # journaled (one log per fallow, not one per tick — the
+        # 1e3 shape). Pruned each tick to fallows the current
+        # plan still names, so a reason that changes re-logs and
+        # a planted plot stops logging. Per daemon run, like the
+        # set above: a restart re-logs a still-fallow plot.
+        self._farm_fallow_logged: set[tuple[int, str]] = set()
         # Throughput step E (observability): the deferred queue.
         # _deferred_first_seen maps a goal_key to the absolute
         # game tick it was first seen deferred; _deferred holds
@@ -4617,6 +4696,7 @@ class Planner:
             engraved_slabs: int = 0,
             slab_site: Optional[tuple[int, int, int]] = None,
             depot_plan: Optional[dict[str, Any]] = None,
+            farm_plan: Optional[dict[Any, Any]] = None,
             suspended_reachable: Optional[Any] = None,
             now_tick: Any = None,
             snapshot_text: Optional[str] = None,
@@ -4701,6 +4781,8 @@ class Planner:
             distress_sig=self._distress_sig,
             distress_tick=self._distress_tick,
             depot_plan=depot_plan,
+            farm_plan=farm_plan,
+            logged_farm_fallow=self._farm_fallow_logged,
             eat_suspended=self._eat_suspended,
             construction_suspended=self._construction_suspended,
             logged_suspended_constructions=
@@ -4839,6 +4921,7 @@ class Planner:
             engraved_slabs: int = 0,
             slab_site: Optional[tuple[int, int, int]] = None,
             depot_plan: Optional[dict[str, Any]] = None,
+            farm_plan: Optional[dict[Any, Any]] = None,
             suspended_reachable: Optional[Any] = None,
             now_tick: Any = None,
             deaths: Optional[list[dict[str, Any]]] = None,
@@ -4925,6 +5008,8 @@ class Planner:
                 distress_sig=self._distress_sig,
                 distress_tick=self._distress_tick,
                 depot_plan=depot_plan,
+                farm_plan=farm_plan,
+                logged_farm_fallow=self._farm_fallow_logged,
                 eat_suspended=self._eat_suspended,
                 construction_suspended=self._construction_suspended,
                 logged_suspended_constructions=
@@ -4997,6 +5082,7 @@ class Planner:
              engraved_slabs: int = 0,
              slab_site: Optional[tuple[int, int, int]] = None,
              depot_plan: Optional[dict[str, Any]] = None,
+             farm_plan: Optional[dict[Any, Any]] = None,
              suspended_reachable: Optional[Any] = None,
              # LLM live play (step 2): the tick's already-assembled
              # snapshot text, from the daemon's _record_snapshot.
@@ -5037,6 +5123,9 @@ class Planner:
         site for the memorial — all forwarded to decide().
         ``depot_plan`` is the trading cache's plan_depot result
         (or None) — forwarded to decide() for the depot rule.
+        ``farm_plan`` is the daemon's season plan (or None) —
+        forwarded to decide() for the farm-crop rule, so the
+        rule's suggestion is the plan's crop.
         ``suspended_reachable`` is the set of game-suspended
         construction job ids a reachability probe says a path
         exists to again (VG-35b rule 1e3) — None means unknown,
@@ -5159,6 +5248,29 @@ class Planner:
                 "planner_error",
                 f"prune suspended-construction log failed: {exc}",
                 tick=tick)
+        # Farm-fallow log prune (planner-farm-rule-alignment):
+        # keep only (plot, reason) pairs the current plan still
+        # names as fallow, so a reason that changes re-logs and
+        # a planted plot stops logging. No plan on hand prunes
+        # nothing — the set cannot be verified against it, and a
+        # failed derivation must never silently un-log a live
+        # fallow (the 1e3 shape above). A prune failure never
+        # kills the tick.
+        try:
+            if isinstance(farm_plan, dict):
+                _kept: set[tuple[int, str]] = set()
+                for _pid, _why in self._farm_fallow_logged:
+                    _entry = _farm_plan_entry(farm_plan, _pid)
+                    if _entry is not None \
+                            and _entry.get("plant") is None \
+                            and _entry.get("why") == _why:
+                        _kept.add((_pid, _why))
+                self._farm_fallow_logged = _kept
+        except Exception as exc:  # noqa: BLE001 - prune is advisory
+            self.journal.log_event(
+                "planner_error",
+                f"prune farm-fallow log failed: {exc}",
+                tick=tick)
         try:
             decisions, _decider, _fallback = self._decide_tick(
                 state, events, tick=tick, manager=manager,
@@ -5169,6 +5281,7 @@ class Planner:
                 engraved_slabs=engraved_slabs,
                 slab_site=slab_site,
                 depot_plan=depot_plan,
+                farm_plan=farm_plan,
                 suspended_reachable=suspended_reachable,
                 now_tick=now_tick, snapshot_text=snapshot_text,
                 buildings=s.get("buildings"),
@@ -5211,6 +5324,7 @@ class Planner:
                 readiness=readiness, ghost_name=ghost_name,
                 engraved_slabs=engraved_slabs, slab_site=slab_site,
                 depot_plan=depot_plan,
+                farm_plan=farm_plan,
                 suspended_reachable=suspended_reachable,
                 now_tick=now_tick,
                 deaths=deaths, refuted_deaths=refuted_deaths,
@@ -5234,6 +5348,20 @@ class Planner:
                 if isinstance(_jid, int) \
                         and not isinstance(_jid, bool):
                     self._suspended_construction_logged.add(_jid)
+        # Farm fallow: a fallow-log decision decide() emitted
+        # this tick counts as logged — the execution loop below
+        # journals it (status logged), so the rule stays silent
+        # until the fallow clears or its reason changes (the
+        # prune above drops the pair then).
+        for _d in decisions:
+            if _d.action == "log" \
+                    and _d.goal_key == "needs:farm-fallow":
+                _pid = _d.kwargs.get("plot_id")
+                _why = _d.kwargs.get("why")
+                if isinstance(_pid, int) \
+                        and not isinstance(_pid, bool) \
+                        and isinstance(_why, str) and _why:
+                    self._farm_fallow_logged.add((_pid, _why))
         # LP-13: record the distress log, so the gate fires again
         # only on a set change or the next in-game day.
         if any(d.goal_key == "needs:distress" for d in decisions):

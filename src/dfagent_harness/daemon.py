@@ -784,6 +784,23 @@ _MAX_RECIPE_DEPTH = 3
 #: planner ticks at the live ~60-70 s tick period.
 DEPOT_PLAN_REPROBE_S = 600.0
 
+#: Farm season-plan re-probe interval (seconds of wall clock):
+#: the plan costs ~12 RPC probes (one site probe per plot, one
+#: seeds probe, one crop probe per candidate), so a cached plan
+#: is reused until this long has passed — the same reasoning as
+#: DEPOT_PLAN_REPROBE_S, but shorter: seeds change faster than
+#: depot sites (gathering/planting moves them within a season),
+#: and a stale plan is what would let the planner's suggestion
+#: disagree with the farm task's fresh plan. 120 s is ~2 planner
+#: ticks at the live ~60-70 s tick period. The farm task itself
+#: always recomputes fresh (see _run_farm_task); this cache is
+#: only the planner's suggestion. A re-probe also refreshes the
+#: plan after a plot is built, so a new plot is not missing from
+#: it forever — and the cache is reused only while it still
+#: covers exactly the current built plots (see
+#: _derive_farm_plan).
+FARM_PLAN_REPROBE_S = 120.0
+
 #: Water-scan cadence (R2-14 flood wiring): the fort-bbox water
 #: scan runs at most once per this many planner ticks (plus a
 #: re-scan after a drain task, plus a forced scan the tick after
@@ -1648,6 +1665,18 @@ class Daemon:
         # run every tick. None until the first derivation.
         self._depot_plan: Optional[dict[str, Any]] = None
         self._depot_plan_at: float = 0.0
+        # The farm season plan _derive_farm_plan derived
+        # (compute_season_plan output) + when it was probed
+        # (monotonic). A cached plan is reused until
+        # FARM_PLAN_REPROBE_S have passed and only while it still
+        # covers exactly the current built plots, so the ~12
+        # probes do not run every tick. None until the first
+        # derivation; a derivation failure leaves the previous
+        # plan in place (the planner then reads the last good
+        # one) and returns None to the tick only when no plan
+        # has ever been derived.
+        self._farm_plan: Optional[dict[Any, Any]] = None
+        self._farm_plan_at: float = 0.0
         # The per-item value goods _compute_trading derived
         # (valuation.to_sell_list_goods output) + when they were
         # probed (monotonic). Cached goods are reused until
@@ -3618,6 +3647,20 @@ class Daemon:
         except Exception:  # noqa: BLE001 - no step is "no rule"
             _hospital_step = None
             _hospital_zone_site = None
+        # The season plan for the planner's farm rule
+        # (planner-farm-rule-alignment): the daemon derives it
+        # once per tick (cached, see _derive_farm_plan) and
+        # threads it into planner.tick, so the rule's suggestion
+        # is the plan's crop — the same crop the farm task
+        # plants. A derivation failure degrades to None (the
+        # rule then only names the need), never a guessed crop
+        # or a dead tick.
+        try:
+            _farm_plan = self._derive_farm_plan(state)
+        except Exception as exc:  # noqa: BLE001 - plan is advisory
+            self.journal.log_event(
+                "farm_plan_error", f"farm plan failed: {exc}")
+            _farm_plan = None
         records = self.planner.tick(
             state, list(self._recent_events),
             manager=manager, dig_site=self._derive_dig_site(state),
@@ -3631,6 +3674,7 @@ class Daemon:
             ghost_name=_ghost_name,
             engraved_slabs=_engraved, slab_site=_slab_site,
             depot_plan=(self._trading_cache or {}).get("depot_plan"),
+            farm_plan=_farm_plan,
             suspended_reachable=suspended_reachable,
             snapshot_text=snapshot_text,
             deaths=_deaths, refuted_deaths=_refuted_deaths,
@@ -7239,6 +7283,66 @@ class Daemon:
         return farm_plan.compute_season_plan(
             plan_plots, crops, by_plant, season, days_left, workshops,
             plot_biomes=plot_biomes)
+
+    def _derive_farm_plan(
+            self, state: dict[str, Any]
+            ) -> Optional[dict[Any, Any]]:
+        """The season plan for the planner tick (FARMING_PLAN.md
+        Phase 1), threaded to decide() as ``farm_plan`` so the
+        planner's farm suggestion is the plan's crop — the same
+        crop the farm task plants — never a seed-count guess of
+        its own (planner-farm-rule-alignment, 2026-12-04).
+
+        The plan is computed only when a built plot actually
+        needs a crop: a plot with a known crop state (crop_index
+        present) growing nothing brewable. A fort with no such
+        plot pays no probes and gets {} (the rule cannot fire
+        without a plot anyway); a fort whose plots all grow
+        brewables likewise. A cached plan is reused until
+        FARM_PLAN_REPROBE_S have passed, and only while it still
+        covers exactly the current built plots — a plot built
+        since the cache needs a fresh plan, not a missing entry
+        (the rule fails closed on a missing entry). A probe
+        failure returns None (the rule then only names the need)
+        and is journaled, never fatal to the tick; the previous
+        plan stays cached, so a transient failure keeps the
+        last good suggestion instead of dropping to no plan.
+        """
+        from .planner import _FARM_CROPS
+        buildings = state.get("buildings")
+        if isinstance(buildings, dict):
+            buildings = buildings.get("list") or []
+        if not isinstance(buildings, list):
+            return {}
+        built = [b for b in buildings
+                 if isinstance(b, dict)
+                 and b.get("type") == "FarmPlot"
+                 and b.get("construction_stage") in (None, 3)]
+        if not built:
+            return {}
+        needy = [b for b in built
+                 if "crop_index" in b
+                 and not (isinstance(b.get("crop"), str)
+                          and b.get("crop") in _FARM_CROPS)]
+        if not needy:
+            return {}
+        now = time.monotonic()
+        if (self._farm_plan is not None
+                and now - self._farm_plan_at < FARM_PLAN_REPROBE_S
+                and set(self._farm_plan)
+                == {b.get("id") for b in built
+                    if b.get("id") is not None}):
+            return self._farm_plan
+        try:
+            plan = self._season_plan(state, built)
+        except Exception as exc:  # noqa: BLE001 - plan is advisory
+            self.journal.log_event(
+                "farm_plan_error",
+                f"season plan failed: {exc}")
+            return None
+        self._farm_plan = plan
+        self._farm_plan_at = now
+        return plan
 
     def _run_farm_task(self, state: dict[str, Any], started: float,
                        wait: float, kwargs: dict[str, Any]

@@ -110,8 +110,10 @@ that could unblock it.
 - Buffer: a still standing with 1–5 brewable plants (KITCHEN_BUFFER
   = 5) and drink ≤ warn: gather more (`kitchen:buffer:gather`).
   Zero is rule 2's gather, not this rule's; the farm half is the
-  existing crop rule (it plants the most-stocked brewable seed on
-  any plot without a brewable crop).
+  existing crop rule (it plants the season plan's crop on any
+  plot without a brewable crop — farm_plan.compute_season_plan,
+  threaded in as ``farm_plan``; a plot the plan leaves fallow
+  logs the plan's reason instead of a guessed crop).
 - The raw-eating caveat: exclusions forbid COOKING and BREWING,
   never raw eating. A hungry dwarf still eats a brewable plant
   raw, so the lever alone cannot hold the buffer — it must be

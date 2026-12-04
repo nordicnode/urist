@@ -50,6 +50,7 @@ from .clock import (absolute_tick_from_state,
 from .postcondition import job_spec_name
 from .spatial import estimate_tokens
 from .store import Store, TICKS_PER_DAY
+from .survey import SEASON_TICKS
 from .typed_ids import format_id, format_id_value
 
 __all__ = [
@@ -2085,8 +2086,34 @@ def _areas_list(areas: Any) -> Optional[list[dict[str, Any]]]:
     return areas
 
 
+def _survey_age_note(survey: Optional[dict[str, Any]],
+                     tick: Optional[int]) -> str:
+    """"(surveyed N ticks ago)" for the survey line, or "" when no
+    honest age exists: no survey, no current tick, a missing or
+    non-integer derived_at_tick, or a survey derived in the future
+    (a stale clock after a reload to an older save). The age is
+    computed at assemble time against the snapshot's current tick,
+    never stored at survey time — so it grows as the fort advances
+    without a re-survey. Older than a season is marked stale, on
+    the codebase's own staleness bar (survey.SEASON_TICKS — the
+    same bar get_survey uses). No age claim beats a wrong one."""
+    if not isinstance(survey, dict) or not isinstance(tick, int) \
+            or isinstance(tick, bool):
+        return ""
+    derived = survey.get("derived_at_tick")
+    if not isinstance(derived, int) or isinstance(derived, bool):
+        return ""
+    age = tick - derived
+    if age < 0:
+        return ""
+    if age > SEASON_TICKS:
+        return f" (surveyed {age} ticks ago, stale)"
+    return f" (surveyed {age} ticks ago)"
+
+
 def _areas(areas: Optional[list[dict[str, Any]]],
-           survey: Optional[dict[str, Any]]) -> tuple[str, str]:
+           survey: Optional[dict[str, Any]],
+           tick: Optional[int] = None) -> tuple[str, str]:
     areas = _areas_list(areas)
     if areas is None:
         return ("Areas: unavailable (not derived yet).",
@@ -2099,10 +2126,14 @@ def _areas(areas: Optional[list[dict[str, Any]]],
                      f"z{b['z0']}..z{b['z1']}.")
     if len(areas) > MAX_AREAS:
         lines.append(f"  ... and {len(areas) - MAX_AREAS} more.")
-    if survey is not None:
+    if isinstance(survey, dict):
         summary = survey.get("summary") or []
         if summary:
-            lines.append("  Survey: " + " ".join(summary[:3]))
+            lines.append("  Survey"
+                         + _survey_age_note(survey, tick) + ": "
+                         + " ".join(summary[:3]))
+    else:
+        lines.append("  Survey: not surveyed yet.")
     return "\n".join(lines), f"{len(areas)} areas"
 
 
@@ -3427,7 +3458,7 @@ def assemble(state: dict[str, Any],
     reports_text, reports_short = _guard("reports",
                                          lambda: _reports(state))
     areas_text, areas_short = _guard(
-        "areas", lambda: _areas(areas, survey))
+        "areas", lambda: _areas(areas, survey, tick))
     events_text, events_short = _guard("events",
                                        lambda: _events(events))
     # M1 futility half: the count-only patterns are gated on
@@ -3590,7 +3621,7 @@ def assemble(state: dict[str, Any],
                      lambda: _reports_trimmed(state), reports_text)),
         _section("areas", areas_text, areas_short, 45,
                  cut=lambda: _cut_or_first(
-                     lambda: _areas_compact(areas, survey),
+                     lambda: _areas_compact(areas, survey, tick),
                      areas_text)),
         _section("placement", placement_text, placement_short, 55,
                  cut=lambda: ""),
@@ -3701,16 +3732,20 @@ def _reports_trimmed(state: dict[str, Any]) -> str:
 
 
 def _areas_compact(areas: Optional[list[dict[str, Any]]],
-                   survey: Optional[dict[str, Any]]) -> str:
+                   survey: Optional[dict[str, Any]],
+                   tick: Optional[int] = None) -> str:
     """Areas reduced to the count + the survey summary line."""
     areas = _areas_list(areas)
     if areas is None:
         return "Areas: unavailable (not derived yet)."
     out = f"Areas: {len(areas)} areas (compacted to the count)."
-    if survey is not None:
+    if isinstance(survey, dict):
         summary = survey.get("summary") or []
         if summary:
-            out += " Survey: " + " ".join(summary[:2])
+            out += " Survey" + _survey_age_note(survey, tick) + ": " \
+                + " ".join(summary[:2])
+    else:
+        out += " Survey: not surveyed yet."
     return out
 
 

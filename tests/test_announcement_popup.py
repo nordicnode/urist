@@ -26,6 +26,7 @@ from dfagent_harness.announcement_popup import (  # noqa: E402
     AnnouncementPopupDetector,
     StuckUnpauseCounter,
     extract_newest_announcement,
+    newest_announcement_age,
     newest_announcement_is_stale,
     reports_have_no_announcement,
     resolve_popup,
@@ -522,3 +523,66 @@ def test_newest_announcement_is_stale_table(reports, now, min_age,
                                             expected):
     assert newest_announcement_is_stale(reports, now[0], now[1],
                                         min_age_ticks=min_age) is expected
+
+
+# VG-46 planner path: the guard's decision log needs the NUMBER,
+# not just the stale verdict — the same live shapes as the table
+# above, plus the 2026-12-04 tick-218906 shape (a mood claim 6
+# ticks old: fresh, so the guard blocked — and the journal must
+# be able to say so).
+VG46_AGE_REPORTS = [
+    # (reports, now, expected age)
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": 38539}],
+      "announcement_count": 1}, (333, 38790), 251),
+    ({"announcements": [{"text": FARMER, "year": 332, "time": 116334}],
+      "announcement_count": 1}, (332, 133012), 16678),
+    (_reports(METFEVRIES), (125, 1000), 0),
+    (_reports(METFEVRIES), (125, 1010), 10),
+    (_reports(METFEVRIES), (125, 1011), 11),
+    # Year boundary: absolute ticks, never a raw wrap.
+    ({"announcements": [{"text": LANGUR, "year": 332, "time": 403190}],
+      "announcement_count": 1}, (333, 5), 15),
+    # Live 2026-12-04: Kib Rakustzim's mood claim at 334/218900,
+    # guard-time clock at most 334/218907 — age 6 or 7, fresh.
+    ({"announcements": [
+        {"text": "Kib Rakustzim, Carpenter withdraws from society...",
+         "year": 334, "time": 218700},
+        {"text": "Kib Rakustzim has claimed a Carpenter's Workshop.",
+         "year": 334, "time": 218900}],
+      "announcement_count": 3}, (334, 218906), 6),
+    # No age to establish — None, never a guessed number.
+    ({"announcements": [], "announcement_count": 0}, (333, 38790),
+     None),
+    ({"announcements": [{"text": ""}]}, (333, 38790), None),
+    (None, (333, 38790), None),
+    ({"announcements": "nope"}, (333, 38790), None),
+    ({"announcements": [{"text": LANGUR, "year": None, "time": 38539}]},
+     (333, 38790), None),
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": "soon"}]},
+     (333, 38790), None),
+    ({"announcements": [{"text": LANGUR, "year": True, "time": 38539}]},
+     (333, 38790), None),
+    ({"announcements": [{"text": LANGUR, "year": 333,
+                         "time": 403200}]},
+     (333, 38790), None),
+    # An announcement from the future has no age — fail safe.
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": 39000}],
+      "announcement_count": 1}, (333, 38790), None),
+    ({"announcements": [{"text": LANGUR, "year": 334, "time": 100}],
+      "announcement_count": 1}, (333, 38790), None),
+    # Malformed clock: no age.
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": 38539}]},
+     (None, 38790), None),
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": 38539}]},
+     ("333", 38790), None),
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": 38539}]},
+     (333, True), None),
+    ({"announcements": [{"text": LANGUR, "year": 333, "time": 38539}]},
+     (333, 403200), None),
+]
+
+
+@pytest.mark.parametrize("reports,now,expected", VG46_AGE_REPORTS)
+def test_newest_announcement_age_table(reports, now, expected):
+    assert newest_announcement_age(reports, now[0], now[1]) \
+        == expected

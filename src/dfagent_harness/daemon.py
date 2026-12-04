@@ -2100,9 +2100,24 @@ class Daemon:
         Space retries per episode (reset on any unpause that
         sticks); past that the tick fails loudly as before. A
         retry that succeeds resets the LP-17 counter, so a
-        recovered flake leaves no counted failures behind, and
-        prints one ``dfh vg46`` line so the recovery is visible
-        in the daemon log.
+        recovered flake leaves no counted failures behind.
+
+        VG-46 planner path (2026-12-04): the retry decision is
+        logged either way — one ``dfh vg46`` line in the daemon
+        log AND one ``vg46_guard`` journal event, carrying the
+        guard inputs at decision time (focus, reports empty or
+        newest age, clock, retry budget) — so a blocked guard
+        never again declines silently. And a block whose reason
+        is a FRESH newest announcement routes into the LP-17
+        capture/dismiss path AT ONCE, not only at the counter
+        threshold: the guard positively identified a live-popup
+        candidate, which the post-reload flake (empty/stale
+        reports) never is, so a real popup on its first tick is
+        captured and dismissed and the tick recovers instead of
+        failing loudly with the counter still at 1. Other blocks
+        (non-map focus, failed reads, unreadable clock, spent
+        budget) keep the old shape: counted, resolved only at
+        threshold, loud failure otherwise.
         """
         if self._loop_paused:
             return
@@ -2114,94 +2129,224 @@ class Daemon:
                     # VG-46: the post-reload flake has no popup to
                     # capture (reports empty), so LP-17 alone can
                     # never clear it. Retry once with Space when
-                    # the guard proves no modal can be up; on any
-                    # guard or retry failure fall through to the
-                    # LP-17 count + loud raise below.
-                    if self._vg46_space_retry():
-                        print("dfh vg46: tick-end unpause stuck; "
-                              "Space retry cleared it (no live popup)",
-                              flush=True)
+                    # the guard proves no modal can be up; the
+                    # decision (fired / blocked + which input
+                    # blocked it) is logged to the daemon log and
+                    # the journal either way, so the next
+                    # occurrence is diagnosable from the record
+                    # alone (live 2026-12-04: a blocked guard left
+                    # no trace of why).
+                    outcome = self._vg46_space_retry()
+                    if outcome.get("fired"):
+                        self._log_vg46_guard(outcome, fired=True)
                         self._popup_detector.note_unpause_success()
                         self._vg46_space_retries = 0
                         return
+                    self._log_vg46_guard(outcome, fired=False)
                     # LP-17: a refused unpause may be an
                     # in-dwarfmode announcement popup (force-pause;
                     # focus stays dwarfmode/Default, so
                     # dialogs.advance never sees it). Count it; at
-                    # threshold, capture then dismiss. Unless the
-                    # resolve clears the popup the exception still
+                    # threshold, capture then dismiss. A
+                    # guard-blocked FRESH announcement is the same
+                    # shape on its first tick — the guard
+                    # positively identified a live-popup candidate,
+                    # which the post-reload flake (empty/stale
+                    # reports) never is — so the resolve is
+                    # attempted at once instead of waiting for two
+                    # more loud failures (live 2026-12-04, tick
+                    # 218906: a fresh mood-claim announcement
+                    # blocked the retry and the tick failed with
+                    # the counter still at 1). Unless the resolve
+                    # clears the popup the exception still
                     # propagates to the loop's daemon_error log.
-                    if self._popup_detector.note_unpause_failure():
+                    tripped = self._popup_detector.note_unpause_failure()
+                    if tripped or outcome.get("blocked") \
+                            == "fresh-announcement":
                         if self._resolve_announcement_popup():
                             return
                     raise
                 self._popup_detector.note_unpause_success()
                 self._vg46_space_retries = 0
 
-    def _vg46_space_retry(self) -> bool:
+    def _vg46_space_retry(self) -> dict[str, Any]:
         """VG-46: one bounded Space retry of the tick-end unpause.
 
-        Returns True only when the retry was attempted AND the
-        flag now sticks False. Returns False (no Space sent, or
-        a Space sent that still did not stick) when: the client
-        is missing, the per-episode retry budget is spent
-        (``_vg46_space_retries`` reached
-        ``VG46_MAX_SPACE_RETRIES``), the focus is not
-        dwarfmode/Default, the reports read fails, the reports
-        section holds a FRESH announcement (age 0 against the
-        current game clock — the true live-popup shape), or the
-        game clock itself is unreadable. A STALE newest
-        announcement (see ``newest_announcement_is_stale``) is
-        NOT a block: the reports list is a log, and a newest
-        entry the clock has advanced past proves no popup is up
-        for it or for any older entry — the live post-reload
-        failures (journal rows 847/851: 20 stale entries, newest
-        251 ticks old) stalled exactly because the first VG-46
-        guard treated any log entry as a live popup. Every
-        failure mode returns False instead of raising — the
-        caller falls through to the LP-17 count and the loud
-        raise, so a genuinely stuck flag still fails loudly.
+        Returns an outcome dict, never raises: the caller falls
+        through to the LP-17 count and the loud raise on any
+        failure, so a genuinely stuck flag still fails loudly —
+        but the DECISION is now visible (see
+        :meth:`_log_vg46_guard`), where the old boolean return
+        left a blocked guard silent and the next occurrence
+        undiagnosable (live 2026-12-04, tick 218906: the retry
+        declined and nothing in the log or the journal said why).
+
+        Keys: ``fired`` (True only when the retry was attempted
+        AND the flag now sticks False), ``retry_failed`` (a Space
+        was sent but still did not stick — spends one unit of
+        the per-episode budget), ``blocked`` (the reason no Space
+        was sent, or None: ``no-client``,
+        ``budget-spent`` (``_vg46_space_retries`` reached
+        ``VG46_MAX_SPACE_RETRIES``), ``focus-read-failed``,
+        ``focus`` (not dwarfmode/Default), ``reports-read-failed``,
+        ``clock-unreadable``, ``newest-unreadable`` (a
+        text-bearing newest announcement with no usable
+        year/time), ``fresh-announcement`` (the newest
+        announcement is fresh — age at most
+        ``STALE_ANNOUNCEMENT_MIN_AGE_TICKS`` — so a popup may
+        be up for it)), and the guard inputs at decision time:
+        ``focus``, ``reports_empty``, ``newest_age`` (ticks, or
+        None), ``now`` (the ``(year, year_tick)`` clock read, or
+        None), ``retries`` (budget spent before this call).
+
         The budget counts only Space retries that were actually
         attempted and failed; a blocked guard costs no budget.
         The clock is read fresh here (``_read_game_date``) rather
         than taken from the poller's last_state, which may predate
         a reload to an older save and so overstate the age.
         """
+        outcome: dict[str, Any] = {
+            "fired": False, "blocked": None, "retry_failed": False,
+            "focus": None, "reports_empty": None, "newest_age": None,
+            "now": None, "retries": self._vg46_space_retries,
+        }
         if self.client is None:
-            return False
+            outcome["blocked"] = "no-client"
+            return outcome
         if self._vg46_space_retries >= VG46_MAX_SPACE_RETRIES:
-            return False
+            outcome["blocked"] = "budget-spent"
+            return outcome
+        from . import dialogs
+        from .announcement_popup import (
+            newest_announcement_age,
+            newest_announcement_is_stale,
+            read_reports,
+            reports_have_no_announcement,
+        )
         try:
-            from . import dialogs
-            from .announcement_popup import (
-                newest_announcement_is_stale,
-                read_reports,
-                reports_have_no_announcement,
-            )
-            if dialogs.current_focus(self.client) != "dwarfmode/Default":
-                return False
-            reports = read_reports(self.client)
-            if not reports_have_no_announcement(reports):
-                # Non-empty log: only a provably stale newest
-                # announcement clears the retry. A fresh newest
-                # announcement, or an unreadable clock, blocks it
-                # — a popup may be up for the fresh entry.
-                now = _read_game_date(self.client)
-                if now is None or not newest_announcement_is_stale(
-                        reports, now[0], now[1]):
-                    return False
+            focus = dialogs.current_focus(self.client)
         except Exception:  # noqa: BLE001 - a failed guard read is
             # "do not send Space", never a crash: the caller fails
             # loudly on the original refusal instead.
-            return False
+            outcome["blocked"] = "focus-read-failed"
+            return outcome
+        outcome["focus"] = focus
+        if focus != "dwarfmode/Default":
+            outcome["blocked"] = "focus"
+            return outcome
+        try:
+            reports = read_reports(self.client)
+        except Exception:  # noqa: BLE001 - see above.
+            outcome["blocked"] = "reports-read-failed"
+            return outcome
+        if reports_have_no_announcement(reports):
+            # Empty log: no popup can be up. The clock is read
+            # best-effort for the decision record only — the
+            # decision does not depend on it.
+            outcome["reports_empty"] = True
+            outcome["now"] = _read_game_date(self.client)
+        else:
+            # Non-empty log: only a provably stale newest
+            # announcement clears the retry. A fresh newest
+            # announcement, an unreadable newest, or an
+            # unreadable clock blocks it — a popup may be up
+            # for the fresh entry.
+            outcome["reports_empty"] = False
+            now = _read_game_date(self.client)
+            outcome["now"] = now
+            if now is None:
+                outcome["blocked"] = "clock-unreadable"
+                return outcome
+            age = newest_announcement_age(reports, now[0], now[1])
+            outcome["newest_age"] = age
+            if age is None:
+                outcome["blocked"] = "newest-unreadable"
+                return outcome
+            if not newest_announcement_is_stale(reports, now[0],
+                                                now[1]):
+                outcome["blocked"] = "fresh-announcement"
+                return outcome
         try:
             set_paused(self.client, False, send_space=True)
         except Exception:  # noqa: BLE001 - the retry did not stick:
             # spend one unit of the per-episode budget, then let
             # the caller count the failure and raise loudly.
             self._vg46_space_retries += 1
-            return False
-        return True
+            outcome["retry_failed"] = True
+            return outcome
+        outcome["fired"] = True
+        return outcome
+
+    def _vg46_guard_detail(self, outcome: dict[str, Any], *,
+                           fired: bool) -> str:
+        """One-line record of a VG-46 Space-retry decision.
+
+        The same text goes to the daemon log (print) and the
+        journal (``vg46_guard`` event) — a guard that declines
+        silently is itself part of the bug (live 2026-12-04:
+        the refusal at tick 218906 left no trace of which input
+        blocked it). Carries every guard input at decision
+        time: the focus, whether the reports log was empty, the
+        newest announcement's age, the game clock, and the retry
+        budget spent. ``now`` renders as ``year/year_tick``;
+        unknown inputs render as ``unknown`` rather than a
+        guessed value.
+        """
+        focus = outcome.get("focus")
+        focus_s = focus if isinstance(focus, str) and focus \
+            else "unknown"
+        now = outcome.get("now")
+        if isinstance(now, tuple) and len(now) == 2 \
+                and isinstance(now[0], int) \
+                and isinstance(now[1], int):
+            clock_s = f"{now[0]}/{now[1]}"
+        else:
+            clock_s = "unknown"
+        retries = outcome.get("retries")
+        budget_s = (f"{retries}/{VG46_MAX_SPACE_RETRIES}"
+                    if isinstance(retries, int) else "unknown")
+        if outcome.get("reports_empty") is True:
+            reports_s = "reports empty"
+        elif outcome.get("reports_empty") is False:
+            age = outcome.get("newest_age")
+            if isinstance(age, int):
+                reports_s = f"newest age {age} ticks"
+            else:
+                reports_s = "newest unreadable"
+        else:
+            reports_s = "reports unknown"
+        if fired:
+            verb = ("Space retry fired and cleared it "
+                    "(no live popup)")
+        elif outcome.get("retry_failed"):
+            # A Space WAS sent and still did not stick: not a
+            # block, a spent unit of the retry budget.
+            verb = "Space retry fired but did not stick"
+        else:
+            verb = (f"Space retry blocked: "
+                    f"{outcome.get('blocked') or 'unknown'}")
+        return (f"{verb} ({reports_s}; clock {clock_s}; "
+                f"focus {focus_s}; retries {budget_s})")
+
+    def _log_vg46_guard(self, outcome: dict[str, Any], *,
+                        fired: bool) -> None:
+        """Print + journal one VG-46 Space-retry decision.
+
+        Best-effort on the journal half: a journal failure must
+        never mask the pause refusal the tick is already failing
+        on — the print still lands in the daemon log.
+        """
+        detail = self._vg46_guard_detail(outcome, fired=fired)
+        print(f"dfh vg46: {detail}", flush=True)
+        try:
+            now = outcome.get("now")
+            tick = (now[1] if isinstance(now, tuple)
+                    and len(now) == 2
+                    and isinstance(now[1], int) else None)
+            self.journal.log_event("vg46_guard", detail, tick=tick)
+        except Exception as exc:  # noqa: BLE001 - log already has it
+            print(f"dfh vg46: journal write failed: {exc}",
+                  flush=True)
 
     def _planner_tick(self) -> None:
         if self._fort_ended:

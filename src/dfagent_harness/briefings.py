@@ -117,6 +117,89 @@ BRIEFINGS: dict[str, dict[str, str]] = {
         "cost": ("An unfulfilled mood almost always kills the "
                  "dwarf, and a berserk dwarf can kill others."),
     },
+    "fuel_out": {
+        "what": ("A running chain has no fuel: charcoal + coke are "
+                 "at zero while a smelt, forge, glass, or kiln job "
+                 "is queued. Every such job needs 1 fuel."),
+        "matters": ("Fuel is the bottleneck for the whole metal "
+                    "chain — no smelt, no bars, no forge work. "
+                    "Charcoal comes from the wood furnace (1 log "
+                    "per bar); coke comes from smelting coal."),
+        "options": ("Queue make_charcoal at the wood furnace "
+                    "first (it is the proven job), then re-queue "
+                    "the smelt. Never queue a fuel-needing job "
+                    "with 0 fuel — it is a refusal, not a queue."),
+        "cost": ("A smelt queued with 0 fuel sits unworked and "
+                 "the metal chain stalls; the fort burns logs "
+                 "elsewhere while the smelter idles."),
+    },
+    "ore_out": {
+        "what": ("The smelter is standing but idle for ore: no ore "
+                 "boulder is on hand for the next bar goal."),
+        "matters": ("Which ore the next goal needs (galena for "
+                    "lead, cassiterite for tin, and so on) and "
+                    "where it is — ore comes from mining a vein, "
+                    "and only about a third of vein tiles drop a "
+                    "boulder (a quarter for plain stone)."),
+        "options": ("Dig the vein (4x the boulders needed, for "
+                    "the drop rate), or change the bar goal to an "
+                    "ore already on hand. Do not queue a smelt "
+                    "with no ore."),
+        "cost": ("An idle smelter is a stalled metal chain; the "
+                 "forge has nothing to work and the fort stays "
+                 "on wooden and stone tools."),
+    },
+    "industry_blocked": {
+        "what": ("A production chain whose workshop is standing "
+                 "cannot run because an input is at zero."),
+        "matters": ("Which input hit zero and whether it is "
+                    "gatherable (wood, plants), minable (ore, "
+                    "stone, gems), or made (ash, lye, charcoal). "
+                    "The chain name and the missing input are in "
+                    "the attention text."),
+        "options": ("Supply the missing input (gather, mine, or "
+                    "make it), or leave the chain idle and work "
+                    "another one. Never re-queue a job the game "
+                    "cancelled for materials — surface the game's "
+                    "reason and fix the rule that produced it."),
+        "cost": ("A blocked chain is idle capacity; the fort "
+                 "keeps paying the workshop's upkeep in space "
+                 "and labour for nothing."),
+    },
+    "soap_out": {
+        "what": ("The soap chain cannot run: the ashery has no "
+                 "ash (or no lye) to make soap with."),
+        "matters": ("Soap serves the hospital and hygiene, not "
+                    "survival this tick — it is P2, never P1. "
+                    "Ash comes from the wood furnace (make_ash, "
+                    "1 log per bar); lye comes from the ashery "
+                    "(make_lye, 1 ash bar + 1 empty bucket). Lye "
+                    "goes to soap before potash."),
+        "options": ("Make ash, then lye, then soap — in that "
+                    "order. Do not spend lye on potash while the "
+                    "soap floor is uncovered."),
+        "cost": ("No soap means no hospital cleaning and no "
+                 "washed dwarves; it never kills the fort on its "
+                 "own."),
+    },
+    "alloy_choice": {
+        "what": ("The smelter, metal bars, and fuel are all on "
+                 "hand, so an alloy can be made — but which alloy "
+                 "is a choice owed to the model, not a default."),
+        "matters": ("Which bars are on hand and what the fort "
+                    "needs: bronze (tin + copper) for weapons, "
+                    "brass for furniture, steel (iron + pig iron "
+                    "+ flux + coal) for the best arms. Steel is "
+                    "gated on flux stone and iron bars — without "
+                    "both, it refuses and names the missing piece."),
+        "options": ("Name the alloy reaction (e.g. "
+                    "BRONZE_MAKING2 for bars, BRONZE_MAKING for "
+                    "ore) and queue it. Do not queue an alloy "
+                    "whose reagents are not on hand."),
+        "cost": ("An unmade choice is an idle smelter; a wrong "
+                 "choice spends scarce bars on an alloy the fort "
+                 "does not need."),
+    },
     "caravan": {
         "what": ("A trade caravan has arrived at the depot. They "
                  "brought goods to trade and will leave after a "

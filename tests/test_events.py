@@ -2767,5 +2767,55 @@ class TestPollerEventAccounting(unittest.TestCase):
             tmp.cleanup()
 
 
+class TestDiffDetectorIndustryShortage(unittest.TestCase):
+    """R2-20: a running chain's input hitting zero fires an
+    industry_shortage event, edge-triggered."""
+
+    def setUp(self):
+        self.det = ev.DiffDetector()
+        self.base = load_base()
+        # Give the base a running fuel chain: a wood furnace and
+        # wood on hand (the fixture has wood 3 but no furnace).
+        self.base["buildings"] = {"list": [
+            {"id": 13, "type": "Furnace", "subtype": "WoodFurnace",
+             "construction_stage": 3}]}
+        self.base["stocks"]["fuel_units"] = 2
+        self.base["stocks"]["fuel_by_kind"] = {"charcoal": 2,
+                                               "coke": 0}
+
+    def test_wood_hitting_zero_fires_once(self):
+        self.det.detect(self.base)
+        s2 = copy.deepcopy(self.base)
+        s2["stocks"]["wood_units"] = 0
+        found = self.det.detect(s2)
+        self.assertEqual(types(found), ["industry_shortage"])
+        event = found[0]
+        self.assertEqual(event["severity"], "warning")
+        self.assertEqual(event["data"]["chain"], "fuel")
+        self.assertEqual(event["data"]["input"], "wood")
+        self.assertEqual(event["dedup_key"],
+                         "industry_shortage:fuel:wood:1")
+        # Persists: no re-fire.
+        self.assertEqual(self.det.detect(copy.deepcopy(s2)), [])
+
+    def test_baseline_short_fires_nothing(self):
+        s1 = copy.deepcopy(self.base)
+        s1["stocks"]["wood_units"] = 0
+        self.assertEqual(self.det.detect(s1), [])
+
+    def test_recover_then_short_again_refires(self):
+        self.det.detect(self.base)
+        s2 = copy.deepcopy(self.base)
+        s2["stocks"]["wood_units"] = 0
+        self.det.detect(s2)
+        s3 = copy.deepcopy(self.base)
+        self.det.detect(s3)
+        s4 = copy.deepcopy(s2)
+        found = self.det.detect(s4)
+        self.assertEqual(types(found), ["industry_shortage"])
+        self.assertEqual(found[0]["dedup_key"],
+                         "industry_shortage:fuel:wood:2")
+
+
 if __name__ == "__main__":
     unittest.main()

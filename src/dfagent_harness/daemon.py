@@ -760,6 +760,20 @@ TASK_DEFS: dict[str, dict[str, Any]] = {
                     "need": "clothier", "wait_job": "MakeGloves"},
     "make_helm": {"action": "queue_job", "job": "make_helm",
                   "need": "clothier", "wait_job": "MakeHelm"},
+    # Industries (R2-20): charcoal + ash at the wood furnace.
+    # These are the ONLY industry JOB_SPECS proven live (jobs
+    # 145/146 on the scratch fort: make_charcoal + make_ash
+    # completed in ~37s, wood 122 -> 120, bars 0 -> 2). No
+    # smelt / cut / forge / glass / kiln / soap task lands
+    # until its JOB_SPEC is proven live — smelt_ore and
+    # cut_gems are BLOCKED (they consume inputs and make
+    # nothing via the direct job path), so no task for them.
+    # wait_job is the live job-type name jobs.lua emits.
+    "make_charcoal": {"action": "queue_job", "job": "make_charcoal",
+                      "need": "woodfurnace",
+                      "wait_job": "MakeCharcoal"},
+    "make_ash": {"action": "queue_job", "job": "make_ash",
+                 "need": "woodfurnace", "wait_job": "MakeAsh"},
     # Milling furniture (R2-19, CLOTHING.md §9): the quern and
     # millstone are made at the carpenter's (wood) and the
     # mechanisms at the mechanic's; the furniture items are what
@@ -1109,8 +1123,13 @@ def task_plan(name: str) -> dict[str, Any] | None:
 
 def _find_workshop(state: dict[str, Any],
                    subtype: str) -> Optional[dict[str, Any]]:
+    # R2-20: furnaces read back as type "Furnace" (buildings.lua),
+    # so the Workshop-only match never finds a WoodFurnace or a
+    # Smelter. Subtypes are unique across Workshop and Furnace in
+    # the catalog, so matching on subtype alone is safe.
     for b in (state.get("buildings") or {}).get("list") or []:
-        if b.get("type") == "Workshop" and b.get("subtype") == subtype:
+        if b.get("type") in ("Workshop", "Furnace") \
+                and b.get("subtype") == subtype:
             return b
     return None
 
@@ -10151,7 +10170,8 @@ class Daemon:
         subtype = {"still": "Still", "kitchen": "Kitchen",
                    "carpenter": "Carpenters",
                    "mason": "Masons", "mechanic": "Mechanics",
-                   "loom": "Loom", "clothier": "Clothiers"}[need]
+                   "loom": "Loom", "clothier": "Clothiers",
+                   "woodfurnace": "WoodFurnace"}[need]
         workshop = _find_workshop(state, subtype)
         if workshop is None:
             return {"ok": False, "action": f"task:{name}",

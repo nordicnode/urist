@@ -7018,5 +7018,88 @@ class DecideJusticeTests(unittest.TestCase):
              if d.goal_key.startswith("justice:")], [])
 
 
+class TestPlannerIndustries(unittest.TestCase):
+    """R2-20 planner rules 1-3, 6, 8 (§4d): fuel first, ore
+    before smelter, one chain at a time at bootstrap, lye only
+    when the ashery reads back, never a job for a workshop
+    that does not read back."""
+
+    def _ind_state(self):
+        state = load_state()
+        _set_stock(state, drink_units=38, food_units=32,
+                   wood_units=118, stone_units=26, fuel_units=0,
+                   ash_units=1, anvil_units=1, blocks_units=0,
+                   metal_bar_units=0)
+        state["stocks"]["fuel_by_kind"] = {"charcoal": 0, "coke": 0}
+        state["stocks"]["by_material"] = [
+            {"type": "BOULDER", "material": "LIMESTONE",
+             "units": 6},
+            {"type": "BOULDER", "material": "MARBLE", "units": 6},
+        ]
+        state["jobs"] = {"list": []}
+        # Carpenter + kitchen already stand, so the production
+        # build rules do not claim the tick's build first. The
+        # loom + clothier also stand, so the §4c clothing builds
+        # do not claim it either (one build per tick).
+        _add_building(state, "Workshop", "Carpenters", bid=7)
+        _add_building(state, "Workshop", "Kitchen", bid=8)
+        _add_building(state, "Workshop", "Loom", bid=11)
+        _add_building(state, "Workshop", "Clothiers", bid=12)
+        return state
+
+    def _goals(self, state):
+        return [d.goal_key for d in decide(state, sites=_sites())]
+
+    def test_wood_furnace_first(self):
+        state = self._ind_state()
+        goals = self._goals(state)
+        self.assertIn("production:woodfurnace", goals)
+
+    def test_fuel_first_queues_charcoal(self):
+        state = self._ind_state()
+        _add_building(state, "Furnace", "WoodFurnace", bid=13)
+        goals = self._goals(state)
+        self.assertIn("production:make_charcoal", goals)
+        # No smelter without ore (rule 2).
+        self.assertNotIn("production:smelter", goals)
+
+    def test_smelter_builds_with_ore(self):
+        state = self._ind_state()
+        _add_building(state, "Furnace", "WoodFurnace", bid=13)
+        _set_stock(state, fuel_units=2)
+        state["stocks"]["fuel_by_kind"] = {"charcoal": 2,
+                                           "coke": 0}
+        state["stocks"]["by_material"].append(
+            {"type": "BOULDER", "material": "GALENA", "units": 3})
+        goals = self._goals(state)
+        self.assertIn("production:smelter", goals)
+
+    def test_no_forge_build(self):
+        # Forge never fires: FORGE_ANVIL_STEP is UNPROVEN.
+        state = self._ind_state()
+        _add_building(state, "Furnace", "WoodFurnace", bid=13)
+        _add_building(state, "Furnace", "Smelter", bid=14)
+        _set_stock(state, fuel_units=2)
+        state["stocks"]["fuel_by_kind"] = {"charcoal": 2,
+                                           "coke": 0}
+        state["stocks"]["by_material"].append(
+            {"type": "BOULDER", "material": "GALENA", "units": 3})
+        goals = self._goals(state)
+        self.assertNotIn("production:forge", goals)
+
+    def test_make_lye_never_fires_without_job_spec(self):
+        # Gate fix-up 2026-12-04: make_lye has no JOB_SPEC
+        # (never proven live), so the planner must not queue
+        # it — queue_job would fail "unknown job" every tick
+        # once an ashery stands with ash on hand. The rule
+        # stays dormant until a spec lands with live proof.
+        state = self._ind_state()
+        goals = self._goals(state)
+        self.assertNotIn("production:make_lye", goals)
+        _add_building(state, "Workshop", "Ashery", bid=15)
+        goals = self._goals(state)
+        self.assertNotIn("production:make_lye", goals)
+
+
 if __name__ == "__main__":
     unittest.main()

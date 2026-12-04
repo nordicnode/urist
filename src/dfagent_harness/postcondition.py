@@ -1712,6 +1712,10 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
     "construct_quern": ((("wood_units", 1, "wood"),),),
     "construct_millstone": ((("wood_units", 1, "wood"),),),
     "construct_mechanisms": ((("wood_units", 1, "wood"),),),
+    # R2-20 industries: one wood per job at the wood furnace
+    # (materials.JOB_MATERIALS).
+    "make_charcoal": ((("wood_units", 1, "wood"),),),
+    "make_ash": ((("wood_units", 1, "wood"),),),
 }
 
 
@@ -2485,6 +2489,48 @@ def _make_garment_check(job_type: int, item_type: str,
     return _check
 
 
+
+
+def _make_fuel_check(job_type: int, stock_key: str, label: str):
+    """A wood-furnace task check (R2-20): the fuel/ash bar count
+    is the proof (1 log -> 1 charcoal bar / 1 ash bar, live
+    jobs 145/146); a still-queued job passes ONLY when it
+    carries its wood — the bare-job lesson, as for weave/cook/
+    slab above."""
+    def _check(kwargs: dict[str, Any],
+               before: dict[str, Any],
+               after: dict[str, Any]) -> Verdict:
+        _optional_int(kwargs, "count", 1)
+        if _task_job_present(after, job_type, None):
+            items = _task_job_item_count(after, job_type, None)
+            if items is None:
+                return _cannot(
+                    f"the queued {label} job carries no job-item "
+                    f"count in this state — a bare job (0 items) "
+                    f"produces nothing and cannot be told from a "
+                    f"real one")
+            if items >= 1:
+                return _pass(
+                    f"{label} job queued carrying {items} item(s)")
+            return _fail(
+                f"{label} job queued bare (0 job_items): it runs "
+                f"its timer and vanishes producing nothing, so "
+                f"this is not a {label} in progress")
+        got_before = _stock_number(before, stock_key)
+        got_after = _stock_number(after, stock_key)
+        if got_before is None or got_after is None:
+            return _cannot(
+                f"one of the states has no {stock_key} stock")
+        if got_after > got_before:
+            return _pass(
+                f"{label} made: {stock_key} {got_before} -> "
+                f"{got_after}")
+        return _fail(
+            f"expected {label} to be made, but {stock_key} went "
+            f"{got_before} -> {got_after} and no {label} job "
+            f"is queued")
+    return _check
+
 # The recipe's end effect is shoes (weave, then cut).
 # Same check as task:make_shoes.
 def _check_task_make_shoes_from_thread(
@@ -2638,6 +2684,12 @@ _CHECKS: dict[str, Any] = {
     # counted delta (3 -> 4 on the next job) is the proof.
     "task:construct_mechanisms": _make_furniture_check(
         141, "TRAPPARTS", "construct-mechanisms"),
+    # R2-20 industries: charcoal (fuel) + ash at the wood
+    # furnace — the bar count is the proof (jobs 145/146).
+    "task:make_charcoal": _make_fuel_check(
+        186, "fuel_units", "make-charcoal"),
+    "task:make_ash": _make_fuel_check(
+        187, "ash_units", "make-ash"),
     "pause": _check_pause,
     "log": _check_log,
 }

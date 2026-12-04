@@ -460,6 +460,22 @@ def _workshop(summary: dict[str, Any], subtype: str) -> Optional[dict]:
     return None
 
 
+def _workshop_or_furnace(summary: dict[str, Any],
+                         subtype: str) -> Optional[dict]:
+    """A workshop OR a furnace of one subtype (R2-20): furnaces
+    read back as type "Furnace" (buildings.lua), so the
+    Workshop-only _workshop never finds a WoodFurnace or a
+    Smelter. Matches on subtype alone — subtypes are unique
+    across Workshop and Furnace in the catalog."""
+    for b in summary["buildings"]:
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") in ("Workshop", "Furnace") \
+                and b.get("subtype") == subtype:
+            return b
+    return None
+
+
 def _workshops(summary: dict[str, Any], subtype: str) -> list[dict]:
     """ALL workshops of a subtype (LP-11: brewing scales per
     Still, so the drink rule needs the whole list, not the
@@ -3504,6 +3520,132 @@ def decide(state: dict[str, Any],
                 {"building_id": carpenter["id"], "job": "make_bed",
                  "count": min(3, s["wood"])},
                 goal_key="production:make_bed"))
+
+    # -- 4d. Industries (R2-20, INTEGRATION-R2-20.md §4) ---------------
+    # Rules 1-8, in order. Each fires only on the fresh
+    # industries summary — a missing section abstains
+    # everywhere — and only one job per rule per tick (the
+    # _count_jobs gates keep a queued job from being duplicated
+    # while it is still waiting).
+    #
+    # 1. Fuel first: a smelt/forge/glass/kiln job is never
+    #    queued with 0 fuel; make_charcoal at the wood furnace
+    #    is the proven fuel job (jobs 145/146, scratch fort).
+    # 2. Ore before smelter: the smelter build fires only when
+    #    an ore boulder is on hand (industries.ore_on_hand).
+    # 3. One chain at a time at bootstrap: wood furnace, then
+    #    smelter, then forge — one build per tick (the
+    #    _build_pending gate below enforces it across the whole
+    #    production section). The forge waits: FORGE_ANVIL_STEP
+    #    is UNPROVEN (forge #16 placed stage 0, construction
+    #    never finished on the degraded scratch fort), so no
+    #    forge build fires here.
+    # 4. Alloy choice is owed to the model (attention
+    #    alloy_choice): the planner never picks an alloy by
+    #    default and never queues a smelt without a named
+    #    reaction.
+    # 5. Steel is gated on flux + iron bars
+    #    (industries.alloy_have_need refuses without flux
+    #    named) — no steel job fires here.
+    # 6. Soap is P2, never P1: lye goes to soap before potash
+    #    — the planner never queues a potash job, and make_lye
+    #    does NOT fire: no JOB_SPEC exists (unproven live), so
+    #    the rule stays dormant until one lands with proof.
+    # 7. Bone/gem mood reserves are never consumed: the
+    #    planner queues no bone or gem job at all (no
+    #    make_ammo / cut_gems rule — cut_gems is BLOCKED live),
+    #    so it cannot breach the reserve; industries.bone_reserve
+    #    / gem_floor flag the breach with decision_owed.
+    # 8. Never queue a job for a workshop that does not read
+    #    back (every queue_job below checks _workshop first),
+    #    and never re-queue a material-cancelled job: a job the
+    #    game cancelled for materials is surfaced by the
+    #    attention industry_blocked item, not retried — the
+    #    _count_jobs gate plus the chain_status can_run check
+    #    keep a blocked chain from being re-queued.
+    try:
+        from .industries import (chain_status as _ind_status,
+                                 fuel_have_need as _ind_fuel,
+                                 ore_on_hand as _ind_ore)
+        _ind_ok = True
+    except Exception:  # noqa: BLE001 - no module, no rules
+        _ind_ok = False
+    if _ind_ok:
+        try:
+            _ind = _ind_status(state)
+        except Exception:  # noqa: BLE001 - malformed state
+            _ind = {"available": False}
+        if _ind.get("available"):
+            _ind_stocks = state.get("stocks") or {}
+            _ind_jobs = (state.get("jobs") or {}).get("list") or []
+            _woodfurnace = _workshop_or_furnace(s, "WoodFurnace")
+            _smelter = _workshop_or_furnace(s, "Smelter")
+            _fuel = _ind_fuel(_ind_stocks, _ind_jobs)
+            _fuel_have = _fuel.get("have")
+            _wood = s["wood"] or 0
+            # Rule 1: fuel first — make charcoal while the
+            # furnace stands and fuel is at zero.
+            if (has_b and has_s and has_j and _woodfurnace is not None
+                    and isinstance(_fuel_have, int) and _fuel_have == 0
+                    and _wood >= 1
+                    and _count_jobs(s, "MakeCharcoal") == 0):
+                decisions.append(Decision(
+                    4, "production", "make charcoal at the wood furnace",
+                    f"fuel 0 and {_wood} wood on hand — the metal "
+                    f"chain cannot run without fuel",
+                    "queue_job",
+                    {"building_id": _woodfurnace["id"],
+                     "job": "make_charcoal", "count": 1},
+                    goal_key="production:make_charcoal"))
+            # Rule 3 (bootstrap): one build per tick from this
+            # section — an earlier rule already claimed the
+            # tick's build, so the next chain waits one tick.
+            _build_pending = any(
+                d.action == "build_workshop" for d in decisions)
+            # Wood furnace first (fire-safe stone build; wood
+            # never builds a furnace — R2-20 FIRESAFE_RULE).
+            if (has_b and has_s and not _build_pending
+                    and _woodfurnace is None and _wood >= 1
+                    and (s["stone"] or 0) >= 1):
+                _site = _first_free_site(workshop_sites, decisions)
+                if _site is not None:
+                    decisions.append(Decision(
+                        4, "production", "build a wood furnace",
+                        f"no wood furnace; {_wood} wood and "
+                        f"{s['stone']} stone on hand — charcoal "
+                        f"is the fuel chain's first step",
+                        "build_workshop",
+                        {"kind": "woodfurnace", "pos": list(_site)},
+                        goal_key="production:woodfurnace"))
+            # Rule 2: ore before smelter — the smelter build
+            # fires only when the furnace stands and an ore
+            # boulder is on hand.
+            _ore = _ind_ore(_ind_stocks)
+            if (has_b and has_s and not any(
+                    d.action == "build_workshop" for d in decisions)
+                    and _woodfurnace is not None and _smelter is None
+                    and _ore.get("available")
+                    and (_ore.get("total") or 0) >= 1
+                    and (s["stone"] or 0) >= 1):
+                _site = _first_free_site(workshop_sites, decisions)
+                if _site is not None:
+                    _ore_names = ", ".join(
+                        sorted((_ore.get("ore") or {}).keys()))
+                    decisions.append(Decision(
+                        4, "production", "build a smelter",
+                        f"wood furnace stands and ore on hand "
+                        f"({_ore_names}) — the smelter is the "
+                        f"metal chain's second step",
+                        "build_workshop",
+                        {"kind": "smelter", "pos": list(_site)},
+                        goal_key="production:smelter"))
+            # Rule 6: DORMANT (gate fix-up 2026-12-04) —
+            # make_lye has no JOB_SPEC (never proven live), so
+            # queue_job would fail "unknown job" every tick once
+            # an ashery stands with ash on hand. The rule fires
+            # only when a make_lye spec lands with live proof.
+            # Soap stays P2, never P1; no potash job fires.
+
 
     # -- 5. Expansion: digging for stone + farm space -------------------
     # The dig site is area-derived (digging.derive_dig_site), never

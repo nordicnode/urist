@@ -124,6 +124,25 @@ local ok, err = pcall(function()
         ji.mat_type = spec.mat_type or -1
         ji.mat_index = spec.mat_index or -1
         ji.quantity = spec.quantity
+        -- R2-20 industries: SmeltOre's product lookup was
+        -- suspected to key on the ore item's metal_ore flag (the
+        -- q-menu job carries it; the reaction path copies it
+        -- from reagents). Evidence: SmeltOre job 241 with
+        -- [galena, charcoal] and metal_ore unset ran 40 s,
+        -- consumed both items, and produced no lead bar (live
+        -- 2026-12-04). The metal_ore hypothesis is DEAD: job
+        -- 311 with metal_ore=1 on the galena cancelled in <21s
+        -- ("Needs galena") — the flag breaks item matching
+        -- instead of fixing the smelt. The option stays (the
+        -- reaction path copies metal_ore from reagents, so a
+        -- reaction job may still need it), but it does not fix
+        -- the plain SmeltOre job.
+        if spec.metal_ore ~= nil then
+          -- metal_ore is an INTEGER field in r8 (the reaction
+          -- reagents carry it as an int); a Lua boolean is
+          -- rejected ("integer expected"), so coerce truthy to 1.
+          ji.metal_ore = spec.metal_ore and 1 or 0
+        end
         ji.reaction_id = -1
         ji.reagent_index = -1
         job.job_items:insert('#', ji)

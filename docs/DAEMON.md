@@ -84,11 +84,15 @@ passes its state dir to the daemon it spawns, so the child
 never falls back to the default dir. Full design + run plan:
 `docs/integrations/INTEGRATION-LP26-UDIBENDOK.md`.
 
-Do NOT point an M1 driver, eval run, or score run at the
-scratch daemon: `m1_driver.py` hardcodes the live URL
-(`http://127.0.0.1:8765`), the live token path, and the live
-world.db path, so a model/eval run against scratch is not
-supported until those get flags. The LP-26 proof runs are
+An M1 driver run targets the LIVE daemon by default
+(`http://127.0.0.1:8766`, token in the S2 state dir
+`~/.config/df-agent-harness-scratch-s2/token`). Point it at a
+scratch daemon explicitly instead:
+`m1_driver.py --daemon-url http://127.0.0.1:8770 --state-dir
+~/.config/df-agent-harness-scratch` (the state dir also
+supplies the token and the world.db the driver clears/reads;
+`--token-path` overrides the token alone). Eval/score runs
+still hardcode the live target. The LP-26 proof runs are
 planner-loop runs and do not need a driver.
 
 ## Config (`config.json`)

@@ -33,16 +33,18 @@ unpaused with no driver):
      paused (GUARD 1) and refuses a save with drink < 10 unless
      --force (GUARD 2, exit 3).
   2. Start the daemon, then pause its loop at once:
-         .venv/bin/python scripts/dfh.py daemon --port 8765 \\
+         .venv/bin/python scripts/dfh.py daemon --port 8766 \\
              --df-port 5000
          curl -X POST .../v1/control/daemon/pause
      The daemon's pause guard (GUARD 4) re-pauses the game within
      one planner interval if the loop is paused but the game is
      running.
-  3. Run the driver. It runs its pre-flight (GUARD 3) before the
-     model is consulted: game paused (fresh RPC read), drink >= 10,
-     citizens > 0, daemon loop paused. Any failure refuses the run
-     (exit 2). On exit — normal, error, or crash — the driver
+  3. Run the driver. A bare run targets the live S2 daemon
+     (8766 + the S2 state-dir token); --daemon-url / --state-dir
+     point it at a scratch daemon instead. It runs its pre-flight
+     (GUARD 3) before the model is consulted: game paused (fresh
+     RPC read), drink >= 10, citizens > 0, daemon loop paused.
+     Any failure refuses the run (exit 2). On exit — normal, error, or crash — the driver
      re-pauses the game and verifies the pause stuck. It never
      exits with the game running, and never resumes the daemon loop.
 
@@ -51,6 +53,7 @@ Usage:
         [--max-ticks N] [--mock] [--model ID] [--out logs/m1-<ts>.jsonl]
         [--resume] [--noop] [--scripted] [--guidance-off {a,b,c,d}]
         [--provider {freepi,freeinference}]
+        [--daemon-url URL] [--token-path PATH] [--state-dir DIR]
 """
 import argparse
 import json
@@ -65,8 +68,14 @@ from typing import Any
 HARNESS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HARNESS / "src"))
 
-DAEMON_URL = "http://127.0.0.1:8765"
-TOKEN_PATH = Path.home() / ".config" / "df-agent-harness" / "token"
+# The live S2 daemon (2026-12-04): HTTP 8766, token in the S2
+# state dir. The old 8765 default is dead — nothing the harness
+# runs listens there anymore (dfh.py's 8765 is only its own code
+# default). A bare invocation targets LIVE; point at scratch with
+# --daemon-url / --token-path / --state-dir.
+DAEMON_URL = "http://127.0.0.1:8766"
+TOKEN_PATH = (Path.home() / ".config"
+              / "df-agent-harness-scratch-s2" / "token")
 JWT_PATH = Path.home() / ".free-pi" / "agent" / "jwt.txt"
 FREEPI_BASE = "https://api.freepi.ai"
 DEFAULT_MODEL = "deepseek-v4.1-flash"
@@ -183,12 +192,44 @@ def log_line(path: Path, obj: dict) -> None:
         f.write(json.dumps(obj) + "\n")
 
 
+def resolve_target(args) -> tuple[str, Path]:
+    """(daemon URL, token path) for a run: explicit flags win;
+    --state-dir derives the token (DIR/token); otherwise the live
+    defaults (8766 + the S2 state-dir token). An explicit
+    --token-path beats --state-dir when both are given. Tolerates
+    arg namespaces without the new attributes (tests build them
+    by hand)."""
+    url = getattr(args, "daemon_url", None) or DAEMON_URL
+    token = getattr(args, "token_path", None)
+    state_dir = getattr(args, "state_dir", None)
+    if token:
+        token_path = Path(token)
+    elif state_dir:
+        token_path = Path(state_dir) / "token"
+    else:
+        token_path = TOKEN_PATH
+    return url, token_path
+
+
+def resolve_world_db_path(args) -> Path:
+    """The Store path for a run: --state-dir derives it
+    (DIR/world.db) so a scratch run never reads or writes the
+    live store — the driver clears snapshot baselines and reads
+    diary threads through it. Otherwise the harness default."""
+    state_dir = getattr(args, "state_dir", None)
+    if state_dir:
+        return Path(state_dir) / "world.db"
+    from dfagent_harness.store import default_world_db_path
+    return default_world_db_path()
+
+
 class DaemonClient:
     """HTTP client for the harness daemon (bearer token)."""
 
-    def __init__(self, base: str = DAEMON_URL):
+    def __init__(self, base: str = DAEMON_URL,
+                 token_path: Path | str = TOKEN_PATH):
         self.base = base.rstrip("/")
-        self.token = TOKEN_PATH.read_text().strip()
+        self.token = Path(token_path).read_text().strip()
 
     def _req(self, method: str, path: str, body=None,
              timeout: int = 120) -> dict:
@@ -679,7 +720,8 @@ def _snapshot_citizens(snap: dict | None) -> list[dict]:
 class M1Driver:
     def __init__(self, args):
         self.args = args
-        self.daemon = DaemonClient()
+        url, token_path = resolve_target(args)
+        self.daemon = DaemonClient(base=url, token_path=token_path)
         # No model client for --mock or --scripted: neither route
         # calls a model (mock runs the suggestion as a plumbing
         # test; scripted runs it as the baseline).
@@ -929,8 +971,7 @@ class M1Driver:
                       error=f"goals failed: {exc}"[:200])
         try:
             from dfagent_harness.diary import open_threads
-            from dfagent_harness.store import (
-                Store, default_world_db_path)
+            from dfagent_harness.store import Store
             date = (self.snap0 or {}).get("date") or ""
             try:
                 year = int(str(date).split("-")[0])
@@ -940,8 +981,9 @@ class M1Driver:
             if self.start_tick is not None:
                 day_start = (self.start_tick // TICKS_PER_DAY
                              * TICKS_PER_DAY)
-            res = open_threads(Store(default_world_db_path()),
-                               day_start, year)
+            res = open_threads(
+                Store(resolve_world_db_path(self.args)),
+                day_start, year)
             if isinstance(res, list):
                 threads = res
         except Exception as exc:  # noqa: BLE001 - best-effort
@@ -1327,8 +1369,8 @@ class M1Driver:
         # one-liners left over from earlier sessions. Later ticks
         # diff normally.
         try:
-            from dfagent_harness.store import Store, default_world_db_path
-            n = Store(default_world_db_path()).clear_snapshots()
+            from dfagent_harness.store import Store
+            n = Store(resolve_world_db_path(self.args)).clear_snapshots()
             print(f"m1: cleared {n} snapshot baselines", flush=True)
         except Exception as exc:
             print(f"m1: baseline clear failed (continuing): {exc}",
@@ -1361,8 +1403,8 @@ class M1Driver:
         # "unchanged" one-liners (the model stalled on exactly that,
         # 2026-11-26). Clear again so tick 1 is full too.
         try:
-            from dfagent_harness.store import Store, default_world_db_path
-            n = Store(default_world_db_path()).clear_snapshots()
+            from dfagent_harness.store import Store
+            n = Store(resolve_world_db_path(self.args)).clear_snapshots()
             print(f"m1: cleared {n} snapshot baselines (post-snap0)",
                   flush=True)
         except Exception as exc:
@@ -1719,6 +1761,14 @@ def main() -> int:
     # DF knowledge), d = all guidance off (the bare protocol).
     ap.add_argument("--guidance-off", default=None,
                     choices=list(GUIDANCE_OFF_GROUPS))
+    # Which daemon to drive: the live S2 daemon by default (8766 +
+    # the S2 state-dir token). Point at scratch with --daemon-url
+    # plus --token-path, or --state-dir (derives the token, and
+    # the world.db the driver clears/reads, from DIR/token and
+    # DIR/world.db). An explicit --token-path beats --state-dir.
+    ap.add_argument("--daemon-url", default=None)
+    ap.add_argument("--token-path", default=None)
+    ap.add_argument("--state-dir", default=None)
     args = ap.parse_args()
     if args.out is None:
         ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
@@ -1734,8 +1784,9 @@ def main() -> int:
             print(f"m1: no JWT at {JWT_PATH} — run the Free Pi device "
                   "flow first", file=sys.stderr)
             return 2
-    if not TOKEN_PATH.exists():
-        print(f"m1: no daemon token at {TOKEN_PATH} — start the "
+    _, token_path = resolve_target(args)
+    if not token_path.exists():
+        print(f"m1: no daemon token at {token_path} — start the "
               "daemon first (dfh start)", file=sys.stderr)
         return 2
     driver = M1Driver(args)

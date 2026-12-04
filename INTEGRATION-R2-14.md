@@ -14,23 +14,38 @@ docstring for the full field contract):
 - `FORT_WATER_SCAN_LUA` + `parse_fort_water_scan(raw)` — bounded
   fort-bbox water scan probe (same `flow_size` + `liquid_type`
   reads as `survey.lua`) and its parser.
+- `FLOOD_CONNECTIVITY_LUA` + `parse_flood_connectivity(raw)` —
+  tile-level connectivity probe (BFS from a cluster through
+  non-solid tiles to a building/citizen tile; `connected` True /
+  False / None) and its parser. Run by `observe.
+  run_flood_connectivity` for a cluster whose lived verdict rests
+  on the lived-block clause alone, once per cluster per scan.
 - `cluster_water_tiles(tiles)` — 6-neighbour connected water bodies.
 - `detect_flood(tiles, *, fort_areas, normal_water=None, state=None,
-  tick=None, rising=False, lived_blocks=None, map_blocks=None)` —
-  scanned water that touches a lived room; returns severity
-  (`none` / `watch` / `danger` / `critical`), clusters,
-  at-risk dwarves/workshops/stockpiles. Refuses when no fort areas
-  are supplied. At-risk counts are `None` without a state — never 0.
+  tick=None, rising=False, lived_blocks=None, map_blocks=None,
+  connectivity=None)` — scanned water that touches a lived room;
+  returns severity (`none` / `watch` / `danger` / `critical`),
+  clusters, at-risk dwarves/workshops/stockpiles. Refuses when no
+  fort areas are supplied. At-risk counts are `None` without a
+  state — never 0.
   **Lived-room test (2026-12-04):** a cluster counts as a flood
   only when it touches a lived room — a building rect, a citizen
   in or next to the water, or a tile in a lived spatial block
-  (`lived_blocks` + `map_blocks`, from `spatial.derive_areas`).
-  A cluster touching none of those is reported in
-  `isolated_clusters` and named in the summary, but is not a
-  flood (no P1, no event, no response plan). With no lived
-  evidence at all (no state, no `lived_blocks`) the cluster is
-  reported as a flood and `lived_evidence` is False. The drain's
-  `fort_areas` input is the precise building rects
+  (`lived_blocks` + `map_blocks`, from `spatial.derive_areas`)
+  whose tile-level fill reaches a lived room. Block membership
+  alone is NOT connectivity (S2 pocket block 9448 is in
+  `lived_blocks` while sealed by WALL): the block clause is
+  gated on `connectivity`, a callable taking a candidate cluster
+  and returning True / False / None (the daemon passes a
+  resolver running `FLOOD_CONNECTIVITY_LUA`, cached once per
+  cluster per scan). Only an explicit False isolates the
+  cluster; no resolver, a raising resolver, or None all
+  fail-safe to a flood. A cluster touching none of those is
+  reported in `isolated_clusters` and named in the summary, but
+  is not a flood (no P1, no event, no response plan). With no
+  lived evidence at all (no state, no `lived_blocks`) the cluster
+  is reported as a flood and `lived_evidence` is False. The
+  drain's `fort_areas` input is the precise building rects
   (`daemon._building_rects`), not the area bboxes — a whole-map
   bbox makes the outlet clearance unpassable (S2 2026-12-04).
 - `diff_scans(before, after, *, ticks=None)` — rise rate.

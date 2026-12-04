@@ -65,6 +65,26 @@ that could unblock it.
   meal queued: cook, capped as above; with nothing to cook with,
   gather plants instead.
 
+### Needs: death diagnoses (R3-P2-2, rule 2d)
+- A recent diagnosed thirst death escalates the drink response to
+  priority 1 even when the stock level alone would not fire a
+  rule (drink above warn, or a warn-level brew sitting at
+  priority 3); same for a hunger death -> cook/gather. A level
+  rule's brew/gather/cook/still already on the table is re-keyed
+  to its `:death` goal key instead of a duplicate going out.
+  With no still, a thirst death builds one; with nothing to
+  brew/cook and no gather box, the block is named in a log
+  decision (`drink:death:held` / `food:death:held`).
+- Only the diagnosed need-deaths count, from the Store's
+  `diagnose_death` causes ("died of thirst", "died of hunger"),
+  within 14 in-game days and in the current calendar year, and
+  never a refuted death (the Journal's durable `death_refuted`
+  rows). Wounds, exhaustion and unknown causes have no brew/cook
+  response and stay silent here. The daemon threads
+  `store.deaths()` + `journal_refuted_deaths()` into
+  `planner.tick()` each tick; the model path is unaffected (the
+  snapshot already carries deaths for the model to read).
+
 ### Needs: kitchen exclusions (VG-52, rule 2b1)
 - Drink ≤ warn with a Kitchen, brewable plants in stock, and other
   food above critical: forbid cooking each brewable species in

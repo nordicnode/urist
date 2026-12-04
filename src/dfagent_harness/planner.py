@@ -45,6 +45,7 @@ from .clock import absolute_tick_from_state
 from .death_backfill import parse_refuted_death_detail
 from .loop_detector import LoopDetector
 from .military import assess_threat, select_response
+from .store import TICKS_PER_DAY, TICKS_PER_YEAR
 
 __all__ = [
     "Decision",
@@ -57,6 +58,7 @@ __all__ = [
     "DRINK_CRITICAL",
     "FOOD_WARN",
     "FOOD_CRITICAL",
+    "DEATH_RECENT_TICKS",
     "KITCHEN_BUFFER",
     "THREAT_NEAR_TILES",
     "THREAT_CRITICAL_TILES",
@@ -71,6 +73,15 @@ DRINK_WARN = 20
 DRINK_CRITICAL = 5
 FOOD_WARN = 15
 FOOD_CRITICAL = 5
+
+#: R3-P2-2: how recent a death must be for the planner to act on
+#: it — 14 in-game days. A death older than that has already had
+#: its response (or the fort survived it); acting on it all year
+#: would brew forever on one old death. The year filter in
+#: :func:`recent_death_needs` is the other guard: the deaths
+#: table spans forts and years, and a pre-LP-14 year-local tick
+#: (< one year) can never pass it.
+DEATH_RECENT_TICKS = 14 * TICKS_PER_DAY
 
 #: VG-52: the brewable buffer floor. A still standing with this
 #: many brewable plant units or fewer (but more than zero) is a
@@ -114,8 +125,9 @@ _INSANE_MOOD_IDS = frozenset({5, 6, 7})
 _INSANE_MOOD_NAMES = frozenset({"Melancholy", "Raving", "Berserk"})
 
 #: Goal keys that already put a survival action on the table this
-#: tick (LP-21): the level rules (2, 2b), the trend rules (2b2) and
-#: the no-able-worker rule (1d) share them, so a failed gather or
+#: tick (LP-21): the level rules (2, 2b), the trend rules (2b2),
+#: the death rule (2d, R3-P2-2 — the :death keys) and the
+#: no-able-worker rule (1d) share them, so a failed gather or
 #: brew backs off under one key whichever rule proposed it. The
 #: 1d rule also checks the set before firing (belt-and-braces for
 #: a future rule move — at 1d no survival decision can exist yet
@@ -124,6 +136,9 @@ _SURVIVAL_GOAL_KEYS = frozenset({
     "drink:brew", "drink:gather", "food:cook", "food:gather",
     "drink:brew:trend", "drink:gather:trend",
     "food:cook:trend", "food:gather:trend",
+    "drink:brew:death", "drink:gather:death",
+    "drink:still:death",
+    "food:cook:death", "food:gather:death",
 })
 
 #: Threat tiers (tiles, Chebyshev distance hostile -> nearest citizen).
@@ -773,6 +788,90 @@ def _distressed(summary: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def recent_death_needs(deaths: Any, refuted: Any,
+                       now_tick: Optional[int],
+                       year: Any) -> dict[str, Any]:
+    """Recent, diagnosed, unrefuted thirst/hunger deaths.
+
+    R3-P2-2: the planner's read of the Store's death diagnoses
+    (``store.diagnose_death``: "died of thirst (...)", "died of
+    hunger (...)"). Returns ``{"thirst": n, "hunger": n,
+    "thirst_tick": latest | None, "hunger_tick": latest | None}``
+    — the counts rule 2d acts on, plus the latest tick of each
+    kind for the reason text.
+
+    Guards (a death that fails any of them never counts):
+    - the record must be a dict with a strict-int ``unit_id``
+      (bools rejected) and ``tick`` and a str ``cause`` —
+      anything else is skipped, never a raise;
+    - the (unit_id, tick) pair must not be in ``refuted`` — the
+      Journal's durable ``death_refuted`` rows (see
+      ``death_backfill.journal_refuted_deaths``) or a set of
+      such pairs; a malformed refuted mapping reads as empty,
+      never as a refutation;
+    - the death must be in the state's calendar ``year``
+      (``tick // TICKS_PER_YEAR``) — the deaths table spans
+      forts and years, and a pre-LP-14 year-local tick reads as
+      year 0, so it can never pass;
+    - the death must be within DEATH_RECENT_TICKS of
+      ``now_tick`` and not in the future (a future tick is a
+      rewound-timeline report, not a death that happened).
+      Without a usable clock (``now_tick`` None / non-int, or
+      ``year`` non-int) the function abstains entirely — unknown
+      is never read as recent.
+    - the cause must start with "died of thirst" / "died of
+      hunger" (case-insensitive): only the diagnosed need-deaths
+      count. Wounds ("died of wounds"), exhaustion, and the
+      "unknown cause — ..." rows have no brew/cook response and
+      stay silent here — a report-derived "unknown cause — last
+      report: ... died of thirst" is still unknown, not a
+      diagnosis, and does not count.
+    """
+    out: dict[str, Any] = {"thirst": 0, "hunger": 0,
+                           "thirst_tick": None, "hunger_tick": None}
+    if type(now_tick) is not int or type(year) is not int:
+        return out
+    refuted_pairs: set[tuple[int, int]] = set()
+    if isinstance(refuted, dict):
+        _items = refuted.keys()
+    elif isinstance(refuted, (set, frozenset, list, tuple)):
+        _items = refuted
+    else:
+        _items = []
+    for _pair in _items:
+        if (isinstance(_pair, tuple) and len(_pair) == 2
+                and type(_pair[0]) is int
+                and type(_pair[1]) is int):
+            refuted_pairs.add(_pair)
+    if not isinstance(deaths, (list, tuple)):
+        return out
+    for _death in deaths:
+        if not isinstance(_death, dict):
+            continue
+        _uid = _death.get("unit_id")
+        _tick = _death.get("tick")
+        _cause = _death.get("cause")
+        if type(_uid) is not int or type(_tick) is not int \
+                or not isinstance(_cause, str):
+            continue
+        if (_uid, _tick) in refuted_pairs:
+            continue
+        if _tick // TICKS_PER_YEAR != year:
+            continue
+        if _tick > now_tick or now_tick - _tick > DEATH_RECENT_TICKS:
+            continue
+        _low = _cause.strip().lower()
+        if _low.startswith("died of thirst"):
+            out["thirst"] += 1
+            if out["thirst_tick"] is None or _tick > out["thirst_tick"]:
+                out["thirst_tick"] = _tick
+        elif _low.startswith("died of hunger"):
+            out["hunger"] += 1
+            if out["hunger_tick"] is None or _tick > out["hunger_tick"]:
+                out["hunger_tick"] = _tick
+    return out
+
+
 def _is_mood_insane(citizen: Any) -> bool:
     """True when a citizen record carries an insane mood (LP-21).
 
@@ -969,7 +1068,9 @@ def decide(state: dict[str, Any],
            logged_suspended_constructions: Optional[Any] = None,
            suspended_reachable: Optional[Any] = None,
            deferred_first_seen: Optional[dict[str, int]] = None,
-           now_tick: Optional[int] = None
+           now_tick: Optional[int] = None,
+           deaths: Optional[list[dict[str, Any]]] = None,
+           refuted_deaths: Any = None
            ) -> list[Decision]:
     """Decide what to do next from one snapshot (+ recent events).
 
@@ -1018,6 +1119,14 @@ def decide(state: dict[str, Any],
     (throughput step B): a decision deferred N game ticks
     runs N // 5 priority steps hotter, floored at 1. Both
     None means no aging — the sort is by static priority.
+    ``deaths`` is the Store's diagnosed deaths
+    (``store.deaths()``: unit_id / tick / cause / history_ref)
+    and ``refuted_deaths`` the Journal's durable refutations
+    (``death_backfill.journal_refuted_deaths``: (unit_id, tick)
+    -> sample_tick, or a set of such pairs) — both threaded by
+    the daemon, both read only by rule 2d (R3-P2-2) through
+    :func:`recent_death_needs`. A missing pair means no death
+    rule this tick, never a raise.
     Returns decisions sorted by (effective priority, domain
     rank), threat first at equal priority.
     """
@@ -1048,6 +1157,16 @@ def decide(state: dict[str, Any],
     # into trend_survival_actions (which re-parses) is safe.
     from .survival import parse_trends
     _trends = parse_trends(trends)
+    # R3-P2-2: the death diagnoses, parsed once for rule 2d.
+    # The clock is the state's absolute tick (the now_tick
+    # param is the fallback when the state clock is
+    # unparseable); a missing clock means recent_death_needs
+    # abstains — unknown is never read as recent.
+    _now_abs = absolute_tick_from_state(state)
+    if _now_abs is None and type(now_tick) is int:
+        _now_abs = now_tick
+    _death_needs = recent_death_needs(deaths, refuted_deaths,
+                                      _now_abs, s["year"])
     decisions: list[Decision] = []
     events = events or []
     blocked = blocked or frozenset()
@@ -2156,6 +2275,186 @@ def decide(state: dict[str, Any],
                                   _td["decision"], _td["reason"],
                                   _td["action"], _kwargs,
                                   goal_key=_td["goal_key"]))
+
+    # -- 2d. Survival: death diagnoses (R3-P2-2) ---------------------
+    # The planner was blind to why dwarves die: the Store
+    # carries diagnosed deaths (death_backfill / refutation)
+    # and the diary reports them, but nothing that decides what
+    # the fort does next read them. A recent thirst death means
+    # the drink chain failed while a dwarf was dying of it — so
+    # the brew/gather response runs at priority 1 even when the
+    # stock level alone would not fire a rule (drink above warn,
+    # or a warn-level brew sitting at priority 3). Same for a
+    # hunger death -> cook/gather. Only the diagnosed need-deaths
+    # count (recent_death_needs): wounds, exhaustion and unknown
+    # causes have no brew/cook response and stay silent here;
+    # refuted deaths and deaths from other forts/years never
+    # reach this section. Follow-ups, not built here: wounds
+    # deaths -> a hospital/military response, exhaustion ->
+    # beds. Gated like rules 2/2b on a living citizen and not
+    # _last_dwarf_insane. One corrective per need per tick: a
+    # level rule's brew/gather/cook/still already on the table
+    # is re-keyed to its :death goal_key at priority 1 (so the
+    # journal shows the death was the reason) instead of a
+    # duplicate going out, and the fresh path fires only when
+    # no response exists yet.
+    def _death_escalate(_keys: frozenset,
+                        _clause: str) -> bool:
+        """Re-key + reprioritise an already-emitted survival
+        decision for a death cause, or False when none exists."""
+        _hit = False
+        for _i, _d in enumerate(decisions):
+            if _d.goal_key in _keys:
+                _hit = True
+                decisions[_i] = Decision(
+                    1, _d.domain, _d.decision,
+                    f"{_d.reason} ({_clause})",
+                    _d.action, _d.kwargs,
+                    goal_key=_d.goal_key + ":death")
+        return _hit
+
+    def _death_days_ago(_latest: Optional[int]) -> int:
+        if _latest is None or _now_abs is None:
+            return 0
+        return max(0, (_now_abs - _latest) // TICKS_PER_DAY)
+
+    if has_s and has_b and s["citizens"] > 0 \
+            and not _last_dwarf_insane:
+        if _death_needs["thirst"]:
+            _n = _death_needs["thirst"]
+            _days = _death_days_ago(_death_needs["thirst_tick"])
+            _thirst_clause = (
+                f"{_n} dwarf{'s' if _n != 1 else ''} died of "
+                f"thirst {_days} in-game day"
+                f"{'s' if _days != 1 else ''} ago")
+            if not _death_escalate(
+                    frozenset({"drink:brew", "drink:gather",
+                               "drink:still"}), _thirst_clause):
+                _brew_in_flight = any(
+                    _queued_at(s, b, "CustomReaction") > 0
+                    for b in stills)
+                if _brew_in_flight:
+                    # A brew is already on its way; the death
+                    # response is in flight, not missing.
+                    pass
+                elif still is not None \
+                        and _brew_affordable(s) > 0:
+                    _remaining = _brew_affordable(s)
+                    for b in stills:
+                        if _queued_at(s, b, "CustomReaction") == 0 \
+                                and _remaining > 0:
+                            _take = min(5, _remaining)
+                            decisions.append(Decision(
+                                1, "needs",
+                                "brew drink now (a dwarf died of "
+                                "thirst)",
+                                f"drink {_drink_txt} — "
+                                f"{_thirst_clause}; still "
+                                f"#{b['id']} idle",
+                                "queue_job",
+                                {"building_id": b["id"],
+                                 "job": "brew", "count": _take},
+                                goal_key="drink:brew:death"))
+                            _remaining -= _take
+                elif still is None:
+                    _site = _first_free_site(workshop_sites,
+                                             decisions)
+                    if _site is not None:
+                        decisions.append(Decision(
+                            1, "needs",
+                            "build a still (a dwarf died of thirst)",
+                            f"drink {_drink_txt} — {_thirst_clause} "
+                            f"and no still exists",
+                            "build_workshop",
+                            {"kind": "still",
+                             "pos": list(_site)},
+                            goal_key="drink:still:death"))
+                elif _brewable_plants(s) == 0 and gather is not None:
+                    decisions.append(Decision(
+                        1, "needs",
+                        "gather plants for brewing (a dwarf died "
+                        "of thirst)",
+                        f"drink {_drink_txt} — {_thirst_clause} "
+                        f"and no brewable plants in stock",
+                        "designate_gather", {"box": list(gather)},
+                        goal_key="drink:gather:death"))
+                else:
+                    if _brewable_plants(s) == 0:
+                        _block = ("no brewable plants in stock "
+                                  "and no gather box — the fort "
+                                  "cannot brew until shrubs regrow "
+                                  "or migrants arrive")
+                    elif (s["barrels"] or 0) == 0:
+                        _block = ("brewable plants in stock but 0 "
+                                  "empty barrels — the fort cannot "
+                                  "brew until barrels are made")
+                    else:
+                        _block = "no brew path available"
+                    _held = (f"drink {_drink_txt} — "
+                             f"{_thirst_clause}, but {_block}")
+                    decisions.append(Decision(
+                        1, "needs",
+                        "thirst death with no brew path",
+                        _held, "log", {"message": _held},
+                        goal_key="drink:death:held"))
+        if _death_needs["hunger"]:
+            _n = _death_needs["hunger"]
+            _days = _death_days_ago(_death_needs["hunger_tick"])
+            _hunger_clause = (
+                f"{_n} dwarf{'s' if _n != 1 else ''} died of "
+                f"hunger {_days} in-game day"
+                f"{'s' if _days != 1 else ''} ago")
+            if not _death_escalate(
+                    frozenset({"food:cook", "food:gather"}),
+                    _hunger_clause):
+                _cookable = _cook_affordable(s)
+                _meal_queued = _count_jobs(s, "PrepareMeal") > 0
+                if kitchen is not None and not _meal_queued \
+                        and _cookable > 0:
+                    decisions.append(Decision(
+                        1, "needs",
+                        "cook a meal (a dwarf died of hunger)",
+                        f"edible food {_eat_txt} — "
+                        f"{_hunger_clause}; kitchen "
+                        f"#{kitchen['id']} idle",
+                        "queue_job",
+                        {"building_id": kitchen["id"], "job": "cook",
+                         "count": min(2, _cookable)},
+                        goal_key="food:cook:death"))
+                elif gather is not None and not _meal_queued \
+                        and (kitchen is None or _cookable == 0):
+                    decisions.append(Decision(
+                        1, "needs",
+                        "gather plants for food (a dwarf died of "
+                        "hunger)",
+                        f"edible food {_eat_txt} — "
+                        f"{_hunger_clause} with "
+                        f"{s['food_stacks']} food stacks — nothing "
+                        f"to cook, gather surface shrubs for raw "
+                        f"food now",
+                        "designate_gather", {"box": list(gather)},
+                        goal_key="food:gather:death"))
+                elif not _meal_queued:
+                    if kitchen is None and gather is None:
+                        _block = ("no kitchen and no gather box — "
+                                  "the fort cannot feed itself "
+                                  "until a kitchen is built, shrubs "
+                                  "regrow, or migrants arrive")
+                    elif kitchen is not None and _cookable == 0:
+                        _block = (f"kitchen #{kitchen['id']} idle "
+                                  f"with nothing to cook and no "
+                                  f"gather box — the fort cannot "
+                                  f"feed itself until shrubs regrow "
+                                  f"or migrants arrive")
+                    else:
+                        _block = "no food path available"
+                    _held = (f"edible food {_eat_txt} — "
+                             f"{_hunger_clause}, but {_block}")
+                    decisions.append(Decision(
+                        1, "needs",
+                        "hunger death with no food path",
+                        _held, "log", {"message": _held},
+                        goal_key="food:death:held"))
 
     # -- 2c. Distress (starving/thirsty/wounded) ------------------------
     # LP-13: rate-limited — the ungated rule logged every tick
@@ -3610,7 +3909,9 @@ class Planner:
             now_tick: Any = None,
             snapshot_text: Optional[str] = None,
             buildings: Any = None,
-            jobs: Any = None
+            jobs: Any = None,
+            deaths: Optional[list[dict[str, Any]]] = None,
+            refuted_deaths: Any = None
             ) -> tuple[list[Decision], str, Optional[str]]:
         """Decide one tick: the model when a decider is attached
         and it returns decisions, else the rule engine.
@@ -3658,7 +3959,8 @@ class Planner:
             self._suspended_construction_logged,
             suspended_reachable=suspended_reachable,
             deferred_first_seen=self._deferred_first_seen,
-            now_tick=now_tick)
+            now_tick=now_tick,
+            deaths=deaths, refuted_deaths=refuted_deaths)
         if self._model_decider is not None:
             # A decider that returns a fallback with no reason is
             # itself a decider error — a rule row with a NULL
@@ -3685,7 +3987,9 @@ class Planner:
              # snapshot text, from the daemon's _record_snapshot.
              # None means the model cannot decide (no observation)
              # and the tick falls back to the rule engine.
-             snapshot_text: Optional[str] = None
+             snapshot_text: Optional[str] = None,
+             deaths: Optional[list[dict[str, Any]]] = None,
+             refuted_deaths: Any = None
              ) -> list[dict[str, Any]]:
         """Decide + execute. Returns one journal-ready record per
         decision considered (executed, logged, or skipped).
@@ -3706,6 +4010,10 @@ class Planner:
         construction job ids a reachability probe says a path
         exists to again (VG-35b rule 1e3) — None means unknown,
         so no resume fires; forwarded to decide().
+        ``deaths`` is the Store's diagnosed deaths and
+        ``refuted_deaths`` the Journal's durable refutations —
+        both forwarded to decide() for rule 2d (R3-P2-2); None
+        means no death rule this tick.
         ``snapshot_text`` is the tick's already-assembled
         snapshot text (LLM live play, step 2): the model decider
         builds its prompt from it and never re-assembles. None
@@ -3824,7 +4132,8 @@ class Planner:
                 suspended_reachable=suspended_reachable,
                 now_tick=now_tick, snapshot_text=snapshot_text,
                 buildings=s.get("buildings"),
-                jobs=s.get("jobs"))
+                jobs=s.get("jobs"),
+                deaths=deaths, refuted_deaths=refuted_deaths)
             # The decider for THIS tick, for every journal row
             # the execute loop writes below.
             self._tick_decider = _decider

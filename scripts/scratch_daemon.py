@@ -17,7 +17,7 @@ Usage (from the repo root, on the machine that runs the forts):
     .venv/bin/python scripts/scratch_daemon.py status
     .venv/bin/python scripts/scratch_daemon.py stop
 
-``init`` writes the scratch config.json (HTTP 8766, DFHack 5001,
+``init`` writes the scratch config.json (HTTP 8770, DFHack 5001,
 display :98, df_dir scratch/m2-embark/df, diary off, loop paused
 so the first start does not decide before the coordinator has
 verified the fort). ``start`` refuses when the scratch DF's RPC
@@ -51,13 +51,15 @@ import socket
 import sys
 from pathlib import Path
 
-#: The scratch daemon's ports. 8766/5001 are the complements of
-#: the live daemon's 8765/5000 — the scratch DF already listens
-#: on RPC 5001 (urist-df-scratch.service) and Xvfb :98.
-DEFAULT_HTTP_PORT = 8766
+#: The scratch daemon's ports. 8770 is the first port of the
+#: 877x scratch range (8771 was already taken by an explicit
+#: R2-11 proof run); the live daemon is on 8766/5000, so the
+#: scratch default must stay off 8766. The scratch DF already
+#: listens on RPC 5001 (urist-df-scratch.service) and Xvfb :98.
+DEFAULT_HTTP_PORT = 8770
 DEFAULT_DF_PORT = 5001
 DEFAULT_DISPLAY = ":98"
-LIVE_HTTP_PORT = 8765
+LIVE_HTTP_PORT = 8766
 LIVE_DF_PORT = 5000
 
 #: State-dir leaf name. The live dir is the daemon default
@@ -422,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
         help="scratch DF dir (default <repo>/scratch/m2-embark/df)")
     parser.add_argument("--http-port", type=int,
                         default=DEFAULT_HTTP_PORT,
-                        help="scratch daemon HTTP port (default 8766)")
+                        help="scratch daemon HTTP port (default 8770)")
     parser.add_argument("--df-port", type=int,
                         default=DEFAULT_DF_PORT,
                         help="scratch DFHack RPC port (default 5001)")

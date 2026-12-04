@@ -293,10 +293,10 @@ class TestAlloyHaveNeed(unittest.TestCase):
                 "by_material": _bmat(
                     ("BOULDER", "LIMESTONE", 6),
                     ("BOULDER", "MARBLE", 6),
-                    ("BAR", "METAL:TIN", 2),
-                    ("BAR", "METAL:COPPER", 2),
-                    ("BAR", "METAL:IRON", 1),
-                    ("BAR", "METAL:PIG_IRON", 0),
+                    ("BAR", "INORGANIC:TIN", 2),
+                    ("BAR", "INORGANIC:COPPER", 2),
+                    ("BAR", "INORGANIC:IRON", 1),
+                    ("BAR", "INORGANIC:PIG_IRON", 0),
                     ("BAR", "COAL:COKE", 1),
                 )}
 
@@ -325,8 +325,8 @@ class TestAlloyHaveNeed(unittest.TestCase):
         stocks = {"fuel_units": 2,
                   "fuel_by_kind": {"charcoal": 2, "coke": 0},
                   "by_material": _bmat(
-                      ("BAR", "METAL:IRON", 2),
-                      ("BAR", "METAL:PIG_IRON", 1),
+                      ("BAR", "INORGANIC:IRON", 2),
+                      ("BAR", "INORGANIC:PIG_IRON", 1),
                       ("BAR", "COAL:COKE", 1))}
         res = ind.alloy_have_need(stocks, "STEEL_MAKING")
         self.assertFalse(res["can_run"])
@@ -339,12 +339,49 @@ class TestAlloyHaveNeed(unittest.TestCase):
         stocks = self._stocks_with_bars()
         stocks["by_material"] = _bmat(
             ("BOULDER", "LIMESTONE", 2),
-            ("BAR", "METAL:IRON", 1),
-            ("BAR", "METAL:PIG_IRON", 1),
+            ("BAR", "INORGANIC:IRON", 1),
+            ("BAR", "INORGANIC:PIG_IRON", 1),
             ("BAR", "COAL:COKE", 1))
         res = ind.alloy_have_need(stocks, "STEEL_MAKING")
         self.assertTrue(res["can_run"])
         self.assertEqual(res["index"], 84)
+
+    def test_rose_gold_sees_live_gold_bars(self):
+        # Live-shaped stocks: the region2 scratch fort (125-12-02)
+        # holds BAR|INORGANIC:GOLD 4, COAL:CHARCOAL 2, ASH 1.
+        # The old BAR|METAL: query read the gold reagent as
+        # unknown despite the bars being on hand.
+        stocks = {"by_material": _bmat(
+            ("BAR", "INORGANIC:GOLD", 4),
+            ("BAR", "COAL:CHARCOAL", 2),
+            ("BAR", "ASH", 1))}
+        res = ind.alloy_have_need(stocks, "ROSE_GOLD_MAKING")
+        gold = res["reagents"][0]
+        self.assertEqual(gold["have"], 4)
+        self.assertEqual(gold["need"], 3)
+        self.assertEqual(gold["shortfall"], 0)
+        self.assertIsNone(res["reagents"][1]["have"])
+
+    def test_metal_prefix_rows_do_not_match(self):
+        # METAL: is not a material class: the live matinfo probe
+        # (2026-12-04, scratch fort) finds no METAL:GOLD, so a
+        # row under that token must read as unknown, not as bars.
+        stocks = {"by_material": _bmat(("BAR", "METAL:GOLD", 4))}
+        res = ind.alloy_have_need(stocks, "ROSE_GOLD_MAKING")
+        self.assertIsNone(res["reagents"][0]["have"])
+
+    def test_adamantine_wafers_sees_inorganic_thread(self):
+        # Token verified by the live matinfo probe (2026-12-04):
+        # INORGANIC:ADAMANTINE is the game's token, METAL: is
+        # not a material class. No adamantine-thread row has
+        # been observed on any fort (this fort holds silk only),
+        # so this pins the token, not an observed row.
+        stocks = {"by_material": _bmat(
+            ("THREAD", "INORGANIC:ADAMANTINE", 15000))}
+        res = ind.alloy_have_need(stocks, "ADAMANTINE_WAFERS")
+        self.assertTrue(res["can_run"])
+        self.assertEqual(res["reagents"][0]["have"], 15000)
+        self.assertEqual(res["reagents"][0]["shortfall"], 0)
 
     def test_unknown_alloy(self):
         res = ind.alloy_have_need(self._stocks_with_bars(), "MITHRIL")
@@ -483,13 +520,10 @@ class TestOreOnHand(unittest.TestCase):
     def test_ore_rows_only(self):
         stocks = copy.deepcopy(_scratch_state()["stocks"])
         stocks["by_material"] = [
-            {"type": "BOULDER", "material": "INORGANIC:GALENA",
-             "units": 3},
-            {"type": "BOULDER", "material": "INORGANIC:LIMESTONE",
-             "units": 6},
-            {"type": "BOULDER", "material": "INORGANIC:NATIVE_GOLD",
-             "units": 1},
-            {"type": "BAR", "material": "METAL:GOLD", "units": 150},
+            {"type": "BOULDER", "material": "GALENA", "units": 3},
+            {"type": "BOULDER", "material": "LIMESTONE", "units": 6},
+            {"type": "BOULDER", "material": "NATIVE_GOLD", "units": 1},
+            {"type": "BAR", "material": "INORGANIC:GOLD", "units": 150},
         ]
         res = ind.ore_on_hand(stocks)
         self.assertEqual(res["ore"], {"GALENA": 3, "NATIVE_GOLD": 1})

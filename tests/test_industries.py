@@ -119,6 +119,25 @@ class TestChainStatus(unittest.TestCase):
         self.assertEqual(chains["gems"]["inputs"]["rough_gems"], 12)
         self.assertTrue(chains["gems"]["can_run"])
 
+    def test_metal_chain_reads_ore_on_hand(self):
+        # stocks-boulder-rows: the metal chain's ore input reads
+        # ore_on_hand (the by_material BOULDER rows). Native gold
+        # 6 read live on the region2 scratch fort 2026-12-04
+        # (RPC 5004, save region2-00125-04-01-00125-08-10);
+        # limestone/marble are flux, not ore, so they do not add
+        # to the ore input. With fuel on hand the chain can run.
+        state = _scratch_state()
+        state["stocks"]["by_material"] = _bmat(
+            ("BOULDER", "NATIVE_GOLD", 6),
+            ("BOULDER", "LIMESTONE", 6),
+            ("BOULDER", "MARBLE", 6))
+        state["stocks"]["fuel_units"] = 2
+        state["stocks"]["fuel_by_kind"] = {"charcoal": 2, "coke": 0}
+        chains = ind.chain_status(state)["chains"]
+        self.assertEqual(chains["metal"]["inputs"]["ore"], 6)
+        self.assertTrue(chains["metal"]["can_run"])
+        self.assertIsNone(chains["metal"]["reason"])
+
     def test_no_workshop_is_not_zero_inputs(self):
         state = _scratch_state()
         state["buildings"] = {"list": []}

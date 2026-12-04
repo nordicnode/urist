@@ -410,11 +410,17 @@ def chain_status(state: Any) -> dict[str, Any]:
 
     chains: dict[str, Any] = {}
     # Metal: smelter + ore + fuel; the forge is a second step (bars
-    # + fuel + anvil). Ore has no headline yet, so the ore input is
-    # unknown until the caller names a token (see ore_have_need).
+    # + fuel + anvil). Ore reads from ore_on_hand (the by_material
+    # BOULDER rows, live since the stocks.lua gate fix 2026-12-04):
+    # a total above zero is on hand; no ore rows is unknown, not
+    # zero (ore_on_hand's contract), so the chain keeps saying
+    # unknown on a fort with no ore boulders. A named token still
+    # goes through ore_have_need.
+    _ore_total = ore_on_hand(stocks).get("total")
+    _ore = _ore_total if isinstance(_ore_total, int) and _ore_total > 0 else None
     chains["metal"] = _chain(
         "Smelter",
-        {"fuel": fuel, "ore": None, "bars": bars},
+        {"fuel": fuel, "ore": _ore, "bars": bars},
         "ore: no ore headline; name the ore token",
     )
     chains["metal"]["forge_present"] = present.get(

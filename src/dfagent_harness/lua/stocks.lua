@@ -123,6 +123,18 @@ local ok, err = pcall(function()
       return dfhack.matinfo.getToken(decoded)
     end, tostring(decoded))
     if mi then
+      -- BOULDER / ROUGH: the planner (industries.py) reads these
+      -- rows by bare raw id (BOULDER|LIMESTONE, ROUGH|WHITE JADE),
+      -- but getToken returns the INORGANIC:-prefixed token for
+      -- stone and gems (verified live 2026-12-04: a limestone
+      -- boulder decodes to INORGANIC:LIMESTONE). Boulder and
+      -- rough-gem materials are always inorganic, so strip the
+      -- prefix here; it carries no information. Every other
+      -- type keeps the full token (BAR|INORGANIC:GOLD is what
+      -- the fuel/soap readers match).
+      if itype == df.item_type.BOULDER or itype == df.item_type.ROUGH then
+        mi = string.gsub(mi, '^INORGANIC:', '')
+      end
       local key = tostring(df.item_type[itype]) .. '|' .. mi
       local e = mat_breakdown[key]
       if e == nil then
@@ -248,7 +260,8 @@ local ok, err = pcall(function()
       or t == df.item_type.BAR or t == df.item_type.WOOD
       or t == df.item_type.CLOTH or t == df.item_type.THREAD
       or t == df.item_type.SKIN_TANNED
-      or t == df.item_type.POWDER_MISC then
+      or t == df.item_type.POWDER_MISC
+      or t == df.item_type.BOULDER or t == df.item_type.ROUGH then
       add_mat(t, it)
     end
     -- R2-19 clothing: garment counts by slot. ARMOR splits by

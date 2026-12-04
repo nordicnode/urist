@@ -2348,9 +2348,15 @@ class Daemon:
         detail = self._vg46_guard_detail(outcome, fired=fired)
         print(f"dfh vg46: {detail}", flush=True)
         try:
+            # Gate fix-up: the journal tick column is the ABSOLUTE
+            # game tick everywhere else — now[1] is the within-year
+            # tick (0-403199), not the absolute tick, so journaling
+            # it would mislabel every vg46_guard row.
+            from .clock import absolute_tick
             now = outcome.get("now")
-            tick = (now[1] if isinstance(now, tuple)
-                    and len(now) == 2
+            tick = (absolute_tick(now[0], now[1])
+                    if isinstance(now, tuple) and len(now) == 2
+                    and isinstance(now[0], int)
                     and isinstance(now[1], int) else None)
             self.journal.log_event("vg46_guard", detail, tick=tick)
         except Exception as exc:  # noqa: BLE001 - log already has it

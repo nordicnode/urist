@@ -329,6 +329,23 @@ class TestValidatorTypedIds(unittest.TestCase):
         detail = journal.kinds("model_action_rejected")[0]["detail"]
         self.assertIn("Expected bldg_<id>, got bare 41", detail)
 
+    def test_unlock_door_on_door_accepted(self):
+        attempt, _j = self._decide(_reply(_action(
+            "unlock_door", kwargs={"building_id": "bldg_41"},
+            priority=3, domain="threat", goal_key="door:unlock")))
+        self.assertEqual(len(attempt.decisions), 1)
+        self.assertEqual(attempt.decisions[0].kwargs["building_id"],
+                         41)
+
+    def test_unlock_door_on_workshop_rejected(self):
+        attempt, journal = self._decide(_reply(_action(
+            "unlock_door", kwargs={"building_id": "bldg_6"},
+            priority=3, domain="threat", goal_key="door:unlock")))
+        self.assertIsNone(attempt.decisions)
+        detail = journal.kinds("model_action_rejected")[0]["detail"]
+        self.assertIn("building bldg_6 is a Workshop", detail)
+        self.assertIn("not a Door", detail)
+
     def test_suspend_job_existence_checked(self):
         attempt, _j = self._decide(_reply(_action(
             "suspend_job",
@@ -401,6 +418,12 @@ class TestValidatorTypedIds(unittest.TestCase):
 class TestCatalogTypedIds(unittest.TestCase):
     def test_lock_door_described(self):
         d = describe("lock_door")
+        self.assertIsNotNone(d)
+        self.assertEqual(d["example"], {"building_id": "bldg_41"})
+        self.assertIn("bldg_", d["params"]["building_id"]["about"])
+
+    def test_unlock_door_described(self):
+        d = describe("unlock_door")
         self.assertIsNotNone(d)
         self.assertEqual(d["example"], {"building_id": "bldg_41"})
         self.assertIn("bldg_", d["params"]["building_id"]["about"])

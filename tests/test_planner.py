@@ -97,6 +97,12 @@ def _add_hostile(state: dict, pos, race="BIRD_EAGLE", uid=9001):
     state["units"]["hostile_count"] = 1
 
 
+def _add_door(state: dict, bid=41, forbidden=False):
+    """An unlocked (or locked) Door building, for the seal tests."""
+    _add_building(state, "Door", bid=bid)
+    state["buildings"]["list"][-1]["forbidden"] = forbidden
+
+
 def _sites():
     """Area-derived sites (the only source since 2026-11-26: the
     stale Athelunol WORKSHOP_SITES fallback is gone, so a build
@@ -814,6 +820,121 @@ class DecideThreatTests(unittest.TestCase):
                           if d.goal_key == "threat:propose"])
         self.assertTrue([d for d in decisions
                          if d.goal_key == "threat:hold"])
+
+    def test_sealable_critical_with_door_locks_it(self):
+        # The seal is real now: a critical unwinnable threat
+        # with an unlocked door is a lock_door Decision, not a
+        # log proposal and not a hold.
+        state = load_state()
+        citizen = state["units"]["citizens"][0]
+        pos = list(citizen["pos"])
+        _add_hostile(state, [pos[0] + 2, pos[1], pos[2]],
+                     race="GOBLIN")
+        _add_door(state, bid=41, forbidden=False)
+        readiness = {"squads": [], "forge": False, "sealable": True}
+        decisions = decide(state, readiness=readiness)
+        locks = [d for d in decisions
+                 if d.goal_key == "threat:seal:bldg_41"]
+        self.assertEqual(len(locks), 1)
+        self.assertEqual(locks[0].priority, 1)
+        self.assertEqual(locks[0].action, "lock_door")
+        self.assertEqual(locks[0].kwargs, {"building_id": 41})
+        self.assertIn("kill refused", locks[0].reason)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "threat:propose"])
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "threat:hold"])
+
+    def test_seal_locks_every_unlocked_door(self):
+        state = load_state()
+        citizen = state["units"]["citizens"][0]
+        pos = list(citizen["pos"])
+        _add_hostile(state, [pos[0] + 2, pos[1], pos[2]],
+                     race="GOBLIN")
+        _add_door(state, bid=41, forbidden=False)
+        _add_door(state, bid=42, forbidden=False)
+        readiness = {"squads": [], "forge": False, "sealable": True}
+        decisions = decide(state, readiness=readiness)
+        locks = sorted(d.kwargs["building_id"] for d in decisions
+                       if d.action == "lock_door")
+        self.assertEqual(locks, [41, 42])
+
+    def test_seal_with_no_unlocked_door_falls_back_to_proposal(self):
+        # The door is already locked: nothing to lock, so the
+        # proposal is logged for the model, as before.
+        state = load_state()
+        citizen = state["units"]["citizens"][0]
+        pos = list(citizen["pos"])
+        _add_hostile(state, [pos[0] + 2, pos[1], pos[2]],
+                     race="GOBLIN")
+        _add_door(state, bid=41, forbidden=True)
+        readiness = {"squads": [], "forge": False, "sealable": True}
+        decisions = decide(state, readiness=readiness)
+        self.assertFalse([d for d in decisions
+                          if d.action == "lock_door"])
+        proposed = [d for d in decisions
+                    if d.goal_key == "threat:propose"]
+        self.assertEqual(len(proposed), 1)
+
+    def test_clear_map_reopens_sealed_doors(self):
+        # Stand-down, seal half: no hostiles, and the door the
+        # seal locked still reads locked — re-open it.
+        state = load_state()
+        _add_door(state, bid=41, forbidden=True)
+        decisions = decide(state,
+                           threat_sealed_doors=frozenset({41}))
+        unlocks = [d for d in decisions
+                   if d.goal_key == "threat:unseal:bldg_41"]
+        self.assertEqual(len(unlocks), 1)
+        self.assertEqual(unlocks[0].action, "unlock_door")
+        self.assertEqual(unlocks[0].kwargs, {"building_id": 41})
+
+    def test_clear_map_does_not_reopen_unsealed_doors(self):
+        # A locked door the seal did NOT lock (the model locked
+        # it, or a human did) is never silently re-opened.
+        state = load_state()
+        _add_door(state, bid=41, forbidden=True)
+        decisions = decide(state)
+        self.assertFalse([d for d in decisions
+                          if d.action == "unlock_door"])
+
+    def test_clear_map_skips_already_unlocked_sealed_door(self):
+        state = load_state()
+        _add_door(state, bid=41, forbidden=False)
+        decisions = decide(state,
+                           threat_sealed_doors=frozenset({41}))
+        self.assertFalse([d for d in decisions
+                          if d.action == "unlock_door"])
+
+    def test_far_hostile_keeps_seal_shut(self):
+        # A hostile still on the map (even beyond the near tier)
+        # keeps the seal shut.
+        state = load_state()
+        citizen = state["units"]["citizens"][0]
+        pos = list(citizen["pos"])
+        _add_hostile(state, [pos[0] + 40, pos[1], pos[2]],
+                     race="GOBLIN")
+        _add_door(state, bid=41, forbidden=True)
+        decisions = decide(state,
+                           threat_sealed_doors=frozenset({41}))
+        self.assertFalse([d for d in decisions
+                          if d.action == "unlock_door"])
+
+    def test_malformed_buildings_never_raise_decide(self):
+        # A buildings section that will not parse degrades the
+        # seal to the logged proposal — never a dead tick.
+        state = load_state()
+        citizen = state["units"]["citizens"][0]
+        pos = list(citizen["pos"])
+        _add_hostile(state, [pos[0] + 2, pos[1], pos[2]],
+                     race="GOBLIN")
+        state["buildings"]["list"] = "not a list"
+        readiness = {"squads": [], "forge": False, "sealable": True}
+        decisions = decide(state, readiness=readiness)
+        self.assertFalse([d for d in decisions
+                          if d.action == "lock_door"])
+        self.assertTrue([d for d in decisions
+                         if d.goal_key == "threat:propose"])
 
 
 class DecideNoblesTests(unittest.TestCase):
@@ -4942,6 +5063,127 @@ class PlannerEatSuspensionTests(unittest.TestCase):
                             return_value=fail_result):
                 planner.tick(hungry, manager=True, sites=_sites())
                 self.assertEqual(planner._eat_suspended, {})
+            planner.journal.close()
+
+
+class PlannerThreatSealTests(unittest.TestCase):
+    """Threat seal bookkeeping: a lock the seal issued that
+    lands records the door; an unlock the stand-down issued
+    that lands clears it; a failed lock records nothing; a
+    door that vanishes from the buildings section is pruned
+    instead of chased."""
+
+    def _planner(self, tmp):
+        journal = Journal(Path(tmp) / "j.db")
+        return Planner(client=object(), journal=journal,
+                       backoff_s=60.0, max_actions_per_tick=6,
+                       max_other_actions_per_tick=6)
+
+    def _threat_state(self, door_forbidden=False):
+        state = load_state()
+        citizen = state["units"]["citizens"][0]
+        pos = list(citizen["pos"])
+        _add_hostile(state, [pos[0] + 2, pos[1], pos[2]],
+                     race="GOBLIN")
+        _add_door(state, bid=41, forbidden=door_forbidden)
+        return state
+
+    def _clear_state(self, door_forbidden=True):
+        state = load_state()
+        _add_door(state, bid=41, forbidden=door_forbidden)
+        return state
+
+    def _readiness(self):
+        return {"squads": [], "forge": False, "sealable": True}
+
+    def test_tick_records_seal_and_clears_on_stand_down(self):
+        ok_result = mock.Mock()
+        ok_result.ok = True
+        ok_result.reason = "door bldg_41 locked"
+        ok_result.error_kind = None
+        ok_result.fix = None
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=ok_result) as mock_act:
+                planner.tick(self._threat_state(), manager=True,
+                             sites=_sites(),
+                             readiness=self._readiness())
+                self.assertEqual(planner._threat_sealed_doors, {41})
+                self.assertTrue(any(
+                    c.args[1] == "lock_door"
+                    for c in mock_act.call_args_list))
+                planner.tick(self._clear_state(), manager=True,
+                             sites=_sites(),
+                             readiness=self._readiness())
+                self.assertEqual(planner._threat_sealed_doors, set())
+                self.assertTrue(any(
+                    c.args[1] == "unlock_door"
+                    for c in mock_act.call_args_list))
+            planner.journal.close()
+
+    def test_failed_lock_records_nothing(self):
+        fail_result = mock.Mock()
+        fail_result.ok = False
+        fail_result.reason = "transport"
+        fail_result.error_kind = "transport"
+        fail_result.fix = None
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=fail_result):
+                planner.tick(self._threat_state(), manager=True,
+                             sites=_sites(),
+                             readiness=self._readiness())
+                self.assertEqual(planner._threat_sealed_doors, set())
+            planner.journal.close()
+
+    def test_vanished_door_is_pruned_not_unlocked(self):
+        # The sealed door is gone from the buildings section
+        # (deconstructed): the set drops it and no unlock fires.
+        ok_result = mock.Mock()
+        ok_result.ok = True
+        ok_result.reason = "ok"
+        ok_result.error_kind = None
+        ok_result.fix = None
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._threat_sealed_doors = {41}
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=ok_result) as mock_act:
+                planner.tick(load_state(), manager=True,
+                             sites=_sites(),
+                             readiness=self._readiness())
+                self.assertEqual(planner._threat_sealed_doors, set())
+                self.assertFalse(any(
+                    c.args[1] == "unlock_door"
+                    for c in mock_act.call_args_list))
+            planner.journal.close()
+
+    def test_model_lock_is_not_claimed_by_the_seal(self):
+        # A lock the model issued (its own goal key) never
+        # lands in the sealed set, so stand-down never claims
+        # it — even when it reads locked on a clear map.
+        lock = Decision(priority=1, domain="threat",
+                        decision="lock the door",
+                        reason="model choice",
+                        action="lock_door",
+                        kwargs={"building_id": 41},
+                        goal_key="door:lock")
+        ok_result = mock.Mock()
+        ok_result.ok = True
+        ok_result.reason = "door bldg_41 locked"
+        ok_result.error_kind = None
+        ok_result.fix = None
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[lock]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=ok_result):
+                planner.tick(self._clear_state(), manager=True,
+                             sites=_sites())
+                self.assertEqual(planner._threat_sealed_doors, set())
             planner.journal.close()
 
 

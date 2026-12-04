@@ -20,13 +20,17 @@ from dfagent_harness.military import (
     assess_threat,
     check_uniform,
     classify_hostile,
+    doors_in_state,
     honest_threat_briefing,
+    locked_doors,
     military_snapshot_lines,
     rank_recruits,
+    readiness_from_state,
     select_response,
     set_alert,
     size_squad,
     station_order,
+    unlocked_doors,
 )
 
 
@@ -571,6 +575,137 @@ class TestMalformedInput(unittest.TestCase):
     def test_select_response_rejects_non_dict(self):
         with self.assertRaises(TypeError):
             select_response("not an assessment")
+
+
+class TestDoorsAndReadiness(unittest.TestCase):
+    def _door(self, bid=41, forbidden=False, pos=None):
+        entry = {"id": bid, "type": "Door",
+                 "center": pos or [100, 100, 175]}
+        if forbidden is not None:
+            entry["forbidden"] = forbidden
+        return entry
+
+    def _state_with(self, buildings):
+        state = _state()
+        state["buildings"] = {"list": buildings, "summary": []}
+        return state
+
+    def test_doors_in_state(self):
+        doors = doors_in_state(self._state_with(
+            [self._door(41, False), self._door(42, True),
+             {"id": 7, "type": "Workshop", "center": [1, 1, 1]}]))
+        self.assertEqual([d["id"] for d in doors], [41, 42])
+        self.assertEqual(doors[0]["pos"], [100, 100, 175])
+        self.assertIs(doors[0]["forbidden"], False)
+        self.assertIs(doors[1]["forbidden"], True)
+
+    def test_doors_in_state_none_when_no_buildings(self):
+        self.assertIsNone(doors_in_state(_state()))
+        self.assertIsNone(doors_in_state(
+            {"buildings": {"list": "not a list"}}))
+
+    def test_malformed_entries_skipped_not_guessed(self):
+        doors = doors_in_state(self._state_with(
+            [self._door(41, False),
+             {"id": "bldg_42", "type": "Door", "forbidden": False},
+             {"type": "Door", "forbidden": False},
+             {"id": 43, "type": "Door", "forbidden": "yes"},
+             "a door"]))
+        self.assertEqual([d["id"] for d in doors], [41, 43])
+        # A non-bool forbidden reads as unknown, never as locked.
+        self.assertIsNone(
+            [d for d in doors if d["id"] == 43][0]["forbidden"])
+
+    def test_hatch_is_not_a_door(self):
+        doors = doors_in_state(self._state_with(
+            [{"id": 9, "type": "Hatch", "center": [1, 1, 1],
+              "forbidden": False}]))
+        self.assertEqual(doors, [])
+
+    def test_unlocked_and_locked_doors(self):
+        state = self._state_with(
+            [self._door(41, False), self._door(42, True),
+             self._door(43, None)])
+        self.assertEqual([d["id"] for d in unlocked_doors(state)],
+                         [41])
+        self.assertEqual([d["id"] for d in locked_doors(state)],
+                         [42])
+        # Unreadable lock state is plannable neither way.
+        self.assertNotIn(43, [d["id"] for d in
+                              unlocked_doors(state)
+                              + locked_doors(state)])
+
+    def test_unreadable_buildings_is_no_doors_not_raise(self):
+        self.assertEqual(unlocked_doors(_state()), [])
+        self.assertEqual(locked_doors(_state()), [])
+
+    def test_readiness_from_state_sealable(self):
+        r = readiness_from_state(self._state_with(
+            [self._door(41, False)]))
+        self.assertIs(r["sealable"], True)
+        self.assertIsNone(r["squads"])
+        self.assertIsNone(r["forge"])
+        self.assertIsNone(r["traps"])
+        # assess_threat accepts the derived shape as-is.
+        a = assess_threat(_state(), readiness=r)
+        self.assertTrue(a["readiness"]["known"])
+        self.assertIs(a["readiness"]["sealable"], True)
+
+    def test_readiness_from_state_all_locked_not_sealable(self):
+        r = readiness_from_state(self._state_with(
+            [self._door(41, True)]))
+        self.assertIs(r["sealable"], False)
+
+    def test_readiness_from_state_no_doors_not_sealable(self):
+        r = readiness_from_state(self._state_with(
+            [{"id": 7, "type": "Workshop", "center": [1, 1, 1]}]))
+        self.assertIs(r["sealable"], False)
+
+    def test_readiness_from_state_no_buildings_is_unknown(self):
+        r = readiness_from_state(_state())
+        self.assertIsNone(r["sealable"])
+
+    def test_readiness_from_state_unreadable_bits_is_unknown(self):
+        # A door whose lock bit did not survive the collect is
+        # neither lockable nor unsealable: unknown, never False.
+        r = readiness_from_state(self._state_with(
+            [self._door(41, None)]))
+        self.assertIsNone(r["sealable"])
+
+    def test_snapshot_seal_only_readiness_claims_nothing_absent(self):
+        # The seal-only readiness (squads/forge/stocks all
+        # unknown) must not print "No armor, no weapons
+        # stockpiled" — unknown is never zero — but it does name
+        # the seal the fort can actually do: one unlocked door.
+        state = self._state_with([self._door(41, False)])
+        lines = military_snapshot_lines(
+            state, readiness=readiness_from_state(state))
+        self.assertEqual(
+            lines[0],
+            "Military: Squad state unknown. "
+            "1 door unlocked (seal possible).")
+        self.assertNotIn("No armor", lines[0])
+        self.assertNotIn("no weapons", lines[0])
+
+    def test_snapshot_no_unlocked_door_names_no_seal(self):
+        # A fort whose doors are all locked (or that has no
+        # doors) says so plainly instead of implying a seal.
+        state = self._state_with([self._door(41, True)])
+        lines = military_snapshot_lines(
+            state, readiness=readiness_from_state(state))
+        self.assertEqual(
+            lines[0],
+            "Military: Squad state unknown. "
+            "No door to lock (no seal possible).")
+
+    def test_snapshot_unknown_readiness_names_no_seal(self):
+        # No buildings section: sealable is unknown, so the
+        # line says nothing about doors either way.
+        state = self._state_with([self._door(41, False)])
+        del state["buildings"]
+        lines = military_snapshot_lines(
+            state, readiness=readiness_from_state(state))
+        self.assertEqual(lines[0], "Military: Squad state unknown.")
 
 
 class TestDriftGuards(unittest.TestCase):

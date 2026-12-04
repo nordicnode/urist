@@ -165,3 +165,67 @@ responses become possible.
 * Skill ratings use `rating_num` when present, else the
   `df.skill_rating` word map (Dabbling 0 .. Legendary 15,
   Legendary+N).
+
+## Addendum — the seal, wired by track/military-invasion-response (2026-12-04)
+
+Wiring point 1's "no harness action seals" is no longer true:
+`lock_door` landed with the typed-ids-macros track
+(`act_door_lock.lua`, `actions.lock_door`, catalog, postcondition,
+typed ids), and this track built the stand-down half
+(`unlock_door`: `act_door_unlock.lua`, `actions.unlock_door`,
+catalog, postcondition, typed ids, decision_llm rows) plus the
+planner wiring:
+
+* `military.readiness_from_state(state)` derives the seal half
+  of readiness from the buildings collect (a Door with
+  `forbidden` False is a door the seal can lock); squads, forge,
+  traps, and stocks still need the phase-2 observation and stay
+  unknown. `military.doors_in_state` / `unlocked_doors` /
+  `locked_doors` are the door reads (malformed entries skipped,
+  unreadable section reads as no plannable doors, never a raise).
+* The daemon derives that readiness once per tick (best-effort,
+  None on failure) and threads it `tick()` ->
+  `_decide_tick()` -> `decide()`; the snapshot's Military section
+  derives the same value, so the two agree on whether a seal is
+  possible. The snapshot no longer prints "No armor, no weapons
+  stockpiled" when every stock field is unknown (that was
+  unknown-as-zero; the seal-only readiness would have printed it
+  on every tick).
+* `decide()`'s threat block: `seal_and_wait` emits one P1
+  `lock_door` Decision per unlocked door (goal_key
+  `threat:seal:bldg_<id>`, per-door backoff); with no plannable
+  door it falls back to the logged proposal. When the map is
+  clear of hostiles, `decide()` emits one P3 `unlock_door` per
+  door the seal itself locked that still reads locked (goal_key
+  `threat:unseal:bldg_<id>`). The Planner tracks the sealed set
+  from lock/unlock outcomes in `_finish_action` (goal-key
+  prefix is the ownership check — a lock the model issued is
+  never claimed), prunes it against the tick-start state, and
+  forgets it on restart (a restart never silently unseals).
+* Briefings fixed to the new truth (invasion, new_arrival,
+  cavern_creature options + `honest_threat_briefing`): the seal
+  is named as real, "muster the military" is still never
+  promised.
+* `CATALOG_MAX_CHARS` re-measured 32000 -> 34000: the compact
+  catalog is 32,658 chars at 26 actions (live catalog 29,806).
+
+Live proof (scratch fort, 2026-12-04): clean base
+region2-00125-04-01, door bldg_8 built by the harness
+(make_door at Carpenters #7, then build_furniture Door at the
+verified site (95,105,175)). Fixture-driven threat through the
+real decide path (one fabricated goblin 2 tiles from a citizen,
+game untouched): the threat tick journalled
+`threat:seal:bldg_8` lock_door executed ok, and a fresh collect
+read door #8 forbidden=True; the clear tick journalled
+`threat:unseal:bldg_8` unlock_door executed ok, and a fresh
+collect read forbidden=False. Proof script:
+`scratch/military-invasion/proof_seal.py`, journal
+`scratch/military-invasion/proof/journal.db`.
+
+Still open after this track (follow-ups, not built here):
+muster_at_choke (needs squads — phases 5/6), alerts and
+burrows (phases 4/8), GET /v1/military (phase 2), the composed
+`task:military_response` and after-action record (phase 9),
+trap integration (phase 11), hatch sealing (lock_door refuses
+non-Doors), and a real hostile on the map (the proof above is
+fixture-driven; the scratch daemon keeps watching).

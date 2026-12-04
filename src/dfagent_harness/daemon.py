@@ -2737,6 +2737,17 @@ class Daemon:
             _refuted_deaths = journal_refuted_deaths(self.journal)
         except Exception:  # noqa: BLE001 - no refutations is "no rule"
             _refuted_deaths = {}
+        # Military seal readiness (R2-10): the seal half of
+        # readiness, derived from the buildings collect (a Door
+        # with forbidden False is a door the seal can lock).
+        # Best-effort: a failure degrades to no readiness, so
+        # the threat block holds paused instead of sealing —
+        # never a dead tick.
+        try:
+            from .military import readiness_from_state
+            _readiness = readiness_from_state(state)
+        except Exception:  # noqa: BLE001 - no seal is "hold"
+            _readiness = None
         records = self.planner.tick(
             state, list(self._recent_events),
             manager=manager, dig_site=self._derive_dig_site(state),
@@ -2744,7 +2755,8 @@ class Daemon:
             gather_box=self._gather_box,
             placement=self._placement_cache,
             from_pos=tuple(_from) if _from else None,
-            trends=_trends, ghost_name=_ghost_name,
+            trends=_trends, readiness=_readiness,
+            ghost_name=_ghost_name,
             engraved_slabs=_engraved, slab_site=_slab_site,
             depot_plan=(self._trading_cache or {}).get("depot_plan"),
             suspended_reachable=suspended_reachable,

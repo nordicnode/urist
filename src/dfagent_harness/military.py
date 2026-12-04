@@ -33,6 +33,11 @@ What the module consumes — the shapes are the observe state's own:
   (int). Every field is optional. A missing field is "unknown",
   never "zero" or "none": an unwired observation must not make the
   harness claim the fort has no squads, no forge, and no seal.
+  One field needs no phase-2 route: ``sealable`` is derivable
+  from the buildings collect the daemon already has (a Door
+  with ``forbidden`` False is a door the seal can lock) — see
+  :func:`readiness_from_state`. Squads, forge, traps, and stocks
+  still need the phase-2 observation and stay unknown until then.
 
 What the module does NOT know (named, not papered over):
 
@@ -45,6 +50,12 @@ What the module does NOT know (named, not papered over):
   those is a *proposal* — data for the model to decide on — not
   an action the harness can execute today. :func:`set_alert` and
   :func:`station_order` return order data; they do not write it.
+  The one exception is the door seal: ``lock_door`` /
+  ``unlock_door`` are real actions (act_door_lock.lua /
+  act_door_unlock.lua), and the planner issues them when
+  :func:`select_response` says ``seal_and_wait`` / the map is
+  clear — see :func:`readiness_from_state` and the planner's
+  threat block.
 * Whether civilians are outside the fort needs the entrance
   position, which is not in the observe state. The assessment
   reports citizens within the near tier of a hostile instead.
@@ -448,6 +459,121 @@ def _readiness_block(readiness: Optional[dict[str, Any]]
         block[key] = (None if value is None else
                       _nonneg_int(value, f"readiness['{key}']"))
     return block
+
+
+def doors_in_state(state: dict[str, Any]
+                   ) -> Optional[list[dict[str, Any]]]:
+    """Well-formed Door entries from the observe buildings list.
+
+    Returns one ``{"id", "pos", "forbidden"}`` row per Door
+    (``pos`` is the building ``center``, or None when it is
+    unreadable; ``forbidden`` is the buildings.lua lock bit, or
+    None when the collect did not carry it). A malformed entry
+    is skipped, never guessed — a Door without an int id cannot
+    be locked by id. Returns None when the buildings section
+    itself is missing or unreadable: no doors known, never zero
+    doors. Hatches are not doors here: ``lock_door`` refuses
+    anything that is not a Door, so a Hatch must never reach
+    the seal.
+    """
+    _require_dict(state, "state")
+    buildings = state.get("buildings")
+    if buildings is None:
+        return None
+    if not isinstance(buildings, dict):
+        return None
+    lst = buildings.get("list")
+    if not isinstance(lst, list):
+        return None
+    doors: list[dict[str, Any]] = []
+    for b in lst:
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") != "Door":
+            continue
+        bid = b.get("id")
+        if (isinstance(bid, bool) or not isinstance(bid, int)
+                or bid < 0):
+            continue
+        center = b.get("center")
+        pos = (list(center) if isinstance(center, (list, tuple))
+               and len(center) == 3
+               and all(isinstance(v, int)
+                       and not isinstance(v, bool) for v in center)
+               else None)
+        forbidden = b.get("forbidden")
+        if forbidden is not None and not isinstance(forbidden, bool):
+            forbidden = None
+        doors.append({"id": bid, "pos": pos,
+                      "forbidden": forbidden})
+    return doors
+
+
+def unlocked_doors(state: dict[str, Any]
+                   ) -> list[dict[str, Any]]:
+    """Doors the seal can lock: Door entries whose ``forbidden``
+    bit reads False. A door whose lock state is unreadable
+    (``forbidden`` None) is not plannable — the lock's
+    postcondition needs the bit to verify, and an unreadable
+    door must never read as unlocked. An unreadable buildings
+    section reads as no plannable doors, never a raise: the
+    planner degrades to the logged seal proposal.
+    """
+    doors = doors_in_state(state)
+    if doors is None:
+        return []
+    return [d for d in doors if d["forbidden"] is False]
+
+
+def locked_doors(state: dict[str, Any]
+                 ) -> list[dict[str, Any]]:
+    """Doors that read locked: Door entries whose ``forbidden``
+    bit reads True. The stand-down path unlocks only doors in
+    this set (and only ones the seal locked), so a door the
+    model locked for its own reasons is never silently
+    re-opened by the threat response.
+    """
+    doors = doors_in_state(state)
+    if doors is None:
+        return []
+    return [d for d in doors if d["forbidden"] is True]
+
+
+def readiness_from_state(state: dict[str, Any]
+                         ) -> dict[str, Any]:
+    """Derive the seal half of readiness from an observe state.
+
+    The buildings collect already carries every Door and its
+    ``forbidden`` bit, so ``sealable`` needs no phase-2 route:
+    True when at least one door reads unlocked, False when
+    there is no door to lock or every readable bit reads
+    locked, None when the buildings section is unreadable or
+    no lock bit reads (unknown, never "no doors"). Squads,
+    forge, traps, and stocks still need the phase-2
+    observation and stay None. The daemon derives this once
+    per tick and hands it to the planner; the snapshot section
+    derives the same value, so the two agree on whether a seal
+    is possible.
+    """
+    doors = doors_in_state(state)
+    if doors is None:
+        sealable = None
+    elif not doors:
+        # No doors at all: nothing to lock — a fact, not a
+        # guess, so False, not unknown.
+        sealable = False
+    elif any(d["forbidden"] is False for d in doors):
+        sealable = True
+    elif any(d["forbidden"] is True for d in doors):
+        sealable = False
+    else:
+        # Doors exist but no lock bit reads: unknown, never
+        # "no doors" and never "no seal" — the seal path needs
+        # the bit to verify, so unreadable is not lockable.
+        sealable = None
+    return {"squads": None, "forge": None, "sealable": sealable,
+            "traps": None, "weapons_stocked": None,
+            "armor_stocked": None}
 
 
 # ----------------------------------------------------------------------
@@ -1041,9 +1167,32 @@ def military_snapshot_lines(state: dict[str, Any], *,
             equip.append("forge built")
         elif r["forge"] is False:
             equip.append("no forge")
+        # Unknown stocks are never claimed absent: with no known
+        # equipment field the line ends at the squad text. The
+        # old else-clause read "No armor, no weapons stockpiled"
+        # whenever every field was unknown — exactly the
+        # unknown-as-zero the readiness block exists to forbid —
+        # and the seal-only readiness the daemon now derives
+        # (squads/forge/stocks all None) would have printed it
+        # on every tick.
+        # The seal is the one response that exists, so the
+        # readiness line names it when it is known: how many
+        # doors the seal can lock, or that there is no door to
+        # lock. Unknown (no buildings section) says nothing.
+        seal_txt = ""
+        if r.get("sealable") is True:
+            n = len(unlocked_doors(state))
+            if n:
+                seal_txt = (f" {n} door"
+                            f"{'s' if n != 1 else ''} unlocked "
+                            f"(seal possible).")
+            else:
+                seal_txt = " Seal possible."
+        elif r.get("sealable") is False:
+            seal_txt = " No door to lock (no seal possible)."
         lines.append("Military: " + squad_txt
                      + (" " + "; ".join(equip) + "." if equip else
-                        " No armor, no weapons stockpiled."))
+                        "") + seal_txt)
     if not assessment["hostiles"]:
         lines.append("Threat: none in range. Last hostile: none.")
     else:
@@ -1084,9 +1233,10 @@ def honest_threat_briefing(assessment: dict[str, Any]
                 "citizen.")
         if tier == "critical":
             options = ("Hold the game paused and keep dwarves "
-                       "inside. There is no military to muster and "
-                       "no entrance seal yet, so do not send anyone "
-                       "out.")
+                       "inside. There is no military to muster yet; "
+                       "when the hostile closes in, the harness "
+                       "locks the fort's doors and waits it out, "
+                       "then re-opens them when the map is clear.")
         elif tier == "near":
             options = ("Watch the hostile and keep work away from "
                        "it. There is no military to muster yet.")

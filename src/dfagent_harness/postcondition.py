@@ -811,6 +811,46 @@ def _check_lock_door(kwargs: dict[str, Any],
         f"(forbidden reads false)")
 
 
+def _check_unlock_door(kwargs: dict[str, Any],
+                       before: dict[str, Any],
+                       after: dict[str, Any]) -> Verdict:
+    """unlock_door verified from the buildings section: the door
+    must exist after, be a Door, and read not-forbidden. The
+    field is buildings.lua's ``forbidden``
+    (door_flags.forbidden) — a state without it (an old
+    collect) is unverifiable, never a pass on the action's word
+    alone. Unlike the lock, the door need not read closed: an
+    open door unlocks fine, it just becomes passable.
+    """
+    building_id = _require_int(kwargs, "building_id")
+    after_list = _buildings(after)
+    if after_list is None:
+        return _cannot("state_after has no buildings section")
+    target = next((b for b in after_list
+                   if b.get("id") == building_id), None)
+    if target is None:
+        return _fail(
+            f"building bldg_{building_id} is absent after unlock_door "
+            f"(it was deconstructed, or the id is wrong)")
+    if target.get("type") != "Door":
+        return _fail(
+            f"building bldg_{building_id} is a "
+            f"{target.get('type')}, not a Door — unlock_door "
+            f"unlocked nothing")
+    if target.get("forbidden") is False:
+        return _pass(
+            f"door bldg_{building_id} is unlocked (not forbidden) "
+            f"after unlock_door")
+    if target.get("forbidden") is None:
+        return _cannot(
+            "the buildings section carries no forbidden field "
+            "for this door, so the unlock cannot be re-verified "
+            "from state")
+    return _fail(
+        f"door bldg_{building_id} is still locked after unlock_door "
+        f"(forbidden reads true)")
+
+
 def _check_build_furniture(kwargs: dict[str, Any],
                            before: dict[str, Any],
                            after: dict[str, Any]) -> Verdict:
@@ -1833,6 +1873,7 @@ _CHECKS: dict[str, Any] = {
     "set_kitchen_exclusion": _check_set_kitchen_exclusion,
     "set_item_forbidden": _check_set_item_forbidden,
     "lock_door": _check_lock_door,
+    "unlock_door": _check_unlock_door,
     "build_furniture": _check_build_furniture,
     "deconstruct_building": _check_deconstruct_building,
     "create_stockpile": _check_create_stockpile,

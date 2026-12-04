@@ -208,13 +208,17 @@ class TestAssemble(unittest.TestCase):
 
     def test_military_section_renders_quiet_fort(self):
         # R2-10 wiring: the Military section is in the snapshot.
-        # Readiness is unknown until phase 2, so the first line
-        # says so, never zero; a quiet fort has no threat.
+        # The seal half of readiness is derived from the
+        # buildings collect, so the first line names the squad
+        # state as unknown (squads still need the phase-2
+        # observation) — never zero, and never a false claim
+        # about stocks. A quiet fort has no threat.
         snap = assemble(_state(), store=self.store,
                         detector=_Detector())
         self.assertIn("military", snap["sections"])
         military = snap["sections"]["military"]
-        self.assertIn("Military: state unknown", military)
+        self.assertIn("Military: Squad state unknown.", military)
+        self.assertNotIn("No armor", military)
         self.assertIn("Threat: none in range", military)
 
     def test_military_section_names_hostile(self):

@@ -291,13 +291,16 @@ def parse_model_reply(text: str) -> tuple[str, list[dict]]:
 # ----------------------------------------------------------------------
 
 #: The compact catalog must always fit whole: the measured compact
-#: size is 30,666 chars at 24 actions (2026-12-02), so 32000
-#: leaves ~1.3K headroom. The live decider refuses to play on a
-#: truncated catalog — see ModelDecider.decide — and the offline
-#: completeness test pins the measurement, so a catalog that
-#: outgrows the cap fails loudly instead of silently dropping
+#: size is 32,658 chars at 26 actions (2026-12-04 — unlock_door,
+#: the seal's stand-down half, added ~700 chars over the 2026-12-02
+#: measurement), so 34000 leaves ~1.3K headroom, the same margin
+#: as the original 32000 choice. The live catalog (no tasks, no
+#: query routes) measures 29,806. The live decider refuses to play
+#: on a truncated catalog — see ModelDecider.decide — and the
+#: offline completeness test pins the measurement, so a catalog
+#: that outgrows the cap fails loudly instead of silently dropping
 #: queue_job / set_farm_crop again (info-delivery review L3).
-CATALOG_MAX_CHARS = 32000
+CATALOG_MAX_CHARS = 34000
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,
@@ -434,6 +437,7 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     "manager_order_remove": ("production", 4),
     "set_item_forbidden": ("needs", 2),
     "lock_door": ("threat", 2),
+    "unlock_door": ("threat", 2),
     "deconstruct_building": ("production", 4),
     "create_stockpile": ("expansion", 5),
     "create_zone": ("expansion", 5),
@@ -535,6 +539,7 @@ _BUILDING_ID_CHECKS: dict[str, list[tuple[str, str | None]]] = {
     "set_farm_crop": [("building_id", "FarmPlot")],
     "deconstruct_building": [("building_id", None)],
     "lock_door": [("building_id", "Door")],
+    "unlock_door": [("building_id", "Door")],
     "pull_lever": [("lever_id", "Trap")],
     "link_lever": [("lever_id", "Trap"), ("target_id", None)],
 }

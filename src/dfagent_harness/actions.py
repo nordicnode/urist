@@ -2970,6 +2970,75 @@ def lock_door(client: DFHackClient, building_id: int,
         reason=reason, took_ms=took_ms, detail=base)
 
 
+def unlock_door(client: DFHackClient, building_id: int,
+                timeout: float = 30.0) -> ActionResult:
+    """Unlock one built door, clearing its passage ban.
+
+    The mirror of :func:`lock_door`: one Lua call clears
+    ``door_flags.forbidden`` (the game's own "Forbid Passage"
+    bit — wiki Door page). No dwarf labor, no job, no
+    designation: the write lands the moment the Lua runs. The
+    helper refuses a non-door building and a door captured by
+    invaders before writing anything, and verifies by read-back
+    (forbidden false). Unlike the lock, the door need not read
+    closed — unlocking an open door is fine, it just becomes
+    passable. Idempotent: unlocking an already-unlocked door
+    succeeds without writing. This is the stand-down half of
+    the invasion seal (military-invasion-response): the planner
+    locks doors when a hostile closes in and unlocks the doors
+    it locked once the map is clear, so a seal never strands
+    the fort behind locked doors. It must never fire while a
+    threat is on the map — the planner only issues it when the
+    hostile count is zero.
+    """
+    started = time.monotonic()
+    if (not isinstance(building_id, int)
+            or isinstance(building_id, bool)
+            or building_id < 0):
+        raise _Fail("precondition",
+                    f"building_id must be a non-negative int, "
+                    f"got {building_id!r}")
+    out = _helper_or_fail(
+        client, "act_door_unlock.lua",
+        {"building_id": building_id},
+        timeout=timeout)
+    took_ms = round((time.monotonic() - started) * 1000)
+    after_flag = out.get("forbidden")
+    was_forbidden = out.get("was_forbidden")
+    already = bool(out.get("already", False))
+    linked = bool(out.get("operated_by_mechanisms", False))
+    pos = out.get("pos")
+    base = {"building_id": building_id,
+            "was_forbidden": was_forbidden,
+            "already": already,
+            "operated_by_mechanisms": linked, "pos": pos}
+    if after_flag is not False:
+        # The helper claimed ok but its own reported flag reads
+        # unmoved — the same lying-helper guard as lock_door:
+        # an unlock that did not happen must never report
+        # unlocked.
+        return ActionResult(
+            ok=False, action="unlock_door",
+            before={"forbidden": was_forbidden},
+            after={"forbidden": after_flag},
+            reason=(f"door bldg_{building_id} not verified: "
+                    f"helper reported forbidden {after_flag!r}"),
+            error_kind="verification", took_ms=took_ms,
+            detail=base)
+    where = (f" at [{pos[0]}, {pos[1]}, {pos[2]}]"
+             if isinstance(pos, list) and len(pos) == 3 else "")
+    link_note = ((" (lever-linked — the lever still moves it)")
+                 if linked else "")
+    reason = (f"door bldg_{building_id}{where} unlocked"
+              f"{' (already unlocked — no write needed)' if already else ''}"
+              f"{link_note}")
+    return ActionResult(
+        ok=True, action="unlock_door",
+        before={"forbidden": was_forbidden},
+        after={"forbidden": False},
+        reason=reason, took_ms=took_ms, detail=base)
+
+
 def build_furniture(client: DFHackClient, kind: str,
                     pos: tuple[int, int, int],
                     build_timeout: float = DEFAULT_BUILD_TIMEOUT,
@@ -3773,6 +3842,7 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "set_kitchen_exclusion": set_kitchen_exclusion,
     "set_item_forbidden": set_item_forbidden,
     "lock_door": lock_door,
+    "unlock_door": unlock_door,
     "build_furniture": build_furniture,
     "deconstruct_building": deconstruct_building,
     "create_stockpile": create_stockpile,

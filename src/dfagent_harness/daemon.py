@@ -48,7 +48,9 @@ from .blocked_sites import BlockedSites, PickedOutAreas
 from .death_backfill import (RefutedDeath, journal_refuted_death,
                              journal_refuted_deaths,
                              record_missing_deaths,
-                             refuting_sample_tick)
+                             refuting_sample_tick,
+                             resolve_backfill_now_tick,
+                             skipped_death_detail)
 from .events import (
     EventBus,
     EventPoller,
@@ -1412,7 +1414,10 @@ class Daemon:
         # the stale records would close the wrong season.
         # Best-effort: a failed status read defers to the first
         # planner tick, which re-checks from its full collect.
-        self._check_rewind_at_start()
+        # The returned absolute tick is the death backfill's
+        # not-future bound below (None when unreadable — the
+        # continuity last_tick is the fallback there).
+        start_tick = self._check_rewind_at_start()
         # Fortress history (LP-8): seed the season tracker from
         # the latest partial record, so a restart across a season
         # boundary still closes the ended season on the first
@@ -1439,6 +1444,7 @@ class Daemon:
         # new deaths.
         try:
             refuted: list = []
+            skipped: list = []
             # Fort attribution (2026-12-04): the start-time
             # baseline above already resolved the loaded save
             # dir (self._vg36c_save_dir); deaths the journal
@@ -1446,10 +1452,22 @@ class Daemon:
             # unreachable at start — the backfill records them
             # unattributed and the diary falls back to the year
             # filter, as before.
+            # Stale-replay guard (2026-12-04): the journal is
+            # shared across forts and its rows carry no fort
+            # identity, so the backfill records only deaths
+            # attributable to this fort (see death_backfill):
+            # not after now (the live start tick, else the
+            # previous run's last drained tick), and for a unit
+            # the Store sampled alive. The guards stay the
+            # second line of defence — this only stops the
+            # stale rows being WRITTEN.
             backfilled = record_missing_deaths(
                 self.store, self.state_dir / "events.jsonl",
                 journal=self.journal, refuted=refuted,
-                fort=self._vg36c_save_dir or "")
+                fort=self._vg36c_save_dir or "",
+                now_tick=resolve_backfill_now_tick(
+                    start_tick, resume["last_tick"]),
+                skipped=skipped)
         except Exception as exc:  # noqa: BLE001 - best-effort backfill
             self.journal.log_event(
                 "daemon_error", f"death backfill failed: {exc}")
@@ -1466,6 +1484,17 @@ class Daemon:
                     + ", ".join(
                         f"unit {r.unit_id}@{r.death_tick}"
                         for r in refuted))
+            if skipped:
+                # One summary event, never one per row: a
+                # poisoned restart skips thousands.
+                shown = ", ".join(
+                    skipped_death_detail(s) for s in skipped[:5])
+                self.journal.log_event(
+                    "deaths_skipped",
+                    f"{len(skipped)} journal death(s) skipped by "
+                    f"the backfill — not this fort's, or not yet "
+                    f"happened: {shown}"
+                    + (" ..." if len(skipped) > 5 else ""))
             # Keep the per-snapshot sweep (_record_recent_deaths)
             # from redundantly re-diagnosing these: _deaths_recorded
             # is per unit id.
@@ -3485,12 +3514,13 @@ class Daemon:
         re-seeded from the surviving records, so it never holds
         a season the fort has not reached (a stale seed would
         make the first observe close — and rewrite — the wrong
-        season). Returns the report (fort date/season, voided
-        diary dates, voided season keys), or None when the
-        status clock is missing or malformed (deferred: void
-        nothing, the next tick re-checks).
+        season). Returns the report (fort date/season, the
+        fort's ABSOLUTE tick, voided diary dates, voided season
+        keys), or None when the status clock is missing or
+        malformed (deferred: void nothing, the next tick
+        re-checks).
         """
-        from .clock import parse_clock
+        from .clock import absolute_tick, parse_clock
         from .diary import (date_str as _diary_date_str,
                             last_entry_date, void_entries_after)
         from .history import (season_key as _season_key,
@@ -3503,6 +3533,7 @@ class Daemon:
         fort_season = _season_key(year, year_tick)[1]
         report: dict[str, Any] = {
             "fort_date": fort_date, "fort_season": fort_season,
+            "absolute_tick": absolute_tick(year, year_tick),
             "voided_diary": [], "voided_seasons": []}
         try:
             last = last_entry_date(self.state_dir)
@@ -3539,7 +3570,7 @@ class Daemon:
                 f"season records {seasons}")
         return report
 
-    def _check_rewind_at_start(self) -> None:
+    def _check_rewind_at_start(self) -> Optional[int]:
         """LP-24, start-time half: read the fort's clock with one
         status-only collect and run the rewind check before the
         season tracker seeds. This is the half that covers the
@@ -3550,9 +3581,13 @@ class Daemon:
         a failed collect, or an unreadable clock only logs
         ``rewind_deferred`` and the first planner tick re-checks.
         Never raises.
+
+        Returns the fort's ABSOLUTE tick at start (the death
+        backfill's not-future bound — see ``start``), or None
+        when the clock could not be read.
         """
         if self.client is None:
-            return
+            return None
         try:
             from . import observe
             state = observe.collect(self.client,
@@ -3561,7 +3596,7 @@ class Daemon:
             self.journal.log_event(
                 "rewind_deferred",
                 f"status read failed at daemon start: {exc}")
-            return
+            return None
         try:
             report = self._check_rewind_from_status(
                 state.get("status") or {})
@@ -3569,12 +3604,15 @@ class Daemon:
             self.journal.log_event(
                 "rewind_deferred",
                 f"rewind check failed at daemon start: {exc}")
-            return
+            return None
         if report is None:
             self.journal.log_event(
                 "rewind_deferred",
                 "no valid fort clock at daemon start; "
                 "first planner tick re-checks")
+            return None
+        tick = report.get("absolute_tick")
+        return tick if type(tick) is int else None
 
     def _seed_season_tracker(self) -> None:
         """Seed the season tracker from the EARLIEST partial history

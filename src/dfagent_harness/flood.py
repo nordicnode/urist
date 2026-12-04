@@ -49,30 +49,48 @@ What the module consumes — the shapes are the observe state's own:
   rect (workshop, stockpile, furniture, zone), a tile a citizen
   stands in or next to, or a tile in a lived spatial region
   (``lived_blocks``: the block indices of the non-surface areas
-  holding buildings or citizens, from ``spatial.derive_areas`` —
-  open tiles connected to a lived room through the region's
-  flood-fill, at block granularity). A cluster that touches none
-  of those is an ISOLATED pocket (a dug pocket walled off in
-  solid rock, undug aquifer water): it is reported in
-  ``isolated_clusters`` and named in the summary and the snapshot,
-  but it is never a flood, never P1, fires no event and plans no
-  response. PROVEN live on S2 2026-12-04: 12 RAMP tiles, depth
-  5-6, at (67,124,z65) + (70,124,z65), in a dug pocket completely
+  holding buildings or citizens, from ``spatial.derive_areas``)
+  that is TILE-connected to a lived room. Block membership alone
+  is NOT connectivity, and the lived-block clause is gated on a
+  tile-level flood-fill verdict (``connectivity``): the fill
+  walks from the cluster through open (non-wall) tiles, level
+  and downhill only — unpressurized water never climbs to a
+  higher z (the S2 pocket's RAMP_TOP tiles sit directly above
+  the water with the level above dry for in-game months) — and
+  is lived only when it reaches a building tile or a citizen
+  tile.
+  PROVEN live on S2 2026-12-04: 12 RAMP tiles, depth 5-6, at
+  (67,124,z65) + (70,124,z65), in a dug pocket completely
   surrounded by solid WALL — the old rect-only test fired P1 on
   every scan for water that threatened nothing, because
-  area_0001 spans the whole map. When no lived evidence is
-  supplied at all (no state, no ``lived_blocks``) the test
-  cannot run, so the cluster is reported as a flood and the
-  result says so (``lived_evidence: False``) — an unknown is
-  never silently reported as isolated. Surface areas are
-  excluded from ``lived_blocks`` (their open tiles include the
-  great outdoors — the brook — so a surface region can never
-  make water "lived" by connectivity alone): on a fort whose
-  main region is labelled surface (region5/Udibendok 2026-12-04:
-  area_0001 holds all 12 buildings and all 15 citizens yet
-  ``lived_blocks`` is empty), corridor water is isolated until
-  it reaches a room or a dwarf — the building-touch and citizen
-  clauses carry detection there.
+  area_0001 spans the whole map; and the block-membership test
+  that replaced it fired P1 too, because pocket block 9448 sits
+  in ``lived_blocks`` (n=565, exactly area_0001's blocks): the
+  region flood-fill joins blocks by adjacency and scan.lua
+  marks a block open when ANY tile is walkable, so the sealed
+  pocket block joins the stockpile region. A cluster that
+  touches none of those is an ISOLATED pocket (a dug pocket
+  walled off in solid rock, undug aquifer water): it is reported
+  in ``isolated_clusters`` and named in the summary and the
+  snapshot, but it is never a flood, never P1, fires no event
+  and plans no response. When no lived evidence is supplied at
+  all (no state, no ``lived_blocks``) the test cannot run, so
+  the cluster is reported as a flood and the result says so
+  (``lived_evidence: False``) — an unknown is never silently
+  reported as isolated. The same fail-safe applies to the
+  connectivity verdict itself: no resolver, a resolver that
+  raises, or a verdict of None (the fill hit its visited cap)
+  all keep the cluster a flood — only an explicit False
+  (the fill exhausted without reaching a lived tile) isolates
+  it. Surface areas are excluded from ``lived_blocks`` (their
+  open tiles include the great outdoors — the brook — so a
+  surface region can never make water "lived" by connectivity
+  alone): on a fort whose main region is labelled surface
+  (region5/Udibendok 2026-12-04: area_0001 holds all 12
+  buildings and all 15 citizens yet ``lived_blocks`` is empty),
+  corridor water is isolated until it reaches a room or a
+  dwarf — the building-touch and citizen clauses carry
+  detection there.
 * normal water: a list of rects like the fort areas, each with
   an optional ``"kind"`` (``"well"``, ``"brook"``, ``"reservoir"``,
   ``"cistern"``) — water that legitimately sits inside the fort
@@ -232,6 +250,8 @@ __all__ = [
     "LIQUIDS",
     "SEVERITIES",
     "FORT_WATER_SCAN_LUA",
+    "FLOOD_CONNECTIVITY_LUA",
+    "parse_flood_connectivity",
     "parse_fort_water_scan",
     "cluster_water_tiles",
     "detect_flood",
@@ -358,6 +378,212 @@ local ok, err = pcall(function()
     water = {
       tiles = tiles,
       scan_seconds = os.clock() - t0,
+    },
+  }
+end)
+if not ok then
+  result = {ok = false, error = tostring(err)}
+end
+dfh_print(result)
+"""
+
+#: Tile-level connectivity probe (2026-12-04, the lived-block fix):
+#: flood-fill from a water cluster through open tiles and say
+#: whether the water can reach a lived room. PARAMS: ``starts``
+#: (list of [x, y, z] cluster tiles), ``rects`` (list of
+#: ``{x1, y1, x2, y2, z}`` building rects), ``citizens`` (list of
+#: [x, y, z] citizen positions), ``max_visited`` (int, the fill
+#: budget — a fill that exhausts it reports unknown, never a
+#: guess). Prints one JSON object: ``{"ok": true, "connectivity":
+#: {"connected": bool|null, "reached": "building"|"citizen"|null,
+#: "visited": n, "capped": bool}}``. ``connected`` is true when
+#: the fill reaches a building-rect tile or a tile within
+#: Chebyshev-1 of a citizen (same z — the same citizen rule the
+#: detector uses); false when the fill exhausts without reaching
+#: one (the water is sealed off from every lived room); null
+#: when the fill hit ``max_visited`` (unknown — the caller
+#: fail-safes to a flood). The fill moves LEVEL and DOWNHILL
+#: ONLY (same z, or z-1) — unpressurized water never climbs to a
+#: higher z, so the upward step is excluded deliberately: the S2
+#: pocket (12 RAMP tiles at z65, RAMP_TOP directly above each)
+#: has sat for in-game months with the level above dry (a water
+#: scan over z66 finds 0 tiles), so climbing the ramps would be
+#: a false connection. Solidity is the water scan's own: a tile
+#: is open when its tiletype shape is neither WALL nor
+#: FORTIFICATION. The downward step keeps that solidity (a
+#: downward step into a floor tile is the one place the model
+#: over-approximates — it can only err toward "flood", never
+#: toward a silent "isolated"). Only run for a cluster whose
+#: lived verdict rests on the lived-block clause alone (no
+#: building touch, no citizen near) — a sealed pocket's fill
+#: visits ~its own tiles and stops, so the common case is cheap;
+#: a corridor flood's fill stops at the first building tile it
+#: reaches.
+FLOOD_CONNECTIVITY_LUA = r"""
+-- FLOOD_CONNECTIVITY_LUA — tile-level flood connectivity (R2-14).
+-- PARAMS: starts ([x,y,z] cluster tiles), rects ({x1,y1,x2,y2,z}
+-- building rects), citizens ([x,y,z] citizen positions),
+-- max_visited (fill budget, default 100000).
+-- BFS from the starts through non-solid tiles, moving LEVEL and
+-- DOWNHILL ONLY (same z, or z-1) — unpressurized water never
+-- climbs to a higher z. The upward step is excluded deliberately:
+-- the S2 pocket (12 RAMP tiles at z65, RAMP_TOP directly above)
+-- has sat for in-game months with the level above dry (a water
+-- scan over z66 finds 0 tiles), so climbing the ramps would be
+-- a false connection. Returns connected=true on reaching a
+-- building-rect tile or a tile within Chebyshev-1 of a citizen
+-- (same z), false when the fill exhausts, null when max_visited
+-- is hit (unknown).
+local ok, err = pcall(function()
+  local starts = PARAMS.starts or {}
+  local rects = PARAMS.rects or {}
+  local citizens = PARAMS.citizens or {}
+  local max_visited = PARAMS.max_visited or 100000
+  local m = df.global.world.map
+  local x_max = m.x_count * 16
+  local y_max = m.y_count * 16
+  local z_max = m.z_count
+  -- Block lookup: map_blocks has no direct index, so build one
+  -- keyed by block coords (same iteration as the water scan).
+  local blocks = {}
+  for _, blk in ipairs(m.map_blocks) do
+    local bx = blk.map_pos.x // 16
+    local by = blk.map_pos.y // 16
+    blocks[bx + by * 1000 + blk.map_pos.z * 1000000] = blk
+  end
+  local info_cache = {}
+  local function is_solid(x, y, z)
+    if x < 0 or y < 0 or z < 0
+      or x >= x_max or y >= y_max or z >= z_max then
+      return true
+    end
+    local blk = blocks[(x // 16) + (y // 16) * 1000 + z * 1000000]
+    if blk == nil then return true end
+    local tt = blk.tiletype[x % 16][y % 16]
+    local info = info_cache[tt]
+    if info == nil then
+      local attrs = df.tiletype.attrs[tt]
+      local shape = tostring(df.tiletype_shape[attrs.shape])
+      info = (shape == 'WALL' or shape == 'FORTIFICATION')
+      info_cache[tt] = info
+    end
+    return info
+  end
+  -- Target tiles: every building-rect tile is a target by rect
+  -- membership (checked per visited tile — rects are few);
+  -- citizens contribute their tile + the 8 same-z neighbours
+  -- (the detector's Chebyshev-1 citizen rule) as a key set.
+  local near_citizen = {}
+  for _, c in ipairs(citizens) do
+    local cx, cy, cz = c[1], c[2], c[3]
+    for dx = -1, 1 do
+      for dy = -1, 1 do
+        near_citizen[(cx + dx) + (cy + dy) * 256
+                     + cz * 65536] = true
+      end
+    end
+  end
+  -- Target blocks: the blocks overlapped by any building rect,
+  -- clamped to the map. A visited tile is tested against the
+  -- rects only when its block is a target block (one lookup
+  -- instead of a rect loop per tile — the fill roams mostly
+  -- non-target blocks).
+  local target_blocks = {}
+  for _, r in ipairs(rects) do
+    if r.z >= 0 and r.z < z_max then
+      for bx = math.max(r.x1 // 16, 0),
+               math.min(r.x2 // 16, m.x_count - 1) do
+        for by = math.max(r.y1 // 16, 0),
+                 math.min(r.y2 // 16, m.y_count - 1) do
+          target_blocks[bx + by * 1000 + r.z * 1000000] = true
+        end
+      end
+    end
+  end
+  local function is_target(x, y, z)
+    if near_citizen[x + y * 256 + z * 65536] then
+      return 'citizen'
+    end
+    if not target_blocks[(x // 16) + (y // 16) * 1000
+                         + z * 1000000] then
+      return nil
+    end
+    for _, r in ipairs(rects) do
+      if z == r.z and x >= r.x1 and x <= r.x2
+        and y >= r.y1 and y <= r.y2 then
+        return 'building'
+      end
+    end
+    return nil
+  end
+  -- Queue of packed tile keys (x + y*256 + z*65536, all coords
+  -- non-negative — try_enqueue bounds-checks first): no table
+  -- allocation per queued tile, so a big fill stays fast.
+  local visited = {}
+  local queue = {}
+  local head = 1
+  local tail = 0
+  local function try_enqueue(x, y, z)
+    if x < 0 or y < 0 or z < 0
+      or x >= x_max or y >= y_max or z >= z_max then
+      return
+    end
+    local key = x + y * 256 + z * 65536
+    if not visited[key] and not is_solid(x, y, z) then
+      visited[key] = true
+      tail = tail + 1
+      queue[tail] = key
+    end
+  end
+  for _, s in ipairs(starts) do
+    local key = s[1] + s[2] * 256 + s[3] * 65536
+    if not visited[key] then
+      visited[key] = true
+      tail = tail + 1
+      queue[tail] = key
+    end
+  end
+  local reached = nil
+  local capped = false
+  local count = 0
+  while head <= tail do
+    local key = queue[head]
+    head = head + 1
+    count = count + 1
+    if count > max_visited then
+      capped = true
+      break
+    end
+    local x = key % 256
+    local y = (key // 256) % 256
+    local z = key // 65536
+    local hit = is_target(x, y, z)
+    if hit ~= nil then
+      reached = hit
+      break
+    end
+    -- Level + downhill only: water never climbs (see header).
+    try_enqueue(x + 1, y, z)
+    try_enqueue(x - 1, y, z)
+    try_enqueue(x, y + 1, z)
+    try_enqueue(x, y - 1, z)
+    try_enqueue(x, y, z - 1)
+  end
+  local connected = nil
+  if capped then
+    connected = nil
+  elseif reached ~= nil then
+    connected = true
+  else
+    connected = false
+  end
+  result = {
+    ok = true,
+    connectivity = {
+      connected = connected,
+      reached = reached,
+      visited = count,
+      capped = capped,
     },
   }
 end)
@@ -539,6 +765,72 @@ def parse_fort_water_scan(raw: Any) -> list[dict[str, Any]]:
     water = _require_mapping(m.get("water"), "fort water scan water")
     tiles = _require_list(water.get("tiles"), "fort water scan tiles")
     return [_water_tile(t, "fort water scan tile") for t in tiles]
+
+
+def parse_flood_connectivity(raw: Any) -> dict[str, Any]:
+    """Parse the ``FLOOD_CONNECTIVITY_LUA`` output into a verdict.
+
+    Returns ``{"connected": bool|None, "reached":
+    "building"|"citizen"|None, "visited": int, "capped": bool}``
+    (``connected`` None means the fill hit its budget — unknown,
+    never a guess). Malformed input raises ValueError. A probe
+    that reports ``ok: False`` raises ValueError with the Lua
+    error — a failed probe is a collect error, never a silent
+    "not connected" (which would wrongly isolate a flood).
+    """
+    m = _require_mapping(raw, "flood connectivity probe")
+    if not m.get("ok", False):
+        raise ValueError("flood connectivity probe failed: "
+                         f"{m.get('error', 'unknown error')!r}")
+    conn = _require_mapping(m.get("connectivity"),
+                            "flood connectivity result")
+    connected = conn.get("connected")
+    if connected is not None and not isinstance(connected, bool):
+        raise ValueError(
+            "flood connectivity connected must be a bool or null, "
+            f"got {connected!r}")
+    reached = conn.get("reached")
+    if reached is not None and reached not in ("building",
+                                               "citizen"):
+        raise ValueError(
+            "flood connectivity reached must be 'building', "
+            f"'citizen' or null, got {reached!r}")
+    if "visited" not in conn:
+        raise ValueError(
+            "flood connectivity result must have visited, got "
+            f"{conn!r}")
+    visited = _require_int(conn["visited"],
+                           "flood connectivity visited", 0)
+    capped = conn.get("capped")
+    if not isinstance(capped, bool):
+        raise ValueError(
+            "flood connectivity capped must be a bool, got "
+            f"{capped!r}")
+    return {"connected": connected, "reached": reached,
+            "visited": visited, "capped": capped}
+
+
+def _resolve_connectivity(resolver: Any,
+                          cluster: dict[str, Any]
+                          ) -> Optional[bool]:
+    """Ask the connectivity resolver for one cluster's verdict.
+
+    Returns True (tile-connected to a lived room), False (the
+    fill exhausted without reaching one), or None (unknown).
+    A resolver that raises is unknown, never isolated — a probe
+    failure must not downgrade a flood. A resolver that returns
+    anything other than True / False / None is a programming
+    error and raises ValueError loudly.
+    """
+    try:
+        verdict = resolver(cluster)
+    except Exception:  # noqa: BLE001 - probe failure is unknown
+        return None
+    if verdict is None or isinstance(verdict, bool):
+        return verdict
+    raise ValueError(
+        "connectivity resolver must return True, False or None, "
+        f"got {verdict!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -740,7 +1032,8 @@ def detect_flood(water_tiles: Any, *,
                  tick: Any = None,
                  rising: bool = False,
                  lived_blocks: Any = None,
-                 map_blocks: Any = None) -> dict[str, Any]:
+                 map_blocks: Any = None,
+                 connectivity: Any = None) -> dict[str, Any]:
     """Detect a flood: scanned water that touches a lived room.
 
     ``water_tiles`` is the scan output (see ``parse_fort_water_scan``);
@@ -761,19 +1054,33 @@ def detect_flood(water_tiles: Any, *,
     list of spatial block indices of the lived regions (non-surface
     areas holding buildings or citizens, from
     ``spatial.derive_areas``); ``map_blocks`` is its ``(x_blocks,
-    y_blocks)`` — a cluster tile in a lived block is connected
-    through open tiles to a lived room. ``lived_blocks`` without
-    ``map_blocks`` raises ValueError.
+    y_blocks)`` — a cluster tile in a lived block is a CANDIDATE
+    for the connectivity clause, not proof of it (the S2 pocket
+    sits in lived block 9448 while sealed off by WALL).
+    ``lived_blocks`` without ``map_blocks`` raises ValueError.
+    ``connectivity`` is the optional tile-level verdict for that
+    candidate: a callable taking a candidate cluster (the
+    ``cluster_water_tiles`` shape, tiles already filtered of
+    normal water) and returning True (tile-connected to a lived
+    room), False (the fill exhausted without reaching one), or
+    None (unknown — the fill hit its budget or the probe failed).
+    It is consulted ONLY for a cluster whose lived verdict rests
+    on the lived-block clause alone (no building touch, no
+    citizen near). No resolver, a resolver that raises, or a
+    None verdict all keep the cluster a flood — only an explicit
+    False isolates it. A resolver returning anything else raises
+    ValueError.
 
     A cluster counts as a flood only when it touches a lived
     room (the lived-room test in the module docstring): a tile
     inside a building rect, a tile a citizen stands in or next
-    to, or a tile in a lived block. A cluster that touches none
-    of those is ISOLATED: it lands in ``isolated_clusters`` (same
-    shape as ``clusters``) and is named in the summary, but it is
-    not a flood — ``flood`` is False, severity is ``"none"``, no
-    event fires, no response is planned. When no lived evidence
-    is supplied at all (no ``state``, no ``lived_blocks``) the
+    to, or a tile in a lived block whose tile-level fill reaches
+    a lived room. A cluster that touches none of those is
+    ISOLATED: it lands in ``isolated_clusters`` (same shape as
+    ``clusters``) and is named in the summary, but it is not a
+    flood — ``flood`` is False, severity is ``"none"``, no event
+    fires, no response is planned. When no lived evidence is
+    supplied at all (no ``state``, no ``lived_blocks``) the
     test cannot run: the cluster is reported as a flood and
     ``lived_evidence`` is False, so the caller can see the test
     did not run.
@@ -850,11 +1157,19 @@ def detect_flood(water_tiles: Any, *,
     # The lived-room test (see the module docstring): a cluster
     # is a flood only when it touches a lived room — a building
     # rect, a citizen in or next to the water, or a lived spatial
-    # block (open tiles connected to a lived room). Without any
-    # lived evidence (no state, no lived_blocks) the test cannot
-    # run: the cluster stays a flood, and the result says the
+    # block whose tile-level fill reaches a lived room. Block
+    # membership alone is not connectivity (S2 2026-12-04: the
+    # sealed pocket sits in lived block 9448), so the block
+    # clause is gated on the connectivity verdict — and only an
+    # explicit False isolates the cluster. Without any lived
+    # evidence (no state, no lived_blocks) the test cannot run:
+    # the cluster stays a flood, and the result says the
     # evidence was missing.
     lived_set, dims = _lived_blocks_arg(lived_blocks, map_blocks)
+    if connectivity is not None and not callable(connectivity):
+        raise ValueError(
+            f"connectivity must be a callable or None, got "
+            f"{type(connectivity).__name__}")
     building_rects: list[dict[str, int]] = []
     citizen_pos: list[tuple[int, int, int]] = []
     if state is not None:
@@ -885,6 +1200,10 @@ def detect_flood(water_tiles: Any, *,
                           ) -> Optional[bool]:
         if not lived_evidence:
             return None
+        # The connectivity verdict is per cluster, asked at most
+        # once — only when a tile lands in a lived block without
+        # a building or citizen anchor having fired first.
+        block_verdict: list[Optional[bool]] = []
         for t in cluster["tiles"]:
             if _tile_in_rects(t["x"], t["y"], t["z"],
                               building_rects) is not None:
@@ -896,7 +1215,22 @@ def detect_flood(water_tiles: Any, *,
             if lived_set is not None and dims is not None \
                     and _block_index(t["x"], t["y"], t["z"],
                                      dims[0], dims[1]) in lived_set:
-                return True
+                if connectivity is None:
+                    # No verdict available: keep the old
+                    # fail-safe — block membership counts.
+                    return True
+                if not block_verdict:
+                    block_verdict.append(
+                        _resolve_connectivity(connectivity,
+                                              cluster))
+                if block_verdict[0] is not False:
+                    # True, or None (unknown — probe failed or
+                    # capped): fail-safe, the cluster is a flood.
+                    return True
+                # False: this tile is sealed off — but a later
+                # tile may still touch a building or a citizen,
+                # so keep checking instead of returning False.
+                continue
         return False
 
     lived_clusters: list[dict[str, Any]] = []

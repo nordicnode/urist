@@ -1742,6 +1742,17 @@ class Daemon:
         # flood_watch (same once-per-signature rule as the flood
         # clusters above — a persisting pocket journals once).
         self._flood_known_isolated: set[tuple[Any, ...]] = set()
+        # Tile-level connectivity verdicts, cached per scan: the
+        # detector calls the resolver at most once per
+        # lived-block-only cluster, but _detect_flood runs every
+        # tick on the cached scan — without this cache the probe
+        # would re-run every tick. Keyed by cluster signature;
+        # _flood_connectivity_scan is the scan list the cache
+        # belongs to (a new scan object clears it).
+        self._flood_connectivity_cache: dict[
+            tuple[Any, ...], Optional[bool]] = {}
+        self._flood_connectivity_scan: Optional[
+            list[dict[str, Any]]] = None
         self._flood_scan_due: bool = False
         self._flood_no_areas_journaled: bool = False
         self._flood_bbox_refused: set[tuple[int, ...]] = set()
@@ -8675,6 +8686,80 @@ class Daemon:
             blocks.add(v)
         return blocks, (xb, yb)
 
+    def _connectivity_for(
+            self, cluster: dict[str, Any],
+            rects: list[dict[str, int]],
+            citizens: list[tuple[int, int, int]]
+            ) -> Optional[bool]:
+        """Tile-level connectivity verdict for one cluster (the
+        ``connectivity`` resolver the detector calls, 2026-12-04).
+
+        Runs the FLOOD_CONNECTIVITY_LUA probe once per cluster
+        per scan (cached by cluster signature — _detect_flood
+        runs every tick on the cached scan) and returns True
+        (the fill reached a building tile or a citizen tile),
+        False (the fill exhausted — sealed off), or None
+        (unknown: no signature, no client, probe failure, or a
+        capped fill — the detector fail-safes None to a flood).
+        Best-effort: a probe failure journals once per cluster
+        per scan and never kills the tick.
+        """
+        if not isinstance(cluster, dict):
+            return None
+        sig = _flood_cluster_signature(cluster)
+        if sig is None:
+            return None
+        if self._flood_connectivity_scan \
+                is not self._flood_scan:
+            self._flood_connectivity_cache = {}
+            self._flood_connectivity_scan = self._flood_scan
+        if sig in self._flood_connectivity_cache:
+            return self._flood_connectivity_cache[sig]
+        verdict: Optional[bool] = None
+        starts: list[list[int]] = []
+        for t in cluster.get("tiles") or []:
+            if not isinstance(t, dict):
+                continue
+            x = _flood_int(t.get("x"))
+            y = _flood_int(t.get("y"))
+            z = _flood_int(t.get("z"))
+            if x is None or y is None or z is None:
+                continue
+            starts.append([x, y, z])
+        if not starts or self.client is None:
+            self._flood_connectivity_cache[sig] = None
+            return None
+        try:
+            from . import observe
+            from .read_safety import ReadRefused, paused_read
+            with self.lock:
+                out = paused_read(
+                    self.client,
+                    lambda: observe.run_flood_connectivity(
+                        self.client, starts, rects,
+                        [list(c) for c in citizens]))
+        except ReadRefused as exc:
+            self.journal.log_event(
+                "flood_scan_failed",
+                f"connectivity probe refused: {exc}")
+            out = None
+        except Exception as exc:  # noqa: BLE001 - probe is advisory
+            self.journal.log_event(
+                "flood_scan_failed",
+                f"connectivity probe failed: {exc}")
+            out = None
+        if isinstance(out, dict) and out.get("ok"):
+            connected = out.get("connected")
+            verdict = connected if isinstance(connected, bool) \
+                else None
+        elif isinstance(out, dict):
+            self.journal.log_event(
+                "flood_scan_failed",
+                f"connectivity probe failed: "
+                f"{out.get('error', 'unknown error')}")
+        self._flood_connectivity_cache[sig] = verdict
+        return verdict
+
     def _run_water_scan(self, state: dict[str, Any],
                         bbox: tuple[int, ...]
                         ) -> Optional[list[dict[str, Any]]]:
@@ -8827,11 +8912,34 @@ class Daemon:
         try:
             lived_blocks, map_blocks = \
                 self._spatial_lived_blocks()
+            # The connectivity resolver: the tile-level verdict
+            # the lived-block clause is gated on (2026-12-04).
+            # Building rects + citizen positions are the probe's
+            # targets; the daemon passes them once per detection
+            # and the resolver caches one verdict per cluster per
+            # scan, so a persisting pocket costs one probe per
+            # scan, never one per tick.
+            probe_rects = _building_rects(state)
+            probe_citizens: list[tuple[int, int, int]] = []
+            for citizen in (state.get("units") or {}).get(
+                    "citizens") or []:
+                if not isinstance(citizen, dict):
+                    continue
+                pos = citizen.get("pos")
+                if (isinstance(pos, (list, tuple))
+                        and len(pos) == 3):
+                    xyz = [_flood_int(v) for v in pos]
+                    if all(v is not None for v in xyz):
+                        probe_citizens.append(
+                            (xyz[0], xyz[1], xyz[2]))  # type: ignore[misc]
             detection = detect_flood(
                 self._flood_scan, fort_areas=rects,
                 normal_water=normal, state=state, tick=game_tick,
                 rising=rising, lived_blocks=lived_blocks,
-                map_blocks=map_blocks)
+                map_blocks=map_blocks,
+                connectivity=lambda cluster: (
+                    self._connectivity_for(
+                        cluster, probe_rects, probe_citizens)))
         except ValueError as exc:
             self.journal.log_event(
                 "flood_error", f"detect_flood failed: {exc}")

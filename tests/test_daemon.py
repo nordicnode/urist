@@ -7718,7 +7718,10 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
             self.assertIn("newest age 0 ticks",
                           guard_rows[0]["detail"])
             self.assertIn("clock 333/38539", guard_rows[0]["detail"])
-            self.assertEqual(guard_rows[0]["tick"], 38539)
+            # The journal tick column is the ABSOLUTE tick, not the
+            # within-year tick (gate fix-up, 2026-12-04).
+            self.assertEqual(guard_rows[0]["tick"],
+                             absolute_tick(333, 38539))
             self._close(daemon)
 
     # The live 2026-12-04 tick-218906 shape (journal
@@ -7791,7 +7794,10 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
             self.assertIn("newest age 6 ticks",
                           guard_rows[0]["detail"])
             self.assertIn("clock 334/218906", guard_rows[0]["detail"])
-            self.assertEqual(guard_rows[0]["tick"], 218906)
+            # The journal tick column is the ABSOLUTE tick, not the
+            # within-year tick (gate fix-up, 2026-12-04).
+            self.assertEqual(guard_rows[0]["tick"],
+                             absolute_tick(334, 218906))
             self._close(daemon)
 
     def test_fresh_announcement_unresolved_still_fails_loudly(self):
@@ -7871,7 +7877,10 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
             self.assertIn("newest age 251 ticks",
                           guard_rows[0]["detail"])
             self.assertIn("clock 333/38790", guard_rows[0]["detail"])
-            self.assertEqual(guard_rows[0]["tick"], 38790)
+            # The journal tick column is the ABSOLUTE tick, not the
+            # within-year tick (gate fix-up, 2026-12-04).
+            self.assertEqual(guard_rows[0]["tick"],
+                             absolute_tick(333, 38790))
             self._close(daemon)
 
     def test_stale_reports_recovered_with_real_set_paused(self):

@@ -538,12 +538,16 @@ class TestAppointNoble(unittest.TestCase):
     actually opened before sending navigation keys; (2) after the
     position Return, probe that the chooser opened — on an
     occupied seat Return views the holder (focus 'unit') instead,
-    and the call refuses before any chooser key goes out; (3)
-    navigate the chooser closed-loop: read the game's own
-    selection (``_chooser_selected_unit``) after every Down and
-    stop on the target, never trusting a count; (4) after the
-    chooser Return, probe before the trailing Escape and skip it
-    when already on the map view.
+    and the call replaces via 'r' (Escape back to the list, 'r'
+    to open the chooser, probing after each key) rather than
+    keying blind; any other unexpected focus still refuses
+    before any chooser key goes out; (3) navigate the chooser
+    closed-loop: read the game's own selection
+    (``_chooser_selected_unit``) after every Down and stop on the
+    target, never trusting a count; (4) after the chooser
+    Return, probe before the trailing Escape and skip it when
+    already on the map view. The replace read-back verifies the
+    new holder is in the seat and the old holder is out of it.
 
     The fakes are the existing ui-module seams (the same ones
     TestDialogKeys / TestDfWindowId patch): df_window_id,
@@ -560,7 +564,7 @@ class TestAppointNoble(unittest.TestCase):
     """
 
     def _run(self, foci, selections=None, citizens=None, target=7,
-             position="manager"):
+             position="manager", nobles=None):
         import unittest.mock as mock
 
         keys_sent = []
@@ -591,8 +595,9 @@ class TestAppointNoble(unittest.TestCase):
         if citizens is None:
             citizens = [{"id": 7, "name": "Minkot Seshrakust",
                          "profession": "Miner"}]
-        nobles = {"ok": True, "nobles": {"MANAGE_PRODUCTION": {
-            "1": {"unit_id": 7, "name": "Minkot Seshrakust"}}}}
+        if nobles is None:
+            nobles = {"ok": True, "nobles": {"MANAGE_PRODUCTION": {
+                "1": {"unit_id": 7, "name": "Minkot Seshrakust"}}}}
         nobles_mock = mock.Mock(return_value=nobles)
         patches = [
             mock.patch("dfagent_harness.ui.df_window_id",
@@ -752,20 +757,94 @@ class TestAppointNoble(unittest.TestCase):
         self.assertEqual(sel_reads, 1)
         nobles_mock.assert_called_once()
 
-    def test_occupied_seat_refuses_before_chooser_keys(self):
+    def test_occupied_seat_replaces_via_r(self):
         # On an occupied seat Return views the holder (focus
-        # 'unit') instead of opening the chooser. No Down may go
-        # out — Downs there would navigate the unit view.
+        # 'unit') instead of opening the chooser. The call now
+        # replaces: Escape back to the nobles list, 'r' to open
+        # the chooser, then the same closed-loop navigation. The
+        # chooser opens on Leave Vacant (None), so 1 Down reaches
+        # the single adult citizen — the live-observed 'r'
+        # behaviour (2026-12-04). The read-back shows the new
+        # holder in the seat and nobody else.
         out, flat, probes, sel_reads, nobles_mock = self._run(
-            ["dwarfmode/Default", "layer_noblelist/List", "unit"],
+            ["dwarfmode/Default", "layer_noblelist/List", "unit",
+             "layer_noblelist/List", "layer_noblelist/Appoint",
+             "layer_noblelist/List", "dwarfmode/Default"])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["appointed"]["unit_id"], 7)
+        self.assertIn("replaced previous holder", out["reason"])
+        self.assertEqual(
+            flat, ["n", "Down", "Down", "Down", "Down", "Return",
+                   "Escape", "r", "Down", "Return", "Escape"])
+        self.assertEqual(probes, 7)
+        self.assertEqual(sel_reads, 2)
+        nobles_mock.assert_called_once()
+
+    def test_replace_chooser_never_opens_refuses(self):
+        # The 'r' after the holder-view Escape must actually open
+        # the chooser: if the focus stays on the list, no chooser
+        # key may go out.
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List", "unit",
+             "layer_noblelist/List", "layer_noblelist/List"],
             selections=[])
         self.assertFalse(out["ok"])
-        self.assertIn("already held", out["reason"])
+        self.assertIn("did not open the replace chooser", out["reason"])
+        self.assertEqual(
+            flat, ["n", "Down", "Down", "Down", "Down", "Return",
+                   "Escape", "r"])
+        self.assertEqual(probes, 5)
+        self.assertEqual(sel_reads, 0)
+        nobles_mock.assert_not_called()
+
+    def test_escape_from_holder_view_lands_elsewhere_refuses(self):
+        # The Escape from the holder view must land back on the
+        # nobles list — 'r' anywhere else would key blind.
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List", "unit",
+             "textviewer"],
+            selections=[])
+        self.assertFalse(out["ok"])
+        self.assertIn("did not return to the nobles list", out["reason"])
+        self.assertNotIn("r", flat)
+        self.assertEqual(
+            flat, ["n", "Down", "Down", "Down", "Down", "Return",
+                   "Escape"])
+        self.assertEqual(probes, 4)
+        self.assertEqual(sel_reads, 0)
+        nobles_mock.assert_not_called()
+
+    def test_unexpected_focus_after_position_return_refuses(self):
+        # Any focus that is neither the chooser nor the holder
+        # view still refuses before any chooser key goes out.
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List", "textviewer"],
+            selections=[])
+        self.assertFalse(out["ok"])
+        self.assertIn("did not open the chooser", out["reason"])
         self.assertEqual(
             flat, ["n", "Down", "Down", "Down", "Down", "Return"])
         self.assertEqual(probes, 3)
         self.assertEqual(sel_reads, 0)
         nobles_mock.assert_not_called()
+
+    def test_replace_readback_with_old_holder_still_seated_refuses(self):
+        # The replacement keys went out, but the read-back still
+        # lists the old holder in the seat alongside the new one
+        # — the replacement did not displace cleanly, so the call
+        # fails rather than reporting success.
+        nobles = {"ok": True, "nobles": {"MANAGE_PRODUCTION": {
+            "1": {"unit_id": 7, "name": "Minkot Seshrakust"},
+            "2": {"unit_id": 8, "name": "Second Dwarf"}}}}
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List", "unit",
+             "layer_noblelist/List", "layer_noblelist/Appoint",
+             "layer_noblelist/List", "dwarfmode/Default"],
+            nobles=nobles)
+        self.assertFalse(out["ok"])
+        self.assertIn("still in the manager seat", out["reason"])
+        self.assertEqual(probes, 7)
+        nobles_mock.assert_called_once()
 
     def test_selection_read_failure_refuses(self):
         # A dead selection read is a refusal, never a guess: the

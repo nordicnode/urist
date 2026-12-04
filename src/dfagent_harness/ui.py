@@ -535,6 +535,16 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
     (``dfhack.gui.getSelectedUnit``) after every Down, and the
     loop stops on the target — no ordering is assumed.
 
+    On an occupied seat Return views the holder (focus 'unit')
+    instead of opening the chooser: the call then replaces via
+    'r' — Escape back to the nobles list, 'r' to open the
+    chooser, then the same closed-loop navigation (verified live
+    2026-12-04: Escape from the holder view lands on
+    layer_noblelist/List with the cursor still on the position;
+    'r' opens layer_noblelist/Appoint on Leave Vacant, on both
+    occupied and vacant seats). The read-back verifies the new
+    holder is in the seat and the old holder is out of it.
+
     Returns ``{"ok": bool, "reason": str, "appointed": {...}|None}``.
     """
     pos_key = {"manager": "MANAGE_PRODUCTION",
@@ -605,7 +615,8 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
         # out: on an occupied seat Return views the holder (focus
         # 'unit') instead of opening the chooser, and Downs sent
         # there would navigate the unit view, not the candidate
-        # list. Same VG-57 rule as above: probe, refuse, retry.
+        # list — that focus is the replace branch below, not a
+        # refusal. Same VG-57 rule as above: probe, refuse, retry.
         try:
             choosing = get_focus(client, timeout=timeout).get("focus")
         except Exception as exc:  # noqa: BLE001 - probe failed
@@ -613,12 +624,52 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
                     "reason": f"chooser focus probe failed after "
                               f"position Return: {exc}",
                     "appointed": None}
-        if choosing != "layer_noblelist/Appoint":
+        replaced = False
+        if choosing == "unit":
+            # Occupied seat: Return viewed the holder. Replace via
+            # 'r': Escape returns to the nobles list with the
+            # cursor still on the position, and 'r' opens the
+            # chooser on Leave Vacant (verified live 2026-12-04 —
+            # see the docstring). Probe after each key: the
+            # Escape must land on the list and 'r' must open the
+            # chooser, or refuse rather than keying blind.
+            replaced = True
+            _keys(wid, display, "Escape")
+            time.sleep(0.5)
+            try:
+                back = get_focus(client, timeout=timeout).get("focus")
+            except Exception as exc:  # noqa: BLE001 - probe failed
+                return {"ok": False,
+                        "reason": f"focus probe failed after Escape "
+                                  f"from holder view: {exc}",
+                        "appointed": None}
+            if back != "layer_noblelist/List":
+                return {"ok": False,
+                        "reason": f"Escape from holder view did not "
+                                  f"return to the nobles list (focus "
+                                  f"{back!r}) — refusing to send 'r' "
+                                  f"blind",
+                        "appointed": None}
+            _keys(wid, display, "r")
+            time.sleep(0.8)
+            try:
+                choosing = get_focus(client, timeout=timeout).get("focus")
+            except Exception as exc:  # noqa: BLE001 - probe failed
+                return {"ok": False,
+                        "reason": f"chooser focus probe failed after "
+                                  f"'r': {exc}",
+                        "appointed": None}
+            if choosing != "layer_noblelist/Appoint":
+                return {"ok": False,
+                        "reason": f"'r' did not open the replace "
+                                  f"chooser (focus {choosing!r}) — "
+                                  f"refusing to send navigation keys",
+                        "appointed": None}
+        elif choosing != "layer_noblelist/Appoint":
             return {"ok": False,
                     "reason": f"position Return did not open the "
-                              f"chooser (focus {choosing!r}) — the "
-                              f"seat is likely already held (Enter "
-                              f"views the holder; replace needs 'r')",
+                              f"chooser (focus {choosing!r}) — "
+                              f"refusing to send navigation keys",
                     "appointed": None}
         # Closed-loop chooser navigation (see the docstring): read
         # the game's own selection after every Down and stop on
@@ -726,9 +777,22 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
                               f"(read-back: "
                               f"{(probe.get('nobles') or {}).get(pos_key)})",
                     "appointed": None}
-        return {"ok": True,
-                "reason": f"{target.get('name')} appointed {position}",
-                "appointed": got}
+        if replaced:
+            # A seat holds one dwarf: the read-back must show the
+            # new holder in the seat AND the old holder out of it.
+            others = [a for a in entries
+                      if a.get("unit_id") != unit_id]
+            if others:
+                return {"ok": False,
+                        "reason": f"replacement landed for "
+                                  f"{target.get('name')} but the old "
+                                  f"holder is still in the {position} "
+                                  f"seat (read-back: {others})",
+                        "appointed": None}
+        reason = f"{target.get('name')} appointed {position}"
+        if replaced:
+            reason += " (replaced previous holder)"
+        return {"ok": True, "reason": reason, "appointed": got}
     # Positions without a responsibility mapping (e.g. militia
     # commander) are verified by the screen only — report the probe.
     return {"ok": True,

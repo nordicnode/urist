@@ -63,7 +63,7 @@ from dfhack_rpc import DFHackClient, DFHackError, TransportError
 from dfhack_rpc.proto import CoreProtocol_pb2 as core
 from dfhack_rpc.proto import RemoteFortressReader_pb2 as rfr
 
-from . import observe
+from . import farm_plan, observe
 
 __all__ = [
     "ActionResult",
@@ -194,6 +194,16 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
     "loom": {"type": "Workshop", "subtype": "Loom",
              "width": 3, "height": 3, "material": "BOULDER",
              "materials": ["BOULDER", "WOOD"]},
+    # r2-21 (farming Phase 1): the farmer's workshop is the
+    # industrial-crop gate (pig tail thread, sweet pod syrup,
+    # quarry bush leaves) — the season plan only plants those
+    # crops when this workshop exists, so the fort needs a build
+    # route for it. Stone or wood, like the still (same class of
+    # food workshop); the build itself is proven live on the
+    # r2-21 scratch fort.
+    "farmers": {"type": "Workshop", "subtype": "Farmers",
+                "width": 3, "height": 3, "material": "BOULDER",
+                "materials": ["BOULDER", "WOOD"]},
     "glassfurnace": {"type": "Furnace", "subtype": "GlassFurnace",
                      "width": 3, "height": 3, "material": "BOULDER",
                      "materials": ["BOULDER", "WOOD"]},
@@ -3023,20 +3033,31 @@ def set_farm_crop(client: DFHackClient, building_id: int, plant: str,
       2. the crop is a known plant raw;
       3. the crop grows in the season (plump helmets: any season;
          cave wheat: summer/autumn only);
-      4. the plot is all-light for an above-ground crop, all-dark
+      4. the crop can ripen in the days left: a 42-day crop with
+         fewer than 42 days left in the season is refused, with
+         the days named (FARMING_PLAN.md section 2.1 — the game
+         shows such crops in red; the harness does the arithmetic
+         itself from the live clock). A crop set for a season
+         other than the current one has the whole 84 days ahead
+         of it, so the check only bites on the current season;
+      5. the plot is all-light for an above-ground crop, all-dark
          for a subterranean crop — a mixed plot never fully plants
          (wiki "Farming") and an underground plot exposed to
          sunlight never grows underground plants again;
-      5. for above-ground crops, every tile's biome is one the crop
+      6. for above-ground crops, every tile's biome is one the crop
          grows in (tile biome from the map-block designation,
          matched against the raw's BIOME_* flags — verified live:
          tile biome 4 = SWAMP_TEMPERATE_SALTWATER, rope reed
          carries BIOME_SWAMP_TEMPERATE_SALTWATER). Subterranean
          crops skip this: their biome is the underground, not the
          tile's surface biome;
-      6. seeds on hand (have/need: 1 seed per tile; a partial
+      7. seeds on hand (have/need: 1 seed per tile; a partial
          count plants that many tiles and says so — it does not
          refuse, planting 5 of 9 tiles is still progress).
+
+    The clock read is fail-closed: when the live clock cannot be
+    read the crop is refused (transport) instead of planted on a
+    guess about the days left.
 
     The write is verified by read-back (plant_id[season] must equal
     the crop's index). Planting itself is verified by the caller:
@@ -3080,6 +3101,37 @@ def set_farm_crop(client: DFHackClient, building_id: int, plant: str,
             "precondition",
             f"{plant} does not grow in {season_name} (grows in "
             f"{', '.join(s.lower() for s in seasons) or 'no season'})")
+    # Days left (FARMING_PLAN.md section 2.1): the crop must ripen
+    # before the season ends. Read the live clock — never guess.
+    # _read_section returns the section flat (year_tick at top
+    # level, as observe.collect does); the nested shape is only a
+    # defensive fallback, never the shape to rely on.
+    status = _read_section(client, "status", timeout=timeout)
+    year_tick = status.get("year_tick")
+    if year_tick is None and isinstance(status.get("status"), dict):
+        year_tick = status["status"].get("year_tick")
+    days_left = farm_plan.days_left_for_season(year_tick, season)
+    if days_left is None:
+        raise _Fail(
+            "transport",
+            "cannot read the game clock (year_tick "
+            f"{year_tick!r}) — refusing to set {plant} without "
+            "the days-left check")
+    need_days = farm_plan.days_to_grow(crop.get("growdur"))
+    if need_days is None:
+        raise _Fail(
+            "transport",
+            f"{plant} has no readable growdur "
+            f"({crop.get('growdur')!r}) — refusing to set it "
+            "without the days-left check")
+    if need_days > days_left:
+        raise _Fail(
+            "precondition",
+            f"{plant} needs {need_days} days to ripen but only "
+            f"{days_left} days are left in {season_name} "
+            f"(season {season}) — plant a crop that ripens in "
+            f"{days_left} days, or leave the plot fallow until "
+            f"{farm_plan.SEASON_NAMES[(season + 1) % 4]}")
     x1, y1, z = plot["x1"], plot["y1"], plot["z"]
     width = plot["x2"] - x1 + 1
     height = plot["y2"] - y1 + 1

@@ -33,8 +33,9 @@ is a failure the harness must **prevent**, not just report (Mikey,
 - Fertilizer is potash, floor(plot_size/4)+1 per plot (verified
   live: a 3x3 plot has max_fertilization 3). Not yet implemented.
 - Plump helmets are the beginning cave crop (any season, quick).
-  Strawberries are the outdoor field crop; rope reed and longland
-  grass grow on swampy ground.
+  Rope reed and longland grass grow on swampy ground.
+  (Strawberry has no plant raw in DF 0.47.05 — verified live
+  2026-12-04 — so it is not a crop the fort can plant.)
 
 ## What the harness verifies before planting
 
@@ -50,9 +51,15 @@ cause and the fix:
    units of 100 ticks (300 = 25 days).
 3. The crop grows in the season (plump helmets: any season; cave
    wheat: summer/autumn only).
-4. Light: all-light for an above-ground crop (depth 0–0), all-dark
+4. The crop can ripen in the days left: a 42-day crop with fewer
+   than 42 days left in the season is refused, with the days named
+   (FARMING_PLAN.md Phase 1, 2026-12-04 — the game shows such crops
+   in red; the harness does the arithmetic itself from the live
+   clock). A crop set for a season other than the current one has
+   the whole 84 days ahead of it.
+5. Light: all-light for an above-ground crop (depth 0–0), all-dark
    for a subterranean crop (depth min ≥ 1). Mixed light is refused.
-5. Biome, for above-ground crops only: every tile's biome
+6. Biome, for above-ground crops only: every tile's biome
    (map-block designation, `biome_type` enum, 51 values) must be one
    the crop grows in. The mapping is positional and name-exact:
    plant flag `BIOME_<NAME>` ↔ biome_type `<NAME>` (verified live:
@@ -61,7 +68,7 @@ cause and the fix:
    this: underground tiles carry the surface biome above them
    (MOUNTAIN), not the subterranean biome — the wiki's rule for them
    is just "underground plot + soil/mud".
-6. Seeds (`probe_seeds.lua` — per plant raw, split in-play vs
+7. Seeds (`probe_seeds.lua` — per plant raw, split in-play vs
    in-wagon; trader-held excluded): 1 per tile. Zero seeds is a
    refusal (have 0, need N). A partial count plants that many tiles
    and says so — it does not refuse. Seeds still in the wagon are
@@ -116,12 +123,18 @@ summary; `find_sites` takes `z_levels` to search a dug level
 - `build_farm_plot` — builds the plot; its result detail carries
   the `farm` summary (soil/light/biome) from the site probe.
 - `farm` task (daemon.py, `POST /v1/tasks/farm`) — self-contained:
-  finds a built plot, picks the crop (dark → plump helmets; light
-  → the surface crop with the most seeds that grows in this biome
-  and season), sets it, waits (bounded) for PlantSeeds jobs to
-  appear and finish, reports the planted count or a diagnosis.
-  Accepts `building_id` / `plant` / `season` overrides; the action
-  still enforces the rules, so a wrong override is refused.
+  finds a built plot, takes the season plan's crop for it
+  (farm_plan.py — staple first, industrial second when the
+  workshop exists, variety third, dye last; never without seeds
+  or days left to ripen), sets it, waits (bounded) for PlantSeeds
+  jobs to appear and finish, reports the planted count or a
+  diagnosis. Dark plots still default to plump helmets; light
+  plots choose from the full surface crop list the fort has seeds
+  for (seven crops, not just rope reed and longland grass — the
+  two-crop list ended 2026-11-29), ranked by need, not by seed
+  count alone. Accepts `building_id` / `plant` / `season`
+  overrides; the action still enforces the rules, so a wrong
+  override is refused.
 - Suggestion (assembler.py) — when no farm plot exists and seeds
   exist (`category_stacks.SEEDS`, the raw game-category count,
   which includes seeds still in the wagon), and nothing more
@@ -130,8 +143,9 @@ summary; `find_sites` takes `z_levels` to search a dug level
 - Catalog (catalog.py) — `set_farm_crop` entry; `build_farm_plot`
   constraints carry the soil/light/biome rules and the poor-soil
   note.
-- Tests: `tests/test_farming.py` (offline, 14 tests — the refusal
-  matrix), `tests/test_tasks.py::TestFarmTaskOffline` (the task's
+- Tests: `tests/test_farming.py` (offline, 23 tests — the refusal
+  matrix plus the days-left check), `tests/test_farm_plan.py`
+  (offline, 25 tests — the season plan rules), `tests/test_tasks.py::TestFarmTaskOffline` (the task's
   choice logic), `tests/test_assembler.py::TestSuggest` (the
   suggestion), `tests/test_farming_live.py` (live, against the
   scratch fort on RPC 5001 — refusals + the write + read-back).

@@ -19,7 +19,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from dfagent_harness import actions  # noqa: E402
+from dfagent_harness import actions, observe  # noqa: E402
+from dfagent_harness.daemon import Daemon  # noqa: E402
+from dfagent_harness.farm_plan import days_left_for_season  # noqa: E402
 from dfhack_rpc import DFHackClient, DFHackError  # noqa: E402
 
 HOST = os.environ.get("DFH_TEST_HOST", "127.0.0.1")
@@ -132,6 +134,61 @@ class TestFarmingLive(unittest.TestCase):
         self.assertEqual(res.after["plant_id"][res.detail["season"]],
                          172)
         self.assertGreater(res.detail["tiles_plantable"], 0)
+
+    def test_season_plan_names_the_staple_for_the_dark_plot(self):
+        # FARMING_PLAN.md Phase 1: the plan (fresh collects) names
+        # plump helmets for the first dark plot in the current
+        # season — the staple-first rule, not the most seeds.
+        if self.dark is None:
+            self.skipTest("no underground plot on this fort")
+        seeds = actions._run_helper(self.client, "probe_seeds.lua",
+                                    {})
+        have = int(((seeds.get("by_plant") or {})
+                    .get("MUSHROOM_HELMET_PLUMP") or {})
+                   .get("units") or 0)
+        if have < 1:
+            self.skipTest("no plump helmet seeds on hand")
+        state = observe.collect(self.client)
+        plots = [b for b in (state.get("buildings") or {}).get("list")
+                 or []
+                 if b.get("type") == "FarmPlot"
+                 and b.get("construction_stage") in (None, 3)]
+        daemon = Daemon()
+        daemon.client = self.client
+        plan = daemon._season_plan(state, plots)
+        entry = plan.get(self.dark["id"])
+        self.assertIsNotNone(entry, plan)
+        self.assertEqual(entry["plant"], "MUSHROOM_HELMET_PLUMP")
+        self.assertIn("staple", entry["why"])
+
+    def test_days_left_refusal_names_the_days(self):
+        # FARMING_PLAN.md section 2.1: a 42-day crop with fewer
+        # than 42 days left in the season is refused, with the
+        # days named. Only triggerable late in a season — early
+        # in the season the fort has 42+ days left and the
+        # refusal correctly does not fire.
+        if self.dark is None:
+            self.skipTest("no underground plot on this fort")
+        state = observe.collect(self.client, sections=("status",))
+        year_tick = (state.get("status") or {}).get("year_tick")
+        # A 42-day crop that grows in the current season.
+        season = (year_tick // 1200 // 84) if isinstance(
+            year_tick, int) else None
+        crop = {0: "POD_SWEET", 1: "GRASS_WHEAT_CAVE",
+                2: "GRASS_WHEAT_CAVE",
+                3: "MUSHROOM_CUP_DIMPLE"}.get(season)
+        if crop is None:
+            self.skipTest("no 42-day crop grows in winter")
+        left = days_left_for_season(year_tick, season)
+        if left is None or left >= 42:
+            self.skipTest(
+                f"{left} days left in the season — the refusal "
+                f"only fires below 42 (run this late in a season)")
+        with self.assertRaises(actions._Fail) as ctx:
+            actions.set_farm_crop(self.client, self.dark["id"], crop)
+        self.assertEqual(ctx.exception.kind, "precondition")
+        self.assertIn(f"only {left} days are left",
+                      ctx.exception.reason)
 
 
 if __name__ == "__main__":

@@ -1346,6 +1346,77 @@ class TestDig(unittest.TestCase):
         # never ran.
         self.assertLess(r.took_ms, 10000)
 
+    def test_dig_to_completion_cancelled_tile_in_multi_tile_box(self):
+        # The flood drain's outlet box (2026-12-04): the edge
+        # tile's Dig job is claimed then cancelled as
+        # inappropriate while its siblings still hold
+        # designations — the whole-box cancel check still reports
+        # designations left, so the old watch timed out as "was
+        # not claimed" for a job the game had cancelled. The
+        # cancel triple is checked on the JOB'S OWN TILE: the
+        # cancelled tile reads designation gone + terrain
+        # unchanged even though the box still has a designation.
+        from dfagent_harness import digging
+        self.game.jobs.append(
+            {"id": 107, "type": "Dig",
+             "pos": [95, 95, 55], "suspend": False})
+        self.game.jobs.append(
+            {"id": 108, "type": "Dig",
+             "pos": [96, 95, 55], "suspend": False})
+        # The real game drops a cancelled job from world.jobs.list
+        # on a tick; the fake drops pending removals on unpause.
+        self.game.pending_removal_ids = {107}
+        self.game.picks = [
+            {"id": 6785, "subtype": 7, "in_play": True,
+             "forbid": False, "on_ground": False,
+             "holder_citizen": True},
+            {"id": 6698, "subtype": 7, "in_play": True,
+             "forbid": False, "on_ground": False,
+             "holder_citizen": False},
+        ]
+        box = (95, 95, 55, 96, 95, 55)
+
+        def _verify(client, vbox, mode):
+            if vbox == (95, 95, 55, 95, 95, 55):
+                # The cancelled tile: designation gone, terrain
+                # unchanged.
+                return {"complete": False,
+                        "designations_left": 0,
+                        "terrain_ok": False,
+                        "reason": "box [95, 95, 55, 95, 95, 55] "
+                        "dig: designation gone but terrain "
+                        "unchanged — (x95, y95, z55) still WALL, "
+                        "want floor"}
+            # The whole 2-tile box: the sibling's designation is
+            # still set, so the whole-box check alone misses it.
+            return {"complete": False,
+                    "designations_left": 1,
+                    "terrain_ok": False,
+                    "reason": "box [95, 95, 55, 96, 95, 55] dig: "
+                    "not complete — 1 designation(s) still set"}
+
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(
+                    digging, "verify_dig",
+                    side_effect=_verify):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="dig",
+                            job_timeout=1.0, claim_timeout=0.5,
+                            complete_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertIn(digging.DIG_CANCELLED_REASON, r.reason)
+        self.assertIn("107", r.reason)
+        self.assertNotIn(digging.PICK_HELD_UNCLAIMED_REASON, r.reason)
+        self.assertNotIn(digging.NO_PICK_CLAIM_REASON, r.reason)
+        self.assertNotIn("was not claimed by any miner", r.reason)
+        self.assertTrue(r.detail["cancelled"])
+        self.assertEqual(r.error_kind, "timeout")
+        # Well inside the completion timeout: the completion wait
+        # never ran.
+        self.assertLess(r.took_ms, 10000)
+
     def test_dig_to_completion_job_gone_designation_set_is_not_a_cancel(
             self):
         # Control on the cancel triple: the job vanished between

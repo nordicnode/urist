@@ -541,6 +541,23 @@ class DaemonConfig:
                 f"(want 'rule' or 'llm')")
     backoff_s: float = 180.0
     quicksave_interval: float = 1800.0
+    #: Poll budget for one quicksave, from the unpause. A
+    #: mature fort's save takes 45-120 s on this hardware
+    #: (live S2 2026-12-04: 97-104 s for the 28 MB world.sav;
+    #: ~110 s on scratch under load), so the old 90 s poll
+    #: expired while the save was still writing and logged a
+    #: false QUICKSAVE FAILED — four consecutive stop-time
+    #: failures, three of which had in fact saved. 150 s
+    #: covers the observed range; the progress extension
+    #: below covers the tail. Settable via config.json.
+    quicksave_poll_seconds: float = 150.0
+    #: Extra wait granted once, only while the staging file
+    #: (data/save/current/world.sav) is still growing at the
+    #: poll deadline — a growing staging file proves the save
+    #: is alive, so cutting it off would report a live save
+    #: as failed. Bounded by the stop budget when the caller
+    #: passes one (stop()).
+    quicksave_progress_extension_seconds: float = 30.0
     #: H9 disk-space guard: below this many free bytes on the
     #: save filesystem the daemon skips the quicksave (stops
     #: creating backups) and journals a daemon_error — the game
@@ -1494,7 +1511,7 @@ class Daemon:
         if self.planner is not None:
             # VG-43/LP-16: skip the stop-time quicksave when no
             # fort is loaded (menu-state game). Fall 17 hung ~2
-            # min here: the flag-set + 90 s poll against a
+            # min here: the flag-set + poll against a
             # title-screen game never produces a backup, and
             # systemd SIGKILLed the daemon at TimeoutStopUSec.
             # Unknown (probe failed) still attempts the save —
@@ -1521,7 +1538,14 @@ class Daemon:
                     f"({time.monotonic() - stop_started:.1f}s "
                     "after stop entry)")
                 try:
-                    self._quicksave_if_due(force=True)
+                    # The graceful stop is bounded by systemd
+                    # TimeoutStopSec=180: the quicksave poll must
+                    # leave room for the teardown below, so the
+                    # stop budget caps the poll (see
+                    # _quicksave_if_due budget_s).
+                    budget_s = 165.0 - (time.monotonic() - stop_started)
+                    self._quicksave_if_due(force=True,
+                                           budget_s=budget_s)
                 except Exception as exc:  # noqa: BLE001 - shutdown continues
                     self.journal.log_event(
                         "daemon_error",
@@ -5618,7 +5642,7 @@ class Daemon:
         an unloaded world keeps False: the focus probe itself
         succeeded, so this is not the "unknown" case above — and
         a menu-state game never processes a save, so the stop-time
-        quicksave stays skipped rather than burning its 90 s poll.
+        quicksave stays skipped rather than burning its poll.
         """
         if self._fort_ended:
             return False, None
@@ -5669,7 +5693,51 @@ class Daemon:
         except ValueError:
             return None
 
-    def _quicksave_if_due(self, force: bool = False) -> None:
+    def _quicksave_never_started_cause(self) -> str:
+        """Best-effort cause for a quicksave poll that saw no
+        save activity at all (no staging writes, no backup, no
+        world.sav advance). The game is re-paused by now and
+        not saving, so these reads should answer; every read
+        is guarded — an unreadable state reports as such
+        instead of raising. The current focus is the first
+        suspect: a dialog that survived the runway dismiss,
+        or one that opened mid-window."""
+        try:
+            from .ui import get_focus
+            probe = get_focus(self.client, timeout=10.0)
+            focus = probe.get("focus") if probe.get("ok") else None
+        except Exception:  # noqa: BLE001 - unknown, keep diagnosing
+            focus = None
+        if isinstance(focus, str):
+            from . import dialogs
+            kind, _ok, _why = dialogs.classify_focus(focus)
+            if kind != "non_modal":
+                return (f"blocking dialog {focus!r} ({kind}) is "
+                        "still open")
+        try:
+            paused = get_paused(self.client)
+        except Exception:  # noqa: BLE001 - unknown, keep diagnosing
+            paused = None
+        if paused is True:
+            return ("the game is still paused — the unpause did "
+                    "not take")
+        flag = self._vg36c_read_flag()
+        if flag is True:
+            return ("the autosave flag is still set and the game "
+                    "is running, but no save started")
+        if flag is False:
+            return ("the autosave flag was consumed but no backup "
+                    "or world.sav advance appeared")
+        return "the game state could not be read (RPC timeout)"
+
+    def _quicksave_if_due(self, force: bool = False,
+                           budget_s: Optional[float] = None) -> None:
+        """Attempt a quicksave when due (or forced).
+
+        ``budget_s`` caps the poll to the seconds the caller has
+        left (stop() passes what is left of the systemd stop
+        window); None means the configured poll budget governs.
+        """
         now = time.time()
         if not force and now - self._last_quicksave < \
                 self.config.quicksave_interval:
@@ -5691,7 +5759,7 @@ class Daemon:
         # every 2026-12-03 S2 attempt failed unverified). An
         # unknown dir is a loud failure, not a guessed one: no
         # save is attempted against a dir that may not exist,
-        # and the 90 s poll is not burned on it.
+        # and the poll is not burned on it.
         save_dir = self._vg36c_resolve_save_dir()
         if save_dir is None:
             self.journal.log_event(
@@ -5790,6 +5858,82 @@ class Daemon:
                     "quicksave skipped — the existing backup is "
                     "left untouched")
                 return
+        # The staging file DF writes while a save is in flight
+        # (data/save/current/world.sav): the base world.sav and
+        # the dated backup only land when the whole save is
+        # done, so a poll that watches only those two signals
+        # cannot tell a slow save from a save that never
+        # started. The staging stat below is the live-progress
+        # signal: it appears and grows while DF serializes. A
+        # stale staging file from an interrupted save has a
+        # fixed size/mtime, so progress is a CHANGE against
+        # the pre-save snapshot, never the file's mere
+        # existence.
+        staging_path = save_root / "current" / "world.sav"
+
+        def _staging_stat() -> Optional[tuple[float, int]]:
+            try:
+                st = staging_path.stat()
+                return (st.st_mtime, st.st_size)
+            except OSError:
+                return None
+
+        staging_before = _staging_stat()
+        # (3) A blocking dialog freezes the tick even when the
+        # pause flag is clear, and the autosave flag is never
+        # consumed while one is up (live 2026-12-04: the
+        # noble-list dialog open through a 90 s stop-time
+        # window left autosave_request true at the next start;
+        # reproduced on scratch: 150 s unpaused with
+        # layer_noblelist/List open, tick frozen, flag true, no
+        # staging activity — while the same fort without the
+        # dialog saved in ~110 s). Clear the runway BEFORE the
+        # flag is set: dismiss a dismissable dialog via the
+        # tick's own dismiss path (its removal lands when the
+        # game loop runs — the unpause below), and refuse to
+        # burn the poll on a screen that cannot be dismissed.
+        # A failed focus probe is unknown, not "no fort": the
+        # save is attempted as before.
+        try:
+            from .ui import get_focus
+            probe = get_focus(self.client, timeout=10.0)
+            runway_focus = probe.get("focus") \
+                if probe.get("ok") else None
+        except Exception:  # noqa: BLE001 - unknown, attempt the save
+            runway_focus = None
+        if isinstance(runway_focus, str):
+            from . import dialogs
+            kind, _ok, _why = dialogs.classify_focus(runway_focus)
+            if kind in ("dismissable", "dfhack_menu"):
+                try:
+                    audit = dialogs.dismiss_current(self.client)
+                except Exception as exc:  # noqa: BLE001 - don't burn poll
+                    self.journal.log_event(
+                        "quicksave_blocked",
+                        f"blocking dialog {runway_focus!r} could not "
+                        f"be dismissed ({exc}); quicksave not "
+                        "attempted — the game stays paused")
+                    return
+                if not audit.get("dismissed"):
+                    self.journal.log_event(
+                        "quicksave_blocked",
+                        f"blocking dialog {runway_focus!r} refused "
+                        "dismiss; quicksave not attempted — the "
+                        "game stays paused")
+                    return
+                self.journal.log_event(
+                    "dialog_dismissed",
+                    dialogs.journal_detail(audit)
+                    + " (pre-quicksave runway; removal lands on "
+                    "the unpause below)")
+            elif kind in ("undismissable", "unknown"):
+                self.journal.log_event(
+                    "quicksave_blocked",
+                    f"blocking dialog {runway_focus!r} ({kind}) is "
+                    "open; quicksave not attempted — the autosave "
+                    "flag is never consumed while a modal is up")
+                return
+            # "non_modal" (dwarfmode/Default, ...) proceeds.
         # The save mechanism (verified live 2026-11-27): DFHack's
         # `quicksave` command shows an overlay whose render() sets
         # the autosave flag — but the overlay never renders while
@@ -5830,15 +5974,57 @@ class Daemon:
         saved = False
         new_backup = False
         sav_advanced = False
+        # Whether the staging file moved at any point during the
+        # poll, and when it last moved (poll-clock time): the
+        # extension below is granted only while the save is
+        # actively writing at the deadline.
+        staging_progress = False
+        last_progress_at: Optional[float] = None
+        staging_prev = staging_before
         # H10: the save is in flight for the whole unpause window
         # below — the tick-watch clock does not run while this is
         # set, so a long save never reads as a hang.
         self._tw_save_in_flight = True
         try:
+            # The unpause verification read can time out once the
+            # save it triggered starts serializing: the game
+            # thread is busy for the whole save (45-200 s),
+            # past the 30 s RPC timeout, so a timeout there
+            # means the save may already be running — not that
+            # the unpause failed (live 2026-12-04: the stop-time
+            # quicksave logged "shutdown quicksave failed:
+            # timed out after 30.0s" for a save that landed a
+            # new backup 2 s later). The poll below is file-only,
+            # so it proceeds either way and the end-of-poll
+            # diagnosis names the outcome. A verification _Fail
+            # is different: the flag did not stick, so the game
+            # is still paused and no save can start — that
+            # re-raises and aborts the attempt (the game stays
+            # paused, which is the safe state).
+            try:
+                with self.lock:
+                    set_paused(self.client, False)
+            except Exception as exc:  # noqa: BLE001 - see above
+                from dfhack_rpc import TransportError
+                if not isinstance(exc, TransportError):
+                    raise
+                # Timeout only: the save may already be running;
+                # the file poll decides.
             with self.lock:
-                set_paused(self.client, False)
-                deadline = time.time() + 90.0
-                while time.time() < deadline:
+                poll_started = time.time()
+                deadline = (poll_started
+                            + self.config.quicksave_poll_seconds)
+                if budget_s is not None:
+                    deadline = min(deadline,
+                                   poll_started + budget_s)
+                extended_until = (
+                    deadline
+                    + self.config.quicksave_progress_extension_seconds)
+                if budget_s is not None:
+                    extended_until = min(extended_until,
+                                         poll_started + budget_s)
+                extended = False
+                while True:
                     time.sleep(5)
                     now_backups = {p.name for p in save_root.iterdir()
                                    if p.is_dir()
@@ -5853,13 +6039,53 @@ class Daemon:
                     if new_backup or sav_advanced:
                         saved = True
                         break
+                    cur_staging = _staging_stat()
+                    if (cur_staging is not None
+                            and cur_staging != staging_prev):
+                        staging_progress = True
+                        last_progress_at = time.time()
+                    staging_prev = cur_staging
+                    now = time.time()
+                    if now < deadline:
+                        continue
+                    if (not extended
+                            and staging_progress
+                            and last_progress_at is not None
+                            and now - last_progress_at <= 10.0
+                            and extended_until > deadline):
+                        deadline = extended_until
+                        extended = True
+                        continue
+                    break
         finally:
             self._tw_save_in_flight = False
-            try:
-                with self.lock:
-                    set_paused(self.client, True)
-            except Exception:  # noqa: BLE001 - pause is best-effort
-                pass
+            # Re-pause, retrying once: the first attempt can
+            # time out while the save is still serializing (the
+            # game thread is busy); by the retry the save has
+            # usually finished and the RPC answers. A failed
+            # re-pause is still best-effort — shutdown
+            # continues — but it is now loud: a stopped daemon
+            # must never leave the fort running unsupervised,
+            # and the supervisor's pause_guard is the only
+            # backstop left.
+            repause_error: Optional[Exception] = None
+            for attempt in (1, 2):
+                try:
+                    with self.lock:
+                        set_paused(self.client, True)
+                    repause_error = None
+                    break
+                except Exception as exc:  # noqa: BLE001 - retry, then loud
+                    repause_error = exc
+                    if attempt == 1:
+                        time.sleep(5)
+            if repause_error is not None:
+                self.journal.log_event(
+                    "daemon_error",
+                    f"shutdown re-pause failed after retry: "
+                    f"{repause_error} — the game may be left "
+                    "running; the supervisor pause_guard is the "
+                    "backstop")
         if self.bus is not None:
             self.bus.publish(make_event(
                 "save", "info", {"saved": saved},
@@ -5883,16 +6109,37 @@ class Daemon:
                 "world.sav changed during the quicksave; the "
                 "restore point for that date is lost")
         if not saved:
-            # H8: loud failure — neither signal appeared, so the
-            # save did not process at all (the 2026-11-30
-            # AUTOBACKUP:NO config reported success here).
-            self.journal.log_event(
-                "daemon_error",
-                f"QUICKSAVE FAILED: no new {save_dir} backup "
-                "appeared and world.sav did not advance — the save "
-                "did not process; the game was re-paused. Check "
-                "AUTOBACKUP in data/init/d_init.txt (AUTOBACKUP:NO "
-                "means no dated backup is ever written)")
+            # H8, split two ways (2026-12-04: four consecutive
+            # stop-time failures were two different things).
+            # (a) The save was still writing when the poll gave
+            # up — do NOT call it failed: the backup may land
+            # after shutdown, and the old message sent the
+            # coordinator hunting a config fault for a save that
+            # had in fact landed. (b) The save never started at
+            # all — no staging activity, no backup, no advance:
+            # the post-poll probe names the cause (a dialog that
+            # survived the runway dismiss, an unpause that did
+            # not take, a flag that stayed set).
+            if staging_progress:
+                self.journal.log_event(
+                    "daemon_error",
+                    f"QUICKSAVE INCOMPLETE: no new {save_dir} "
+                    "backup appeared and world.sav did not advance "
+                    "within the poll, but the save was still "
+                    "writing (data/save/current/world.sav was "
+                    "active) when the poll expired — the backup "
+                    "may land after shutdown; verify the dated "
+                    "backup before assuming the save is lost")
+            else:
+                cause = self._quicksave_never_started_cause()
+                self.journal.log_event(
+                    "daemon_error",
+                    f"QUICKSAVE FAILED: the save never started "
+                    f"({cause}) — no new {save_dir} backup "
+                    "appeared and world.sav did not advance; the "
+                    "game was re-paused. Check AUTOBACKUP in "
+                    "data/init/d_init.txt (AUTOBACKUP:NO means no "
+                    "dated backup is ever written)")
         elif not new_backup and not overwritten:
             # The tripwire above already named the cause when a
             # same-date backup was overwritten in place; without

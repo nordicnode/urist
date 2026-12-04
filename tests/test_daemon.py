@@ -4974,7 +4974,7 @@ class GameOverWiringTests(unittest.TestCase):
 
 class _FastClock:
     """Fake ``time`` module for quicksave tests: sleep advances
-    the clock, so the 90 s poll loop finishes in milliseconds
+    the clock, so the poll loop finishes in milliseconds
     offline. ``on_sleep`` runs on every sleep (used to fake a
     world.sav advance mid-poll)."""
 
@@ -5743,6 +5743,240 @@ class TestQuicksaveGen2SaveDir(unittest.TestCase):
             self.assertIn("save dir unknown", errors[0])
             self.assertEqual(
                 self._events(daemon, "quicksave_skipped"), [])
+            self._close(daemon)
+
+
+class _DialogQuicksaveClient(_Gen2Client):
+    """_Gen2Client with a stateful focus, a dismissable dialog,
+    and a readable autosave flag — the shutdown-quicksave-flake
+    fixture."""
+
+    def __init__(self, focus="dwarfmode/Default", dismiss=True):
+        super().__init__(focus=focus)
+        self.dismiss_ok = dismiss
+        self.dismiss_calls = 0
+
+    def run_lua(self, code, timeout=None):
+        if "autosave_request = true" in code:
+            self.flag_set = True
+            return ""
+        if "autosave_request" in code:
+            return "true" if self.flag_set else "false"
+        return super().run_lua(code, timeout)
+
+    def run_lua_json(self, code, timeout=None):
+        if "screen.dismiss" in code:
+            self.dismiss_calls += 1
+            if not self.dismiss_ok:
+                return {"is_dismissed": False, "vs": "viewscreen"}
+            self.focus = "dwarfmode/Default"
+            return {"is_dismissed": True, "vs": "viewscreen_noblest"}
+        return {"ok": True, "focus": self.focus}
+
+
+class TestQuicksaveShutdownFlake(unittest.TestCase):
+    """Shutdown-quicksave flake (2026-12-04): four consecutive
+    stop-time failures were three different faults — a slow save
+    past the 90 s poll, a blocking dialog the flag never got past,
+    and RPC timeouts while DF serializes. The fix: dismiss a
+    blocking dialog first, poll 150 s with a staging-progress
+    extension, tolerate the unpause RPC timing out, and tell a
+    still-writing save (INCOMPLETE) from one that never started
+    (FAILED, with the cause named)."""
+
+    def _daemon(self, tmp, focus="dwarfmode/Default", dismiss=True,
+                staging=False):
+        df_dir = tmp / "df"
+        save_root = df_dir / "data" / "save"
+        (save_root / _Gen2Client.SAVE_DIR).mkdir(parents=True)
+        (save_root / _Gen2Client.SAVE_DIR / "world.sav") \
+            .write_bytes(b"live")
+        staging_path = save_root / "current" / "world.sav"
+        if staging:
+            staging_path.parent.mkdir(parents=True, exist_ok=True)
+            staging_path.write_bytes(b"seed")
+        daemon = Daemon(config=DaemonConfig(df_dir=str(df_dir), min_free_disk_bytes=0),
+                        state_dir=tmp / "state")
+        daemon.client = _DialogQuicksaveClient(focus=focus,
+                                               dismiss=dismiss)
+        return daemon, df_dir
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _events(self, daemon, kind):
+        return [e["detail"] for e in daemon.journal.recent_events()
+                if e["kind"] == kind]
+
+    def _run_quicksave(self, daemon, clock, set_paused_impl=None,
+                       get_paused_impl=None):
+        import dfagent_harness.daemon as daemon_mod
+        patches = [
+            mock.patch.object(
+                daemon_mod, "set_paused",
+                set_paused_impl or (lambda client, paused: None)),
+            mock.patch.object(daemon_mod, "time", clock)]
+        if get_paused_impl is not None:
+            patches.append(mock.patch.object(
+                daemon_mod, "get_paused", get_paused_impl))
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            daemon._quicksave_if_due(force=True)
+
+    def test_dialog_dismissed_then_save_succeeds(self):
+        # The live 2261 shape: the noble-list dialog is open,
+        # the runway dismiss clears it, and the save lands.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, df_dir = self._daemon(
+                tmp, focus="layer_noblelist/List")
+            created = []
+
+            def _drop_backup():
+                if not created:
+                    created.append(True)
+                    (df_dir / "data" / "save"
+                     / "gen2-region7-00332-0-00333-07-17").mkdir()
+
+            self._run_quicksave(daemon, _FastClock(_drop_backup))
+            self.assertEqual(daemon.client.dismiss_calls, 1)
+            self.assertTrue(daemon.client.flag_set)
+            self.assertEqual(self._events(daemon, "daemon_error"), [])
+            dismissed = self._events(daemon, "dialog_dismissed")
+            self.assertEqual(len(dismissed), 1, dismissed)
+            self.assertIn("pre-quicksave runway", dismissed[0])
+            self._close(daemon)
+
+    def test_undismissable_dialog_blocks_without_burning_poll(self):
+        # A liaison meeting cannot be dismissed (dismiss
+        # re-creates it): the save is refused at once, the flag
+        # is never set, and no poll time is burned.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, _df_dir = self._daemon(tmp, focus="topicmeeting")
+            clock = _FastClock()
+            self._run_quicksave(daemon, clock)
+            self.assertFalse(daemon.client.flag_set)
+            self.assertEqual(clock.now, 1_000_000.0)
+            blocked = self._events(daemon, "quicksave_blocked")
+            self.assertEqual(len(blocked), 1, blocked)
+            self.assertIn("topicmeeting", blocked[0])
+            self.assertEqual(self._events(daemon, "daemon_error"), [])
+            self._close(daemon)
+
+    def test_slow_save_gets_extension_and_succeeds(self):
+        # The save takes 160 s — past the 150 s poll but inside
+        # the progress extension, while the staging file keeps
+        # growing. The old 90 s poll would have failed this at
+        # 90 s with a false QUICKSAVE FAILED.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, df_dir = self._daemon(tmp, staging=True)
+            save_root = df_dir / "data" / "save"
+            staging_path = save_root / "current" / "world.sav"
+            calls = []
+
+            def _grow_and_save():
+                calls.append(True)
+                with open(staging_path, "ab") as handle:
+                    handle.write(b"x")
+                if len(calls) == 32:  # 160 s of fake poll time
+                    (save_root / "gen2-region7-00332-0-00333-07-17") \
+                        .mkdir()
+
+            clock = _FastClock(_grow_and_save)
+            self._run_quicksave(daemon, clock)
+            self.assertEqual(self._events(daemon, "daemon_error"), [])
+            self.assertGreater(clock.now - 1_000_000.0, 150.0)
+            self._close(daemon)
+
+    def test_still_writing_at_deadline_is_incomplete_not_failed(self):
+        # The staging file grows forever and no backup ever
+        # lands: the poll expires (150 s + 30 s extension) and
+        # the row says INCOMPLETE — the backup may still land
+        # after shutdown — never the false FAILED.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, df_dir = self._daemon(tmp, staging=True)
+            staging_path = (df_dir / "data" / "save" / "current"
+                            / "world.sav")
+
+            def _grow():
+                with open(staging_path, "ab") as handle:
+                    handle.write(b"x")
+
+            clock = _FastClock(_grow)
+            self._run_quicksave(daemon, clock)
+            self.assertAlmostEqual(clock.now - 1_000_000.0, 180.0)
+            errors = self._events(daemon, "daemon_error")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("QUICKSAVE INCOMPLETE", errors[0])
+            self.assertNotIn("QUICKSAVE FAILED", errors[0])
+            self._close(daemon)
+
+    def test_never_started_names_flag_still_set(self):
+        # No dialog, no staging, no backup, game running, flag
+        # still set: the failure names the cause instead of
+        # the generic "did not process".
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, _df_dir = self._daemon(tmp)
+            self._run_quicksave(daemon, _FastClock(),
+                                get_paused_impl=lambda client: False)
+            errors = self._events(daemon, "daemon_error")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("QUICKSAVE FAILED", errors[0])
+            self.assertIn("never started", errors[0])
+            self.assertIn("flag is still set", errors[0])
+            self._close(daemon)
+
+    def test_never_started_names_dialog_opened_mid_window(self):
+        # The runway was clear, but a dialog opened while the
+        # game ran: the post-poll probe names it.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, _df_dir = self._daemon(tmp)
+            opened = []
+
+            def _open_dialog():
+                if not opened:
+                    opened.append(True)
+                    daemon.client.focus = "layer_noblelist/List"
+
+            self._run_quicksave(daemon, _FastClock(_open_dialog),
+                                get_paused_impl=lambda client: False)
+            errors = self._events(daemon, "daemon_error")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("QUICKSAVE FAILED", errors[0])
+            self.assertIn("blocking dialog 'layer_noblelist/List'",
+                          errors[0])
+            self._close(daemon)
+
+    def test_unpause_timeout_does_not_abort_save(self):
+        # The unpause verification read times out once the save
+        # it triggered starts serializing (live event 2292):
+        # the file poll still runs and the save still counts.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, df_dir = self._daemon(tmp)
+            created = []
+
+            def _drop_backup():
+                if not created:
+                    created.append(True)
+                    (df_dir / "data" / "save"
+                     / "gen2-region7-00332-0-00333-07-17").mkdir()
+
+            def _set_paused(client, paused):
+                if paused is False:
+                    raise TransportError("timed out after 30.0s")
+
+            self._run_quicksave(daemon, _FastClock(_drop_backup),
+                                set_paused_impl=_set_paused)
+            self.assertTrue(daemon.client.flag_set)
+            self.assertEqual(self._events(daemon, "daemon_error"), [])
             self._close(daemon)
 
 
@@ -8082,7 +8316,13 @@ class TestFortEnded(unittest.TestCase):
                 quicksave = mock.Mock()
                 daemon._quicksave_if_due = quicksave
                 daemon.stop()
-                quicksave.assert_called_once_with(force=True)
+                quicksave.assert_called_once()
+                _args, kwargs = quicksave.call_args
+                self.assertTrue(kwargs["force"])
+                # The stop budget caps the poll inside the
+                # systemd stop window (TimeoutStopSec=180).
+                self.assertLessEqual(kwargs["budget_s"], 165.0)
+                self.assertGreater(kwargs["budget_s"], 0.0)
                 kinds = [row[0] for row in sqlite3.connect(
                     str(Path(tmp) / "journal.db")).execute(
                         "SELECT kind FROM daemon_events")]

@@ -1049,10 +1049,14 @@ class TestRecheck8Regression(unittest.TestCase):
 
     def _feed(self, date, stocks, featured=(), counts=None,
               completions=None, decisions=None, threads=None,
-              reports=None, distress=None):
+              reports=None, distress=None, feed_fresh=False):
+        # feed_fresh False by default: the November days' records
+        # are 1-2 days old (06-22's record is from the 21st), so
+        # a featured dwarf on them is yesterday's news.
         return {
             "dwarves": self._dwarves(featured),
             "group_counts": counts or [],
+            "feed_fresh": feed_fresh,
             "summary": {
                 "date": date,
                 "stocks_start": stocks[0],
@@ -1371,6 +1375,26 @@ class TestRecheck8Regression(unittest.TestCase):
         feed["threads"] = [
             {"kind": "wounded", "subject": "äs Oslanlumash",
              "since": "125-06-22", "first_sighting": True}]
+        self.assertEqual(
+            diary._validate_ai_entry(body, feed), body)
+
+    def test_fresh_featured_dwarf_makes_day_not_quiet(self):
+        # The distinguishing case: the same four sentences pass
+        # when the featured dwarf's change falls inside the day
+        # (feed_fresh True). A featured dwarf on a stale record
+        # is yesterday's news and does not lift the cap -- that
+        # is test_quiet_day_four_sentences_fails above, where
+        # _feed_0622 carries featured as on a record from the
+        # 21st. This is TestAIWriter's GOOD entry: Olon's stress
+        # rose and a Drink need appeared inside the day.
+        body = (
+            "On the 21st, äs Oslanlumash carried a single wound, "
+            "first recorded that day. Lòr Mebzuthkin carried one "
+            "as well. Olon Medtobalod was going without drink. "
+            "Two of the unnamed migrants had their stress climb "
+            "sharply that day.")
+        feed = self._feed_0622()
+        feed["feed_fresh"] = True
         self.assertEqual(
             diary._validate_ai_entry(body, feed), body)
 

@@ -374,6 +374,26 @@ that could unblock it.
   down-stair first, then the 7×7 room one level below once the
   stair is dug (the room is the stone source and the underground
   farm room). The site is area-derived, never hardcoded (LP-10).
+- **Prerequisite chain:** a build or queue that cannot run for
+  want of stone (stone known 0 — the mason's workshop for the
+  ghost's memorial slab is the live case: the model retried the
+  build twice on S2, decisions 767/772, instead of digging) is
+  replaced before it reaches `act()` with the dig that produces
+  the stone (`prerequisite.substitute`, applied in
+  `Planner.tick` on whichever decider's output — in LLM mode
+  the rule engine's §5 dig never runs while the model keeps
+  deciding, so the chain has to live here, not in `decide()`).
+  The dig spends the build's budget slot that tick; when the dig
+  itself cannot run (no site, no able miner, no pick) the build
+  is held with the reason named instead of executing a doomed
+  build. The substituted dig decision's reason names the chain
+  and the replaced decision; one `prerequisite_chain` journal
+  event fires per (action, kind). Only stone is substituted —
+  the dig is the only prerequisite the harness knows how to
+  satisfy; wood/plants/barrels still fail fast at the action.
+  A failure-memory block on a "no accessible material" build
+  clears the tick the material arrives (`_cause_still_holds`),
+  so the chain's dig unblocks the build it exists to serve.
 - **Stockpile:** no stockpile → create a food stockpile
   (`p` menu, category `f`) at FOOD_STOCKPILE_BOX (96,90–100,94,42).
   Cursor rule: open `p` FIRST, then set the cursor while the menu

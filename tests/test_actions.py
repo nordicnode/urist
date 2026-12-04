@@ -2380,6 +2380,8 @@ class TestQueueJobMaterials(unittest.TestCase):
             {"id": 7, "type": "Workshop", "subtype": "Carpenters",
              "jobs": 0},
             {"id": 8, "type": "Workshop", "subtype": "Still",
+             "jobs": 0},
+            {"id": 9, "type": "Workshop", "subtype": "Masons",
              "jobs": 0}]
 
     def _queued(self, name):
@@ -2469,6 +2471,32 @@ class TestQueueJobMaterials(unittest.TestCase):
         self.assertEqual(r.error_kind, "verification")
         self.assertIn("-1", r.reason)
         self.game.next_job_id = orig
+
+    def test_make_slab_passes_job_items(self):
+        # 2026-12-03 (prerequisite chain): a plain ConstructSlab
+        # with no job_items runs its timer and vanishes producing
+        # nothing — 8 queued on the scratch fort, 0 slabs, stone
+        # untouched. The spec carries 1 BOULDER (any stone) and
+        # queue_job must pass it through to act_job.lua, which
+        # builds the job_item from it.
+        self.game.stocks["stone_units"] = 5
+        r = actions.act(self.client, "queue_job", building_id=9,
+                        job="make_slab")
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(len(self._queued("act_job.lua")), 1)
+        self.assertEqual(
+            self._queued("act_job.lua")[0][1]["job_items"],
+            [{"item_type": "BOULDER", "quantity": 1,
+              "mat_type": -1, "mat_index": -1}])
+
+    def test_reaction_job_passes_no_job_items(self):
+        # Reaction jobs build their job_items from the reaction's
+        # reagents in Lua; the Python side passes nothing.
+        r = actions.act(self.client, "queue_job", building_id=8,
+                        job="brew", count=1)
+        self.assertTrue(r.ok, r.reason)
+        self.assertIsNone(
+            self._queued("act_job.lua")[0][1]["job_items"])
 
 
 class TestQueueJobHolderRef(unittest.TestCase):

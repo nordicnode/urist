@@ -1333,8 +1333,17 @@ class DiffDetector:
         # with an unknown start tick, so a later end still clears
         # it and attention still shows it.
         from . import moods as _moods
-        citizens = (state.get("units") or {}).get("citizens") or []
-        self._prev_moods = _moods.detect_moods(citizens)
+        units = state.get("units")
+        citizens = units.get("citizens") \
+            if isinstance(units, dict) else []
+        citizens = citizens or []
+        # Malformed citizens degrade to "no moods at baseline",
+        # never a failed poll: detect_moods validates and raises
+        # ValueError on a bad entry.
+        try:
+            self._prev_moods = _moods.detect_moods(citizens)
+        except ValueError:
+            self._prev_moods = []
         for mood in self._prev_moods:
             uid = mood.get("dwarf_id")
             if isinstance(uid, int):
@@ -1351,8 +1360,18 @@ class DiffDetector:
         this diff is the mood signal, not a reports rebuild.
         """
         from . import moods as _moods
-        citizens = (state.get("units") or {}).get("citizens") or []
-        curr = _moods.detect_moods(citizens)
+        units = state.get("units")
+        citizens = units.get("citizens") \
+            if isinstance(units, dict) else []
+        citizens = citizens or []
+        # Malformed citizens degrade to no mood event this tick,
+        # never a failed poll (see _baseline_moods). _prev_moods
+        # is left untouched so a later good tick can still fire
+        # the start event.
+        try:
+            curr = _moods.detect_moods(citizens)
+        except ValueError:
+            return []
         prev_moods = self._prev_moods
         self._prev_moods = curr
         curr_ids = {m.get("dwarf_id") for m in curr}

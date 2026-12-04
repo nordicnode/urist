@@ -130,11 +130,13 @@ MOOD_JOB_TYPES = frozenset({
 STRANGE_MOOD_JOBS = frozenset(t for t in MOOD_JOB_TYPES
                               if t.startswith("StrangeMood"))
 
-# The five mood types, as the wiki names them. The runtime spellings
-# of df.mood_type are UNVERIFIED (the repo fixture carries no
-# mood_type enum); mood_name is treated as an opaque string and
-# matched case-insensitively against these. Anything else is
-# "unknown", never guessed.
+# The five mood types, as the wiki names them. "Fey" is verified
+# live (2026-12-04, a forced mood read mood_name "Fey" through
+# units.lua's tostring(df.mood_type[...])) — the other four runtime
+# spellings are UNVERIFIED (the repo fixture carries no mood_type
+# enum); mood_name is treated as an opaque string and matched
+# case-insensitively against these. Anything else is "unknown",
+# never guessed.
 KNOWN_MOOD_TYPES = ("Fey", "Secretive", "Possessed", "Fell", "Macabre")
 
 # Workshop a mood job claims, by job type. Subtype spellings are the
@@ -370,6 +372,24 @@ def _pos3(value: Any, what: str) -> list[int]:
     return [_require_int(v, f"{what}[{i}]") for i, v in enumerate(value)]
 
 
+#: DF's unset coordinate: a job with no position yet reads -30000
+#: on every axis (ui.py:427 — the same sentinel for unset
+#: positions elsewhere). A mood job at the null pos means the
+#: dwarf has not claimed a workshop yet, not that they claimed
+#: one at (-30000, -30000, -30000).
+NULL_COORD = -30000
+
+
+def _is_null_pos(pos: Any) -> bool:
+    """True when a job pos is unset (None, or the -30000 sentinel
+    on every axis)."""
+    if pos is None:
+        return True
+    if not isinstance(pos, (list, tuple)) or len(pos) != 3:
+        return False
+    return all(v == NULL_COORD for v in pos)
+
+
 def normalize_mood_type(mood_name: Any) -> str:
     """Normalize a raw ``mood_name`` to a known mood type.
 
@@ -447,7 +467,15 @@ def detect_moods(citizens: Any) -> list[dict[str, Any]]:
         if job["type"] == "SeekArtifact":
             stage = "gathering"
         elif job["type"] in STRANGE_MOOD_JOBS:
-            stage = "at_workshop"
+            # A mood job with no position yet (DF's -30000 null
+            # sentinel) means the dwarf has NOT claimed a workshop:
+            # they are waiting for one, i.e. stage announced — the
+            # plan must build it. A claimed workshop puts the
+            # workshop centre in the job pos. Seen live 2026-12-04:
+            # a forced mason mood arrived as StrangeMoodMason with
+            # job_pos [-30000, -30000, -30000] and no workshop.
+            stage = "announced" if _is_null_pos(job["pos"]) \
+                else "at_workshop"
         else:
             stage = "announced"
         workshop = MOOD_JOB_TO_WORKSHOP.get(job["type"]) if job["type"] \
@@ -504,7 +532,7 @@ def resolve_claimed_workshop(mood: Any,
     job_pos = mood.get("job_pos")
     if job_pos is not None:
         job_pos = _pos3(job_pos, "mood job_pos")
-    if job_pos is None:
+    if job_pos is None or _is_null_pos(job_pos):
         return {"found": False, "workshop": None,
                 "reason": "no workshop claimed yet (stage announced)"}
     if buildings is None:
@@ -695,18 +723,23 @@ def plan_mood_response(mood: Any, *, buildings: Any = None,
                        stocks: Any = None, items: Any = None,
                        demands: Any = None,
                        reserved: Any = None,
-                       ticks_idle: Any = None) -> dict[str, Any]:
+                       ticks_idle: Any = None,
+                       claimed_workshop: Any = None) -> dict[str, Any]:
     """Plan the fort's response to one active mood.
 
     ``mood`` is a detect_moods record. ``buildings``/``stocks``/
     ``items`` are the observe sections (or None when unavailable).
     ``demands`` is the MOOD_DEMAND_SPEC list (or None when the probe
-    has not landed). ``reserved`` maps an item type (or material
-    name) to the minimum units the fort must keep; providing a
-    demand that would eat into the reserve is returned as a
-    decision for the model, never auto-executed. ``ticks_idle`` is
-    the ticks since the dwarf last made progress on the mood (the
-    daemon tracks it); None means the insanity clock is unknown.
+    has not landed). ``claimed_workshop`` is the probe's claim
+    (state["moods"]["claimed_workshop"], or None): the job-pos
+    match cannot see a claim — the pos stays null after one — so
+    a claimed dwarf must NOT get a second build_workshop step.
+    ``reserved`` maps an item type (or material name) to the minimum
+    units the fort must keep; providing a demand that would eat into
+    the reserve is returned as a decision for the model, never
+    auto-executed. ``ticks_idle`` is the ticks since the dwarf last
+    made progress on the mood (the daemon tracks it); None means the
+    insanity clock is unknown.
 
     A step that would consume the fort's last critical material is
     named and returned with ``decision_owed: True``.
@@ -720,6 +753,23 @@ def plan_mood_response(mood: Any, *, buildings: Any = None,
         items = _require_mapping(items, "items")
     if demands is not None:
         demands = _require_list(demands, "demands")
+    if claimed_workshop is not None:
+        claimed_workshop = _require_mapping(claimed_workshop,
+                                            "claimed_workshop")
+        # Two shapes exist: the probe's {"type", "subtype", ...}
+        # (mood.lua) and the internal {"building_type", "subtype",
+        # ...} (MOOD_JOB_TO_WORKSHOP). Accept both, normalize to
+        # the internal shape.
+        _cw_subtype = claimed_workshop.get("subtype")
+        if not isinstance(_cw_subtype, str):
+            raise ValueError("claimed_workshop subtype must be a str")
+        _cw_type = claimed_workshop.get("building_type") \
+            or claimed_workshop.get("type")
+        if not isinstance(_cw_type, str):
+            raise ValueError(
+                "claimed_workshop building_type must be a str")
+        claimed_workshop = {"building_type": _cw_type,
+                            "subtype": _cw_subtype}
     if reserved is not None:
         reserved = _require_mapping(reserved, "reserved")
         for key, val in reserved.items():
@@ -761,12 +811,28 @@ def plan_mood_response(mood: Any, *, buildings: Any = None,
             "executable": False, "decision_owed": False, "reason": None,
         })
 
-    if stage == "announced":
+    if stage == "announced" and claimed_workshop is None:
         # The dwarf has not claimed yet. Which workshop they claim
-        # follows their highest moodable skill; propose building it
-        # now (they cannot build it themselves). If one already
-        # exists, there is nothing to build -- they will claim it.
-        target = workshop_for_skills(mood.get("skills") or [])
+        # follows the mood job when the job already names one (the
+        # game decided: MOOD_JOB_TO_WORKSHOP); the highest moodable
+        # skill is only the fallback for a mood with no job yet.
+        # The job wins because the two can disagree — seen live
+        # 2026-12-04, a forced mason mood on a dwarf whose highest
+        # moodable skills are carpentry/bowyer. (In natural play
+        # they agree: the game picks the mood skill from the
+        # dwarf's highest moodable skill.) Fell (butcher/tanner
+        # options) and Brooding (no workshop) fall through to the
+        # skill guess.
+        target = None
+        job_workshop = mood.get("workshop")
+        if isinstance(job_workshop, dict) \
+                and isinstance(job_workshop.get("subtype"), str) \
+                and isinstance(job_workshop.get("building_type"), str):
+            target = {"building_type": job_workshop["building_type"],
+                      "subtype": job_workshop["subtype"],
+                      "skill": None, "rating_num": None, "tied": []}
+        if target is None:
+            target = workshop_for_skills(mood.get("skills") or [])
         if target is None:
             steps.append({
                 "action": "await_claim",
@@ -779,12 +845,16 @@ def plan_mood_response(mood: Any, *, buildings: Any = None,
                           "claims one",
             })
         else:
+            if target["skill"] is not None:
+                why = (f"(highest moodable skill: "
+                       f"{target['skill']})")
+            else:
+                why = (f"(the mood's job: {mood.get('job_type')})")
             detail = (f"Build a {target['building_type']} "
                       f"{target['subtype']} for "
-                      f"{mood.get('name') or 'the dwarf'} (highest "
-                      f"moodable skill: {target['skill']}). The moody "
-                      "dwarf cannot build it themselves; another "
-                      "dwarf must.")
+                      f"{mood.get('name') or 'the dwarf'} {why}. The "
+                      "moody dwarf cannot build it themselves; "
+                      "another dwarf must.")
             if len(target["tied"]) > 1:
                 detail += (" Tied highest skills: "
                            + ", ".join(target["tied"]) + "; the claim "
@@ -1304,6 +1374,20 @@ def mood_snapshot_lines(state: Any, *, limit: int = 3,
         if len(lines) >= limit:
             break
         workshop = resolve_claimed_workshop(mood, buildings)
+        if not workshop["found"]:
+            # The probe (state["moods"]) knows the claim from the
+            # building's job list; the job-pos match cannot see it
+            # — the pos stays the -30000 null sentinel after a
+            # claim (live 2026-12-04: the dwarf stood in the
+            # Masons workshop with job_pos still null). Prefer
+            # the probe's claim over "no workshop claimed yet".
+            probe = state.get("moods")
+            if isinstance(probe, dict) and probe.get("active") \
+                    and probe.get("dwarf_id") == mood["dwarf_id"]:
+                claimed = probe.get("claimed_workshop")
+                if isinstance(claimed, dict):
+                    workshop = {"found": True, "workshop": claimed,
+                                "reason": None}
         if workshop["found"]:
             sub = workshop["workshop"].get("subtype") or "workshop"
             where = f"claimed a {sub}"

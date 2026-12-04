@@ -99,6 +99,61 @@ The wiring the first R2-17 pass left to the coordinator is now in:
    (`mood_probe_error`) and the tick continues with demands
    unknown.
 
+## Live-verified on scratch (2026-12-04, clean base region2, RPC 5004)
+
+- **Forced mood**: `strangemood -force -type fey -skill mason`
+  (no `-unit`: the pick is random; a dwarf with an active job
+  fails it with "has active job, cannot start mood!" — retry
+  until an idle dwarf is picked; took 5 attempts). Dwarf 5410
+  Lòr Mebzuthkin, then after a VM replacement re-forced on
+  5408 Rakust Cattenaval.
+- **The mood job arrives with a null pos**: `StrangeMoodMason`
+  with `job_pos [-30000, -30000, -30000]` (DF's unset-coordinate
+  sentinel) and no claimed workshop. The first pass read that
+  as stage `at_workshop`, so the plan only said "provide 2
+  boulders" and never built the workshop (journaled live, ticks
+  101323/104425: `mood:material` only, no `mood:workshop`). Fixed
+  in `moods.detect_moods`: a mood job at the null pos is stage
+  `announced`; `resolve_claimed_workshop` reads a null pos as
+  "no workshop claimed yet", not "deconstructed". With the fix
+  the planner emits `mood:workshop` (kind mason); with stone 0
+  the prerequisite chain converts it to "dig for stone first
+  (prerequisite chain: build a Masons ...)".
+- **The job names the workshop**: the forced mason mood landed
+  on a dwarf whose highest moodable skills are carpentry/bowyer,
+  so the skill guess would have built a carpenter's workshop.
+  `plan_mood_response` now prefers the job's workshop mapping
+  (`MOOD_JOB_TO_WORKSHOP`) and falls back to skills only when
+  the job names none (Fell options, Brooding, no job yet).
+- **Probe, live**: `2 inorganic boulders`, flags `0/0/64`,
+  `claimed_workshop: null`, `job_id 87` — demands exist before
+  the claim. Flags unchanged while nothing is fetched.
+- **The claim is a building job link, not a job pos**: the dwarf
+  claimed the Masons workshop (game announcement, tick 144597)
+  and stood in it, but his job pos stayed the -30000 null
+  sentinel — the probe's centre match reported `claimed_workshop:
+  null`. The claim lives in the building's job list (job 87 in
+  building #14's jobs, probed directly). `mood.lua` now matches
+  the claim by job id first (centre match is the fallback), and
+  `plan_mood_response` / `mood_snapshot_lines` take the probe's
+  claim so a claimed dwarf gets the demands path, never a second
+  `build_workshop` step.
+- **Artifact completed, live**: the dwarf fetched the 2 boulders
+  (stone 3 → 1), began "a mysterious construction" (tick
+  147243), and created `Kengkodor Dolekróth Ninur`, a limestone
+  statue (artifact item id 1669, quality 5, mat 0/167), at tick
+  152754 — and became a Legendary Mason. The full mood path
+  (detect → probe → attention → plan → build → claim → fetch →
+  artifact) is proven on scratch. The 50,000-tick deadline did
+  not fire: the claim at 144597 and construction at 147243 came
+  inside it, and the countdown's exact start/pause rules were not
+  re-derived — do not quote 151323 as the deadline.
+- **HTTP snapshot**: `/v1/snapshot` assembles fresh and never
+  sees the tick's `state["moods"]` — the daemon caches the probe
+  (`_moods_cache`, cleared when no mood is active or the probe
+  fails) and the route attaches it, so the peek agrees with the
+  tick snapshot the live decider gets.
+
 ## Still open (not this track)
 
 - **ARTIFACT_READBACK_SPEC** (new Lua, e.g. `artifacts.lua`): the
@@ -143,7 +198,7 @@ The wiring the first R2-17 pass left to the coordinator is now in:
    never auto-executed. The `reserved` map comes from the planner's
    critical-material reserves (e.g. last adamantine, last wood when
    it is the only fuel).
-   — LANDED as `planner.decide` §2d (the `reserved` map is not
+   — LANDED as `planner.decide` §2f (the `reserved` map is not
    wired: the planner passes no reserves today, so a
    reserve-breaching demand is surfaced as a `mood:material` log
    decision with the reason in its text, not held for a separate

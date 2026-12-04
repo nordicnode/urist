@@ -1555,6 +1555,77 @@ class TestSnapshotLoopWarnings(_HttpCase):
         self.assertIsNone(captured.get("decisions"))
         self.assertIsNone(captured.get("events"))
 
+    def test_snapshot_attaches_cached_mood_probe(self):
+        # R2-17: GET /v1/snapshot assembles fresh, so it never
+        # sees the planner tick's state["moods"] — the route
+        # must attach the daemon's cached probe result, or the
+        # attention line never names the demanded materials.
+        # The tick snapshot already does; this route dropped it
+        # the same way it once dropped the loop blocks.
+        probe = {"active": True, "dwarf_id": 1, "name": "Urist",
+                 "mood": 0, "mood_name": "Fey",
+                 "job_type": "StrangeMoodMason", "job_id": 77,
+                 "job_pos": [-30000, -30000, -30000],
+                 "claimed_workshop": None, "demands": []}
+
+        class _Daemon:
+            def __init__(self):
+                self.planner = None
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+                self._moods_cache = dict(probe)
+
+        captured = {}
+
+        def fake_assemble(state, **kw):
+            captured["state"] = state
+            return {"text": "snap", "tokens": 1, "sections": {},
+                    "wire_tokens": 1, "tick": 1000, "cuts": [],
+                    "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(captured["state"].get("moods"), probe)
+
+    def test_snapshot_without_mood_cache_carries_no_moods(self):
+        # No cache (no mood active): the route must not invent
+        # a moods section — demands stay unknown.
+        class _Daemon:
+            def __init__(self):
+                self.planner = None
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+
+        captured = {}
+
+        def fake_assemble(state, **kw):
+            captured["state"] = state
+            return {"text": "snap", "tokens": 1, "sections": {},
+                    "wire_tokens": 1, "tick": 1000, "cuts": [],
+                    "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        self.assertNotIn("moods", captured["state"])
+
 
 class TestDecisionsRoute(_HttpCase):
     """GET /v1/decisions (decision-log step 2) + GET

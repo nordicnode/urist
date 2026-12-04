@@ -1,8 +1,12 @@
 -- mood.lua — the strange-mood probe (R2-17, MOOD_DEMAND_SPEC).
 -- Reads the moody dwarf's current StrangeMood*/SeekArtifact job's
 -- job_items: the demanded materials in the order the dwarf takes
--- them, plus the workshop they claimed (matched by the mood job's
--- pos against building centres).
+-- them, plus the workshop they claimed (the building whose job
+-- list holds the mood job — the game links the claim there; the
+-- job's own pos stays the -30000 null sentinel after a claim, so
+-- a centre match on the job pos alone misses it. Seen live
+-- 2026-12-04: the dwarf stood in the Masons workshop with
+-- job_pos still null, job 87 in the building's job list).
 -- PARAMS: unit_id (optional int). With no unit_id, the first
 -- citizen in a mood (mood != -1, or a mood job) is probed.
 -- Prints one JSON object:
@@ -103,35 +107,53 @@ local ok, err = pcall(function()
       }
     end
   end
-  -- Claimed workshop: the building whose centre is the mood job's
-  -- pos (ADVANCED_MECHANICS section 5). Subtype is read for
-  -- Workshop (df.workshop_type) and Furnace (df.furnace_type) —
-  -- a glassmaker claims a GlassFurnace, which is a furnace, not a
+  -- Claimed workshop: the building whose job list holds the mood
+  -- job (the game's claim link — the job's own pos stays the
+  -- -30000 null sentinel after a claim, seen live 2026-12-04).
+  -- Centre match on the job pos is only the fallback for a job
+  -- whose pos is a real position. Subtype is read for Workshop
+  -- (df.workshop_type) and Furnace (df.furnace_type) — a
+  -- glassmaker claims a GlassFurnace, which is a furnace, not a
   -- workshop (buildings.lua only reads the workshop subtype).
+  local function claimed_dict(b)
+    local t = b:getType()
+    local tname = tostring(df.building_type[t])
+    local subtype = dfh_try(function()
+      local st = b:getSubtype()
+      if st == nil or st == -1 then return nil end
+      if tname == 'Workshop' then
+        return tostring(df.workshop_type[st])
+      elseif tname == 'Furnace' then
+        return tostring(df.furnace_type[st])
+      end
+      return nil
+    end, nil)
+    return {
+      id = b.id,
+      type = tname,
+      subtype = subtype,
+      center = dfh_arr({b.centerx, b.centery, b.z}),
+    }
+  end
   local claimed = nil
-  if job_pos ~= nil then
+  if cur ~= nil then
     for _, b in ipairs(df.global.world.buildings.all) do
-      if b.centerx == cur.pos.x and b.centery == cur.pos.y
-        and b.z == cur.pos.z then
-        local t = b:getType()
-        local tname = tostring(df.building_type[t])
-        local subtype = dfh_try(function()
-          local st = b:getSubtype()
-          if st == nil or st == -1 then return nil end
-          if tname == 'Workshop' then
-            return tostring(df.workshop_type[st])
-          elseif tname == 'Furnace' then
-            return tostring(df.furnace_type[st])
-          end
-          return nil
-        end, nil)
-        claimed = {
-          id = b.id,
-          type = tname,
-          subtype = subtype,
-          center = dfh_arr({b.centerx, b.centery, b.z}),
-        }
+      local holds = false
+      for _, j in ipairs(b.jobs) do
+        if j.id == cur.id then holds = true break end
+      end
+      if holds then
+        claimed = claimed_dict(b)
         break
+      end
+    end
+    if claimed == nil and job_pos ~= nil then
+      for _, b in ipairs(df.global.world.buildings.all) do
+        if b.centerx == cur.pos.x and b.centery == cur.pos.y
+          and b.z == cur.pos.z then
+          claimed = claimed_dict(b)
+          break
+        end
       end
     end
   end

@@ -168,11 +168,18 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
     # must be magma-safe (stone only; a wooden magma forge would
     # burn). Furnace note: glassfurnace is a Furnace, not a
     # Workshop — act_build.lua does a type-aware subtype lookup.
-    # Material acceptance per kind is verified live on scratch by
-    # the R2-17 track (stone first everywhere; wood second for the
-    # non-magma kinds) — if a kind rejects a material live, the
-    # build action fails loud with the game's error and the list
-    # here is corrected, never silently narrowed.
+    # Material acceptance per kind, live on scratch 2026-12-04:
+    # jeweler built from wood to stage 3 (workshop #10); the glass
+    # furnace placed as a Furnace with the right job (building
+    # #9/#11) but its construction was twice cancelled by the game
+    # for "Needs pecan wood item" — the probed wood species had no
+    # reachable log left on this fort (0 within 40 tiles), not a
+    # rejection of wood as a furnace material; the mason's stone
+    # build is in progress via the daemon's prerequisite chain
+    # (digging for stone). The other kinds are unproven. If a kind
+    # rejects a material live, the build action fails loud with
+    # the game's error and the list here is corrected, never
+    # silently narrowed.
     "jeweler": {"type": "Workshop", "subtype": "Jewelers",
                 "width": 3, "height": 3, "material": "BOULDER",
                 "materials": ["BOULDER", "WOOD"]},

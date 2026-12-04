@@ -40,11 +40,13 @@ def _building(id, type, center=None, subtype=None,
 
 
 def _job(id, type="CustomReaction", job_type=211, reaction=None,
-         pos=None):
+         pos=None, job_item_count=None):
     entry = {"id": id, "type": type, "job_type": job_type,
              "pos": list(pos or [0, 0, 0])}
     if reaction is not None:
         entry["reaction"] = reaction
+    if job_item_count is not None:
+        entry["job_item_count"] = job_item_count
     return entry
 
 
@@ -1501,6 +1503,115 @@ class TestTasks(unittest.TestCase):
         after = _state(stocks={"food_units": 90}, jobs=[])
         out = verify("task:cook", {}, before, after)
         self.assertEqual(out.outcome, FAIL)
+
+    def test_cook_queued_with_items_passes(self):
+        # A queued cook carrying an item is work in progress:
+        # the product has not landed yet, but the job can
+        # complete. (A manager-created cook job carries one item
+        # and cooks; the harness's own direct jobs never carry
+        # one — see the cook spec comment — so in practice this
+        # branch covers manager-created jobs, not queue_job's.)
+        before = _state(stocks={"food_units": 90}, jobs=[])
+        after = _state(stocks={"food_units": 90},
+                       jobs=[_job(204, type="PrepareMeal",
+                                  job_type=115, job_item_count=1)])
+        out = verify("task:cook", {}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_cook_bare_queued_fails(self):
+        # 2026-12-04: a bare PrepareMeal (0 job_items) is claimed
+        # and "worked" and vanishes with no food transformed — so
+        # a queued job with 0 items is a failure, not a pass.
+        before = _state(stocks={"food_units": 90}, jobs=[])
+        after = _state(stocks={"food_units": 90},
+                       jobs=[_job(204, type="PrepareMeal",
+                                  job_type=115, job_item_count=0)])
+        out = verify("task:cook", {}, before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("bare", out.reason)
+
+    def test_cook_queued_without_count_is_unverifiable(self):
+        # A collect predating job_item_count cannot tell a bare
+        # cook from a real one: unverifiable, never a pass.
+        before = _state(stocks={"food_units": 90}, jobs=[])
+        after = _state(stocks={"food_units": 90},
+                       jobs=[_job(204, type="PrepareMeal",
+                                  job_type=115)])
+        out = verify("task:cook", {}, before, after)
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_make_slab_product_passes(self):
+        before = _state(items=[{"type": "SLAB", "units": 0}],
+                        jobs=[])
+        after = _state(items=[{"type": "SLAB", "units": 1}],
+                       jobs=[])
+        out = verify("task:make_slab", {}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_make_slab_queued_with_items_passes(self):
+        # A slab carrying its stone is work in progress.
+        before = _state(items=[{"type": "SLAB", "units": 0}],
+                        jobs=[])
+        after = _state(items=[{"type": "SLAB", "units": 0}],
+                       jobs=[_job(201, type="ConstructSlab",
+                                  job_type=212, job_item_count=1)])
+        out = verify("task:make_slab", {}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_make_slab_bare_queued_fails(self):
+        # 2026-12-03: the old check passed on "job queued" and
+        # masked 8 bare slabs producing nothing. A queued
+        # ConstructSlab with 0 job_items fails.
+        before = _state(items=[{"type": "SLAB", "units": 0}],
+                        jobs=[])
+        after = _state(items=[{"type": "SLAB", "units": 0}],
+                       jobs=[_job(201, type="ConstructSlab",
+                                  job_type=212, job_item_count=0)])
+        out = verify("task:make_slab", {}, before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("bare", out.reason)
+
+    def test_make_slab_queued_without_count_is_unverifiable(self):
+        before = _state(items=[{"type": "SLAB", "units": 0}],
+                        jobs=[])
+        after = _state(items=[{"type": "SLAB", "units": 0}],
+                       jobs=[_job(201, type="ConstructSlab",
+                                  job_type=212)])
+        out = verify("task:make_slab", {}, before, after)
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_engrave_slab_queued_with_items_passes(self):
+        before = _state(jobs=[])
+        after = _state(jobs=[_job(202, type="EngraveSlab",
+                                  job_type=213, job_item_count=1)])
+        out = verify("task:engrave_slab", {}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_engrave_slab_bare_queued_fails(self):
+        # 2026-12-04: a bare EngraveSlab vanishes in under 20 s
+        # with the slab still blank.
+        before = _state(jobs=[])
+        after = _state(jobs=[_job(202, type="EngraveSlab",
+                                  job_type=213, job_item_count=0)])
+        out = verify("task:engrave_slab", {}, before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("bare", out.reason)
+
+    def test_engrave_slab_queued_without_count_is_unverifiable(self):
+        before = _state(jobs=[])
+        after = _state(jobs=[_job(202, type="EngraveSlab",
+                                  job_type=213)])
+        out = verify("task:engrave_slab", {}, before, after)
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_engrave_slab_no_job_is_unverifiable(self):
+        # The items section cannot tell blank from engraved, so a
+        # finished engraving with no queued job stays
+        # unverifiable (unchanged from before this track).
+        before = _state(jobs=[])
+        after = _state(jobs=[])
+        out = verify("task:engrave_slab", {}, before, after)
+        self.assertEqual(out.outcome, UNVERIFIABLE)
 
     def test_make_barrel_stock_increase_passes(self):
         before = _state(stocks={"barrels": 15}, jobs=[])

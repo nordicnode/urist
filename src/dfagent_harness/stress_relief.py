@@ -274,15 +274,14 @@ def craft_step(summary: Any, workshop_sites: Any
     The queue
     step gates on stone >= 1 OR wood >= 1 (LP-26 stress fix:
     a craft is stone or wood — materials
-    .JOB_MATERIAL_ALTERNATIVES — and the queue is the live
-    test of whether a bare MakeCrafts job lets the dwarf
-    choose the wood when stone is 0; see the module
-    docstring). A
-    bare MakeCrafts job carries no material — whether the game
-    lets a dwarf claim it is UNVERIFIED (the cook precedent
-    does not transfer: PrepareMeal self-selects ingredients,
-    crafts name their material in the UI), so the live-proof
-    bar checks the claim, not just the queue. VG-34: the build
+    .JOB_MATERIAL_ALTERNATIVES). The spec carries explicit
+    material job_items, chosen at queue time from what is on
+    hand, stone first (2026-12-04, bare-plain-jobs: a bare
+    MakeCrafts job IS claimed and "worked" but vanishes
+    producing nothing, and the manager-created job is ALSO
+    bare — so the queue is NOT a live test of the bare job;
+    the live-proof bar is a craft in stock: 1 BOULDER -> 3
+    stone crafts, 1 WOOD -> 2 oak crafts per job). VG-34: the build
     step does not fire when the buildings section failed
     (``has_buildings`` False — a failed collect reads as "no
     workshop" and would order a second placement while one is

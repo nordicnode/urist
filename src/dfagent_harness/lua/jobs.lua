@@ -30,6 +30,16 @@ local ok, err = pcall(function()
         pos = dfh_arr({job.pos.x, job.pos.y, job.pos.z}),
         suspend = dfh_try(function() return job.flags.suspend end, nil),
         repeat_ = dfh_try(function() return job.flags.repeat_ end, nil),
+        -- Bare-plain-jobs (2026-12-04): how many job_items the
+        -- job carries (0 for a bare plain job). A plain job with
+        -- no job_items runs its timer and vanishes producing
+        -- nothing — the postcondition's task checks fail a queued
+        -- job that carries 0 items instead of passing it as
+        -- "queued", which is what masked the make_slab defect.
+        -- Reaction jobs always carry their reagents' items.
+        job_item_count = dfh_try(function()
+          return #job.job_items
+        end, nil),
         -- LP-26 Run B, 2026-12-02: the claiming worker's unit id
         -- (nil when no dwarf has taken the job). A job carries a
         -- UNIT_WORKER general_ref once a dwarf takes it — live:

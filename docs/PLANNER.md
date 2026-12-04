@@ -317,11 +317,11 @@ that could unblock it.
   long-term memory — the relief targets short-term focus (live:
   drinking/sleeping/eating each shaved a few points). The fastest
   turnaround, the therapy squad, has no route (see below).
-  UNVERIFIED live: whether a bare MakeCrafts job (no material in
-  the job) is claimable by a dwarf — the cook precedent does not
-  transfer, because PrepareMeal self-selects ingredients while a
-  craft names its material in the UI; if the job sits unclaimed,
-  the follow-up is explicit material job_items in `act_job.lua`.
+  VERIFIED live 2026-12-04: a bare MakeCrafts job (no material
+  in the job) IS claimed and "worked" but vanishes producing
+  nothing — the same bare-plain-job defect as the slab. The
+  spec now carries explicit material job_items, stone first
+  (1 BOULDER → 3 stone crafts, 1 WOOD → 2 oak crafts per job).
 
 ### Threats
 - Hostile distance is Chebyshev distance from the nearest hostile to

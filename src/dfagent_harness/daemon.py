@@ -2930,11 +2930,15 @@ class Daemon:
                 "world_announcement", detail,
                 tick=tick if isinstance(tick, int) else None)
             if self.bus is not None:
+                bus_data: dict[str, Any] = {
+                    "text": rec["text"], "pos": None,
+                    "announcement": True,
+                    "source": "announcement-popup"}
+                atype = rec.get("announcement_type")
+                if isinstance(atype, str) and atype.strip():
+                    bus_data["announcement_type"] = atype
                 self.bus.publish(make_event(
-                    "report", "notice",
-                    {"text": rec["text"], "pos": None,
-                     "announcement": True,
-                     "source": "announcement-popup"},
+                    "report", "notice", bus_data,
                     tick=tick if isinstance(tick, int) else None,
                     year=year if isinstance(year, int) else None,
                     dedup_key=f"report:{rec['key']}"))

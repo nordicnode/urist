@@ -172,14 +172,17 @@ def extract_newest_announcement(
 
     ``reports`` is the ``reports.lua`` output shape (the same dict
     ``observe.collect(..., sections=("reports",))`` returns under
-    ``"reports"``): ``{"announcements": [{text, year, time, ...}],
-    "announcement_count": N}``. The list is chronological (a tail
-    of the announcement vector), so the NEWEST announcement — the
-    one whose popup is up — is the last entry.
+    ``"reports"``): ``{"announcements": [{text, year, time,
+    announcement_type, ...}], "announcement_count": N}``. The list
+    is chronological (a tail of the announcement vector), so the
+    NEWEST announcement — the one whose popup is up — is the last
+    entry.
 
     Returns ``{"ok": True, "record": {...}}`` or ``{"ok": False,
     "reason": ...}``. The record stores the text VERBATIM (plus
-    source, year/time, and count) so the diary can use it later.
+    source, year/time, the game's ``announcement_type`` name when
+    the entry carries one, and count) so the diary can use it
+    later.
     Malformed input (the Lua JSON is untrusted) never raises: it
     returns ``ok=False`` with the reason naming what was wrong.
     An empty or whitespace-only text is not a capture — there is
@@ -209,12 +212,15 @@ def extract_newest_announcement(
     year = newest.get("year")
     time_ = newest.get("time")
     count = reports.get("announcement_count")
+    atype = newest.get("announcement_type")
     return {"ok": True, "record": {
         "text": text,
         "year": year if isinstance(year, int) and not isinstance(year, bool)
         else None,
         "time": time_ if isinstance(time_, int) and not isinstance(time_, bool)
         else None,
+        "announcement_type": atype if isinstance(atype, str)
+        and atype.strip() else None,
         "announcement_count": count if isinstance(count, int)
         and not isinstance(count, bool) else None,
         "source": SOURCE_DFHACK_ANNOUNCEMENTS,

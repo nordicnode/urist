@@ -78,12 +78,20 @@ local function resolve_report(idx)
     end, nil)
     if r ~= nil then
       local text = dfh_try(function() return r.text end, nil)
+      -- The game's own kind, resolved to its df.announcement_type
+      -- name (see reports.lua). Absent when the lookup fails —
+      -- consumers fall back to the text, never to a guessed kind.
+      local atype = dfh_try(function()
+        return df.announcement_type[r.type]
+      end, nil)
       return {
         index = idx,
         text = text,
         year = dfh_try(function() return r.year end, nil),
         time = dfh_try(function() return r.time end, nil),
         announcement = dfh_try(function() return r.announcement end, nil),
+        announcement_type = (type(atype) == 'string' and atype ~= '')
+          and atype or nil,
       }
     end
   end

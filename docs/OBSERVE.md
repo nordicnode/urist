@@ -192,6 +192,23 @@ name (`Default`, `Channel`, `Ramp`, `UpDownStair`, `DownStair`, `UpStair`),
 `smooth_total`, `dig_total`, and `scan_seconds`. **~4 s on a 192×192×58
 embark** — this is why it is not in the default set.
 
+### `moods` (on demand, not a collect section)
+
+Attached by the daemon on the planner tick when a dwarf is in a
+strange mood (`observe.run_mood_probe`, `lua/mood.lua` — one Lua
+call, not a per-tick section). `{active, dwarf_id, name, mood,
+mood_name, job_type, job_id, job_pos, claimed_workshop, demands}`.
+`claimed_workshop` is `{id, type, subtype, center}` matched by the
+mood job's pos against building centres (or `null` when nothing is
+claimed yet). `demands` is the mood job's `job_items` in the order
+the dwarf takes them: `{item_type, item_subtype, material, quantity,
+flags1/2/3, label}` — `material` is the `dfhack.matinfo` token (the
+`stocks.by_material` format, so the have/need lookup matches), the
+flags are the raw whole values (the game marks fetched items on
+them). `active: false` means no mood is on, not a probe failure; a
+failed probe is journaled as `mood_probe_error` and the tick
+continues with demands unknown.
+
 ## Text rendering
 
 `render_text(state)` prints sections in order: header (fort, date,

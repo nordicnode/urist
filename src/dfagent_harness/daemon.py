@@ -2692,38 +2692,6 @@ class Daemon:
                   f"errors={state.get('errors')}",
                   flush=True)
             return
-        # H10: capture the game tick of this completed collect —
-        # but do NOT note it yet. The note is timestamped at the
-        # tick END (after the unpause below): the timestamp is the
-        # last moment the game was left running at this tick. A
-        # collect-time stamp would count the (paused) tick body
-        # toward stagnation — tick 1 on scratch took 158 s paused,
-        # so it would have read 139 s stagnant on a healthy fort,
-        # and any tick slower than 10 min would false-fire. A tick
-        # that fails before the tail notes nothing, so the clock
-        # keeps running from the previous tick's end — exactly the
-        # stalled case.
-        _collect_tick: Optional[int] = None
-        try:
-            from .clock import absolute_tick_from_status
-            _collect_tick = absolute_tick_from_status(
-                state.get("status") or {})
-        except Exception:  # noqa: BLE001 - the watch is advisory
-            pass
-        # LP-24: rewind check, tick half — the same check the
-        # start half runs, from this tick's full collect. It runs
-        # on every tick (idempotent, a no-op on a forward run)
-        # so a reload the daemon survived without a restart is
-        # still caught, and so a start-time deferral (DF still
-        # loading at daemon start) resolves on the first tick
-        # with a valid clock. It runs before any snapshot, diary,
-        # or season write below, so no write in this tick can
-        # land on the void future. Never kills the tick.
-        try:
-            self._check_rewind_from_status(state.get("status"))
-        except Exception as exc:  # noqa: BLE001 - never kill the tick
-            self.journal.log_event(
-                "rewind_error", f"rewind check failed: {exc}")
         # Trading (TRADING.md phases 1-3): the buy list, depot
         # state, caravan, broker, and liaison agreement plan, from
         # this tick's full paused collect. Computed before the
@@ -2734,6 +2702,29 @@ class Daemon:
         except Exception as exc:  # noqa: BLE001 - stale cache then
             print(f"dfh planner: trading compute failed: {exc}",
                   flush=True)
+        # R2-17: when a dwarf is in a strange mood, read what they
+        # claimed and demand (one Lua call, mood.lua) and attach it
+        # as state["moods"] BEFORE the snapshot is recorded and the
+        # planner decides — both the attention line and the planner
+        # rules read it from the state. A failed probe is journaled
+        # and the tick continues with demands unknown (never a
+        # guessed demand list, never a skipped tick).
+        try:
+            from . import moods as _moods
+            _active = _moods.detect_moods(
+                (state.get("units") or {}).get("citizens") or [])
+            if _active:
+                _probe = observe.run_mood_probe(
+                    self.client, unit_id=_active[0].get("dwarf_id"))
+                if _probe.get("ok"):
+                    state["moods"] = _probe["moods"]
+                else:
+                    self.journal.log_event(
+                        "mood_probe_error",
+                        f"mood probe failed: {_probe.get('error')}")
+        except Exception as exc:  # noqa: BLE001 - probe is best-effort
+            self.journal.log_event(
+                "mood_probe_error", f"mood probe raised: {exc}")
         # Milestone 5: the per-tick assembled snapshot (design §6)
         # — built from this tick's full paused collect, diffed
         # against the Store, trends + unit history sampled once per

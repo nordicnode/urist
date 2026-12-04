@@ -10,7 +10,8 @@ every 30 s, max 2 actions, every decision journalled with its reason
 | Prio | Domain | What it covers |
 |---|---|---|
 | 1 | threat | hostile ≤5 tiles of a citizen: unwinnable and a door can be locked — lock the doors (seal) and wait; unwinnable with no door to lock — hold the fort paused, do not send anyone out; winnable — muster is proposed, never auto-executed |
-| 1 | needs | drink/food critical; a dwarf in distress |
+| 1 | needs | drink/food critical; a dwarf in distress; a dwarf in a strange mood (attention) |
+| 2 | needs | a strange mood's workshop build / next demanded item |
 | 2 | threat | hostile 6–15 tiles: watch (log only) |
 | 2 | nobles | appoint a manager (required — manager orders are never worked without one) |
 | 2 | needs | idle hands (rule 1i): mass idleness assigns an idle dwarf to waiting work; meeting area (rule 1h): a breaking or highly stressed dwarf with a deeply unmet Socialize need. Rules 1f/1g/1h/1i also run on model ticks through the safety net (§ below) |
@@ -445,6 +446,22 @@ that could unblock it.
   nothing — the same bare-plain-job defect as the slab. The
   spec now carries explicit material job_items, stone first
   (1 BOULDER → 3 stone crafts, 1 WOOD → 2 oak crafts per job).
+
+### Needs: strange mood (R2-17)
+- A moody dwarf cannot build a workshop themselves, so the planner
+  builds it: at stage `announced`, the workshop for their highest
+  moodable skill (`moods.workshop_for_skills`) becomes a priority-2
+  `mood:workshop` `build_workshop` decision (kind from
+  `moods.WORKSHOP_SUBTYPE_TO_KIND`) at the first free workshop site
+  not already claimed this tick — skipped when the workshop already
+  exists, when no site is available, or when no moodable skill is
+  known (then the plan waits for the claim).
+- At stage `gathering` / `at_workshop`, the next demanded item
+  (from `state["moods"]`, the daemon-run `mood.lua` probe) becomes
+  a priority-2 `mood:material` log decision naming the item with
+  have/need, so the model provides it through normal play. The
+  harness never cheats items in. Without the probe the planner
+  surfaces nothing — demands are unknown, never guessed.
 
 ### Threats
 - Hostile distance is Chebyshev distance from the nearest hostile to

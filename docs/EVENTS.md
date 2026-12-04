@@ -98,6 +98,7 @@ unknown future types.
 | `job_vanished` + | info | poll | `{job_type, count}` | One event per job type per poll batch: that many jobs of the type left `world.jobs` with no cancels report in the batch and no watcher JOB_COMPLETED for them — the honest bucket for a silent vanishing (M7). **Live grounding**: 2026-12-02 23:50–23:54 UTC, Still #5 brew x31 + Carpenters make_barrel x1 → 0 jobs, drink 32 → 52, no cancel text — the old code called every one of those a completion |
 | `stock_low` + | warning / critical | poll | `{kind, units, threshold}` | Drink/food units below thresholds — fixture-only (drink 39 / food 38 at last check, above both lines) |
 | `mandate` + | warning | poll | `{mandate_id, mandate}` | A mandate appears in `world.mandates` — implemented, live-untested (fort has no mandates; no nobles appointed) |
+| `strange_mood` + | warning | poll | `{dwarf_id, dwarf_name, mood_type, stage}` | A citizen enters a strange mood (diff of `moods.detect_moods` on the citizens list) — edge-triggered, no re-fire while it persists; a mood already active at the baseline fires nothing (its start tick is unknown). The claimed workshop + demanded materials come from the `mood.lua` probe, not this event. |
 | `task_completed` / `task_failed` | notice / warning | daemon | `{task, detail, evidence}` | Phase 4 (composed tasks) — not emitted yet |
 | `goal_satisfied` | notice | daemon | `{goal_id, name}` | Phase 4 (goals) — not emitted yet |
 | `save` | info | daemon | `{}` | Phase 4 (quicksave) — not emitted yet |

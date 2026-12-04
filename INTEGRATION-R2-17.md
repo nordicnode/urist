@@ -1,7 +1,9 @@
 # INTEGRATION-R2-17 — strange moods/artifacts
 
 Track: R2-17, branch `track/r2-17-moods`. Files: `src/dfagent_harness/moods.py`,
-`tests/test_moods.py`. No shared file touched.
+`tests/test_moods.py`, plus the wiring landed 2026-12-04 (probe,
+event, attention, planner, catalog, daemon — see "What the second
+pass landed" below).
 
 ## What the module does
 
@@ -42,6 +44,78 @@ Pure logic over the observe state (zero harness imports). Grounded in
   lines, exceptions only, 0 lines when no mood is active.
 - `mood_event(prev_moods, curr_moods, *, tick=None)` — a
   `{"kind": "strange_mood", ...}` record on a new mood only.
+- `parse_mood_probe(raw)` — validates `lua/mood.lua` output into
+  the MOOD_DEMAND_SPEC shape (one label per demand); every field
+  is type-checked, never trusted. `demand_label(demand)` is the
+  plain-words label (`"3 iron bars"`).
+- `WORKSHOP_SUBTYPE_TO_KIND` — workshop subtype -> `build_workshop`
+  kind for every moodable workshop (GlassFurnace is a Furnace).
+
+## What the second pass landed (2026-12-04)
+
+The wiring the first R2-17 pass left to the coordinator is now in:
+
+1. **The demand probe** (`src/dfagent_harness/lua/mood.lua`,
+   `observe.run_mood_probe`, `moods.parse_mood_probe`): reads the
+   moody dwarf's current `StrangeMood*`/`SeekArtifact` job's
+   `job_items` in order, with the material as a `dfhack.matinfo`
+   token (the `stocks.by_material` format) and the raw
+   `flags1/2/3` whole values, plus the claimed workshop matched by
+   job pos against building centres (subtype read for Workshop
+   AND Furnace — a glassmaker claims a GlassFurnace). Cross-check
+   only: DFHack `showmood` (compiled plugin, via the guarded
+   `/v1/actions/command` route, never a typed endpoint).
+2. **The mood-start event** (`events.DiffDetector._diff_moods`):
+   `strange_mood` (warning) fires on a new mood, edge-triggered,
+   with `dwarf_id` / `dwarf_name` / `mood_type` / `stage`; a mood
+   already active at the baseline fires nothing. The detector keeps
+   `mood_started` (unit id -> start tick, `None` when the start is
+   unknown) for attention's insanity-clock line.
+3. **The attention item** (`attention.build_attention`): a P1
+   `strange_mood` item with the `strange_mood` briefing — who, what
+   mood type, which workshop they claimed (or that none is claimed
+   yet), the next demanded item with have/need when the probe ran,
+   the mood-start date + 50,000-tick insanity line, and the Fell /
+   Macabre note. It flows into the snapshot's attention section;
+   no new snapshot section was added.
+4. **The planner rules** (`planner.decide` §2d): announced ->
+   priority-2 `mood:workshop` `build_workshop` for the highest
+   moodable skill's workshop at the first free site (skipped when
+   the workshop exists or no site is available); gathering /
+   at_workshop -> priority-2 `mood:material` log decision naming
+   the blocking demand with have/need. The harness never cheats
+   items in; without the probe the planner surfaces nothing.
+5. **The workshop catalog** (`actions.WORKSHOP_CATALOG`,
+   `materials.WORKSHOP_MATERIALS`): jeweler, forge, magmaforge
+   (stone only — magma-safe), loom, glassfurnace (Furnace),
+   butcher, tanner, bowyer, craftsdwarf, mechanic, clothier —
+   stone first, wood second for the non-magma kinds.
+   `act_build.lua` does a type-aware subtype lookup
+   (`df.furnace_type` for Furnaces, `df.workshop_type` otherwise).
+6. **The daemon** (`daemon._planner_tick`): when a mood is active,
+   the probe runs once per planner tick and lands as
+   `state["moods"]` before the snapshot is recorded and the
+   planner decides. A failed probe is journaled
+   (`mood_probe_error`) and the tick continues with demands
+   unknown.
+
+## Still open (not this track)
+
+- **ARTIFACT_READBACK_SPEC** (new Lua, e.g. `artifacts.lua`): the
+  artifact list (`name`, `creator_id`, `creator_name`, `item_type`,
+  `material`, `value`). No artifact section exists in the observe
+  state today. Until this lands, the registry is empty and outcomes
+  that need it are "unknown".
+- **ticks_idle tracking**: the daemon does not yet track ticks
+  since the dwarf last made progress on the mood (the insanity
+  countdown resets after every item brought and does not run while
+  fetching, working, or traveling). Attention shows the mood-start
+  date and the 50,000-tick fact, not a live countdown; the
+  `ticks_idle` argument of `mood_snapshot_lines` /
+  `plan_mood_response` is still None on the live path.
+- **Readiness pre-build**: `mood_readiness` is not yet called on
+  any cadence; the planner does not pre-build a likely-claimed
+  workshop before a mood starts.
 
 ## Wiring points (coordinator)
 
@@ -49,12 +123,18 @@ Pure logic over the observe state (zero harness imports). Grounded in
    call `detect_moods(state["units"]["citizens"])`. On a new mood
    (compare with the previous tick's list via `mood_event`), fire the
    event system and journal it; a mood start is a major event.
+   — LANDED: the poller's `DiffDetector._diff_moods` fires it, and
+   `_planner_tick` runs the probe (see "What the second pass
+   landed").
 2. **Prompt section**: `mood_snapshot_lines(state, ticks_idle=...)`
    into the snapshot (capped at 3 lines; the daemon tracks
    `ticks_idle` per moody dwarf as ticks since the dwarf last made
    progress -- the countdown resets after every item brought and does
    not run while fetching, working, or traveling, so the daemon must
    reset it on progress, not just on tick count).
+   — PARTLY LANDED: the lines feed the attention item
+   (`attention.build_attention`), which is a snapshot section;
+   `ticks_idle` tracking is still open (see "Still open").
 3. **Response planning**: `plan_mood_response(mood, buildings=...,
    stocks=..., demands=...)` in the planner's survival section. The
    `build_workshop` step must be queued for a dwarf OTHER than the
@@ -63,41 +143,47 @@ Pure logic over the observe state (zero harness imports). Grounded in
    never auto-executed. The `reserved` map comes from the planner's
    critical-material reserves (e.g. last adamantine, last wood when
    it is the only fuel).
+   — LANDED as `planner.decide` §2d (the `reserved` map is not
+   wired: the planner passes no reserves today, so a
+   reserve-breaching demand is surfaced as a `mood:material` log
+   decision with the reason in its text, not held for a separate
+   reserve decision).
 4. **Readiness**: `mood_readiness` on the designations cadence (not
    per tick); when `can_mood` is True and a workshop the fort lacks
    is the likely claim, the planner may pre-build it -- the claim
    follows the highest moodable skill, which the module names.
+   — OPEN (see "Still open").
 5. **Artifacts**: `summarize_artifacts` feeds the fortress-history
    writer (one artifact line per season record) once
    ARTIFACT_READBACK_SPEC lands; `detect_new_artifacts` fires the
-   artifact event.
+   artifact event. — OPEN (no artifact read-back yet).
 6. **Briefing**: the existing `strange_mood` briefing in
    `briefings.py:102-110` already covers the shape; point it at
    `plan_mood_response` for the material list once demands are
-   readable.
+   readable. — LANDED: the briefing attaches to the attention item
+   (`attention.build_attention`); the material list reaches the
+   model through the attention text + the `mood:material` planner
+   decision, not through the briefing body.
 
-## Probes the coordinator must land (fully specified in the module)
+## Probes the coordinator must still land (fully specified in the module)
 
-- **MOOD_DEMAND_SPEC** (new Lua, e.g. `mood.lua`): read the moody
-  dwarf's current `StrangeMood*`/`SeekArtifact` job's `job_items`
-  (`df.job` has `job_items`; each carries `item_type`,
-  `item_subtype`, `mat_type`, `mat_index`, `quantity`, flags).
-  Output is the demands list in the order the dwarf takes them.
-  Cross-check only: DFHack `showmood` (compiled plugin, via the
-  guarded `/v1/actions/command` route, never a typed endpoint).
-  Until this lands, demands are "unknown" and the plan waits.
 - **ARTIFACT_READBACK_SPEC** (new Lua, e.g. `artifacts.lua`): the
   artifact list (`name`, `creator_id`, `creator_name`, `item_type`,
   `material`, `value`). No artifact section exists in the observe
   state today. Until this lands, the registry is empty and outcomes
   that need it are "unknown".
 
+MOOD_DEMAND_SPEC is landed (`lua/mood.lua` + `observe.run_mood_probe`
++ `moods.parse_mood_probe`).
+
 ## Shared-file changes the coordinator must make
 
-- None to `daemon.py` / `planner.py` beyond calling the module at
-  the points above (the coordinator owns the wiring).
-- No Lua changes are in this track; the two probes above are new
-  files for the coordinator (or a follow-up track) to write.
+- None: the daemon / planner / attention / event wiring and the
+  `mood.lua` probe are all in this track. What is left for the
+  coordinator is the gate (merge + deploy) and the live proof on
+  the next real S2 mood (see the brief: the mood-start event, the
+  claimed workshop, and the demanded materials in the
+  snapshot/attention, and the model acting on it).
 
 ## Live-proof bar (ADVANCED_MECHANICS section 5)
 

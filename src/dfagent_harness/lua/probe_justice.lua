@@ -116,8 +116,11 @@ local ok, err = pcall(function()
         function() return inc.last_witness_year_tick end, nil),
       victim = dfh_try(function() return inc.victim end, nil),
       criminal = dfh_try(function() return inc.criminal end, nil),
-      victim_hf = dfh_try(function() return inc.victim_hf end, nil),
-      criminal_hf = dfh_try(function() return inc.criminal_hf end, nil),
+      -- incident_hf is a compound, not an int: read its hfid
+      -- (live 2026-12-04: the bare struct stringifies to
+      -- '<incident_hfid: 0x...>' and killed the whole section).
+      victim_hf = dfh_try(function() return inc.victim_hf.hfid end, nil),
+      criminal_hf = dfh_try(function() return inc.criminal_hf.hfid end, nil),
       victim_race = dfh_try(function() return inc.victim_race end, nil),
       victim_caste = dfh_try(function() return inc.victim_caste end, nil),
       criminal_race = dfh_try(function() return inc.criminal_race end, nil),

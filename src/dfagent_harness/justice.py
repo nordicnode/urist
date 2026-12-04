@@ -201,20 +201,26 @@ __all__ = [
 
 #: Crime mode numbers, from the LIVE 0.47.05-r8 df.crime_type enum
 #: (probed by number -1..30 on the scratch fort, 2026-12-04): the
-#: enum has exactly these values. This is NOT the df-structures
-#: master list (19 values) — master disagrees with the live binary
-#: and must never be copied here. A fortress crime's mode number
-#: (murder, vandalism, mandate violation) is still UNMAPPED: the
-#: first live crime's raw mode is reported as a number, and an
-#: entry is added here only after a live crime dump shows what
-#: number the game actually issues for it. Unknown is None, never
-#: a guessed name.
+#: enum has exactly these values, plus one screen label. This is
+#: NOT the df-structures master list (19 values) — master
+#: disagrees with the live binary and must never be copied here.
+#: Mode 5 has NO r8 enum name, but the justice screen labels
+#: mode-5 cases "Disorderly Conduct" (live 2026-12-04: all three
+#: of Avuz's tantrum-assault cases, mode 5, shown as Disorderly
+#: Conduct on the open-cases tab) — that screen label is the
+#: entry here, marked as such. Any other fortress-crime mode
+#: number is still UNMAPPED: the first live crime's raw mode is
+#: reported as a number, and an entry is added here only after a
+#: live crime dump or the screen shows what the game calls it.
+#: Unknown is None, never a guessed name.
 CRIME_MODE_NAMES: dict[int, str] = {
     -1: "NONE",
     0: "Bribery",
     1: "BringIntoNetwork",
     2: "Corruption",
     3: "Embezzlement",
+    # Screen label, not an enum value (live 2026-12-04).
+    5: "Disorderly Conduct",
 }
 
 #: A mandate counts as expiring when this fraction (or less) of its
@@ -432,6 +438,27 @@ def _opt_int(value: Any, what: str) -> Optional[int]:
     return value
 
 
+def _opt_hfid(value: Any, what: str) -> Optional[int]:
+    """An incident histfig id: an int, a dict with an int ``hfid``,
+    or None. Anything else degrades to None, never raises — the
+    r8 incident hf fields arrive as ``incident_hfid`` compounds,
+    and the probe used to stringify them as
+    ``'<incident_hfid: 0x...>'``; one unreadable reference must
+    never kill the whole justice section (live 2026-12-04: the
+    first real crimes' incidents carried those strings and the
+    strict int check dropped every crime event, attention item,
+    and snapshot line)."""
+    if value is None:
+        return None
+    if _is_int(value):
+        return value
+    if isinstance(value, dict):
+        hfid = value.get("hfid")
+        if _is_int(hfid):
+            return hfid
+    return None
+
+
 def _opt_bool(value: Any, what: str) -> Optional[bool]:
     if value is None:
         return None
@@ -563,10 +590,10 @@ def _validate_incident(incident: Any) -> dict[str, Any]:
                            f"incident {inc_id} victim"),
         "criminal": _opt_int(incident.get("criminal"),
                              f"incident {inc_id} criminal"),
-        "victim_hf": _opt_int(incident.get("victim_hf"),
-                              f"incident {inc_id} victim_hf"),
-        "criminal_hf": _opt_int(incident.get("criminal_hf"),
-                                f"incident {inc_id} criminal_hf"),
+        "victim_hf": _opt_hfid(incident.get("victim_hf"),
+                               f"incident {inc_id} victim_hf"),
+        "criminal_hf": _opt_hfid(incident.get("criminal_hf"),
+                                 f"incident {inc_id} criminal_hf"),
         "victim_race": _opt_int(incident.get("victim_race"),
                                 f"incident {inc_id} victim_race"),
         "victim_caste": _opt_int(incident.get("victim_caste"),
@@ -848,8 +875,9 @@ def detect_crimes(cases: list[dict[str, Any]],
 def crime_mode_name(mode: Any) -> Optional[str]:
     """The name for a probe crime's raw mode number, or None.
 
-    Only the live r8 enum (CRIME_MODE_NAMES) is ever named. A
-    mode outside it — the fortress crimes' numbers, still
+    Only live names (CRIME_MODE_NAMES) are ever named: the r8
+    enum values, plus the justice screen's own label for mode 5.
+    A mode outside it — the fortress crimes' numbers, still
     unmapped — stays None with the raw number reported alongside,
     never a guessed name from the df-structures master list."""
     if mode is None:
@@ -1003,6 +1031,26 @@ def summarize_case(crime: Any, incidents: Any,
         flags = punishment.get("flags")
         if isinstance(flags, dict):
             sentence["flags"] = flags
+    if victim_id is None and linked is not None:
+        # The r8 crime struct carries no victim unit id (only
+        # victim_hf); the linked incident is the case record and
+        # names the victim unit (live 2026-12-04: case 0's victim
+        # is incident 0's victim 1714, the crime struct's own
+        # victim is None).
+        linked_victim = linked.get("victim")
+        if _is_int(linked_victim) and linked_victim >= 0:
+            victim_id = linked_victim
+    if victim_id is None:
+        # No linked incident victim: resolve the crime's
+        # victim_hf against the citizens' histfig ids.
+        victim_hf = crime.get("victim_hf")
+        if _is_int(victim_hf):
+            for citizen in citizens:
+                if (isinstance(citizen, dict)
+                        and citizen.get("histfig_id") == victim_hf
+                        and _is_int(citizen.get("id"))):
+                    victim_id = citizen["id"]
+                    break
     accused_name = _citizen_name(citizens, accused_id)
     victim_name = _citizen_name(citizens, victim_id)
     summary = (

@@ -8,9 +8,17 @@
 -- justice officers (R2-16, live numerics verified 2026-12-04);
 -- probe_justice.lua reports the same two. Verified live 2026-11-26:
 -- the UI appointment writes assignments_by_type (manager: {id:6,
--- position_id:10, histfig:38919}); a hand-written assignment with a
--- guessed id does NOT register (nobles screen stays VACANT) —
--- appointment is UI-only.
+-- position_id:10, histfig:38919}). Verified live 2026-12-04
+-- (R2-16 resume, scratch fort): the programmatic appointment DOES
+-- register — fill the existing vacant row (histfig = histfig2 =
+-- holder hf id) and insert the row pointer into
+-- assignments_by_type[<responsibility>]; the nobles screen lists
+-- the appointee. The old "hand-written assignment with a guessed
+-- id does NOT register" finding was a NEW-row insert, not this
+-- route. Caveat: df.new cannot construct the histfig position
+-- link, so getNoblePositions stays blind to a programmatic
+-- appointee — this probe (assignments_by_type) is the read-back,
+-- not that function. See ADVANCED_MECHANICS.md §8.
 -- Prints one JSON object.
 local ok, err = pcall(function()
   local ent = df.global.ui.main.fortress_entity

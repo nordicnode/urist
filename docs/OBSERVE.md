@@ -227,11 +227,16 @@ in r8): each `{id, mode, mode_name, punishment, criminal, accused,
 victim, criminal_hf, accused_hf, victim_hf, flags, incident_id,
 event_year, event_time, discovered_year, discovered_time, site,
 entity, item_id, witnesses, agreement_id, raw}` — `mode` is the raw
-number (the live r8 `df.crime_type` enum has exactly 4 values;
-fortress-crime mode numbers are unmapped until a live crime dump
-shows them), `flags` is the `crime_flag` dump (`sentenced` /
-`discovered` / `needs_trial`), `witnesses` is the
-`witness_reportst` list, `raw` is the generic scalar dump.
+number (the live r8 `df.crime_type` enum has exactly 4 values +
+NONE, no 5; mode 5 is "Disorderly Conduct" per the justice
+screen's case label, live 2026-12-04), the crime struct has no
+`accused` field and no victim unit id (only `victim_hf`; the
+victim unit id comes from the linked incident), `flags` is the
+`crime_flag` dump (`sentenced` / `discovered` / `needs_trial`
+— `needs_trial` stays true after sentencing; openness is
+decided by `sentenced`), `witnesses` is the
+`witness_reportst` list (no readable `type` field), `raw` is
+the generic scalar dump.
 `incidents` is `world.incidents.all`: each `{id, type, type_name,
 witnesses, victim, criminal, victim_hf, criminal_hf, victim_race,
 victim_caste, criminal_race, criminal_caste, crime_id, site, entity,
@@ -241,6 +246,11 @@ Crime incident links to its crime by `crime_id`. `punishments` is
 `ui.punishments`, the ACTIVE sentences queue: each `{criminal,
 officer, beating, hammer_strikes, prison_counter, time_to_assign,
 chain, victims, raw}` — `chain` is the restraint building id.
+A record appears on the run after conviction and clears
+once delivered; a prison sentence with no valid jail
+downgrades to a beating (live 2026-12-04: Avuz's 1-month
+sentence became a beating with Chain #10 standing outside
+a dungeon).
 `officers` is `{LAW_ENFORCEMENT: [...], EXECUTIONS: [...]}` from the
 fortress entity's `assignments_by_type` (responsibilities 1 and 13),
 each entry `{id, position_id, histfig_id, unit_id, name}` — an empty
@@ -251,10 +261,16 @@ come from the existing `mandates.lua` probe on the poller's slow
 cadence (`state["mandates"]`), and the daemon attaches the poller's
 latest read to the planner tick state. An empty `crimes` list is
 valid (no crimes recorded); a failed probe is a collect error, never
-a silent empty list. Verified live 2026-12-04 on the scratch fort
-(crimes 0, incidents 1 — a real Death incident — punishments 0,
-justice_active false, officers vacant); no live crime, punishment,
-or mandate has been read yet.
+a silent empty list. Verified live 2026-12-04 on the scratch fort:
+first with no crime (crimes 0, incidents 1 — a real Death
+incident — punishments 0, justice_active false, officers
+vacant), then with 3 real crimes + a conviction + a served
+beating (case 0 sentenced, punishment record seen live,
+cases 1–2 still open); no live mandate has been read yet.
+The incident `victim_hf` / `criminal_hf` are `incident_hfid`
+compounds — the probe reads `.hfid`, and the validator
+degrades any other shape to None rather than dropping the
+whole section.
 
 ## Text rendering
 

@@ -6958,7 +6958,10 @@ class DecideJusticeTests(unittest.TestCase):
         self.assertEqual(len(short), 1)
         self.assertEqual(short[0].priority, 2)
         self.assertEqual(short[0].action, "log")
-        self.assertIn("RESTRAINT_PROBE", short[0].reason)
+        # The Chain route is proven; the open item is the
+        # dungeon (live 2026-12-04: Chain #10 standing outside
+        # one did not prevent a beating downgrade).
+        self.assertIn("DUNGEON_PROBE", short[0].reason)
 
     def test_jail_short_needs_active_justice(self):
         state = self._justice_state(justice_active=False)

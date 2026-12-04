@@ -930,6 +930,517 @@ class TestValidateAiEntry(unittest.TestCase):
                 self.assertEqual(diary._ledger_echo(raw), want)
 
 
+class TestRecheck8Regression(unittest.TestCase):
+    """Re-check 8 blind spots (R3-P1-4): the validator passed
+    13/13 while re-check 8 failed 2/13. Each test pins one blind
+    spot with the re-check 8 entries as fixtures: the broken
+    version fails the new check, the fixed version passes. Entry
+    texts are verbatim from the re-check 8 verdict
+    (hidden_files/diary-recheck-8-prompt-20261127.md) and the
+    fixed entries from diary.md as judged in re-check 9; the
+    feeds mirror the feed facts the verdicts state (social ties
+    with love values, stocks, completions, group counts) -- the
+    live store has since been rewound and no longer carries the
+    November per-dwarf records, so the fixtures carry them."""
+
+    # 125-06-12, broken (re-check 8): undated 10-day interval.
+    BROKEN_0612 = (
+        "äs Oslanlumash ate once today, and an unnamed migrant "
+        "ate as well. Drink fell from nine to six and food from "
+        "twenty-five to eighteen. On the 3rd, Ral Dalzatolin was "
+        "the one going without drink, and Lòr Mebzuthkin and "
+        "Zulban Rithgemesh each carried a wound first recorded "
+        "that day.")
+    # 125-06-12, fixed (diary.md, re-check 9 PASS): both
+    # endpoints dated.
+    FIXED_0612 = (
+        "äs Oslanlumash ate once today, and an unnamed migrant "
+        "ate as well. Drink fell from nine at the end of the 2nd "
+        "to six by the 12th, and food from twenty-five at the end "
+        "of the 2nd to eighteen by the 12th. On the 3rd, Ral "
+        "Dalzatolin was the one going without drink, and Lòr "
+        "Mebzuthkin and Zulban Rithgemesh each carried a wound "
+        "first recorded that day.")
+    # 125-06-22, broken (re-check 8): mutual "close friends"
+    # plus five sentences on a quiet day.
+    BROKEN_0622 = (
+        "On the 21st, three of the named dwarves carried a "
+        "single wound apiece, first recorded that day: äs "
+        "Oslanlumash, Lòr Mebzuthkin and Zulban Rithgemesh. Lòr "
+        "and Zulban are close friends, which is worth noting now "
+        "that both are hurt. The same record has Olon Medtobalod "
+        "going without drink. Two of the unnamed migrants had "
+        "their stress climb sharply that day. No name for either "
+        "of them, only the count.")
+    # 125-06-22, fixed (diary.md, re-check 9 PASS): directional
+    # friendship, two sentences.
+    FIXED_0622 = (
+        "On the 21st, three of the named dwarves carried a "
+        "single wound apiece, first recorded that day: äs "
+        "Oslanlumash, Lòr Mebzuthkin and Zulban Rithgemesh, who "
+        "counts Lòr a close friend. Olon Medtobalod was going "
+        "without drink, and two of the unnamed migrants had their "
+        "stress climb sharply that day.")
+    # 125-06-25, fixed (diary.md, re-check 9 PASS): directional
+    # "whom Olon counts a close friend".
+    FIXED_0625 = (
+        "On the 23rd, Olon Medtobalod and Ral Dalzatolin were the "
+        "two going without drink, and all ten in the fort had no "
+        "work; Rakust Cattenaval, whom Olon counts a close "
+        "friend, was not among the thirsty, and neither was Lòr "
+        "Mebzuthkin, who counts both of the dry ones among his "
+        "friends.")
+    # 125-07-07, fixed (diary.md, re-check 9 PASS): three
+    # sentences on a quiet day.
+    FIXED_0707 = (
+        "On the 5th, six of the ten were short of drink: Rakust "
+        "Cattenaval, Mestthos Zassezuk, Ral Dalzatolin, Litast "
+        "Aknûnònul, Zasit Bistöklòr, and Cog Letmossazir. Olon "
+        "Medtobalod's stress rose sharply that day, though he was "
+        "not among the thirsty, and neither were äs Oslanlumash, "
+        "Lòr Mebzuthkin, or Zulban Rithgemesh. Rakust and "
+        "Mestthos had no work in front of them that day either.")
+    # 125-04-02, fixed (diary.md, re-check 9 PASS): an undated
+    # same-day change, two drinks recorded that day.
+    FIXED_0402 = (
+        "Lòr Mebzuthkin finished constructing a building today, "
+        "and afterwards had a drink with Zulban Rithgemesh. That "
+        "is two of the seven at the barrel, on a day when six of "
+        "the seven are carrying a wound. Mestthos Zassezuk was "
+        "out gathering plants five times over, and Rakust "
+        "Cattenaval three. Whatever else is short here, the two "
+        "of them kept bringing food in. I queued twenty-two jobs "
+        "at the seventh building: seventeen barrels and five "
+        "beds. It calls for twenty-two wood and there are a "
+        "hundred and twenty-four in the yard. Olon Medtobalod, "
+        "Mestthos, Lòr and Zulban are the ones in distress with "
+        "their wounds today. Drink went from thirty-five to "
+        "thirty-three.")
+
+    def _dwarves(self, featured=()):
+        # Social ties as re-check 9 states them: Zulban counts
+        # Lor a close friend (love 77), Lor counts Zulban a
+        # friend (love 60); Olon counts Rakust a close friend
+        # (love 75); Lor counts Olon and Ral friends.
+        social = {
+            "Lòr Mebzuthkin": [
+                {"name": "Zulban Rithgemesh", "label": "friend"},
+                {"name": "Olon Medtobalod", "label": "friend"},
+                {"name": "Ral Dalzatolin", "label": "friend"},
+            ],
+            "Zulban Rithgemesh": [
+                {"name": "Lòr Mebzuthkin", "label": "close friend"},
+            ],
+            "Olon Medtobalod": [
+                {"name": "Rakust Cattenaval",
+                 "label": "close friend"},
+            ],
+        }
+        dwarves = []
+        for name in ("äs Oslanlumash", "Lòr Mebzuthkin",
+                     "Zulban Rithgemesh", "Olon Medtobalod",
+                     "Ral Dalzatolin", "Rakust Cattenaval",
+                     "Mestthos Zassezuk", "Litast Aknûnònul",
+                     "Zasit Bistöklòr", "Cog Letmossazir"):
+            dwarves.append({"name": name,
+                            "featured": name in featured,
+                            "social": social.get(name, [])})
+        return dwarves
+
+    def _feed(self, date, stocks, featured=(), counts=None,
+              completions=None, decisions=None, threads=None,
+              reports=None, distress=None, feed_fresh=False):
+        # feed_fresh False by default: the November days' records
+        # are 1-2 days old (06-22's record is from the 21st), so
+        # a featured dwarf on them is yesterday's news.
+        return {
+            "dwarves": self._dwarves(featured),
+            "group_counts": counts or [],
+            "feed_fresh": feed_fresh,
+            "summary": {
+                "date": date,
+                "stocks_start": stocks[0],
+                "stocks_end": stocks[1],
+                "decisions": decisions or [],
+            },
+            "events": {
+                "reports": reports or [],
+                "completions": completions or [],
+                "distress": distress or [],
+            },
+            "threads": threads or [],
+        }
+
+    def _feed_0612(self):
+        return self._feed(
+            "125-06-12",
+            ({"drink": 9, "food": 25, "wood": 211, "stone": 0,
+              "population": 10},
+             {"drink": 6, "food": 18, "wood": 211, "stone": 0,
+              "population": 10}),
+            featured=("äs Oslanlumash",),
+            counts=[{"key": "wounded", "count": 2, "total": 10},
+                    {"key": "thirsty", "count": 1, "total": 10}],
+            completions=[
+                {"job": "Eat", "count": 2, "routine": True,
+                 "name": "äs Oslanlumash",
+                 "workers": ["äs Oslanlumash"]},
+                {"job": "GatherPlants", "count": 2,
+                 "routine": False, "name": ""},
+            ])
+
+    def _feed_0622(self):
+        return self._feed(
+            "125-06-22",
+            ({"drink": 0, "food": 23, "wood": 211, "stone": 0,
+              "population": 10},
+             {"drink": 0, "food": 23, "wood": 211, "stone": 0,
+              "population": 10}),
+            featured=("äs Oslanlumash",),
+            counts=[{"key": "wounded", "count": 3, "total": 10},
+                    {"key": "thirsty", "count": 1, "total": 10},
+                    {"key": "stressed", "count": 2, "total": 10}],
+            completions=[
+                {"job": "Drink2", "count": 1, "routine": True,
+                 "name": ""},
+                {"job": "GatherPlants", "count": 3,
+                 "routine": False, "name": ""},
+                {"job": "Sleep", "count": 1, "routine": True,
+                 "name": ""},
+            ],
+            threads=[
+                {"kind": "wounded", "subject": "äs Oslanlumash",
+                 "since": "125-06-21", "first_sighting": True},
+                {"kind": "wounded", "subject": "Lòr Mebzuthkin",
+                 "since": "125-06-21", "first_sighting": True},
+                {"kind": "wounded", "subject": "Zulban Rithgemesh",
+                 "since": "125-06-21", "first_sighting": True},
+            ])
+
+    def test_0612_broken_fails_stock_interval(self):
+        # Drink fell three with no drink recorded that day; the
+        # sentence carries no dates, so it presents a 10-day
+        # ledger interval as the day's change.
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(self.BROKEN_0612,
+                                     self._feed_0612())
+        self.assertIn("endpoint dates", str(ctx.exception))
+
+    def test_0612_fixed_passes(self):
+        self.assertEqual(
+            diary._validate_ai_entry(self.FIXED_0612,
+                                     self._feed_0612()),
+            self.FIXED_0612)
+
+    def test_0622_broken_fails_mutual_close_friends(self):
+        # Lor counts Zulban a friend, not a close friend: the
+        # mutual claim is false in one direction. The
+        # relationship check fires before the shape check (the
+        # entry is five sentences too).
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(self.BROKEN_0622,
+                                     self._feed_0622())
+        self.assertIn("close friends", str(ctx.exception))
+
+    def test_0622_fixed_passes(self):
+        self.assertEqual(
+            diary._validate_ai_entry(self.FIXED_0622,
+                                     self._feed_0622()),
+            self.FIXED_0622)
+
+    def test_0625_fixed_directional_passes(self):
+        feed = self._feed(
+            "125-06-25",
+            ({"drink": 0, "food": 23, "wood": 211, "stone": 0,
+              "population": 10},
+             {"drink": 0, "food": 23, "wood": 211, "stone": 0,
+              "population": 10}),
+            featured=("Olon Medtobalod",),
+            counts=[{"key": "thirsty", "count": 2, "total": 10},
+                    {"key": "idle", "count": 10, "total": 10}],
+            completions=[{"job": "Drink2", "count": 1,
+                          "routine": True, "name": ""}],
+            threads=[
+                {"kind": "wounded", "subject": "äs Oslanlumash",
+                 "since": "125-06-23", "first_sighting": False}])
+        self.assertEqual(
+            diary._validate_ai_entry(self.FIXED_0625, feed),
+            self.FIXED_0625)
+
+    def test_0707_fixed_three_sentences_passes(self):
+        feed = self._feed(
+            "125-07-07",
+            ({"drink": 0, "food": 23, "wood": 211, "stone": 0,
+              "population": 10},
+             {"drink": 0, "food": 23, "wood": 211, "stone": 0,
+              "population": 10}),
+            featured=("Olon Medtobalod",),
+            counts=[{"key": "thirsty", "count": 6, "total": 10},
+                    {"key": "idle", "count": 9, "total": 10}],
+            completions=[
+                {"job": "Drink2", "count": 3, "routine": True,
+                 "name": ""},
+                {"job": "GatherPlants", "count": 4,
+                 "routine": False, "name": ""},
+            ],
+            threads=[
+                {"kind": "stressed", "subject": "Olon Medtobalod",
+                 "since": "125-07-05", "first_sighting": False}])
+        self.assertEqual(
+            diary._validate_ai_entry(self.FIXED_0707, feed),
+            self.FIXED_0707)
+
+    def test_0402_same_day_change_passes(self):
+        feed = self._feed(
+            "125-04-02",
+            ({"drink": 35, "food": 32, "wood": 124, "stone": 0,
+              "population": 7},
+             {"drink": 33, "food": 32, "wood": 124, "stone": 0,
+              "population": 7}),
+            featured=("Lòr Mebzuthkin",),
+            counts=[{"key": "wounded", "count": 6, "total": 7},
+                    {"key": "idle", "count": 5, "total": 7}],
+            completions=[
+                {"job": "ConstructBuilding", "count": 1,
+                 "routine": False, "name": "Lòr Mebzuthkin",
+                 "workers": ["Lòr Mebzuthkin"]},
+                {"job": "Drink2", "count": 2, "routine": True,
+                 "name": "Lòr Mebzuthkin",
+                 "workers": ["Lòr Mebzuthkin"]},
+                {"job": "GatherPlants", "count": 8,
+                 "routine": False, "name": ""},
+            ],
+            decisions=[{"decision": "appoint a manager",
+                        "action": "ui:appoint_noble", "ok": False}],
+            distress=[{"subject": "Olon Medtobalod"}])
+        self.assertEqual(
+            diary._validate_ai_entry(self.FIXED_0402, feed),
+            self.FIXED_0402)
+
+    def test_directional_close_claim_false_fails(self):
+        # "Lor counts Zulban a close friend" states the wrong
+        # direction: the feed has Lor counting Zulban a friend.
+        body = (
+            "Lòr Mebzuthkin counts Zulban Rithgemesh a close "
+            "friend, and the two stood together through the day. "
+            "Zulban was glad of the company, and Lòr kept watch "
+            "beside him all afternoon long.")
+        feed = self._feed_0612()
+        for r in feed["dwarves"]:
+            r["featured"] = r["name"] == "Lòr Mebzuthkin"
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(body, feed)
+        self.assertIn("close friend", str(ctx.exception))
+
+    def test_directional_close_claim_true_passes(self):
+        # The same sentence in the true direction passes.
+        body = (
+            "Zulban Rithgemesh counts Lòr Mebzuthkin a close "
+            "friend, and the two stood together through the day. "
+            "Lòr was glad of the company, and Zulban kept watch "
+            "beside him all afternoon long.")
+        feed = self._feed_0612()
+        for r in feed["dwarves"]:
+            r["featured"] = r["name"] == "Zulban Rithgemesh"
+        self.assertEqual(
+            diary._validate_ai_entry(body, feed), body)
+
+    def test_mutual_close_with_kindred_spirit_passes(self):
+        # Kindred spirit is closer than a close friend, so a
+        # mutual close-friends claim holds when one direction is
+        # kindred spirit and the other is close friend.
+        body = (
+            "Lòr Mebzuthkin and Zulban Rithgemesh are close "
+            "friends, and the two of them stood together through "
+            "the day. Zulban was glad of the company, and Lòr "
+            "kept watch beside him all afternoon long.")
+        feed = self._feed_0612()
+        for r in feed["dwarves"]:
+            r["featured"] = r["name"] == "Lòr Mebzuthkin"
+            if r["name"] == "Zulban Rithgemesh":
+                r["social"] = [{"name": "Lòr Mebzuthkin",
+                                "label": "kindred spirit"}]
+            if r["name"] == "Lòr Mebzuthkin":
+                r["social"] = [{"name": "Zulban Rithgemesh",
+                                "label": "close friend"}]
+        self.assertEqual(
+            diary._validate_ai_entry(body, feed), body)
+
+    def test_possessive_close_friend_passes(self):
+        # "Olon's close friend Rakust": possessive direction,
+        # Olon counts Rakust a close friend in the feed.
+        body = (
+            "On the 26th, Olon Medtobalod and Ral Dalzatolin were "
+            "the two without anything to drink. Olon's close "
+            "friend Rakust Cattenaval was idle alongside him, and "
+            "the fort carried on through the day in silence.")
+        feed = self._feed(
+            "125-06-27",
+            ({"drink": 0, "food": 23, "wood": 211, "stone": 0,
+              "population": 10},
+             {"drink": 0, "food": 23, "wood": 211, "stone": 0,
+              "population": 10}),
+            featured=("Olon Medtobalod",),
+            counts=[{"key": "thirsty", "count": 2, "total": 10},
+                    {"key": "idle", "count": 10, "total": 10}],
+            completions=[{"job": "GatherPlants", "count": 3,
+                          "routine": False, "name": ""}])
+        self.assertEqual(
+            diary._validate_ai_entry(body, feed), body)
+
+    def test_no_tie_in_feed_skips_relationship_check(self):
+        # A close-friends claim about dwarves the feed carries
+        # no tie for is silence, not a contradiction: the feed is
+        # lossy, and the check must not invent a refutation.
+        body = (
+            "Mestthos Zassezuk and Rakust Cattenaval are close "
+            "friends, and the two of them stood together through "
+            "the day. Rakust was glad of the company, and "
+            "Mestthos kept watch beside him all afternoon long.")
+        feed = self._feed_0612()
+        for r in feed["dwarves"]:
+            r["featured"] = r["name"] == "Mestthos Zassezuk"
+        self.assertEqual(
+            diary._validate_ai_entry(body, feed), body)
+
+    def test_stock_increase_needs_producer(self):
+        # Food up five with no gathering recorded and only one
+        # endpoint dated ("by the 20th") is the same error as
+        # 06-12 in the other direction.
+        body = (
+            "Olon Medtobalod and Zulban Rithgemesh were eating on "
+            "the 13th, the last day the record covers. Food went "
+            "from eighteen to twenty-three by the 20th.")
+        feed = self._feed(
+            "125-06-20",
+            ({"drink": 6, "food": 18, "wood": 211, "stone": 0,
+              "population": 10},
+             {"drink": 0, "food": 23, "wood": 211, "stone": 0,
+              "population": 10}),
+            featured=("Olon Medtobalod",),
+            completions=[])
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(body, feed)
+        self.assertIn("endpoint dates", str(ctx.exception))
+        # The same sentence passes when the day's gathering is
+        # in the feed.
+        feed["events"]["completions"] = [
+            {"job": "GatherPlants", "count": 3, "routine": False,
+             "name": ""}]
+        self.assertEqual(
+            diary._validate_ai_entry(body, feed), body)
+
+    def test_quiet_day_four_sentences_fails(self):
+        # Four sentences, no close-friend claim and no stock
+        # sentence: only the shape check can fail this.
+        body = (
+            "On the 21st, äs Oslanlumash carried a single wound, "
+            "first recorded that day. Lòr Mebzuthkin carried one "
+            "as well. Olon Medtobalod was going without drink. "
+            "Two of the unnamed migrants had their stress climb "
+            "sharply that day.")
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(body, self._feed_0622())
+        self.assertIn("quiet day", str(ctx.exception))
+
+    def test_named_completion_makes_day_not_quiet(self):
+        # The same four sentences pass when the day has a named
+        # deed in the feed: a named dwarf doing something today
+        # is the day's news, so no shape cap applies.
+        body = (
+            "On the 21st, äs Oslanlumash carried a single wound, "
+            "first recorded that day. Lòr Mebzuthkin carried one "
+            "as well. Olon Medtobalod was going without drink. "
+            "Two of the unnamed migrants had their stress climb "
+            "sharply that day.")
+        feed = self._feed_0622()
+        feed["events"]["completions"] = [
+            {"job": "Eat", "count": 1, "routine": True,
+             "name": "äs Oslanlumash",
+             "workers": ["äs Oslanlumash"]}]
+        self.assertEqual(
+            diary._validate_ai_entry(body, feed), body)
+
+    def test_same_day_first_sighting_makes_day_not_quiet(self):
+        # A thread first recorded on the entry's own date is the
+        # day's news (re-check 8, 06-02), so no shape cap applies
+        # even with no named completion.
+        body = (
+            "On the 21st, äs Oslanlumash carried a single wound, "
+            "first recorded that day. Lòr Mebzuthkin carried one "
+            "as well. Olon Medtobalod was going without drink. "
+            "Two of the unnamed migrants had their stress climb "
+            "sharply that day.")
+        feed = self._feed_0622()
+        feed["threads"] = [
+            {"kind": "wounded", "subject": "äs Oslanlumash",
+             "since": "125-06-22", "first_sighting": True}]
+        self.assertEqual(
+            diary._validate_ai_entry(body, feed), body)
+
+    def test_fresh_featured_dwarf_makes_day_not_quiet(self):
+        # The distinguishing case: the same four sentences pass
+        # when the featured dwarf's change falls inside the day
+        # (feed_fresh True). A featured dwarf on a stale record
+        # is yesterday's news and does not lift the cap -- that
+        # is test_quiet_day_four_sentences_fails above, where
+        # _feed_0622 carries featured as on a record from the
+        # 21st. This is TestAIWriter's GOOD entry: Olon's stress
+        # rose and a Drink need appeared inside the day.
+        body = (
+            "On the 21st, äs Oslanlumash carried a single wound, "
+            "first recorded that day. Lòr Mebzuthkin carried one "
+            "as well. Olon Medtobalod was going without drink. "
+            "Two of the unnamed migrants had their stress climb "
+            "sharply that day.")
+        feed = self._feed_0622()
+        feed["feed_fresh"] = True
+        self.assertEqual(
+            diary._validate_ai_entry(body, feed), body)
+
+    def test_stock_change_malformed_input_table(self):
+        # The stock parser and the three new checks never raise
+        # on malformed model output or feed values (only a failed
+        # entry raises ValueError, never a crash).
+        self.assertEqual(diary._stock_change_pairs(None), [])
+        self.assertEqual(diary._stock_change_pairs(123), [])
+        self.assertEqual(diary._stock_change_pairs(""), [])
+        self.assertEqual(
+            diary._stock_change_pairs("drink fell"), [])
+        self.assertEqual(
+            diary._split_sentences(None), [])
+        self.assertEqual(diary._split_sentences(123), [])
+        self.assertEqual(diary._split_sentences(""), [])
+        self.assertEqual(
+            diary._split_sentences("One. Two! Three?"),
+            ["One", "Two", "Three"])
+        for bad_feed in (
+                {"dwarves": "x"},
+                {"dwarves": [{"name": 123, "social": "x"}]},
+                {"dwarves": [{"name": "Lòr Mebzuthkin",
+                              "social": [{"label": 5}]}]},
+                {"events": "x"},
+                {"events": {"completions": "x"}},
+                {"events": {"completions": [{"job": 5}]}},
+                {"events": {"completions": [{"job": "Eat",
+                                             "count": "x"}]}},
+                {"events": {"threads": "x"}},
+                {"summary": "x"},
+        ):
+            with self.subTest(bad_feed=bad_feed):
+                diary._check_relationships(
+                    "Lòr and Zulban are close friends.", bad_feed)
+                # Neutral bodies for the other two checks: the
+                # point is no crash on malformed feed values, not
+                # a validation verdict (an undated drop with no
+                # completions, or four sentences on a quiet day,
+                # legitimately raises ValueError).
+                diary._check_stock_intervals(
+                    "Drink stood in the barrels.", bad_feed)
+                diary._check_quiet_day_shape(
+                    "One. Two. Three.", bad_feed)
+
+
 class TestMalformedDiaryReads(unittest.TestCase):
     """Malformed feed/summary values never raise out of the diary
     read path.

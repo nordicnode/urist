@@ -26,6 +26,7 @@ from dfagent_harness.briefings import brief_for  # noqa: E402
 from dfagent_harness.catalog import _TASK_NOTES, describe_task  # noqa: E402
 from dfagent_harness.daemon import (  # noqa: E402
     WATER_SCAN_EVERY_TICKS,
+    _building_rects,
     _drain_boxes,
     _flood_cluster_signature,
     _flood_outlets,
@@ -74,6 +75,26 @@ def _daemon_state(tiles=None):
         "water": {"tiles": tiles or [], "bbox": [20, 20, 1, 22, 22, 1],
                   "scan_seconds": 0.5},
     }
+
+
+def _spatial_cache(lived_blocks, xb=4, yb=4):
+    """A fake server spatial cache: one whole-map non-surface
+    area (the S2 shape — area_0001 spans the map, so the
+    coarse fort-area rect is whole-map) + the lived blocks
+    (the workshop's block only, 21 = block (1,1,1) on a 60x60
+    map with 4x4 blocks)."""
+    return {"areas": {
+        "areas": [{
+            "id": "area_0001", "name": "Room", "kind": "room",
+            "bbox": {"x0": 0, "y0": 0, "x1": 59, "y1": 59,
+                     "z0": 1, "z1": 1},
+            "contents": {"buildings": ["workshop x1"]},
+            "connections": [], "blocks": 600,
+        }],
+        "lived_blocks": lived_blocks,
+        "x_blocks": xb, "y_blocks": yb,
+        "surface_z": 1,
+    }}
 
 
 class FakeWaterClient:
@@ -252,7 +273,8 @@ class TestAssembleFloodSection(unittest.TestCase):
         state["flood"] = detection
         lines = self._flood_lines(state)
         self.assertIsNotNone(lines)
-        self.assertTrue(any("no water in fort areas" in line.lower()
+        self.assertTrue(any("no water in the scanned fort volume"
+                            in line.lower()
                             for line in lines))
 
 
@@ -262,6 +284,26 @@ class TestDaemonFloodHelpers(unittest.TestCase):
         rects = _fort_area_rects(_daemon_state())
         self.assertEqual(rects, [{"x1": 20, "y1": 20, "x2": 22,
                                   "y2": 22, "z": 1}])
+
+    def test_building_rects_are_precise_not_bboxes(self):
+        # The drain clearance + the lived-room test measure from
+        # building rects: a whole-map area bbox must never leak
+        # into them, even when _fort_area_rects still emits it
+        # for the (coarse) scan bbox.
+        state = _daemon_state()
+        self.assertEqual(_building_rects(state),
+                         [{"x1": 20, "y1": 20, "x2": 22,
+                           "y2": 22, "z": 1}])
+        areas = [{"kind": "room",
+                  "bbox": {"x0": 0, "y0": 0, "x1": 59, "y1": 59,
+                           "z0": 1, "z1": 1},
+                  "contents": {"buildings": ["workshop x1"]}}]
+        rects = _fort_area_rects(state, areas)
+        self.assertIn({"x1": 0, "y1": 0, "x2": 59, "y2": 59,
+                       "z": 1}, rects)
+        self.assertEqual(_building_rects(state),
+                         [{"x1": 20, "y1": 20, "x2": 22,
+                           "y2": 22, "z": 1}])
 
     def test_fort_water_bbox_wraps_rects(self):
         rects = _fort_area_rects(_daemon_state())
@@ -278,10 +320,17 @@ class TestDaemonFloodHelpers(unittest.TestCase):
         self.assertEqual(
             sig, _flood_cluster_signature(detection["clusters"][0]))
         moved = _flood_tiles(x1=30, y1=30, x2=32, y2=32)
+        # The moved cluster needs its own lived anchor (a
+        # workshop at the new tiles), or the lived-room test
+        # correctly reports it isolated instead of a flood.
+        moved_state = _daemon_state(moved)
+        moved_state["buildings"]["list"] = [
+            {"id": 2, "type": "Workshop",
+             "x1": 30, "y1": 30, "x2": 32, "y2": 32, "z": 1}]
         other = detect_flood(
             moved, fort_areas=[{"x1": 30, "y1": 30, "x2": 32,
                                 "y2": 32, "z": 1}],
-            state=_daemon_state(moved))
+            state=moved_state)
         self.assertNotEqual(
             sig, _flood_cluster_signature(other["clusters"][0]))
 
@@ -439,6 +488,100 @@ class TestDaemonDetectFlood(unittest.TestCase):
         self.assertNotIn("flood_plan", state)
         self.assertEqual(self.daemon.bus.publish.call_count, 1)
         self.assertEqual(self.daemon._flood_known_clusters, set())
+
+    def test_spatial_lived_blocks_cold_cache_is_none(self):
+        self.assertEqual(self.daemon._spatial_lived_blocks(),
+                         (None, None))
+
+    def test_spatial_lived_blocks_reads_cache(self):
+        self.daemon.server = SimpleNamespace(
+            spatial_cache=_spatial_cache([21]))
+        blocks, dims = self.daemon._spatial_lived_blocks()
+        self.assertEqual(blocks, {21})
+        self.assertEqual(dims, (4, 4))
+
+    def test_spatial_lived_blocks_malformed_degrades(self):
+        self.daemon.server = SimpleNamespace(
+            spatial_cache={"areas": {"lived_blocks": ["x"],
+                                     "x_blocks": 4, "y_blocks": 4}})
+        self.assertEqual(self.daemon._spatial_lived_blocks(),
+                         (None, None))
+
+    def test_isolated_pocket_fires_no_event_and_watches_once(self):
+        # Water in the whole-map area rect but in no lived block,
+        # no building, near no dwarf: the S2 shape. No flood, no
+        # event, no plan — one flood_watch journal row, once.
+        self.daemon.server = SimpleNamespace(
+            spatial_cache=_spatial_cache([21]))
+        pocket = _flood_tiles(x1=40, y1=40, x2=42, y2=42)
+        state = self._detect(tiles=pocket)
+        self.assertFalse(state["flood"]["flood"])
+        self.assertEqual(len(state["flood"]["isolated_clusters"]), 1)
+        self.assertIn("isolated water pocket",
+                      state["flood"]["summary"])
+        self.assertEqual(self.daemon.bus.publish.call_count, 0)
+        self.assertNotIn("flood_plan", state)
+        watch = [c for c in
+                 self.daemon.journal.log_event.call_args_list
+                 if c[0][0] == "flood_watch"]
+        self.assertEqual(len(watch), 1)
+        # The watch line names the pocket itself (9 tiles, depth
+        # 7, at its centroid) — never the flood summary.
+        self.assertIn("isolated water pocket: 9 tiles, max depth 7",
+                      watch[0][0][1])
+        self.assertIn("(41, 41, z1)", watch[0][0][1])
+        # The same pocket on the next tick journals nothing new.
+        self._detect(tiles=pocket, ticks=11)
+        watch = [c for c in
+                 self.daemon.journal.log_event.call_args_list
+                 if c[0][0] == "flood_watch"]
+        self.assertEqual(len(watch), 1)
+
+    def test_pocket_watched_even_while_a_flood_rages(self):
+        # A pocket that appears while the rooms are flooded still
+        # gets its one flood_watch line — the watch is not gated
+        # on the flood being clear. The flood still fires its own
+        # event, and the pocket is still isolated, never a second
+        # flood.
+        self.daemon.server = SimpleNamespace(
+            spatial_cache=_spatial_cache([21]))
+        tiles = _flood_tiles() + _flood_tiles(x1=40, y1=40,
+                                              x2=42, y2=42)
+        state = self._detect(tiles=tiles)
+        self.assertTrue(state["flood"]["flood"])
+        self.assertEqual(self.daemon.bus.publish.call_count, 1)
+        self.assertEqual(len(state["flood"]["isolated_clusters"]), 1)
+        watch = [c for c in
+                 self.daemon.journal.log_event.call_args_list
+                 if c[0][0] == "flood_watch"]
+        self.assertEqual(len(watch), 1)
+        # The watch line names the pocket, not the flood summary.
+        self.assertIn("isolated water pocket: 9 tiles, max depth 7",
+                      watch[0][0][1])
+        self.assertIn("(41, 41, z1)", watch[0][0][1])
+        # Next tick: same pocket, no new watch line.
+        self._detect(tiles=tiles, ticks=11)
+        watch = [c for c in
+                 self.daemon.journal.log_event.call_args_list
+                 if c[0][0] == "flood_watch"]
+        self.assertEqual(len(watch), 1)
+
+    def test_room_flood_with_whole_map_area_still_drains(self):
+        # The clearance fix at daemon level: with a whole-map
+        # area rect in the cache, the OLD code measured the drain
+        # from it and refused every outlet; the plan now measures
+        # from the building rects, so the drain step is executable.
+        self.daemon.server = SimpleNamespace(
+            spatial_cache=_spatial_cache([21]))
+        state = self._detect(tiles=_flood_tiles())
+        self.assertTrue(state["flood"]["flood"])
+        self.assertEqual(state["flood"]["severity"], "danger")
+        self.assertEqual(self.daemon.bus.publish.call_count, 1)
+        drain = [s for s in state["flood_plan"]["steps"]
+                 if s["task"] == "drain the flood"]
+        self.assertEqual(len(drain), 1)
+        self.assertTrue(drain[0]["executable"])
+        self.assertEqual(drain[0]["action"]["kind"], "channel")
 
 
 # -- daemon: the drain composition -----------------------------------

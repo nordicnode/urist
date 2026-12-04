@@ -16,10 +16,23 @@ docstring for the full field contract):
   reads as `survey.lua`) and its parser.
 - `cluster_water_tiles(tiles)` — 6-neighbour connected water bodies.
 - `detect_flood(tiles, *, fort_areas, normal_water=None, state=None,
-  tick=None)` — water in fort areas where it shouldn't be; returns
-  severity (`none` / `watch` / `danger` / `critical`), clusters,
+  tick=None, rising=False, lived_blocks=None, map_blocks=None)` —
+  scanned water that touches a lived room; returns severity
+  (`none` / `watch` / `danger` / `critical`), clusters,
   at-risk dwarves/workshops/stockpiles. Refuses when no fort areas
   are supplied. At-risk counts are `None` without a state — never 0.
+  **Lived-room test (2026-12-04):** a cluster counts as a flood
+  only when it touches a lived room — a building rect, a citizen
+  in or next to the water, or a tile in a lived spatial block
+  (`lived_blocks` + `map_blocks`, from `spatial.derive_areas`).
+  A cluster touching none of those is reported in
+  `isolated_clusters` and named in the summary, but is not a
+  flood (no P1, no event, no response plan). With no lived
+  evidence at all (no state, no `lived_blocks`) the cluster is
+  reported as a flood and `lived_evidence` is False. The drain's
+  `fort_areas` input is the precise building rects
+  (`daemon._building_rects`), not the area bboxes — a whole-map
+  bbox makes the outlet clearance unpassable (S2 2026-12-04).
 - `diff_scans(before, after, *, ticks=None)` — rise rate.
 - `identify_source(cluster, *, survey_water, aquifer_tiles,
   map_size)` — entry candidates, never a single guessed source.
@@ -114,7 +127,7 @@ docstring for the full field contract):
 1. `FORT_WATER_SCAN_LUA` runs live against the scratch fort:
    returns tiles, bbox cost measured, output shape matches the
    parser. (Probe never run live yet — cost and shape unproven.)
-2. A real flood is detected: water in fort areas (e.g. a
+2. A real flood is detected: water touching a lived room (e.g. a
    deliberately breached aquifer or reservoir on the scratch
    fort) fires the flood event with location, depth, and what is
    at risk in plain words; normal water (well / brook /

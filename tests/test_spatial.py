@@ -196,6 +196,61 @@ class TestDeriveAreas(unittest.TestCase):
         self.assertEqual(out["surface_z"], 1)
 
 
+class TestLivedBlocks(unittest.TestCase):
+    """derive_areas reports the lived blocks (flood detection,
+    2026-12-04): the block indices of the non-surface areas
+    holding buildings or citizens, plus the block dimensions so
+    a tile maps to an index."""
+
+    def test_stockpile_region_is_lived(self):
+        scan = _scan(3, 3, 1, [(0, 0, 0), (1, 0, 0)])
+        buildings = [{"id": 1, "type": "Stockpile", "type_id": 0,
+                      "x1": 0, "y1": 0, "x2": 5, "y2": 5, "z": 0,
+                      "center": [2, 2, 0]}]
+        out = spatial.derive_areas(_state(buildings), scan)
+        # Block indices: (bz*yb + by)*xb + bx, xb = yb = 3.
+        self.assertEqual(out["lived_blocks"], [0, 1])
+        self.assertEqual(out["x_blocks"], 3)
+        self.assertEqual(out["y_blocks"], 3)
+
+    def test_dug_region_with_a_citizen_is_lived(self):
+        # Two regions: the surface (first citizen anchors it) and
+        # a dug room below it holding the second citizen. Only
+        # the dug room's blocks are lived — the surface is
+        # excluded, like _fort_area_rects excludes it.
+        scan = _scan(3, 3, 3,
+                     [(0, 0, 2), (1, 0, 2), (0, 0, 0), (1, 0, 0)])
+        citizens = [{"pos": [5, 5, 2]}, {"pos": [5, 5, 0]}]
+        out = spatial.derive_areas(
+            _state(citizens=citizens), scan, embark_z=2)
+        kinds = {a["kind"] for a in out["areas"]}
+        self.assertIn("surface", kinds)
+        self.assertIn("dug", kinds)
+        self.assertEqual(out["lived_blocks"], [0, 1])
+
+    def test_cavern_and_surface_are_not_lived(self):
+        # A cavern with no buildings and no citizen in its bbox:
+        # open space, nobody lives there.
+        blocks = [(x, y, 0) for x in range(5) for y in range(2)]
+        scan = _scan(5, 5, 3, blocks)
+        citizens = [{"pos": [40, 40, 2]}]
+        out = spatial.derive_areas(_state(citizens=citizens), scan)
+        self.assertEqual(out["lived_blocks"], [])
+        # And a surface region holding a citizen is still not
+        # lived blocks — the surface holds the brook, not rooms.
+        scan2 = _scan(3, 3, 3, [(0, 0, 1), (1, 0, 1), (1, 0, 2)])
+        out2 = spatial.derive_areas(
+            _state(citizens=[{"pos": [5, 5, 1]}]), scan2)
+        self.assertEqual(out2["areas"][0]["kind"], "surface")
+        self.assertEqual(out2["lived_blocks"], [])
+
+    def test_dropped_pockets_are_not_lived(self):
+        scan = _scan(4, 4, 1, [(0, 0, 0), (3, 3, 0)])
+        out = spatial.derive_areas(_state(), scan)
+        self.assertEqual(out["areas"], [])
+        self.assertEqual(out["lived_blocks"], [])
+
+
 class TestSurfaceZPin(unittest.TestCase):
     """LP-10: the surface pin must survive a clear_timeline wipe.
 

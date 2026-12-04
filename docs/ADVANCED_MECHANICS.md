@@ -429,16 +429,30 @@ attention item.
   not enough. A cluster counts as a flood only when it touches
   a real lived room: a tile inside a building rect, a tile a
   citizen stands in or next to, or a tile in a lived spatial
-  region (open tiles connected to a lived room through the
-  region flood-fill). Water in an isolated dug pocket, or undug
-  aquifer water, is reported as an isolated pocket and named,
-  but never fires P1. (S2: 12 RAMP tiles, depth 5-6, at
-  (67,124,z65), walled off in solid rock, fired P1 on every scan
-  until this test landed.) Surface areas are excluded from the
-  lived-region blocks (their open tiles include the outdoors),
-  so on a fort whose main region is surface-labelled, corridor
-  water is isolated until it reaches a room or a dwarf — the
-  building-touch and citizen clauses carry detection there.
+  region whose tile-level flood-fill reaches a lived room. Block
+  membership alone is NOT connectivity: the region flood-fill
+  joins blocks by adjacency and a block is open when ANY tile
+  is walkable, so a sealed pocket's block can sit in the lived
+  region (S2 block 9448) while its tiles are walled off — the
+  lived-block clause is gated on the `FLOOD_CONNECTIVITY_LUA`
+  probe, which flood-fills from the cluster through open tiles,
+  level and downhill only (unpressurized water never climbs to
+  a higher z — the pocket's RAMP_TOP tiles sit directly above
+  the water with the level above dry for in-game months), and
+  is lived only on reaching a building or citizen tile.
+  Only an explicit "not connected" isolates the cluster; no
+  probe, a failed probe, or a capped fill all fail-safe to a
+  flood. Water in an isolated dug pocket, or undug aquifer
+  water, is reported as an isolated pocket and named, but never
+  fires P1. (S2: 12 RAMP tiles, depth 5-6, at (67,124,z65),
+  walled off in solid rock, fired P1 on every scan until the
+  connectivity gate landed — the rect test and then the
+  block-membership test both fired on it first.) Surface areas
+  are excluded from the lived-region blocks (their open tiles
+  include the outdoors), so on a fort whose main region is
+  surface-labelled, corridor water is isolated until it reaches
+  a room or a dwarf — the building-touch and citizen clauses
+  carry detection there.
 - Reading (already exists): `TileDesignation.flow_size` bits 0–2
   (0–7 depth), `liquid_type` bit 21 (false = water, true = magma),
   via `dfhack.maps.getTileBlock`. `survey.lua:60–110` does a full-map

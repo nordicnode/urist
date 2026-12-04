@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.flood import (
+    FLOOD_CONNECTIVITY_LUA,
     FORT_WATER_SCAN_LUA,
     assess_recovery,
     cluster_water_tiles,
@@ -22,6 +23,7 @@ from dfagent_harness.flood import (
     flood_event,
     flood_snapshot_lines,
     identify_source,
+    parse_flood_connectivity,
     parse_fort_water_scan,
     plan_drain_channel,
     plan_prevention,
@@ -31,6 +33,10 @@ from dfagent_harness.flood import (
 
 def tile(x, y, z, depth=7, liquid="water"):
     return {"x": x, "y": y, "z": z, "depth": depth, "liquid": liquid}
+
+
+def _raising_resolver(cluster):
+    raise RuntimeError("probe transport failed")
 
 
 def rect(x1, y1, x2, y2, z, kind=None):
@@ -86,6 +92,74 @@ class TestParseFortWaterScan(unittest.TestCase):
         self.assertIn("flow_size", FORT_WATER_SCAN_LUA)
         self.assertIn("liquid_type", FORT_WATER_SCAN_LUA)
         self.assertIn("tile_info", FORT_WATER_SCAN_LUA)
+
+
+class TestParseFloodConnectivity(unittest.TestCase):
+    def _raw(self, **over):
+        conn = {"connected": False, "reached": None,
+                "visited": 12, "capped": False}
+        conn.update(over)
+        return {"ok": True, "connectivity": conn}
+
+    def test_sealed_pocket_parses(self):
+        out = parse_flood_connectivity(self._raw())
+        self.assertEqual(out, {"connected": False, "reached": None,
+                               "visited": 12, "capped": False})
+
+    def test_connected_via_building_parses(self):
+        out = parse_flood_connectivity(
+            self._raw(connected=True, reached="building",
+                      visited=431))
+        self.assertTrue(out["connected"])
+        self.assertEqual(out["reached"], "building")
+
+    def test_unknown_verdict_parses(self):
+        # Capped fill: connected null, capped true — unknown,
+        # never a guess.
+        out = parse_flood_connectivity(
+            self._raw(connected=None, reached=None,
+                      visited=100000, capped=True))
+        self.assertIsNone(out["connected"])
+        self.assertTrue(out["capped"])
+
+    def test_failed_probe_raises(self):
+        with self.assertRaises(ValueError):
+            parse_flood_connectivity(
+                {"ok": False, "error": "boom"})
+
+    def test_malformed_results_raise(self):
+        for bad in ({"ok": True},
+                    self._raw(connected="yes"),
+                    self._raw(reached="stair"),
+                    self._raw(visited=-1),
+                    self._raw(capped="no")):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                parse_flood_connectivity(bad)
+        # visited must be present, not defaulted.
+        raw = self._raw()
+        del raw["connectivity"]["visited"]
+        with self.assertRaises(ValueError):
+            parse_flood_connectivity(raw)
+
+    def test_lua_probe_shape(self):
+        # The probe flood-fills from PARAMS.starts through
+        # non-solid tiles, targets PARAMS.rects / citizens, and
+        # caps the fill at PARAMS.max_visited (unknown, never a
+        # guess) — with the same WALL/FORTIFICATION solidity the
+        # water scan uses. The fill moves level and downhill
+        # only: it steps to z-1, never to z+1 (unpressurized
+        # water never climbs — the S2 pocket's RAMP_TOP tiles sit
+        # directly above the water with the level above dry).
+        self.assertIn("PARAMS.starts", FLOOD_CONNECTIVITY_LUA)
+        self.assertIn("PARAMS.rects", FLOOD_CONNECTIVITY_LUA)
+        self.assertIn("PARAMS.citizens", FLOOD_CONNECTIVITY_LUA)
+        self.assertIn("PARAMS.max_visited",
+                      FLOOD_CONNECTIVITY_LUA)
+        self.assertIn("FORTIFICATION", FLOOD_CONNECTIVITY_LUA)
+        self.assertIn("connected", FLOOD_CONNECTIVITY_LUA)
+        self.assertIn("capped", FLOOD_CONNECTIVITY_LUA)
+        self.assertIn("z - 1", FLOOD_CONNECTIVITY_LUA)
+        self.assertNotIn("z + 1", FLOOD_CONNECTIVITY_LUA)
 
 
 class TestClusterWaterTiles(unittest.TestCase):
@@ -249,8 +323,10 @@ class TestDetectFlood(unittest.TestCase):
 class TestDetectFloodLived(unittest.TestCase):
     """The lived-room test (2026-12-04): a wet cluster counts as
     a flood only when it touches a lived room — a building rect,
-    a citizen in or next to the water, or a lived spatial block.
-    An isolated pocket is reported, never a flood."""
+    a citizen in or next to the water, or a lived spatial block
+    whose tile-level fill reaches a lived room (the connectivity
+    verdict; block membership alone is NOT connectivity, S2
+    block 9448). An isolated pocket is reported, never a flood."""
 
     def _s2_pocket(self):
         # The S2 shape, live-observed 2026-12-04 (coordinator
@@ -320,8 +396,11 @@ class TestDetectFloodLived(unittest.TestCase):
 
     def test_corridor_water_in_lived_block_is_a_flood(self):
         # Water in a corridor: no building rect, no dwarf near —
-        # but its block is a lived region's block, so the water is
-        # connected through open tiles to a lived room.
+        # but its block is a lived region's block. With no
+        # connectivity resolver the detector cannot prove the
+        # water is sealed off, so it fail-safes to a flood (the
+        # S2 pocket proves block membership alone is not
+        # connectivity — see the disconnected test below).
         # Map 192x192 -> 12x12 blocks: (100,100,175) is block
         # (6,6,175) = 25278.
         lived = [(175 * 12 + 6) * 12 + 6]
@@ -333,6 +412,156 @@ class TestDetectFloodLived(unittest.TestCase):
         self.assertTrue(det["flood"])
         self.assertEqual(det["severity"], "watch")
         self.assertEqual(det["isolated_clusters"], [])
+
+    def test_s2_pocket_in_lived_block_is_isolated_when_disconnected(
+            self):
+        # THE S2 case, live-observed 2026-12-04: the pocket's own
+        # block 9448 ((65*12+7)*12+4) IS in lived_blocks (n=565,
+        # exactly area_0001's blocks) — block membership alone
+        # fires P1 on the deployed code. With the tile-level
+        # verdict False (the fill exhausted without reaching a
+        # lived tile — the pocket is sealed by WALL) the same
+        # inputs classify isolated.
+        lived = [9448]
+        det = detect_flood(self._s2_pocket(),
+                           fort_areas=self._s2_areas(),
+                           state=self._s2_state(),
+                           lived_blocks=lived, map_blocks=(12, 12),
+                           connectivity=lambda cluster: False)
+        self.assertTrue(det["ok"])
+        self.assertTrue(det["lived_evidence"])
+        self.assertFalse(det["flood"])
+        self.assertEqual(det["severity"], "none")
+        self.assertEqual(det["clusters"], [])
+        self.assertEqual(len(det["isolated_clusters"]), 1)
+        pocket = det["isolated_clusters"][0]
+        self.assertEqual(pocket["tile_count"], 12)
+        self.assertEqual(pocket["max_depth"], 6)
+        self.assertIn("isolated water pocket", det["summary"])
+
+    def test_s2_pocket_in_lived_block_is_a_flood_when_connected(
+            self):
+        # Same live inputs, fill reaching a lived tile: a flood.
+        det = detect_flood(self._s2_pocket(),
+                           fort_areas=self._s2_areas(),
+                           state=self._s2_state(),
+                           lived_blocks=[9448], map_blocks=(12, 12),
+                           connectivity=lambda cluster: True)
+        self.assertTrue(det["flood"])
+        self.assertEqual(det["severity"], "danger")
+        self.assertEqual(det["isolated_clusters"], [])
+
+    def test_s2_pocket_in_lived_block_is_a_flood_when_unknown(
+            self):
+        # No verdict (None — the fill capped or the probe
+        # failed) and a raising resolver both fail-safe to a
+        # flood: an unknown is never silently reported isolated.
+        for resolver in (lambda cluster: None,
+                         _raising_resolver):
+            det = detect_flood(
+                self._s2_pocket(),
+                fort_areas=self._s2_areas(),
+                state=self._s2_state(),
+                lived_blocks=[9448], map_blocks=(12, 12),
+                connectivity=resolver)
+            self.assertTrue(det["flood"], resolver)
+            self.assertEqual(det["isolated_clusters"], [])
+
+    def test_corridor_water_isolated_when_disconnected(self):
+        # Corridor water in a lived block, fill exhausted: the
+        # corridor is a dead end that reaches no room — isolated,
+        # not a flood.
+        lived = [(175 * 12 + 6) * 12 + 6]
+        state = state_with(buildings=[
+            (1, "Workshop", 90, 90, 92, 92, 175)])
+        det = detect_flood([tile(100, 100, 175, depth=2)],
+                           fort_areas=FORT, state=state,
+                           lived_blocks=lived, map_blocks=(12, 12),
+                           connectivity=lambda cluster: False)
+        self.assertFalse(det["flood"])
+        self.assertEqual(len(det["isolated_clusters"]), 1)
+
+    def test_corridor_water_is_a_flood_when_connected(self):
+        # Same corridor water, fill reaching the workshop: a flood.
+        lived = [(175 * 12 + 6) * 12 + 6]
+        state = state_with(buildings=[
+            (1, "Workshop", 90, 90, 92, 92, 175)])
+        det = detect_flood([tile(100, 100, 175, depth=2)],
+                           fort_areas=FORT, state=state,
+                           lived_blocks=lived, map_blocks=(12, 12),
+                           connectivity=lambda cluster: True)
+        self.assertTrue(det["flood"])
+        self.assertEqual(det["severity"], "watch")
+
+    def test_resolver_asked_once_per_lived_block_cluster(self):
+        # Two lived-block-only clusters: one verdict call each,
+        # never one per tile.
+        lived = [(175 * 12 + 6) * 12 + 6,
+                 (65 * 12 + 7) * 12 + 4]
+        state = state_with(buildings=[
+            (1, "Workshop", 90, 90, 92, 92, 175)])
+        seen: list[int] = []
+
+        def _resolver(cluster):
+            seen.append(cluster["id"])
+            return False
+
+        det = detect_flood(
+            [tile(100, 100, 175, depth=2),
+             tile(67, 124, 65, depth=6)],
+            fort_areas=FORT + [rect(0, 0, 191, 191, 65)],
+            state=state, lived_blocks=lived, map_blocks=(12, 12),
+            connectivity=_resolver)
+        self.assertEqual(sorted(seen), [0, 1])
+        self.assertFalse(det["flood"])
+        self.assertEqual(len(det["isolated_clusters"]), 2)
+
+    def test_resolver_not_called_without_a_lived_block_tile(self):
+        # A cluster in no lived block never consults the resolver:
+        # the building/citizen clauses decide alone.
+        seen: list[int] = []
+
+        def _resolver(cluster):
+            seen.append(cluster["id"])
+            return False
+
+        det = detect_flood(self._s2_pocket(),
+                           fort_areas=self._s2_areas(),
+                           state=self._s2_state(),
+                           connectivity=_resolver)
+        self.assertFalse(det["flood"])
+        self.assertEqual(seen, [])
+
+    def test_disconnected_tile_does_not_hide_a_building_tile(
+            self):
+        # One cluster, two tiles: the first (sorted) tile sits in
+        # a lived block with a False verdict, the second sits in
+        # a workshop rect — the cluster is still a flood. The
+        # False verdict only clears the block clause for its own
+        # tiles; it never vetoes a building touch elsewhere.
+        lived = [(175 * 12 + 6) * 12 + 6]
+        state = state_with(buildings=[
+            (1, "Workshop", 99, 99, 101, 101, 175)])
+        det = detect_flood(
+            [tile(98, 100, 175, depth=2),
+             tile(99, 100, 175, depth=2)],
+            fort_areas=FORT, state=state,
+            lived_blocks=lived, map_blocks=(12, 12),
+            connectivity=lambda cluster: False)
+        self.assertTrue(det["flood"])
+        self.assertEqual(det["isolated_clusters"], [])
+
+    def test_malformed_connectivity_raises(self):
+        tiles = [tile(100, 100, 175, depth=2)]
+        with self.assertRaises(ValueError):
+            detect_flood(tiles, fort_areas=FORT,
+                         connectivity="not a callable")
+        with self.assertRaises(ValueError):
+            detect_flood(
+                tiles, fort_areas=FORT,
+                lived_blocks=[(175 * 12 + 6) * 12 + 6],
+                map_blocks=(12, 12),
+                connectivity=lambda cluster: "yes")
 
     def test_room_flood_still_fires(self):
         state = state_with(buildings=[

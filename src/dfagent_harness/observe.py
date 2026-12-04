@@ -459,6 +459,110 @@ def run_fort_water_scan(client: DFHackClient,
         return {"ok": False, "error": str(exc)}
 
 
+def run_flood_connectivity(client: DFHackClient,
+                           starts: Any,
+                           rects: Any,
+                           citizens: Any,
+                           max_visited: int = 100000,
+                           timeout: float = 30.0) -> dict[str, Any]:
+    """Run the tile-level flood-connectivity probe (2026-12-04,
+    the lived-block fix).
+
+    ``starts`` is the cluster's water tiles ([x, y, z] each),
+    ``rects`` the building rects (``{x1, y1, x2, y2, z}`` each),
+    ``citizens`` the citizen positions ([x, y, z] each). Returns
+    ``{"ok": True, "connected": bool|None, "reached": ...,
+    "visited": int, "capped": bool}`` (see
+    :func:`flood.parse_flood_connectivity`) or ``{"ok": False,
+    "error": ...}`` (never raises) when the probe fails or its
+    output is malformed. A failed probe is a collect error, never
+    a silent "not connected" — the detector fail-safes an
+    unknown verdict to a flood. The inputs are validated here,
+    never trusted: a malformed rect or position refuses without
+    probing. Mirrors :func:`run_fort_water_scan`; an on-demand
+    read (only for a cluster whose lived verdict rests on the
+    lived-block clause alone), never a FAST_SECTION.
+    """
+    from .flood import (FLOOD_CONNECTIVITY_LUA,
+                        parse_flood_connectivity)
+    try:
+        if (not isinstance(max_visited, int)
+                or isinstance(max_visited, bool)
+                or max_visited < 1):
+            raise ValueError(
+                "max_visited must be a positive int, got "
+                f"{max_visited!r}")
+
+        def _pos(value: Any, what: str) -> list[int]:
+            if (not isinstance(value, (list, tuple))
+                    or len(value) != 3
+                    or not all(isinstance(v, int)
+                               and not isinstance(v, bool)
+                               for v in value)):
+                raise ValueError(
+                    f"{what} must be a 3-element [x, y, z] of "
+                    f"ints, got {value!r}")
+            return [int(v) for v in value]
+
+        if not isinstance(starts, (list, tuple)) or not starts:
+            raise ValueError(
+                f"starts must be a non-empty list of [x, y, z], "
+                f"got {starts!r}")
+        starts = [_pos(s, "connectivity start") for s in starts]
+        if not isinstance(rects, (list, tuple)):
+            raise ValueError(
+                f"rects must be a list of building rects, got "
+                f"{rects!r}")
+        clean_rects = []
+        for r in rects:
+            if not isinstance(r, dict):
+                raise ValueError(
+                    f"connectivity rect must be a mapping, got "
+                    f"{r!r}")
+            clean = {}
+            for key in ("x1", "y1", "x2", "y2", "z"):
+                if key not in r:
+                    raise ValueError(
+                        f"connectivity rect must have {key}, got "
+                        f"{r!r}")
+                if (not isinstance(r[key], int)
+                        or isinstance(r[key], bool)):
+                    raise ValueError(
+                        f"connectivity rect.{key} must be an int, "
+                        f"got {r[key]!r}")
+                clean[key] = int(r[key])
+            if clean["x1"] > clean["x2"] \
+                    or clean["y1"] > clean["y2"]:
+                raise ValueError(
+                    "connectivity rect must have x1<=x2 and "
+                    f"y1<=y2, got {r!r}")
+            clean_rects.append(clean)
+        if not isinstance(citizens, (list, tuple)):
+            raise ValueError(
+                f"citizens must be a list of [x, y, z], got "
+                f"{citizens!r}")
+        citizens = [_pos(c, "citizen pos") for c in citizens]
+        # PARAMS injection mirrors run_fort_water_scan (prelude +
+        # PARAMS block + chunk); observe must not import actions
+        # at module level (actions imports observe), so the
+        # encoder is imported lazily, like the other probes here.
+        from .actions import _lua_literal
+        prelude = (_LUA_DIR / "json.lua").read_text()
+        params = {"starts": starts, "rects": clean_rects,
+                  "citizens": citizens, "max_visited": max_visited}
+        code = (prelude + "\nPARAMS = " + _lua_literal(params)
+                + "\n" + FLOOD_CONNECTIVITY_LUA)
+        raw = client.run_lua_json(code, timeout=timeout)
+        if not isinstance(raw, dict):
+            raise ValueError(
+                "flood connectivity probe returned non-object "
+                f"JSON: {raw!r:.200}")
+        parsed = parse_flood_connectivity(raw)
+        return {"ok": True, **parsed}
+    except Exception as exc:  # noqa: BLE001 - surfaced as section error
+        return {"ok": False, "error": str(exc)}
+
+
 def _load_lua_text(text: str) -> str:
     """Shared JSON prelude + an embedded Lua chunk (the caravan
     dump is owned by trade_screen.py, not a file in lua/)."""

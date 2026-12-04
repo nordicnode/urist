@@ -42,6 +42,7 @@ from dfagent_harness.observe import (  # noqa: E402
     FAST_SECTIONS,
     SECTIONS,
     collect,
+    run_flood_connectivity,
     run_fort_water_scan,
 )
 from dfagent_harness.store import Store  # noqa: E402
@@ -1003,6 +1004,212 @@ class TestProbeTileShapesLua(unittest.TestCase):
         # with a 0-tile probe). Arrays must be built with
         # dfh_arr(), like every other helper.
         self.assertIn("dfh_arr()", self.lua)
+
+
+# -- observe: the connectivity probe ---------------------------------
+class FakeConnectivityClient:
+    """Serves a canned flood-connectivity payload; records codes."""
+
+    def __init__(self, connected=False, reached=None, visited=12,
+                 capped=False):
+        self.payload = {
+            "ok": True,
+            "connectivity": {"connected": connected,
+                             "reached": reached,
+                             "visited": visited,
+                             "capped": capped}}
+        self.lua_calls: list[str] = []
+
+    def get_version(self):
+        return {"version": "0.47.05-r8"}
+
+    def run_lua_json(self, code, timeout=None):
+        self.lua_calls.append(code)
+        if "FLOOD_CONNECTIVITY_LUA" not in code:
+            raise AssertionError(
+                "fake client got a non-connectivity probe")
+        return {"ok": True,
+                "connectivity": dict(self.payload["connectivity"])}
+
+
+class TestRunFloodConnectivity(unittest.TestCase):
+    def test_valid_probe_returns_verdict(self):
+        client = FakeConnectivityClient()
+        out = run_flood_connectivity(
+            client, [[25, 25, 1]], [dict(WORKSHOP)], [])
+        self.assertTrue(out["ok"])
+        self.assertIs(out["connected"], False)
+        self.assertIsNone(out["reached"])
+        self.assertEqual(out["visited"], 12)
+        self.assertIs(out["capped"], False)
+        self.assertEqual(len(client.lua_calls), 1)
+        code = client.lua_calls[0]
+        self.assertIn("FLOOD_CONNECTIVITY_LUA", code)
+        # The starts + rects + citizens ride as PARAMS.
+        self.assertIn("{25, 25, 1}", code)
+        self.assertIn("x1 = 20", code)
+        self.assertIn("max_visited", code)
+
+    def test_connected_verdict_parses(self):
+        client = FakeConnectivityClient(connected=True,
+                                        reached="building",
+                                        visited=431)
+        out = run_flood_connectivity(
+            client, [[25, 25, 1]], [dict(WORKSHOP)], [])
+        self.assertTrue(out["ok"])
+        self.assertIs(out["connected"], True)
+        self.assertEqual(out["reached"], "building")
+
+    def test_malformed_inputs_refuse_without_probing(self):
+        client = FakeConnectivityClient()
+        rect = dict(WORKSHOP)
+        good_starts = [[25, 25, 1]]
+        for bad in (
+                dict(starts=[], rects=[rect], citizens=[]),
+                dict(starts=[[25, 25]], rects=[rect], citizens=[]),
+                dict(starts=[["x", 25, 1]], rects=[rect],
+                     citizens=[]),
+                dict(starts=good_starts, rects=[{"x1": 20}],
+                     citizens=[]),
+                dict(starts=good_starts,
+                     rects=[{**rect, "x1": 23}], citizens=[]),
+                dict(starts=good_starts, rects=[rect],
+                     citizens=[[25, 25]]),
+                dict(starts=good_starts, rects=[rect], citizens=[],
+                     max_visited=0),
+                dict(starts=good_starts, rects=[rect], citizens=[],
+                     max_visited="many")):
+            out = run_flood_connectivity(client, **bad)
+            self.assertFalse(out["ok"], f"{bad!r} must refuse")
+            self.assertIn("error", out)
+        # Nothing was sent to the game for any of them.
+        self.assertEqual(client.lua_calls, [])
+
+    def test_non_object_json_refuses(self):
+        class BadClient(FakeConnectivityClient):
+            def run_lua_json(self, code, timeout=None):
+                self.lua_calls.append(code)
+                return "nope"
+
+        out = run_flood_connectivity(BadClient(), [[25, 25, 1]],
+                                     [dict(WORKSHOP)], [])
+        self.assertFalse(out["ok"])
+        self.assertIn("error", out)
+
+    def test_failed_probe_refuses(self):
+        class FailingClient(FakeConnectivityClient):
+            def run_lua_json(self, code, timeout=None):
+                self.lua_calls.append(code)
+                return {"ok": False, "error": "boom"}
+
+        out = run_flood_connectivity(FailingClient(), [[25, 25, 1]],
+                                     [dict(WORKSHOP)], [])
+        self.assertFalse(out["ok"])
+        self.assertIn("boom", out["error"])
+
+
+# -- daemon: the connectivity resolver -------------------------------
+class TestDaemonConnectivity(unittest.TestCase):
+    """The daemon's resolver: a lived-block-only cluster is
+    isolated only when the probe says sealed, a flood when it
+    says connected or fails, and the probe runs once per cluster
+    per scan — never once per tick."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.daemon = _make_daemon(self.tmp.name)
+        self.paused = mock.patch(
+            "dfagent_harness.read_safety.paused_read",
+            lambda client, fn, **kw: fn())
+        self.paused.start()
+        # The S2 shape on the 60x60 synthetic map: the pocket
+        # sits in lived block 21 (block (1,1,1)) with no building
+        # rect and no citizen near it — without the probe its
+        # block membership alone would fire P1.
+        self.daemon.server = SimpleNamespace(
+            spatial_cache=_spatial_cache([21]))
+
+    def tearDown(self):
+        self.paused.stop()
+        self.tmp.cleanup()
+
+    def _pocket(self):
+        return _flood_tiles(x1=25, y1=25, x2=27, y2=27)
+
+    def _detect_with_probe(self, tiles, connected, ticks=10,
+                           ok=True):
+        """Run _detect_flood with the connectivity probe stubbed
+        to one canned verdict; return (state, probe_calls)."""
+        self.daemon.planner.ticks = ticks
+        self.daemon.client = FakeWaterClient(tiles)
+        state = _daemon_state(tiles)
+        calls: list[tuple] = []
+
+        def _probe(client, starts, rects, citizens,
+                   max_visited=100000, timeout=30.0):
+            calls.append((starts, rects, citizens))
+            if not ok:
+                return {"ok": False, "error": "boom"}
+            return {"ok": True, "connected": connected,
+                    "reached": "building" if connected else None,
+                    "visited": 9 if not connected else 431,
+                    "capped": False}
+
+        with mock.patch(
+                "dfagent_harness.observe.run_flood_connectivity",
+                side_effect=_probe):
+            self.daemon._detect_flood(state)
+        return state, calls
+
+    def test_sealed_pocket_is_isolated_and_watched_once(self):
+        state, calls = self._detect_with_probe(
+            self._pocket(), connected=False)
+        self.assertFalse(state["flood"]["flood"])
+        self.assertEqual(len(state["flood"]["isolated_clusters"]), 1)
+        self.assertEqual(self.daemon.bus.publish.call_count, 0)
+        self.assertNotIn("flood_plan", state)
+        watch = [c for c in
+                 self.daemon.journal.log_event.call_args_list
+                 if c[0][0] == "flood_watch"]
+        self.assertEqual(len(watch), 1)
+        # The probe ran once, with the pocket tiles as starts,
+        # the precise building rects as targets, no citizens.
+        self.assertEqual(len(calls), 1)
+        starts, rects, citizens = calls[0]
+        self.assertEqual(len(starts), 9)
+        self.assertIn([25, 25, 1], starts)
+        self.assertEqual(rects, [{"x1": 20, "y1": 20, "x2": 22,
+                                  "y2": 22, "z": 1}])
+        self.assertEqual(citizens, [])
+
+    def test_connected_pocket_is_a_flood(self):
+        state, calls = self._detect_with_probe(
+            self._pocket(), connected=True)
+        self.assertTrue(state["flood"]["flood"])
+        self.assertEqual(state["flood"]["severity"], "danger")
+        self.assertEqual(self.daemon.bus.publish.call_count, 1)
+        self.assertIn("flood_plan", state)
+        self.assertEqual(len(calls), 1)
+
+    def test_failed_probe_fail_safes_to_flood(self):
+        state, calls = self._detect_with_probe(
+            self._pocket(), connected=False, ok=False)
+        self.assertTrue(state["flood"]["flood"])
+        self.assertEqual(self.daemon.bus.publish.call_count, 1)
+        failed = [c for c in
+                  self.daemon.journal.log_event.call_args_list
+                  if c[0][0] == "flood_scan_failed"]
+        self.assertTrue(failed)
+        self.assertEqual(len(calls), 1)
+
+    def test_probe_verdict_cached_across_ticks(self):
+        self._detect_with_probe(self._pocket(), connected=False,
+                                ticks=10)
+        _state, calls = self._detect_with_probe(
+            self._pocket(), connected=False, ticks=11)
+        # The second tick re-runs detection on the same cached
+        # scan: no second probe call.
+        self.assertEqual(len(calls), 0)
 
 
 if __name__ == "__main__":

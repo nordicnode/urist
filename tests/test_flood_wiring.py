@@ -921,6 +921,51 @@ class TestDaemonDrainFloodTask(unittest.TestCase):
         self.assertEqual(result["evidence"]["water_before"], 9)
         self.assertEqual(result["evidence"]["water_after"], 2)
 
+    def test_no_stair_two_box_flood_digs_flood_first(self):
+        # The single-box fixture pins the no-stair fallback but
+        # not the ORDER across boxes: with no stair the tunnel
+        # is dug from the flood end outward -- the flood-adjacent
+        # box first (each box dug opens the next), the outlet
+        # box last. A dry-ground outlet off the flood's row
+        # makes the planner emit an L-shaped path, so
+        # _drain_boxes splits it into two boxes: the west run
+        # along y=20, then the south run down x=5. The plan is
+        # the module's own (real detection + plan_response with
+        # a dry-ground outlet), never hand-built.
+        rects = _fort_area_rects(self.state)
+        plan = plan_response(
+            self.detection, state=self.state,
+            outlets=[[5, 35, 1]], fort_areas=rects,
+            map_size=(60, 60, 3))
+        drain_step = next(
+            s for s in plan["steps"]
+            if s.get("task") == "drain the flood")
+        self.assertTrue(drain_step["executable"])
+        self.daemon._flood_plan = plan
+        result, designate_calls, dig_calls, _c = self._run(
+            self.tiles[:2], stair_shape="no-stair")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["evidence"]["water_before"], 9)
+        self.assertEqual(result["evidence"]["water_after"], 2)
+        # No stair: every tile above reads FLOOR over WALL, so
+        # no diggable stair site exists.
+        self.assertEqual([c for c in dig_calls
+                          if c[1] in ("down-stair",
+                                      "up-down-stair")], [])
+        # Two tunnel boxes, designated and dug flood-first:
+        # the flood-adjacent west run before the outlet south
+        # run. The reverse order would dig the outlet box with
+        # no open neighbour -- it is only reachable once the
+        # flood-adjacent box is open.
+        flood_box = (5, 20, 1, 19, 20, 1)
+        outlet_box = (5, 21, 1, 5, 35, 1)
+        self.assertEqual([b for (b, _m) in designate_calls],
+                         [flood_box, outlet_box])
+        self.assertEqual([b for (b, _m) in dig_calls],
+                         [flood_box, outlet_box])
+        for _box, mode in designate_calls:
+            self.assertEqual(mode, "dig")
+
     def test_tunnel_dig_accepts_water_stair_does_not(self):
         # The tunnel fills as it is dug, so its dig passes
         # accept_water (a dug tile reading "water" is the drain

@@ -954,6 +954,71 @@ def _fort_centre(areas: dict[str, Any]) -> Optional[tuple[int, int]]:
     return None
 
 
+def _resolve_hospital_step(step: dict[str, Any],
+                           summary: dict[str, Any],
+                           state: dict[str, Any]
+                           ) -> dict[str, Any]:
+    """Fill in the executable kwargs of a hospital_next_step dict.
+
+    Returns a new dict (the input is never mutated). A labor step
+    gets the recommended dwarf resolved to a unit id: the summary's
+    staffing roles name the best candidate by name, and the citizen
+    list maps that name to a unit id (the action takes a unit id or
+    a name — the id is exact, a name can collide). ``on`` is set
+    True: the step exists because the role is uncovered. When no
+    candidate can be resolved the kwargs are left as the step gave
+    them and the planner rule degrades the step to a held log
+    instead of toggling a labor on nobody. A zone step and a log
+    step pass through unchanged (the zone site rides separately
+    as hospital_zone_site; the site is a placement-cache lookup,
+    not a summary lookup).
+    """
+    out = dict(step)
+    kwargs = step.get("kwargs")
+    if not isinstance(kwargs, dict):
+        return out
+    if step.get("action") != "labor_toggle":
+        return out
+    if not isinstance(summary, dict) or not isinstance(state, dict):
+        return out
+    out_kwargs = dict(kwargs)
+    staffing = summary.get("staffing")
+    roles = (staffing.get("roles") if isinstance(staffing, dict)
+             else None)
+    if not isinstance(roles, dict):
+        roles = {}
+    name = None
+    # The step names the labor, not the role: match the role by
+    # its labor token (hospital_next_step picks gaps[0], but the
+    # labor is the contract, the gap order is not).
+    labor = kwargs.get("labor")
+    if isinstance(roles, dict) and isinstance(labor, str):
+        for role in roles.values():
+            if (isinstance(role, dict)
+                    and role.get("labor") == labor):
+                best = role.get("best")
+                if isinstance(best, dict):
+                    candidate = best.get("name")
+                    if isinstance(candidate, str) and candidate:
+                        name = candidate
+                break
+    if name is not None:
+        units = state.get("units")
+        citizens = (units.get("citizens")
+                    if isinstance(units, dict) else None)
+        if not isinstance(citizens, list):
+            citizens = []
+        for c in citizens:
+            if (isinstance(c, dict) and c.get("name") == name
+                    and isinstance(c.get("id"), int)
+                    and not isinstance(c.get("id"), bool)):
+                out_kwargs["unit"] = c["id"]
+                out_kwargs["on"] = True
+                break
+    out["kwargs"] = out_kwargs
+    return out
+
+
 class Daemon:
     """Owns the RPC connection, the poller, the planner, the journal
     and the HTTP server. One instance per process."""
@@ -1090,6 +1155,18 @@ class Daemon:
         # per-daemon state — not in start(), which the offline tests
         # never call.
         self._suspended_jobs = SuspendedJobDiagnoser()
+        # R2-11: last journaled hospital brief (hospital_summary's
+        # one-liner). The brief is journaled only when it changes
+        # (new patient, new gap, new shortfall, hospital appearing)
+        # so the journal carries the change, not a per-tick repeat.
+        self._hospital_brief: Optional[str] = None
+        # R2-11: cached underground hospital-zone site (see
+        # _find_hospital_zone_site). Cleared once a hospital
+        # exists; a stale cached site fails the create_zone
+        # re-verification and backs off like any other bad site.
+        # Shape: (x, y, z, width, height).
+        self._hospital_zone_site: Optional[
+            tuple[int, int, int, int, int]] = None
         # Part (b) v1 auto-suppress (design §6.5): job id -> the
         # suppression record (job id, type, reaction, cause,
         # workshop, building id, first tick suppressed, pending
@@ -2798,6 +2875,79 @@ class Daemon:
             _readiness = readiness_from_state(state)
         except Exception:  # noqa: BLE001 - no seal is "hold"
             _readiness = None
+        # R2-11: hospital summary from this tick's full collect —
+        # triage, staffing, hospital presence (exact now that
+        # buildings.lua emits zone_kind), supplies — and the one
+        # next step survival.hospital_next_step returns (zone
+        # first, then staffing, then supplies; surgery is never
+        # auto-queued upstream). Best-effort: a failure degrades
+        # to no hospital step this tick, never a dead tick. The
+        # zone site comes from the placement cache's verified 5x5
+        # zone sites (set by _derive_sites above), falling back
+        # to an underground search one level below the surface
+        # (_find_hospital_zone_site) — a built-up fort has no
+        # free surface 5x5. A labor step gets the recommended
+        # dwarf resolved to a unit id by _resolve_hospital_step. The brief is journaled only
+        # when it changes (see _hospital_brief): the journal
+        # carries the change, not a per-tick repeat.
+        _hospital_step = None
+        _hospital_zone_site = None
+        try:
+            from .hospital import hospital_summary
+            from .survival import (hospital_next_step,
+                                   wounded_citizens)
+            _hsummary = hospital_summary(state)
+            _hstep = hospital_next_step(
+                wounded_citizens(
+                    (state.get("units") or {}).get("citizens")),
+                _hsummary)
+            if _hstep is not None:
+                _hospital_step = _resolve_hospital_step(
+                    _hstep, _hsummary, state)
+                if _hstep.get("action") == "create_zone":
+                    # (a) a verified surface site from the
+                    # placement cache, fresh this tick; (b) the
+                    # cached underground site; (c) a fresh
+                    # underground search (see
+                    # _find_hospital_zone_site) — a built-up
+                    # fort has no free surface 5x5, and the
+                    # hospital step would hold forever on (a)
+                    # alone. A cached site is re-verified by
+                    # create_zone itself.
+                    if self._placement_cache:
+                        for _zsite in (self._placement_cache.get(
+                                "zone") or []):
+                            _pos = _zsite.get("pos") \
+                                if isinstance(_zsite, dict) else None
+                            if (isinstance(_pos, (list, tuple))
+                                    and len(_pos) == 3
+                                    and all(isinstance(v, int)
+                                            and not isinstance(v, bool)
+                                            for v in _pos)):
+                                _hospital_zone_site = (
+                                    _pos[0], _pos[1], _pos[2], 5, 5)
+                                break
+                    if _hospital_zone_site is None:
+                        _hospital_zone_site = self._hospital_zone_site
+                    if _hospital_zone_site is None:
+                        _hospital_zone_site = \
+                            self._find_hospital_zone_site()
+                        if _hospital_zone_site is not None:
+                            self._hospital_zone_site = \
+                                _hospital_zone_site
+            if _hsummary.get("hospital", {}).get(
+                    "hospital_present") is True:
+                self._hospital_zone_site = None
+            _brief = _hsummary.get("brief")
+            if (isinstance(_brief, str) and _brief
+                    and _brief != self._hospital_brief):
+                self.journal.log_event(
+                    "hospital", _brief,
+                    tick=state_summary(state)["tick"])
+                self._hospital_brief = _brief
+        except Exception:  # noqa: BLE001 - no step is "no rule"
+            _hospital_step = None
+            _hospital_zone_site = None
         records = self.planner.tick(
             state, list(self._recent_events),
             manager=manager, dig_site=self._derive_dig_site(state),
@@ -2814,6 +2964,8 @@ class Daemon:
             suspended_reachable=suspended_reachable,
             snapshot_text=snapshot_text,
             deaths=_deaths, refuted_deaths=_refuted_deaths,
+            hospital_step=_hospital_step,
+            hospital_zone_site=_hospital_zone_site,
             fort_save_dir=self._vg36c_save_dir or "")
         self._check_goals(state)
         self._quicksave_if_due()
@@ -6709,6 +6861,65 @@ class Daemon:
                 report.get("duplicates_dropped", 0) > 0:
             self.journal.log_event(
                 "watcher_gap", report.get("detail", ""))
+
+    def _find_hospital_zone_site(
+            self) -> Optional[tuple[int, int, int, int, int]]:
+        """One underground hospital-zone search (R2-11).
+
+        The placement cache's zone sites are surface 5x5s; a
+        built-up fort has none, so the hospital step would hold
+        forever. A hospital belongs indoors: search one level
+        below the surface, in the dug room (the same level the
+        underground farm search uses), tight radius. The search
+        tries 5x5 first, then 3x3 — the dug rooms are narrow
+        (verified live on Udibendok/region5: the z=49 rooms are
+        3-wide floor strips, so no 5x5 fits but two 3x3 sites
+        verify). Returns (x, y, z, width, height). Runs only
+        while a wounded dwarf needs a hospital and no surface
+        site exists; the caller caches the hit. Best-effort:
+        any failure reads as no site, never a dead tick.
+        """
+        cache = self._placement_cache
+        if not cache or self.client is None:
+            return None
+        centre = cache.get("centre")
+        from_pos = cache.get("from")
+        if (not isinstance(centre, (list, tuple))
+                or len(centre) < 3
+                or not all(isinstance(v, int)
+                           and not isinstance(v, bool)
+                           for v in centre[:3])
+                or not isinstance(from_pos, (list, tuple))
+                or len(from_pos) < 3
+                or not all(isinstance(v, int)
+                           and not isinstance(v, bool)
+                           for v in from_pos[:3])):
+            return None
+        for width, height in ((5, 5), (3, 3)):
+            try:
+                from . import placement as placement_mod
+                found = placement_mod.find_sites(
+                    self.client, "zone", width, height,
+                    (centre[0], centre[1]), centre[2],
+                    (from_pos[0], from_pos[1], from_pos[2]),
+                    limit=3, search_radius=10,
+                    z_levels=(centre[2] - 1,),
+                    ctx=getattr(self, "_score_ctx", None),
+                    subtype="hospital")
+            except Exception:  # noqa: BLE001 - try the next size
+                continue
+            if not isinstance(found, dict):
+                continue
+            sites = found.get("sites") or []
+            if not sites or not isinstance(sites[0], dict):
+                continue
+            pos = sites[0].get("pos")
+            if (isinstance(pos, (list, tuple)) and len(pos) == 3
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool)
+                            for v in pos)):
+                return (pos[0], pos[1], pos[2], width, height)
+        return None
 
     def _diagnose_suspended_jobs(self, state: dict[str, Any],
                                  recent_events: Optional[

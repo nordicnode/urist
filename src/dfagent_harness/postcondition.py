@@ -89,6 +89,15 @@ PASS = "pass"
 FAIL = "fail"
 UNVERIFIABLE = "unverifiable"
 
+#: Doc-short zone names -> live zone kinds (mirrors
+#: placement.SUBTYPE_ALIASES["zone"]). The buildings section
+#: carries the live kind in zone_kind; a decision may still pass
+#: the doc name, so the check normalises before comparing.
+_ZONE_ALIASES: dict[str, str] = {
+    "meeting": "meeting_area",
+    "pasture": "pen_pasture",
+}
+
 #: Workshop kind (lowercase, as the model passes it) -> (building
 #: type, workshop subtype, width, height). Copied from
 #: ``actions.WORKSHOP_CATALOG``.
@@ -927,7 +936,7 @@ def _check_create_stockpile(kwargs: dict[str, Any],
 def _check_create_zone(kwargs: dict[str, Any],
                        before: dict[str, Any],
                        after: dict[str, Any]) -> Verdict:
-    _require_str(kwargs, "zone_type")
+    zone_type = _require_str(kwargs, "zone_type")
     pos = _require_pos(kwargs, "pos")
     width = _optional_int(kwargs, "width", 5)
     height = _optional_int(kwargs, "height", 5)
@@ -935,11 +944,28 @@ def _check_create_zone(kwargs: dict[str, Any],
     if after_list is None:
         return _cannot("state_after has no buildings section")
     before_list = _buildings(before)
+    # The buildings section names a zone by its building_type
+    # ("Civzone"), never "ActivityZone" — that is the
+    # df.civzone_type value, not the building type (live proof
+    # 2026-12-04: a hospital zone created by create_zone reads
+    # back as Civzone #31 with zone_kind "hospital", and the old
+    # "ActivityZone" predicate failed the postcondition even
+    # though the zone existed). The kind is checked when the
+    # entry carries zone_kind (buildings.lua emits it since
+    # R2-11); a kind-less entry matches on type + rect only,
+    # never rejected for a missing field. The doc-short names
+    # ("meeting", "pasture") map to the live kinds, mirroring
+    # placement.SUBTYPE_ALIASES["zone"].
+    want = _ZONE_ALIASES.get(zone_type, zone_type)
 
     def predicate(b: dict[str, Any]) -> bool:
-        return (b.get("type") == "ActivityZone"
-                and _rect_overlap(b, pos[0], pos[1], pos[2],
-                                  width, height))
+        if b.get("type") != "Civzone":
+            return False
+        if not _rect_overlap(b, pos[0], pos[1], pos[2],
+                             width, height):
+            return False
+        kind = b.get("zone_kind")
+        return kind is None or kind == want
 
     matched, is_new = _appeared(before_list, after_list, predicate)
     if matched and is_new:
@@ -948,7 +974,7 @@ def _check_create_zone(kwargs: dict[str, Any],
                      f"({width}x{height}): {found}"
                      f"{_new_note(before_list)}")
     zones = [b for b in after_list
-             if b.get("type") == "ActivityZone"]
+             if b.get("type") == "Civzone"]
     if zones:
         places = ", ".join(_describe_building(b) for b in zones[:3])
         return _fail(

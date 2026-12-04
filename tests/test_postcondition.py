@@ -793,13 +793,61 @@ class TestCreateStockpile(unittest.TestCase):
 
 class TestCreateZone(unittest.TestCase):
     def test_zone_that_appears_passes(self):
-        zone = _building(21, "ActivityZone", center=(100, 100, 175),
+        zone = _building(21, "Civzone", center=(100, 100, 175),
+                         x1=98, y1=98, x2=102, y2=102, z=175)
+        zone["zone_kind"] = "meeting_area"
+        out = verify("create_zone",
+                     {"zone_type": "meeting", "pos": [98, 98, 175],
+                      "width": 5, "height": 5},
+                     _state(buildings=[]), _state(buildings=[zone]))
+        self.assertEqual(out.outcome, PASS)
+
+    def test_zone_with_live_kind_passes(self):
+        zone = _building(31, "Civzone", center=(83, 83, 49),
+                         x1=82, y1=82, x2=84, y2=84, z=49)
+        zone["zone_kind"] = "hospital"
+        out = verify("create_zone",
+                     {"zone_type": "hospital", "pos": [82, 82, 49],
+                      "width": 3, "height": 3},
+                     _state(buildings=[]), _state(buildings=[zone]))
+        self.assertEqual(out.outcome, PASS)
+
+    def test_wrong_kind_fails(self):
+        zone = _building(31, "Civzone", center=(83, 83, 49),
+                         x1=82, y1=82, x2=84, y2=84, z=49)
+        zone["zone_kind"] = "hospital"
+        out = verify("create_zone",
+                     {"zone_type": "meeting_area",
+                      "pos": [82, 82, 49],
+                      "width": 3, "height": 3},
+                     _state(buildings=[]), _state(buildings=[zone]))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_kindless_zone_passes_on_type_and_rect(self):
+        # A collect from before the zone_kind field (or an
+        # unreadable kind) cannot verify the kind; type + rect
+        # is the check, never a rejection for a missing field.
+        zone = _building(21, "Civzone", center=(100, 100, 175),
                          x1=98, y1=98, x2=102, y2=102, z=175)
         out = verify("create_zone",
                      {"zone_type": "meeting", "pos": [98, 98, 175],
                       "width": 5, "height": 5},
                      _state(buildings=[]), _state(buildings=[zone]))
         self.assertEqual(out.outcome, PASS)
+
+    def test_activity_zone_type_is_not_a_zone(self):
+        # Regression (R2-11 live proof 2026-12-04): the old
+        # predicate matched type "ActivityZone", which is the
+        # df.civzone_type value, not the building type — the
+        # game emits "Civzone", so every zone postcondition
+        # failed even though the zone existed.
+        zone = _building(21, "ActivityZone", center=(100, 100, 175),
+                         x1=98, y1=98, x2=102, y2=102, z=175)
+        out = verify("create_zone",
+                     {"zone_type": "meeting", "pos": [98, 98, 175],
+                      "width": 5, "height": 5},
+                     _state(buildings=[]), _state(buildings=[zone]))
+        self.assertEqual(out.outcome, FAIL)
 
     def test_no_zone_fails(self):
         out = verify("create_zone",

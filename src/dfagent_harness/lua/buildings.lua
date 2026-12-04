@@ -144,12 +144,13 @@ local ok, err = pcall(function()
       end
       return linked
     end, nil)
-    -- Civzone kind (idle-and-breaking-dwarf): the zone_flags
-    -- kind bit (meeting_area, pen_pasture, ...) — the same
-    -- names act_zone.lua sets (actions.ZONE_KINDS). The
-    -- planner's meeting-area rule and the snapshot need to
-    -- tell a meeting area from a pen: a Civzone whose kind
-    -- cannot be read carries no zone_kind, never a guess.
+    -- Civzone kind (idle-and-breaking-dwarf; R2-11 also reads
+    -- it for hospital presence): the zone_flags kind bit
+    -- (meeting_area, pen_pasture, ...) — the same names
+    -- act_zone.lua sets (actions.ZONE_KINDS). The planner's
+    -- meeting-area rule and the snapshot need to tell a meeting
+    -- area from a pen: a Civzone whose kind cannot be read
+    -- carries no zone_kind, never a guess.
     local zone_kind = dfh_try(function()
       if tname ~= 'Civzone' then return nil end
       local kinds = {'meeting_area', 'pen_pasture', 'pit_pond',
@@ -177,6 +178,7 @@ local ok, err = pcall(function()
     if crop ~= nil then entry.crop = crop end
     if trap_type ~= nil then entry.trap_type = trap_type end
     if trap_state ~= nil then entry.state = trap_state end
+    if zone_kind ~= nil then entry.zone_kind = zone_kind end
     if forbidden ~= nil then entry.forbidden = forbidden end
     if linked_mechanisms ~= nil then
       entry.linked_mechanisms = linked_mechanisms

@@ -32,9 +32,47 @@ What the module consumes — the shapes are the observe state's own:
 * fort areas: a list of rects ``{"x1", "y1", "x2", "y2", "z"}``
   (the buildings.lua rect shape) covering the fort's lived and
   worked areas — rooms, corridors, workshops, stockpiles. The
-  daemon derives them from the buildings list + zones. Without
-  them the module cannot tell a flood from normal water, so
+  daemon derives them from the buildings list + zones, and the
+  water scan is bounded to the bbox they union to — so every
+  scanned cluster is already inside the fort's volume and the
+  detector does NOT re-filter clusters by rect: the rects bound
+  the search, they do not decide the flood. Without them the
+  module cannot tell a flood from normal water, so
   ``detect_flood`` refuses (``ok: False``) instead of guessing.
+  A fort-area rect is a BOUNDING box (the spatial areas merge
+  all connected open space into one region, so one rect can span
+  the whole map) — being inside a rect only says the water is
+  in the fort's open space, never that it threatens a lived
+  room. The LIVED test below is what makes a flood a flood.
+* the lived-room test: a water cluster counts as a flood only
+  when it touches a real lived room — a tile inside a building
+  rect (workshop, stockpile, furniture, zone), a tile a citizen
+  stands in or next to, or a tile in a lived spatial region
+  (``lived_blocks``: the block indices of the non-surface areas
+  holding buildings or citizens, from ``spatial.derive_areas`` —
+  open tiles connected to a lived room through the region's
+  flood-fill, at block granularity). A cluster that touches none
+  of those is an ISOLATED pocket (a dug pocket walled off in
+  solid rock, undug aquifer water): it is reported in
+  ``isolated_clusters`` and named in the summary and the snapshot,
+  but it is never a flood, never P1, fires no event and plans no
+  response. PROVEN live on S2 2026-12-04: 12 RAMP tiles, depth
+  5-6, at (67,124,z65) + (70,124,z65), in a dug pocket completely
+  surrounded by solid WALL — the old rect-only test fired P1 on
+  every scan for water that threatened nothing, because
+  area_0001 spans the whole map. When no lived evidence is
+  supplied at all (no state, no ``lived_blocks``) the test
+  cannot run, so the cluster is reported as a flood and the
+  result says so (``lived_evidence: False``) — an unknown is
+  never silently reported as isolated. Surface areas are
+  excluded from ``lived_blocks`` (their open tiles include the
+  great outdoors — the brook — so a surface region can never
+  make water "lived" by connectivity alone): on a fort whose
+  main region is labelled surface (region5/Udibendok 2026-12-04:
+  area_0001 holds all 12 buildings and all 15 citizens yet
+  ``lived_blocks`` is empty), corridor water is isolated until
+  it reaches a room or a dwarf — the building-touch and citizen
+  clauses carry detection there.
 * normal water: a list of rects like the fort areas, each with
   an optional ``"kind"`` (``"well"``, ``"brook"``, ``"reservoir"``,
   ``"cistern"``) — water that legitimately sits inside the fort
@@ -52,22 +90,23 @@ What the module consumes — the shapes are the observe state's own:
 
 Rules the module enforces (the doc's, not mine):
 
-* A flood is water in fort areas where it shouldn't be: a water
-  tile inside a fort-area rect and outside every normal-water
-  rect. Water outside the fort areas is not a flood, however
-  deep. Magma in fort areas is always a flood (severity
-  critical) — detection is liquid-agnostic; the response is not.
+* A flood is a scanned water cluster that touches a lived room
+  (the test above). Water inside a normal-water rect is never a
+  flood, however deep. A cluster that touches no lived room is
+  isolated, not a flood. Magma touching a lived room is always
+  a flood (severity critical) — detection is liquid-agnostic;
+  the response is not.
 * Depth is ``flow_size`` 0–7. Depth >= ``DROWNING_DEPTH`` (4) is
   treated as drowning risk for a dwarf standing in the tile.
   (Wiki rule; UNVERIFIED live — no drowning has been, or should
   be, observed to prove it. The threshold is a named constant
   so a live observation can correct it in one place.)
 * Severity: ``critical`` — a dwarf in a tile at drowning depth,
-  or magma in fort areas; ``danger`` — water at drowning depth
-  in fort areas, or a dwarf in flooded tiles at any depth, or a
-  cluster that is rising; ``watch`` — shallow water in fort
-  areas, no dwarf at risk, not rising; ``none`` — no water in
-  fort areas at all.
+  or magma touching a lived room; ``danger`` — water at drowning
+  depth touching a lived room, or a dwarf in flooded tiles at
+  any depth, or a cluster that is rising; ``watch`` — shallow
+  water touching a lived room, no dwarf at risk, not rising;
+  ``none`` — no water touching a lived room at all.
 * The response follows the doc's composed flood-response task,
   in the doc's order, as §0 recipe steps (``{"task", "action",
   "verify"}``): identify the source, wall it off or close the
@@ -83,7 +122,16 @@ Rules the module enforces (the doc's, not mine):
   the drain uses its own check (``drain_check``: channel away
   from the fort, toward a safe outlet), not ``check_dig_box``
   as-is. A drain path that fails ``drain_check`` is refused
-  with the fix named, never dug anyway.
+  with the fix named, never dug anyway. ``drain_check``'s
+  ``fort_areas`` input must be precise lived rects (building
+  rects), NOT spatial area bboxes: an area bbox spans the whole
+  map, so the outlet-clearance rule (outlet >= 3 tiles from a
+  fort area) can never pass on such a fort — PROVEN on S2
+  2026-12-04, every map-edge outlet refused. The daemon passes
+  building rects to the drain. Detection itself no longer
+  filters clusters by rect at all: the scan is bounded to the
+  fort bbox the rects union to, and the lived test classifies
+  every scanned cluster.
 * Floodgates, hatches and grates are built by the harness
   (``act_furniture.lua``, 1×1 Construct job, needs the item to
   exist). Operating one needs a linked lever, and there is NO
@@ -398,6 +446,54 @@ def _manhattan2(a: tuple[int, int], b: tuple[int, int]) -> int:
     return abs(a[0] - b[0]) + abs(a[1] - b[1])
 
 
+def _block_index(x: int, y: int, z: int,
+                 xb: int, yb: int) -> int:
+    """Spatial block index for a tile (same formula as
+    ``spatial._block_index``: ``(bz * yb + by) * xb + bx``)."""
+    return (z * yb + y // 16) * xb + x // 16
+
+
+def _lived_blocks_arg(lived_blocks: Any,
+                      map_blocks: Any
+                      ) -> tuple[Optional[set[int]],
+                                 Optional[tuple[int, int]]]:
+    """Validate the optional lived-region input for detect_flood.
+
+    Returns ``(set_of_block_indices, (x_blocks, y_blocks))``,
+    or ``(None, None)`` when no lived blocks were supplied (the
+    connectivity clause is then unavailable and the lived test
+    runs on building rects + citizens alone). ``lived_blocks``
+    without ``map_blocks`` is a caller bug and raises — a block
+    index is meaningless without the map's block dimensions.
+    Malformed input raises ValueError, never silently skips.
+    """
+    if lived_blocks is None:
+        return None, None
+    if map_blocks is None:
+        raise ValueError(
+            "lived_blocks needs map_blocks (x_blocks, y_blocks) "
+            "to map tiles to blocks")
+    if not isinstance(map_blocks, (list, tuple)) \
+            or len(map_blocks) != 2:
+        raise ValueError(
+            f"map_blocks must be a 2-element [x_blocks, y_blocks], "
+            f"got {map_blocks!r}")
+    xb = _require_int(map_blocks[0], "map_blocks[0]", 1)
+    yb = _require_int(map_blocks[1], "map_blocks[1]", 1)
+    if not isinstance(lived_blocks, (list, tuple, set, frozenset)):
+        raise ValueError(
+            f"lived_blocks must be a list, tuple or set of block "
+            f"indices, got {type(lived_blocks).__name__}")
+    blocks = set()
+    for b in lived_blocks:
+        if isinstance(b, bool) or not isinstance(b, int) or b < 0:
+            raise ValueError(
+                f"lived_blocks entries must be non-negative ints, "
+                f"got {b!r}")
+        blocks.add(b)
+    return blocks, (xb, yb)
+
+
 # ---------------------------------------------------------------------------
 # Scan parsing
 # ---------------------------------------------------------------------------
@@ -617,29 +713,55 @@ def detect_flood(water_tiles: Any, *,
                  normal_water: Any = None,
                  state: Any = None,
                  tick: Any = None,
-                 rising: bool = False) -> dict[str, Any]:
-    """Detect a flood: water in fort areas where it shouldn't be.
+                 rising: bool = False,
+                 lived_blocks: Any = None,
+                 map_blocks: Any = None) -> dict[str, Any]:
+    """Detect a flood: scanned water that touches a lived room.
 
     ``water_tiles`` is the scan output (see ``parse_fort_water_scan``);
     ``fort_areas`` is the list of lived/worked rects (required —
-    without them a flood cannot be told from normal water, so the
-    call refuses instead of guessing); ``normal_water`` is the list
-    of legitimate-water rects (well / brook / reservoir / cistern),
+    without them the scan has no bbox and a flood cannot be told
+    from normal water, so the call refuses instead of guessing).
+    The scan is already bounded to the bbox those rects union
+    to, so every scanned cluster is a candidate: the detector
+    does NOT re-filter clusters by rect — the lived test below
+    is the only classifier. ``normal_water`` is the list of
+    legitimate-water rects (well / brook / reservoir / cistern),
     each optionally labelled with ``"kind"``. ``state`` is the
     observe state (optional; without it at-risk counts are None).
     ``tick`` is recorded on the result when given. ``rising`` is
     the daemon's rise signal from ``diff_scans`` (whether the
     cluster grew since the last scan) — it lifts a shallow flood
-    from ``watch`` to ``danger``.
+    from ``watch`` to ``danger``. ``lived_blocks`` is the optional
+    list of spatial block indices of the lived regions (non-surface
+    areas holding buildings or citizens, from
+    ``spatial.derive_areas``); ``map_blocks`` is its ``(x_blocks,
+    y_blocks)`` — a cluster tile in a lived block is connected
+    through open tiles to a lived room. ``lived_blocks`` without
+    ``map_blocks`` raises ValueError.
+
+    A cluster counts as a flood only when it touches a lived
+    room (the lived-room test in the module docstring): a tile
+    inside a building rect, a tile a citizen stands in or next
+    to, or a tile in a lived block. A cluster that touches none
+    of those is ISOLATED: it lands in ``isolated_clusters`` (same
+    shape as ``clusters``) and is named in the summary, but it is
+    not a flood — ``flood`` is False, severity is ``"none"``, no
+    event fires, no response is planned. When no lived evidence
+    is supplied at all (no ``state``, no ``lived_blocks``) the
+    test cannot run: the cluster is reported as a flood and
+    ``lived_evidence`` is False, so the caller can see the test
+    did not run.
 
     Returns ``{"ok": True, "flood": bool, "severity": ...,
-    "clusters": [...], "at_risk": {...}, "summary": str,
-    "tick": ...}``. ``clusters`` holds only the clusters inside
-    fort areas (a water body outside the fort is not a flood and
-    is not reported as one — its tile count is in
-    ``outside_fort_tiles``). Returns ``{"ok": False, "error": ...,
-    "fix": ...}`` when the call cannot be made honestly (no fort
-    areas, or malformed input that fails validation first).
+    "clusters": [...], "isolated_clusters": [...],
+    "lived_evidence": bool, "at_risk": {...}, "summary": str,
+    "tick": ...}``. ``clusters`` holds only the lived clusters
+    (a scanned cluster that touches no lived room is isolated,
+    not a flood — its tiles are in ``isolated_clusters``). Returns
+    ``{"ok": False, "error": ..., "fix": ...}`` when the call
+    cannot be made honestly (no fort areas, or malformed input
+    that fails validation first).
     """
     tiles = _require_list(water_tiles, "water tiles")
     areas = [_rect(a, "fort area") for a in
@@ -662,22 +784,27 @@ def detect_flood(water_tiles: Any, *,
     if not isinstance(rising, bool):
         raise ValueError(f"rising must be a bool, got {rising!r}")
     all_clusters = cluster_water_tiles(tiles)
-    inside: list[dict[str, Any]] = []
-    outside_tiles = 0
+    candidates: list[dict[str, Any]] = []
     normal_tiles = 0
+    # No rect filter here: the scan is already bounded to the
+    # bbox the fort areas union to, so every scanned cluster is
+    # a candidate and the lived test below is the only
+    # classifier. (The old rect filter dropped any cluster
+    # outside every rect — which, on a fort whose only
+    # area-bbox rects are surface-labelled away, made the
+    # isolated branch unreachable: a pocket outside a building
+    # rect was silently dropped instead of classified.)
     for cluster in all_clusters:
         kept = []
         for t in cluster["tiles"]:
-            if _tile_in_rects(t["x"], t["y"], t["z"], areas) is None:
-                outside_tiles += 1
-            elif _tile_in_rects(t["x"], t["y"], t["z"], normal) \
+            if _tile_in_rects(t["x"], t["y"], t["z"], normal) \
                     is not None:
                 normal_tiles += 1
             else:
                 kept.append(t)
         if not kept:
             continue
-        inside.append({
+        candidates.append({
             "id": cluster["id"],
             "liquid": cluster["liquid"],
             "tiles": kept,
@@ -695,23 +822,76 @@ def detect_flood(water_tiles: Any, *,
                          sum(t["y"] for t in kept) // len(kept),
                          sum(t["z"] for t in kept) // len(kept)),
         })
-    # Re-number cluster ids in detection order (0..n-1).
-    for i, cluster in enumerate(inside):
+    # The lived-room test (see the module docstring): a cluster
+    # is a flood only when it touches a lived room — a building
+    # rect, a citizen in or next to the water, or a lived spatial
+    # block (open tiles connected to a lived room). Without any
+    # lived evidence (no state, no lived_blocks) the test cannot
+    # run: the cluster stays a flood, and the result says the
+    # evidence was missing.
+    lived_set, dims = _lived_blocks_arg(lived_blocks, map_blocks)
+    building_rects: list[dict[str, int]] = []
+    citizen_pos: list[tuple[int, int, int]] = []
+    if state is not None:
+        _require_mapping(state, "state")
+        blist = (state.get("buildings") or {}).get("list") or []
+        if not isinstance(blist, list):
+            raise ValueError("state.buildings.list must be a list")
+        for building in blist:
+            _require_mapping(building, "building")
+            if not all(k in building
+                       for k in ("x1", "y1", "x2", "y2", "z")):
+                # A building without a rect cannot be placed
+                # against the flood; skip it, do not guess.
+                continue
+            building_rects.append(_rect(
+                {k: building[k] for k in
+                 ("x1", "y1", "x2", "y2", "z")}, "building rect"))
+        citizens = (state.get("units") or {}).get("citizens") or []
+        if not isinstance(citizens, list):
+            raise ValueError("state.units.citizens must be a list")
+        for citizen in citizens:
+            _require_mapping(citizen, "citizen")
+            citizen_pos.append(
+                _pos3(citizen.get("pos"), "citizen.pos"))
+    lived_evidence = state is not None or lived_set is not None
+
+    def _cluster_is_lived(cluster: dict[str, Any]
+                          ) -> Optional[bool]:
+        if not lived_evidence:
+            return None
+        for t in cluster["tiles"]:
+            if _tile_in_rects(t["x"], t["y"], t["z"],
+                              building_rects) is not None:
+                return True
+            for (cx, cy, cz) in citizen_pos:
+                if cz == t["z"] and abs(cx - t["x"]) <= 1 \
+                        and abs(cy - t["y"]) <= 1:
+                    return True
+            if lived_set is not None and dims is not None \
+                    and _block_index(t["x"], t["y"], t["z"],
+                                     dims[0], dims[1]) in lived_set:
+                return True
+        return False
+
+    lived_clusters: list[dict[str, Any]] = []
+    isolated_clusters: list[dict[str, Any]] = []
+    for cluster in candidates:
+        if _cluster_is_lived(cluster) is False:
+            isolated_clusters.append(cluster)
+        else:
+            lived_clusters.append(cluster)
+    # Re-number cluster ids in detection order (0..n-1), one
+    # numbering per list.
+    for i, cluster in enumerate(lived_clusters):
         cluster["id"] = i
-    at_risk = _at_risk(state, inside)
-    severity = _severity(inside, at_risk, rising=rising)
-    if not inside:
-        summary = "No flood: no water in fort areas"
-        if outside_tiles:
-            summary += (f" ({outside_tiles} water tiles outside "
-                        "the fort areas")
-            if normal_tiles:
-                summary += (f", {normal_tiles} in normal water "
-                            "(well / brook / reservoir)")
-            summary += ")"
-    else:
+    for i, cluster in enumerate(isolated_clusters):
+        cluster["id"] = i
+    at_risk = _at_risk(state, lived_clusters)
+    severity = _severity(lived_clusters, at_risk, rising=rising)
+    if lived_clusters:
         parts = []
-        for cluster in inside:
+        for cluster in lived_clusters:
             parts.append(
                 f"{cluster['liquid']} cluster {cluster['id']}: "
                 f"{cluster['tile_count']} tiles, max depth "
@@ -731,13 +911,31 @@ def detect_flood(water_tiles: Any, *,
             summary += f"; {len(workshops)} workshops flooded"
         if stockpiles:
             summary += f"; {len(stockpiles)} stockpiles flooded"
+    elif isolated_clusters:
+        parts = []
+        for cluster in isolated_clusters:
+            parts.append(
+                f"isolated water pocket: "
+                f"{cluster['tile_count']} tiles, max depth "
+                f"{cluster['max_depth']}, at "
+                f"({cluster['centroid'][0]}, {cluster['centroid'][1]}, "
+                f"z{cluster['centroid'][2]}) — no lived room touched")
+        summary = "No flood: " + "; ".join(parts)
+    else:
+        # No lived clusters and no isolated ones: no scanned
+        # water at all (or only normal water).
+        summary = "No flood: no water in the scanned fort volume"
+        if normal_tiles:
+            summary += (f" ({normal_tiles} in normal water "
+                        "(well / brook / reservoir))")
     result: dict[str, Any] = {
         "ok": True,
-        "flood": bool(inside),
+        "flood": bool(lived_clusters),
         "severity": severity,
-        "clusters": inside,
+        "clusters": lived_clusters,
+        "isolated_clusters": isolated_clusters,
+        "lived_evidence": lived_evidence,
         "at_risk": at_risk,
-        "outside_fort_tiles": outside_tiles,
         "normal_water_tiles": normal_tiles,
         "fort_areas": areas,
         "summary": summary,
@@ -1100,7 +1298,7 @@ def plan_response(detection: Any, *,
         return {"ok": True, "flood": False,
                 "steps": [{"task": "no flood",
                            "action": {"kind": "none"},
-                           "verify": "no water in fort areas",
+                           "verify": "no water touching a lived room",
                            "executable": True}],
                 "decisions_owed": [],
                 "summary": "No flood — nothing to do."}
@@ -1222,7 +1420,8 @@ def plan_response(detection: Any, *,
                                    "path": drain["path"],
                                    "outlet": drain["outlet"]},
                         "verify": "water tiles decrease on the next "
-                                  "scan; no new water in fort areas",
+                                  "scan; no new water touching a "
+                                  "lived room",
                         "executable": True,
                     })
                 else:
@@ -1495,7 +1694,10 @@ def assess_recovery(before_state: Any, after_state: Any,
 def flood_snapshot_lines(detection: Any) -> list[str]:
     """Capped snapshot lines for the flood section.
 
-    Quiet fort: one line, "No flood: no water in fort areas".
+    Quiet fort: one line, "No flood: no water in the scanned
+    fort volume".
+    Isolated pockets only: one watch line per pocket naming it
+    ("Isolated water (not a flood)") — never a flood line.
     Flood: severity + location + at-risk counts, at most 3 lines
     (the assembler drops secondary sections past the budget, so
     the flood section stays small by design).
@@ -1506,7 +1708,24 @@ def flood_snapshot_lines(detection: Any) -> list[str]:
                 f"{det.get('error', 'unknown error')}"]
     clusters = det.get("clusters") or []
     if not clusters:
-        return ["No flood: no water in fort areas."]
+        isolated = det.get("isolated_clusters") or []
+        if isolated:
+            # A pocket the detector can see but no lived room
+            # touches: name it as a watch line, never as a flood.
+            lines = []
+            for c in isolated[:3]:
+                if not isinstance(c, dict):
+                    continue
+                centroid = c.get("centroid") or (0, 0, 0)
+                lines.append(
+                    f"Isolated water (not a flood): "
+                    f"{c.get('tile_count', '?')} tiles, max depth "
+                    f"{c.get('max_depth', '?')}, at "
+                    f"({centroid[0]}, {centroid[1]}, "
+                    f"z{centroid[2]}) — no lived room threatened.")
+            return lines or ["No flood: no water in the scanned "
+                             "fort volume."]
+        return ["No flood: no water in the scanned fort volume."]
     lines = [f"Flood ({det.get('severity', 'unknown')}): "
              f"{det.get('summary', '')}"]
     at_risk = det.get("at_risk") or {}

@@ -125,10 +125,21 @@ class TestDetectFlood(unittest.TestCase):
         self.assertFalse(det["flood"])
         self.assertEqual(det["severity"], "none")
 
-    def test_water_outside_fort_is_not_a_flood(self):
-        det = detect_flood([tile(200, 200, 175)], fort_areas=FORT)
+    def test_scanned_water_with_no_lived_room_is_isolated(self):
+        # The scan is already bounded to the fort bbox, so every
+        # scanned cluster is a candidate — there is no rect test
+        # to drop it. A cluster that touches no lived room (no
+        # building rect, no citizen near, no lived block) is
+        # ISOLATED, not a flood, however deep.
+        det = detect_flood([tile(100, 100, 175)],
+                           fort_areas=FORT, state=state_with(),
+                           lived_blocks=[], map_blocks=(12, 12))
+        self.assertTrue(det["lived_evidence"])
         self.assertFalse(det["flood"])
-        self.assertEqual(det["outside_fort_tiles"], 1)
+        self.assertEqual(det["severity"], "none")
+        self.assertEqual(det["clusters"], [])
+        self.assertEqual(len(det["isolated_clusters"]), 1)
+        self.assertIn("isolated water pocket", det["summary"])
 
     def test_water_in_well_is_not_a_flood(self):
         det = detect_flood([tile(95, 95, 175)], fort_areas=FORT,
@@ -221,11 +232,187 @@ class TestDetectFlood(unittest.TestCase):
         self.assertEqual(det["severity"], "danger")
 
     def test_normal_water_counted_separately(self):
-        det = detect_flood([tile(95, 95, 175), tile(200, 200, 175)],
-                           fort_areas=FORT, normal_water=WELL)
+        # The well tile is normal water; the other tile touches
+        # no lived room, so it is isolated, not a flood.
+        det = detect_flood([tile(95, 95, 175), tile(100, 100, 175)],
+                           fort_areas=FORT, normal_water=WELL,
+                           state=state_with(), lived_blocks=[],
+                           map_blocks=(12, 12))
         self.assertFalse(det["flood"])
         self.assertEqual(det["normal_water_tiles"], 1)
-        self.assertEqual(det["outside_fort_tiles"], 1)
+        self.assertEqual(len(det["isolated_clusters"]), 1)
+
+
+class TestDetectFloodLived(unittest.TestCase):
+    """The lived-room test (2026-12-04): a wet cluster counts as
+    a flood only when it touches a lived room — a building rect,
+    a citizen in or next to the water, or a lived spatial block.
+    An isolated pocket is reported, never a flood."""
+
+    def _s2_pocket(self):
+        # The S2 shape, live-observed 2026-12-04 (coordinator
+        # probe): 12 RAMP tiles, depth 5-6, at (67,124,z65) +
+        # (70,124,z65), in a dug pocket completely surrounded by
+        # solid WALL. The tile count, the depths and the location
+        # are the observed values; the 3x4 layout is a
+        # reconstruction of the 12-tile footprint.
+        tiles = [tile(x, y, 65, depth=6)
+                 for x in range(67, 70) for y in range(124, 128)]
+        tiles[10]["depth"] = 5
+        tiles[11]["depth"] = 5
+        return tiles
+
+    def _s2_state(self):
+        # The fort's rooms, far from the pocket: a workshop at
+        # (90,90,z65) and a dwarf beside it. Nothing lived is
+        # anywhere near (67,124,z65).
+        return state_with(
+            citizens=[(1, "Urist", 92, 92, 65)],
+            buildings=[(1, "Workshop", 90, 90, 95, 95, 65)])
+
+    def _s2_areas(self):
+        # area_0001 as observed on S2: the whole map, z63..z69.
+        # One rect per lived z; z65 is the pocket's level.
+        return [rect(0, 0, 191, 191, 65)]
+
+    def test_s2_pocket_is_isolated_not_a_flood(self):
+        # The workshop's block is lived; the pocket's is not.
+        # Map 192x192 -> 12x12 blocks: workshop (90,90,65) is
+        # block (5,5,65) = 9425; pocket (67,124,65) is (4,7,65).
+        lived = [(65 * 12 + 5) * 12 + 5]
+        det = detect_flood(self._s2_pocket(),
+                           fort_areas=self._s2_areas(),
+                           state=self._s2_state(),
+                           lived_blocks=lived, map_blocks=(12, 12))
+        self.assertTrue(det["ok"])
+        self.assertTrue(det["lived_evidence"])
+        self.assertFalse(det["flood"])
+        self.assertEqual(det["severity"], "none")
+        self.assertEqual(det["clusters"], [])
+        self.assertEqual(len(det["isolated_clusters"]), 1)
+        pocket = det["isolated_clusters"][0]
+        self.assertEqual(pocket["tile_count"], 12)
+        self.assertEqual(pocket["max_depth"], 6)
+        self.assertIn("isolated water pocket", det["summary"])
+        self.assertIn("no lived room touched", det["summary"])
+
+    def test_s2_pocket_isolated_without_lived_blocks(self):
+        # The spatial cache can be cold: building rects +
+        # citizens alone still classify the pocket isolated.
+        det = detect_flood(self._s2_pocket(),
+                           fort_areas=self._s2_areas(),
+                           state=self._s2_state())
+        self.assertFalse(det["flood"])
+        self.assertEqual(len(det["isolated_clusters"]), 1)
+
+    def test_pocket_without_any_lived_evidence_stays_a_flood(self):
+        # No state, no lived_blocks: the test cannot run, so the
+        # cluster is reported as a flood — and the result says
+        # the evidence was missing, never silently claiming it
+        # isolated.
+        det = detect_flood(self._s2_pocket(),
+                           fort_areas=self._s2_areas())
+        self.assertTrue(det["flood"])
+        self.assertFalse(det["lived_evidence"])
+
+    def test_corridor_water_in_lived_block_is_a_flood(self):
+        # Water in a corridor: no building rect, no dwarf near —
+        # but its block is a lived region's block, so the water is
+        # connected through open tiles to a lived room.
+        # Map 192x192 -> 12x12 blocks: (100,100,175) is block
+        # (6,6,175) = 25278.
+        lived = [(175 * 12 + 6) * 12 + 6]
+        state = state_with(buildings=[
+            (1, "Workshop", 90, 90, 92, 92, 175)])
+        det = detect_flood([tile(100, 100, 175, depth=2)],
+                           fort_areas=FORT, state=state,
+                           lived_blocks=lived, map_blocks=(12, 12))
+        self.assertTrue(det["flood"])
+        self.assertEqual(det["severity"], "watch")
+        self.assertEqual(det["isolated_clusters"], [])
+
+    def test_room_flood_still_fires(self):
+        state = state_with(buildings=[
+            (1, "Workshop", 99, 99, 101, 101, 175)])
+        det = detect_flood([tile(100, 100, 175, depth=7)],
+                           fort_areas=FORT, state=state)
+        self.assertTrue(det["flood"])
+        self.assertEqual(det["severity"], "danger")
+        self.assertEqual(det["isolated_clusters"], [])
+
+    def test_mixed_lived_and_isolated_clusters_split(self):
+        state = state_with(buildings=[
+            (1, "Workshop", 99, 99, 101, 101, 175)])
+        det = detect_flood(
+            [tile(100, 100, 175, depth=7),
+             tile(67, 124, 65, depth=6)],
+            fort_areas=FORT + [rect(0, 0, 191, 191, 65)],
+            state=state)
+        self.assertTrue(det["flood"])
+        self.assertEqual(len(det["clusters"]), 1)
+        self.assertEqual(len(det["isolated_clusters"]), 1)
+        self.assertEqual(det["clusters"][0]["max_depth"], 7)
+        self.assertEqual(
+            det["isolated_clusters"][0]["max_depth"], 6)
+
+    def test_isolated_magma_is_not_a_flood(self):
+        # Magma in a walled-off pocket threatens nothing either:
+        # same rule as water, no critical.
+        det = detect_flood(
+            [tile(67, 124, 65, depth=6, liquid="magma")],
+            fort_areas=self._s2_areas(), state=self._s2_state())
+        self.assertFalse(det["flood"])
+        self.assertEqual(det["severity"], "none")
+        self.assertEqual(len(det["isolated_clusters"]), 1)
+
+    def test_dwarf_next_to_pocket_makes_it_a_flood(self):
+        # A citizen standing next to the pocket water is the
+        # lived anchor: the pocket is a flood after all.
+        state = state_with(
+            citizens=[(1, "Urist", 66, 124, 65)],
+            buildings=[(1, "Workshop", 90, 90, 95, 95, 65)])
+        det = detect_flood(self._s2_pocket(),
+                           fort_areas=self._s2_areas(), state=state)
+        self.assertTrue(det["flood"])
+        self.assertEqual(det["severity"], "danger")
+
+    def test_lived_blocks_accept_a_set(self):
+        # The daemon passes a set; the module takes it.
+        lived = {(175 * 12 + 6) * 12 + 6}
+        state = state_with(buildings=[
+            (1, "Workshop", 90, 90, 92, 92, 175)])
+        det = detect_flood([tile(100, 100, 175, depth=2)],
+                           fort_areas=FORT, state=state,
+                           lived_blocks=lived, map_blocks=(12, 12))
+        self.assertTrue(det["flood"])
+
+    def test_malformed_lived_blocks_raise(self):
+        tiles = [tile(100, 100, 175, depth=2)]
+        with self.assertRaises(ValueError):
+            detect_flood(tiles, fort_areas=FORT,
+                         lived_blocks=[1, 2])
+        with self.assertRaises(ValueError):
+            detect_flood(tiles, fort_areas=FORT,
+                         lived_blocks=[1, "x"], map_blocks=(12, 12))
+        with self.assertRaises(ValueError):
+            detect_flood(tiles, fort_areas=FORT,
+                         lived_blocks=[-1], map_blocks=(12, 12))
+        with self.assertRaises(ValueError):
+            detect_flood(tiles, fort_areas=FORT,
+                         lived_blocks=[1], map_blocks=(0, 12))
+        with self.assertRaises(ValueError):
+            detect_flood(tiles, fort_areas=FORT,
+                         lived_blocks=[1], map_blocks=(12,))
+
+    def test_isolated_pocket_snapshot_names_it_and_no_event(self):
+        det = detect_flood(self._s2_pocket(),
+                           fort_areas=self._s2_areas(),
+                           state=self._s2_state())
+        lines = flood_snapshot_lines(det)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("Isolated water (not a flood)", lines[0])
+        self.assertIn("no lived room threatened", lines[0])
+        self.assertIsNone(flood_event(det))
 
 
 class TestDiffScans(unittest.TestCase):
@@ -297,6 +484,26 @@ class TestDrainCheck(unittest.TestCase):
                 [120, 100, 175], [120, 100, 174]]
         check = drain_check(path, fort_areas=FORT,
                             outlets=[[120, 100, 174]])
+        self.assertTrue(check["ok"])
+
+    def test_outlet_clearance_uses_building_rects_not_area_bbox(self):
+        # S2 2026-12-04: the drain clearance is measured from the
+        # fort areas, and area_0001 spans the whole map — so EVERY
+        # map-edge outlet is "less than 3 tiles from a fort area"
+        # and no drain can ever be executable. The same path and
+        # outlet pass when the input is the precise building rects.
+        # (drain_check itself is unchanged: the fix is the input
+        # the daemon passes it.)
+        path = [[100, 100, 175]] + [[x, 100, 175]
+                                    for x in range(99, -1, -1)]
+        whole_map = [rect(0, 0, 191, 191, 175)]
+        refused = drain_check(path, fort_areas=whole_map,
+                              outlets=[[0, 100, 175]])
+        self.assertFalse(refused["ok"])
+        self.assertIn("less than 3 tiles", refused["reason"])
+        building = [rect(95, 95, 105, 105, 175)]
+        check = drain_check(path, fort_areas=building,
+                            outlets=[[0, 100, 175]])
         self.assertTrue(check["ok"])
 
     def test_path_must_end_at_outlet(self):
@@ -375,7 +582,13 @@ class TestPlanDrainChannel(unittest.TestCase):
 
 class TestPlanResponse(unittest.TestCase):
     def _detection(self, depth=5, liquid="water", dwarves=()):
-        state = state_with(citizens=dwarves)
+        # The flood is IN a workshop room (a 1x1 workshop at the
+        # water tile): the lived-room test needs a lived anchor,
+        # and a state with no buildings and no citizens anywhere
+        # is evidence nothing is lived there, not a flood.
+        state = state_with(
+            citizens=dwarves,
+            buildings=[(1, "Workshop", 100, 100, 100, 100, 175)])
         return detect_flood([tile(100, 100, 175, depth=depth,
                                   liquid=liquid)],
                             fort_areas=FORT, state=state)
@@ -526,7 +739,8 @@ class TestSnapshotAndEvent(unittest.TestCase):
     def test_quiet_snapshot(self):
         det = detect_flood([], fort_areas=FORT)
         lines = flood_snapshot_lines(det)
-        self.assertEqual(lines, ["No flood: no water in fort areas."])
+        self.assertEqual(lines, ["No flood: no water in the "
+                                 "scanned fort volume."])
 
     def test_flood_snapshot_capped(self):
         state = state_with(

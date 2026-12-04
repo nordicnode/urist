@@ -414,22 +414,41 @@ algorithm), not a fort flooding. No flood event kind, no flood
 attention item.
 
 - Detection: the observation already reads water per tile
-  (`flow_size > 0`). A flood is water in fort areas where it
-  shouldn't be. Diff water tiles in fort areas between snapshots
-  and fire a flood event when water appears where it wasn't, with
-  the location, depth, and what is at risk (dwarves, workshops,
+  (`flow_size > 0`). A flood is scanned water that touches a
+  lived room. The water scan is bounded to the bbox the fort
+  areas union to, and the detector classifies every scanned
+  cluster by the lived-room test below — it does not re-filter
+  clusters by rect. Diff water tiles between snapshots and fire
+  a flood event when water appears where it wasn't, with the
+  location, depth, and what is at risk (dwarves, workshops,
   stockpiles) in plain words. It must distinguish a flood from
-  normal water (a well, a brook, a reservoir) — only water inside
-  the fort's lived/worked areas counts.
+  normal water (a well, a brook, a reservoir) — only water
+  touching the fort's lived/worked areas counts. **Lived-room
+  test (2026-12-04, S2):** a fort-area rect is a bounding box —
+  one area can span the whole map — so "inside a rect" alone is
+  not enough. A cluster counts as a flood only when it touches
+  a real lived room: a tile inside a building rect, a tile a
+  citizen stands in or next to, or a tile in a lived spatial
+  region (open tiles connected to a lived room through the
+  region flood-fill). Water in an isolated dug pocket, or undug
+  aquifer water, is reported as an isolated pocket and named,
+  but never fires P1. (S2: 12 RAMP tiles, depth 5-6, at
+  (67,124,z65), walled off in solid rock, fired P1 on every scan
+  until this test landed.) Surface areas are excluded from the
+  lived-region blocks (their open tiles include the outdoors),
+  so on a fort whose main region is surface-labelled, corridor
+  water is isolated until it reaches a room or a dwarf — the
+  building-touch and citizen clauses carry detection there.
 - Reading (already exists): `TileDesignation.flow_size` bits 0–2
   (0–7 depth), `liquid_type` bit 21 (false = water, true = magma),
   via `dfhack.maps.getTileBlock`. `survey.lua:60–110` does a full-map
   scan per block (verified live 2026-11-26: pool at z=174, (162,122),
   flow 7; aquifer water shows no `flow_size` until exposed). Slow
   (~10–15 s), cached per kind, never per tick. `slice.lua:106–180`
-  and `column.lua:54–55` read per tile/block. Nothing reads water
-  in fort areas per tick, and there is no "water where it shouldn't
-  be" detector.
+  and `column.lua:54–55` read per tile/block. The flood scan reads
+  water in the fort bbox on the slow cadence, and `detect_flood`
+  is the "water where it shouldn't be" detector (lived-room
+  test above).
 - Response (composed flood-response task): identify the source, wall
   it off or close the floodgate, drain it, rescue drowning dwarves —
   with per-step verification and failure diagnosis, same pattern as
@@ -441,7 +460,11 @@ attention item.
   floods the fort"). A deliberate drain channel toward water is
   exactly what the current check refuses, so a flood-drain action
   needs its own check (channel away from the fort, toward a safe
-  outlet), not `check_dig_box` as-is.
+  outlet), not `check_dig_box` as-is. The drain check's fort-area
+  input is the precise building rects, not the spatial area
+  bboxes: a bbox spans the whole map, so the outlet-clearance
+  rule (outlet >= 3 tiles from a fort area) can never pass on
+  such a fort (S2 2026-12-04).
 - Flood control buildings: `Floodgate` (gate_flags: closed/closing/
   opening/collapsing/has_support; timer), `Hatch` (door_flags,
   close_timer), `GrateWall`/`GrateFloor`/`BarsVertical`/`BarsFloor`
@@ -611,7 +634,8 @@ attention item.
    (§2) and reservoirs (§3).
 3. **Traps (§4)** — sites already exist; the creation route is the
    missing piece. Generalize `act_build.lua`'s subtype lookup first.
-4. **Floods (§6)** — detection (water diff in fort areas) +
+4. **Floods (§6)** — detection (water diff in the scanned fort
+   volume) +
    composed flood-response task + the general hazard pattern.
 5. **Fey moods / engraving / artifacts (§5)** — mood detection +
    claimed-materials probe (smooth/engrave actions verified live

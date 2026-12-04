@@ -272,6 +272,7 @@ _SECTION_DISPLAY = {
     "trade": "Trade",
     "military": "Military",
     "levers": "Levers",
+    "opportunities": "Opportunities",
     "events": "Events",
     "history": "History",
 }
@@ -3040,6 +3041,286 @@ def _still_build_suggestion(
             f"free site. {tail}")
 
 
+# Opportunities (gap R3-P2-3, HARNESS_ROLE.md §7(e)): facts about
+# what the fort COULD do next — the unexploited resource, the idle
+# capacity, the job nobody has queued. The snapshot tells the
+# model what is wrong (Attention) and what happened (Events);
+# this section tells it what is available. It never carries a
+# suggestion, never names an action, never pauses the game, and
+# ignoring one costs nothing: no score component, no attention
+# escalation, no diary note. At most MAX_OPPORTUNITIES items,
+# one line each: what it is, where/what it needs, and why it
+# matters. Every number in a line is also printed by another
+# section of the same snapshot (Stocks, Jobs, Buildings, Areas),
+# so the model can check the opportunity from the snapshot's own
+# numbers instead of taking the harness's word for it.
+#
+# Three kinds, each fail-open: unknown or malformed input means
+# the kind does not fire, never a raise and never an invented
+# opportunity. One kind raising cannot kill the others (each
+# detector catches its own failure) and cannot kill the
+# snapshot (assemble's section guard degrades the section).
+#   brew — brewable plant stacks in stock, a built Still, no
+#     brew queued, and a brew runnable right now (the materials
+#     check_job("brew") is empty: a stack, a plant, a barrel).
+#   cook — food stacks in stock, a built Kitchen, no cook
+#     queued, and a cook runnable (2 distinct food stacks).
+#   vein — the survey's nearest mineral vein reachable from the
+#     surface, on a survey no older than a season (the same
+#     staleness bar _survey_age_note uses: a stale survey may
+#     name a vein already mined out).
+# Follow-ups, NOT built here: idle citizens with unqueued work
+# available; a fallow farm plot in growing season; an empty
+# workshop with a queueable job; a surplus to trade while a
+# caravan is at the depot.
+MAX_OPPORTUNITIES = 3
+
+
+def _built_workshop_id(state: dict[str, Any], subtype: str
+                       ) -> Optional[int]:
+    """The id of a BUILT workshop of the given subtype, or None.
+
+    Built means construction_stage >= 2 (the same bar
+    _building_state uses) — a brew cannot run on a still still
+    under construction, and a workshop whose stage the collect
+    does not carry reads as not built, never as a guess. A
+    malformed buildings section reads as no workshop, never a
+    raise."""
+    buildings = state.get("buildings")
+    if not isinstance(buildings, dict):
+        return None
+    lst = buildings.get("list")
+    if not isinstance(lst, list):
+        return None
+    for b in lst:
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") != "Workshop":
+            continue
+        if b.get("subtype") != subtype:
+            continue
+        if _building_state(b) != "built":
+            continue
+        bid = b.get("id")
+        if isinstance(bid, int) and not isinstance(bid, bool):
+            return bid
+    return None
+
+
+def _opportunity_items(state: dict[str, Any],
+                       survey: Optional[dict[str, Any]],
+                       tick: Optional[int] = None
+                       ) -> list[dict[str, str]]:
+    """The opportunity items for this snapshot, in kind order
+    (brew, cook, vein), each {"text", "short"} — the full line
+    and its one-phrase compact form. Capped at
+    MAX_OPPORTUNITIES. A non-dict state reads as no
+    opportunities, never a raise."""
+    if not isinstance(state, dict):
+        return []
+    items: list[dict[str, str]] = []
+    for item in (_brew_opportunity(state),
+                 _cook_opportunity(state),
+                 _vein_opportunity(survey, tick)):
+        if item is not None:
+            items.append(item)
+    return items[:MAX_OPPORTUNITIES]
+
+
+def _brew_opportunity(state: dict[str, Any]
+                      ) -> Optional[dict[str, str]]:
+    """Brewable plants sitting unbrewed: stacks in stock, a built
+    Still, no brew queued, and a brew runnable right now. The
+    stack count is the binding number (one brew consumes one
+    whole stack) and must be known — an old collect without the
+    key reads as unknown, never as zero. The barrel check rides
+    materials.check_job("brew") (empty barrels, already-queued
+    brews holding one each), so a fort with plants but no barrel
+    to brew them in fires nothing. Checkable: Stocks prints the
+    brewable plants (units + stacks) and the empty barrels,
+    Buildings prints the Still, Jobs prints the queued brews
+    (or their absence at the Still)."""
+    try:
+        from . import materials as _materials_mod
+        stocks = state.get("stocks")
+        if not isinstance(stocks, dict):
+            return None
+        stacks = _materials_mod.brewable_plant_stacks(stocks)
+        if stacks is None or stacks < 1:
+            return None
+        still_id = _built_workshop_id(state, "Still")
+        if still_id is None:
+            return None
+        brews = (
+            _materials_mod.queued_count(
+                state.get("jobs"), 211, "BREW_DRINK_FROM_PLANT")
+            + _materials_mod.queued_count(
+                state.get("jobs"), 211,
+                "BREW_DRINK_FROM_PLANT_GROWTH"))
+        if brews > 0:
+            return None
+        buildings = state.get("buildings")
+        if not isinstance(buildings, dict):
+            buildings = {}
+        if _materials_mod.check_job(
+                "brew", stocks, count=1, buildings=buildings,
+                already_queued=brews):
+            return None
+        plants = _materials_mod.brewable_plants(stocks)
+        return {
+            "text": (f"Brewable plants: {stacks} stack(s) "
+                     f"({plants} plants) in stock, Still "
+                     f"{format_id('bldg', still_id)} has no brew "
+                     f"queued."),
+            "short": (f"brewable plants {stacks} stacks, "
+                      f"no brew queued"),
+        }
+    except Exception:  # noqa: BLE001 - no opportunity, never a dead tick
+        return None
+
+
+def _cook_opportunity(state: dict[str, Any]
+                      ) -> Optional[dict[str, str]]:
+    """Food stacks sitting uncooked: at least 2 distinct stacks
+    (one easy meal needs 2), a built Kitchen, no cook queued,
+    and a cook runnable right now (materials.check_job("cook")
+    is empty). Checkable: Stocks prints the food stacks,
+    Buildings prints the Kitchen, Jobs prints the queued cooks
+    (or their absence at the Kitchen)."""
+    try:
+        from . import materials as _materials_mod
+        stocks = state.get("stocks")
+        if not isinstance(stocks, dict):
+            return None
+        food_stacks = stocks.get("food_stacks")
+        if (not isinstance(food_stacks, int)
+                or isinstance(food_stacks, bool)
+                or food_stacks < 2):
+            return None
+        kitchen_id = _built_workshop_id(state, "Kitchen")
+        if kitchen_id is None:
+            return None
+        cooks = _materials_mod.queued_count(state.get("jobs"), 115)
+        if cooks > 0:
+            return None
+        buildings = state.get("buildings")
+        if not isinstance(buildings, dict):
+            buildings = {}
+        if _materials_mod.check_job(
+                "cook", stocks, count=1, buildings=buildings,
+                already_queued=cooks):
+            return None
+        return {
+            "text": (f"Food stacks: {food_stacks} in stock, "
+                     f"Kitchen {format_id('bldg', kitchen_id)} "
+                     f"has no cook queued."),
+            "short": (f"food stacks {food_stacks}, "
+                      f"no cook queued"),
+        }
+    except Exception:  # noqa: BLE001 - no opportunity, never a dead tick
+        return None
+
+
+def _vein_opportunity(survey: Optional[dict[str, Any]],
+                      tick: Optional[int] = None
+                      ) -> Optional[dict[str, str]]:
+    """The survey's nearest mineral vein reachable from the
+    surface. Reachable is the survey's own adjacency verdict (a
+    vein block face-adjacent to open ground can be mined from
+    the surface); the ore identity is not in the rock, so the
+    line never names one. A vein present in the survey is
+    unmined by construction — a mined-out vein is not in the
+    survey — but only on a fresh survey: older than a season
+    (or derived in the future, a reload artifact) the survey
+    may name a vein already mined out, so it fires nothing.
+    Checkable: Areas prints the survey's nearest vein with the
+    same tiles, position, distance, and reachable note."""
+    try:
+        if not isinstance(survey, dict):
+            return None
+        if isinstance(tick, int) and not isinstance(tick, bool):
+            derived = survey.get("derived_at_tick")
+            if (isinstance(derived, int)
+                    and not isinstance(derived, bool)):
+                age = tick - derived
+                if age < 0 or age > SEASON_TICKS:
+                    return None
+        veins = survey.get("mineral_veins")
+        if not isinstance(veins, list):
+            return None
+        best: Optional[tuple[int, int, tuple[int, int, int]]] = None
+        for v in veins:
+            if not isinstance(v, dict):
+                continue
+            if v.get("reachable") is not True:
+                continue
+            tiles = v.get("tiles")
+            if (not isinstance(tiles, int)
+                    or isinstance(tiles, bool) or tiles < 1):
+                continue
+            nearest = v.get("nearest")
+            if not isinstance(nearest, dict):
+                continue
+            pos = nearest.get("pos")
+            if (not isinstance(pos, (list, tuple))
+                    or len(pos) != 3
+                    or not all(isinstance(p, int)
+                               and not isinstance(p, bool)
+                               for p in pos)):
+                continue
+            dist = nearest.get("distance_tiles")
+            if (not isinstance(dist, int)
+                    or isinstance(dist, bool) or dist < 0):
+                continue
+            if best is None or dist < best[0]:
+                best = (dist, tiles, (pos[0], pos[1], pos[2]))
+        if best is None:
+            return None
+        dist, tiles, pos = best
+        return {
+            "text": (f"Mineral vein: {tiles} mineral tiles at "
+                     f"({pos[0]}, {pos[1]}, z{pos[2]}), "
+                     f"{dist} tiles away, reachable from the "
+                     f"surface."),
+            "short": (f"mineral vein {tiles} tiles, "
+                      f"{dist} away, reachable"),
+        }
+    except Exception:  # noqa: BLE001 - no opportunity, never a dead tick
+        return None
+
+
+def _opportunities(state: dict[str, Any],
+                   survey: Optional[dict[str, Any]],
+                   tick: Optional[int] = None
+                   ) -> tuple[str, str]:
+    """The Opportunities section: at most MAX_OPPORTUNITIES
+    one-line facts about what the fort could do next (see the
+    block comment above MAX_OPPORTUNITIES). No opportunities
+    is the one-line empty state, never a crash and never an
+    invented one."""
+    items = _opportunity_items(state, survey, tick)
+    if not items:
+        return "Opportunities: none identified.", "none identified"
+    lines = [f"Opportunities ({len(items)}):"]
+    lines.extend(f"  - {it['text']}" for it in items)
+    noun = ("opportunity" if len(items) == 1
+            else "opportunities")
+    return "\n".join(lines), f"{len(items)} {noun}"
+
+
+def _opportunities_compact(state: dict[str, Any],
+                           survey: Optional[dict[str, Any]],
+                           tick: Optional[int] = None) -> str:
+    """Opportunities reduced to one line (the cut-order
+    compaction): the short form of each item, semicolon-joined,
+    so the count and the facts survive under pressure."""
+    items = _opportunity_items(state, survey, tick)
+    if not items:
+        return "Opportunities: none identified."
+    return "Opportunities: " + "; ".join(
+        it["short"] for it in items) + "."
+
+
 def suggest(state: dict[str, Any],
             attention_items: list[dict[str, Any]],
             sites: Optional[dict[str, Any]] = None,
@@ -3566,6 +3847,16 @@ def assemble(state: dict[str, Any],
         "stuck",
         lambda: _stuck_jobs(stuck, state, suppressed=suppressed))
 
+    # The opportunities (gap R3-P2-3): what the fort could do
+    # next, as facts — the unexploited resource, the idle
+    # capacity, the job nobody has queued. Never a suggestion,
+    # never an action, never a pause. Derived only from data
+    # the assembler already has (survey, stocks, jobs,
+    # buildings); no new game reads.
+    opp_text, opp_short = _guard(
+        "opportunities",
+        lambda: _opportunities(state, survey, tick))
+
     # The suggestion comes from the top attention item. The sites
     # (probe-verified free workshop sites, derived by the daemon)
     # give it a concrete build coordinate when it recommends a
@@ -3582,6 +3873,11 @@ def assemble(state: dict[str, Any],
     sections = [
         _section("header", header_text, header_short, 99),
         _section("attention", att_text, att_short, 99),
+        _section("opportunities", opp_text, opp_short, 45,
+                 cut=lambda: _cut_or_first(
+                     lambda: _opportunities_compact(
+                         state, survey, tick),
+                     opp_text)),
         _section("goals", goals_text, goals_short, 80,
                  cut=lambda: ""),
         _section("status", status_text, status_short, 99),

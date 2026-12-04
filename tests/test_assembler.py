@@ -14,11 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from dfagent_harness import assembler  # noqa: E402
 from dfagent_harness.assembler import (TokenAccountant, _attention_items,  # noqa: E402
                                        _buildings,
+                                       _opportunities_compact,
                                        _stocks, assemble,
                                        sample_daily, sample_daily_days,
                                        suggest)
 from dfagent_harness.clock import absolute_tick  # noqa: E402
 from dfagent_harness.store import Store, TICKS_PER_DAY  # noqa: E402
+from dfagent_harness.survey import SEASON_TICKS  # noqa: E402
 
 
 def _citizen(i, **over):
@@ -105,7 +107,7 @@ class TestAssemble(unittest.TestCase):
                      "stocks", "units", "entities", "buildings",
                      "jobs", "stuck", "reports", "areas", "events",
                      "history", "placement", "trade", "military",
-                     "levers"):
+                     "levers", "opportunities"):
             self.assertIn(name, snap["sections"], name)
         self.assertEqual(snap["tick"], 72000)
         self.assertGreater(snap["tokens"], 0)
@@ -3849,6 +3851,318 @@ class TestSectionGuard(unittest.TestCase):
         self.assertEqual(
             snap["section_errors"],
             [{"section": "stocks", "error": "RuntimeError: boom"}])
+
+
+class TestOpportunities(unittest.TestCase):
+    """The Opportunities section (gap R3-P2-3): 2-3 unambiguous
+    kinds, fail-open, every opportunity checkable from the
+    snapshot's own numbers."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "world.db")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def _brew_stocks(self, **over):
+        stocks = {
+            "drink_units": 9, "food_units": 25,
+            "wood_units": 211, "stone_units": 500,
+            "seeds_units": 10, "barrels": 5,
+            "empty_barrels": 2, "brewable_stacks": 3,
+            "food_stacks": 4,
+            "by_material": [
+                {"material": "plump helmet", "units": 57,
+                 "type": "PLANT", "brewable": True},
+                {"material": "wood", "units": 211},
+                {"material": "stone", "units": 500}],
+        }
+        stocks.update(over)
+        return stocks
+
+    def _workshop(self, subtype, bid, stage=3):
+        return {"id": bid, "type": "Workshop",
+                "subtype": subtype, "construction_stage": stage,
+                "center": [97, 97, 175],
+                "x1": 96, "y1": 96, "z": 175}
+
+    def _buildings(self, *workshops):
+        return {"summary": [{"type": "Workshop",
+                             "count": len(workshops)}],
+                "list": list(workshops)}
+
+    def _survey(self, **over):
+        survey = {
+            "mineral_veins": [
+                {"name": "mineral vein (unidentified)",
+                 "tiles": 120, "reachable": True,
+                 "nearest": {"pos": [85, 90, 170],
+                             "distance_tiles": 12,
+                             "direction": "north"}}],
+            # The real build_survey carries the summary lines
+            # the Areas section renders; the fixture carries
+            # the same lines so the vein's checkability holds.
+            "summary": [
+                "Nearest water: none found on the map.",
+                "Nearest mineral vein (ore unidentified): 120 "
+                "mineral tiles at (85, 90, z170), 12 tiles "
+                "away — north. reachable — a vein block "
+                "touches open ground, it can be mined from "
+                "the surface.",
+                "Magma: none found."],
+            "derived_at_tick": 72000}
+        survey.update(over)
+        return survey
+
+    def _snap(self, state, survey=None, areas=None):
+        return assemble(state, store=self.store,
+                        detector=_Detector(), survey=survey,
+                        areas=areas)
+
+    def test_empty_state(self):
+        snap = self._snap(_state())
+        self.assertEqual(
+            snap["sections"]["opportunities"],
+            "Opportunities: none identified.")
+
+    def test_brew_renders_and_is_checkable(self):
+        state = _state(
+            stocks=self._brew_stocks(),
+            buildings=self._buildings(
+                self._workshop("Still", 10),
+                self._workshop("Kitchen", 9)))
+        snap = self._snap(state)
+        opp = snap["sections"]["opportunities"]
+        self.assertIn(
+            "Brewable plants: 3 stack(s) (57 plants) in stock, "
+            "Still bldg_10 has no brew queued.", opp)
+        # The numbers the line cites are printed by the same
+        # snapshot's own sections: Stocks (plants + stacks +
+        # barrels), Buildings (the Still), Jobs (no brew queued).
+        self.assertIn("brewable plants 57 (3 stacks)",
+                      snap["sections"]["stocks"])
+        self.assertIn("empty barrels 2",
+                      snap["sections"]["stocks"])
+        self.assertIn("Still bldg_10",
+                      snap["sections"]["buildings"])
+        self.assertNotIn("brew",
+                         snap["sections"]["jobs"])
+
+    def test_brew_not_when_queued(self):
+        state = _state(
+            stocks=self._brew_stocks(),
+            buildings=self._buildings(
+                self._workshop("Still", 10)),
+            jobs={"list": [
+                {"type": "CustomReaction", "id": 5,
+                 "job_type": 211,
+                 "reaction": "BREW_DRINK_FROM_PLANT"}],
+                "manager_orders": []})
+        snap = self._snap(state)
+        self.assertNotIn("Brewable plants",
+                         snap["sections"]["opportunities"])
+
+    def test_brew_not_without_still(self):
+        state = _state(
+            stocks=self._brew_stocks(),
+            buildings=self._buildings(
+                self._workshop("Kitchen", 9)))
+        snap = self._snap(state)
+        self.assertNotIn("Brewable plants",
+                         snap["sections"]["opportunities"])
+
+    def test_brew_not_when_still_under_construction(self):
+        state = _state(
+            stocks=self._brew_stocks(),
+            buildings=self._buildings(
+                self._workshop("Still", 10, stage=1)))
+        snap = self._snap(state)
+        self.assertNotIn("Brewable plants",
+                         snap["sections"]["opportunities"])
+
+    def test_brew_not_without_stack_count(self):
+        # An old collect without brewable_stacks reads as
+        # unknown, never as zero brews waiting: no line.
+        stocks = self._brew_stocks()
+        del stocks["brewable_stacks"]
+        state = _state(
+            stocks=stocks,
+            buildings=self._buildings(
+                self._workshop("Still", 10)))
+        snap = self._snap(state)
+        self.assertNotIn("Brewable plants",
+                         snap["sections"]["opportunities"])
+
+    def test_brew_not_without_empty_barrel(self):
+        state = _state(
+            stocks=self._brew_stocks(empty_barrels=0),
+            buildings=self._buildings(
+                self._workshop("Still", 10)))
+        snap = self._snap(state)
+        self.assertNotIn("Brewable plants",
+                         snap["sections"]["opportunities"])
+
+    def test_cook_renders(self):
+        state = _state(
+            stocks=self._brew_stocks(),
+            buildings=self._buildings(
+                self._workshop("Kitchen", 9)))
+        snap = self._snap(state)
+        self.assertIn(
+            "Food stacks: 4 in stock, Kitchen bldg_9 has no "
+            "cook queued.", snap["sections"]["opportunities"])
+
+    def test_cook_not_when_queued(self):
+        state = _state(
+            stocks=self._brew_stocks(),
+            buildings=self._buildings(
+                self._workshop("Kitchen", 9)),
+            jobs={"list": [
+                {"type": "PrepareMeal", "id": 6,
+                 "job_type": 115}],
+                "manager_orders": []})
+        snap = self._snap(state)
+        self.assertNotIn("Food stacks",
+                         snap["sections"]["opportunities"])
+
+    def test_cook_not_with_one_stack(self):
+        # One easy meal needs 2 distinct food stacks.
+        state = _state(
+            stocks=self._brew_stocks(food_stacks=1),
+            buildings=self._buildings(
+                self._workshop("Kitchen", 9)))
+        snap = self._snap(state)
+        self.assertNotIn("Food stacks",
+                         snap["sections"]["opportunities"])
+
+    def test_cook_not_without_kitchen(self):
+        state = _state(
+            stocks=self._brew_stocks(),
+            buildings=self._buildings(
+                self._workshop("Still", 10)))
+        snap = self._snap(state)
+        self.assertNotIn("Food stacks",
+                         snap["sections"]["opportunities"])
+
+    def test_vein_renders_and_is_checkable(self):
+        areas = [{"name": "Fort", "kind": "fort",
+                  "bbox": {"x0": 90, "x1": 105, "y0": 90,
+                           "y1": 105, "z0": 170, "z1": 175}}]
+        snap = self._snap(_state(), survey=self._survey(),
+                          areas=areas)
+        opp = snap["sections"]["opportunities"]
+        self.assertIn(
+            "Mineral vein: 120 mineral tiles at (85, 90, "
+            "z170), 12 tiles away, reachable from the "
+            "surface.", opp)
+        # The Areas section's survey summary names the same
+        # vein with the same tiles, position, and distance.
+        self.assertIn("120 mineral tiles",
+                      snap["sections"]["areas"])
+        self.assertIn("(85, 90, z170)",
+                      snap["sections"]["areas"])
+
+    def test_vein_not_when_unreachable(self):
+        survey = self._survey(mineral_veins=[
+            {"name": "mineral vein (unidentified)",
+             "tiles": 120, "reachable": False,
+             "nearest": {"pos": [85, 90, 170],
+                         "distance_tiles": 12,
+                         "direction": "north"}}])
+        snap = self._snap(_state(), survey=survey)
+        self.assertNotIn("Mineral vein",
+                         snap["sections"]["opportunities"])
+
+    def test_vein_not_when_stale(self):
+        survey = self._survey(
+            derived_at_tick=72000 - SEASON_TICKS - 1)
+        snap = self._snap(_state(), survey=survey)
+        self.assertNotIn("Mineral vein",
+                         snap["sections"]["opportunities"])
+
+    def test_all_three_kinds_cap_at_three(self):
+        state = _state(
+            stocks=self._brew_stocks(),
+            buildings=self._buildings(
+                self._workshop("Still", 10),
+                self._workshop("Kitchen", 9)))
+        snap = self._snap(state, survey=self._survey())
+        opp = snap["sections"]["opportunities"]
+        self.assertTrue(opp.startswith("Opportunities (3):"), opp)
+        self.assertEqual(opp.count("\n  - "), 3)
+
+    def test_compact_form_is_one_line(self):
+        state = _state(
+            stocks=self._brew_stocks(),
+            buildings=self._buildings(
+                self._workshop("Still", 10),
+                self._workshop("Kitchen", 9)))
+        compact = _opportunities_compact(
+            state, self._survey(), 72000)
+        self.assertNotIn("\n", compact)
+        self.assertIn("brewable plants 3 stacks", compact)
+        self.assertIn("food stacks 4", compact)
+        self.assertIn("mineral vein 120 tiles", compact)
+        self.assertEqual(
+            _opportunities_compact(_state(), None, 72000),
+            "Opportunities: none identified.")
+
+    def test_malformed_inputs_never_raise(self):
+        # Non-dict survey, malformed survey/stocks/buildings/
+        # jobs: the section renders (empty or partial), never a
+        # raise out of assemble(), and never an "unavailable"
+        # degradation for the section itself.
+        base = _state(
+            stocks=self._brew_stocks(),
+            buildings=self._buildings(
+                self._workshop("Still", 10),
+                self._workshop("Kitchen", 9)))
+        cases = [
+            ("survey str", "not a dict", None),
+            ("survey veins str", {"mineral_veins": "x"}, None),
+            ("survey vein malformed",
+             {"mineral_veins": [{"reachable": "yes",
+                                 "tiles": "120",
+                                 "nearest": "x"}]}, None),
+            ("survey None", None, None),
+            ("stocks str", None, {"stocks": "bad"}),
+            ("stocks missing", None, {"stocks": None}),
+            ("buildings str", None, {"buildings": "bad"}),
+            ("buildings list str", None,
+             {"buildings": {"list": "bad"}}),
+            ("jobs entry str", None,
+             {"jobs": {"list": ["not a dict"]}}),
+        ]
+        for name, survey, over in cases:
+            with self.subTest(name=name):
+                state = dict(base)
+                if over:
+                    state.update(over)
+                    if "stocks" in over and over["stocks"] is None:
+                        del state["stocks"]
+                snap = self._snap(state, survey=survey)
+                self.assertIn("opportunities", snap["sections"])
+                self.assertNotIn(
+                    "unavailable",
+                    snap["sections"]["opportunities"])
+                self.assertNotIn(
+                    "opportunities",
+                    [e["section"]
+                     for e in snap["section_errors"]])
+
+    def test_diffed_unchanged(self):
+        state = _state(
+            stocks=self._brew_stocks(),
+            buildings=self._buildings(
+                self._workshop("Still", 10),
+                self._workshop("Kitchen", 9)))
+        self._snap(state, survey=self._survey())
+        snap = self._snap(state, survey=self._survey())
+        self.assertEqual(
+            snap["sections"]["opportunities"],
+            "opportunities: unchanged (3 opportunities).")
 
 
 if __name__ == "__main__":

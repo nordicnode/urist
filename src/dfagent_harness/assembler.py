@@ -2096,7 +2096,8 @@ def _survey_age_note(survey: Optional[dict[str, Any]],
     never stored at survey time — so it grows as the fort advances
     without a re-survey. Older than a season is marked stale, on
     the codebase's own staleness bar (survey.SEASON_TICKS — the
-    same bar get_survey uses). No age claim beats a wrong one."""
+    same bar the server's cached-survey staleness check uses,
+    server/context.py). No age claim beats a wrong one."""
     if not isinstance(survey, dict) or not isinstance(tick, int) \
             or isinstance(tick, bool):
         return ""

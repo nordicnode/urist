@@ -541,7 +541,8 @@ class TestSurveyAge(unittest.TestCase):
 
     def test_survey_older_than_a_season_is_marked_stale(self):
         # The codebase's own staleness bar (survey.SEASON_TICKS,
-        # the same bar get_survey uses): age > SEASON_TICKS.
+        # the same bar the server's cached-survey staleness check
+        # uses): age > SEASON_TICKS.
         text = self._areas_text(
             self._survey(derived_at_tick=72000 - 33601))
         self.assertIn("Survey (surveyed 33601 ticks ago, stale):",

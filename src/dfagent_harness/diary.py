@@ -34,6 +34,7 @@ from .clock import year_tick_of
 from .day_events import read_day_events, read_workshop_map
 from .death_backfill import (RefutedDeath, journal_refuted_death,
                              journal_refuted_deaths)
+from .events import same_fort_save
 from .dwarves import (FEATURE_THRESHOLD, JOB_VERBS,
                       diff_unit_samples, dwarf_record, is_minor,
                       job_words, recent_emotions, salient_traits,
@@ -669,13 +670,19 @@ def _count_threat_episodes(events: list[dict[str, Any]]) -> int:
 def build_daily_summary(store: Any, journal: Any,
                         day_start_tick: int,
                         fort_name: str = "",
-                        year: int = 0) -> dict[str, Any]:
+                        year: int = 0,
+                        fort_save_dir: str = "") -> dict[str, Any]:
     """Build the structured summary for the day starting at
     day_start_tick, from the State Store + the planner Journal only.
     ``day_start_tick`` is a year_tick; ``year`` is the calendar year
     from the status. Every field traces to a recorded row; nothing
     is inferred beyond the Store's own trend/death diagnosis.
-    Returns a dict the diary renderer turns into an entry."""
+    ``fort_save_dir`` is the loaded save-dir name the diary is
+    being built for (the daemon passes the collect's ``save_dir``);
+    deaths attributed to another fort are excluded by it (see the
+    deaths loop below). '' means unknown — the year filter alone
+    applies, as before. Returns a dict the diary renderer turns
+    into an entry."""
     first, last = day_range(day_start_tick)
     summary: dict[str, Any] = {
         "tick_start": first, "tick_end": last,
@@ -756,6 +763,22 @@ def build_daily_summary(store: Any, journal: Any,
     # and none from 334. The Journal decisions just below already
     # filter by year; deaths filter the same way, on the absolute
     # tick's year.
+    # Fort attribution (2026-12-04): the year filter cannot
+    # separate same-year deaths from another fort — 22 deaths on
+    # a scratch fort's day 107 were another fort's year-245
+    # units. Deaths recorded after the fort column landed carry
+    # the save dir they were recorded under (``fort``); when both
+    # the row's fort and this diary's ``fort_save_dir`` are known
+    # non-empty strings, the row belongs to this fort only when
+    # same_fort_save says so (a dated-backup reload and a
+    # -dup/-clean aside are the same fort). A row with no usable
+    # fort — a pre-column row, a record made while the save dir
+    # was unknown, or a malformed (non-string) value — and an
+    # unknown current save dir both fail OPEN to the year filter
+    # above: the row is kept, never dropped, never a crash. This
+    # is deliberately not unit_history membership: a dwarf who
+    # dies the day it is first sampled has no history, and
+    # requiring it would drop genuine same-day deaths.
     for death in store.deaths():
         if not isinstance(death, dict):
             continue
@@ -763,6 +786,12 @@ def build_daily_summary(store: Any, journal: Any,
         if not isinstance(tick, int):
             continue
         if isinstance(tick, bool) or tick // TICKS_PER_YEAR != year:
+            continue
+        fort = death.get("fort")
+        if (isinstance(fort, str) and fort
+                and isinstance(fort_save_dir, str)
+                and fort_save_dir
+                and not same_fort_save(fort, fort_save_dir)):
             continue
         if first <= year_tick_of(tick) <= last:
             summary["deaths"].append({
@@ -2117,6 +2146,7 @@ def build_diary_feed(store: Any, journal: Any,
                      day_start_tick: int,
                      fort_name: str = "",
                      year: int = 0,
+                     fort_save_dir: str = "",
                      state_dir: str | Path | None = None,
                      population: int | None = None,
                      watch_log_path: str | Path | None = None,
@@ -2128,9 +2158,13 @@ def build_diary_feed(store: Any, journal: Any,
     relations' current state) + the last few entries for
     continuity + the open threads. Curated, not dumped: stable
     dwarves get a line or nothing; the featured dwarves (a real
-    change, or named in a death) lead."""
+    change, or named in a death) lead. ``fort_save_dir`` is the
+    loaded save-dir name the feed is built for — deaths
+    attributed to another fort are excluded from the summary
+    (see build_daily_summary); '' means unknown, year filter
+    only."""
     summary = build_daily_summary(store, journal, day_start_tick,
-                                  fort_name, year)
+                                  fort_name, year, fort_save_dir)
     # Day-window re-reporting (334-01-09, S2): the trend ledger
     # spans two days' samples, so a move first observed in the
     # gap is reported on both days. Flatten it against the most

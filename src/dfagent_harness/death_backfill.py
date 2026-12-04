@@ -349,7 +349,8 @@ def record_missing_deaths(
         store: "Store", journal_path: Path | str,
         reports: Optional[list[Any]] = None,
         journal: object = None,
-        refuted: Optional[list[RefutedDeath]] = None
+        refuted: Optional[list[RefutedDeath]] = None,
+        fort: str = ""
         ) -> list[JournalDeath]:
     """Backfill every missing journal death into ``store``.
 
@@ -363,7 +364,10 @@ def record_missing_deaths(
     Returns the deaths actually recorded (empty when the Store is
     already complete). ``reports`` is the snapshot's announcements
     list, passed through to ``diagnose_death``; ``None`` at daemon
-    start, when no snapshot has run yet, is fine.
+    start, when no snapshot has run yet, is fine. ``fort`` is the
+    loaded save-dir name the deaths are recorded under (the
+    daemon's resolved save dir at start); '' leaves them
+    unattributed and the diary falls back to the year filter.
 
     Corroboration gate (diary GAP fix, 2026-11-30): a death whose
     unit has a Store sample AFTER the death tick is NOT recorded
@@ -389,6 +393,7 @@ def record_missing_deaths(
             continue
         history = store.unit_history(death.unit_id)
         cause, ref = diagnose_death(death.unit_id, history, reports)
-        store.record_death(death.tick, death.unit_id, cause, ref)
+        store.record_death(death.tick, death.unit_id, cause, ref,
+                           fort=fort)
         actually_recorded.append(death)
     return actually_recorded

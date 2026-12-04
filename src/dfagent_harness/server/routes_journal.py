@@ -361,7 +361,14 @@ def diary_write(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict
             pass
         feed = build_diary_feed(
             ctx.daemon.store, ctx.daemon.journal, day_start, fort,
-            year, state_dir=ctx.daemon.state_dir,
+            year,
+            # Fort attribution (2026-12-04): the daemon's
+            # resolved save dir is the fort this feed is for —
+            # deaths attributed to another fort are excluded.
+            # '' when never resolved: the year filter applies.
+            fort_save_dir=getattr(ctx.daemon, "_vg36c_save_dir",
+                                  None) or "",
+            state_dir=ctx.daemon.state_dir,
             watch_log_path=getattr(ctx.daemon, "watch_log", None),
             run_logs_dir=(
                 getattr(ctx.daemon, "repo_dir", None) / "logs"

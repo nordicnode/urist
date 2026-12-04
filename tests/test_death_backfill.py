@@ -247,6 +247,18 @@ class TestRecordMissingDeaths(unittest.TestCase):
         self.assertEqual(second, [])
         self.assertEqual(len(self.store.deaths()), 5)
 
+    def test_backfilled_deaths_carry_the_fort(self):
+        # Fort attribution (2026-12-04): the backfill records
+        # each missing journal death under the fort the daemon
+        # was started for; the default is unattributed ('').
+        recorded = dbf.record_missing_deaths(
+            self.store, self.journal,
+            fort="region5-00245-04-20-00245-06-05")
+        self.assertEqual(len(recorded), 5)
+        forts = {d["fort"] for d in self.store.deaths()}
+        self.assertEqual(
+            forts, {"region5-00245-04-20-00245-06-05"})
+
     def test_missing_journal_records_nothing(self):
         missing = Path(self.tmp.name) / "no-such-events.jsonl"
         self.assertEqual(

@@ -119,6 +119,17 @@ CREATE TABLE IF NOT EXISTS deaths (
     tick INTEGER NOT NULL,
     cause TEXT NOT NULL,
     history_ref TEXT NOT NULL DEFAULT '',
+    -- Fort attribution (2026-12-04): the loaded save-dir name
+    -- the death was recorded under (e.g.
+    -- "gen2-region7-00332-01-15"). The table is shared across
+    -- forts, so without it the diary can only filter deaths by
+    -- year — same-year deaths from another fort leak in (live:
+    -- 22 deaths on a scratch fort's day 107 were another fort's
+    -- year-245 units). '' means unattributed: a row predating
+    -- this column, or one recorded while the save dir was
+    -- unknown — the diary falls back to the year filter for
+    -- those, never drops them.
+    fort TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (unit_id, tick)
 );
 -- Throughput step E (P9, job age): the first absolute tick each
@@ -315,6 +326,17 @@ class Store:
             if col not in cols:
                 self.conn.execute(
                     f"ALTER TABLE unit_history ADD COLUMN {col} {ddl}")
+        # deaths gained the fort column (2026-12-04, fort
+        # attribution). Same pattern as unit_history above: an
+        # existing DB gets it here; old rows keep the default
+        # ('', unattributed) and the diary's year filter covers
+        # them.
+        cols = {r[1] for r in self.conn.execute(
+            "PRAGMA table_info(deaths)")}
+        if "fort" not in cols:
+            self.conn.execute(
+                "ALTER TABLE deaths ADD COLUMN "
+                "fort TEXT NOT NULL DEFAULT ''")
         self.conn.commit()
 
     def close(self) -> None:
@@ -698,14 +720,30 @@ class Store:
     # -- deaths ---------------------------------------------------------
     @_locked
     def record_death(self, tick: int, unit_id: int, cause: str,
-                     history_ref: str = "") -> None:
-        """One death. ``tick`` is an ABSOLUTE tick (LP-14)."""
+                     history_ref: str = "", fort: str = "") -> None:
+        """One death. ``tick`` is an ABSOLUTE tick (LP-14).
+
+        ``fort`` is the loaded save-dir name the death was
+        recorded under (the daemon passes the collect's
+        ``save_dir``; the backfill the daemon's resolved save
+        dir). '' is unattributed — a pre-column row, or a
+        record made while the save dir was unknown — and the
+        diary falls back to the year filter for those. A
+        non-string fort is stored as '' (a malformed caller
+        must not poison the row). A re-record with an empty
+        fort never clobbers a recorded one: the upsert keeps
+        the old fort, so a start that could not resolve the
+        save dir cannot strip attribution a live sweep wrote.
+        """
+        fort = fort if isinstance(fort, str) else ""
         self.conn.execute(
-            "INSERT INTO deaths (unit_id, tick, cause, history_ref) "
-            "VALUES (?, ?, ?, ?) "
+            "INSERT INTO deaths (unit_id, tick, cause, history_ref,"
+            " fort) VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT(unit_id, tick) DO UPDATE SET "
-            "cause=excluded.cause, history_ref=excluded.history_ref",
-            (unit_id, tick, cause, history_ref))
+            "cause=excluded.cause, history_ref=excluded.history_ref,"
+            " fort=CASE WHEN excluded.fort <> '' "
+            "THEN excluded.fort ELSE deaths.fort END",
+            (unit_id, tick, cause, history_ref, fort))
         self.conn.commit()
 
     @_locked

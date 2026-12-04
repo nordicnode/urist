@@ -19,6 +19,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from dfagent_harness import diary  # noqa: E402
 from dfagent_harness.clock import absolute_tick  # noqa: E402
 
+#: Sentinel for "no fort key at all" in FakeStore.add_death —
+#: a pre-column (unattributed) death row.
+_MISSING = object()
+
+# The forts in the attribution tests: the scratch year-245 fort
+# (base + dated backup) and a different fort entirely.
+_FORT_A = "region5-00245-04-20"
+_FORT_A_BACKUP = "region5-00245-04-20-00245-06-05"
+_FORT_OTHER = "region2-00125-04-01"
+
 
 class FakeStore:
     """Minimal Store stand-in: trend samples + deaths."""
@@ -33,10 +43,17 @@ class FakeStore:
     def trend_samples(self, metric):
         return sorted(self._trends.get(metric, []))
 
-    def add_death(self, tick, unit_id, cause, history_ref=""):
-        self._deaths.append({"tick": tick, "unit_id": unit_id,
-                             "cause": cause,
-                             "history_ref": history_ref})
+    def add_death(self, tick, unit_id, cause, history_ref="",
+                  fort=_MISSING):
+        # fort=_MISSING omits the key entirely: a pre-column
+        # (unattributed) row. Any other value — including '' and
+        # None — is stored as-is, so malformed attribution is
+        # testable.
+        row = {"tick": tick, "unit_id": unit_id,
+               "cause": cause, "history_ref": history_ref}
+        if fort is not _MISSING:
+            row["fort"] = fort
+        self._deaths.append(row)
 
     def deaths(self):
         return list(self._deaths)
@@ -67,12 +84,14 @@ class FakeJournal:
         return list(reversed(self._events[-limit:]))
 
 
-def _day_summary(store=None, journal=None, day_start=169200):
+def _day_summary(store=None, journal=None, day_start=169200,
+                 fort_save_dir=""):
     """Day starting at tick 169200 (125-06-02, Galena 2)."""
     store = store or FakeStore()
     journal = journal or FakeJournal()
     return diary.build_daily_summary(store, journal, day_start,
-                                     "Erushtathtat", 125)
+                                     "Erushtathtat", 125,
+                                     fort_save_dir=fort_save_dir)
 
 
 class TestDFCalendar(unittest.TestCase):
@@ -136,6 +155,111 @@ class TestBuildDailySummary(unittest.TestCase):
         s = _day_summary(store=store)
         self.assertEqual(len(s["deaths"]), 1)
         self.assertEqual(s["deaths"][0]["unit_id"], 43)
+
+
+class TestDeathsFortAttribution(unittest.TestCase):
+    """Same-year cross-fort deaths (2026-12-04): the year filter
+    cannot separate them — 22 deaths on a scratch fort's day 107
+    were another fort's year-245 units. Deaths recorded with the
+    fort column carry the save dir they were recorded under; the
+    diary keeps only its own fort's, and unattributed or malformed
+    rows fail open to the year filter."""
+
+    def _summary(self, store, year=245,
+                 fort_save_dir=_FORT_A_BACKUP):
+        # Day 107 of the year (year_tick 106 * 1200).
+        return diary.build_daily_summary(
+            store, FakeJournal(), 106 * 1200, "SomeFort", year,
+            fort_save_dir=fort_save_dir)
+
+    def _day_tick(self, year=245):
+        return absolute_tick(year, 106 * 1200 + 300)
+
+    def test_other_fort_same_year_excluded(self):
+        store = FakeStore()
+        store.add_death(self._day_tick(), 42, "died of thirst",
+                        fort=_FORT_OTHER)
+        store.add_death(self._day_tick(), 43, "died of hunger",
+                        fort=_FORT_A_BACKUP)
+        s = self._summary(store)
+        self.assertEqual([d["unit_id"] for d in s["deaths"]],
+                         [43])
+
+    def test_same_fort_dated_backup_included(self):
+        # A reload to a dated backup is the same fort (and back
+        # again): the row's fort and the diary's save dir differ
+        # only by the backup suffix.
+        store = FakeStore()
+        store.add_death(self._day_tick(), 42, "died of thirst",
+                        fort=_FORT_A)
+        store.add_death(self._day_tick(), 43, "died of hunger",
+                        fort=_FORT_A_BACKUP)
+        s = self._summary(store)
+        self.assertEqual(
+            sorted(d["unit_id"] for d in s["deaths"]), [42, 43])
+        s = self._summary(store, fort_save_dir=_FORT_A)
+        self.assertEqual(
+            sorted(d["unit_id"] for d in s["deaths"]), [42, 43])
+
+    def test_same_day_death_with_no_history_included(self):
+        # The rejected alternative (requiring unit_history
+        # membership) would drop this: a dwarf who dies the day
+        # it is first sampled has no history — this FakeStore
+        # has no unit_history at all — and its death must still
+        # appear. The fort filter never consults history.
+        store = FakeStore()
+        store.add_death(self._day_tick(), 42,
+                        "unknown — no history recorded for this "
+                        "dwarf", fort=_FORT_A_BACKUP)
+        s = self._summary(store)
+        self.assertEqual([d["unit_id"] for d in s["deaths"]],
+                         [42])
+
+    def test_unattributed_rows_fall_back_to_year(self):
+        # Pre-column rows (no fort key) and rows recorded with
+        # an empty fort keep the old behaviour: the year filter
+        # alone decides.
+        store = FakeStore()
+        store.add_death(self._day_tick(), 42, "died of thirst")
+        store.add_death(self._day_tick(), 43, "died of hunger",
+                        fort="")
+        store.add_death(absolute_tick(240, 106 * 1200 + 300),
+                        44, "died of thirst")
+        s = self._summary(store)
+        self.assertEqual(
+            sorted(d["unit_id"] for d in s["deaths"]), [42, 43])
+
+    def test_unknown_current_fort_fails_open(self):
+        # When the diary does not know its own save dir, even an
+        # attributed other-fort row falls back to the year
+        # filter — it is kept, never dropped.
+        store = FakeStore()
+        store.add_death(self._day_tick(), 42, "died of thirst",
+                        fort=_FORT_OTHER)
+        s = self._summary(store, fort_save_dir="")
+        self.assertEqual([d["unit_id"] for d in s["deaths"]],
+                         [42])
+
+    def test_malformed_fort_fails_open(self):
+        # A non-string fort value (or a non-string current save
+        # dir) carries no attribution — the row falls back to
+        # the year filter, never a crash.
+        store = FakeStore()
+        store.add_death(self._day_tick(), 42, "died of thirst",
+                        fort=123)
+        store.add_death(self._day_tick(), 43, "died of hunger",
+                        fort=None)
+        store.add_death(absolute_tick(240, 106 * 1200 + 300),
+                        44, "died of thirst", fort=123)
+        s = self._summary(store)
+        self.assertEqual(
+            sorted(d["unit_id"] for d in s["deaths"]), [42, 43])
+        store = FakeStore()
+        store.add_death(self._day_tick(), 42, "died of thirst",
+                        fort=_FORT_OTHER)
+        s = self._summary(store, fort_save_dir=123)
+        self.assertEqual([d["unit_id"] for d in s["deaths"]],
+                         [42])
 
     def test_decisions_and_events_in_range_only(self):
         journal = FakeJournal()

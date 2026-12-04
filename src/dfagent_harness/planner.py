@@ -3855,6 +3855,14 @@ class Planner:
         # and the freed ticks go to the next decision in the list
         # (brew / gather while the fort runs dry).
         self._failed: dict[tuple[str, str, tuple], dict[str, Any]] = {}
+        # Prerequisite chain (planner-prerequisite-chain): the
+        # (action, kind/job) pairs already announced with a
+        # prerequisite_chain journal event this run, so the event
+        # fires once per chain, not once per tick while the dig
+        # runs — the substituted dig decision rows themselves
+        # recur every tick with the chain in their reason, which
+        # is the per-tick evidence.
+        self._chain_announced: set[tuple[str, str]] = set()
         # LP-13 distress gate: the last logged distress signature
         # + tick, so decide() fires the log on a set change or
         # once per in-game day, not every tick.
@@ -3990,6 +3998,71 @@ class Planner:
             # fallback_reason must never reach the journal.
             return decisions, "rule", fallback or "decider_error"
         return decisions, "rule", "decider_rule"
+
+    def _apply_prerequisite_chains(
+            self, decisions: list[Decision],
+            summary: dict[str, Any], state: dict[str, Any],
+            dig_site: Optional[dict[str, Any]],
+            tick: Optional[int], year: Optional[int],
+            records: list[dict[str, Any]]) -> list[Decision]:
+        """Replace stone-blocked builds/queues with their dig.
+
+        Prerequisite chain (planner-prerequisite-chain): a build
+        or queue decision that cannot run for want of stone
+        (stone known 0 — see prerequisite.substitute) never
+        reaches act(). It is replaced in place with the dig that
+        produces the stone, so the dig spends the build's budget
+        slot that tick; when the dig cannot run either (no site,
+        no able miner, no pick) the build is journaled as
+        "blocked" with the hold reason and dropped, so the tick's
+        remaining actions go to the next decision in the list.
+        The substitution is keyed on the action + material, never
+        on the model's goal_key — a retry at a different site
+        (a different goal_key digest) substitutes the same way,
+        which is what closes the S2 loop (decisions 767/772
+        retried the mason build instead of digging).
+
+        A substitution is announced once per (action, kind/job)
+        with a prerequisite_chain journal event; the substituted
+        dig decision rows recur every tick with the chain in
+        their reason, which is the per-tick evidence. The row
+        text names the harness as the actor — the decider column
+        stays the tick's decider, and the reason is the honest
+        attribution for the single substituted row.
+        """
+        from . import prerequisite as _prereq
+        out: list[Decision] = []
+        for d in decisions:
+            _kind, _payload = _prereq.substitute(
+                d.to_dict(), summary, state, dig_site)
+            if _kind == "dig":
+                _key = (d.action, str(d.kwargs.get("kind")
+                        or d.kwargs.get("job") or ""))
+                if _key not in self._chain_announced:
+                    self._chain_announced.add(_key)
+                    self.journal.log_event(
+                        "prerequisite_chain",
+                        (f"{d.action} {d.kwargs} needs stone 0 — "
+                         f"digging first (chain); the build "
+                         f"retries once stone is in stock")[:300],
+                        tick=tick)
+                out.append(Decision(
+                    _payload["priority"], _payload["domain"],
+                    _payload["decision"], _payload["reason"],
+                    _payload["action"], _payload["kwargs"],
+                    goal_key=_payload["goal_key"]))
+            elif _kind == "held":
+                _reason = str(_payload)
+                self.journal.log_decision(
+                    d, tick, year, ok=None, status="blocked",
+                    result=f"blocked: prerequisite unmet — {_reason}",
+                    decider=self._tick_decider,
+                    fallback_reason=self._tick_fallback_reason)
+                records.append({**d.to_dict(), "status": "blocked",
+                                "ok": None})
+            else:
+                out.append(d)
+        return out
 
     # -- one tick --------------------------------------------------------
     def tick(self, state: dict[str, Any],
@@ -4167,6 +4240,16 @@ class Planner:
             self.journal.log_event(
                 "planner_error", f"decide() failed: {exc}", tick=tick)
             return records
+        # Prerequisite chain (planner-prerequisite-chain): a build
+        # or queue that cannot run for want of stone is replaced
+        # with the dig that produces it, or held with the reason
+        # when the dig cannot run either — the model retrying the
+        # same failed build never reaches act(). Runs on the
+        # decide() output whichever decider produced it (the rule
+        # engine's still-build branch can hit the same wall when
+        # drink is critical and neither stone nor wood is on hand).
+        decisions = self._apply_prerequisite_chains(
+            decisions, s, state, dig_site, tick, year, records)
         # VG-35b: a blocked-log decision decide() emitted this
         # tick counts as logged — the execution loop below
         # journals it (status logged, or deferred when the action
@@ -4946,6 +5029,48 @@ class Planner:
         # needs its own branch here or the dig blocks forever.
         if "a citizen holds a pick but no miner claimed the job" in reason:
             return False
+        # No accessible material (prerequisite chain): a workshop
+        # build blocked because no material was accessible holds
+        # while no alternative material is covered — and clears
+        # the tick the dig delivers the material (or wood
+        # arrives). The kind comes from the failure reason itself
+        # ("no accessible material for a mason workshop ...");
+        # an unparseable reason, an unknown kind, or unknown
+        # stocks fail closed. Without this branch the block
+        # would hold until the daemon restarts (the fail-closed
+        # fallthrough below) even after the chain dug the stone
+        # — the build the chain exists to unblock would stay off
+        # the table.
+        if "no accessible material" in reason:
+            _m = re.search(
+                r"no accessible material for a (\w+) workshop",
+                reason)
+            if _m is None:
+                return True
+            from . import materials as _materials
+            _alts = _materials.WORKSHOP_MATERIALS.get(
+                _m.group(1).lower())
+            if not _alts:
+                return True
+            _stocks = (state.get("stocks")
+                       if isinstance(state, dict) else None)
+            if not isinstance(_stocks, dict):
+                return True
+            # Each WORKSHOP_MATERIALS entry is one alternative
+            # requirement row (a still's list is [stone-row,
+            # wood-row]): any single row covered clears the block.
+            for _row in _alts:
+                if not isinstance(_row, dict):
+                    continue
+                _have = _materials.stock_count(
+                    _stocks, _row.get("stock"))
+                _per = _row.get("per_job")
+                if (_have is not None
+                        and isinstance(_per, int)
+                        and not isinstance(_per, bool)
+                        and _have >= _per):
+                    return False
+            return True
         return True
 
     def _prune_suspended_map(self, suspended: dict[int, Any],

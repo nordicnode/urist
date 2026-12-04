@@ -72,6 +72,56 @@ local ok, err = pcall(function()
         job.job_items:insert('#', ji)
       end
     end
+    if PARAMS.job_items ~= nil then
+      -- Plain jobs that consume a material (ConstructSlab 212:
+      -- 1 stone) carry NO job_items from a reaction — a bare job
+      -- runs its timer and vanishes producing nothing (live
+      -- 2026-12-03: 8 slab jobs queued, 0 slabs, stone
+      -- untouched). The caller supplies the items: item_type is
+      -- a df.item_type NAME ("BOULDER"), mat_type/mat_index -1
+      -- is any material, as the q-menu job carries. Validated
+      -- before anything is written: a bad name or quantity is a
+      -- precondition failure, never a corrupt job.
+      if type(PARAMS.job_items) ~= 'table' then
+        error('job_items must be an array')
+      end
+      if #PARAMS.job_items == 0 then
+        -- A JSON object (or an empty array) has no array part:
+        -- ipairs below would silently build zero items and the
+        -- job would be bare again. Refuse instead.
+        error('job_items must not be empty')
+      end
+      for _, spec in ipairs(PARAMS.job_items) do
+        if type(spec) ~= 'table' then
+          error('job_items entries must be objects')
+        end
+        if type(spec.item_type) ~= 'string'
+            or df.item_type[spec.item_type] == nil then
+          error('unknown job item_type: '
+                .. tostring(spec.item_type))
+        end
+        if type(spec.quantity) ~= 'number' or spec.quantity < 1 then
+          error('job item quantity must be >= 1')
+        end
+        if spec.mat_type ~= nil
+            and type(spec.mat_type) ~= 'number' then
+          error('job item mat_type must be a number')
+        end
+        if spec.mat_index ~= nil
+            and type(spec.mat_index) ~= 'number' then
+          error('job item mat_index must be a number')
+        end
+        local ji = df.job_item:new()
+        ji.item_type = df.item_type[spec.item_type]
+        ji.item_subtype = -1
+        ji.mat_type = spec.mat_type or -1
+        ji.mat_index = spec.mat_index or -1
+        ji.quantity = spec.quantity
+        ji.reaction_id = -1
+        ji.reagent_index = -1
+        job.job_items:insert('#', ji)
+      end
+    end
     -- The game expects every workshop job to carry a BUILDING_HOLDER
     -- general_ref pointing at its workshop. Without it,
     -- dfhack.job.getHolder(job) returns nil and the game segfaults

@@ -252,8 +252,18 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # 213: LIVE values, probed 2026-12-01 (df.job_type forward
     # lookup); the runtime-enums fixture said 209/210 and trusting
     # it queued BringCrutch jobs instead of slabs for days.
+    # job_items (2026-12-03, this track): a plain job gets NO
+    # job_items from act_job.lua unless the spec carries them, and
+    # a bare ConstructSlab runs its timer and vanishes producing
+    # nothing — 8 queued on the scratch fort, 0 slabs, stone
+    # untouched. One BOULDER, any stone (mat -1), is what the
+    # q-menu job carries; without it the slab step of the
+    # prerequisite chain can never complete.
     "make_slab": {"job_type": 212, "reaction_name": None,
-                  "skill": "MASONRY"},
+                  "skill": "MASONRY",
+                  "job_items": [{"item_type": "BOULDER",
+                                 "quantity": 1,
+                                 "mat_type": -1, "mat_index": -1}]},
     "engrave_slab": {"job_type": 213, "reaction_name": None,
                      "skill": "DETAILSTONE"},
     # LP-26: a stone craft at the craftsdwarf's workshop (plain
@@ -2253,7 +2263,13 @@ def queue_job(client: DFHackClient, building_id: int, job: str,
                            "job_type": spec["job_type"],
                            "reaction_name": spec["reaction_name"],
                            "count": count,
-                           "do_now": do_now},
+                           "do_now": do_now,
+                           # Plain jobs that consume a material
+                           # (make_slab: 1 stone) carry their
+                           # job_items here; without them the game
+                           # runs the bare job's timer and it
+                           # vanishes producing nothing.
+                           "job_items": spec.get("job_items")},
                           timeout=timeout)
     after = _read_section(client, "jobs", timeout=timeout)
     took_ms = round((time.monotonic() - started) * 1000)

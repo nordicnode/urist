@@ -492,21 +492,25 @@ class TestDrainCheck(unittest.TestCase):
     def test_outlet_clearance_uses_building_rects_not_area_bbox(self):
         # S2 2026-12-04: the drain clearance is measured from the
         # fort areas, and area_0001 spans the whole map — so EVERY
-        # map-edge outlet is "less than 3 tiles from a fort area"
-        # and no drain can ever be executable. The same path and
-        # outlet pass when the input is the precise building rects.
+        # outlet is "less than 3 tiles from a fort area" and no
+        # drain can ever be executable. The same path and outlet
+        # pass when the input is the precise building rects.
         # (drain_check itself is unchanged: the fix is the input
-        # the daemon passes it.)
+        # the daemon passes it.) The drain ends at a sump one
+        # tile inside the edge — an edge-ending path is refused
+        # by the edge rule before clearance is ever reached
+        # (flood-edge-outlet, merged 4aacb65), so the test uses
+        # the sump form.
         path = [[100, 100, 175]] + [[x, 100, 175]
-                                    for x in range(99, -1, -1)]
+                                    for x in range(99, 0, -1)]
         whole_map = [rect(0, 0, 191, 191, 175)]
         refused = drain_check(path, fort_areas=whole_map,
-                              outlets=[[0, 100, 175]])
+                              outlets=[[1, 100, 175]])
         self.assertFalse(refused["ok"])
         self.assertIn("less than 3 tiles", refused["reason"])
         building = [rect(95, 95, 105, 105, 175)]
         check = drain_check(path, fort_areas=building,
-                            outlets=[[0, 100, 175]])
+                            outlets=[[1, 100, 175]])
         self.assertTrue(check["ok"])
 
     def test_path_must_end_at_outlet(self):

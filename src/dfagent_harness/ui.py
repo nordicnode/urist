@@ -20,6 +20,7 @@ fortress view) on entry, and they leave it there on exit.
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import time
@@ -458,6 +459,58 @@ def _adult_citizens(client: DFHackClient,
             if c.get("profession") != "Dwarven Child"]
 
 
+#: Lua for :func:`_chooser_selected_unit`: the unit id currently
+#: selected in a choose-unit screen (``dfhack.gui.getSelectedUnit``),
+#: or no ``selected`` key when nothing is selected ("Leave Vacant").
+#: DFHack also prints "No unit is selected in the UI." to the
+#: console first in that case, so callers must read the RAW text,
+#: not ``run_lua_json`` — the console line precedes the JSON object.
+_CHOOSER_SELECTION_LUA = """
+local u = dfhack.gui.getSelectedUnit()
+if u == nil then
+  result = {ok = true, selected = nil}
+else
+  result = {ok = true, selected = u.id}
+end
+dfh_print(result)
+"""
+
+
+def _chooser_selected_unit(client: DFHackClient,
+                           timeout: float = 30.0
+                           ) -> tuple[Optional[int], Optional[str]]:
+    """Unit id selected in the noble chooser, or None for 'Leave
+    Vacant'. Returns ``(selected, error)``: ``error`` is None on
+    success. A read failure is an error, never a guess — the caller
+    refuses rather than keying blind.
+    """
+    prelude = (Path(__file__).resolve().parent / "lua" / "json.lua"
+               ).read_text()
+    try:
+        text = client.run_lua(prelude + "\n" + _CHOOSER_SELECTION_LUA,
+                              timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - read failed
+        return None, f"chooser selection read failed: {exc}"
+    if "No unit is selected in the UI." in text:
+        return None, None
+    for line in reversed(text.strip().splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            return None, ("chooser selection read unparsable: "
+                          f"{text!r}")
+        sel = data.get("selected")
+        if sel is None:
+            return None, None
+        if isinstance(sel, int) and not isinstance(sel, bool):
+            return sel, None
+        return None, f"chooser selection not a unit id: {sel!r}"
+    return None, f"chooser selection read gave no JSON: {text!r}"
+
+
 def appoint_noble(client: DFHackClient, position: str, unit_id: int,
                   display: str = ":99",
                   screenshot_dir: Optional[Path] = None,
@@ -468,8 +521,19 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
     (also ``militia_commander`` / ``sheriff`` / ``hammerer`` /
     ``chief_medical_dwarf`` work — same screen, same mechanism).
     Verified live 2026-11-26: the Lua-write path does NOT register
-    (nobles screen stays VACANT), the UI path does. The chooser list
-    is the adult citizens in observe order, after "Leave Vacant".
+    (nobles screen stays VACANT), the UI path does. The chooser
+    list is "Leave Vacant" first, then the adult citizens — but
+    NOT in observe order: the game sorts dwarves with skill in
+    the position's relevant set to the top by skill total
+    (manager: ORGANIZATION — Litast, the only dwarf with any,
+    sorts first; broker: the social-skill sum), ties in observe
+    order (verified live 2026-12-04 on the 21-citizen smelt-played
+    fort). A blind Down-count from the observe index therefore
+    appoints the wrong dwarf whenever any dwarf outranks the
+    target (smelt: Lòr 5410 -> Olon 5409). The chooser is
+    navigated closed-loop instead: the selection is read back
+    (``dfhack.gui.getSelectedUnit``) after every Down, and the
+    loop stops on the target — no ordering is assumed.
 
     Returns ``{"ok": bool, "reason": str, "appointed": {...}|None}``.
     """
@@ -505,8 +569,6 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
         return {"ok": False,
                 "reason": f"no adult citizen with id {unit_id}",
                 "appointed": None}
-    # Chooser: "Leave Vacant" is line 0, then adults in observe order.
-    chooser_index = adults.index(target) + 1
     pos_index = NOBLES_SCREEN_ORDER.index(position)
     try:
         _keys(wid, display, "n")
@@ -539,7 +601,70 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
         _keys(wid, display, *["Down"] * pos_index)
         _keys(wid, display, "Return")
         time.sleep(0.8)
-        _keys(wid, display, *["Down"] * chooser_index)
+        # The chooser must actually be open before any Down goes
+        # out: on an occupied seat Return views the holder (focus
+        # 'unit') instead of opening the chooser, and Downs sent
+        # there would navigate the unit view, not the candidate
+        # list. Same VG-57 rule as above: probe, refuse, retry.
+        try:
+            choosing = get_focus(client, timeout=timeout).get("focus")
+        except Exception as exc:  # noqa: BLE001 - probe failed
+            return {"ok": False,
+                    "reason": f"chooser focus probe failed after "
+                              f"position Return: {exc}",
+                    "appointed": None}
+        if choosing != "layer_noblelist/Appoint":
+            return {"ok": False,
+                    "reason": f"position Return did not open the "
+                              f"chooser (focus {choosing!r}) — the "
+                              f"seat is likely already held (Enter "
+                              f"views the holder; replace needs 'r')",
+                    "appointed": None}
+        # Closed-loop chooser navigation (see the docstring): read
+        # the game's own selection after every Down and stop on
+        # the target — the list order is the game's skill sort,
+        # not the observe order, so no count is ever trusted.
+        selected, sel_err = _chooser_selected_unit(client,
+                                                   timeout=timeout)
+        if sel_err is not None:
+            return {"ok": False, "reason": sel_err,
+                    "appointed": None}
+        if selected != unit_id:
+            # The list wraps (Up from Leave Vacant reaches the
+            # last dwarf, verified live), so len(adults)+1 advances
+            # cover every line from any starting cursor. A Down
+            # that does not advance the selection is a lost key —
+            # three in a row means the chooser is stuck, and the
+            # call refuses rather than keying blind.
+            advances = 0
+            stalls = 0
+            while advances <= len(adults):
+                previous = selected
+                _keys(wid, display, "Down")
+                selected, sel_err = _chooser_selected_unit(
+                    client, timeout=timeout)
+                if sel_err is not None:
+                    return {"ok": False, "reason": sel_err,
+                            "appointed": None}
+                if selected == unit_id:
+                    break
+                if selected == previous:
+                    stalls += 1
+                    if stalls >= 3:
+                        return {"ok": False,
+                                "reason": "chooser selection did not "
+                                          "advance after 3 Downs — "
+                                          "refusing to key blind",
+                                "appointed": None}
+                    continue
+                stalls = 0
+                advances += 1
+            else:
+                return {"ok": False,
+                        "reason": f"{target.get('name')} never "
+                                  f"selected in the chooser "
+                                  f"({len(adults) + 1} advances)",
+                        "appointed": None}
         _keys(wid, display, "Return")
         time.sleep(0.8)
         # VG-57: the trailing Escape must not land on the map view

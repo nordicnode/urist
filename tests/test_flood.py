@@ -135,6 +135,17 @@ class TestDetectFlood(unittest.TestCase):
                            normal_water=WELL)
         self.assertFalse(det["flood"])
 
+    def test_water_in_brook_or_reservoir_is_not_a_flood(self):
+        # The brief names well/brook/reservoir: normal water is
+        # excluded by rect, whatever its kind label.
+        brook = [rect(90, 90, 92, 110, 175, "brook")]
+        reservoir = [rect(105, 105, 108, 108, 175, "reservoir")]
+        det = detect_flood(
+            [tile(91, 100, 175), tile(106, 106, 175)],
+            fort_areas=FORT, normal_water=brook + reservoir)
+        self.assertFalse(det["flood"])
+        self.assertEqual(det["normal_water_tiles"], 2)
+
     def test_water_in_fort_is_a_flood(self):
         det = detect_flood([tile(100, 100, 175, depth=2)],
                            fort_areas=FORT)

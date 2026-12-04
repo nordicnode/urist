@@ -187,8 +187,10 @@ LIQUIDS = ("water", "magma")
 #: Severity tiers, least to worst.
 SEVERITIES = ("none", "watch", "danger", "critical")
 
-#: A cluster that grows by this many tiles between two scans is
-#: "rising fast" (critical when drowning-depth water is present).
+#: A rising cluster with at least this many tiles and drowning-depth
+#: water is "rising fast" (critical). This is a cluster-size gate,
+#: not a between-scans growth count — ``diff_scans`` reports growth
+#: separately as ``new_tiles``.
 FAST_RISE_TILES = 10
 
 #: A drain channel is refused when its outlet is closer than this

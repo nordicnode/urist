@@ -524,7 +524,9 @@ class TestParseGeometryShell(unittest.TestCase):
 
 
 class TestAppointNoble(unittest.TestCase):
-    """VG-57: appoint_noble's focus guards.
+    """VG-57: appoint_noble's focus guards, plus the closed-loop
+    chooser (2026-12-04: the chooser sorts by relevant skill, so
+    the blind Down-count appointed the wrong dwarf).
 
     The live failure (decision 4082, 2026-12-02): keys went out
     while a textviewer (e.g. a berserk announcement) was up, the
@@ -534,26 +536,38 @@ class TestAppointNoble(unittest.TestCase):
     (read-back {}).
     The guards: (1) after 'n', probe that the nobles screen
     actually opened before sending navigation keys; (2) after the
+    position Return, probe that the chooser opened — on an
+    occupied seat Return views the holder (focus 'unit') instead,
+    and the call refuses before any chooser key goes out; (3)
+    navigate the chooser closed-loop: read the game's own
+    selection (``_chooser_selected_unit``) after every Down and
+    stop on the target, never trusting a count; (4) after the
     chooser Return, probe before the trailing Escape and skip it
     when already on the map view.
 
     The fakes are the existing ui-module seams (the same ones
     TestDialogKeys / TestDfWindowId patch): df_window_id,
-    get_focus, _keys, _adult_citizens, probe_nobles — no new fake
-    harness. Focus strings are the live-observed ones:
-    "dwarfmode/Default", "layer_noblelist/List" (daemon event
-    2013), "textviewer". The citizen name is the live-observed
-    appointee (decisions 4082/4086); the unit id is arbitrary.
-    Manager is index 4 in NOBLES_SCREEN_ORDER, so the happy path
-    sends 4 Downs to the position, then 1 Down past "Leave Vacant"
-    to the single adult citizen in the chooser.
+    get_focus, _keys, _adult_citizens, probe_nobles,
+    _chooser_selected_unit — no new fake harness. Focus strings
+    are the live-observed ones: "dwarfmode/Default",
+    "layer_noblelist/List" (daemon event 2013),
+    "layer_noblelist/Appoint", "textviewer", "unit". The citizen
+    name is the live-observed appointee (decisions 4082/4086);
+    the unit id is arbitrary. Manager is index 4 in
+    NOBLES_SCREEN_ORDER, so the happy path sends 4 Downs to the
+    position, then 1 Down past "Leave Vacant" to the single adult
+    citizen in the chooser.
     """
 
-    def _run(self, foci):
+    def _run(self, foci, selections=None, citizens=None, target=7,
+             position="manager"):
         import unittest.mock as mock
 
         keys_sent = []
         foci_left = list(foci)
+        selections_left = list(
+            [(None, None), (target, None)] if selections is None
+            else selections)
 
         def fake_focus(client, timeout=None):
             if not foci_left:
@@ -563,11 +577,20 @@ class TestAppointNoble(unittest.TestCase):
                 raise focus
             return {"ok": True, "focus": focus}
 
+        def fake_selection(client, timeout=None):
+            if not selections_left:
+                raise AssertionError("unexpected extra selection read")
+            entry = selections_left.pop(0)
+            if isinstance(entry, BaseException):
+                raise entry
+            return entry
+
         def fake_keys(wid, display, *keys, delay=None):
             keys_sent.append(keys)
 
-        citizens = [{"id": 7, "name": "Minkot Seshrakust",
-                     "profession": "Miner"}]
+        if citizens is None:
+            citizens = [{"id": 7, "name": "Minkot Seshrakust",
+                         "profession": "Miner"}]
         nobles = {"ok": True, "nobles": {"MANAGE_PRODUCTION": {
             "1": {"unit_id": 7, "name": "Minkot Seshrakust"}}}}
         nobles_mock = mock.Mock(return_value=nobles)
@@ -581,32 +604,39 @@ class TestAppointNoble(unittest.TestCase):
             mock.patch("dfagent_harness.ui._adult_citizens",
                        return_value=citizens),
             mock.patch("dfagent_harness.ui.probe_nobles", nobles_mock),
+            mock.patch("dfagent_harness.ui._chooser_selected_unit",
+                       side_effect=fake_selection),
             mock.patch("time.sleep", lambda *a: None),
         ]
         for p in patches:
             p.start()
         try:
-            out = appoint_noble(object(), "manager", 7)
+            out = appoint_noble(object(), position, target)
         finally:
             for p in reversed(patches):
                 p.stop()
         flat = [k for keys in keys_sent for k in keys]
-        return out, flat, len(foci) - len(foci_left), nobles_mock
+        used_selections = (len(selections) if selections is not None
+                           else 2) - len(selections_left)
+        return (out, flat, len(foci) - len(foci_left),
+                used_selections, nobles_mock)
 
     def test_happy_path_escapes_from_nobles_list(self):
         # List -> Escape: after the chooser Return the game is
         # back on the nobles list, so one trailing Escape closes
         # it to the map — the pre-VG-57 behaviour, kept.
-        out, flat, probes, nobles_mock = self._run(
+        out, flat, probes, sel_reads, nobles_mock = self._run(
             ["dwarfmode/Default", "layer_noblelist/List",
-             "layer_noblelist/List", "dwarfmode/Default"])
+             "layer_noblelist/Appoint", "layer_noblelist/List",
+             "dwarfmode/Default"])
         self.assertTrue(out["ok"], out)
         self.assertEqual(out["appointed"]["unit_id"], 7)
         self.assertIn("appointed manager", out["reason"])
         self.assertEqual(
             flat, ["n", "Down", "Down", "Down", "Down", "Return",
                    "Down", "Return", "Escape"])
-        self.assertEqual(probes, 4)
+        self.assertEqual(probes, 5)
+        self.assertEqual(sel_reads, 2)
         nobles_mock.assert_called_once()
 
     def test_trailing_escape_skipped_when_already_on_map(self):
@@ -615,12 +645,14 @@ class TestAppointNoble(unittest.TestCase):
         # early). The old code sent a blind trailing Escape, which
         # opens the Esc main menu from dwarfmode. The new code
         # probes first and sends no Escape at all.
-        out, flat, probes, nobles_mock = self._run(
+        out, flat, probes, sel_reads, nobles_mock = self._run(
             ["dwarfmode/Default", "layer_noblelist/List",
-             "dwarfmode/Default", "dwarfmode/Default"])
+             "layer_noblelist/Appoint", "dwarfmode/Default",
+             "dwarfmode/Default"])
         self.assertTrue(out["ok"], out)
         self.assertNotIn("Escape", flat)
-        self.assertEqual(probes, 4)
+        self.assertEqual(probes, 5)
+        self.assertEqual(sel_reads, 2)
         nobles_mock.assert_called_once()
 
     def test_nobles_screen_never_opens_refuses_navigation_keys(self):
@@ -628,50 +660,154 @@ class TestAppointNoble(unittest.TestCase):
         # when 'n' is sent, so the nobles screen never opens. No
         # navigation key may go out — Downs/Return into a textviewer
         # would navigate whatever is actually open instead.
-        out, flat, probes, nobles_mock = self._run(
-            ["dwarfmode/Default", "textviewer"])
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "textviewer"], selections=[])
         self.assertFalse(out["ok"])
         self.assertIn("did not open the nobles screen", out["reason"])
         self.assertIn("textviewer", out["reason"])
         self.assertEqual(flat, ["n"])
         self.assertEqual(probes, 2)
+        self.assertEqual(sel_reads, 0)
         nobles_mock.assert_not_called()
 
     def test_focus_probe_failure_after_n_refuses(self):
         # A dead focus probe after 'n' is a refusal, never a guess:
         # the caller retries next tick instead of keying blind.
-        out, flat, probes, nobles_mock = self._run(
-            ["dwarfmode/Default", RuntimeError("RPC down")])
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", RuntimeError("RPC down")],
+            selections=[])
         self.assertFalse(out["ok"])
         self.assertIn("probe failed", out["reason"])
         self.assertEqual(flat, ["n"])
         self.assertEqual(probes, 2)
+        self.assertEqual(sel_reads, 0)
         nobles_mock.assert_not_called()
 
     def test_focus_probe_failure_after_chooser_return_refuses(self):
         # The same rule for the second guard probe: a failed probe
         # after the chooser Return refuses before any Escape, so a
         # blind Escape can never land on the map view.
-        out, flat, probes, nobles_mock = self._run(
+        out, flat, probes, sel_reads, nobles_mock = self._run(
             ["dwarfmode/Default", "layer_noblelist/List",
-             RuntimeError("RPC down")])
+             "layer_noblelist/Appoint", RuntimeError("RPC down")])
         self.assertFalse(out["ok"])
         self.assertIn("probe failed", out["reason"])
         self.assertNotIn("Escape", flat)
-        self.assertEqual(probes, 3)
+        self.assertEqual(probes, 4)
+        self.assertEqual(sel_reads, 2)
         nobles_mock.assert_not_called()
 
     def test_unexpected_focus_after_chooser_return_gets_one_escape(self):
         # Any other non-map focus still gets exactly one Escape —
         # that is what the ensure_map_view backstop below would
         # send anyway — and the appointment then verifies as usual.
-        out, flat, probes, nobles_mock = self._run(
+        out, flat, probes, sel_reads, nobles_mock = self._run(
             ["dwarfmode/Default", "layer_noblelist/List",
-             "textviewer", "dwarfmode/Default"])
+             "layer_noblelist/Appoint", "textviewer",
+             "dwarfmode/Default"])
         self.assertTrue(out["ok"], out)
         self.assertEqual(flat.count("Escape"), 1)
-        self.assertEqual(probes, 4)
+        self.assertEqual(probes, 5)
+        self.assertEqual(sel_reads, 2)
         nobles_mock.assert_called_once()
+
+    def test_chooser_skill_sort_steps_past_higher_ranked_dwarf(self):
+        # The 2026-12-04 off-by-one: the target is FIRST in
+        # observe order, but the chooser sorts another dwarf above
+        # it (relevant skill), so the blind count (1 Down) would
+        # appoint the wrong dwarf. The closed loop steps past the
+        # higher-ranked dwarf and stops on the target instead.
+        citizens = [{"id": 7, "name": "Minkot Seshrakust",
+                     "profession": "Miner"},
+                    {"id": 8, "name": "Second Dwarf",
+                     "profession": "Jeweler"}]
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List",
+             "layer_noblelist/Appoint", "layer_noblelist/List",
+             "dwarfmode/Default"],
+            selections=[(None, None), (8, None), (7, None)],
+            citizens=citizens)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["appointed"]["unit_id"], 7)
+        self.assertEqual(
+            flat, ["n", "Down", "Down", "Down", "Down", "Return",
+                   "Down", "Down", "Return", "Escape"])
+        self.assertEqual(probes, 5)
+        self.assertEqual(sel_reads, 3)
+        nobles_mock.assert_called_once()
+
+    def test_target_already_selected_returns_at_once(self):
+        # The cursor opens on the target (e.g. a remembered
+        # position): no chooser Down at all, straight to Return.
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List",
+             "layer_noblelist/Appoint", "layer_noblelist/List",
+             "dwarfmode/Default"],
+            selections=[(7, None)])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(
+            flat, ["n", "Down", "Down", "Down", "Down", "Return",
+                   "Return", "Escape"])
+        self.assertEqual(probes, 5)
+        self.assertEqual(sel_reads, 1)
+        nobles_mock.assert_called_once()
+
+    def test_occupied_seat_refuses_before_chooser_keys(self):
+        # On an occupied seat Return views the holder (focus
+        # 'unit') instead of opening the chooser. No Down may go
+        # out — Downs there would navigate the unit view.
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List", "unit"],
+            selections=[])
+        self.assertFalse(out["ok"])
+        self.assertIn("already held", out["reason"])
+        self.assertEqual(
+            flat, ["n", "Down", "Down", "Down", "Down", "Return"])
+        self.assertEqual(probes, 3)
+        self.assertEqual(sel_reads, 0)
+        nobles_mock.assert_not_called()
+
+    def test_selection_read_failure_refuses(self):
+        # A dead selection read is a refusal, never a guess: the
+        # caller retries next tick instead of keying blind.
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List",
+             "layer_noblelist/Appoint"],
+            selections=[(None,
+                         "chooser selection read failed: RPC down")])
+        self.assertFalse(out["ok"])
+        self.assertIn("chooser selection read failed", out["reason"])
+        self.assertEqual(
+            flat, ["n", "Down", "Down", "Down", "Down", "Return"])
+        self.assertEqual(probes, 3)
+        self.assertEqual(sel_reads, 1)
+        nobles_mock.assert_not_called()
+
+    def test_target_never_selected_refuses(self):
+        # The target is not in the chooser at all: the loop walks
+        # the whole list (Down past the last dwarf wraps to Leave
+        # Vacant) and refuses instead of appointing whoever the
+        # blind count would have landed on.
+        citizens = [{"id": 7, "name": "Minkot Seshrakust",
+                     "profession": "Miner"},
+                    {"id": 8, "name": "Second Dwarf",
+                     "profession": "Jeweler"},
+                    {"id": 9, "name": "Third Dwarf",
+                     "profession": "Miner"}]
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List",
+             "layer_noblelist/Appoint"],
+            selections=[(None, None), (8, None), (9, None),
+                        (None, None), (8, None)],
+            citizens=citizens)
+        self.assertFalse(out["ok"])
+        self.assertIn("never selected", out["reason"])
+        self.assertEqual(
+            flat, ["n", "Down", "Down", "Down", "Down", "Return",
+                   "Down", "Down", "Down", "Down"])
+        self.assertEqual(probes, 3)
+        self.assertEqual(sel_reads, 5)
+        nobles_mock.assert_not_called()
 
 
 if __name__ == "__main__":

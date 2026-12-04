@@ -1313,9 +1313,17 @@ class TestModelSurvivalFamilies(unittest.TestCase):
             {"action": "queue_job",
              "kwargs": {"job": "brew"}, "goal_key": "model:x"}]),
             {"drink"})
+        # A model cook counts only through a manager order: a
+        # direct queue_job cook produces nothing (live
+        # 2026-12-04), so it must not stand the ladder down.
         self.assertEqual(model_survival_families([
             {"action": "queue_job",
              "kwargs": {"job": "cook"}, "goal_key": "model:x"}]),
+            set())
+        self.assertEqual(model_survival_families([
+            {"action": "manager_order_create",
+             "kwargs": {"job_type": "PrepareMeal"},
+             "goal_key": "model:x"}]),
             {"food"})
         self.assertEqual(model_survival_families([
             {"action": "designate_gather", "kwargs": {},

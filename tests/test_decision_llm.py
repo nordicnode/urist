@@ -443,6 +443,14 @@ class TestDerivationTable(unittest.TestCase):
         self.assertEqual(_derive_priority_domain(
             "queue_job", {"job": "make_barrel"}),
             ("production", 3))
+        # A PrepareMeal manager order is survival (the cook
+        # route, live 2026-12-04); other manager orders routine.
+        self.assertEqual(_derive_priority_domain(
+            "manager_order_create",
+            {"job_type": "PrepareMeal"}), ("needs", 2))
+        self.assertEqual(_derive_priority_domain(
+            "manager_order_create",
+            {"job_type": "MakeBarrel"}), ("production", 4))
         # A Still build is survival; other workshops routine.
         self.assertEqual(_derive_priority_domain(
             "build_workshop", {"kind": "Still"}), ("needs", 2))

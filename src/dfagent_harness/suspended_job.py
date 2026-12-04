@@ -313,7 +313,8 @@ _TYPE_WORKSHOP: dict[str, str] = {
 #: Job -> its material needs, as (stock key, per job, label).
 #: Derived from materials.JOB_MATERIALS (brew: 1 brewable plant +
 #: 1 brewable plant stack + 1 empty barrel; make_*: 1 wood; cook:
-#: 2 food stacks); the drift
+#: 1 raw food stack — live 2026-12-04, one stack per meal); the
+#: drift
 #: test in tests/test_suspended_job.py asserts this table agrees
 #: with materials.JOB_MATERIALS via actions.JOB_SPECS, so a change
 #: to the source table fails loudly here instead of silently
@@ -340,7 +341,8 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     ("CustomReaction", "MAKE WOODEN BIN"): [("wood_units", 1, "1 wood")],
     ("CustomReaction", "MAKE WOODEN CHEST"): [("wood_units", 1, "1 wood")],
     ("CustomReaction", "MAKE WOODEN CABINET"): [("wood_units", 1, "1 wood")],
-    ("PrepareMeal", None): [("food_stacks", 2, "2 distinct food stacks")],
+    ("PrepareMeal", None): [("raw_food_stacks", 1,
+                             "1 raw food stack")],
     ("MakeBarrel", None): [("wood_units", 1, "1 wood")],
     # LP-13: memorial slabs. ConstructSlab takes 1 stone; the
     # engraving takes the slab itself ("SLAB" is not a
@@ -1162,9 +1164,12 @@ def _material_fix(job: dict[str, Any], stock_key: str) -> str:
     if stock_key == "stone_units":
         return ("Dig for stone first (the deep-stone dig — stone "
                 "comes from below the surface).")
+    if stock_key == "raw_food_stacks":
+        return ("Gather plants (action designate_gather), fish, or "
+                "hunt — a meal needs 1 raw food stack.")
     if stock_key == "food_stacks":
         return ("Gather plants (action designate_gather), fish, or "
-                "hunt — a meal needs 2 distinct food stacks.")
+                "hunt — a meal needs 1 raw food stack.")
     return "Obtain the missing material, then re-queue the job."
 
 

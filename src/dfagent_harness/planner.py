@@ -369,10 +369,15 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
             "empty_barrels", stocks.get("barrels"))),
         # LP-26: distinct food stacks (stocks.lua counts them) —
         # a missing key reads as 0, never as "enough", and a
-        # malformed value reads the same way (_cook_affordable's
-        # own rule). The cooked-meal relief rule gates on the cook
-        # fail-fast floor (2 stacks per meal).
+        # malformed value reads the same way. food_stacks counts
+        # prepared meals too, so it is NOT the cookable count:
+        # "raw_food_stacks" is stocks.lua's food_stacks sum minus
+        # FOOD (prepared meals) — _cook_affordable reads it first
+        # and falls back to food_stacks only on a collect that
+        # predates the key.
         "food_stacks": _stock_int(stocks.get("food_stacks")) or 0,
+        "raw_food_stacks": _stock_int(
+            stocks.get("raw_food_stacks")),
         # Brewable stacks (stocks.lua, 2026-12-03): one brew job
         # consumes one whole plant stack, so the brews the plants
         # support are the stacks, not the units. Kept raw (None
@@ -597,29 +602,81 @@ def _brew_affordable(summary: dict[str, Any]) -> int:
     return max(0, min(caps))
 
 
+def _pending_manager_order_amount(summary: dict[str, Any],
+                                  job_type_name: str) -> int:
+    """Total amount_left on pending manager orders of one job
+    type in the planner summary (0 when the summary carries no
+    manager orders). A pending order holds the same stock its
+    jobs will consume, and a pending PrepareMeal order is a meal
+    already in flight — the planner must not order a second one
+    on the same tick."""
+    total = 0
+    for order in summary.get("manager_orders") or []:
+        if not isinstance(order, dict):
+            continue
+        name = order.get("job_type_name")
+        if not isinstance(name, str):
+            continue
+        if name.lower() != job_type_name.lower():
+            continue
+        left = order.get("amount_left")
+        if isinstance(left, int) and not isinstance(left, bool):
+            total += left
+    return total
+
+
+def _meal_in_flight(summary: dict[str, Any]) -> bool:
+    """True when a meal is already being made: a PrepareMeal job
+    in the jobs list, or a pending PrepareMeal manager order
+    (dispatched but not yet finished — the order's amount_left
+    has not run out). Either one means the next cook waits."""
+    return (_count_jobs(summary, "PrepareMeal") > 0
+            or _pending_manager_order_amount(summary, "PrepareMeal")
+            > 0)
+
+
+def _cook_decision(priority: int, title: str, reason: str,
+                   count: int, goal_key: str) -> "Decision":
+    """One cook decision: a manager order for PrepareMeal, never
+    a direct queue_job cook — a direct PrepareMeal job runs its
+    timer and vanishes producing nothing (live 2026-12-04), while
+    the manager-order job cooks. ``count`` is already capped at
+    what the fort can cook (see _cook_affordable)."""
+    return Decision(
+        priority, "needs", title, reason,
+        "manager_order_create",
+        {"job_type": "PrepareMeal", "amount": count},
+        goal_key=goal_key)
+
+
 def _cook_affordable(summary: dict[str, Any]) -> int:
-    """Cook copies queueable right now (VG-53): queue_job's
-    fail-fast needs 2 distinct food stacks per easy meal
-    (materials._FOOD_STACKS_2: per_job 2 on the food_stacks
-    stock), counting copies already queued — they hold the same
-    stock (run #12's brew lesson, VG-47). A rule that asks for
-    more than this fails fast every tick and never lands a meal:
-    live on Udibendok, 0 stacks against a x2 ask failed every
-    tick while the gather branch never fired. The arithmetic
-    mirrors the fail-fast's own (materials.check_job: per_job *
-    (count + already_queued)). Queued copies are counted by the
-    live job-type name (_count_jobs), never the numeric job_type
-    — PrepareMeal is fixture 114 but live 115 (JOB_SPECS), so a
-    numeric count would drift. A malformed food_stacks value
-    reads as 0 (never a phantom meal), and a missing jobs list
-    reads as 0 queued: a missing stocks key reads the same way
-    in _summary, so the two agree."""
+    """Cook copies affordable right now (live 2026-12-04): a
+    manager-order meal consumes ONE raw food stack — six meals
+    on the scratch fort, one raw stack each, meal stack size = the
+    consumed stack's size — NOT two (the wiki easy-meal recipe
+    and the queue_job fail-fast's 2-stack figure belong to the
+    disproved direct-job route). The count reads
+    raw_food_stacks, NOT food_stacks: food_stacks counts
+    prepared meals too (stocks.lua sums FOOD in), so a fort on 6
+    meals and 1 raw stack would read as 7 cookable and
+    over-order. A collect predating raw_food_stacks falls back
+    to food_stacks (the old number — the best old data has),
+    exactly like eat_now's fallback to food_units. Copies
+    already queued or ordered hold the same stock (run #12's brew
+    lesson, VG-47): a queued PrepareMeal job and a pending
+    PrepareMeal order each hold one stack. A malformed
+    raw_food_stacks value reads as 0 (never a phantom meal),
+    and a missing jobs list reads as 0 queued: a missing stocks
+    key reads the same way in _summary, so the two agree."""
     queued = _count_jobs(summary, "PrepareMeal") \
         if isinstance(summary.get("jobs"), list) else 0
-    stacks = summary.get("food_stacks")
+    queued += _pending_manager_order_amount(summary, "PrepareMeal")
+    stacks = summary.get("raw_food_stacks")
+    if not isinstance(stacks, int) or isinstance(stacks, bool):
+        stacks = summary.get("food_stacks")
     if not isinstance(stacks, int) or isinstance(stacks, bool):
         return 0
-    return max(0, (stacks - 2 * queued) // 2)
+    return max(0, stacks - queued)
 
 
 def _season_index(status: dict[str, Any]) -> Optional[int]:
@@ -1755,23 +1812,25 @@ def decide(state: dict[str, Any],
         _idle_stills = [b for b in stills
                         if _queued_at(s, b, "CustomReaction") == 0]
         # VG-53: the cook stands for a recovery, but with no food
-        # stacks it can never run even after one — the fail-fast
-        # refuses a x2 ask against 0 stacks every tick — so the
-        # cook gates on _cook_affordable and falls through to the
+        # stacks it can never run even after one — so the cook
+        # gates on _cook_affordable and falls through to the
         # gather branch below when there is nothing to cook with.
         _cookable = _cook_affordable(s)
         if (has_j and kitchen is not None
                 and _eat_crit
-                and _count_jobs(s, "PrepareMeal") == 0
-                and _cookable > 0):
-            decisions.append(Decision(
-                1, "needs", "cook a meal (no able worker)",
-                f"{_why} — queue the meal now, it stands for any "
+                and not _meal_in_flight(s)
+                and _cookable > 0
+                and manager is not False):
+            # Manager-order cook: a direct queue_job cook
+            # produces nothing (live 2026-12-04), and with no
+            # manager appointed the order would sit unvalidated
+            # — the appoint decision (rule 3) is the surfaced
+            # prerequisite instead of a doomed cook every tick.
+            decisions.append(_cook_decision(
+                1, "cook a meal (no able worker)",
+                f"{_why} — order the meal now, it stands for any "
                 f"recovery or the next migrant",
-                "queue_job",
-                {"building_id": kitchen["id"], "job": "cook",
-                 "count": min(2, _cookable)},
-                goal_key="food:cook"))
+                min(2, _cookable), "food:cook"))
         elif (has_j and still is not None
                 and _drink_crit
                 and _brewable_plants(s) > 0
@@ -1974,7 +2033,8 @@ def decide(state: dict[str, Any],
         from .stress_relief import cook_step as _cook_step_fn
         from .stress_relief import craft_step as _craft_step_fn
         for _relief in (_craft_step_fn(s, workshop_sites),
-                        _cook_step_fn(s, workshop_sites)):
+                        _cook_step_fn(s, workshop_sites,
+                                      manager=manager)):
             if _relief is None:
                 continue
             _relief_kwargs = dict(_relief["kwargs"])
@@ -2233,29 +2293,34 @@ def decide(state: dict[str, Any],
     # fast every tick (Udibendok 239-11-03: cook x2 "need 4 in
     # total (2 distinct food stacks each), have 0") and the
     # gather never fired. The cook now gates on _cook_affordable
-    # (and its count is capped at it, the VG-47 brew shape — a x2
-    # ask against 2-3 stacks fails the same way) and the gather
-    # fires whenever no meal is queued and there is nothing to
-    # cook with, kitchen or not. A meal already queued stays
-    # silent (it is in flight); a kitchen with nothing to cook
-    # and no gather box logs the block by name (food:gather:held)
-    # instead of leaving the tick empty while the fort starves.
+    # (and its count is capped at it, the VG-47 brew shape) and
+    # the gather fires whenever no meal is in flight and there
+    # is nothing to cook with — or the cook is held for want of
+    # a manager — kitchen or not. A meal already in flight (a
+    # queued PrepareMeal job or a pending manager order) stays
+    # silent; a kitchen with nothing to cook and no gather box
+    # logs the block by name (food:gather:held) instead of
+    # leaving the tick empty while the fort starves.
     if has_s and has_b and _eat_crit \
             and not _last_dwarf_insane:
         _cookable = _cook_affordable(s)
-        _meal_queued = _count_jobs(s, "PrepareMeal") > 0
+        _meal_queued = _meal_in_flight(s)
         if has_j and kitchen is not None \
-                and not _meal_queued and _cookable > 0:
-            decisions.append(Decision(
-                1, "needs", "cook a meal (food critical)",
+                and not _meal_queued and _cookable > 0 \
+                and manager is not False:
+            # Manager-order cook (live 2026-12-04); with no
+            # manager appointed the order would sit unvalidated
+            # — the appoint decision (rule 3) is the surfaced
+            # prerequisite, and the gather branch below feeds
+            # the fort raw meanwhile.
+            decisions.append(_cook_decision(
+                1, "cook a meal (food critical)",
                 f"edible food {eat_now}u (critical <= {FOOD_CRITICAL}); kitchen "
                 f"#{kitchen['id']} idle",
-                "queue_job",
-                {"building_id": kitchen["id"], "job": "cook",
-                 "count": min(2, _cookable)},
-                goal_key="food:cook"))
+                min(2, _cookable), "food:cook"))
         elif gather is not None and not _meal_queued \
-                and (kitchen is None or _cookable == 0):
+                and (kitchen is None or _cookable == 0
+                     or manager is False):
             decisions.append(Decision(
                 2, "needs", "gather plants for food",
                 f"edible food {eat_now}u (critical) with "
@@ -2275,21 +2340,35 @@ def decide(state: dict[str, Any],
                 "no food to cook and no shrubs to gather",
                 _held, "log", {"message": _held},
                 goal_key="food:gather:held"))
+        elif kitchen is not None and not _meal_queued \
+                and _cookable > 0 and gather is None \
+                and manager is False:
+            # The cook would fire but there is no manager to
+            # work the order and nothing to gather: hold with
+            # the reason named, instead of a doomed cook.
+            _held = (f"edible food {eat_now}u (critical <= "
+                     f"{FOOD_CRITICAL}), {s['food_stacks']} food "
+                     f"stacks, kitchen #{kitchen['id']} idle — "
+                     f"cook held: no manager appointed")
+            decisions.append(Decision(
+                1, "needs",
+                "cook held (no manager appointed)",
+                _held, "log", {"message": _held},
+                goal_key="food:cook:held"))
     elif has_s and has_b and eat_warn_hit \
             and not _last_dwarf_insane:
         _cookable = _cook_affordable(s)
-        _meal_queued = _count_jobs(s, "PrepareMeal") > 0
+        _meal_queued = _meal_in_flight(s)
         if has_j and kitchen is not None \
-                and not _meal_queued and _cookable > 0:
-            decisions.append(Decision(
-                3, "needs", "cook a meal (food low)",
+                and not _meal_queued and _cookable > 0 \
+                and manager is not False:
+            decisions.append(_cook_decision(
+                3, "cook a meal (food low)",
                 f"edible food {eat_now}u (warn <= {food_warn}) — top up",
-                "queue_job",
-                {"building_id": kitchen["id"], "job": "cook",
-                 "count": min(2, _cookable)},
-                goal_key="food:cook"))
+                min(2, _cookable), "food:cook"))
         elif gather is not None and not _meal_queued \
-                and (kitchen is None or _cookable == 0):
+                and (kitchen is None or _cookable == 0
+                     or manager is False):
             # VG-53: the warn level gathers too — food is low and
             # falling, and waiting for critical to start gathering
             # is the same deadlock one level down. No held-log
@@ -2457,6 +2536,7 @@ def decide(state: dict[str, Any],
              "workshop_sites": len(workshop_sites)})
     for _td in _trend_actions:
         _kwargs = dict(_td["kwargs"])
+        _action = _td["action"]
         if _td["action"] == "queue_job":
             if _td["kwargs"].get("job") == "brew":
                 _idle = [b for b in stills
@@ -2476,10 +2556,22 @@ def decide(state: dict[str, Any],
                     continue
                 _kwargs["count"] = _take
             elif _td["kwargs"].get("job") == "cook":
-                if kitchen is None \
-                        or _count_jobs(s, "PrepareMeal") != 0:
+                # Manager-order cook (live 2026-12-04): the
+                # trend dict asks for a queue_job cook, which
+                # produces nothing — rewrite it to a PrepareMeal
+                # order, capped at what the fort can cook (the
+                # brew shape above), and held when no manager
+                # is appointed (rule 3 appoints one).
+                if kitchen is None or _meal_in_flight(s) \
+                        or manager is False:
                     continue
-                _kwargs["building_id"] = kitchen["id"]
+                _take = min(_kwargs.get("count", 1),
+                            _cook_affordable(s))
+                if _take < 1:
+                    continue
+                _action = "manager_order_create"
+                _kwargs = {"job_type": "PrepareMeal",
+                           "amount": _take}
             else:
                 continue
         elif _td["action"] == "designate_gather":
@@ -2490,7 +2582,7 @@ def decide(state: dict[str, Any],
             continue
         decisions.append(Decision(_td["priority"], _td["domain"],
                                   _td["decision"], _td["reason"],
-                                  _td["action"], _kwargs,
+                                  _action, _kwargs,
                                   goal_key=_td["goal_key"]))
 
     # -- 2d. Survival: death diagnoses (R3-P2-2) ---------------------
@@ -2625,19 +2717,19 @@ def decide(state: dict[str, Any],
                     frozenset({"food:cook", "food:gather"}),
                     _hunger_clause):
                 _cookable = _cook_affordable(s)
-                _meal_queued = _count_jobs(s, "PrepareMeal") > 0
+                _meal_queued = _meal_in_flight(s)
                 if kitchen is not None and not _meal_queued \
-                        and _cookable > 0:
-                    decisions.append(Decision(
-                        1, "needs",
-                        "cook a meal (a dwarf died of hunger)",
+                        and _cookable > 0 and manager is not False:
+                    # Manager-order cook (live 2026-12-04);
+                    # held when no manager is appointed — the
+                    # appoint decision (rule 3) is the surfaced
+                    # prerequisite.
+                    decisions.append(_cook_decision(
+                        1, "cook a meal (a dwarf died of hunger)",
                         f"edible food {_eat_txt} — "
                         f"{_hunger_clause}; kitchen "
                         f"#{kitchen['id']} idle",
-                        "queue_job",
-                        {"building_id": kitchen["id"], "job": "cook",
-                         "count": min(2, _cookable)},
-                        goal_key="food:cook:death"))
+                        min(2, _cookable), "food:cook:death"))
                 elif gather is not None and not _meal_queued \
                         and (kitchen is None or _cookable == 0):
                     decisions.append(Decision(
@@ -4148,7 +4240,8 @@ SAFETY_NET_REASON = "safety_net"
 def _safety_net_decisions(state: dict[str, Any],
                           events: Optional[list[dict[str, Any]]],
                           sites: Optional[dict[str, Any]],
-                          decisions: list[Decision]
+                          decisions: list[Decision],
+                          manager: Optional[bool] = None
                           ) -> list[Decision]:
     """The safety-net decisions for one model tick, or [].
 
@@ -4210,7 +4303,8 @@ def _safety_net_decisions(state: dict[str, Any],
         from .stress_relief import cook_step as _cook_step_fn
         from .stress_relief import craft_step as _craft_step_fn
         for _relief in (_craft_step_fn(s, workshop_sites),
-                        _cook_step_fn(s, workshop_sites)):
+                        _cook_step_fn(s, workshop_sites,
+                                      manager=manager)):
             if _relief is None:
                 continue
             try:
@@ -4578,7 +4672,8 @@ class Planner:
                 # The tick's decider stays the model's; the net
                 # rows credit the rule engine on themselves.
                 _net = _safety_net_decisions(
-                    state, events, sites, attempt.decisions)
+                    state, events, sites, attempt.decisions,
+                    manager=manager)
                 _merged = _merge_safety_net(
                     attempt.decisions, _net,
                     self._deferred_first_seen, now_tick)

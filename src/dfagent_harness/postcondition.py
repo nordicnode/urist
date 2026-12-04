@@ -420,6 +420,69 @@ def _item_units(state: dict[str, Any], item_type: str) -> int | None:
     return 0
 
 
+def _item_stacks(state: dict[str, Any], item_type: str) -> int | None:
+    """Stacks of one item type from the items section, or None.
+
+    The twin of :func:`_item_units`: cooking is verified by
+    stacks, not units — a manager-order meal replaces one raw
+    food stack with one FOOD stack of the same size, so the unit
+    total never moves (live 2026-12-04, scratch fort: food
+    32u/7 stacks before and after every cook, FOOD stacks 0 -> 6
+    over six meals). An absent by_type entry reads as 0 stacks
+    (the section is present and lists every type it saw), while
+    a missing items section reads as None (unverifiable).
+    """
+    section = _section(state, "items")
+    if section is None:
+        return None
+    entries = section.get("by_type")
+    if not isinstance(entries, list):
+        return None
+    for entry in entries:
+        if (isinstance(entry, dict)
+                and str(entry.get("type") or "").upper()
+                == item_type.upper()):
+            stacks = entry.get("stacks")
+            if isinstance(stacks, int) and not isinstance(stacks, bool):
+                return stacks
+    return 0
+
+
+def _pending_manager_order_amount(state: dict[str, Any],
+                                  job_type_name: str,
+                                  order_id: Any = None) -> int | None:
+    """Total amount_left on manager orders of one job type, or
+    None when the jobs section has no manager orders to read.
+
+    An order that is dispatched but not yet finished still holds
+    its amount_left: a pending PrepareMeal order is a cook in
+    progress, not a cook that never happened. When ``order_id``
+    is given, only that order counts: a stale pending order from
+    an earlier task must not pass this task's verification (gate
+    fix-up 2026-12-04 — a timed-out task:cook leaves its order
+    pending, and an unscoped pending pass would report the next
+    task's meal-less finish as a success).
+    """
+    orders = _manager_orders(state)
+    if orders is None:
+        return None
+    total = 0
+    for order in orders:
+        if not isinstance(order, dict):
+            continue
+        name = order.get("job_type_name")
+        if not isinstance(name, str):
+            continue
+        if name.lower() != job_type_name.lower():
+            continue
+        if order_id is not None and order.get("id") != order_id:
+            continue
+        left = order.get("amount_left")
+        if isinstance(left, int) and not isinstance(left, bool):
+            total += left
+    return total
+
+
 # -- build-like actions ---------------------------------------------------
 
 
@@ -1610,7 +1673,7 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
     "brew_fruit": ((("brewable_plants", 1, "brewable plants"),
                     ("brewable_stacks", 1, "brewable stacks"),
                     ("empty_barrels", 1, "empty barrels")),),
-    "cook": ((("food_stacks", 2, "food stacks"),),),
+    "cook": ((("raw_food_stacks", 1, "raw food stacks"),),),
     "make_bed": ((("wood_units", 1, "wood"),),),
     "make_table": ((("wood_units", 1, "wood"),),),
     "make_chair": ((("wood_units", 1, "wood"),),),
@@ -1683,7 +1746,10 @@ def _queue_stock(state: dict[str, Any], key: str) -> int | None:
     stocks-section key (no fallback — a stack count cannot be
     derived from a unit total); "empty_barrels" falls back to total
     barrels on an old collect (same rule as
-    materials.stock_count)."""
+    materials.stock_count); "raw_food_stacks" falls back to
+    food_stacks on an old collect (same rule — it over-approves
+    on a meal-rich fort, but an old collect cannot do better).
+    """
     if key == "brewable_plants":
         return _brewable_plant_units(state)
     stocks = _stocks(state)
@@ -1695,6 +1761,10 @@ def _queue_stock(state: dict[str, Any], key: str) -> int | None:
             and not isinstance(value, bool) else None
     if key == "empty_barrels" and "empty_barrels" not in stocks:
         value = stocks.get("barrels")
+        return value if isinstance(value, int) \
+            and not isinstance(value, bool) else None
+    if key == "raw_food_stacks" and "raw_food_stacks" not in stocks:
+        value = stocks.get("food_stacks")
         return value if isinstance(value, int) \
             and not isinstance(value, bool) else None
     value = stocks.get(key)
@@ -1976,41 +2046,74 @@ def _check_task_brew(kwargs: dict[str, Any],
 def _check_task_cook(kwargs: dict[str, Any],
                      before: dict[str, Any],
                      after: dict[str, Any]) -> Verdict:
-    # The product is the proof: a completed cook raises food.
-    # A still-queued cook passes ONLY when it carries its
-    # material — a bare PrepareMeal (0 job_items) is claimed,
-    # "worked", and vanishes with no food transformed (live
-    # 2026-12-04), so "job queued" alone must not pass. A
-    # collect without job_item_count cannot tell the two apart
-    # and is unverifiable, never a pass.
-    _optional_int(kwargs, "count", 1)
-    food_before = _stock_number(before, "food_units")
-    food_after = _stock_number(after, "food_units")
+    # The product is the proof — but the product is a FOOD stack,
+    # not a food_units rise. Live 2026-12-04 (scratch fort, six
+    # manager-order meals): a meal replaces one raw food stack
+    # with one FOOD stack of the same size, so food_units and
+    # food_stacks are FLAT across real cooking (32u/7 stacks
+    # before and after every cook) while FOOD stacks rise 0 -> 6.
+    # The old rule ("food must increase") could never pass a real
+    # cook and could pass on unrelated eating/fishing noise, so it
+    # is gone: completion is FOOD stacks up by the asked count.
+    # Still in flight is a queued PrepareMeal carrying an item
+    # (a manager-created job carries exactly one placeholder item
+    # and cooks) or a pending PrepareMeal manager order (its
+    # amount_left has not run out yet). A bare queued cook
+    # (0 job_items) still fails: a direct PrepareMeal with no
+    # items runs its timer and vanishes producing nothing.
+    count = _optional_int(kwargs, "count", 1)
+    food_before = _item_stacks(before, "FOOD")
+    food_after = _item_stacks(after, "FOOD")
     if food_before is None or food_after is None:
-        return _cannot("one of the states has no food stock")
-    if food_after > food_before:
+        return _cannot("one of the states has no items section")
+    if food_after - food_before >= count:
         return _pass(
-            f"cook completed: food {food_before} -> {food_after}")
-    if not _task_job_present(after, 115, None):
+            f"cook completed: {count} prepared meal(s) in stock "
+            f"(FOOD stacks {food_before} -> {food_after})")
+    # Still in flight: a queued PrepareMeal carrying an item (a
+    # manager-created job carries exactly one placeholder item
+    # and cooks) or a pending PrepareMeal manager order (its
+    # amount_left has not run out yet). The order check comes
+    # before the bare-job fail: a pending order is real work in
+    # progress even if a separate bare direct job is also queued.
+    # When kwargs names order_id (the daemon's task:cook path),
+    # only that order counts — a stale pending order from an
+    # earlier timed-out task must not pass this one (see
+    # _pending_manager_order_amount).
+    if _task_job_present(after, 115, None):
+        items = _task_job_item_count(after, 115, None)
+        if items is not None and items >= 1:
+            return _pass(
+                f"cook job queued carrying {items} item(s) "
+                f"(FOOD stacks {food_before} -> {food_after}, no "
+                f"meal landed yet — the job is still running)")
+    pending = _pending_manager_order_amount(
+        after, "PrepareMeal", kwargs.get("order_id"))
+    if pending is not None and pending > 0:
+        scoped = (f"manager order #{kwargs['order_id']} "
+                  if kwargs.get("order_id") is not None
+                  else "manager order ")
+        return _pass(
+            f"{scoped}for PrepareMeal pending "
+            f"({pending} meal(s) left; FOOD stacks "
+            f"{food_before} -> {food_after}, no meal landed yet "
+            f"— the order is still being worked)")
+    if _task_job_present(after, 115, None):
+        items = _task_job_item_count(after, 115, None)
+        if items is None:
+            return _cannot(
+                "the queued cook job carries no job-item count in "
+                "this state — a bare cook (0 items) produces "
+                "nothing and cannot be told from a real one")
         return _fail(
-            f"expected food to increase after cooking, but food "
-            f"went {food_before} -> {food_after} and no cook job "
-            f"is queued")
-    items = _task_job_item_count(after, 115, None)
-    if items is None:
-        return _cannot(
-            "the queued cook job carries no job-item count in "
-            "this state — a bare cook (0 items) produces nothing "
-            "and cannot be told from a real one")
-    if items >= 1:
-        return _pass(
-            f"cook job queued carrying {items} item(s) "
-            f"(food {food_before} -> {food_after}, no increase "
-            f"yet — the job is still running)")
+            "cook job queued bare (0 job_items): a PrepareMeal "
+            "with no items runs its timer and vanishes producing "
+            "nothing, so this is not a cook in progress")
     return _fail(
-        "cook job queued bare (0 job_items): a PrepareMeal "
-        "with no items runs its timer and vanishes producing "
-        "nothing, so this is not a cook in progress")
+        f"expected {count} prepared meal(s) after cooking, but "
+        f"FOOD stacks went {food_before} -> {food_after} and no "
+        f"cook job is queued and no PrepareMeal manager order "
+        f"is pending")
 
 
 def _check_task_make_bed(kwargs: dict[str, Any],

@@ -190,12 +190,32 @@ Create a manager order (e.g. `MakeBarrel` x5). Follows DFHack's own
   with the returned id, job type and amounts.
 * **Known limit:** the order is verified to *exist*, not to be
   *validated* by the game. The game validates orders on ticks and
-  this fort has no appointed manager noble, so the order's
-  `status.validated`/`status.active` flags are left unset (as
-  `workorder.lua` leaves them) and may stay unvalidated. The daemon
-  must not assume a created order will be worked.
+  only works them when a manager noble is appointed — with no
+  manager the order sits unvalidated indefinitely (live 2026-12-04:
+  a PrepareMeal order sat 120 s unvalidated on a fort with no
+  manager). The harness can appoint one: `ui.appoint_noble`
+  (expedition leader Lòr Mebzuthkin, unit 5410, appointed manager
+  on the scratch fort; the planner emits the appoint decision when
+  no manager exists). The daemon must not assume a created order
+  will be worked.
+* **`PrepareMeal`: the cook route (live 2026-12-04).** Cooking
+  goes through a manager order, never `queue_job` (a direct
+  PrepareMeal job produces nothing — see `queue_job` below).
+  Preconditions: an appointed manager, a built Kitchen, a dwarf
+  with the COOK labor, and 1 raw food stack per meal
+  (`raw_food_stacks` in the stocks section — NOT `food_stacks`,
+  which counts prepared meals too). One meal consumes one raw
+  stack and lands as one FOOD stack of the same size; the order's
+  `amount_left` drops by 1 per meal and the order vanishes at 0.
+  `food_units` / `food_stacks` do NOT rise when cooking, so the
+  verification is FOOD stacks in the items section. `task:cook`
+  and the planner cook step both route through this action.
 * **Live evidence:** MakeBarrel x5 created as order #1,
   `manager_order_count` 0→1, `amount_left`/`amount_total` 5/5.
+  PrepareMeal x1/x2: six meals on the scratch fort (orders #0–#4),
+  FOOD stacks 0→6, one raw stack per meal; planner `food:cook`
+  decision executed live 2026-12-04 (FOOD 0→2 in ~47 s) and
+  `task:cook` (FOOD +1).
 
 ### `manager_order_remove(order_id)`
 
@@ -312,9 +332,12 @@ already-queued copies against the same stock.
   Only manager-order jobs cooked (one raw stack → one FOOD stack
   each time). The spec therefore deliberately carries no
   job_items, and the postcondition FAILS a queued bare cook
-  instead of passing "job queued". Follow-up: route cook through
-  manager orders (needs an appointed manager) or find the q-menu
-  job's shape.
+  instead of passing "job queued". Cook routes through manager
+  orders since 2026-12-04: `task:cook` and the planner cook step
+  both create a PrepareMeal manager order (see
+  `manager_order_create` above); one meal needs 1 raw food stack
+  (`raw_food_stacks`), an appointed manager, a Kitchen, and the
+  COOK labor.
 * **`make_slab` / `engrave_slab`: material job_items, VERIFIED
   live 2026-12-04.** A bare ConstructSlab (212) runs its timer
   and vanishes producing nothing (8 queued, 0 slabs); with 1

@@ -620,7 +620,13 @@ def _need_route(summary: dict[str, Any], citizen: dict[str, Any],
                 f"{label} (idle, no craft queued)")
     if need == "EatGoodMeal":
         kitchen = _workshop(summary, "Kitchen")
-        stacks = _count(summary.get("food_stacks"))
+        # Cookable is raw food stacks, not food_stacks (meals
+        # count in food_stacks — see _cook_affordable). A summary
+        # predating the key falls back to food_stacks.
+        raw = summary.get("raw_food_stacks")
+        stacks = (_count(raw) if isinstance(raw, int)
+                  and not isinstance(raw, bool)
+                  else _count(summary.get("food_stacks")))
         if not deep:
             return (f"EatGoodMeal unmet (focus {focus}) but not "
                     f"deeply so — the meal relief fires at "
@@ -629,26 +635,26 @@ def _need_route(summary: dict[str, Any], citizen: dict[str, Any],
         if kitchen is None:
             return (f"EatGoodMeal deeply unmet (focus {focus}): "
                     f"meal relief — no kitchen exists, build "
-                    f"one, enable COOK on {name}, queue a meal")
+                    f"one, enable COOK on {name}, order a meal")
         bid = kitchen.get("id")
         label = (f"kitchen #{bid}" if _is_int(bid)
                  else "the kitchen")
         if not _holders(summary.get("citizen_list"), "COOK"):
             return (f"EatGoodMeal deeply unmet (focus {focus}): "
                     f"meal relief — nobody holds COOK, enable "
-                    f"it on {name}, then queue a meal at "
+                    f"it on {name}, then order a meal at "
                     f"{label}")
         if _jobs_at(summary, kitchen, "PrepareMeal") > 0:
             return (f"EatGoodMeal deeply unmet (focus {focus}): "
                     f"a meal is already queued at {label} — "
                     f"it is in progress")
-        if stacks < 2:
+        if stacks < 1:
             return (f"EatGoodMeal deeply unmet (focus {focus}) "
-                    f"but only {stacks} food stack(s) are on "
-                    f"hand — a meal needs 2 distinct stacks, "
+                    f"but only {stacks} raw food stack(s) are "
+                    f"on hand — a meal needs 1 raw food stack, "
                     f"so gather food first")
         return (f"EatGoodMeal deeply unmet (focus {focus}): "
-                f"meal relief — queue a meal at {label} "
+                f"meal relief — order a meal at {label} "
                 f"(idle, no meal queued)")
     if need == SOCIALIZE_NEED:
         buildings = summary.get("buildings")

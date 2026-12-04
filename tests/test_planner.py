@@ -487,7 +487,55 @@ class DecideFoodTests(unittest.TestCase):
         decisions = decide(state)
         cooks = [d for d in decisions if d.goal_key == "food:cook"]
         self.assertEqual(len(cooks), 1)
-        self.assertEqual(cooks[0].kwargs["job"], "cook")
+        self.assertEqual(cooks[0].action, "manager_order_create")
+        self.assertEqual(cooks[0].kwargs,
+                         {"job_type": "PrepareMeal", "amount": 2})
+
+    def test_food_critical_cook_held_without_manager(self):
+        # No manager appointed: the cook is held (never a doomed
+        # order), the appoint decision is the surfaced
+        # prerequisite, and the gather branch feeds the fort raw
+        # meanwhile when a box exists.
+        state = load_state()
+        _set_stock(state, food_units=3)
+        _add_building(state, "Workshop", "Kitchen", bid=11)
+        got = decide(state, manager=False,
+                     gather_box=(70, 87, 175, 92, 98, 175))
+        self.assertFalse([d for d in got
+                          if d.goal_key == "food:cook"])
+        appoint = [d for d in got
+                   if d.goal_key == "nobles:manager"]
+        self.assertEqual(len(appoint), 1)
+        self.assertEqual(appoint[0].action, "ui:appoint_noble")
+        self.assertEqual(len([d for d in got
+                              if d.goal_key == "food:gather"]), 1)
+
+    def test_food_critical_cook_held_names_the_block(self):
+        # No manager, no gather box: the hold itself is logged
+        # by name instead of leaving the tick silent.
+        state = load_state()
+        _set_stock(state, food_units=3)
+        _add_building(state, "Workshop", "Kitchen", bid=11)
+        got = decide(state, manager=False)
+        self.assertFalse([d for d in got
+                          if d.goal_key == "food:cook"])
+        held = [d for d in got if d.goal_key == "food:cook:held"]
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0].action, "log")
+        self.assertIn("no manager appointed", held[0].reason)
+
+    def test_food_critical_no_second_cook_while_order_pending(self):
+        # A pending PrepareMeal order is a meal already in
+        # flight: no second order on the same tick.
+        state = load_state()
+        _set_stock(state, food_units=3)
+        _add_building(state, "Workshop", "Kitchen", bid=11)
+        state["jobs"]["manager_orders"] = [
+            {"job_type_name": "PrepareMeal", "amount_left": 1,
+             "amount_total": 1, "id": 3}]
+        decisions = decide(state)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "food:cook"])
 
     def test_food_critical_no_kitchen_gathers(self):
         state = load_state()
@@ -558,23 +606,23 @@ class DecideFoodGatherFallbackTests(unittest.TestCase):
         got = self._decide(state)
         cooks = [d for d in got if d.goal_key == "food:cook"]
         self.assertEqual(len(cooks), 1)
-        self.assertEqual(cooks[0].kwargs["count"], 2)
+        self.assertEqual(cooks[0].kwargs["amount"], 2)
         self.assertFalse([d for d in got
                           if d.goal_key == "food:gather"])
 
     def test_cook_count_capped_at_affordable(self):
-        # A x2 ask against 2-3 stacks fails fast the same way the
-        # x2 ask against 0 did (VG-47's brew lesson, applied to
-        # cook): the count is capped at stacks // 2.
-        for stacks, expected in ((2, 1), (3, 1), (4, 2),
-                                 (5, 2), (9, 2)):
+        # Live 2026-12-04: a manager-order meal consumes ONE
+        # food stack, so the count is capped at the stacks on
+        # hand (and at 2 per order), not at stacks // 2.
+        for stacks, expected in ((1, 1), (2, 2), (3, 2),
+                                 (4, 2), (9, 2)):
             with self.subTest(stacks=stacks):
                 state = self._state(0, stacks)
                 got = self._decide(state)
                 cooks = [d for d in got
                          if d.goal_key == "food:cook"]
                 self.assertEqual(len(cooks), 1)
-                self.assertEqual(cooks[0].kwargs["count"], expected)
+                self.assertEqual(cooks[0].kwargs["amount"], expected)
 
     def test_meal_already_queued_stays_silent(self):
         # A meal in flight: no second cook, no gather for the
@@ -608,7 +656,7 @@ class DecideFoodGatherFallbackTests(unittest.TestCase):
         cooks = [d for d in got if d.goal_key == "food:cook"]
         self.assertEqual(len(cooks), 1)
         self.assertEqual(cooks[0].priority, 3)
-        self.assertEqual(cooks[0].kwargs["count"], 2)
+        self.assertEqual(cooks[0].kwargs["amount"], 2)
         self.assertFalse([d for d in got
                           if d.goal_key == "food:gather"])
 
@@ -665,25 +713,45 @@ class DecideFoodGatherFallbackTests(unittest.TestCase):
         got = decide(state, gather_box=self._BOX)
         cooks = [d for d in got if d.goal_key == "food:cook"]
         self.assertEqual(len(cooks), 1)
-        self.assertEqual(cooks[0].kwargs["count"], 2)
+        self.assertEqual(cooks[0].kwargs["amount"], 2)
 
     def test_cook_affordable_malformed_input(self):
         # Malformed food_stacks never invents a meal; a missing
-        # jobs list reads as 0 queued; queued meals hold their
-        # stacks (2 each).
+        # jobs list reads as 0 queued; queued meals and pending
+        # orders hold their stacks (1 each, live 2026-12-04).
         cases = [
             ({"food_stacks": "9", "jobs": []}, 0),
             ({"food_stacks": True, "jobs": []}, 0),
             ({"food_stacks": None, "jobs": []}, 0),
             ({"food_stacks": 2.5, "jobs": []}, 0),
             ({"food_stacks": -4, "jobs": []}, 0),
-            ({"food_stacks": 9}, 4),
+            ({"food_stacks": 9}, 9),
             ({"food_stacks": 9, "jobs": [
                 {"type": "PrepareMeal"},
-                {"type": "PrepareMeal"}]}, 2),
+                {"type": "PrepareMeal"}]}, 7),
             ({"food_stacks": 9, "jobs": [
-                {"type": "GatherPlants"}]}, 4),
-            ({"food_stacks": 9, "jobs": "not-a-list"}, 4),
+                {"type": "GatherPlants"}]}, 9),
+            ({"food_stacks": 9, "jobs": "not-a-list"}, 9),
+            ({"food_stacks": 9, "jobs": [],
+              "manager_orders": [
+                  {"job_type_name": "PrepareMeal",
+                   "amount_left": 3}]}, 6),
+            ({"food_stacks": 9, "jobs": [],
+              "manager_orders": [
+                  {"job_type_name": "MakeBarrel",
+                   "amount_left": 3}]}, 9),
+            # Meals do not count: food_stacks counts prepared
+            # meals, raw_food_stacks is the cookable number
+            # (live 2026-12-04: 6 meals + 1 raw reads as 7/1).
+            ({"food_stacks": 9, "raw_food_stacks": 1,
+              "jobs": []}, 1),
+            ({"food_stacks": 9, "raw_food_stacks": 0,
+              "jobs": []}, 0),
+            ({"raw_food_stacks": 5, "jobs": []}, 5),
+            # A malformed raw_food_stacks falls back to
+            # food_stacks, the old number (eat_now's rule).
+            ({"food_stacks": 9, "raw_food_stacks": "1",
+              "jobs": []}, 9),
         ]
         for summary, expected in cases:
             with self.subTest(summary=summary):
@@ -4789,11 +4857,10 @@ class DecideStressReliefTests(unittest.TestCase):
         state = self._relief_state(labors=["BREWER", "COOK"])
         _add_building(state, "Workshop", "Kitchen", bid=12)
         got = [d for d in self._relief(state)
-               if d.action == "queue_job"]
+               if d.action == "manager_order_create"]
         self.assertEqual(len(got), 1)
         self.assertEqual(got[0].kwargs,
-                         {"building_id": 12, "job": "cook",
-                          "count": 2})
+                         {"job_type": "PrepareMeal", "amount": 2})
         self.assertEqual(got[0].goal_key, "food:cook")
 
     def test_silent_when_needs_not_deep(self):
@@ -5557,10 +5624,9 @@ class DecideDeathDiagnosisTests(unittest.TestCase):
         cooks = [d for d in decisions
                  if d.goal_key == "food:cook:death"]
         self.assertEqual(len(cooks), 1)
-        self.assertEqual(cooks[0].action, "queue_job")
-        self.assertEqual(cooks[0].kwargs["job"], "cook")
-        self.assertEqual(cooks[0].kwargs["building_id"], 11)
-        self.assertEqual(cooks[0].kwargs["count"], 2)
+        self.assertEqual(cooks[0].action, "manager_order_create")
+        self.assertEqual(cooks[0].kwargs,
+                         {"job_type": "PrepareMeal", "amount": 2})
         self.assertEqual(cooks[0].priority, 1)
         self.assertIn("died of hunger", cooks[0].reason)
         self.assertFalse([d for d in decisions

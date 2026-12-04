@@ -1823,14 +1823,17 @@ def model_survival_families(decisions: Any) -> set[str]:
     """The need families the model's decisions address, by the
     ACTION (never the goal_key — the decider derives a digest
     goal_key when the model omits one, so a model brew carries
-    no "drink:brew" key to match on). queue_job brew/cook,
-    designate_gather (either need), a Still/Kitchen build, the
-    survival labor enables, and an eat-boundary suspend/resume
-    named as such. Anything else — a kitchen exclusion, a
-    production build, a bare suspend_job with no eat key —
-    addresses nothing: the fail-closed direction is to keep
-    counting the ignored need and let the ladder fire, not to
-    credit the model for an ambiguous step."""
+    no "drink:brew" key to match on). queue_job brew,
+    manager_order_create PrepareMeal, designate_gather (either
+    need), a Still/Kitchen build, the survival labor enables,
+    and an eat-boundary suspend/resume named as such. A
+    queue_job cook addresses nothing: a direct PrepareMeal job
+    produces nothing (live 2026-12-04). Anything else — a
+    kitchen exclusion, a production build, a bare suspend_job
+    with no eat key — addresses nothing: the fail-closed
+    direction is to keep counting the ignored need and let the
+    ladder fire, not to credit the model for an ambiguous step.
+    """
     families: set[str] = set()
     if not isinstance(decisions, (list, tuple)):
         return families
@@ -1840,7 +1843,16 @@ def model_survival_families(decisions: Any) -> set[str]:
             job = kwargs.get("job")
             if job == "brew":
                 families.add("drink")
-            elif job == "cook":
+            # queue_job cook is NOT credited: a direct PrepareMeal
+            # job runs its timer and vanishes producing nothing
+            # (live 2026-12-04), so a model cook that goes
+            # through queue_job has not addressed the food need —
+            # the ladder must still fire its own manager-order
+            # cook instead of standing down.
+        elif action == "manager_order_create":
+            # The cook route: a PrepareMeal manager order is the
+            # meal the fort needs (live 2026-12-04).
+            if kwargs.get("job_type") == "PrepareMeal":
                 families.add("food")
         elif action == "designate_gather":
             families.add("both")

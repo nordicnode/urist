@@ -924,9 +924,15 @@ event, five attention items, and planner §4d rules 1–8.
   charcoal `COAL:CHARCOAL`, ash `ASH`. The `fuel_units` /
   `fuel_by_kind` / `ash_units` / `anvil_units` headlines read
   them back (fuel 1, ash 1, anvil 1 after the run).
-- **Mining yields a boulder only 25% of the time** (DF wiki
-  Mining page; observed 28 limestone tiles → 2 boulders).
-  Dig ~4x the boulders needed when planning stone.
+- **Mining drop rates differ by what is mined** (DF wiki Mining
+  page; verified live on the region2 scratch fort, 2026-12-04):
+  plain stone 25% (26 boulders from 102 tiles mined), vein ore
+  ~33% (15 galena boulders from 49 vein tiles), small clusters
+  100% (18 mineral tiles → 18 rough gems / ore boulders). The
+  earlier 28-tile limestone observation (2 boulders) is
+  superseded by the controlled counts. Dig ~4x the boulders
+  needed when planning stone (exact for stone at 25%, a safe
+  margin for vein ore at 33%).
 - **Furnace subtype read-back** — buildings.lua reads the
   Furnace subtype via `df.furnace_type` (WoodFurnace / Smelter
   / GlassFurnace / Kiln / Magma* / Custom).

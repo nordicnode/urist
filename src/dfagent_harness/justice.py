@@ -75,8 +75,10 @@ repo, not assumed):
   ``needs``, ``skills``, ``labors``, ``pos``. It carries NO crime,
   conviction, imprisonment, or noble-position field. So who is a
   criminal, who is imprisoned, and who holds sheriff / hammerer /
-  captain of the guard is UNKNOWN to the harness unless the caller
-  supplies it. This module never guesses any of it.
+  captain of the guard is UNKNOWN from the units section alone —
+  it comes from the justice probe (``state["justice"]``) or from
+  a caller-supplied officials map. This module never guesses any
+  of it.
 * ``buildings.lua`` emits every building with ``type`` (a
   ``df.building_type`` name), ``type_id``, ``x1``/``y1``/``x2``/``y2``/
   ``z``, and a workshop ``subtype`` best-effort. ``Chain`` and
@@ -86,19 +88,54 @@ repo, not assumed):
   free/occupied state is ``None`` unless the caller passes it.
 * There is NO zones section in the observe state and buildings.lua
   carries no zone-kind field (the R2-11 hospital finding), so a
-  dungeon zone is NOT observable. ``assess_jail`` reports
-  ``dungeon_present: None`` unless the caller passes a ``zones``
+  dungeon zone is NOT observable. ``assess_jail`` / ``jail_inventory``
+  report ``dungeon_present: None`` unless the caller passes a ``zones``
   list with ``{"kind": "dungeon", "x1", "y1", "x2", "y2", "z"}``
-  records — the same pattern as the hospital module.
+  records — the same pattern as the hospital module — and the
+  "inside a dungeon" count stays "unknown" until the dungeon route
+  is proven live (DUNGEON_PROBE).
 * ``create_zone`` (``actions.py``) is the verified-live route for
   zones, but ``ZONE_KINDS`` does not contain ``"dungeon"`` yet, so
   the jail plan's zone step is UNVERIFIED until the coordinator
   adds it and proves it live.
-* There is NO structured justice data in the observe state: no
-  open-cases list, no convict list. Case records are supplied by
-  the caller (from the justice screen, or from a future Lua probe
-  — see INTEGRATION.md). This module classifies what it is given
-  and never invents a case.
+* Structured justice data arrives from ``lua/probe_justice.lua``
+  (the ``justice`` observe section, FAST): ``justice_active``,
+  ``crimes`` (``world.crimes.all``), ``incidents``
+  (``world.incidents.all``), ``punishments`` (``ui.punishments``),
+  ``officers`` (LAW_ENFORCEMENT / EXECUTIONS), and the fortress
+  guard (first squad in ``ui.squads.list``). Mandates arrive from
+  the EXISTING ``mandates.lua`` probe on the poller's slow cadence
+  (``state["mandates"]``). :func:`parse_justice_probe` validates
+  the probe output; :func:`detect_new_crimes` /
+  :func:`summarize_case` / :func:`punishment_readiness` /
+  :func:`jail_inventory` / :func:`mandate_watch` /
+  :func:`justice_event` are the design-doc (INTEGRATION-R2-16.md)
+  functions over it. The older :func:`classify_case` /
+  :func:`detect_crimes` path classifies caller-supplied case
+  records in the justice-screen shape (wiki crime names); it does
+  not read the probe.
+* The probe crime record (``lua/probe_justice.lua``): ``id`` (int),
+  ``mode`` (int, raw — see CRIME_MODE_NAMES), ``mode_name``
+  (the live-enum name when it resolves, informational only),
+  ``punishment`` (``{"hammerstrikes", "prison_time", "flags"}``),
+  ``criminal`` / ``accused`` / ``victim`` (unit ids),
+  ``criminal_hf`` / ``accused_hf`` / ``victim_hf``,
+  ``flags`` (``{"sentenced", "discovered", "needs_trial", ...}``),
+  ``incident_id``, ``event_year`` / ``event_time``,
+  ``discovered_year`` / ``discovered_time``, ``site``, ``entity``,
+  ``item_id``, ``witnesses`` (list of ``witness_reportst`` dicts),
+  ``agreement_id``, ``raw`` (the generic scalar dump).
+* The probe punishment record (``ui.punishments``): ``criminal``,
+  ``officer``, ``beating`` (bool), ``hammer_strikes``,
+  ``prison_counter``, ``time_to_assign``, ``chain`` (restraint
+  building id), ``victims`` (unit ids), ``raw``.
+* The probe incident record (``world.incidents.all``): ``id``,
+  ``type`` (int; 0 = Death, 1 = Crime), ``type_name``,
+  ``witnesses`` (unit ids), ``victim`` / ``criminal`` (unit ids),
+  ``crime_id`` (-1 when the incident is not a crime), ``site``,
+  ``entity``, ``event_year`` / ``event_time``, ``flags``,
+  ``death_cause``, ``conflict_level``, ``world_x`` / ``world_y`` /
+  ``world_z``, ``raw``.
 
 Input shapes (the observe state's own, plus the case record):
 
@@ -125,11 +162,13 @@ Input shapes (the observe state's own, plus the case record):
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any, Optional
 
 __all__ = [
     "CRIMES",
+    "CRIME_MODE_NAMES",
     "MANDATE_CRIMES",
     "PUNISH_SERIOUS",
     "PUNISH_CAPITAL",
@@ -137,17 +176,60 @@ __all__ = [
     "PRISON_MONTHS_SERIOUS",
     "PRISON_MONTHS_CAPITAL",
     "RESTRAINTS_PER_CITIZEN",
+    "MANDATE_EXPIRING_FRACTION",
     "classify_case",
     "detect_crimes",
+    "detect_new_crimes",
+    "summarize_case",
+    "crime_mode_name",
+    "crime_is_open",
     "punishment_options",
+    "punishment_readiness",
     "plan_punishment",
     "assess_jail",
+    "jail_inventory",
     "plan_jail",
     "staffing",
+    "mandate_watch",
+    "justice_event",
+    "occupied_from_punishments",
+    "parse_justice_probe",
     "justice_summary",
     "justice_snapshot_lines",
 ]
 
+
+#: Crime mode numbers, from the LIVE 0.47.05-r8 df.crime_type enum
+#: (probed by number -1..30 on the scratch fort, 2026-12-04): the
+#: enum has exactly these values. This is NOT the df-structures
+#: master list (19 values) — master disagrees with the live binary
+#: and must never be copied here. A fortress crime's mode number
+#: (murder, vandalism, mandate violation) is still UNMAPPED: the
+#: first live crime's raw mode is reported as a number, and an
+#: entry is added here only after a live crime dump shows what
+#: number the game actually issues for it. Unknown is None, never
+#: a guessed name.
+CRIME_MODE_NAMES: dict[int, str] = {
+    -1: "NONE",
+    0: "Bribery",
+    1: "BringIntoNetwork",
+    2: "Corruption",
+    3: "Embezzlement",
+}
+
+#: A mandate counts as expiring when this fraction (or less) of its
+#: timeout is left — the final stretch. The module's rule, stated
+#: in the output, not the game's: the game gives no warning of its
+#: own. ``timeout_counter`` counts once per 10 frames, so the
+#: ticks-left figure is (limit - counter) * 10.
+MANDATE_EXPIRING_FRACTION = 0.25
+
+#: Mandate modes, as the struct names them (df.mandate.xml). Only
+#: a STRING mode is ever named: an int mode is reported raw, never
+#: mapped — the int -> name mapping is struct-level, UNVERIFIED
+#: live (no live mandate has ever been read).
+MANDATE_MODE_NAMES: frozenset[str] = frozenset(
+    {"Export", "Make", "Guild"})
 
 #: Crime names on the wiki "Justice" page, in the page's order.
 CRIMES: tuple[str, ...] = (
@@ -341,6 +423,306 @@ def _validate_size(value: Any, what: str) -> int:
     return value
 
 
+def _opt_int(value: Any, what: str) -> Optional[int]:
+    """An int field that is not a bool, or None when absent."""
+    if value is None:
+        return None
+    if not _is_int(value):
+        raise ValueError(f"{what} must be an int, got {value!r}")
+    return value
+
+
+def _opt_bool(value: Any, what: str) -> Optional[bool]:
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ValueError(f"{what} must be a bool, got {value!r}")
+    return value
+
+
+def _opt_str(value: Any, what: str) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{what} must be a str, got {value!r}")
+    return value
+
+
+def _opt_flags(value: Any, what: str) -> Optional[dict[str, Any]]:
+    """A flags bitfield dump (dict of bit name -> bool), or None."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError(f"{what} must be a dict, got {value!r}")
+    out: dict[str, Any] = {}
+    for key, val in value.items():
+        if not isinstance(key, str):
+            raise ValueError(f"{what} keys must be strs, got {key!r}")
+        out[key] = bool(val) if isinstance(val, bool) else val
+    return out
+
+
+def _validate_crime(crime: Any) -> dict[str, Any]:
+    """One probe crime record, normalised. A crime without an int
+    id is malformed (the probe always emits one); every other
+    field degrades to None when absent, and raises when present
+    with the wrong type — a half-read crime is never presented
+    as whole."""
+    crime = _require_dict(crime, "crime")
+    crime_id = crime.get("id")
+    if crime_id is None:
+        raise ValueError("crime has no id")
+    if not _is_int(crime_id):
+        raise ValueError(f"crime id must be an int, got {crime_id!r}")
+    witnesses = crime.get("witnesses")
+    if witnesses is not None:
+        _require_list(witnesses, f"crime {crime_id} witnesses")
+        for w in witnesses:
+            _require_dict(w, f"crime {crime_id} witness")
+    punishment = crime.get("punishment")
+    if punishment is not None:
+        _require_dict(punishment, f"crime {crime_id} punishment")
+    raw = crime.get("raw")
+    if raw is not None:
+        _require_dict(raw, f"crime {crime_id} raw")
+    return {
+        "id": crime_id,
+        "mode": _opt_int(crime.get("mode"), f"crime {crime_id} mode"),
+        "mode_name": _opt_str(crime.get("mode_name"),
+                              f"crime {crime_id} mode_name"),
+        "punishment": punishment,
+        "criminal": _opt_int(crime.get("criminal"),
+                             f"crime {crime_id} criminal"),
+        "accused": _opt_int(crime.get("accused"),
+                            f"crime {crime_id} accused"),
+        "victim": _opt_int(crime.get("victim"),
+                           f"crime {crime_id} victim"),
+        "criminal_hf": _opt_int(crime.get("criminal_hf"),
+                                f"crime {crime_id} criminal_hf"),
+        "accused_hf": _opt_int(crime.get("accused_hf"),
+                               f"crime {crime_id} accused_hf"),
+        "victim_hf": _opt_int(crime.get("victim_hf"),
+                              f"crime {crime_id} victim_hf"),
+        "flags": _opt_flags(crime.get("flags"),
+                            f"crime {crime_id} flags"),
+        "incident_id": _opt_int(crime.get("incident_id"),
+                                f"crime {crime_id} incident_id"),
+        "event_year": _opt_int(crime.get("event_year"),
+                               f"crime {crime_id} event_year"),
+        "event_time": _opt_int(crime.get("event_time"),
+                               f"crime {crime_id} event_time"),
+        "discovered_year": _opt_int(crime.get("discovered_year"),
+                                    f"crime {crime_id} discovered_year"),
+        "discovered_time": _opt_int(crime.get("discovered_time"),
+                                    f"crime {crime_id} discovered_time"),
+        "site": _opt_int(crime.get("site"),
+                         f"crime {crime_id} site"),
+        "entity": _opt_int(crime.get("entity"),
+                           f"crime {crime_id} entity"),
+        "item_id": _opt_int(crime.get("item_id"),
+                            f"crime {crime_id} item_id"),
+        "witnesses": witnesses,
+        "agreement_id": _opt_int(crime.get("agreement_id"),
+                                  f"crime {crime_id} agreement_id"),
+        "raw": raw,
+    }
+
+
+def _validate_incident(incident: Any) -> dict[str, Any]:
+    incident = _require_dict(incident, "incident")
+    inc_id = incident.get("id")
+    if inc_id is None:
+        raise ValueError("incident has no id")
+    if not _is_int(inc_id):
+        raise ValueError(f"incident id must be an int, got {inc_id!r}")
+    witnesses = incident.get("witnesses")
+    if witnesses is not None:
+        _require_list(witnesses, f"incident {inc_id} witnesses")
+        for w in witnesses:
+            if not _is_int(w):
+                raise ValueError(
+                    f"incident {inc_id} witness ids must be ints, "
+                    f"got {w!r}")
+    raw = incident.get("raw")
+    if raw is not None:
+        _require_dict(raw, f"incident {inc_id} raw")
+    return {
+        "id": inc_id,
+        "type": _opt_int(incident.get("type"),
+                         f"incident {inc_id} type"),
+        "type_name": _opt_str(incident.get("type_name"),
+                              f"incident {inc_id} type_name"),
+        "witnesses": witnesses,
+        "last_witness_year": _opt_int(
+            incident.get("last_witness_year"),
+            f"incident {inc_id} last_witness_year"),
+        "last_witness_year_tick": _opt_int(
+            incident.get("last_witness_year_tick"),
+            f"incident {inc_id} last_witness_year_tick"),
+        "victim": _opt_int(incident.get("victim"),
+                           f"incident {inc_id} victim"),
+        "criminal": _opt_int(incident.get("criminal"),
+                             f"incident {inc_id} criminal"),
+        "victim_hf": _opt_int(incident.get("victim_hf"),
+                              f"incident {inc_id} victim_hf"),
+        "criminal_hf": _opt_int(incident.get("criminal_hf"),
+                                f"incident {inc_id} criminal_hf"),
+        "victim_race": _opt_int(incident.get("victim_race"),
+                                f"incident {inc_id} victim_race"),
+        "victim_caste": _opt_int(incident.get("victim_caste"),
+                                 f"incident {inc_id} victim_caste"),
+        "criminal_race": _opt_int(incident.get("criminal_race"),
+                                  f"incident {inc_id} criminal_race"),
+        "criminal_caste": _opt_int(incident.get("criminal_caste"),
+                                   f"incident {inc_id} criminal_caste"),
+        "crime_id": _opt_int(incident.get("crime_id"),
+                             f"incident {inc_id} crime_id"),
+        "site": _opt_int(incident.get("site"),
+                         f"incident {inc_id} site"),
+        "entity": _opt_int(incident.get("entity"),
+                           f"incident {inc_id} entity"),
+        "event_year": _opt_int(incident.get("event_year"),
+                               f"incident {inc_id} event_year"),
+        "event_time": _opt_int(incident.get("event_time"),
+                               f"incident {inc_id} event_time"),
+        "flags": _opt_flags(incident.get("flags"),
+                            f"incident {inc_id} flags"),
+        "death_cause": _opt_int(incident.get("death_cause"),
+                                f"incident {inc_id} death_cause"),
+        "conflict_level": _opt_int(incident.get("conflict_level"),
+                                   f"incident {inc_id} conflict_level"),
+        "world_x": _opt_int(incident.get("world_x"),
+                            f"incident {inc_id} world_x"),
+        "world_y": _opt_int(incident.get("world_y"),
+                            f"incident {inc_id} world_y"),
+        "world_z": _opt_int(incident.get("world_z"),
+                            f"incident {inc_id} world_z"),
+        "raw": raw,
+    }
+
+
+def _validate_punishment(punishment: Any) -> dict[str, Any]:
+    punishment = _require_dict(punishment, "punishment")
+    victims = punishment.get("victims")
+    if victims is not None:
+        _require_list(victims, "punishment victims")
+        for v in victims:
+            if not _is_int(v):
+                raise ValueError(
+                    f"punishment victim ids must be ints, got {v!r}")
+    raw = punishment.get("raw")
+    if raw is not None:
+        _require_dict(raw, "punishment raw")
+    return {
+        "criminal": _opt_int(punishment.get("criminal"),
+                             "punishment criminal"),
+        "officer": _opt_int(punishment.get("officer"),
+                            "punishment officer"),
+        "beating": _opt_bool(punishment.get("beating"),
+                             "punishment beating"),
+        "hammer_strikes": _opt_int(punishment.get("hammer_strikes"),
+                                   "punishment hammer_strikes"),
+        "prison_counter": _opt_int(punishment.get("prison_counter"),
+                                   "punishment prison_counter"),
+        "time_to_assign": _opt_int(punishment.get("time_to_assign"),
+                                   "punishment time_to_assign"),
+        "chain": _opt_int(punishment.get("chain"),
+                          "punishment chain"),
+        "victims": victims,
+        "raw": raw,
+    }
+
+
+def _validate_officers(officers: Any) -> dict[str, list[dict[str, Any]]]:
+    """The probe's officers map: responsibility -> assignment list.
+    Unknown responsibilities are kept (never dropped); a malformed
+    entry raises."""
+    if officers is None:
+        return {}
+    _require_dict(officers, "officers")
+    out: dict[str, list[dict[str, Any]]] = {}
+    for key, entries in officers.items():
+        if not isinstance(key, str):
+            raise ValueError(
+                f"officers keys must be strs, got {key!r}")
+        _require_list(entries, f"officers[{key}]")
+        clean: list[dict[str, Any]] = []
+        for entry in entries:
+            _require_dict(entry, f"officers[{key}] entry")
+            clean.append({
+                "id": _opt_int(entry.get("id"),
+                               f"officers[{key}] id"),
+                "position_id": _opt_int(entry.get("position_id"),
+                                        f"officers[{key}] position_id"),
+                "histfig_id": _opt_int(entry.get("histfig_id"),
+                                       f"officers[{key}] histfig_id"),
+                "unit_id": _opt_int(entry.get("unit_id"),
+                                    f"officers[{key}] unit_id"),
+                "name": _opt_str(entry.get("name"),
+                                 f"officers[{key}] name"),
+            })
+        out[key] = clean
+    return out
+
+
+def parse_justice_probe(raw: Any) -> dict[str, Any]:
+    """Parse the ``probe_justice.lua`` output into a normalised
+    ``justice`` section.
+
+    ``raw`` is the decoded JSON object the probe prints
+    (``{"ok": True, "section": "justice", "justice": {...}}``), a
+    JSON string holding one, or the nested observe-section value
+    (no ``ok`` key — treated as ok when the crimes list is
+    present, the parse_burrow_dump pattern). An empty crimes list
+    is valid (no crimes recorded); an empty punishments list is
+    valid (no active sentences). ``ok: False`` or any malformed
+    shape raises ValueError/TypeError loudly — a half-read justice
+    state is never presented as whole. (The malformed-input rule
+    applies to this Lua consumer too.)
+    """
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"justice probe is not valid JSON: "
+                             f"{exc}") from exc
+    if not isinstance(raw, dict):
+        raise TypeError("justice probe must be a JSON object, got "
+                        f"{type(raw).__name__}")
+    if "ok" in raw and not raw["ok"]:
+        raise ValueError("justice probe failed: "
+                         f"{raw.get('error', 'ok is not true')!r}")
+    section = raw.get("justice", raw)
+    if not isinstance(section, dict):
+        raise TypeError("justice probe section must be a dict, got "
+                        f"{type(section).__name__}")
+    crimes = section.get("crimes")
+    if crimes is None:
+        raise ValueError("justice probe section has no crimes list")
+    crimes = _require_list(crimes, "justice.crimes")
+    incidents = section.get("incidents")
+    if incidents is None:
+        raise ValueError("justice probe section has no incidents list")
+    incidents = _require_list(incidents, "justice.incidents")
+    punishments = section.get("punishments")
+    if punishments is None:
+        raise ValueError(
+            "justice probe section has no punishments list")
+    punishments = _require_list(punishments, "justice.punishments")
+    guard = section.get("guard")
+    if guard is not None:
+        _require_dict(guard, "justice.guard")
+    return {
+        "justice_active": _opt_bool(section.get("justice_active"),
+                                    "justice.justice_active"),
+        "crimes": [_validate_crime(c) for c in crimes],
+        "incidents": [_validate_incident(i) for i in incidents],
+        "punishments": [_validate_punishment(p) for p in punishments],
+        "officers": _validate_officers(section.get("officers")),
+        "guard": guard,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Crime detection / classification
 # ---------------------------------------------------------------------------
@@ -429,11 +811,12 @@ def detect_crimes(cases: list[dict[str, Any]],
     """Classify every supplied case and summarise the fort's justice
     load.
 
-    This is classification, not detection from the observe state:
-    the harness reads no crime data today, so there is nothing to
-    detect crimes *from*. Cases come from the caller (the justice
-    screen, or a future Lua probe). An empty case list means "no
-    cases supplied", never "no crimes happened".
+    This is classification, not detection from the probe: cases
+    come from the caller in the justice-screen shape (wiki crime
+    names). Detection from the game state is
+    :func:`detect_new_crimes` over the probe's crime records. An
+    empty case list means "no cases supplied", never "no crimes
+    happened".
     """
     _require_list(cases, "cases")
     _require_list(citizens, "citizens")
@@ -459,6 +842,201 @@ def detect_crimes(cases: list[dict[str, Any]],
         "suspects_not_in_fort": len(unknown_suspects),
         "unknown_crimes": len(unknown_crimes),
         "backlog": len(open_cases) + len(convicted),
+    }
+
+
+def crime_mode_name(mode: Any) -> Optional[str]:
+    """The name for a probe crime's raw mode number, or None.
+
+    Only the live r8 enum (CRIME_MODE_NAMES) is ever named. A
+    mode outside it — the fortress crimes' numbers, still
+    unmapped — stays None with the raw number reported alongside,
+    never a guessed name from the df-structures master list."""
+    if mode is None:
+        return None
+    if not _is_int(mode):
+        raise ValueError(f"crime mode must be an int, got {mode!r}")
+    return CRIME_MODE_NAMES.get(mode)
+
+
+def _crime_needs_trial(crime: dict[str, Any]) -> Optional[bool]:
+    """The crime's ``needs_trial`` flag: True when the player must
+    choose whom to convict, False when the struct says otherwise,
+    None when the flags are unknown. A case with needs_trial is a
+    decision owed to the PLAYER, never the model."""
+    flags = crime.get("flags")
+    if flags is None:
+        return None
+    if not isinstance(flags, dict):
+        raise ValueError(
+            f"crime {crime.get('id')} flags must be a dict, "
+            f"got {flags!r}")
+    value = flags.get("needs_trial")
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ValueError(
+            f"crime {crime.get('id')} needs_trial must be a bool, "
+            f"got {value!r}")
+    return value
+
+
+def crime_is_open(crime: dict[str, Any]) -> bool:
+    """True when the crime is not yet sentenced. A crime whose
+    flags are unknown counts as open — the harness must surface
+    it, not assume it closed."""
+    flags = crime.get("flags")
+    if flags is None:
+        return True
+    if not isinstance(flags, dict):
+        raise ValueError(
+            f"crime {crime.get('id')} flags must be a dict, "
+            f"got {flags!r}")
+    return flags.get("sentenced") is not True
+
+
+def detect_new_crimes(prev_crimes: Any,
+                      curr_crimes: Any) -> list[dict[str, Any]]:
+    """New crimes in ``curr_crimes`` that were not in
+    ``prev_crimes`` (probe crime records, by id). Edge-triggered:
+    a crime already present at the baseline fires nothing. Each
+    record carries the mode as a raw number + name only when the
+    live map knows it, criminal / accused / victim unit ids,
+    the ``needs_trial`` flag, the discovered date, and the witness
+    count. Unknown is None, never a guessed name or mode."""
+    prev_crimes = _require_list(prev_crimes, "prev_crimes")
+    curr_crimes = _require_list(curr_crimes, "curr_crimes")
+    prev_ids = set()
+    for crime in prev_crimes:
+        prev_ids.add(_validate_crime(crime)["id"])
+    new: list[dict[str, Any]] = []
+    for crime in curr_crimes:
+        crime = _validate_crime(crime)
+        if crime["id"] in prev_ids:
+            continue
+        witnesses = crime.get("witnesses") or []
+        new.append({
+            "id": crime["id"],
+            "mode": crime["mode"],
+            "mode_name": crime_mode_name(crime["mode"]),
+            "criminal": crime["criminal"],
+            "accused": crime["accused"],
+            "victim": crime["victim"],
+            "needs_trial": _crime_needs_trial(crime),
+            "open": crime_is_open(crime),
+            "discovered_year": crime["discovered_year"],
+            "discovered_time": crime["discovered_time"],
+            "event_year": crime["event_year"],
+            "event_time": crime["event_time"],
+            "incident_id": crime["incident_id"],
+            "witnesses": len(witnesses),
+            "item_id": crime["item_id"],
+        })
+    return new
+
+
+def _citizen_name(citizens: list[dict[str, Any]],
+                  unit_id: Optional[int]) -> Optional[str]:
+    """A citizen's name by unit id, or None when the unit is not
+    a citizen on the fort — a suspect the fort has never seen is
+    reported as such, never matched to the nearest name."""
+    if unit_id is None:
+        return None
+    for citizen in citizens:
+        if isinstance(citizen, dict) and citizen.get("id") == unit_id:
+            name = citizen.get("name")
+            return name if isinstance(name, str) else None
+    return None
+
+
+def summarize_case(crime: Any, incidents: Any,
+                   citizens: Any) -> dict[str, Any]:
+    """One case in plain words: what happened (mode), who is
+    accused, who was hurt, who reported it, whether it needs the
+    player's conviction, and what punishment the struct already
+    carries. Unknown is None, never a guessed name or mode.
+    ``crime`` is a probe crime record; ``incidents`` is the probe
+    incident list (the linked Crime incident, when one exists);
+    ``citizens`` is the citizens list for name resolution."""
+    crime = _validate_crime(crime)
+    incidents = _require_list(incidents, "incidents")
+    citizens = _require_list(citizens, "citizens")
+    for incident in incidents:
+        _require_dict(incident, "incident")
+    mode = crime["mode"]
+    mode_name = crime_mode_name(mode)
+    if mode_name is not None:
+        what = mode_name
+    elif mode is not None:
+        what = f"crime of unknown kind (mode {mode})"
+    else:
+        what = "crime of unknown kind (mode unknown)"
+    accused_id = crime["criminal"]
+    if accused_id is None:
+        accused_id = crime["accused"]
+    victim_id = crime["victim"]
+    witnesses = crime.get("witnesses") or []
+    witness_ids = [w.get("witness_id") for w in witnesses
+                   if isinstance(w, dict)
+                   and _is_int(w.get("witness_id"))]
+    linked: Optional[dict[str, Any]] = None
+    for incident in incidents:
+        if incident.get("id") == crime["incident_id"]:
+            linked = incident
+            break
+        if incident.get("crime_id") == crime["id"]:
+            linked = incident
+            break
+    if linked is not None:
+        for wid in linked.get("witnesses") or []:
+            if _is_int(wid) and wid not in witness_ids:
+                witness_ids.append(wid)
+    witness_names = [_citizen_name(citizens, wid)
+                     for wid in witness_ids]
+    punishment = crime.get("punishment")
+    sentence: Optional[dict[str, Any]] = None
+    if isinstance(punishment, dict):
+        sentence = {
+            "hammerstrikes": punishment.get("hammerstrikes"),
+            "prison_time": punishment.get("prison_time"),
+        }
+        flags = punishment.get("flags")
+        if isinstance(flags, dict):
+            sentence["flags"] = flags
+    accused_name = _citizen_name(citizens, accused_id)
+    victim_name = _citizen_name(citizens, victim_id)
+    summary = (
+        f"Case {crime['id']}: {what} — accused "
+        f"{accused_name or ('unit ' + str(accused_id) if accused_id is not None else 'unknown')}"
+        f", victim "
+        f"{victim_name or ('unit ' + str(victim_id) if victim_id is not None else 'unknown')}"
+        f", {len(witness_ids)} witness(es)"
+        + ("; needs the player's conviction"
+           if _crime_needs_trial(crime) else "")
+        + (f"; sentenced to {sentence['hammerstrikes']} hammerstrikes"
+           if sentence and sentence.get("hammerstrikes") else "")
+        + (f"; sentenced to {sentence['prison_time']} month(s) in prison"
+           if sentence and sentence.get("prison_time") else ""))
+    return {
+        "id": crime["id"],
+        "mode": mode,
+        "mode_name": mode_name,
+        "what": what,
+        "accused_id": accused_id,
+        "accused_name": accused_name,
+        "victim_id": victim_id,
+        "victim_name": victim_name,
+        "witness_ids": witness_ids,
+        "witness_names": witness_names,
+        "needs_trial": _crime_needs_trial(crime),
+        "open": crime_is_open(crime),
+        "punishment": sentence,
+        "incident_id": crime["incident_id"],
+        "linked_incident_type": linked.get("type")
+        if linked is not None else None,
+        "discovered_year": crime["discovered_year"],
+        "discovered_time": crime["discovered_time"],
+        "summary": summary,
     }
 
 
@@ -633,6 +1211,106 @@ def plan_punishment(case: dict[str, Any],
     return result
 
 
+def occupied_from_punishments(punishments: Any) -> dict[int, int]:
+    """Restraint occupancy derived from the ACTIVE sentences queue:
+    a punishment whose ``chain`` field names a restraint building
+    occupies it (the chain is assigned to that sentence — it is
+    not free for another). A restraint no punishment names is
+    free. This is a derivation from the probe, not a guess: the
+    harness cannot read who is chained any other way."""
+    occupied: dict[int, int] = {}
+    for punishment in punishments:
+        if not isinstance(punishment, dict):
+            continue
+        chain = punishment.get("chain")
+        criminal = punishment.get("criminal")
+        if _is_int(chain) and _is_int(criminal):
+            occupied[chain] = criminal
+    return occupied
+
+
+def punishment_readiness(punishments: Any,
+                         jail: Any = None) -> dict[str, Any]:
+    """Readiness of the ACTIVE sentences queue (``ui.punishments``).
+
+    For each active punishment: the officer, the sentence (beats /
+    hammerstrikes / prison counter), the restraint building id when
+    ``chain`` is set, and whether the sentence will DOWNGRADE
+    (no jail -> beating; hammering with no free chain -> beating —
+    hammering needs a CHAIN, a cage cannot be used, Bug:5172). A
+    downgrade is SURFACED, never silently accepted. ``jail`` is
+    the :func:`jail_inventory` / :func:`assess_jail` result, or
+    None when the jail state is unknown; an unknown jail never
+    silently downgrades anything, it reports the sentence as
+    conditional."""
+    punishments = _require_list(punishments, "punishments")
+    if jail is not None:
+        _require_dict(jail, "jail")
+    free = jail.get("free_restraints") if jail is not None else None
+    free_chains: Optional[int] = None
+    if jail is not None and isinstance(jail.get("cells"), list):
+        cells = jail["cells"]
+        if all(isinstance(c, dict)
+               and "occupied_by" in c for c in cells):
+            free_chains = sum(
+                1 for c in cells
+                if c.get("kind") == "chain"
+                and c.get("occupied_by") is None)
+    rows: list[dict[str, Any]] = []
+    downgrades = 0
+    for punishment in punishments:
+        punishment = _validate_punishment(punishment)
+        hammer = punishment["hammer_strikes"] or 0
+        prison = punishment["prison_counter"] or 0
+        beating = punishment["beating"] is True
+        if beating:
+            sentence = "beating"
+        elif hammer:
+            sentence = "hammering"
+        elif prison:
+            sentence = "imprisonment"
+        else:
+            sentence = "unknown"
+        downgrades_to: Optional[str] = None
+        missing: Optional[str] = None
+        reason: Optional[str] = None
+        if sentence == "imprisonment" and free is not None \
+                and free == 0:
+            downgrades_to = "beating"
+            missing = "jail cells"
+            reason = ("no free restraints: the guard downgrades "
+                      "imprisonment to a beating")
+        elif sentence == "hammering" and free_chains is not None \
+                and free_chains == 0:
+            downgrades_to = "beating"
+            missing = "a free chain"
+            reason = ("no free chain: the hammerer downgrades "
+                      "hammering to a beating (hammering needs a "
+                      "CHAIN; a cage cannot be used, Bug:5172)")
+        elif sentence in ("imprisonment", "hammering") \
+                and free is None:
+            reason = ("jail state unknown: the sentence cannot be "
+                      "carried out until a free restraint is known")
+        if downgrades_to is not None:
+            downgrades += 1
+        rows.append({
+            "criminal": punishment["criminal"],
+            "officer": punishment["officer"],
+            "sentence": sentence,
+            "beating": beating,
+            "hammer_strikes": punishment["hammer_strikes"],
+            "prison_counter": punishment["prison_counter"],
+            "time_to_assign": punishment["time_to_assign"],
+            "chain": punishment["chain"],
+            "victims": punishment["victims"],
+            "downgrades_to": downgrades_to,
+            "missing": missing,
+            "reason": reason,
+        })
+    return {"punishments": rows, "active": len(rows),
+            "downgrades": downgrades}
+
+
 # ---------------------------------------------------------------------------
 # Jail management
 # ---------------------------------------------------------------------------
@@ -772,6 +1450,38 @@ def assess_jail(buildings: list[dict[str, Any]],
         "free_restraints": free,
         "cells": cell_rows,
     }
+
+
+def jail_inventory(buildings: Any,
+                   zones: Any = None,
+                   *,
+                   citizens: Any = None,
+                   occupied: Any = None) -> dict[str, Any]:
+    """The jail inventory over the probe's buildings list (the
+    design-doc function): Chain / Cage counts, occupied vs free
+    restraints, how many sit inside a dungeon zone, and the
+    requested count (~population/10, labelled as the wiki rule,
+    not a game read-back).
+
+    The "inside a dungeon" count is "unknown", never guessed,
+    until the dungeon route is proven live (DUNGEON_PROBE): the
+    observe state carries no zone-kind field, so without a proven
+    dungeon the module cannot say which restraints the game
+    counts. ``zones`` is the caller-supplied zone list (same shape
+    as :func:`assess_jail`); a dungeon zone in it still leaves
+    ``inside_dungeon`` unknown — the count is a game count, and
+    only the probe can settle it."""
+    result = assess_jail(buildings, zones, citizens=citizens,
+                         occupied=occupied)
+    result["inside_dungeon"] = None
+    result["inside_dungeon_reason"] = (
+        "unknown until DUNGEON_PROBE: the game counts only "
+        "restraints inside a dungeon zone, and the harness has "
+        "not yet proven a dungeon it built is counted")
+    result["requested_rule"] = (
+        "approximately one tenth of the population (wiki rule, "
+        "not a game read-back: the requested number is UI state)")
+    return result
 
 
 def plan_jail(pos: tuple[int, int, int], width: int, height: int, *,
@@ -922,6 +1632,198 @@ def staffing(citizens: list[dict[str, Any]],
     }
 
 
+def _mandate_key(mandate: Any) -> str:
+    """A stable key for one mandate (the mandate event's dedup):
+    its id when it has one, else the whole record as JSON."""
+    if isinstance(mandate, dict):
+        mid = mandate.get("id")
+        if mid is not None:
+            return f"mandate:{mid}"
+    return "mandate:%s" % json.dumps(mandate, sort_keys=True,
+                                     default=str)
+
+
+def mandate_watch(mandates: Any, *,
+                  expiring_fraction: Any = MANDATE_EXPIRING_FRACTION
+                  ) -> list[dict[str, Any]]:
+    """Per-mandate watch over the mandates list (``state["mandates"]``,
+    the mandates.lua generic dumps): what is wanted, amount
+    remaining, time left from ``timeout_counter`` / ``timeout_limit``,
+    and the punishment the mandate carries.
+
+    The counter counts once per 10 frames, so ticks left is
+    (limit - counter) * 10 — the conversion is stated in the
+    output, not hidden. A mandate is ``expiring`` when the
+    fraction of its timeout left is at or below
+    ``expiring_fraction`` (default the final quarter — the
+    module's rule, stated in the output, not the game's: the game
+    gives no warning of its own). An expiring unfulfilled mandate
+    is a warning, never an auto-order: fulfilling it is the
+    model's call. A mandate with no timeout limit has unknown
+    time left, never a guessed deadline; a mode that is an int is
+    reported raw, never mapped to a name (UNVERIFIED live)."""
+    mandates = _require_list(mandates, "mandates")
+    if isinstance(expiring_fraction, bool) \
+            or not isinstance(expiring_fraction, (int, float)):
+        raise ValueError(
+            "expiring_fraction must be a number, got "
+            f"{expiring_fraction!r}")
+    if not 0 < expiring_fraction < 1:
+        raise ValueError(
+            "expiring_fraction must be between 0 and 1, got "
+            f"{expiring_fraction!r}")
+    out: list[dict[str, Any]] = []
+    for mandate in mandates:
+        mandate = _require_dict(mandate, "mandate")
+        mode = mandate.get("mode")
+        if isinstance(mode, str) and mode in MANDATE_MODE_NAMES:
+            mode_name: Optional[str] = mode
+        elif isinstance(mode, str):
+            mode_name = mode
+        else:
+            mode_name = None
+        amount_total = _opt_int(mandate.get("amount_total"),
+                                "mandate amount_total")
+        amount_remaining = _opt_int(mandate.get("amount_remaining"),
+                                    "mandate amount_remaining")
+        timeout_counter = _opt_int(mandate.get("timeout_counter"),
+                                   "mandate timeout_counter")
+        timeout_limit = _opt_int(mandate.get("timeout_limit"),
+                                 "mandate timeout_limit")
+        fraction_left: Optional[float] = None
+        ticks_left: Optional[int] = None
+        if timeout_counter is not None and timeout_limit is not None \
+                and timeout_limit > 0:
+            fraction_left = max(
+                0.0, (timeout_limit - timeout_counter) / timeout_limit)
+            ticks_left = max(0, (timeout_limit - timeout_counter) * 10)
+        expiring = fraction_left is not None \
+            and fraction_left <= expiring_fraction
+        item_type = mandate.get("item_type")
+        item_subtype = mandate.get("item_subtype")
+        if isinstance(item_type, str) and item_type:
+            item = item_type
+            if isinstance(item_subtype, str) and item_subtype:
+                item += f" ({item_subtype})"
+        else:
+            item = None
+        punishment = mandate.get("punishment")
+        sentence: Optional[dict[str, Any]] = None
+        if isinstance(punishment, dict):
+            sentence = {
+                "hammerstrikes": punishment.get("hammerstrikes"),
+                "prison_time": punishment.get("prison_time"),
+            }
+        out.append({
+            "key": _mandate_key(mandate),
+            "id": mandate.get("id"),
+            "mode": mode,
+            "mode_name": mode_name,
+            "item": item,
+            "item_type": item_type
+            if isinstance(item_type, str) else None,
+            "item_subtype": item_subtype
+            if isinstance(item_subtype, str) else None,
+            "mat_type": mandate.get("mat_type"),
+            "mat_index": mandate.get("mat_index"),
+            "amount_total": amount_total,
+            "amount_remaining": amount_remaining,
+            "timeout_counter": timeout_counter,
+            "timeout_limit": timeout_limit,
+            "fraction_left": fraction_left,
+            "ticks_left": ticks_left,
+            "ticks_left_rule": ("timeout counts once per 10 frames; "
+                                "ticks left = (limit - counter) * 10")
+            if ticks_left is not None else None,
+            "expiring": expiring,
+            "punishment": sentence,
+        })
+    return out
+
+
+def justice_event(prev_state: Any, curr_state: Any, *,
+                  tick: Any = None) -> list[dict[str, Any]]:
+    """Justice event records for a state transition, else [].
+
+    ``prev_state`` / ``curr_state`` are observe states
+    (``state["justice"]`` for crimes/punishments,
+    ``state["mandates"]`` for mandates). A ``{"kind": "crime"}``
+    record fires on a new crime, a ``{"kind": "punishment"}``
+    record on a new active punishment, and a
+    ``{"kind": "mandate_expiring"}`` record when a mandate crosses
+    into its final stretch (expiring now, not expiring before).
+    Edge-triggered: a persisting crime / punishment / expiring
+    mandate does not re-fire. A crime already present at the
+    baseline fires nothing. Malformed justice sections degrade
+    to no events (the detector must never die on a bad section);
+    a malformed mandates list degrades the same way."""
+    if tick is not None and not _is_int(tick):
+        raise ValueError(f"tick must be an int, got {tick!r}")
+    events: list[dict[str, Any]] = []
+    prev_state = prev_state if isinstance(prev_state, dict) else {}
+    curr_state = curr_state if isinstance(curr_state, dict) else {}
+
+    def _crimes(state: dict[str, Any]) -> list[dict[str, Any]]:
+        section = state.get("justice")
+        if not isinstance(section, dict):
+            return []
+        try:
+            return parse_justice_probe(section)["crimes"]
+        except (ValueError, TypeError):
+            return []
+
+    def _punishments(state: dict[str, Any]) -> list[dict[str, Any]]:
+        section = state.get("justice")
+        if not isinstance(section, dict):
+            return []
+        try:
+            return parse_justice_probe(section)["punishments"]
+        except (ValueError, TypeError):
+            return []
+
+    for new in detect_new_crimes(_crimes(prev_state),
+                                 _crimes(curr_state)):
+        record: dict[str, Any] = {"kind": "crime"}
+        record.update(new)
+        if tick is not None:
+            record["tick"] = tick
+        events.append(record)
+    prev_pun = {(p.get("criminal"), p.get("officer"),
+                 p.get("hammer_strikes"), p.get("prison_counter"))
+                for p in _punishments(prev_state)}
+    for punishment in _punishments(curr_state):
+        key = (punishment.get("criminal"), punishment.get("officer"),
+               punishment.get("hammer_strikes"),
+               punishment.get("prison_counter"))
+        if key in prev_pun:
+            continue
+        record = {"kind": "punishment"}
+        record.update(punishment)
+        if tick is not None:
+            record["tick"] = tick
+        events.append(record)
+    try:
+        prev_mandates = mandate_watch(prev_state.get("mandates") or [])
+    except (ValueError, TypeError):
+        prev_mandates = []
+    try:
+        curr_mandates = mandate_watch(curr_state.get("mandates") or [])
+    except (ValueError, TypeError):
+        curr_mandates = []
+    prev_expiring = {m["key"] for m in prev_mandates if m["expiring"]}
+    for mandate in curr_mandates:
+        if not mandate["expiring"]:
+            continue
+        if mandate["key"] in prev_expiring:
+            continue
+        record = {"kind": "mandate_expiring"}
+        record.update(mandate)
+        if tick is not None:
+            record["tick"] = tick
+        events.append(record)
+    return events
+
+
 # ---------------------------------------------------------------------------
 # Reporting
 # ---------------------------------------------------------------------------
@@ -967,41 +1869,104 @@ def justice_summary(state: dict[str, Any],
     }
 
 
-def justice_snapshot_lines(state: dict[str, Any],
-                           cases: list[dict[str, Any]],
-                           *,
-                           zones: Optional[list[dict[str, Any]]] = None,
-                           officials: Optional[dict[int, str]] = None,
-                           occupied: Optional[dict[int, int]] = None,
-                           max_lines: int = 3) -> list[str]:
+def justice_snapshot_lines(state: Any, *, limit: int = 3,
+                           ) -> list[str]:
     """Snapshot lines for the model: exceptions only, capped.
 
-    Zero lines when there is nothing pending: no open cases, no
-    jail shortfall, and a sheriff or captain known. The line count
-    is capped at ``max_lines`` (default 3) so justice never floods
-    the snapshot.
-    """
-    if not _is_int(max_lines) or max_lines < 1:
-        raise ValueError(f"max_lines must be a positive int, got {max_lines!r}")
-    summary = justice_summary(state, cases, zones=zones,
-                              officials=officials, occupied=occupied)
+    ``state`` is the observe state (``justice`` section,
+    ``units.citizens``, ``buildings.list``, ``mandates``). One line
+    per open case / active punishment / expiring mandate, plus a
+    jail-shortfall line and a no-sheriff line when they apply —
+    capped at ``limit`` (default 3) so justice never floods the
+    snapshot. Zero lines when there is no open case, no active
+    punishment, no expiring mandate, no jail shortfall, and a
+    sheriff or captain known. A missing or malformed justice
+    section degrades to no lines, never a crash; a malformed
+    mandates list degrades the same way."""
+    state = _require_dict(state, "state")
+    if not _is_int(limit) or limit < 1:
+        raise ValueError(f"limit must be a positive int, got {limit!r}")
+    try:
+        section = parse_justice_probe(state.get("justice") or {})
+    except (ValueError, TypeError):
+        section = {"justice_active": None, "crimes": [],
+                   "incidents": [], "punishments": [], "officers": {},
+                   "guard": None}
+    citizens = []
+    buildings = []
+    try:
+        citizens = _citizens(state)
+    except (ValueError, TypeError):
+        citizens = []
+    try:
+        buildings = _buildings(state)
+    except (ValueError, TypeError):
+        buildings = []
     lines: list[str] = []
-    detected = summary["cases"]
-    if detected["open"]:
+    open_crimes = [c for c in section["crimes"] if crime_is_open(c)]
+    for crime in open_crimes:
+        if len(lines) >= limit:
+            break
+        case = summarize_case(crime, section["incidents"], citizens)
+        lines.append(f"Justice: {case['summary']}")
+    readiness = punishment_readiness(
+        section["punishments"],
+        jail_inventory(buildings, citizens=citizens,
+                       occupied=occupied_from_punishments(
+                           section["punishments"]))
+        if buildings or citizens else None)
+    for row in readiness["punishments"]:
+        if len(lines) >= limit:
+            break
+        if row["downgrades_to"] is not None:
+            lines.append(
+                f"Justice: punishment for unit {row['criminal']} "
+                f"({row['sentence']}) downgrades to a beating — "
+                f"{row['reason']}")
+        elif row["reason"] is not None:
+            lines.append(
+                f"Justice: punishment for unit {row['criminal']} "
+                f"({row['sentence']}) — {row['reason']}")
+        else:
+            lines.append(
+                f"Justice: active punishment for unit "
+                f"{row['criminal']} ({row['sentence']})")
+    try:
+        watched = mandate_watch(state.get("mandates") or [])
+    except (ValueError, TypeError):
+        watched = []
+    for mandate in watched:
+        if len(lines) >= limit:
+            break
+        if not mandate["expiring"]:
+            continue
+        remaining = mandate["amount_remaining"]
+        total = mandate["amount_total"]
+        amount = (f"{remaining} of {total} left"
+                  if remaining is not None and total is not None
+                  else "amount unknown")
+        ticks = mandate["ticks_left"]
+        when = (f"{ticks} ticks left"
+                if ticks is not None else "time left unknown")
         lines.append(
-            f"Justice: {detected['open']} open case(s)"
-            + (f", {detected['awaiting_conviction']} awaiting conviction"
-               if detected["awaiting_conviction"] else "")
-            + (f", {detected['suspects_not_in_fort']} suspect(s) not in fort"
-               if detected["suspects_not_in_fort"] else ""))
-    jail = summary["jail"]
-    if jail["missing"]:
-        lines.append(
-            f"Justice: jail short {jail['missing']} restraint(s) "
-            f"({jail['restraints']} of {jail['requested']} requested)")
-    staff = summary["staffing"]
-    if detected["backlog"] and not staff["sheriff_filled"]:
-        lines.append(
-            "Justice: cases open but no sheriff or captain of the "
-            "guard is known to carry them out")
-    return lines[:max_lines]
+            f"Justice: mandate expiring ({mandate['item'] or 'unknown item'}, "
+            f"{amount}, {when})")
+    jail = jail_inventory(buildings, citizens=citizens)
+    # The shortfall line only applies while justice is active
+    # (a sheriff appointed): on a quiet fort with no sheriff it
+    # would otherwise sit in every snapshot forever, which is
+    # not an exception. Matches attention rule 5 and planner
+    # rule 5, which gate the same way.
+    if jail["missing"] and section["justice_active"]:
+        if len(lines) < limit:
+            lines.append(
+                f"Justice: jail short {jail['missing']} restraint(s) "
+                f"({jail['restraints']} of {jail['requested']} requested)")
+    officers = section["officers"]
+    sheriff_filled = bool((officers.get("LAW_ENFORCEMENT") or []))
+    if (open_crimes or watched) and not sheriff_filled:
+        if len(lines) < limit:
+            lines.append(
+                "Justice: cases open but no sheriff or captain of "
+                "the guard is appointed to carry them out")
+    return lines[:limit]

@@ -626,6 +626,175 @@ attention item.
   The alert survives save/load with its burrows and with
   `civ_alert_idx` intact.
 
+## 8. Justice — observe + surface, never judge
+
+### What the harness reads — VERIFIED (live, scratch fort, 2026-12-04)
+- `lua/probe_justice.lua` (`justice` observe section, FAST):
+  `df.global.ui.justice_active` reads `false` on a fort with no
+  sheriff; `world.crimes` is a `crime_handlerst` whose list is
+  `.all` (length 0 on the clean base — `.order_load` does NOT
+  exist in r8, whatever df-structures master says);
+  `world.incidents.all` reads (length 0 at load, 1 after a death);
+  `ui.punishments` reads (length 0). `world.mandates` is a PLAIN
+  vector in r8 — `.all` throws — so the existing `mandates.lua`
+  direct iteration is correct and must NOT be "fixed" to `.all`.
+- Officers: LAW_ENFORCEMENT = 1, EXECUTIONS = 13 (live numerics);
+  SHERIFF position id 6, CAPTAIN_OF_THE_GUARD id 7, HAMMERER id
+  20; `assignments_by_type` for both responsibilities is empty
+  (VACANT). `ui.squads.list` is empty — no fortress guard squad
+  exists yet.
+- The incident read-back works on a real Death incident: victim
+  unit 5529 (CRUNDLE, dead, `death_cause` 9, `event_time`
+  153038), `type` 0 (Death), `crime_id` -1, `criminal` -1. A Crime
+  incident (type 1) with a linked `crime_id` is the shape a
+  witnessed crime will take — not yet observed.
+- The live `df.crime_type` enum has exactly 4 values (NONE=-1,
+  Bribery=0, BringIntoNetwork=1, Corruption=2, Embezzlement=3).
+  The wiki's 19-value list is NOT what r8 exposes. Any mode-name
+  table is built live, from a real crime — never copied from
+  df-structures master.
+- Announcements: CRIME_WITNESS_HANDOFF=330,
+  CRIME_WITNESS_STOLEN=331, CRIME_WITNESS_ITEM_MOVED=332,
+  CRIME_WITNESS_ITEM_MISSING=333; CITIZEN_TANTRUM=181,
+  POSSESSED_TANTRUM=283; NEW_MANDATE=273, MANDATE_ENDS=261,
+  NEW_WORK_MANDATE=279. There is NO generic CRIME announcement
+  type — the `crimes.all` / `incidents.all` diff is the reliable
+  signal, and the witness types are the early warning for theft
+  only.
+- Jobs: BeatCriminal=27, GuardTaxCollector=30, MakeCage=120,
+  MakeChain=121, ChainAnimal=156, InterrogateSubject=242. There
+  is NO Jail / Punish / EscortPrisoner / ServeSentence job type
+  in 0..300 — imprisonment is not a job the harness can queue.
+- Buildings: Chain=27, Cage=28, Civzone=30. `zone_flags` on a
+  freshly constructed Civzone has exactly the 11 known kind bits
+  + active — no dungeon bit. `df.civzone_type` by number resolves
+  Home=0 through ForgingWorkshop=68 and nothing beyond; `Dungeon`
+  does not resolve by name. The type field takes an integer, so
+  the raw-96 route is writable — whether the game honours it is
+  UNVERIFIED.
+- `df.new` cannot construct `crime`, `punishment`,
+  `punishmentst`, `mandate`, `incident`, `witness_reportst`
+  ("invalid option") — crimes and mandates only ever arrive from
+  the game, and the module's tests use hand-built dicts in the
+  observed shapes.
+- DFHack vectors throw on out-of-bounds `[0]` instead of
+  returning nil — guard with the length first. `#vec` does NOT
+  work on these userdata vectors — count with `ipairs`.
+
+### What the harness does with it — VERIFIED (offline) + live probe
+- `src/dfagent_harness/justice.py` (pure logic, zero harness
+  imports): `parse_justice_probe`, `detect_new_crimes`,
+  `summarize_case`, `punishment_readiness`, `jail_inventory`,
+  `mandate_watch`, `justice_event`, `justice_snapshot_lines`
+  (capped 3, exceptions only), plus the older caller-supplied
+  case-record path (`classify_case`, `detect_crimes`,
+  `punishment_options`, `plan_punishment`, `assess_jail`,
+  `plan_jail`, `staffing`, `justice_summary`). Unknown is `None`,
+  never a guessed name or mode.
+- Events (`crime` / `punishment` / `mandate_expiring`, warning,
+  edge-triggered) and attention items (`crime` P1,
+  `punishment_downgrade` P1, `mandate_expiring` P2, `no_sheriff`
+  P3, `jail_short` P2) with their briefings; the planner's rules
+  1–6 surface the gap as log decisions and emit NO build step
+  until the probes land. A case with `needs_trial` is a decision
+  owed to the PLAYER, never the model.
+- Punishment downgrades: no jail -> beating; hammering with no
+  free chain -> beating (hammering needs a CHAIN, a cage cannot
+  be used, Bug:5172). Beatings can kill (head strikes, Bug:2907)
+  — a metal helm on the criminal helps. Restraint occupancy is
+  derived from active punishments' `chain` fields (a chain
+  assigned to a sentence is not free); the harness cannot read
+  who is chained any other way.
+- The requested restraint count (~population/10) is the wiki's
+  rule, labelled as such — the game's exact number is UI state
+  the harness does not read.
+
+### What is still UNVERIFIED (open probes)
+- **CRIME_READBACK_SPEC**: the first live `crime` struct dump
+  (mode raw number mapped to a name, `punishment` compound,
+  `witnesses` vector, `flags` bits) and the first live
+  `punishment` (`lawactionst`) dump. Needs a real crime + a real
+  sentence on a scratch fort with a sheriff appointed (UI) and a
+  jail built. Two forced breakdowns (~17 min unpaused) produced
+  tantrums + insanity and 0 crimes — stress is a poor forcing
+  tool; most plausible is a UI-appointed sheriff + a witnessed
+  vandalism, or a scenario fort with a mandate-issuing noble.
+- **MANDATE_READBACK_SPEC**: the first live `mandate` struct
+  dump. Needs a mandate-issuing noble (mayor at 50 population,
+  or a baron) — a long chain on a scratch fort.
+- **DUNGEON_PROBE** (part-proven 2026-12-04): the raw-96
+  `type` write works — `built.type = 96` succeeds and reads
+  back 96 on a constructed Civzone, `df.civzone_type[96]` is
+  nil (no name), no `zone_flags` bit flips, and the zone
+  survives quicksave + full DF restart + load-save with
+  `type: 96` intact (zone #9, (90–92, 90–92, 175), then
+  deconstructed and re-quicksaved). What is STILL open is
+  whether the game honours it as a dungeon — verified by the
+  Fortress guard tab's restraint count or by a guard jailing
+  a criminal there, which needs a real crime. Until that
+  lands, `create_zone` gains no `dungeon` kind and the
+  planner cannot designate a dungeon. (The name route is
+  dead: `df.civzone_type.Dungeon` does not resolve in r8, so
+  assigning it fails "integer expected".)
+- **RESTRAINT_PROBE** (Chain proven 2026-12-04, Cage open):
+  `build_furniture` with kind `Chain` works through the
+  furniture route — Chain #10 built at (95, 104, 175) from a
+  stock chain item (4 in stock on the clean base), the
+  Construct job cleared, and the buildings section reads it
+  back (`type` Chain, `type_id` 27, `contained_items` 1,
+  `jobs` 0); `jail_inventory` counts it (restraints 1,
+  requested 1, missing 0). `Chain`/`Cage` are now in
+  `FURNITURE_ITEMS` and the catalog names Chain. Cage is
+  still live-UNPROVEN: the clean base has 0 cage items and
+  no forge / metal bars to MakeCage with, so no Cage build
+  has been run. Note for the planner: the Chain *route* is
+  proven, but the planner still emits log-only decisions —
+  the game counts only restraints inside a dungeon, and the
+  dungeon is not yet proven to count, so a Chain in an
+  unverified spot may not prevent a downgrade.
+- **SHERIFF_APPOINT_PROBE** (read-only half done 2026-12-04,
+  write NOT attempted): the fort's site-government entity is
+  id 601 "Engigast" (type 1) — proven by the expedition
+  leader's position link pointing at entity 601, assignment 8
+  (entity 68 is a second site-government entity with the same
+  13 position codes; it is NOT the fort's — do not write to
+  it). SHERIFF is position id 6, number 1, vacant (no
+  assignment with position_id 6); next_assignment_id is 12.
+  Assignment struct fields in r8: flags, histfig, histfig2,
+  id, position_id, squad_id, unk_1..unk_6 — there is NO
+  `position_vector_idx` field on the assignment. Live
+  assignments have histfig == histfig2 (except -1
+  placeholders); the expedition-leader assignment (id 8) has
+  histfig -1/-1, so the holder is recorded ONLY via the
+  histfig's entity link. That link is a
+  `histfig_entity_link_positionst` (type 10) on the histfig:
+  {entity_id, assignment_id, link_strength=100, start_year}.
+  `dfhack.units.getNoblePositions(unit)` returns structs with
+  `assignment` / `entity` / `position` pointer fields (not
+  ids); it finds the leader's 1 position and none for the
+  other 6 citizens. `df.new` CANNOT construct
+  `entity_position_assignmentst` or
+  `histfig_entity_link_positionst` ("invalid option") — the
+  write must go through vector `:insert` with a table, or
+  another route, still unproven. The write probe (insert the
+  assignment + the histfig link, read back via
+  `getNoblePositions` / `probe_nobles.lua`, watch
+  `justice_active` flip) is the next step. Until it lands,
+  appointment is UI-only, and the harness NEVER appoints a
+  sheriff speculatively: appointing one activates
+  punishments, and an unprepared fort (no jail) turns every
+  sentence into a beating.
+- **GUARD_SQUAD_PROBE**: whether appointing a captain of the
+  guard creates the fortress guard squad, and how the squad
+  reads back (first squad in `ui.squads.list`).
+- **PUNISHMENT_FLOW_PROBE**: a sentenced dwarf actually dragged
+  to a chain / beaten / hammered, with the `ui.punishments`
+  entry clearing and the downgrade rules observed.
+- **INTERROGATION_PROBE**: a case with `needs_trial`,
+  interrogation via the justice screen, and the report /
+  Intelligence tab result — read-back only; the harness never
+  initiates it.
+
 ## Build order
 
 1. **Framework generalization (§0)** — the foundation. Verify with

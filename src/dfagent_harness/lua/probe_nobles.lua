@@ -3,16 +3,21 @@
 -- unit is still a citizen) the unit id + name. Responsibilities:
 -- MANAGE_PRODUCTION (manager), ACCOUNTING (bookkeeper), TRADE
 -- (broker), MEET_WORKERS (expedition leader), MILITARY_GOALS
--- (militia commander). Verified live 2026-11-26: the UI appointment
--- writes assignments_by_type (manager: {id:6, position_id:10,
--- histfig:38919}); a hand-written assignment with a guessed id does
--- NOT register (nobles screen stays VACANT) — appointment is UI-only.
+-- (militia commander). LAW_ENFORCEMENT (sheriff / captain of the
+-- guard, responsibility 1) and EXECUTIONS (hammerer, 13) are the
+-- justice officers (R2-16, live numerics verified 2026-12-04);
+-- probe_justice.lua reports the same two. Verified live 2026-11-26:
+-- the UI appointment writes assignments_by_type (manager: {id:6,
+-- position_id:10, histfig:38919}); a hand-written assignment with a
+-- guessed id does NOT register (nobles screen stays VACANT) —
+-- appointment is UI-only.
 -- Prints one JSON object.
 local ok, err = pcall(function()
   local ent = df.global.ui.main.fortress_entity
   local out = {}
   local names = {'MANAGE_PRODUCTION', 'ACCOUNTING', 'TRADE',
-    'MEET_WORKERS', 'MILITARY_GOALS', 'MILITARY_STRATEGY'}
+    'MEET_WORKERS', 'MILITARY_GOALS', 'MILITARY_STRATEGY',
+    'LAW_ENFORCEMENT', 'EXECUTIONS'}
   for _, key in ipairs(names) do
     local resp = df.entity_position_responsibility[key]
     local list = {}

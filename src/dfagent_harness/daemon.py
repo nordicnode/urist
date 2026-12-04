@@ -3521,6 +3521,24 @@ class Daemon:
             self._moods_cache = None
             self.journal.log_event(
                 "mood_probe_error", f"mood probe raised: {exc}")
+        # R2-16: mandates ride the planner tick state from the
+        # poller's latest slow-cadence read (the tick's own
+        # collect has no mandates section — collect_mandates runs
+        # on the poller). Without this the justice attention item
+        # and planner rule for an expiring mandate would never
+        # fire on a tick: they read state["mandates"]. Best-effort:
+        # a missing/stale poller read leaves the tick without
+        # mandates, never a dead tick — the poller's own mandate
+        # event still fires.
+        try:
+            _last = self.poller.last_state \
+                if self.poller is not None else None
+            _mandates = _last.get("mandates") \
+                if isinstance(_last, dict) else None
+            if isinstance(_mandates, list):
+                state["mandates"] = _mandates
+        except Exception:  # noqa: BLE001 - best-effort attach
+            pass
         # Milestone 5: the per-tick assembled snapshot (design §6)
         # — built from this tick's full paused collect, diffed
         # against the Store, trends + unit history sampled once per

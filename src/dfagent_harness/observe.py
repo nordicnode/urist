@@ -19,6 +19,8 @@ Sections (``--section`` filter values; ``all`` is the default):
 ``reports``, ``map``, ``designations``. ``stocks`` and ``items`` come
 from one Lua call (``stocks.lua`` returns both). ``designations`` does
 a full map-block scan (~4 s) and is only collected when requested.
+``justice`` (R2-16) is a fast section: three small vectors (crimes,
+incidents, punishments) + officers + guard, from probe_justice.lua.
 ``water`` is the bounded fort-bbox water scan (R2-14, flood wiring):
 it runs the embedded ``FORT_WATER_SCAN_LUA`` probe over a caller
 supplied bbox and is only collected when requested WITH that bbox —
@@ -66,6 +68,10 @@ SECTIONS = (
     "wealth",
     "caravans",
     "burrows",
+    # R2-16 (justice): three small vectors (crimes, incidents,
+    # punishments) + officers + guard — fast. Mandates stay on the
+    # poller's slow cadence (collect_mandates), not here.
+    "justice",
     # R2-14 (flood wiring): the bounded fort-bbox water scan. An
     # embedded probe (flood.FORT_WATER_SCAN_LUA), not a file-backed
     # section — run it and parse it in run_fort_water_scan, like
@@ -99,6 +105,7 @@ _SECTION_LUA: dict[str, str] = {
     "designations": "designations.lua",
     "wealth": "wealth.lua",
     "burrows": "probe_burrows.lua",
+    "justice": "probe_justice.lua",
 }
 
 #: Which top-level keys each Lua file's JSON provides.
@@ -115,6 +122,7 @@ _LUA_PROVIDES: dict[str, tuple[str, ...]] = {
     "designations.lua": ("designations",),
     "wealth.lua": ("wealth",),
     "probe_burrows.lua": ("burrows",),
+    "probe_justice.lua": ("justice",),
 }
 
 _LUA_DIR = Path(__file__).resolve().parent / "lua"

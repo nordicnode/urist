@@ -572,6 +572,15 @@ FURNITURE_ITEMS: dict[str, str] = {
     "ArmorStand": "ARMORSTAND", "WeaponRack": "WEAPONRACK",
     "Statue": "STATUE", "Floodgate": "FLOODGATE", "Hatch": "HATCH",
     "Grate": "GRATE", "Slab": "SLAB",
+    # R2-16 RESTRAINT_PROBE: a Chain/Cage building is placed the
+    # same way (constructBuilding + Construct job consuming the
+    # matching item). Proven live 2026-12-04 on the scratch fort:
+    # Chain #10 built at (95, 104, 175) from a stock chain item
+    # via build_furniture, construction job cleared, buildings
+    # section reads it back (type_id 27). Cage is listed for the
+    # same route but is live-UNPROVEN: the clean base has no cage
+    # item, so no Cage build has been run.
+    "Chain": "CHAIN", "Cage": "CAGE",
 }
 
 #: Noble responsibility -> raw position id (probed live 2026-11-26

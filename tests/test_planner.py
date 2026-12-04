@@ -1245,18 +1245,29 @@ class DecideFarmTests(unittest.TestCase):
         self.assertFalse(any(d.action == "set_farm_crop"
                              for d in decisions))
 
-    def test_fallow_surface_plot_plants_most_seeded_brewable(self):
+    def test_fallow_surface_plot_plants_plan_crop_not_most_seeds(
+            self):
+        # planner-farm-rule-alignment (2026-12-04): the crop
+        # comes from the season plan, never from a seed-count
+        # ranking here — the old most-seeds pick (BILBERRY, 8
+        # seeds) disagreed with the farm task, which plants the
+        # plan's crop (RASPBERRY, 5 seeds). The plan's why rides
+        # in the reason, so the model sees why this crop.
         state = load_state()
         self._add_farm_plot(state, bid=21, z=175, crop_index=-1)
         self._add_seeds(state, "BILBERRY", 8)
         self._add_seeds(state, "RASPBERRY", 5)
-        decisions = decide(state, dig_site=self._dig_site())
+        plan = {21: {"plant": "RASPBERRY",
+                     "why": "variety, drink variety"}}
+        decisions = decide(state, dig_site=self._dig_site(),
+                           farm_plan=plan)
         crops = [d for d in decisions
                  if d.goal_key == "needs:farm-crop"]
         self.assertEqual(len(crops), 1)
         self.assertEqual(crops[0].action, "set_farm_crop")
         self.assertEqual(crops[0].kwargs["building_id"], 21)
-        self.assertEqual(crops[0].kwargs["plant"], "BILBERRY")
+        self.assertEqual(crops[0].kwargs["plant"], "RASPBERRY")
+        self.assertIn("variety, drink variety", crops[0].reason)
 
     def test_plot_with_brewable_crop_sets_nothing(self):
         state = load_state()
@@ -1272,7 +1283,10 @@ class DecideFarmTests(unittest.TestCase):
         self._add_farm_plot(state, bid=21, z=174, crop_index=-1)
         self._add_seeds(state, "MUSHROOM_HELMET_PLUMP", 21)
         self._add_seeds(state, "BILBERRY", 8)
-        decisions = decide(state, dig_site=self._dig_site())
+        plan = {21: {"plant": "MUSHROOM_HELMET_PLUMP",
+                     "why": "staple, food and drink"}}
+        decisions = decide(state, dig_site=self._dig_site(),
+                           farm_plan=plan)
         crops = [d for d in decisions
                  if d.goal_key == "needs:farm-crop"]
         self.assertEqual(len(crops), 1)
@@ -1284,13 +1298,19 @@ class DecideFarmTests(unittest.TestCase):
         # fallow, 50 plump helmet seeds in stock — and 0 farm
         # decisions in 902 journal rows, because surface_z read
         # 49 (the modal building z) and no plot was underground
-        # relative to it. With the true surface (50) the fallow
-        # underground plot matches the underground staple.
+        # relative to it. The planner no longer derives light
+        # from surface_z at all (planner-farm-rule-alignment):
+        # the plan's probe knows the light, so the fallow
+        # underground plot gets the staple whatever surface_z
+        # reads.
         state = load_state()
         self._add_farm_plot(state, bid=5, z=49, crop_index=-1)
         self._add_seeds(state, "MUSHROOM_HELMET_PLUMP", 50)
+        plan = {5: {"plant": "MUSHROOM_HELMET_PLUMP",
+                    "why": "staple, food and drink"}}
         decisions = decide(state, dig_site={
-            "stairs": (97, 97, 50), "surface_z": 50})
+            "stairs": (97, 97, 50), "surface_z": 50},
+            farm_plan=plan)
         crops = [d for d in decisions
                  if d.goal_key == "needs:farm-crop"]
         self.assertEqual(len(crops), 1)
@@ -1299,29 +1319,38 @@ class DecideFarmTests(unittest.TestCase):
         self.assertEqual(crops[0].kwargs["plant"],
                          "MUSHROOM_HELMET_PLUMP")
 
-    def test_wrong_surface_z_never_fires_farm_rule(self):
-        # VG-54, the old value pinned: with surface_z=49 the
-        # z49 plot reads as surface, plump helmet (underground
-        # only) matches nothing, and the rule stays silent — the
-        # exact live symptom. This test pins the symptom so a
-        # regression to the modal definition fails loudly.
+    def test_crop_rule_ignores_surface_z(self):
+        # The VG-54 symptom, closed by construction: with the
+        # old wrong surface_z=49 the z49 plot read as surface
+        # and the rule stayed silent. The rule no longer reads
+        # surface_z — the plan names the crop — so even the
+        # wrong value plants the plan's staple.
         state = load_state()
         self._add_farm_plot(state, bid=5, z=49, crop_index=-1)
         self._add_seeds(state, "MUSHROOM_HELMET_PLUMP", 50)
+        plan = {5: {"plant": "MUSHROOM_HELMET_PLUMP",
+                    "why": "staple, food and drink"}}
         decisions = decide(state, dig_site={
-            "stairs": (97, 97, 49), "surface_z": 49})
-        self.assertFalse(any(d.action == "set_farm_crop"
-                             for d in decisions))
+            "stairs": (97, 97, 49), "surface_z": 49},
+            farm_plan=plan)
+        crops = [d for d in decisions
+                 if d.goal_key == "needs:farm-crop"]
+        self.assertEqual(len(crops), 1)
+        self.assertEqual(crops[0].kwargs["plant"],
+                         "MUSHROOM_HELMET_PLUMP")
 
     def test_crop_rule_works_without_dig_site(self):
         # LP-3: once the room is dug the dig site is exhausted
         # (None), but the underground staple plot still needs its
-        # first crop — the surface level falls back to the surface
-        # farm site's z.
+        # first crop. The plan carries the light, so no dig site
+        # (and no surface_z fallback) is needed at all.
         state = load_state()
         self._add_farm_plot(state, bid=21, z=174, crop_index=-1)
         self._add_seeds(state, "MUSHROOM_HELMET_PLUMP", 21)
-        decisions = decide(state, dig_site=None, sites=_sites())
+        plan = {21: {"plant": "MUSHROOM_HELMET_PLUMP",
+                     "why": "staple, food and drink"}}
+        decisions = decide(state, dig_site=None, sites=_sites(),
+                           farm_plan=plan)
         crops = [d for d in decisions
                  if d.goal_key == "needs:farm-crop"]
         self.assertEqual(len(crops), 1)
@@ -1329,11 +1358,133 @@ class DecideFarmTests(unittest.TestCase):
                          "MUSHROOM_HELMET_PLUMP")
 
     def test_no_seeds_sets_nothing(self):
+        # The plan names the fallow (no seeds): a log decision
+        # carries the plan's reason, never a guessed crop.
         state = load_state()
         self._add_farm_plot(state, bid=21, z=175, crop_index=-1)
+        plan = {21: {
+            "plant": None,
+            "why": ("no crop can be planted here this season: "
+                    "no seeds on hand for a crop that grows in "
+                    "this season and light, or no workshop to "
+                    "process it, or too few days left to ripen")}}
+        decisions = decide(state, dig_site=self._dig_site(),
+                           farm_plan=plan)
+        self.assertFalse(any(d.action == "set_farm_crop"
+                             for d in decisions))
+        holds = [d for d in decisions
+                 if d.goal_key == "needs:farm-fallow"]
+        self.assertEqual(len(holds), 1)
+        self.assertEqual(holds[0].action, "log")
+        self.assertIn("no crop can be planted here this season",
+                      holds[0].reason)
+
+    def test_no_plan_names_need_not_crop(self):
+        # No plan on hand at all: the rule names the need and
+        # defers to the farm task — it never guesses a crop by
+        # seed count, even with 8 bilberry seeds in stock.
+        state = load_state()
+        self._add_farm_plot(state, bid=21, z=175, crop_index=-1)
+        self._add_seeds(state, "BILBERRY", 8)
         decisions = decide(state, dig_site=self._dig_site())
         self.assertFalse(any(d.action == "set_farm_crop"
                              for d in decisions))
+        holds = [d for d in decisions
+                 if d.goal_key == "needs:farm-fallow"]
+        self.assertEqual(len(holds), 1)
+        self.assertEqual(holds[0].action, "log")
+        self.assertEqual(holds[0].decision,
+                         "farm plot #21 needs its season crop")
+        self.assertNotIn("BILBERRY", holds[0].decision)
+        self.assertNotIn("BILBERRY", holds[0].reason)
+
+    def test_plan_entry_missing_fails_closed(self):
+        # The plan covers another plot, not this one (built
+        # after the cached plan): no decision at all — the next
+        # plan refresh covers it, never a guess.
+        state = load_state()
+        self._add_farm_plot(state, bid=21, z=175, crop_index=-1)
+        self._add_seeds(state, "BILBERRY", 8)
+        plan = {99: {"plant": "BILBERRY",
+                     "why": "variety, drink variety"}}
+        decisions = decide(state, dig_site=self._dig_site(),
+                           farm_plan=plan)
+        self.assertFalse(any(d.goal_key in (
+            "needs:farm-crop", "needs:farm-fallow")
+            for d in decisions))
+
+    def test_malformed_plan_entry_fails_closed(self):
+        # A non-dict entry, a non-str plant, an empty plant, a
+        # non-str why, an empty why: none of them plants a crop
+        # or logs a hold — a malformed plan is no decision, never
+        # a guessed crop.
+        cases = [
+            "not-a-dict",
+            {"plant": 5, "why": "variety, drink variety"},
+            {"plant": "", "why": "variety, drink variety"},
+            {"plant": "BILBERRY", "why": 5},
+            {"plant": "BILBERRY", "why": ""},
+            {"plant": "BILBERRY"},
+            {"why": "variety, drink variety"},
+        ]
+        for entry in cases:
+            with self.subTest(entry=entry):
+                state = load_state()
+                self._add_farm_plot(state, bid=21, z=175,
+                                    crop_index=-1)
+                self._add_seeds(state, "BILBERRY", 8)
+                decisions = decide(
+                    state, dig_site=self._dig_site(),
+                    farm_plan={21: entry})
+                self.assertFalse(any(d.goal_key in (
+                    "needs:farm-crop", "needs:farm-fallow")
+                    for d in decisions))
+
+    def test_plan_str_keys_honoured(self):
+        # A plan that crossed JSON carries str keys; the rule
+        # still finds the plot's entry.
+        state = load_state()
+        self._add_farm_plot(state, bid=21, z=175, crop_index=-1)
+        self._add_seeds(state, "BILBERRY", 8)
+        plan = {"21": {"plant": "BILBERRY",
+                       "why": "variety, drink variety"}}
+        decisions = decide(state, dig_site=self._dig_site(),
+                           farm_plan=plan)
+        crops = [d for d in decisions
+                 if d.goal_key == "needs:farm-crop"]
+        self.assertEqual(len(crops), 1)
+        self.assertEqual(crops[0].kwargs["plant"], "BILBERRY")
+
+    def test_fallow_log_deduped(self):
+        # One log per (plot, reason): a second decide() with the
+        # pair already logged stays silent, and a changed reason
+        # re-logs.
+        state = load_state()
+        self._add_farm_plot(state, bid=21, z=175, crop_index=-1)
+        why = ("no crop can be planted here this season: "
+               "no seeds on hand")
+        plan = {21: {"plant": None, "why": why}}
+        decisions = decide(state, dig_site=self._dig_site(),
+                           farm_plan=plan)
+        holds = [d for d in decisions
+                 if d.goal_key == "needs:farm-fallow"]
+        self.assertEqual(len(holds), 1)
+        logged = {(21, why)}
+        decisions = decide(state, dig_site=self._dig_site(),
+                           farm_plan=plan,
+                           logged_farm_fallow=logged)
+        self.assertFalse(any(d.goal_key == "needs:farm-fallow"
+                             for d in decisions))
+        new_why = ("no crop can be planted here this season: "
+                   "too few days left to ripen")
+        plan = {21: {"plant": None, "why": new_why}}
+        decisions = decide(state, dig_site=self._dig_site(),
+                           farm_plan=plan,
+                           logged_farm_fallow=logged)
+        holds = [d for d in decisions
+                 if d.goal_key == "needs:farm-fallow"]
+        self.assertEqual(len(holds), 1)
+        self.assertIn("too few days left", holds[0].reason)
 
     def test_missing_crop_index_fails_closed(self):
         state = load_state()
@@ -1343,13 +1494,21 @@ class DecideFarmTests(unittest.TestCase):
         self.assertFalse(any(d.action == "set_farm_crop"
                              for d in decisions))
 
-    def test_no_surface_z_fails_closed(self):
+    def test_crop_rule_needs_no_surface_z(self):
+        # The old test pinned "no surface_z fails closed"; the
+        # rule no longer reads surface_z at all — with a plan on
+        # hand it plants without one.
         state = load_state()
         self._add_farm_plot(state, bid=21, z=175, crop_index=-1)
         self._add_seeds(state, "BILBERRY", 8)
-        decisions = decide(state, dig_site={"stairs": (97, 97, 175)})
-        self.assertFalse(any(d.action == "set_farm_crop"
-                             for d in decisions))
+        plan = {21: {"plant": "BILBERRY",
+                     "why": "variety, drink variety"}}
+        decisions = decide(state, dig_site={"stairs": (97, 97, 175)},
+                           farm_plan=plan)
+        crops = [d for d in decisions
+                 if d.goal_key == "needs:farm-crop"]
+        self.assertEqual(len(crops), 1)
+        self.assertEqual(crops[0].kwargs["plant"], "BILBERRY")
 
     def test_non_brewable_crop_overridden_only_when_drink_critical(
             self):
@@ -1358,14 +1517,18 @@ class DecideFarmTests(unittest.TestCase):
                             crop="BUSH_QUARRY")
         self._add_seeds(state, "BILBERRY", 8)
         _set_stock(state, drink_units=0)
-        decisions = decide(state, dig_site=self._dig_site())
+        plan = {21: {"plant": "BILBERRY",
+                     "why": "variety, drink variety"}}
+        decisions = decide(state, dig_site=self._dig_site(),
+                           farm_plan=plan)
         crops = [d for d in decisions
                  if d.goal_key == "needs:farm-crop"]
         self.assertEqual(len(crops), 1)
         self.assertEqual(crops[0].kwargs["plant"], "BILBERRY")
         # Drink fine: the growing food crop is left alone.
         _set_stock(state, drink_units=30)
-        decisions = decide(state, dig_site=self._dig_site())
+        decisions = decide(state, dig_site=self._dig_site(),
+                           farm_plan=plan)
         self.assertFalse(any(d.action == "set_farm_crop"
                              for d in decisions))
 

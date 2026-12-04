@@ -58,14 +58,17 @@ def _citizen(**over):
 
 
 def _summary(citizens, stone=0, wood=85, buildings=None, jobs=None,
-             food_stacks=9):
-    return {
+             food_stacks=9, raw_food_stacks=None):
+    out = {
         "stone": stone, "wood": wood,
         "buildings": buildings if buildings is not None else [],
         "jobs": jobs if jobs is not None else [],
         "citizen_list": citizens,
         "food_stacks": food_stacks,
     }
+    if raw_food_stacks is not None:
+        out["raw_food_stacks"] = raw_food_stacks
+    return out
 
 
 def _workshop(bid, subtype):
@@ -415,13 +418,53 @@ class TestCookStep(unittest.TestCase):
         step = cook_step(_summary(
             [cook], buildings=[_workshop(12, "Kitchen")]))
         self.assertIsNotNone(step)
-        self.assertEqual(step["action"], "queue_job")
+        self.assertEqual(step["action"], "manager_order_create")
         self.assertEqual(step["kwargs"],
-                         {"building_id": 12, "job": "cook",
-                          "count": 2})
+                         {"job_type": "PrepareMeal", "amount": 2})
         # Shared with the survival cook rules: same action,
         # same building, same cause on failure.
         self.assertEqual(step["goal_key"], "food:cook")
+
+    def test_orders_meal_with_one_edible_raw_stack(self):
+        # Live 2026-12-04: a manager-order meal consumes one
+        # raw food stack, not two — the relief step fires on a
+        # single stack, capped at what is on hand.
+        cook = _citizen(labors=["BREWER", "COOK"])
+        step = cook_step(_summary(
+            [cook], buildings=[_workshop(12, "Kitchen")],
+            food_stacks=1, raw_food_stacks=1))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "manager_order_create")
+        self.assertEqual(step["kwargs"],
+                         {"job_type": "PrepareMeal", "amount": 1})
+
+    def test_meals_do_not_count(self):
+        # food_stacks counts prepared meals: 7 food stacks with
+        # 0 raw food stacks is nothing to cook.
+        cook = _citizen(labors=["BREWER", "COOK"])
+        self.assertIsNone(cook_step(_summary(
+            [cook], buildings=[_workshop(12, "Kitchen")],
+            food_stacks=7, raw_food_stacks=0)))
+
+    def test_held_when_no_manager(self):
+        # With no manager appointed the order would sit
+        # unvalidated: the step holds (the planner appoints one
+        # on the same tick) instead of ordering.
+        cook = _citizen(labors=["BREWER", "COOK"])
+        self.assertIsNone(cook_step(
+            _summary([cook], buildings=[_workshop(12, "Kitchen")]),
+            manager=False))
+
+    def test_silent_when_order_pending(self):
+        # A pending PrepareMeal order is a meal already in
+        # flight: no second order on the same tick.
+        cook = _citizen(labors=["BREWER", "COOK"])
+        summary = _summary(
+            [cook], buildings=[_workshop(12, "Kitchen")])
+        summary["manager_orders"] = [
+            {"job_type_name": "PrepareMeal", "amount_left": 1,
+             "amount_total": 1, "id": 3}]
+        self.assertIsNone(cook_step(summary))
 
     def test_builds_kitchen_from_wood_when_carpenter_held(self):
         # LP-26 stress fix: the meal route owns the kitchen build
@@ -513,14 +556,16 @@ class TestCookStep(unittest.TestCase):
             [cook], buildings=[_workshop(12, "Kitchen")],
             jobs=jobs)))
 
-    def test_needs_two_food_stacks(self):
+    def test_needs_one_food_stack(self):
+        # Live 2026-12-04: a manager-order meal consumes one
+        # food stack, not two.
         cook = _citizen(labors=["BREWER", "COOK"])
         self.assertIsNone(cook_step(_summary(
             [cook], buildings=[_workshop(12, "Kitchen")],
-            food_stacks=1)))
+            food_stacks=0)))
         step = cook_step(_summary(
             [cook], buildings=[_workshop(12, "Kitchen")],
-            food_stacks=2))
+            food_stacks=1))
         self.assertIsNotNone(step)
 
     def test_silent_when_need_not_deep(self):

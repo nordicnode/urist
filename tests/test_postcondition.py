@@ -1464,23 +1464,23 @@ class TestQueueJobLimitingFactor(unittest.TestCase):
             "8 empty barrels in stock)", out.reason)
         self.assertNotIn("short — only", out.reason)
 
-    def test_cook_shortfall_names_food_stacks(self):
-        # Decision 579's shape: cook x2, 1 -> 2, with 3 food
-        # stacks — a meal needs 2 each, so 3 stacks cover one
-        # meal, not two.
+    def test_cook_shortfall_names_raw_food_stacks(self):
+        # Decision 579's shape: cook x2, 0 -> 1, with 1 edible
+        # raw stack — a meal needs 1 stack each (live 2026-12-04),
+        # so 1 stack covers one meal, not two.
         before = _state(jobs=[_job(4165, type="PrepareMeal",
                                    job_type=115)])
         after = _state(jobs=[_job(4165, type="PrepareMeal",
                                   job_type=115),
                              _job(4166, type="PrepareMeal",
                                   job_type=115)],
-                       stocks={"food_stacks": 3})
+                       stocks={"raw_food_stacks": 1})
         out = verify("queue_job",
                      {"building_id": 2, "job": "cook", "count": 2},
                      before, after)
         self.assertEqual(out.outcome, FAIL)
         self.assertIn(
-            "1 short — only 3 food stacks in stock (2 per job)",
+            "1 short — only 1 raw food stacks in stock",
             out.reason)
 
     def test_make_barrel_shortfall_names_wood(self):
@@ -1656,17 +1656,50 @@ class TestTasks(unittest.TestCase):
         self.assertIn("64", out.reason)
         self.assertIn("brew", out.reason.lower())
 
-    def test_cook_food_increase_passes(self):
-        before = _state(stocks={"food_units": 90})
-        after = _state(stocks={"food_units": 95})
-        out = verify("task:cook", {}, before, after)
+    def test_cook_meals_in_stock_pass(self):
+        # Live 2026-12-04: a manager-order meal replaces one raw
+        # stack with one FOOD stack, so completion is FOOD stacks
+        # up — food_units never moves across real cooking.
+        before = _state(items=[{"type": "FOOD", "stacks": 0,
+                                "units": 0}])
+        after = _state(items=[{"type": "FOOD", "stacks": 1,
+                               "units": 5}])
+        out = verify("task:cook", {"count": 1}, before, after)
         self.assertEqual(out.outcome, PASS)
 
-    def test_cook_no_change_fails(self):
-        before = _state(stocks={"food_units": 90}, jobs=[])
-        after = _state(stocks={"food_units": 90}, jobs=[])
+    def test_cook_food_units_rise_alone_does_not_pass(self):
+        # The old rule ("food must increase") is gone: a
+        # food_units rise proves nothing about cooking (fishing
+        # raises it too) and a real cook never raises it.
+        before = _state(stocks={"food_units": 90},
+                        items=[{"type": "FOOD", "stacks": 0,
+                                "units": 0}])
+        after = _state(stocks={"food_units": 95},
+                       items=[{"type": "FOOD", "stacks": 0,
+                              "units": 0}], jobs=[])
         out = verify("task:cook", {}, before, after)
         self.assertEqual(out.outcome, FAIL)
+
+    def test_cook_no_change_fails(self):
+        before = _state(items=[{"type": "FOOD", "stacks": 2,
+                                "units": 10}], jobs=[])
+        after = _state(items=[{"type": "FOOD", "stacks": 2,
+                               "units": 10}], jobs=[])
+        out = verify("task:cook", {}, before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_cook_order_pending_passes(self):
+        # A pending PrepareMeal manager order is a cook in
+        # progress: the meals have not landed yet, but the order
+        # is being worked.
+        before = _state(items=[{"type": "FOOD", "stacks": 2,
+                                "units": 10}], jobs=[])
+        after = _state(items=[{"type": "FOOD", "stacks": 2,
+                               "units": 10}],
+                       manager_orders=[_order(
+                           "PrepareMeal", 1, 2, id=7)])
+        out = verify("task:cook", {}, before, after)
+        self.assertEqual(out.outcome, PASS)
 
     def test_cook_queued_with_items_passes(self):
         # A queued cook carrying an item is work in progress:
@@ -1675,8 +1708,10 @@ class TestTasks(unittest.TestCase):
         # and cooks; the harness's own direct jobs never carry
         # one — see the cook spec comment — so in practice this
         # branch covers manager-created jobs, not queue_job's.)
-        before = _state(stocks={"food_units": 90}, jobs=[])
-        after = _state(stocks={"food_units": 90},
+        before = _state(items=[{"type": "FOOD", "stacks": 0,
+                                "units": 0}], jobs=[])
+        after = _state(items=[{"type": "FOOD", "stacks": 0,
+                               "units": 0}],
                        jobs=[_job(204, type="PrepareMeal",
                                   job_type=115, job_item_count=1)])
         out = verify("task:cook", {}, before, after)
@@ -1686,8 +1721,10 @@ class TestTasks(unittest.TestCase):
         # 2026-12-04: a bare PrepareMeal (0 job_items) is claimed
         # and "worked" and vanishes with no food transformed — so
         # a queued job with 0 items is a failure, not a pass.
-        before = _state(stocks={"food_units": 90}, jobs=[])
-        after = _state(stocks={"food_units": 90},
+        before = _state(items=[{"type": "FOOD", "stacks": 0,
+                                "units": 0}], jobs=[])
+        after = _state(items=[{"type": "FOOD", "stacks": 0,
+                               "units": 0}],
                        jobs=[_job(204, type="PrepareMeal",
                                   job_type=115, job_item_count=0)])
         out = verify("task:cook", {}, before, after)
@@ -1697,10 +1734,20 @@ class TestTasks(unittest.TestCase):
     def test_cook_queued_without_count_is_unverifiable(self):
         # A collect predating job_item_count cannot tell a bare
         # cook from a real one: unverifiable, never a pass.
-        before = _state(stocks={"food_units": 90}, jobs=[])
-        after = _state(stocks={"food_units": 90},
+        before = _state(items=[{"type": "FOOD", "stacks": 0,
+                                "units": 0}], jobs=[])
+        after = _state(items=[{"type": "FOOD", "stacks": 0,
+                               "units": 0}],
                        jobs=[_job(204, type="PrepareMeal",
                                   job_type=115)])
+        out = verify("task:cook", {}, before, after)
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_cook_no_items_section_is_unverifiable(self):
+        # Without the items section there is no FOOD count to
+        # compare: unverifiable, never a pass or a fail.
+        before = _state(stocks={"food_units": 90}, jobs=[])
+        after = _state(stocks={"food_units": 90}, jobs=[])
         out = verify("task:cook", {}, before, after)
         self.assertEqual(out.outcome, UNVERIFIABLE)
 

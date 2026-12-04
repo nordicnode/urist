@@ -61,8 +61,8 @@ hunger crosses 30,000.
 Guards (no spam): each step fires at most one decision per
 tick, one job at a time (a MakeCrafts / PrepareMeal already
 queued suppresses the queue step), and the queue steps gate on
-material (stone for a stone craft; 2 distinct food stacks for
-a meal — the cook fail-fast floor, materials.py). VG-34: the
+material (stone for a stone craft; 1 raw food stack for
+a meal — the live rule, 2026-12-04). VG-34: the
 craft queue step also gates on the workshop being built
 (construction_stage 0 waits, it does not queue), and the build
 step gates on the buildings section being present
@@ -169,6 +169,27 @@ def _queued_jobs(summary: dict[str, Any], job_type: str) -> int:
         return 0
     return sum(1 for j in jobs
                if isinstance(j, dict) and j.get("type") == job_type)
+
+
+def _pending_manager_order_amount(summary: dict[str, Any],
+                                  job_type_name: str) -> int:
+    """Total amount_left on pending manager orders of one job
+    type (0 when the summary carries none). A pending PrepareMeal
+    order is a meal already in flight — the relief step must not
+    order a second one."""
+    total = 0
+    for order in summary.get("manager_orders") or []:
+        if not isinstance(order, dict):
+            continue
+        name = order.get("job_type_name")
+        if not isinstance(name, str):
+            continue
+        if name.lower() != job_type_name.lower():
+            continue
+        left = order.get("amount_left")
+        if isinstance(left, int) and not isinstance(left, bool):
+            total += left
+    return total
 
 
 def worst_need_focus(citizens: Any, need: Any
@@ -437,8 +458,8 @@ KITCHEN_WORKSHOP_SUBTYPE = "Kitchen"
 KITCHEN_BUILD_GOAL_KEY = "needs:meal:kitchen"
 
 
-def cook_step(summary: Any, workshop_sites: Any = None
-              ) -> Optional[dict[str, Any]]:
+def cook_step(summary: Any, workshop_sites: Any = None,
+              manager: Any = None) -> Optional[dict[str, Any]]:
     """The single next cooked-meal relief step, or None.
 
     One step at a time: build the kitchen (LP-26 stress fix —
@@ -447,20 +468,26 @@ def cook_step(summary: Any, workshop_sites: Any = None
     labor toggled first; the production rule owns it otherwise
     and skips while the need is deep, so the fort never orders
     two kitchens) -> enable COOK on the neediest dwarf lacking
-    it -> queue meals. ``workshop_sites`` is the area-derived
-    site list — the build step carries sites[0] as a placeholder
-    and the planner re-pins it like craft_step's build. A
-    kitchen builds from stone OR wood (DF wiki 23a Kitchen:
-    Block/Stone/Wood; the still precedent) — with stone 0 and
-    wood on hand the wood build is the route; the wood build
-    itself is UNVERIFIED live for the kitchen specifically.
-    The build step gates on the buildings section being present
-    (``has_buildings`` False waits, the VG-34 rule — a failed
-    collect reads as "no kitchen" and would order a second
-    placement while one is pending). The queue step gates on
-    food_stacks >= 2 (the cook fail-fast floor: an easy meal
-    needs 2 distinct food stacks) and on no PrepareMeal already
-    queued. Goal key "food:cook" is shared with the survival
+    it -> order meals through a manager order. ``workshop_sites``
+    is the area-derived site list — the build step carries
+    sites[0] as a placeholder and the planner re-pins it like
+    craft_step's build. A kitchen builds from stone OR wood (DF
+    wiki 23a Kitchen: Block/Stone/Wood; the still precedent) —
+    with stone 0 and wood on hand the wood build is the route;
+    the wood build itself is UNVERIFIED live for the kitchen
+    specifically. The build step gates on the buildings section
+    being present (``has_buildings`` False waits, the VG-34 rule
+    — a failed collect reads as "no kitchen" and would order a
+    second placement while one is pending). The order step gates
+    on raw food stacks >= 1 (live 2026-12-04: a manager-order
+    meal consumes one raw food stack — food_stacks counts
+    prepared meals too, so it would over-order on a fort sitting
+    on meals) and on no PrepareMeal already queued or ordered.
+    ``manager`` is the noble read
+    (True/False/None, as in planner.decide): the order is held
+    when it is False — with no manager appointed the order
+    would sit unvalidated, and the planner appoints one on the
+    same tick. Goal key "food:cook" is shared with the survival
     cook rules — a failed relief cook backs off the survival
     cook too, correctly: same action, same building, same cause.
     """
@@ -550,10 +577,23 @@ def cook_step(summary: Any, workshop_sites: Any = None
             "kwargs": {"unit": neediest.get("id"),
                        "labor": COOK_LABOR, "on": True},
             "goal_key": f"labor:{COOK_LABOR}:{neediest.get('id')}"}
-    if _queued_jobs(summary, "PrepareMeal") > 0:
+    if _queued_jobs(summary, "PrepareMeal") > 0 \
+            or _pending_manager_order_amount(summary, "PrepareMeal") \
+            > 0:
         return None
-    stacks = _count(summary.get("food_stacks"))
-    if stacks < 2:
+    # Cookable is raw food stacks, not food_stacks (meals count
+    # in food_stacks — see _cook_affordable). A summary predating
+    # the key falls back to food_stacks, the old number.
+    raw = summary.get("raw_food_stacks")
+    stacks = (_count(raw) if isinstance(raw, int)
+              and not isinstance(raw, bool)
+              else _count(summary.get("food_stacks")))
+    if stacks < 1:
+        return None
+    if manager is False:
+        # Held: with no manager appointed the order would sit
+        # unvalidated. The planner appoints one (rule 3) on the
+        # same tick; the relief step fires once it exists.
         return None
     return {
         "priority": 4, "domain": "needs",
@@ -561,9 +601,9 @@ def cook_step(summary: Any, workshop_sites: Any = None
         "reason": (f"a citizen's EatGoodMeal need is deeply "
                    f"unmet (focus {focus}); kitchen "
                    f"#{kitchen.get('id')} idle, no meal queued, "
-                   f"{stacks} food stacks — a cooked meal "
+                   f"{stacks} raw food stacks — a cooked meal "
                    f"satisfies the need when eaten"),
-        "action": "queue_job",
-        "kwargs": {"building_id": kitchen["id"], "job": "cook",
-                   "count": 2},
+        "action": "manager_order_create",
+        "kwargs": {"job_type": "PrepareMeal",
+                   "amount": min(2, stacks)},
         "goal_key": "food:cook"}

@@ -175,15 +175,27 @@ NOTES: dict[str, dict[str, Any]] = {
             "JOB_SPECS key, not through a manager order. Cooking "
             "is the exception (live 2026-12-04): a direct "
             "queue_job cook produces nothing — only a "
-            "manager-order PrepareMeal job cooks — so cook has "
-            "no working queue_job route until it is routed "
-            "through manager orders (which need an appointed "
-            "manager noble).",
+            "manager-order PrepareMeal job cooks — so cook ONLY "
+            "through manager_order_create with job_type "
+            "PrepareMeal, never through queue_job.",
+            "A cook order needs a Kitchen workshop, a dwarf "
+            "with the COOK labor, and 1 raw food stack per meal "
+            "(live 2026-12-04: six meals, one raw stack each, "
+            "meal stack size = the consumed stack's size — NOT "
+            "2 stacks per meal). Order only what the fort has, "
+            "or the job is queued and then cancelled.",
+            "The order's amount_left drops by 1 per meal cooked "
+            "and the order vanishes when it reaches 0 — that, "
+            "plus prepared meals (FOOD items) landing in stock, "
+            "is how a cook order is verified. food_units and "
+            "food_stacks do NOT rise when cooking (a meal "
+            "replaces one raw stack 1-for-1), so they cannot "
+            "verify a cook.",
             "An order consumes the same materials as the queue_job "
             "of the same job (1 wood per carpenter item; 1 brewable "
-            "plant + 1 empty barrel per brew; 2 distinct food "
-            "stacks per meal) — order only what the fort has, or "
-            "the job is queued and then cancelled.",
+            "plant + 1 empty barrel per brew) — order only what "
+            "the fort has, or the job is queued and then "
+            "cancelled.",
         ],
         "example": {"job_type": "MakeBarrel", "amount": 1},
     },
@@ -384,6 +396,12 @@ NOTES: dict[str, dict[str, Any]] = {
             "building_id": "The workshop's building id (bldg_<n>).",
             "job": f"One of: {', '.join(sorted(JOB_SPECS))}.",
         },
+        "constraints": [
+            "cook is NOT a queue_job job: a direct PrepareMeal "
+            "job runs its timer and vanishes producing nothing "
+            "(live 2026-12-04) — cook ONLY through "
+            "manager_order_create with job_type PrepareMeal.",
+        ],
         "example": {"building_id": "bldg_12", "job": "make_barrel"},
     },
     "suspend_job": {
@@ -834,9 +852,11 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
     },
     "cook": {
         "about": ("Cook a meal at a Kitchen: find the kitchen, "
-                  "queue the cooking job, wait for it to finish."),
-        "needs": ("a Kitchen workshop; 2 distinct food stacks "
-                  "for an easy meal (3 fine, 4 lavish)"),
+                  "create a PrepareMeal manager order, wait for "
+                  "the meals to land in stock."),
+        "needs": ("a Kitchen workshop; an appointed manager "
+                  "(manager orders are never worked without "
+                  "one); 1 raw food stack per meal"),
     },
     "make_bed": {
         "about": ("Make a bed at a Carpenter's workshop: find "

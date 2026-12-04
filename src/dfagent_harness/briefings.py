@@ -166,15 +166,16 @@ BRIEFINGS: dict[str, dict[str, str]] = {
     },
     "low_food": {
         "what": ("Food is running out. Food is cooked at a Kitchen "
-                 "from raw ingredients — an easy meal needs 2 "
-                 "distinct food stacks — or gathered and fished "
-                 "raw."),
+                 "from raw ingredients — a meal needs 1 raw food "
+                 "stack — or gathered and fished raw."),
         "matters": ("How many days of food are left, and whether "
                     "a Kitchen exists. Raw plants can be eaten "
                     "uncooked, but cooking stretches them further."),
-        "options": ("Cook meals at the Kitchen (queue the cook "
-                    "job), gather plants, or fish. If the kitchen "
-                    "is missing, build one — it needs stone."),
+        "options": ("Cook meals at the Kitchen (a manager order — "
+                    "the fort needs an appointed manager; a direct "
+                    "cook job produces nothing), gather plants, or "
+                    "fish. If the kitchen is missing, build one — "
+                    "it needs stone."),
         "cost": ("Ignoring low food starves dwarves. Hungry "
                  "dwarves work slowly, grow unhappy, and "
                  "eventually die."),

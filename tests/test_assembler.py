@@ -4239,7 +4239,7 @@ class TestOpportunities(unittest.TestCase):
                 self._workshop("Kitchen", 9)))
         snap = self._snap(state)
         self.assertIn(
-            "Food stacks: 4 in stock, Kitchen bldg_9 has no "
+            "Raw food stacks: 4 in stock, Kitchen bldg_9 has no "
             "cook queued.", snap["sections"]["opportunities"])
 
     def test_cook_not_when_queued(self):
@@ -4252,17 +4252,29 @@ class TestOpportunities(unittest.TestCase):
                  "job_type": 115}],
                 "manager_orders": []})
         snap = self._snap(state)
-        self.assertNotIn("Food stacks",
+        self.assertNotIn("Raw food stacks",
                          snap["sections"]["opportunities"])
 
-    def test_cook_not_with_one_stack(self):
-        # One easy meal needs 2 distinct food stacks.
+    def test_cook_with_one_stack(self):
+        # One meal needs 1 raw food stack (live 2026-12-04),
+        # so a single raw stack is a cook opportunity.
         state = _state(
-            stocks=self._brew_stocks(food_stacks=1),
+            stocks=self._brew_stocks(raw_food_stacks=1),
             buildings=self._buildings(
                 self._workshop("Kitchen", 9)))
         snap = self._snap(state)
-        self.assertNotIn("Food stacks",
+        self.assertIn("Raw food stacks",
+                      snap["sections"]["opportunities"])
+
+    def test_cook_not_when_only_meals(self):
+        # food_stacks counts prepared meals: 4 food stacks with
+        # 0 raw food stacks is no cook opportunity.
+        state = _state(
+            stocks=self._brew_stocks(raw_food_stacks=0),
+            buildings=self._buildings(
+                self._workshop("Kitchen", 9)))
+        snap = self._snap(state)
+        self.assertNotIn("Raw food stacks",
                          snap["sections"]["opportunities"])
 
     def test_cook_not_without_kitchen(self):
@@ -4271,7 +4283,7 @@ class TestOpportunities(unittest.TestCase):
             buildings=self._buildings(
                 self._workshop("Still", 10)))
         snap = self._snap(state)
-        self.assertNotIn("Food stacks",
+        self.assertNotIn("Raw food stacks",
                          snap["sections"]["opportunities"])
 
     def test_vein_renders_and_is_checkable(self):
@@ -4331,7 +4343,7 @@ class TestOpportunities(unittest.TestCase):
             state, self._survey(), 72000)
         self.assertNotIn("\n", compact)
         self.assertIn("brewable plants 3 stacks", compact)
-        self.assertIn("food stacks 4", compact)
+        self.assertIn("raw food stacks 4", compact)
         self.assertIn("mineral vein 120 tiles", compact)
         self.assertEqual(
             _opportunities_compact(_state(), None, 72000),

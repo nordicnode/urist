@@ -632,15 +632,20 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
         head.append(f"brewable plants {_brewable_plants(stocks)}")
     # Empty barrels and food stacks, same reason (reinforced
     # 2026-11-27): the barrel count is the brew bottleneck and the
-    # stack count is what cooking needs (2 per easy meal) — both
-    # are exact stock the model needs before it acts, not a
-    # shortage flag. stocks.lua counts both since 2026-11-27.
+    # stack count is what cooking needs (1 raw food stack per
+    # meal — live 2026-12-04) — both are exact stock the model
+    # needs before it acts, not a shortage flag. stocks.lua counts
+    # both since 2026-11-27.
     empty_barrels = stocks.get("empty_barrels")
     if isinstance(empty_barrels, int):
         head.append(f"empty barrels {empty_barrels}")
     food_stacks = stocks.get("food_stacks")
     if isinstance(food_stacks, int):
         head.append(f"food stacks {food_stacks}")
+    raw_stacks = stocks.get("raw_food_stacks")
+    if isinstance(raw_stacks, int) and not isinstance(raw_stacks,
+                                                      bool):
+        head.append(f"raw food stacks {raw_stacks}")
     # VG-17: the eat-now number, in the head line so it survives
     # compaction — food_units counts inedible stock (rotten /
     # forbidden / process-only plants) and is NOT what a dwarf
@@ -3247,8 +3252,9 @@ def _still_build_suggestion(
 #   brew — brewable plant stacks in stock, a built Still, no
 #     brew queued, and a brew runnable right now (the materials
 #     check_job("brew") is empty: a stack, a plant, a barrel).
-#   cook — food stacks in stock, a built Kitchen, no cook
-#     queued, and a cook runnable (2 distinct food stacks).
+#   cook — raw food stacks in stock, a built Kitchen, no
+#     cook queued, and a cook runnable (1 raw food stack —
+#     live 2026-12-04, one stack per meal).
 #   vein — the survey's nearest mineral vein reachable from the
 #     surface, on a survey no older than a season (the same
 #     staleness bar _survey_age_note uses: a stale survey may
@@ -3365,21 +3371,28 @@ def _brew_opportunity(state: dict[str, Any]
 
 def _cook_opportunity(state: dict[str, Any]
                       ) -> Optional[dict[str, str]]:
-    """Food stacks sitting uncooked: at least 2 distinct stacks
-    (one easy meal needs 2), a built Kitchen, no cook queued,
-    and a cook runnable right now (materials.check_job("cook")
-    is empty). Checkable: Stocks prints the food stacks,
-    Buildings prints the Kitchen, Jobs prints the queued cooks
-    (or their absence at the Kitchen)."""
+    """Food stacks sitting uncooked: at least 1 raw food stack
+    (one meal needs 1 — live 2026-12-04), a built Kitchen, no
+    cook queued, and a cook runnable right now
+    (materials.check_job("cook") is empty). Checkable: Stocks
+    prints the raw food stacks, Buildings prints the Kitchen,
+    Jobs prints the queued cooks (or their absence at the
+    Kitchen)."""
     try:
         from . import materials as _materials_mod
         stocks = state.get("stocks")
         if not isinstance(stocks, dict):
             return None
-        food_stacks = stocks.get("food_stacks")
+        raw = stocks.get("raw_food_stacks")
+        if (isinstance(raw, int) and not isinstance(raw, bool)):
+            food_stacks = raw
+        else:
+            # A collect predating the key falls back to
+            # food_stacks, the old number.
+            food_stacks = stocks.get("food_stacks")
         if (not isinstance(food_stacks, int)
                 or isinstance(food_stacks, bool)
-                or food_stacks < 2):
+                or food_stacks < 1):
             return None
         kitchen_id = _built_workshop_id(state, "Kitchen")
         if kitchen_id is None:
@@ -3395,10 +3408,10 @@ def _cook_opportunity(state: dict[str, Any]
                 already_queued=cooks):
             return None
         return {
-            "text": (f"Food stacks: {food_stacks} in stock, "
+            "text": (f"Raw food stacks: {food_stacks} in stock, "
                      f"Kitchen {format_id('bldg', kitchen_id)} "
                      f"has no cook queued."),
-            "short": (f"food stacks {food_stacks}, "
+            "short": (f"raw food stacks {food_stacks}, "
                       f"no cook queued"),
         }
     except Exception:  # noqa: BLE001 - no opportunity, never a dead tick

@@ -104,13 +104,33 @@ class TestCatalogOffline(unittest.TestCase):
     def test_manager_order_notes_direct_cook_produces_nothing(self):
         # 2026-12-04 (bare-plain-jobs): a direct queue_job cook
         # produces nothing — only a manager-order PrepareMeal job
-        # cooks. The catalog must not route cooking through
-        # queue_job as if it worked.
+        # cooks. The catalog must route cooking through manager
+        # orders and must not present queue_job cook as working.
         desc = catalog.describe("manager_order_create")
         text = str(desc["constraints"])
         self.assertIn("only a manager-order PrepareMeal job cooks",
                       text)
-        self.assertIn("no working queue_job route", text)
+        self.assertIn("cook ONLY through manager_order_create",
+                      text)
+        self.assertIn("1 raw food stack per meal", text)
+
+    def test_queue_job_notes_cook_is_not_a_queue_job(self):
+        # 2026-12-04 (cook-manager-orders): the queue_job entry
+        # itself must steer the model away from a direct cook.
+        desc = catalog.describe("queue_job")
+        text = str(desc["constraints"])
+        self.assertIn("cook is NOT a queue_job job", text)
+        self.assertIn("manager_order_create", text)
+
+    def test_task_cook_notes_manager_and_one_stack(self):
+        # task:cook routes through a manager order (live
+        # 2026-12-04): the task catalog must name the manager
+        # and the 1-stack-per-meal rule, not the old 2-stack
+        # recipe.
+        desc = catalog.describe("task:cook")
+        text = str(desc["constraints"])
+        self.assertIn("appointed manager", text)
+        self.assertIn("1 raw food stack per meal", text)
 
     def test_trap_catalog_names_trapparts_not_trapcomp(self):
         # VG-25: a mechanism is TRAPPARTS, not TRAPCOMP — the

@@ -257,6 +257,13 @@ local ok, err = pcall(function()
     + get(df.item_type.PLANT).stacks + get(df.item_type.PLANT_GROWTH).stacks
     + get(df.item_type.CHEESE).stacks
     + get(df.item_type.EGG).stacks + get(df.item_type.FOOD).stacks
+  -- Raw food stacks: food_stacks minus prepared meals (FOOD).
+  -- A manager-order meal consumes one RAW stack (live
+  -- 2026-12-04: six meals, one raw stack each), and food_stacks
+  -- counts meals too — a fort on 6 meals and 1 raw stack reads
+  -- as 7 cookable and over-orders. The cook rules read this
+  -- number, falling back to food_stacks on old collects.
+  local raw_food_stacks = food_stacks - get(df.item_type.FOOD).stacks
   -- stone_units / stone_stacks / wood_units / wood_stacks /
   -- bed_units / bed_stacks are the usable-stock accumulators
   -- from the loop above (NOT the raw by_type sums: those still
@@ -294,6 +301,7 @@ local ok, err = pcall(function()
     stocks = {
       drink_stacks = drink.stacks, drink_units = drink.units,
       food_stacks = food_stacks, food_units = food_units,
+      raw_food_stacks = raw_food_stacks,
       edible_raw_stacks = edible_raw_stacks,
       edible_raw_units = edible_raw_units,
       brewable_stacks = brewable_stacks,

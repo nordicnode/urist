@@ -13,10 +13,19 @@ base, RPC 5006) and in the raws
   limestone boulder builds it (furnace #13, stage 3, 56.5s). The
   smelter builds the same way (#14, stage 3). The loom builds from
   pecan (#11, stage 3, 20.6s). The forge places (MetalsmithsForge
-  #16, stage 0) but its construction never finished on the scratch
-  fort — the mason never claimed the ConstructBuilding job while
-  the fort sat at drink 0 / food 0 — so FORGE_ANVIL_STEP is still
-  UNPROVEN and the anvil was NOT consumed at placement.
+  #16, stage 0) but its construction never finished on the r2-20
+  scratch fort — the mason never claimed the ConstructBuilding job
+  while the fort sat at drink 0 / food 0 — so FORGE_ANVIL_STEP was
+  UNPROVEN there. It is PROVEN on a fresh scratch fort
+  (forge-anvil track, live 2026-12-04): forge #8 reached stage 3
+  and the anvil (iron, id 631) was consumed into the building
+  (in_building, moved to the forge centre). The r2-20 stall was a
+  missing construction labor, not drink/food: the job sat
+  unclaimed 15+ min with MASON only and was claimed 20 s after
+  FORGE_WEAPON was enabled — the forge needs a forge labor.
+  make_weapon is still unproven: the ore-mining leg is blocked
+  (Dig job 309 posted but never claimed — the only pick-holding
+  miner never claims it), so no bar and no forged item yet.
 * ``make_charcoal`` (186) and ``make_ash`` (187) complete in the
   wood furnace (jobs 145/146, ~37s, wood 122 -> 120, bars 0 -> 2).
   Fuel tokens read live: charcoal ``COAL:CHARCOAL``, ash ``ASH``.

@@ -355,6 +355,16 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
 #: which enable the construction labor as a sequencing step
 #: before a relief build (the build would proceed without it);
 #: survival.CONSTRUCTION_LABORS, the planner-side set, is gone.
+#:
+#: Correction (forge-anvil track, live 2026-12-04, fresh scratch
+#: fort): the "no labor gate" conclusion above is too broad.
+#: VG-55 checked only CARPENTER / MASON / BUILD_CONSTRUCTION
+#: (the MATERIAL labors). The forge's ConstructBuilding job sat
+#: unclaimed 15+ min with MASON only and was claimed 20 s after
+#: FORGE_WEAPON was enabled, so a workshop's OWN construction
+#: labor (the forge's forge labor, the craftsdwarf's craft labor)
+#: DOES gate the build. The material-labor part of VG-55 stands;
+#: the blanket "no labor gate" does not.
 CONSTRUCTION_LABOR_BY_ITEM_TYPE: dict[str, str] = {
     "BOULDER": "MASON",
     "WOOD": "CARPENTER",
@@ -2382,12 +2392,20 @@ def build_workshop(client: DFHackClient, kind: str,
     Preconditions: the kind is known, the site is free, at least one
     accessible unit of the required material exists (an item inside a
     building — e.g. the embark wagon — does not count: jobs cannot use
-    it). NO construction-labor precondition (VG-55, 2026-12-02): the
-    VG-33 premise that a ConstructBuilding job needs the labor for
-    its material is false live — a labor-less dwarf built
-    craftsdwarf's workshops #21-#24 on Udibendok, #24 with no
-    citizen holding CARPENTER, MASON or BUILD_CONSTRUCTION — so a
-    missing labor never refuses a build. What can still strand a
+    it). NO construction-labor precondition for the build MATERIAL
+    (VG-55, 2026-12-02): the VG-33 premise that a
+    ConstructBuilding job needs the labor for its material is false
+    live — a labor-less dwarf built craftsdwarf's workshops
+    #21-#24 on Udibendok, #24 with no citizen holding CARPENTER,
+    MASON or BUILD_CONSTRUCTION — so a missing MATERIAL labor never
+    refuses a build. A workshop's OWN construction labor is a
+    different gate and DOES apply (forge-anvil track, live
+    2026-12-04, fresh scratch fort): the forge's ConstructBuilding
+    job sat unclaimed 15+ min with MASON only, and was claimed
+    20 s after FORGE_WEAPON was enabled — the forge needs a forge
+    labor (FORGE_WEAPON / FORGE_ARMOR / FORGE_FURNITURE /
+    METAL_CRAFT). VG-55 checked only the material labors, not the
+    workshop's own labor. What can still strand a
     build is no dwarf ever going idle (VG-34/35: a dwarf chained
     on long jobs never hits the boundary at which the game assigns
     the job); rule 1e2 addresses that by suspending, and the wait

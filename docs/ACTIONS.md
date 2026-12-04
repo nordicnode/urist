@@ -310,9 +310,11 @@ unclaimed job) — do not claim it does.
   limestone boulder builds (stage 3, 56.5s); a smelter builds
   (stage 3, underground room). Limestone (a flux stone) IS
   accepted. `ashery` builds from BLOCKS (1 boulder makes 4
-  blocks at the mason's). The forge build is placed but
-  construction never finished (FORGE_ANVIL_STEP UNVERIFIED —
-  the mason never claimed the job on the degraded fort).
+  blocks at the mason's). The forge build completes to stage 3
+  and consumes the anvil (FORGE_ANVIL_STEP PROVEN live
+  2026-12-04, fresh scratch fort) — but only when a dwarf holds
+  a forge labor (FORGE_WEAPON etc.); with MASON only the
+  ConstructBuilding job sits unclaimed.
 
 * **Preconditions:** the kind is known; the site is free (see
   "Stale building occupancy" — the probe now checks the occupancy
@@ -321,14 +323,19 @@ unclaimed job) — do not claim it does.
   a building does not count: all 3 embark logs sit inside the wagon
   (`flags.in_building=true`), and jobs cannot use them — the live test
   deconstructs the wagon first as setup when no accessible wood
-  exists. No construction-labor precondition (VG-55, 2026-12-02):
-  the VG-33 premise that a build needs the labor for its material
-  (CARPENTER for wood, MASON for stone) is false live — a
-  labor-less dwarf built craftsdwarf's workshops #21-#24 on
-  Udibendok, #24 with no citizen holding CARPENTER, MASON or
-  BUILD_CONSTRUCTION — so the build never refuses on a missing
-  labor. What can still strand a build is no dwarf ever going
-  idle (VG-34/35), which rule 1e2 addresses by suspending.
+  exists. No construction-labor precondition for the build
+  MATERIAL (VG-55, 2026-12-02): the VG-33 premise that a build
+  needs the labor for its material (CARPENTER for wood, MASON
+  for stone) is false live — a labor-less dwarf built
+  craftsdwarf's workshops #21-#24 on Udibendok, #24 with no
+  citizen holding CARPENTER, MASON or BUILD_CONSTRUCTION — so
+  the build never refuses on a missing MATERIAL labor. A
+  workshop's OWN construction labor DOES gate the build
+  (forge-anvil track, live 2026-12-04): the forge needs a forge
+  labor (FORGE_WEAPON etc.); with MASON only its
+  ConstructBuilding job sat unclaimed 15+ min. What can still
+  strand a build is no dwarf ever going idle (VG-34/35), which
+  rule 1e2 addresses by suspending.
 * **Pending construction (VG-34):** when a workshop of the
   requested kind is already under construction (an unsuspended
   ConstructBuilding job at a standing workshop's center), no

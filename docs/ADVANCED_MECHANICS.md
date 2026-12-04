@@ -274,7 +274,14 @@ read-back or verify via the `t` query state.
   themselves**; another dwarf must build it) → gather materials in
   order (you must provide the next one before they continue) →
   construction (the game pauses and centers; usually +20,000 XP in
-  the skill → Legendary, except possessed).
+  the skill → Legendary, except possessed). Live 2026-12-04: a
+  forced mood arrives as the `StrangeMood*` job with `job_pos`
+  `[-30000, -30000, -30000]` (DF's unset-coordinate sentinel)
+  while unclaimed — the null pos, not a workshop at those
+  coordinates, is the "not claimed yet" signal. The demands
+  already exist in the job's `job_items` before the claim
+  (a forced mason mood demanded 2 inorganic boulders, flags
+  `0/0/64`, before any workshop existed).
 - Demands: first demand is based on the mood skill (stoneworkers →
   boulders, woodworkers → logs, leatherworkers/tanners → leather,
   weavers/clothiers → cloth, metalworkers → metal bars, gem

@@ -662,7 +662,14 @@ def build_attention(state: dict[str, Any],
         _moods_ok = False
     if _moods_ok:
         citizens_list = units.get("citizens") or []
-        moods_now = detect_moods(citizens_list)
+        # Malformed citizens degrade to no mood items, never a
+        # failed attention section: detect_moods validates and
+        # raises ValueError on a bad entry (the units section
+        # already reports the malformation).
+        try:
+            moods_now = detect_moods(citizens_list)
+        except ValueError:
+            moods_now = []
         if moods_now:
             lines = mood_snapshot_lines(state)
             probe = state.get("moods") or {}

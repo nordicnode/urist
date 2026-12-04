@@ -172,6 +172,20 @@ class TestDetectMoods(unittest.TestCase):
                          {"building_type": "Workshop",
                           "subtype": "Carpenters"})
 
+    def test_mood_job_without_pos_is_announced(self):
+        # Live 2026-12-04: a forced mason mood arrived as
+        # StrangeMoodMason with job_pos [-30000, -30000, -30000]
+        # and no workshop — the dwarf is waiting for one, not
+        # working in one. The plan must build it (announced),
+        # not wait for materials (at_workshop).
+        for pos in ([-30000, -30000, -30000], None):
+            recs = detect_moods([_citizen(
+                mood=0, mood_name="Fey",
+                job={"type": "StrangeMoodMason", "id": 87,
+                     "pos": pos})])
+            self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0]["stage"], "announced", pos)
+
     def test_gathering_stage(self):
         recs = detect_moods([_moody(
             job={"type": "SeekArtifact", "id": 80, "pos": [10, 20, 130]})])
@@ -225,6 +239,18 @@ class TestResolveClaimedWorkshop(unittest.TestCase):
         res = resolve_claimed_workshop(mood, [_building()])
         self.assertFalse(res["found"])
         self.assertIn("no workshop claimed yet", res["reason"])
+
+    def test_null_pos_is_unclaimed_not_destroyed(self):
+        # The -30000 sentinel is "no position yet", not a workshop
+        # at (-30000, -30000, -30000) that was deconstructed.
+        mood = detect_moods([_citizen(
+            mood=0, mood_name="Fey",
+            job={"type": "StrangeMoodMason", "id": 87,
+                 "pos": [-30000, -30000, -30000]})])[0]
+        res = resolve_claimed_workshop(mood, [_building()])
+        self.assertFalse(res["found"])
+        self.assertIn("no workshop claimed yet", res["reason"])
+        self.assertNotIn("deconstructed", res["reason"])
 
     def test_no_buildings_unknown(self):
         mood = detect_moods([_moody()])[0]
@@ -389,6 +415,60 @@ class TestPlanMoodResponse(unittest.TestCase):
         self.assertTrue(plan["steps"][0]["executable"])
         self.assertIn("Masons", plan["steps"][0]["detail"])
         self.assertIn("cannot build it", plan["steps"][0]["detail"])
+
+    def test_announced_job_workshop_beats_skills(self):
+        # Live 2026-12-04: a forced mason mood on a dwarf whose
+        # highest moodable skills are carpentry/bowyer. The mood
+        # job already names the workshop — the game decided — so
+        # the plan builds the mason's, not the carpenter's.
+        mood = detect_moods([_citizen(
+            mood=0, mood_name="Fey",
+            job={"type": "StrangeMoodMason", "id": 87,
+                 "pos": [-30000, -30000, -30000]},
+            skills=[{"skill": "CARPENTRY", "rating": "Adequate",
+                     "rating_num": 2, "experience": 0},
+                    {"skill": "BOWYER", "rating": "Adequate",
+                     "rating_num": 2, "experience": 0}])])[0]
+        plan = plan_mood_response(mood)
+        self.assertEqual(plan["steps"][0]["action"], "build_workshop")
+        self.assertIn("Masons", plan["steps"][0]["detail"])
+        self.assertIn("StrangeMoodMason", plan["steps"][0]["detail"])
+        self.assertNotIn("Carpenters", plan["steps"][0]["detail"])
+
+    def test_claimed_workshop_skips_the_build(self):
+        # Live 2026-12-04: the dwarf stood in the Masons workshop
+        # with job_pos still null — the probe's claim (building job
+        # list) is the only signal. A claimed dwarf gets the
+        # demands path, never a second build_workshop step.
+        mood = self._mood(job={"type": "StrangeMoodMason", "id": 87,
+                               "pos": [-30000, -30000, -30000]})
+        plan = plan_mood_response(
+            mood, stocks=_stocks(stone_units=0),
+            demands=[{"item_type": "BOULDER", "quantity": 2}],
+            claimed_workshop={"id": 14, "type": "Workshop",
+                              "subtype": "Masons",
+                              "center": [100, 96, 175]})
+        actions = [s["action"] for s in plan["steps"]]
+        self.assertNotIn("build_workshop", actions)
+        self.assertIn("provide_material", actions)
+
+    def test_claimed_without_demands_waits_for_probe(self):
+        mood = self._mood(job={"type": "StrangeMoodMason", "id": 87,
+                               "pos": [-30000, -30000, -30000]})
+        plan = plan_mood_response(
+            mood, claimed_workshop={"id": 14, "type": "Workshop",
+                                    "subtype": "Masons",
+                                    "center": [100, 96, 175]})
+        self.assertIn("await_demand_probe",
+                      [s["action"] for s in plan["steps"]])
+
+    def test_malformed_claimed_workshop_raises(self):
+        with self.assertRaises(ValueError):
+            plan_mood_response(self._mood(),
+                               claimed_workshop={"subtype": 5})
+        with self.assertRaises(ValueError):
+            plan_mood_response(self._mood(),
+                               claimed_workshop={"subtype": "Masons"})
 
     def test_announced_existing_workshop_waits_for_claim(self):
         mood = detect_moods([_citizen(
@@ -714,6 +794,23 @@ class TestMoodSnapshotLines(unittest.TestCase):
         lines = mood_snapshot_lines(
             self._state([_citizen(mood=0, mood_name="Fey")]))
         self.assertIn("no workshop claimed yet", lines[0])
+
+    def test_probe_claim_beats_null_pos(self):
+        # Live 2026-12-04: the dwarf stood in the Masons workshop
+        # with job_pos still null. The probe's claim names it; the
+        # line must not say "no workshop claimed yet".
+        state = self._state(
+            [_moody(job={"type": "StrangeMoodMason", "id": 77,
+                         "pos": [-30000, -30000, -30000]})],
+            moods={"active": True, "dwarf_id": 1,
+                   "claimed_workshop": {"id": 14, "type": "Workshop",
+                                        "subtype": "Masons",
+                                        "center": [100, 96, 175]},
+                   "demands": []})
+        lines = mood_snapshot_lines(state)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("claimed a Masons", lines[0])
+        self.assertNotIn("no workshop claimed yet", lines[0])
 
 
 class TestMoodEvent(unittest.TestCase):

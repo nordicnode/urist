@@ -2803,8 +2803,16 @@ def decide(state: dict[str, Any],
     # through normal play. Demands come from state["moods"] (the
     # daemon runs the mood probe when a mood is active); without
     # them the plan waits for the probe instead of guessing.
+    # decide() is pure and must never raise on malformed state:
+    # detect_moods validates and raises ValueError on a malformed
+    # citizen, so a bad entry degrades to "no mood seen this
+    # tick", exactly like the distress section treats a malformed
+    # citizen.
     if has_u:
-        moods_now = detect_moods(s["citizen_list"])
+        try:
+            moods_now = detect_moods(s["citizen_list"])
+        except ValueError:
+            moods_now = []
         if moods_now:
             mood = moods_now[0]
             buildings_section = state.get("buildings")
@@ -2812,9 +2820,15 @@ def decide(state: dict[str, Any],
                 if isinstance(buildings_section, dict) else None
             probe = state.get("moods")
             demands = None
+            claimed_ws = None
             if isinstance(probe, dict) and probe.get("active") \
                     and probe.get("dwarf_id") == mood.get("dwarf_id"):
                 demands = probe.get("demands")
+                # The probe's claim (building job list) is the only
+                # claim signal the job pos cannot see — without it
+                # the plan would build a second workshop for a
+                # dwarf who already claimed one.
+                claimed_ws = probe.get("claimed_workshop")
             stocks_section = state.get("stocks")
             items_section = state.get("items")
             try:
@@ -2824,7 +2838,8 @@ def decide(state: dict[str, Any],
                     if isinstance(stocks_section, dict) else None,
                     items=items_section
                     if isinstance(items_section, dict) else None,
-                    demands=demands)
+                    demands=demands,
+                    claimed_workshop=claimed_ws)
             except ValueError:
                 plan = None
             if plan is not None:

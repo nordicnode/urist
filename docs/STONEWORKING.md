@@ -86,11 +86,13 @@ exceptions, and named options with a one-line why. See section 10.
 Stone comes from four places (DF2014:Stone industry):
 
 1. **Mining.** Loose stone and boulders are a byproduct of mining.
-   There is a 25% chance that a section of natural stone that is
-   mined will produce a stone boulder. Normal rock and ore deposits
-   drop an average of 1 boulder for every 4 squares mined. Ore gives
-   a boulder of ore, which smelts; ordinary stone gives a boulder
-   of that layer stone.
+   There is a 25% chance that a section of plain stone that is
+   mined will produce a stone boulder (verified live: 26 boulders
+   from 102 tiles). Ore in veins drops a boulder about a third of
+   the time (verified live: 15 galena boulders from 49 vein
+   tiles); minerals in small clusters always drop (18 of 18).
+   Ore gives a boulder of ore, which smelts; ordinary stone gives
+   a boulder of that layer stone.
 2. **Trade.** Stone can be bought at the trade depot from visiting
    caravans. Specific types can be requested from the liaison,
    provided the home civilization or the trading race has access

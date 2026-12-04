@@ -1088,6 +1088,76 @@ class TestSpatialStampede(_HttpCase):
         self.assertEqual(surveys["n"], 1)
 
 
+class TestAreaSliceZ(_HttpCase):
+    """GET /v1/area/:id slices the fort's main region at its
+    top z on a fort with no surface area (the ground), not
+    its bottom z (the floor); a dug area still takes the
+    bottom z."""
+
+    def _no_surface_state_and_scan(self):
+        # S2 shape: one stockpile region over two z-levels
+        # (blocks 0, 1, 9, 10) plus a separate dug region
+        # (blocks 7, 8) below the surface level.
+        def idx(bx, by, bz):
+            return (bz * 3 + by) * 3 + bx
+        scan = {
+            "x_blocks": 3, "y_blocks": 3, "z_count": 2,
+            "x_count": 48, "y_count": 48,
+            "total_blocks": 18, "open_blocks": 6,
+            "open": {idx(0, 0, 0), idx(1, 0, 0), idx(0, 0, 1),
+                     idx(1, 0, 1), idx(1, 2, 0), idx(2, 2, 0)},
+            "up": {idx(0, 0, 0)}, "down": set(),
+            "scan_seconds": 0.0,
+        }
+        state = {
+            "status": {"year_tick": 1000},
+            "buildings": {"list": [
+                {"id": 1, "type": "Stockpile", "type_id": 0,
+                 "x1": 0, "y1": 0, "x2": 5, "y2": 5, "z": 1,
+                 "center": [2, 2, 1]}]},
+            "units": {"citizens": []},
+            "map": {"size_tiles": [48, 48], "z_levels": 2},
+        }
+        return state, scan
+
+    def test_main_region_slice_uses_top_z(self):
+        state, scan = self._no_surface_state_and_scan()
+        seen = {}
+
+        def fake_slice(self, x0, y0, z, x1, y1, layer,
+                       allow_full):
+            seen.setdefault("zs", []).append(z)
+            return {"z": z, "rows": []}
+
+        class _Store:
+            def earliest_unit_z(self):
+                return None
+
+        class _Daemon:
+            def __init__(self):
+                self.store = _Store()
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        return_value=state), \
+                mock.patch("dfagent_harness.spatial.scan_blocks",
+                           return_value=scan), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.server.context."
+                           "ServerContext.get_slice", fake_slice):
+            status, raw = self._req("GET", "/v1/area/area_0001")
+            self.assertEqual(status, 200, raw)
+            data = json.loads(raw)
+            self.assertEqual(data["area"]["kind"], "stockpile")
+            self.assertEqual(data["slice"]["z"], 1)
+            # The dug area still slices at its bottom z.
+            status, raw = self._req("GET", "/v1/area/area_0002")
+            self.assertEqual(status, 200, raw)
+            self.assertEqual(json.loads(raw)["slice"]["z"], 0)
+        self.assertEqual(seen["zs"], [1, 0])
+
+
 class TestSnapshotLoopWarnings(_HttpCase):
     """R2-1 intervention: GET /v1/snapshot (the route the model
     reads) must pass the planner's active loop blocks to the

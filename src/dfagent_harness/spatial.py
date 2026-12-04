@@ -463,6 +463,7 @@ def derive_areas(state: dict[str, Any],
                   reverse=True)
     areas: list[dict[str, Any]] = []
     region_of_block: dict[int, str] = {}
+    region_by_id: dict[str, set[int]] = {}
     surface_blocks: list[int] = []
     # Lived blocks (flood detection, 2026-12-04): the block indices
     # of the non-surface areas holding buildings or citizens — the
@@ -480,6 +481,7 @@ def derive_areas(state: dict[str, Any],
         area_id = f"area_{i + 1:04d}"
         for idx in region:
             region_of_block[idx] = area_id
+        region_by_id[area_id] = region
         if kind == "surface":
             # The surface region's block set drives the survey's
             # reachability proxy (water/magma on open surface ground,
@@ -521,6 +523,19 @@ def derive_areas(state: dict[str, Any],
             "derived_at_tick": _tick(state),
             "stale": False,
         })
+    if not surface_blocks and areas:
+        # No surface area: the fort's main region stands in for
+        # the surface (the spatial.surface_area fallback — the
+        # same one the dig path and the site search already
+        # use). Its blocks drive the survey's reachability
+        # proxy, so a body touching the fort region reads
+        # reachable instead of "not reachable": the fort region
+        # IS where the dwarves are. Only the proxy changes —
+        # the area keeps its contents label, and its blocks
+        # stay in lived_blocks (it is not kind==surface).
+        main = surface_area({"areas": areas})
+        if main is not None:
+            surface_blocks = sorted(region_by_id[main["id"]])
     # Graph: adjacent regions (an open block next to an open block in
     # another region, under the same stair rule as the flood-fill).
     graph: dict[str, set[str]] = {a["id"]: set() for a in areas}
@@ -561,7 +576,8 @@ def derive_areas(state: dict[str, Any],
     # with the cached survey when one exists.
     for area in areas:
         area["description"] = describe_area(
-            area, areas, graph, survey=None, fort_centre=centre)
+            area, areas, graph, survey=None, fort_centre=centre,
+            surface_z=surface_z)
     return {
         "areas": areas,
         "graph": {k: sorted(v) for k, v in graph.items()},
@@ -584,7 +600,8 @@ def describe_area(area: dict[str, Any],
                   areas: list[dict[str, Any]],
                   graph: Optional[dict[str, list[str]]] = None,
                   survey: Optional[dict[str, Any]] = None,
-                  fort_centre: Optional[tuple[int, int, int]] = None
+                  fort_centre: Optional[tuple[int, int, int]] = None,
+                  surface_z: Optional[int] = None
                   ) -> str:
     """Plain-words description of one area (standing directive).
 
@@ -594,6 +611,9 @@ def describe_area(area: dict[str, Any],
     sits directly above or below, and from the survey's vertical
     facts (magma, aquifer, first cavern) otherwise. Nothing is
     claimed that the scan and the survey do not support.
+    ``surface_z`` is the embark ground level; it lets the
+    fort's main region claim open sky on a fort with no
+    surface area (its top must reach the surface level).
     """
     from .survey import direction_words
 
@@ -631,22 +651,30 @@ def describe_area(area: dict[str, Any],
         sentences.append("It holds " + "; ".join(held) + ".")
     else:
         sentences.append("Nothing is built in it yet.")
-    # How to get there from the Surface.
+    # How to get there from the Surface — or, on a fort with no
+    # surface area, from the fort's main region: the
+    # surface_area fallback holds the embark surface ground, so
+    # it is where the fort starts, and the path (or its absence)
+    # is measured from it.
+    surface = surface_area({"areas": areas})
     if kind == "surface":
         sentences.append("This is where the fort starts.")
+    elif surface is not None and surface["id"] == area["id"]:
+        sentences.append("This is where the fort starts.")
     elif graph is not None:
-        surface = next((a for a in areas if a["kind"] == "surface"),
-                       None)
-        path = None
-        if surface is not None:
-            path = find_path(graph, surface["id"], area["id"])
+        path = (find_path(graph, surface["id"], area["id"])
+                if surface is not None else None)
+        if surface is not None and surface["kind"] != "surface":
+            origin = f"the {surface['name']}"
+        else:
+            origin = "the Surface"
         if path:
             names = [by_id[i]["name"] for i in path]
-            sentences.append("From the Surface: "
+            sentences.append(f"From {origin}: "
                              + " → ".join(names) + ".")
         else:
             sentences.append(
-                "From the Surface: no path — it is sealed off by "
+                f"From {origin}: no path — it is sealed off by "
                 "solid rock; dig a stairwell or tunnel to link them.")
     # Above.
     def _overlaps(a: dict[str, int], c: dict[str, int]) -> bool:
@@ -675,6 +703,13 @@ def describe_area(area: dict[str, Any],
         sentences.append(
             f"Above it is the {above_area['name']} "
             f"(z{ab['z0']}..z{ab['z1']}).")
+    elif (surface_z is not None and surface is not None
+            and surface["id"] == area["id"]
+            and b["z1"] >= surface_z):
+        # No surface area, and this main region's top reaches
+        # the embark ground level: it holds the surface ground,
+        # so above it is open sky, like a surface area.
+        sentences.append("Above it is open sky.")
     else:
         sentences.append(
             "Above it is solid rock (unrevealed ground between "
@@ -748,11 +783,13 @@ def describe_area(area: dict[str, Any],
 def area_descriptions(areas: list[dict[str, Any]],
                       graph: Optional[dict[str, list[str]]] = None,
                       survey: Optional[dict[str, Any]] = None,
-                      fort_centre: Optional[tuple[int, int, int]] = None
+                      fort_centre: Optional[tuple[int, int, int]] = None,
+                      surface_z: Optional[int] = None
                       ) -> dict[str, str]:
     """{area_id: plain-words description} for a whole area list."""
     return {a["id"]: describe_area(a, areas, graph, survey,
-                                   fort_centre) for a in areas}
+                                   fort_centre, surface_z)
+            for a in areas}
 
 
 def render_overview(scan: dict[str, Any],

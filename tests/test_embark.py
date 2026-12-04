@@ -662,16 +662,19 @@ def test_escape_to_title_gives_up(monkeypatch):
 
 def test_generate_world_sets_deblibs_ld_library_path(monkeypatch,
                                                      tmp_path):
-    # -gen needs libSDL from the extracted deblibs. The ldpath was
-    # computed with one parent too few (src/scratch/, which does not
-    # exist), so LD_LIBRARY_PATH was never set and -gen failed with
-    # libSDL missing after VM replacement #10. Skip where the
-    # (gitignored) deblibs file is absent — e.g. CI.
-    repo_ldpath = (Path(__file__).resolve().parent.parent / "scratch"
-                   / "deblibs-ldpath.txt")
-    if not repo_ldpath.is_file():
-        import pytest
-        pytest.skip("no deblibs ldpath file in this checkout")
+    # -gen needs libSDL from the extracted deblibs. The path is now
+    # built at launch time from the package list in
+    # dfagent_harness.deblibs — never from a hand-written ldpath
+    # file, which went stale and omitted libglu1-mesa + libgl1
+    # (2026-12-04: a relaunch died on libGLU.so.1). Hermetic: the
+    # fake deblibs tree lives in tmp_path, and the module's root
+    # resolution is pointed at it — no skip, runs on CI too.
+    from dfagent_harness import deblibs
+
+    for pkg in deblibs.DEBLIB_PACKAGES:
+        (tmp_path / "scratch" / "deblibs" / pkg / "usr" / "lib"
+         / "x86_64-linux-gnu").mkdir(parents=True)
+    monkeypatch.setattr(deblibs, "harness_root", lambda: tmp_path)
     partial = tmp_path / "data" / "save" / "region6"
     calls = {}
 
@@ -690,8 +693,13 @@ def test_generate_world_sets_deblibs_ld_library_path(monkeypatch,
     monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
     res = embark.generate_world(tmp_path, 6, 20261128)
     assert res["ok"] is True
-    assert calls["env"]["LD_LIBRARY_PATH"] == repo_ldpath.read_text().strip()
-    assert "libsdl1.2debian" in calls["env"]["LD_LIBRARY_PATH"]
+    ld = calls["env"]["LD_LIBRARY_PATH"]
+    for pkg in deblibs.DEBLIB_PACKAGES:
+        assert str(tmp_path / "scratch" / "deblibs" / pkg
+                   / "usr" / "lib" / "x86_64-linux-gnu") in ld
+    # libglu1-mesa + libgl1 are the two the stale file omitted.
+    assert "libglu1-mesa" in ld
+    assert "libgl1" in ld
 
 
 def test_generate_world_forces_x11_video_driver(monkeypatch, tmp_path):

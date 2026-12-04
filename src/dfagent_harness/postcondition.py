@@ -1697,6 +1697,19 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
     "engrave_slab": ((("SLAB", 1, "slabs"),),),
     # A lever pull needs no items.
     "pull_lever": (),
+    # R2-19 clothing: one thread per weave, one cloth per
+    # garment (materials.JOB_MATERIALS).
+    "weave_cloth": ((("thread_units", 1, "thread"),),),
+    "make_shoes": ((("cloth_units", 1, "cloth"),),),
+    "make_shirt": ((("cloth_units", 1, "cloth"),),),
+    "make_trousers": ((("cloth_units", 1, "cloth"),),),
+    "make_gloves": ((("cloth_units", 1, "cloth"),),),
+    "make_helm": ((("cloth_units", 1, "cloth"),),),
+    # R2-19 milling furniture: one wood per job
+    # (materials.JOB_MATERIALS).
+    "construct_quern": ((("wood_units", 1, "wood"),),),
+    "construct_millstone": ((("wood_units", 1, "wood"),),),
+    "construct_mechanisms": ((("wood_units", 1, "wood"),),),
 }
 
 
@@ -2386,6 +2399,139 @@ def _check_task_stock_drink(kwargs: dict[str, Any],
     return _check_task_brew(kwargs, before, after)
 
 
+def _check_task_weave_cloth(kwargs: dict[str, Any],
+                            before: dict[str, Any],
+                            after: dict[str, Any]) -> Verdict:
+    # R2-19: a weave turns 1 thread into 1 cloth. The product
+    # is the proof; a still-queued weave passes ONLY when it
+    # carries its thread — the bare-job lesson (cook, slab): a
+    # WeaveCloth with 0 job_items runs its timer and vanishes
+    # producing nothing, and a thread-less job cancels with
+    # "Needs 1 unused thread" (the clean base's silk sits in
+    # the caverns, unreachable). A collect without
+    # job_item_count cannot tell the two apart and is
+    # unverifiable, never a pass.
+    _optional_int(kwargs, "count", 1)
+    cloth_before = _stock_number(before, "cloth_units")
+    cloth_after = _stock_number(after, "cloth_units")
+    if cloth_before is None or cloth_after is None:
+        return _cannot("one of the states has no cloth stock")
+    if cloth_after > cloth_before:
+        return _pass(
+            f"weave completed: cloth {cloth_before} -> "
+            f"{cloth_after}")
+    if not _task_job_present(after, 116, None):
+        return _fail(
+            f"expected cloth to increase after weaving, but cloth "
+            f"went {cloth_before} -> {cloth_after} and no weave "
+            f"job is queued")
+    items = _task_job_item_count(after, 116, None)
+    if items is None:
+        return _cannot(
+            "the queued weave job carries no job-item count in "
+            "this state — a bare weave (0 items) produces nothing "
+            "and cannot be told from a real one")
+    if items >= 1:
+        return _pass(
+            f"weave job queued carrying {items} item(s) "
+            f"(cloth {cloth_before} -> {cloth_after}, no increase "
+            f"yet — the job is still running)")
+    return _fail(
+        "weave job queued bare (0 job_items): a WeaveCloth with "
+        "no items runs its timer and vanishes producing nothing, "
+        "so this is not a weave in progress")
+
+
+def _make_garment_check(job_type: int, item_type: str,
+                        label: str):
+    """A clothier task check (R2-19): the garment count is the
+    proof (shoes/gloves come in pairs, +2 per job); a
+    still-queued job passes ONLY when it carries its cloth —
+    the bare-job lesson, as for weave/cook/slab above."""
+    def _check(kwargs: dict[str, Any],
+               before: dict[str, Any],
+               after: dict[str, Any]) -> Verdict:
+        _optional_int(kwargs, "count", 1)
+        if _task_job_present(after, job_type, None):
+            items = _task_job_item_count(after, job_type, None)
+            if items is None:
+                return _cannot(
+                    f"the queued {label} job carries no job-item "
+                    f"count in this state — a bare job (0 items) "
+                    f"produces nothing and cannot be told from a "
+                    f"real one")
+            if items >= 1:
+                return _pass(
+                    f"{label} job queued carrying {items} item(s)")
+            return _fail(
+                f"{label} job queued bare (0 job_items): it runs "
+                f"its timer and vanishes producing nothing, so "
+                f"this is not a {label} in progress")
+        got_before = _item_units(before, item_type)
+        got_after = _item_units(after, item_type)
+        if got_before is None or got_after is None:
+            return _cannot("one of the states has no items section")
+        if got_after > got_before:
+            return _pass(
+                f"{label} made: {item_type} items {got_before} -> "
+                f"{got_after}")
+        return _fail(
+            f"expected {label} to be made, but {item_type} items "
+            f"went {got_before} -> {got_after} and no {label} job "
+            f"is queued")
+    return _check
+
+
+# The recipe's end effect is shoes (weave, then cut).
+# Same check as task:make_shoes.
+def _check_task_make_shoes_from_thread(
+        kwargs: dict[str, Any],
+        before: dict[str, Any],
+        after: dict[str, Any]) -> Verdict:
+    return _make_garment_check(118, "SHOES", "make-shoes")(
+        kwargs, before, after)
+
+
+def _make_furniture_check(job_type: int, item_type: str,
+                          label: str):
+    """A milling-furniture task check (R2-19): the furniture
+    count is the proof (1 quern/millstone/mechanism per job);
+    a still-queued job passes ONLY when it carries its wood —
+    the bare-job lesson, as for weave/cook/slab above."""
+    def _check(kwargs: dict[str, Any],
+               before: dict[str, Any],
+               after: dict[str, Any]) -> Verdict:
+        _optional_int(kwargs, "count", 1)
+        if _task_job_present(after, job_type, None):
+            items = _task_job_item_count(after, job_type, None)
+            if items is None:
+                return _cannot(
+                    f"the queued {label} job carries no job-item "
+                    f"count in this state — a bare job (0 items) "
+                    f"produces nothing and cannot be told from a "
+                    f"real one")
+            if items >= 1:
+                return _pass(
+                    f"{label} job queued carrying {items} item(s)")
+            return _fail(
+                f"{label} job queued bare (0 job_items): it runs "
+                f"its timer and vanishes producing nothing, so "
+                f"this is not a {label} in progress")
+        got_before = _item_units(before, item_type)
+        got_after = _item_units(after, item_type)
+        if got_before is None or got_after is None:
+            return _cannot("one of the states has no items section")
+        if got_after > got_before:
+            return _pass(
+                f"{label} made: {item_type} items {got_before} -> "
+                f"{got_after}")
+        return _fail(
+            f"expected {label} to be made, but {item_type} items "
+            f"went {got_before} -> {got_after} and no {label} job "
+            f"is queued")
+    return _check
+
+
 # -- pseudo-actions -----------------------------------------------------------
 
 
@@ -2464,6 +2610,31 @@ _CHECKS: dict[str, Any] = {
     "task:farm": _check_task_farm,
     "task:stock_drink": _check_task_stock_drink,
     "task:drain_flood": _check_task_drain_flood,
+    "task:weave_cloth": _check_task_weave_cloth,
+    "task:make_shoes": _make_garment_check(118, "SHOES",
+                                          "make-shoes"),
+    "task:make_shirt": _make_garment_check(101, "ARMOR",
+                                          "make-shirt"),
+    "task:make_trousers": _make_garment_check(103, "PANTS",
+                                             "make-trousers"),
+    "task:make_gloves": _make_garment_check(117, "GLOVES",
+                                           "make-gloves"),
+    "task:make_helm": _make_garment_check(102, "HELM",
+                                         "make-helm"),
+    "task:make_shoes_from_thread":
+        _check_task_make_shoes_from_thread,
+    "task:construct_quern": _make_furniture_check(
+        203, "QUERN", "construct-quern"),
+    "task:construct_millstone": _make_furniture_check(
+        204, "MILLSTONE", "construct-millstone"),
+    # Mechanisms are trap parts (item_type TRAPPARTS) — live on
+    # the scratch fort 2026-12-04: after two ConstructMechanisms
+    # jobs ran at the mechanic's, three TRAPPARTS items sat in
+    # its contained items (the TRAPCOMP items on the fort are
+    # three phantoms at (-30000,-30000,-30000), not stock). The
+    # counted delta (3 -> 4 on the next job) is the proof.
+    "task:construct_mechanisms": _make_furniture_check(
+        141, "TRAPPARTS", "construct-mechanisms"),
     "pause": _check_pause,
     "log": _check_log,
 }

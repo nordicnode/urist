@@ -436,6 +436,43 @@ def cursor(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str,
     _json(handler, 200, {"cursor": _cursor_array(out.get("cursor"))})
 
 
+def clothing(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
+    # GET /v1/clothing (CLOTHING.md §14.2): the full clothing
+    # detail — per-material thread/cloth/leather/dye counts, the
+    # per-dwarf coverage table, garments on hand by slot and
+    # wear, the chain status with the bottleneck named, the
+    # workshop list, the labor coverage for the textile labors,
+    # and the cloth/thread reserves. Reads from a FRESH collect,
+    # not from a cache. The snapshot carries the summary; this
+    # route carries the detail. 503 when the game is not
+    # reachable or the collect fails.
+    from .. import observe
+    from ..clothing import compute_clothing
+    from ..read_safety import ReadRefused, paused_read
+    if ctx.client is None:
+        _error(handler, 503, "GAME_NOT_RUNNING",
+               "no DFHack client")
+        return
+    try:
+        with ctx.rpc_lock:
+            state = paused_read(
+                ctx.client, lambda: observe.collect(ctx.client))
+    except ReadRefused as exc:
+        _error(handler, 503, "READ_REFUSED", str(exc),
+               {"error": str(exc)})
+        return
+    except Exception as exc:  # noqa: BLE001
+        _error(handler, 503, "GAME_NOT_RUNNING",
+               "clothing collect failed", {"error": str(exc)})
+        return
+    summary = compute_clothing(state)
+    if not summary.get("available"):
+        _error(handler, 503, "CLOTHING_UNAVAILABLE",
+               "stocks or units failed to collect")
+        return
+    _json(handler, 200, summary)
+
+
 def trading(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
     # Trading state (TRADING.md §13.2): the full buy list, the
     # sell list, depot state, caravan state, broker state, and

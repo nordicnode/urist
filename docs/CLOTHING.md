@@ -493,47 +493,97 @@ the probe answers it.
 
 ## 6. What the harness knows today
 
-Verified against the repo on 2026-11-27. Everything in this section
-was read from the code, not remembered.
+Re-verified against the repo and live on the region2 scratch
+fort on 2026-12-04 (track r2-19; base faba0d4). The 2026-11-27
+version of this section is stale: WORKSHOP_CATALOG no longer
+holds exactly four workshops, JOB_SPECS has clothing jobs, and
+the task-framework blocker in §6.2 is closed in code and live
+(the recipe's own proof). Everything below was read from the
+code or probed live, not remembered.
 
 ### 6.1 What exists and works
 
-* **Cloth and thread headline counts.** `stocks.lua` counts
-  `cloth_units` and `thread_units` from IN_PLAY items, and
-  `by_material` breaks CLOTH and THREAD down by material token.
-  The 2026-11-27 M1 log proves the collect works: the by-material
-  list read 163 cave spider silk thread and 107 giant cave spider
-  silk thread on the live fort.
-* **The tick snapshot does not render them.** `assembler.py`
-  `_stocks` renders drink, food, wood, stone, brewable plants,
-  empty barrels, and food stacks only. Cloth and thread never
-  appear in the per-tick snapshot text. `observe.py` has a Stocks
-  line with cloth and thread, but the assembler is what the model
-  reads per tick, so the agent cannot see cloth or thread headline
-  numbers without a query. That is the first gap the clothing work
-  closes.
-* **Workshop listing.** `buildings.lua` reports the workshop
-  subtype from `df.workshop_type`, so a loom, clothier, tanner,
-  dyer, or leather works that exists will appear in the Buildings
-  section. The 2026-11-27 snapshot reads "Carpenters #7 (built),
-  Still: none": no clothing workshop exists in the fort today.
-* **Labor names.** The live labor enum holds WEAVER, CLOTHESMAKER,
-  TANNER, DYER, SHEARER, SPINNER, MILLER, PROCESS_PLANT, MILK,
-  MAKE_CHEESE, and LEATHER (the leatherworking labor is LEATHER,
-  not LEATHERWORKER). `labor_toggle` can enable any of them, and
-  `units.lua` reads labors and skills per citizen, so the labor
-  half of the chain is already actuatable.
+* **Cloth, thread, leather, dye, and garment headline
+  counts.** `stocks.lua` counts `cloth_units`, `thread_units`,
+  `leather_units` (SKIN_TANNED), `dye_units` (POWDER_MISC),
+  `quern_units`, `millstone_units`, and `garments` by slot
+  (`upper_clothes`, `upper_armor`, `lower`, `footwear`, `hand`,
+  `head`) from IN_PLAY items. ARMOR splits by `armorlevel`
+  (level 0 = clothes, ≥1 = armor; a lookup failure counts as
+  armor, never clothing). The assembler renders them in the
+  per-tick snapshot (clothing section, cut priority 65), and
+  `GET /v1/clothing` serves the same read with per-citizen
+  coverage. Live on the clean base: cloth 5, thread 275 (163
+  cave spider silk + 107 giant cave spider silk + 5 pig tail),
+  garments ARMOR 14 / PANTS 7 / SHOES 28 / GLOVES 14 / HELM 7.
+* **Per-dwarf clothing read.** `units.lua` collects a `clothing`
+  array per citizen (Worn-mode entries only: type name, subtype,
+  `wear`). `clothing.py` turns it into per-slot coverage
+  (upper / lower / footwear / hand / head), barefoot, naked,
+  and tattered (wear ≥ 2) lists. A citizen with NO `clothing`
+  key reads as unknown, never naked; a present empty list is
+  naked. Live: 7 citizens, all covered, wear 0; stripping one
+  dwarf's shoes reads barefoot, setting a worn item to wear 2
+  reads tattered — both verified by probe on the scratch fort.
+* **Clothing workshops can be built.** `WORKSHOP_CATALOG` holds
+  15 workshops, including loom, clothier, tanner, leatherworks,
+  dyer, farmers, quern, and millstone. Loom, clothier, farmers,
+  and leatherworks are built live (stage 3); the mechanic's
+  too. Quern and millstone build from a FURNITURE item, not raw
+  stone/wood (see §6.2). The dyer does NOT build via the
+  harness on this fort (see §6.2).
+* **Clothing jobs can be queued.** `JOB_SPECS` holds
+  `weave_cloth` (WeaveCloth 116, WEAVING, THREAD qty 15000),
+  `make_shoes` (118), `make_shirt` (101), `make_trousers`
+  (103), `make_gloves` (117), `make_helm` (102) — all
+  CLOTHESMAKING, CLOTH qty 1, mat −1/−1 — plus
+  `construct_quern` (203), `construct_millstone` (204),
+  `construct_mechanisms` (141, MECHANICS), each WOOD qty 1.
+  Job-type ids are the LIVE values from `df.job_type`; the
+  runtime-enums fixture is systematically +1 vs live (WeaveCloth
+  fixture 117 vs live 116) and must not be trusted for ids.
+  All six garment jobs are live-proved (shoes qty 1 → SHOES
+  +2, the rest +1/+2 per pair), the weave is live-proved with
+  spawned accessible thread (cloth 7 → 8), and the three
+  furniture jobs are live-proved with counted deltas (QUERN,
+  MILLSTONE, TRAPPARTS +1 each — mechanisms are TRAPPARTS, not
+  TRAPCOMP).
+* **Clothing tasks exist, and the multi-step chain is
+  expressible.** `TASK_DEFS` holds the six single-step tasks
+  plus the `make_shoes_from_thread` recipe (weave → make shoes),
+  run by `run_task`'s steps form with per-step verification and
+  fail-fast naming the step. The recipe ran end-to-end live
+  through the daemon (step 1 weave on loom #8, step 2 shoes on
+  clothier #9, 188 s). The §6.2 framework blocker is closed;
+  `stock_drink`'s own end-to-end live proof is still open (its
+  first attempt failed on a race — barrels done, turnips eaten).
+* **Planner coverage.** `planner.py` §4c decides loom/clothier
+  builds, weave, and make jobs (footwear first), with WEAVER /
+  CLOTHESMAKER labor wants and a one-build-per-tick gate. Live
+  on the scratch daemon's loop: make-shoes / make-shirt /
+  make-trousers decisions executed ok, and the loop built the
+  loom and clothier itself.
+* **Attention kinds and briefing.** `attention.py` has
+  `naked_dwarf` (P1), `barefoot_dwarf` (P2), `tattered_clothing`
+  (P2), `empty_cloth_stock` (P2, fires only when cloth AND
+  thread are both known-zero). All four fire live on probed
+  states. `briefings.py` has the `clothing` briefing.
+* **Labor names.** The live labor enum holds WEAVER,
+  CLOTHESMAKER, TANNER, DYER, SHEARER, SPINNER, MILLER,
+  PROCESS_PLANT, MILK, MAKE_CHEESE, and LEATHER.
+  `labor_toggle` can enable any of them. MILLER had to be
+  enabled by hand for the mill test — no citizen on the clean
+  base holds it, and the planner has no MILLER rule yet.
 * **Job types.** The live job enum holds CollectWebs,
   ProcessPlants, ProcessPlantsVial, ProcessPlantsBarrel,
   WeaveCloth, DyeThread, DyeCloth, SewImage, ShearCreature,
   SpinThread, MillPlants, MakeArmor, MakePants, MakeGloves,
   MakeHelm, MakeShoes, MakeBackpack, MakeQuiver, MilkCreature,
-  and MakeCheese. The raw job types for the chain exist in the
-  game; the harness has not wired any of them up.
+  and MakeCheese.
 * **Catalog introspection.** `catalog.py` builds each action's
   plain-words `about` and `needs` text from the action table, so
   new clothing actions get catalog entries automatically and
-  cannot drift from the code.
+  cannot drift from the code. 19 tasks in the driver catalog.
 * **Shearing and butchering.** `docs/ANIMAL_HUSBANDRY.md` already
   covers shearing (sheep, llamas, alpacas, once per 300 days) and
   butchering (one hide per animal). The clothing system takes
@@ -541,51 +591,67 @@ was read from the code, not remembered.
 
 ### 6.2 What is missing (verified gaps)
 
-* **No clothing workshop can be built.** `WORKSHOP_CATALOG` in
-  `actions.py` holds exactly four workshops: carpenter, mason,
-  still, kitchen. There is no loom, clothier, leather works,
-  tanner, dyer, farmer's workshop, quern, or millstone. The
-  harness cannot build any workshop in the clothing chain.
-* **No clothing job can be queued.** `JOB_SPECS` holds brew,
-  brew_fruit, cook, and eight carpenter furniture jobs. There is
-  no process-plants, weave, shear, spin, tan, dye, or
-  make-clothes job. `queue_job` cannot queue any job in the chain.
-* **No clothing task exists.** `TASK_DEFS` in `daemon.py` holds
-  exactly six composed tasks (brew, cook, make_bed, make_barrel,
-  gather, farm). None is clothing. The multi-step chain
-  (process, weave, cut) is inexpressible in the current task
-  framework; that framework gap is a P0 in gap review 3, and the
-  clothing work waits on it rather than working around it.
-* **No leather, dye, or clothing counts.** `stocks.lua`
-  `by_material` covers DRINK, FOOD, MEAT, FISH, PLANT, SEEDS,
-  BAR, WOOD, CLOTH, and THREAD only. SKIN_TANNED (leather),
-  POWDER_MISC (dye), ARMOR, PANTS, SHOES, GLOVES, and HELM are
-  counted in the `by_type` table and the `items` list, but nothing
-  surfaces them: no headline numbers, no material breakdown, no
-  wear levels. The harness cannot currently answer "how much
-  leather do we have", "how much dye", or "how many shirts".
-* **No per-dwarf clothing read.** `units.lua` collects needs,
-  skills, labors, wounds, relations, and job per citizen, but no
-  inventory and no worn clothing. The only inventory reads in the
-  repo are `probe_picks.lua` and `equip_pick.lua`, both
-  pick-specific. The harness cannot currently answer "who is
-  barefoot" or "who is wearing a tattered shirt".
-* **No planner coverage.** `planner.py` has no clothing
-  thresholds and no clothing decisions. Nothing queues a garment,
-  nothing watches cloth, nothing names a barefoot dwarf.
-* **No attention kinds.** `attention.py` has no clothing kinds:
-  no naked dwarf, no tattered clothing, no barefoot dwarf, no
-  empty cloth stock. A naked dwarf is invisible to attention
-  today.
-* **No briefing.** `briefings.py` has no clothing briefing kind.
-  The caravan briefing mentions cloth as a need ("What you need
-  (food, drink, metal, cloth)"), which is the only place clothing
-  appears in guidance at all.
+* **The dyer does not build.** `build_workshop` places a dyer
+  (stage 0) and the harness's own mat-NONE fail-fast refuses it;
+  the ConstructBuilding job (needs 1 bucket + 1 barrel) sits in
+  the world list unclaimed for 15+ minutes with 8 empty barrels
+  and 3 empty buckets in stock. The game replaces the job id
+  each tick without posting progress. Root cause unknown — a
+  `dfhack.job.linkIntoWorld` call on the job during the
+  investigation likely crashed the scratch fort (DF aborted),
+  which ended the inquiry. Do NOT claim the dyer build works.
+  The two stage-0 shells were deconstructed; the fort has no
+  dyer. Dyeing (DyeThread 192 / DyeCloth 193) is therefore
+  unproven, and so is any dyer-dependent step.
+* **Quern/millstone builds need the furniture item, and the
+  material must match.** A quern workshop consumes 1 quern
+  item, a millstone workshop 1 millstone item (+ 1 mechanism in
+  stock). Passing raw wood makes the game cancel: "Needs pecan
+  wood quern" with a non-pecan quern in stock (the quern was
+  mat_index 197, the placement passed pecan 167), and "Needs
+  mechanisms" with no mechanism in stock. `build_workshop` now
+  probes the furniture item's own material and skips the
+  mat-NONE fail-fast for these two kinds (their mat field reads
+  −1 until the item is installed); both builds are live-proved
+  (millstone #15, quern #16, stage 1 = complete for furniture
+  workshops). `WORKSHOP_MATERIALS` records the furniture
+  requirement.
+* **MillPlants is unproven.** A MillPlants job (107) at the
+  quern, queued with a PLANT job_item (mat −1/−1), was claimed
+  and worked but vanished with no dye (POWDER_MISC 0) and no
+  cancel: the dwarf fetched a non-millable plant (id 643, mat
+  172) instead of the spawned dimple cups, because the job_item
+  does not name a millable plant. No `mill_plants` JOB_SPEC
+  exists until the job_item names the plant. The quern itself
+  is proved (built, accepts jobs); milling dye is not.
+* **ProcessPlants / SpinThread / ShearCreature / Tan are
+  unproven.** No JOB_SPEC exists for any of them. Raw hides are
+  CORPSEPIECE body components (`df.item_type.SKIN_RAW` is nil in
+  0.47.05; TAN_A_HIDE is reaction index 22, reagent item_type
+  NONE + USE_BODY_COMPONENT), so tan has no countable stock and
+  no live proof on a fort without hides. Shearing needs a
+  shearable animal and butchering is UI-only (no harness
+  action). ProcessPlants needs a farmers workshop and fiber
+  plants; neither is on the clean base.
 * **No labor floors.** `docs/LABOR.md` sets floors for brewer,
   planter, cook, miner, woodcutter, carpenter, mason, haulers,
   and medical, but none for weaver, clothesmaker, tanner, dyer,
-  shearer, or spinner. The labor system cannot cover a labor it
-  has no floor for.
+  shearer, spinner, or miller. The planner's §4c labor wants
+  cover WEAVER / CLOTHESMAKER only; MILLER had to be enabled by
+  hand.
+* **Stocks count unreachable thread.** The clean base's 270 silk
+  thread sits on cavern floors at z=125 with no stairs down from
+  the fort at z=175 — counted by `stocks.lua`, unreachable by
+  any dwarf. The game's own weave jobs cancel with "Needs 1
+  unused thread" once the 5 pig-tail thread is spent. A
+  reachability-aware thread count does not exist.
+* **The material probe picked the scarcest wood.** `probe_material`
+  returned the FIRST accessible item's material (IN_PLAY order,
+  which shifts as items move); it landed on ash (2 logs) and the
+  planner's loom builds cancelled with "Needs ashen item" while
+  53 pecan logs sat in stock. The probe now returns the MOST
+  NUMEROUS accessible material; the planner's loom build
+  succeeded on the next attempt (loom #11, stage 3).
 * **No manager orders for clothing.** `manager_order_create`
   exists, but no clothing order is defined, and the reaction and
   job shapes the orders would need are the same UNVERIFIED items
@@ -1251,10 +1317,17 @@ The clothing system refuses, and says why, in plain words:
 
 ## 18. Open questions (UNVERIFIED)
 
-1. **Garment job shape.** How MakeArmor, MakePants, MakeGloves,
-   MakeHelm, and MakeShoes pick which garment they make, and
-   whether the harness can choose by item subtype. The live enum
-   has no MakeShirt or MakeDress. Phase 2 probes it.
+1. **Garment job shape. ANSWERED live 2026-12-04 (r2-19,
+   scratch fort).** MakeArmor (101), MakePants (103),
+   MakeGloves (117), MakeHelm (102), and MakeShoes (118) each
+   take one CLOTH job_item, quantity 1, mat −1/−1, and the game
+   picks the garment from the job type: shoes qty 1 → SHOES +2
+   (one pair), armor qty 1 → ARMOR +1, pants qty 1 → PANTS +1,
+   gloves qty 1 → GLOVES +2, helm qty 1 → HELM +1. No subtype
+   choice is observed: there is no MakeShirt or MakeDress job
+   type, and the harness cannot choose by item subtype — the
+   job type IS the choice. A bare Make* job (no job_item) runs
+   its timer and vanishes producing nothing.
 2. **Size specification.** Whether the harness can specify a
    creature size on a queued clothing job, for non-dwarven
    residents. Phase 2 probes it.
@@ -1264,9 +1337,15 @@ The clothing system refuses, and says why, in plain words:
 4. **Clothier ignores bins.** Whether the clothier really ignores
    cloth in bins in 0.47.05, or whether that quirk is v50-only.
    Phase 7 proves it live.
-5. **TAN_A_HIDE reaction index.** The live index of the tan
-   reaction, the same way the brew reaction was probed as index
-   44. Phase 2 probes it.
+5. **TAN_A_HIDE reaction index. ANSWERED live 2026-12-04
+   (r2-19, scratch fort): index 22** (`df.reaction.find` index,
+   same method as BREW_DRINK_FROM_PLANT at 44). The reagent is
+   item_type NONE + USE_BODY_COMPONENT + HAS_MATERIAL_REACTION_
+   PRODUCT:TAN_MAT, and the product is SKIN_TANNED — raw hides
+   are CORPSEPIECE body components, not SKIN_RAW items
+   (`df.item_type.SKIN_RAW` is nil in 0.47.05). Tanning itself
+   is still unproven live: no hides exist on the fort, and
+   butchering is UI-only.
 6. **Leather clothing versus leather armor.** Exactly which
    leather works menu items are civilian clothing and which are
    armor in 0.47.05. Phase 2 enumerates the menu live.

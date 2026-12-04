@@ -2112,6 +2112,33 @@ def _kitchen(state: dict[str, Any]) -> tuple[str, str]:
     return "\n".join(lines), short
 
 
+def _clothing(state: dict[str, Any]) -> tuple[str, str]:
+    """Compact Clothing section (CLOTHING.md §14.1).
+
+    Built from the fresh collect by clothing.compute_clothing:
+    cloth/thread/leather/dye counts, coverage counts with at
+    most 3 named exceptions, the garment need by slot, the chain
+    bottleneck in one line, which clothing workshops exist. A
+    missing stocks or units section renders as unavailable,
+    never as zeros — a failed collect must not read as a fort
+    with no clothes. A malformed section degrades to the
+    unavailable line, never a raise — the section is advisory,
+    the tick must not die on it.
+    """
+    from .clothing import clothing_snapshot_lines, compute_clothing
+    try:
+        lines = clothing_snapshot_lines(compute_clothing(state))
+    except (ValueError, TypeError) as exc:
+        return (f"Clothing: unavailable ({exc}).", "unavailable")
+    short = lines[0] if lines else "no clothing info"
+    # Real newlines, not the escaped form: the cut for this
+    # section splits on "\n" for the first line, and a literal
+    # backslash-n made the cut a no-op (the whole 4-line text
+    # survived every cut) and rendered as one line of
+    # backslashes in the snapshot.
+    return ("\n".join(lines), short)
+
+
 def _trade(state: dict[str, Any],
            trading: Optional[dict[str, Any]]) -> tuple[str, str]:
     """Compact Trade section (TRADING.md §13.1): depot / caravan /
@@ -4071,6 +4098,8 @@ def assemble(state: dict[str, Any],
         "stocks", lambda: _stocks(state, store, abs_tick))
     kitchen_text, kitchen_short = _guard("kitchen",
                                          lambda: _kitchen(state))
+    clothing_text, clothing_short = _guard(
+        "clothing", lambda: _clothing(state))
     materials_text, materials_short = _guard(
         "materials", lambda: _materials(state))
     units_text, units_short = _guard("units",
@@ -4275,6 +4304,8 @@ def assemble(state: dict[str, Any],
                      stocks_text)),
         _section("kitchen", kitchen_text, kitchen_short, 65,
                  cut=lambda: kitchen_text.split("\n")[0]),
+        _section("clothing", clothing_text, clothing_short, 65,
+                 cut=lambda: clothing_text.split("\n")[0]),
         _section("materials", materials_text, materials_short, 65,
                  cut=lambda: ""),
         _section("units", units_text, units_short, 60,

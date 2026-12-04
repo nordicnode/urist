@@ -641,21 +641,24 @@ class TestAccountant(unittest.TestCase):
         # The cuts brought the total down from the uncut total,
         # but the never-cut floor (header + attention + status +
         # compacted sections + the suggestion, which names the
-        # still build when no still exists) cannot go below ~782
-        # for this state. The floor grew since the test was
-        # written: the attention now carries the low-drink briefing
-        # (+wiki refs, ~200 tokens, never cut — the model needs the
-        # teaching on the item it is facing), the materials
-        # section exists at all, and the Flood section is a
-        # single line (R2-14) whose cut form is the line itself,
-        # so it survives compaction at ~21 tokens. The bound is
-        # the measured uncut total, not a pinned number — every
-        # new section moves it.
+        # still build when no still exists) cannot go below the
+        # measured floor for this state. The floor grew since the
+        # test was written: the attention now carries the low-drink
+        # briefing (+wiki refs, ~200 tokens, never cut — the model
+        # needs the teaching on the item it is facing), the
+        # materials section exists at all, the Flood section is a
+        # single line (R2-14) whose cut form is the line itself
+        # (~21 tokens), and the Clothing section's first line
+        # (15 tokens, cut from 63) is now part of the floor too.
+        # The bound is the measured uncut total, not a pinned
+        # number — every new section moves it.
         uncut = assemble(_state(), store=None,
                          detector=_Detector(),
                          accountant=TokenAccountant(target=100000))
         self.assertLess(snap["tokens"], uncut["tokens"])
-        self.assertEqual(uncut["tokens"], 1034)
+        # 1098 measured on the merged tree (2026-12-04 gate:
+        # 1034 flood-only + 64 from the Clothing section).
+        self.assertEqual(uncut["tokens"], 1098)
 
     def test_fit_no_cuts_under_target(self):
         acct = TokenAccountant()

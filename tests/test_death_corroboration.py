@@ -187,6 +187,12 @@ class TestBackfillGate(_Base):
         self.assertEqual(len(journal.kinds("death_refuted")), 2)
 
     def test_genuine_death_with_no_later_sample_still_recorded(self):
+        # A death for a unit sampled BEFORE its tick (no later
+        # sample to refute it) still records. A death with NO
+        # sample at all is now skipped, not recorded — see
+        # TestBackfillStaleReplay in test_death_backfill.py.
+        self.store.record_unit_history(
+            absolute_tick(129, 369000), 5064, name="Shorast")
         path = self._write_journal(
             [_death(9188, 369706, 5064, name="Shorast")])
         recorded = dbf.record_missing_deaths(self.store, path)
@@ -206,6 +212,8 @@ class TestBackfillGate(_Base):
 
     def test_mixed_journal_records_only_the_genuine_death(self):
         self._sample_logem()
+        self.store.record_unit_history(
+            absolute_tick(129, 369000), 5064, name="Shorast")
         path = self._write_journal(
             LOGEM_FALSE_LINES
             + [_death(9188, 369706, 5064, name="Shorast")])

@@ -37,6 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import diary
+from dfagent_harness.clock import absolute_tick
 from dfagent_harness.daemon import Daemon, DaemonConfig
 from dfagent_harness.history import (
     build_season_record,
@@ -479,7 +480,11 @@ class TestCheckRewindAtStart(unittest.TestCase):
             daemon = self._daemon(tmp)
             daemon.client = _FakeClient(
                 {"year": 129, "year_tick": TICK_129_04_22})
-            daemon._check_rewind_at_start()
+            start_tick = daemon._check_rewind_at_start()
+            # The start check returns the fort's absolute tick —
+            # the death backfill's not-future bound.
+            self.assertEqual(
+                start_tick, absolute_tick(129, TICK_129_04_22))
             text = Path(tmp, "diary.md").read_text()
             self.assertNotIn("## 129-07-02", text)
             self.assertIsNone(
@@ -493,7 +498,7 @@ class TestCheckRewindAtStart(unittest.TestCase):
             _season_fixture(tmp)
             daemon = self._daemon(tmp)
             daemon.client = _FakeClient(fail=True)
-            daemon._check_rewind_at_start()  # must not raise
+            self.assertIsNone(daemon._check_rewind_at_start())
             text = Path(tmp, "diary.md").read_text()
             self.assertIn("## 129-07-02", text)
             self.assertIsNotNone(
@@ -507,7 +512,7 @@ class TestCheckRewindAtStart(unittest.TestCase):
             _diary_fixture(tmp)
             daemon = self._daemon(tmp)
             daemon.client = _FakeClient({"year": 129})
-            daemon._check_rewind_at_start()  # must not raise
+            self.assertIsNone(daemon._check_rewind_at_start())
             text = Path(tmp, "diary.md").read_text()
             self.assertIn("## 129-07-02", text)
             self.assertIn("rewind_deferred",
@@ -518,7 +523,7 @@ class TestCheckRewindAtStart(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             daemon.client = None
-            daemon._check_rewind_at_start()  # must not raise
+            self.assertIsNone(daemon._check_rewind_at_start())
             self.assertEqual(_journal_kinds(daemon), [])
             self._close(daemon)
 

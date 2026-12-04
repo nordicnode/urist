@@ -52,6 +52,7 @@ verified by this module, but no creation action exists yet.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -1113,6 +1114,10 @@ def find_sites(client: DFHackClient,
                timeout: float = 30.0,
                ctx: Optional[ScoreContext] = None,
                subtype: Optional[str] = None,
+               slice_cache: Optional[dict[
+                   tuple[int, int, int, int, int],
+                   dict[str, Any]]] = None,
+               deadline: Optional[float] = None,
                ) -> dict[str, Any]:
     """Find verified-free sites for a kind + size, SCORED.
 
@@ -1156,6 +1161,30 @@ def find_sites(client: DFHackClient,
     when there are no citizen positions — LP-20: the 0-citizen
     fort). That is not an error: the search returns no verified
     sites with reason "reachability_unchecked".
+
+    ``slice_cache`` shares slice renders between searches in one
+    derivation: _derive_sites runs five searches over the same
+    centre/radius, and without it the same z-level rect was
+    rendered once per kind (region5 stall, 2026-12-04: four
+    renders of the same rect in one tick, ~1.7 s wall each under
+    load). The key is the exact rect + z passed to render_slice,
+    and the value is render_slice's result dict (read-only here),
+    so a shared render returns exactly the rects a fresh render
+    would — the game is paused through the derivation, so the map
+    cannot change under the cache. The cache lives for one
+    derivation only; a caller that passes None renders as before.
+
+    ``deadline`` (``time.monotonic`` seconds) bounds the search:
+    before each slice render and each probe the search stops when
+    the deadline has passed and returns the verified sites found
+    so far, with ``"deadline_hit": True``. A derivation is up to
+    five searches x (two 60 s slice renders + twelve 30 s
+    probes) with no bound at all — ~40 min worst case when RPC
+    goes slow, which is how a mature fort's tick 1 wedged for
+    12+ min on region5 (2026-12-03). A cut-short search never
+    returns an unverified site: fewer sites is "no build" for
+    the missing kinds, exactly the failure mode of a search that
+    raises.
     """
     if kind not in PLACEMENT_KINDS:
         raise ValueError(f"unknown placement kind {kind!r} "
@@ -1187,19 +1216,30 @@ def find_sites(client: DFHackClient,
     verified: list[dict[str, Any]] = []
     blocked: list[dict[str, Any]] = []
     probed = 0
+    deadline_hit = False
     levels = (z_levels if z_levels is not None
               else (surface_z, surface_z + 1))
     for z in levels:
         if len(verified) >= limit:
             break
-        try:
-            sl = render_slice(client,
-                              max(0, cx - search_radius),
-                              max(0, cy - search_radius), z,
-                              min(191, cx + search_radius),
-                              min(191, cy + search_radius))
-        except Exception:  # noqa: BLE001 - no slice is no sites
-            continue
+        if deadline is not None and time.monotonic() >= deadline:
+            deadline_hit = True
+            break
+        rect = (max(0, cx - search_radius),
+                max(0, cy - search_radius), z,
+                min(191, cx + search_radius),
+                min(191, cy + search_radius))
+        sl = None
+        if slice_cache is not None and rect in slice_cache:
+            sl = slice_cache[rect]
+        else:
+            try:
+                sl = render_slice(client, rect[0], rect[1], z,
+                                  rect[3], rect[4])
+            except Exception:  # noqa: BLE001 - no slice is no sites
+                continue
+            if slice_cache is not None:
+                slice_cache[rect] = sl
         grid = sl.get("grid") or []
         if not grid:
             continue
@@ -1209,6 +1249,10 @@ def find_sites(client: DFHackClient,
                 max(0, cy - search_radius), z,
                 size=size, limit=probe_budget, centre=centre2):
             if len(verified) >= limit or probed >= probe_budget:
+                break
+            if deadline is not None \
+                    and time.monotonic() >= deadline:
+                deadline_hit = True
                 break
             # find_free_rects returns size x size squares; a
             # non-square request (e.g. 5x3) needs the exact rect,
@@ -1277,7 +1321,8 @@ def find_sites(client: DFHackClient,
             "sites": verified[:limit],
             "blocked": blocked[:3],
             "centre": [cx, cy, surface_z],
-            "from": list(from_pos)}
+            "from": list(from_pos),
+            "deadline_hit": deadline_hit}
 
 
 def verify_site(client: DFHackClient,

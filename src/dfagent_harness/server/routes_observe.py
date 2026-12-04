@@ -135,11 +135,13 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
     # #6, "the observation gives no free ground
     # coordinates"). The snapshot derives sites when it
     # actually needs a still site and the cache is missing
-    # or stale — a single derivation (~1 s: 2 slices + up
-    # to 8 probes) is worth it, because without a site the
-    # model cannot build the still at all. The build probe
-    # re-verifies the site at build time, so a stale cached
-    # site is handled by the fix hint, not a bad build.
+    # or stale — the derivation is budget-bounded (120 s,
+    # region5 stall 2026-12-04) and returns verified sites
+    # only, so a slow RPC server cannot wedge the snapshot
+    # the way an unbounded derivation wedged tick 1. The
+    # build probe re-verifies the site at build time, so a
+    # stale cached site is handled by the fix hint, not a
+    # bad build.
     # (Both derivations warm the areas on demand when the
     # cache is cold after a daemon restart — M1 run #11
     # tick 1, where the placement section was empty and

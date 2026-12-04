@@ -8,6 +8,23 @@ from .context import ServerContext
 from .helpers import _cursor_array, _error, _json, _needs_still_site
 
 
+def _live_memory(ctx: ServerContext, attr: str
+                 ) -> Optional[list[dict[str, Any]]]:
+    """A daemon memory's live records for the snapshot route, or
+    None when the daemon (or the memory) is absent. A memory
+    that fails to read degrades to None — the route renders
+    without the lines, never a failed snapshot."""
+    if ctx.daemon is None:
+        return None
+    mem = getattr(ctx.daemon, attr, None)
+    if mem is None:
+        return None
+    try:
+        return mem.live()
+    except Exception:  # noqa: BLE001 - no records is "no lines"
+        return None
+
+
 def _route_ghosts(state: Any, daemon: Any) -> list[dict[str, Any]]:
     """Ghosts for an on-demand route: live first, cache fallback.
 
@@ -342,6 +359,14 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             # see is a gather it re-marks.
             gather_box=getattr(ctx.daemon, "_gather_box", None)
             if ctx.daemon is not None else None,
+            # Blocked sites + picked-out gather areas
+            # (verified-sites-and-gather): the memories' live
+            # records, so the HTTP snapshot lists what not to
+            # retry exactly like the live decider's snapshot.
+            # A daemon without the memories (older state) reads
+            # as no records, never a failed route.
+            blocked_sites=_live_memory(ctx, "_blocked_sites"),
+            picked_out=_live_memory(ctx, "_picked_out_areas"),
             # The attention's vertical-distance text ("174
             # levels below the fort") needs the fort's
             # surface z — without it _where returns "" and

@@ -4013,7 +4013,9 @@ class Planner:
              snapshot_text: Optional[str] = None,
              deaths: Optional[list[dict[str, Any]]] = None,
              refuted_deaths: Any = None,
-             fort_save_dir: str = ""
+             fort_save_dir: str = "",
+             blocked: Optional[Any] = None,
+             picked_out: Optional[Any] = None
              ) -> list[dict[str, Any]]:
         """Decide + execute. Returns one journal-ready record per
         decision considered (executed, logged, or skipped).
@@ -4023,6 +4025,14 @@ class Planner:
         verified-site cache and ``from_pos`` the walkable origin —
         both are forwarded to the placement-aware build actions so
         a site-not-free failure names a verified alternative.
+        ``blocked`` / ``picked_out`` are the daemon's
+        blocked-sites / picked-out-areas memories
+        (verified-sites-and-gather): a repeat build at a recorded
+        blocked site is rebuilt at a verified alternative
+        instead of failing again, and a repeat gather on a
+        picked-out area fails fast — both forwarded to act()
+        with every action, which consumes them for the actions
+        they apply to.
         ``trends`` is the Store's burn/days-left dict (LP-13),
         ``ghost_name`` the haunting ghost's name or None,
         ``engraved_slabs`` the count of engraved slabs in stock
@@ -4331,6 +4341,7 @@ class Planner:
             started = time.monotonic()
             result = act(self.client, d.action, state=state,
                          placement=placement, from_pos=from_pos,
+                         blocked=blocked, picked_out=picked_out,
                          **d.kwargs)
             took_ms = round((time.monotonic() - started) * 1000)
             # The recorded result carries the fix (layer 4) so the

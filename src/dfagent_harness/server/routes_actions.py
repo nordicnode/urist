@@ -34,7 +34,49 @@ def action(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str,
                f"action {name!r} failed at the transport",
                {"error": str(exc)})
         return
+    _journal_memory_event(ctx, result)
     _json(handler, 200, result)
+
+
+def _journal_memory_event(ctx: ServerContext,
+                          result: Any) -> None:
+    """Journal a harness-memory intervention
+    (verified-sites-and-gather): a build substituted onto a
+    verified alternative site, or a gather refused on a
+    picked-out area. The journal is the durable record — the
+    live loop's planner path journals the same interventions
+    through its decision rows (the result reason carries the
+    substitution note), so the HTTP path journals them as
+    events instead. Best-effort: a journal failure never breaks
+    the action response."""
+    if not isinstance(result, dict):
+        return
+    detail = result.get("detail")
+    if not isinstance(detail, dict):
+        return
+    journal = getattr(ctx.daemon, "journal", None) \
+        if ctx.daemon is not None else None
+    if journal is None:
+        return
+    try:
+        if detail.get("substituted_from") is not None:
+            req = detail.get("substituted_from") or []
+            to = detail.get("substituted_to") or []
+            verb = "used" if result.get("ok") else "tried"
+            journal.log_event(
+                "site_substituted",
+                f"{result.get('action')}: requested {req} was "
+                f"blocked ({detail.get('blocked_reason') or ''}); "
+                f"{verb} verified alternative {to}")
+        elif (result.get("action") == "designate_gather"
+                and detail.get("picked_out") is True):
+            journal.log_event(
+                "gather_picked_out",
+                f"gather area {detail.get('box')} is picked out "
+                "— re-designation refused without touching the "
+                "game")
+    except Exception:  # noqa: BLE001 - best-effort journaling
+        pass
 
 def _placement_cache(ctx: ServerContext, handler: BaseHTTPRequestHandler) -> Optional[dict[str, Any]]:
     # The daemon's verified-site cache (kind -> [site, ...]),
@@ -56,6 +98,27 @@ def _placement_from(ctx: ServerContext, handler: BaseHTTPRequestHandler) -> Opti
         return None
     frm = cache.get("from")
     return tuple(frm) if frm else None
+
+
+def _blocked_sites(ctx: ServerContext, handler: BaseHTTPRequestHandler) -> Any:
+    # The daemon's blocked-sites memory (verified-sites-and-
+    # gather): a repeat build at a recorded blocked site is
+    # rebuilt at a verified alternative instead of failing
+    # again. None when the daemon has no memory — the action
+    # then runs as before.
+    if ctx.daemon is None:
+        return None
+    return getattr(ctx.daemon, "_blocked_sites", None)
+
+
+def _picked_out(ctx: ServerContext, handler: BaseHTTPRequestHandler) -> Any:
+    # The daemon's picked-out-areas memory
+    # (verified-sites-and-gather): a repeat gather on a
+    # recorded picked-out area fails fast without touching the
+    # game. None when the daemon has no memory.
+    if ctx.daemon is None:
+        return None
+    return getattr(ctx.daemon, "_picked_out_areas", None)
 
 def _entrance(ctx: ServerContext, handler: BaseHTTPRequestHandler) -> Optional[tuple[int, int]]:
     # The planned entrance (the daemon's derived dig site stairs),
@@ -93,13 +156,15 @@ def _dispatch_action(ctx: ServerContext, handler: BaseHTTPRequestHandler, name: 
         return _action_envelope(act(
             ctx.client, f"designate_{name}",
             box=_req_seq(body.get("box"), "box", 6),
-            mark=bool(body.get("mark", True))))
+            mark=bool(body.get("mark", True)),
+            picked_out=_picked_out(ctx, handler)))
     if name == "build":
         return _action_envelope(act(
             ctx.client, "build_workshop", kind=body.get("kind"),
             pos=_req_seq(body.get("pos"), "pos", 3),
             placement=_placement_cache(ctx, handler),
-            from_pos=_placement_from(ctx, handler)))
+            from_pos=_placement_from(ctx, handler),
+            blocked=_blocked_sites(ctx, handler)))
     if name == "deconstruct":
         return _action_envelope(act(
             ctx.client, "deconstruct_building",
@@ -132,7 +197,8 @@ def _dispatch_action(ctx: ServerContext, handler: BaseHTTPRequestHandler, name: 
             ctx.client, "create_stockpile", category=category,
             pos=pos, width=width, height=height,
             placement=_placement_cache(ctx, handler),
-            from_pos=_placement_from(ctx, handler)))
+            from_pos=_placement_from(ctx, handler),
+            blocked=_blocked_sites(ctx, handler)))
     if name == "zone":
         return _action_envelope(act(
             ctx.client, "create_zone",
@@ -141,7 +207,8 @@ def _dispatch_action(ctx: ServerContext, handler: BaseHTTPRequestHandler, name: 
             width=_req_int(body.get("width", 5), "width"),
             height=_req_int(body.get("height", 5), "height"),
             placement=_placement_cache(ctx, handler),
-            from_pos=_placement_from(ctx, handler)))
+            from_pos=_placement_from(ctx, handler),
+            blocked=_blocked_sites(ctx, handler)))
     if name == "farm":
         return _action_envelope(act(
             ctx.client, "build_farm_plot",
@@ -151,13 +218,15 @@ def _dispatch_action(ctx: ServerContext, handler: BaseHTTPRequestHandler, name: 
             width=_req_int(body.get("width", 3), "width"),
             height=_req_int(body.get("height", 3), "height"),
             placement=_placement_cache(ctx, handler),
-            from_pos=_placement_from(ctx, handler)))
+            from_pos=_placement_from(ctx, handler),
+            blocked=_blocked_sites(ctx, handler)))
     if name == "furniture":
         return _action_envelope(act(
             ctx.client, "build_furniture", kind=body.get("kind"),
             pos=_req_seq(body.get("pos"), "pos", 3),
             placement=_placement_cache(ctx, handler),
-            from_pos=_placement_from(ctx, handler)))
+            from_pos=_placement_from(ctx, handler),
+            blocked=_blocked_sites(ctx, handler)))
     if name == "order":
         return _action_envelope(act(
             ctx.client, "manager_order_create",
@@ -228,6 +297,15 @@ def _dispatch_action(ctx: ServerContext, handler: BaseHTTPRequestHandler, name: 
         kwargs.setdefault("placement",
                           _placement_cache(ctx, handler))
         kwargs.setdefault("from_pos", _placement_from(ctx, handler))
+        # The harness memories (verified-sites-and-gather):
+        # blocked-site substitution and picked-out fail-fast
+        # ride the registry-name route too — it is the one the
+        # model actually uses (the catalog lists registry
+        # names). act() consumes them for the actions they
+        # apply to, so passing them here is safe for every
+        # action.
+        kwargs.setdefault("blocked", _blocked_sites(ctx, handler))
+        kwargs.setdefault("picked_out", _picked_out(ctx, handler))
         # The planned entrance (the daemon's derived dig site): the
         # §7.2 new-surface gate needs it, and it must come from the
         # daemon, never the model — a model-supplied entrance would

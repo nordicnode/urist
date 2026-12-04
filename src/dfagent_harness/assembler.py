@@ -1807,7 +1807,16 @@ def _dig(dig_site: Optional[dict[str, Any]]) -> tuple[str, str]:
     return text, short
 
 
-def _placement(placement: Optional[dict[str, Any]]
+#: Blocked-site / picked-out lines in the snapshot, capped —
+#: the memories are bounded, but a fort that keeps failing
+#: builds could still fill the section; five lines name the
+#: recent blocks and the rest stay behind the memory.
+MAX_BLOCKED_LINES = 5
+MAX_PICKED_OUT_LINES = 5
+
+
+def _placement(placement: Optional[dict[str, Any]],
+               blocked_sites: Optional[list[dict[str, Any]]] = None
                ) -> tuple[str, str]:
     """Compact placement section: verified free + reachable sites.
 
@@ -1819,6 +1828,12 @@ def _placement(placement: Optional[dict[str, Any]]
     verified sites, so the section is omitted, not rendered empty.
     When the cache is missing, the section says the placement is
     unavailable rather than implying no site exists.
+
+    ``blocked_sites`` is the blocked-sites memory's live records:
+    each renders as a Blocked line (site, kind, size, why it
+    failed) AFTER the verified sites — the model sees what not
+    to retry and builds on a verified site above instead. A
+    malformed record renders nothing, never a raise.
     """
     if placement is None:
         return ("Placement: unavailable (no placement cache yet).",
@@ -1835,6 +1850,30 @@ def _placement(placement: Optional[dict[str, Any]]
         return ("Placement: no verified sites on hand — query "
                 "/v1/sites?kind=<kind> to search.",
                 "no verified sites")
+    for rec in (blocked_sites or [])[:MAX_BLOCKED_LINES]:
+        if not isinstance(rec, dict):
+            continue
+        pos = rec.get("pos") or []
+        if (not isinstance(pos, (list, tuple)) or len(pos) != 3
+                or not all(isinstance(v, int)
+                           and not isinstance(v, bool) for v in pos)):
+            continue
+        kind = rec.get("kind")
+        kind_txt = f" {kind}" if isinstance(kind, str) and kind \
+            else ""
+        width = rec.get("width")
+        height = rec.get("height")
+        size_txt = (f" {width}x{height}"
+                    if isinstance(width, int)
+                    and not isinstance(width, bool)
+                    and isinstance(height, int)
+                    and not isinstance(height, bool) else "")
+        reason = rec.get("reason")
+        reason_txt = (f" — {str(reason)[:100]}"
+                      if isinstance(reason, str) and reason else "")
+        text += (f"\n  Blocked — do not retry: ({pos[0]},{pos[1]},"
+                 f"{pos[2]}){kind_txt}{size_txt}{reason_txt}. "
+                 "Build on a verified site above.")
     # The short form is what the diffed one-liner shows when the
     # section is unchanged ("placement: unchanged (SHORT)"). A
     # bare count ("16 verified sites") loses the coordinates, and
@@ -2854,7 +2893,8 @@ def _history(decisions: Optional[list[dict[str, Any]]],
              gather_box: Any = None,
              rejected: Optional[list[dict[str, Any]]] = None,
              fallback: Optional[dict[str, Any]] = None,
-             buildings: Any = None
+             buildings: Any = None,
+             picked_out: Optional[list[dict[str, Any]]] = None
              ) -> tuple[str, str]:
     rows = ([d for d in decisions if isinstance(d, dict)]
             if decisions else [])
@@ -2866,7 +2906,7 @@ def _history(decisions: Optional[list[dict[str, Any]]],
     fallback_line = (_fallback_notice_line(fallback)
                      if fallback else "")
     if (not rows and not patterns and not rejected_lines
-            and not fallback_line):
+            and not fallback_line and not picked_out):
         return "Recent history: no decisions recorded yet.", "0"
     lines = ["Recent decisions (did they work?):"]
     for d in rows[-MAX_HISTORY:]:
@@ -2901,6 +2941,26 @@ def _history(decisions: Optional[list[dict[str, Any]]],
                 line = _loop_pattern_line(pattern, gather_box)
                 if line:
                     lines.append(line)
+    # Picked-out gather areas (verified-sites-and-gather): the
+    # memory's live records ride the History section with the
+    # LOOP lines — the area IS cross-tick history, and a box
+    # with no shrubs left must be visible before the model
+    # re-designates it, not only after it has looped three
+    # times. A malformed record renders nothing, never a raise.
+    for rec in (picked_out or [])[:MAX_PICKED_OUT_LINES]:
+        if not isinstance(rec, dict):
+            continue
+        box = rec.get("box") or []
+        if (not isinstance(box, (list, tuple)) or len(box) != 6
+                or not all(isinstance(v, int)
+                           and not isinstance(v, bool) for v in box)):
+            continue
+        box_text = "[" + ", ".join(str(v) for v in box) + "]"
+        lines.append(
+            f"  PICKED OUT: gather {box_text} has no shrubs left "
+            "— do not re-designate it. Gather in a different "
+            "area (the LOOP line names the richest unmarked "
+            "shrubs when one is known) or wait for regrowth.")
     return "\n".join(lines), \
         f"{len(decisions) if decisions else 0} decisions"
 
@@ -3536,6 +3596,8 @@ def assemble(state: dict[str, Any],
              stuck: Optional[list[dict[str, Any]]] = None,
              patterns: Optional[list[dict[str, Any]]] = None,
              gather_box: Optional[Any] = None,
+             blocked_sites: Optional[list[dict[str, Any]]] = None,
+             picked_out: Optional[list[dict[str, Any]]] = None,
              suppressed: Optional[list[dict[str, Any]]] = None,
              model_events: Optional[list[dict[str, Any]]] = None,
              live: bool = False,
@@ -3613,6 +3675,17 @@ def assemble(state: dict[str, Any],
     concrete alternative area. None (no derivation yet, or no
     unmarked brewable shrubs) renders the line without an
     alternative, never a guessed box.
+    ``blocked_sites`` is the blocked-sites memory's live records
+    (daemon._blocked_sites.live(), the previous tick's — the same
+    convention as placement): the Placement section lists them
+    as do-not-retry, so the model stops proposing a site that
+    just failed and builds on a verified site instead.
+    ``picked_out`` is the picked-out-areas memory's live records
+    (daemon._picked_out_areas.live(), the previous tick's):
+    the History section lists them as PICKED OUT lines, so the
+    model stops re-designating a gather area with no shrubs
+    left. Both are None when the daemon has no memory yet —
+    the sections render without the lines, never a guess.
     ``suppressed`` is the daemon's suppression registry
     (daemon.suppressed_jobs_snapshot, part (b) v1, same
     previous-tick convention): the Stuck jobs section gains a
@@ -3775,7 +3848,7 @@ def assemble(state: dict[str, Any],
             decisions,
             _futile_loop_patterns(patterns, state, ages),
             gather_box, rejected=_rejected, fallback=_fallback,
-            buildings=_bldg_list)
+            buildings=_bldg_list, picked_out=picked_out)
 
     history_text, history_short = _guard("history", _build_history)
     # Placement (verified free + reachable sites, compact): a few
@@ -3784,7 +3857,8 @@ def assemble(state: dict[str, Any],
     # GET /v1/sites. The section is diffed like the others, so an
     # unchanged placement renders as a one-liner.
     placement_text, placement_short = _guard(
-        "placement", lambda: _placement(placement))
+        "placement",
+        lambda: _placement(placement, blocked_sites))
 
     # Military (readiness / threat / wounded, MILITARY.md §15.1).
     # Readiness is None until the phase-2 observation lands, so

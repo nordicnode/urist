@@ -2639,6 +2639,88 @@ class TestLoopPatterns(unittest.TestCase):
         self.assertNotIn("LOOP:", snap["sections"]["history"])
 
 
+class TestBlockedSitesSnapshot(unittest.TestCase):
+    """Snapshot lines for the harness memories
+    (verified-sites-and-gather): blocked sites in Placement,
+    picked-out gather areas in History."""
+
+    def test_placement_renders_blocked_site(self):
+        placement = {
+            "workshop": [{"pos": [90, 90, 175], "width": 3,
+                          "height": 3, "reachable": True,
+                          "why": "nearest the fort"}],
+        }
+        blocked_sites = [{"kind": "workshop", "width": 3,
+                          "height": 3, "pos": [95, 95, 175],
+                          "reason": "tile 95,95 is WALL",
+                          "at": 1000.0}]
+        snap = assemble(_state(), store=None, placement=placement,
+                        blocked_sites=blocked_sites)
+        text = snap["sections"]["placement"]
+        self.assertIn("workshop 3x3: (90,90,175) nearest the fort.",
+                      text)
+        self.assertIn(
+            "Blocked — do not retry: (95,95,175) workshop 3x3 — "
+            "tile 95,95 is WALL. Build on a verified site above.",
+            text)
+
+    def test_placement_malformed_blocked_record_renders_nothing(self):
+        placement = {
+            "workshop": [{"pos": [90, 90, 175], "width": 3,
+                          "height": 3, "reachable": True,
+                          "why": "nearest the fort"}],
+        }
+        snap = assemble(
+            _state(), store=None, placement=placement,
+            blocked_sites=[{"kind": "workshop", "pos": [95, 95]},
+                           "not a record",
+                           {"kind": "workshop", "width": 3,
+                            "height": 3, "pos": [95, 95, True],
+                            "reason": "x"}])
+        self.assertNotIn("Blocked — do not retry:",
+                         snap["sections"]["placement"])
+
+    def test_history_renders_picked_out_area(self):
+        picked_out = [{"box": [70, 70, 175, 80, 80, 175],
+                       "at": 1000.0}]
+        snap = assemble(_state(), store=None,
+                        decisions=[{"decision": "gather",
+                                    "action": "designate_gather",
+                                    "ok": 0,
+                                    "result": "no shrubs in area"}],
+                        picked_out=picked_out)
+        history = snap["sections"]["history"]
+        self.assertIn(
+            "PICKED OUT: gather [70, 70, 175, 80, 80, 175] has no "
+            "shrubs left — do not re-designate it. Gather in a "
+            "different area (the LOOP line names the richest "
+            "unmarked shrubs when one is known) or wait for "
+            "regrowth.",
+            history)
+
+    def test_history_malformed_picked_out_renders_nothing(self):
+        snap = assemble(_state(), store=None,
+                        decisions=[{"decision": "gather",
+                                    "action": "designate_gather",
+                                    "ok": 0}],
+                        picked_out=[{"box": [70, 70, 175]},
+                                    "not a record",
+                                    {"box": [70, 70, 175, 80, 80,
+                                            True]}])
+        self.assertNotIn("PICKED OUT:",
+                         snap["sections"]["history"])
+
+    def test_history_picked_out_alone_renders_section(self):
+        # No decisions at all: the picked-out line is still
+        # history worth showing — otherwise a picked-out area
+        # with no recent decision rows would be invisible.
+        snap = assemble(_state(), store=None,
+                        picked_out=[{"box": [70, 70, 175, 80, 80,
+                                            175], "at": 1000.0}])
+        self.assertIn("PICKED OUT:",
+                      snap["sections"]["history"])
+
+
 class TestLoopPatternFutility(unittest.TestCase):
     """M1 follow-up: the LOOP line renders only when the
     spawned jobs are actually not draining (B's render-time

@@ -3729,6 +3729,10 @@ def assemble(state: dict[str, Any],
         _deaths = store.deaths() if store is not None else []
     except Exception:  # noqa: BLE001 - no deaths is "no death lines"
         _deaths = []
+    try:
+        from .events import same_fort_save as _same_fort_save
+    except Exception:  # noqa: BLE001 - no filter is "fail open"
+        _same_fort_save = None
     _deaths_by_unit: dict[int, str] = {}
     _deaths_for_attention: list[dict[str, Any]] = []
     if isinstance(_deaths, list):
@@ -3737,7 +3741,19 @@ def assemble(state: dict[str, Any],
                 continue
             if type(_d.get("unit_id")) is int \
                     and isinstance(_d.get("cause"), str):
-                _deaths_by_unit[_d["unit_id"]] = _d["cause"]
+                # A row from another fort never supplies the cause
+                # for this fort's death line (unit ids repeat
+                # across forts); unattributed rows fail open, the
+                # same rule the planner's death rule uses.
+                _fort = _d.get("fort")
+                _other_fort = (
+                    _same_fort_save is not None
+                    and isinstance(_fort, str) and _fort
+                    and isinstance(fort_save_dir, str)
+                    and fort_save_dir
+                    and not _same_fort_save(_fort, fort_save_dir))
+                if not _other_fort:
+                    _deaths_by_unit[_d["unit_id"]] = _d["cause"]
             _deaths_for_attention.append(dict(_d))
     _death_names: dict[int, str] = {}
     if isinstance(events, (list, tuple)):

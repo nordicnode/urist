@@ -415,7 +415,6 @@ def _death_items(deaths: Any, now_abs_tick: Optional[int],
         items.append({
             "priority": 1, "kind": "deaths_overflow",
             "text": (f"{len(rows) - MAX_DEATH_ITEMS} more "
-                     f"dwarf{'s' if len(rows) - MAX_DEATH_ITEMS != 1 else ''} "
                      f"died recently — see the Events section."),
             "unit_id": None, "pos": None,
             "at_baseline": False, "tick": None,

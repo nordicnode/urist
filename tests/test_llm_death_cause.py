@@ -171,6 +171,30 @@ class TestDeathLineRenders(WikiFixtureMixin, unittest.TestCase):
         self.assertIn("unit_id=101", text)
         self.assertNotIn("cause=", text)
 
+    def test_other_fort_row_supplies_no_cause(self):
+        # A same-unit-id row from another fort must not supply the
+        # cause on this fort's death line (unit ids repeat across
+        # forts); the own-fort row does. Unattributed rows fail
+        # open (covered by test_thirst_hunger_wounds_render_cause,
+        # whose seed carries no fort).
+        self.store.record_death(_NOW_ABS - 1000, 101,
+                                _thirst_cause(), "1",
+                                fort="region2-00125-04-01")
+        snap = assemble(_state(), store=self.store,
+                        detector=_StubDetector(),
+                        events=[_death_event(101)],
+                        fort_save_dir="gen2-region7-00332-01-15")
+        self.assertNotIn("cause=", snap["sections"]["events"])
+        self.store.record_death(_NOW_ABS - 1000, 101,
+                                _thirst_cause(), "1",
+                                fort="gen2-region7-00332-01-15")
+        snap = assemble(_state(), store=self.store,
+                        detector=_StubDetector(),
+                        events=[_death_event(101)],
+                        fort_save_dir="gen2-region7-00332-01-15")
+        self.assertIn(f"cause={_thirst_cause()}",
+                      snap["sections"]["events"])
+
     def test_death_in_attention_with_briefing(self):
         # The same snapshot that renders the cause on the death
         # line also surfaces the death in Attention, with the
@@ -293,7 +317,7 @@ class TestDeathAttention(WikiFixtureMixin, unittest.TestCase):
                     if it.get("kind") == "deaths_overflow"]
         self.assertEqual(len(deaths), at.MAX_DEATH_ITEMS)
         self.assertEqual(len(overflow), 1)
-        self.assertIn("1 more dwarf died recently", overflow[0]["text"])
+        self.assertIn("1 more died recently", overflow[0]["text"])
         # Most recent first.
         self.assertEqual(deaths[0]["unit_id"], 100)
 

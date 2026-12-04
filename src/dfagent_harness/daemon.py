@@ -3929,7 +3929,8 @@ class Daemon:
                             # to re-queue.
                             suppressed=self
                             .suppressed_jobs_snapshot(),
-                            live=True)
+                            live=True,
+                            fort_save_dir=self._vg36c_save_dir or "")
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
                                    f"assemble failed: {exc}")

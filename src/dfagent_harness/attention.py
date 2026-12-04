@@ -26,11 +26,16 @@ from typing import Any, Optional
 __all__ = [
     "prettify_race", "describe_arrival", "describe_unit",
     "build_attention", "ATTENTION_WINDOW_TICKS",
+    "MAX_DEATH_ITEMS",
 ]
 
 # An arrival stays in attention for one in-game day after its tick,
 # then drops out (it remains in the journal/event stream for history).
 ATTENTION_WINDOW_TICKS = 1200
+# At most this many recent deaths get their own attention item;
+# more than that, the rest collapse into one overflow line (the
+# Events section still lists every death).
+MAX_DEATH_ITEMS = 5
 # A baseline arrival (already present when the first snapshot was
 # taken) can age out of the 1,200-tick window before the agent's
 # first planner tick ever sees it. Baseline arrivals stay for 7
@@ -330,13 +335,102 @@ def describe_arrival(data: dict[str, Any],
     return f"{noun} {verb} {loc}{dist_txt}. {timing}"
 
 
+def _death_items(deaths: Any, now_abs_tick: Optional[int],
+                   year: Any, fort_save_dir: Any,
+                   recent_ticks: int, same_fort_save: Any,
+                   ticks_per_year: int) -> list[dict[str, Any]]:
+    """One attention item per recent diagnosed death.
+
+    ``deaths`` is the Store's death rows (``store.deaths()``:
+    unit_id / tick / cause / history_ref / fort), optionally
+    with a ``name`` the caller resolved from the death event
+    or the state's unit lists. A row counts only when it is well-formed (strict-int
+    unit_id and tick, non-empty str cause), in the state's
+    calendar year, from this fort (same rule as the planner's
+    death rule: a row from another fort, when both dirs are
+    known, is skipped), not in the future, and within
+    ``recent_ticks`` of ``now_abs_tick`` — the same window the
+    planner's death rule uses, so attention and the rule agree
+    on which deaths are recent. Without a usable clock
+    (``now_abs_tick`` / ``year`` not ints) the function
+    abstains entirely: unknown is never read as recent. The
+    Store's rows are already corroborated (the daemon's
+    corroboration gate refutes a death before it is ever
+    recorded), so no refuted filter is needed here. The cause
+    is the Store's diagnosis, never invented: a row with no
+    usable cause is skipped, not guessed at. Most recent
+    first, capped at MAX_DEATH_ITEMS; older deaths stay in
+    the Events section and the Store.
+    """
+    if type(now_abs_tick) is not int or type(year) is not int:
+        return []
+    if not isinstance(deaths, (list, tuple)):
+        return []
+    rows = []
+    for death in deaths:
+        if not isinstance(death, dict):
+            continue
+        uid = death.get("unit_id")
+        tick = death.get("tick")
+        cause = death.get("cause")
+        if type(uid) is not int or type(tick) is not int:
+            continue
+        if not isinstance(cause, str) or not cause.strip():
+            continue
+        if tick // ticks_per_year != year:
+            continue
+        fort = death.get("fort")
+        if (isinstance(fort, str) and fort
+                and isinstance(fort_save_dir, str)
+                and fort_save_dir
+                and not same_fort_save(fort, fort_save_dir)):
+            continue
+        if tick > now_abs_tick \
+                or now_abs_tick - tick > recent_ticks:
+            continue
+        rows.append(death)
+    rows.sort(key=lambda d: d["tick"], reverse=True)
+    items: list[dict[str, Any]] = []
+    for death in rows[:MAX_DEATH_ITEMS]:
+        uid = death["unit_id"]
+        cause = death["cause"].strip()
+        name = death.get("name")
+        # The name only when the caller resolved one; otherwise
+        # the bare unit id — the Store row carries no race or
+        # citizen flag, so an unnamed death is never called a
+        # dwarf (the recent deaths on the scratch fort were
+        # crundles, not citizens).
+        who = (f"{name.strip()} (unit {uid})"
+               if isinstance(name, str) and name.strip()
+               else f"unit {uid}")
+        items.append({
+            "priority": 1, "kind": "unit_death",
+            "text": (f"DEATH: {who} — {cause}. "
+                     f"Full diagnosis: /v1/memory/why/{uid}."),
+            "unit_id": uid, "pos": None,
+            "at_baseline": False, "tick": death["tick"],
+            "briefing": _briefing_for("unit_death"),
+        })
+    if len(rows) > MAX_DEATH_ITEMS:
+        items.append({
+            "priority": 1, "kind": "deaths_overflow",
+            "text": (f"{len(rows) - MAX_DEATH_ITEMS} more "
+                     f"died recently — see the Events section."),
+            "unit_id": None, "pos": None,
+            "at_baseline": False, "tick": None,
+        })
+    return items
+
+
 def build_attention(state: dict[str, Any],
                     detector: Any,
                     surface_z: Optional[int] = None,
                     window_ticks: int = ATTENTION_WINDOW_TICKS,
                     loops: Optional[list[dict[str, Any]]] = None,
                     trends: Optional[dict[str, Any]] = None,
-                    ghosts: Optional[list[dict[str, Any]]] = None
+                    ghosts: Optional[list[dict[str, Any]]] = None,
+                    deaths: Optional[list[dict[str, Any]]] = None,
+                    fort_save_dir: str = ""
                     ) -> list[dict[str, Any]]:
     """Build the attention list: threats first, then low stocks,
     then new arrivals.
@@ -349,7 +443,13 @@ def build_attention(state: dict[str, Any],
     in the journal. ``loops`` is the planner's active loop blocks
     (R2-1 intervention, Planner.loop_warnings): each names a
     failing action+site and its cause, at priority 1, so the model
-    sees what is blocked and why instead of repeating it. Returns
+    sees what is blocked and why instead of repeating it.
+    ``deaths`` is the Store's diagnosed death rows
+    (``store.deaths()``, optionally name-enriched by the caller):
+    each recent one becomes a priority-1 ``unit_death`` item
+    carrying the diagnosed cause and the ``unit_death`` briefing,
+    so the model learns WHY a dwarf died and where to read the
+    full diagnosis. Returns
     items sorted P0-first: {"priority", "kind", "text", "unit_id",
     "pos", "at_baseline", "tick"} (arrivals carry their tick;
     threats and stocks carry none).
@@ -482,6 +582,26 @@ def build_attention(state: dict[str, Any],
                 "at_baseline": False,
                 "briefing": _briefing_for(f"low_{label.lower()}"),
             })
+    # Recent deaths (priority 1): a dwarf died, and the model
+    # must learn WHY — the Store's diagnosis, in the item, with
+    # the unit_death briefing (which names the /v1/memory/why
+    # route) attached. The Events section carries the same cause
+    # on the death line; this item is the plain-words rendering
+    # the briefing attaches to, not a third copy of it. A
+    # failure here degrades to no death items, never a dead
+    # attention section.
+    try:
+        from .clock import (TICKS_PER_YEAR,
+                            absolute_tick_from_state)
+        from .events import same_fort_save
+        from .planner import DEATH_RECENT_TICKS
+        _now_abs = absolute_tick_from_state(state)
+        _year = status.get("year")
+        items.extend(_death_items(
+            deaths, _now_abs, _year, fort_save_dir,
+            DEATH_RECENT_TICKS, same_fort_save, TICKS_PER_YEAR))
+    except Exception:  # noqa: BLE001 - attention must not die
+        pass
     # LP-13 survival items (trend / distress / ghost): after the
     # low-stocks block, before arrivals, so a threat-heavy tick
     # can push a trend item out of the 8-item cap (a hostile at

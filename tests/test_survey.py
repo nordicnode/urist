@@ -177,5 +177,140 @@ class TestBuildSurvey(unittest.TestCase):
         self.assertEqual(self.s["magma_block_indices"], [0])
 
 
+# A tall map (2x2x16 blocks) with a live-like fort at z15, so
+# "deep" (z1 < fort_z - 10) is reachable: block idx =
+# (bz*yb + by)*xb + bx, xb = yb = 2.
+TALL_RAW = {
+    "x_blocks": 2, "y_blocks": 2, "z_count": 16,
+    "x_count": 32, "y_count": 32,
+    # Deep body at (0,0,0), 5 tiles — its block IS surface ground.
+    "water_blocks": [
+        {"idx": 0, "tiles": 5, "max_depth": 7, "z": 0},
+        # Deep body at (1,0,1), 5 tiles — touches no surface block.
+        {"idx": 5, "tiles": 5, "max_depth": 7, "z": 1},
+        # Shallow body at (0,1,14), 5 tiles — touches no surface
+        # block, but is not deep.
+        {"idx": 58, "tiles": 5, "max_depth": 7, "z": 14},
+    ],
+    "water_total": 15,
+    "magma_blocks": [],
+    "magma_total": 0,
+    "mineral_blocks": [],
+    "mineral_total": 0,
+    "aquifer_total": 0,
+    "aquifer_by_z": [0] * 16,
+    "soil_by_z": [0] * 16,
+    "stone_by_z": [0] * 16,
+    "plants": [],
+    "scan_seconds": 1.5,
+}
+
+TALL_FORT = (5, 25, 15)
+
+
+class TestSurveyCentreAndNames(unittest.TestCase):
+    """The 2026-12-04 mismatches: distances measured from the
+    default embark point instead of the live fort centre, and a
+    water body named "underground lake" while its note said
+    "open water on the surface"."""
+
+    def test_summary_distances_use_the_passed_fort_centre(self):
+        # Same raw survey, two forts: the named point moves with
+        # the fort, and the distance is the hand-measured
+        # Chebyshev distance from that fort — not from the
+        # (97, 97, 175) default.
+        from_fixture_fort = survey.build_survey(
+            RAW, fort=FORT, surface_blocks={10}, cavern_top_z=1,
+            tick=1000)
+        moved = survey.build_survey(
+            RAW, fort=(20, 20, 0), surface_blocks={10},
+            cavern_top_z=1, tick=1000)
+        self.assertEqual(moved["fort_centre"], [20, 20, 0])
+        # Nearest water from (20, 20, 0) is the L-body: its block
+        # (1,1,3) spans x16..31, y16..31, so the nearest tile is
+        # (20, 20, 3) — 3 levels above, by hand.
+        line = moved["summary"][0]
+        self.assertIn("(20, 20, z3)", line)
+        self.assertIn("3 tiles away", line)
+        self.assertEqual(
+            survey.chebyshev3d((20, 20, 0), (20, 20, 3)), 3)
+        # And from the original fort the same body reads 10 away.
+        big = max(from_fixture_fort["water_bodies"],
+                  key=lambda b: b["tiles"])
+        self.assertEqual(big["nearest"]["distance_tiles"], 10)
+        self.assertEqual(
+            survey.chebyshev3d(FORT, tuple(big["nearest"]["pos"])),
+            10)
+
+    def test_deep_body_touching_surface_ground_is_a_pool(self):
+        # The flagged S2 shape: a body deep below the fort whose
+        # block is in surface_blocks (the fort-region proxy) is
+        # surface water by the note's own evidence — it must not
+        # be named "underground lake".
+        built = survey.build_survey(
+            TALL_RAW, fort=TALL_FORT, surface_blocks={0},
+            cavern_top_z=1, tick=1000)
+        by_idx = {b["bbox"]["z0"]: b for b in built["water_bodies"]}
+        deep_touching = by_idx[0]
+        self.assertEqual(deep_touching["name"], "pool")
+        self.assertIs(deep_touching["reachable"], True)
+        self.assertIn("open water on the surface",
+                      deep_touching["reachable_note"])
+
+    def test_deep_body_touching_nothing_is_an_underground_lake(self):
+        built = survey.build_survey(
+            TALL_RAW, fort=TALL_FORT, surface_blocks={0},
+            cavern_top_z=1, tick=1000)
+        by_idx = {b["bbox"]["z0"]: b for b in built["water_bodies"]}
+        deep_untouched = by_idx[1]
+        self.assertEqual(deep_untouched["name"], "underground lake")
+        self.assertIs(deep_untouched["reachable"], False)
+        self.assertIn("not reachable on foot",
+                      deep_untouched["reachable_note"])
+
+    def test_shallow_body_touching_nothing_is_a_pool(self):
+        # Depth alone does not make a lake underground: a shallow
+        # body with no surface contact is still a pool.
+        built = survey.build_survey(
+            TALL_RAW, fort=TALL_FORT, surface_blocks={0},
+            cavern_top_z=1, tick=1000)
+        by_idx = {b["bbox"]["z0"]: b for b in built["water_bodies"]}
+        shallow = by_idx[14]
+        self.assertEqual(shallow["name"], "pool")
+
+    def test_name_never_contradicts_the_note(self):
+        # For every water body, in both surface-evidence and
+        # no-area-data builds: "underground lake" never sits next
+        # to "open water on the surface", and a reachable body is
+        # never named underground.
+        for surface_blocks in ({0}, None):
+            built = survey.build_survey(
+                TALL_RAW, fort=TALL_FORT,
+                surface_blocks=surface_blocks, cavern_top_z=1,
+                tick=1000)
+            for b in built["water_bodies"]:
+                if b["name"] == "underground lake":
+                    self.assertNotIn(
+                        "reachable on foot — open water on the surface",
+                        b["reachable_note"])
+                if b["reachable"] is True:
+                    self.assertNotEqual(b["name"], "underground lake")
+
+    def test_nearest_water_line_matches_hand_measurement(self):
+        # Nearest water from (5, 5, 15) is the shallow body: its
+        # block (0,1,14) spans x0..15, y16..31, so the nearest
+        # tile is (5, 16, 14) — 11 tiles south, 1 level below:
+        # Chebyshev max(0, 11, 1) = 11, by hand.
+        built = survey.build_survey(
+            TALL_RAW, fort=(5, 5, 15), surface_blocks={0},
+            cavern_top_z=1, tick=1000)
+        line = built["summary"][0]
+        self.assertIn("pool of 5 water tiles", line)
+        self.assertIn("(5, 16, z14)", line)
+        self.assertIn("11 tiles away", line)
+        self.assertEqual(
+            survey.chebyshev3d((5, 5, 15), (5, 16, 14)), 11)
+
+
 if __name__ == "__main__":
     unittest.main()

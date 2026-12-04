@@ -591,6 +591,14 @@ def derive_areas(state: dict[str, Any],
         "y_blocks": yb,
         "derived_at_tick": _tick(state),
         "surface_z": surface_z,
+        # The live fort centre (the buildings' centroid at the
+        # ground building z, or the first citizen, or None) —
+        # the same anchor the area descriptions already use.
+        # The survey measures its distances from here, not from
+        # the embark-point default (2026-12-04: the summary read
+        # "~110 tiles away" for a point ~26 tiles from the live
+        # centre). A list, like the survey's own fort_centre.
+        "fort_centre": list(centre) if centre is not None else None,
         "region_count": len(areas),
         "scan_seconds": scan.get("scan_seconds"),
     }

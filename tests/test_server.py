@@ -1087,6 +1087,39 @@ class TestSpatialStampede(_HttpCase):
         self.assertEqual([s for s, _ in results], [200, 200])
         self.assertEqual(surveys["n"], 1)
 
+    def test_survey_uses_the_live_fort_centre(self):
+        # The survey is measured from the buildings' centroid in
+        # the live state, not the (97, 97, 175) embark default.
+        captured = {}
+
+        def cap_survey(client, fort):
+            captured["fort"] = fort
+            return _minimal_raw()
+
+        state = {
+            "status": {"year_tick": 1000},
+            "buildings": {"list": [
+                {"id": 1, "type": "Bed", "type_id": 0,
+                 "x1": 0, "y1": 0, "x2": 0, "y2": 0, "z": 0,
+                 "center": [10, 20, 0]},
+                {"id": 2, "type": "Bed", "type_id": 0,
+                 "x1": 1, "y1": 0, "x2": 1, "y2": 0, "z": 0,
+                 "center": [30, 20, 0]}]},
+            "units": {"citizens": []},
+            "map": {"size_tiles": [48, 48], "z_levels": 3},
+        }
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: state), \
+             mock.patch("dfagent_harness.spatial.scan_blocks",
+                        return_value=_synthetic_scan()), \
+             mock.patch("dfagent_harness.survey.run_survey",
+                        side_effect=cap_survey):
+            status, raw = self._req("GET", "/v1/survey")
+        self.assertEqual(status, 200)
+        # Buildings' centroid: ((10 + 30) // 2, 20, 0).
+        self.assertEqual(captured["fort"], (20, 20, 0))
+        self.assertEqual(json.loads(raw)["fort_centre"], [20, 20, 0])
+
 
 class TestAreaSliceZ(_HttpCase):
     """GET /v1/area/:id slices the fort's main region at its

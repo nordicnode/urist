@@ -249,9 +249,23 @@ class ServerContext:
             if caverns:
                 biggest = max(caverns, key=lambda a: a["blocks"])
                 cavern_top = biggest["bbox"]["z1"]
-            raw = survey.run_survey(self.client)
+            # The live fort centre from the areas (the buildings'
+            # centroid — the same anchor the area descriptions
+            # use), not the survey module's embark-point default:
+            # the nearest-water / nearest-mineral distances, the
+            # Lua per-species nearest plants, and the vertical
+            # depths are all measured from here. A fort with no
+            # buildings and no citizens carries no centre, and
+            # the default stands.
+            fort = survey.FORT_CENTRE
+            fc = areas.get("fort_centre")
+            if (isinstance(fc, (list, tuple)) and len(fc) == 3
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool) for v in fc)):
+                fort = (fc[0], fc[1], fc[2])
+            raw = survey.run_survey(self.client, fort)
             return survey.build_survey(
-                raw, surface_blocks=surface_blocks,
+                raw, fort=fort, surface_blocks=surface_blocks,
                 cavern_top_z=cavern_top,
                 tick=areas.get("derived_at_tick"))
 

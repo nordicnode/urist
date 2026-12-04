@@ -4,13 +4,15 @@ No game needed. Pinned enum facts (live values, probed
 2026-12-01 on the scratch fort, DFHack 0.47.05-r8, forward
 df.job_type / df.item_type lookup): ConstructSlab 212,
 EngraveSlab 213, SLAB 86. The fixture's job_types list is
-0-based-ordered with NONE first (live NONE is -1) and nulls at
-the enum's gaps, so a live value v sits at fixture position
-v+1: ConstructSlab at [213], EngraveSlab at [214]. The old
-209/210 came from the fixture's pre-realignment layout, which
-compressed the gaps and drifted every index from 42 on — it
-queued BringCrutch jobs instead of slabs (journal rows
-2412-2559). Never re-pin these from an unprobed index.
+indexed by live value (re-derived 2026-12-04 with
+scripts/derive_runtime_enums.lua — the old layout prepended
+the live -1 NONE at [0], shifting every id +1, so the fixture
+used to say 213/214/87 for these), with nulls at the enum's
+gaps (41, 112, 124, 150). The older 209/210 came from the
+fixture's pre-realignment layout, which compressed the gaps
+and drifted every index from 42 on — it queued BringCrutch
+jobs instead of slabs (journal rows 2412-2559). Never re-pin
+these from an unprobed index.
 """
 
 import json
@@ -59,11 +61,12 @@ class TestPinnedEnums(unittest.TestCase):
     def test_slab_job_spec_indices(self):
         enums = json.loads(
             (FIXTURES / "runtime-enums-0.47.05-r8.json").read_text())
-        # Fixture positions run one above live values (NONE first,
-        # live NONE is -1; nulls mark the enum's gaps).
-        self.assertEqual(enums["job_types"][213], "ConstructSlab")
-        self.assertEqual(enums["job_types"][214], "EngraveSlab")
-        self.assertEqual(enums["item_types"][87], "SLAB")
+        # Fixture positions are live values (re-derived 2026-12-04;
+        # nulls mark the enum's gaps, live NONE is -1 and has no
+        # list index).
+        self.assertEqual(enums["job_types"][212], "ConstructSlab")
+        self.assertEqual(enums["job_types"][213], "EngraveSlab")
+        self.assertEqual(enums["item_types"][86], "SLAB")
         self.assertEqual(CONSTRUCT_SLAB_JOB_TYPE, 212)
         self.assertEqual(ENGRAVE_SLAB_JOB_TYPE, 213)
         self.assertEqual(SLAB_ITEM_TYPE, 86)

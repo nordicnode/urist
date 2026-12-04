@@ -1282,9 +1282,11 @@ class TestQueueJob(unittest.TestCase):
         self.assertIn("MakeCrafts", out.reason)
 
     def test_cook_passes_by_name_despite_number(self):
-        # PrepareMeal is fixture 114 but live 115: a queued cook
-        # reading 115 must pass, and one reading the fixture
-        # number must pass too — the name is the match.
+        # PrepareMeal was fixture 114 but live 115 before the
+        # 2026-12-04 re-derivation: a queued cook reading 115
+        # must pass, and one reading the stale fixture number
+        # must pass too — the name is the match, tolerant of a
+        # drifted number in either direction.
         for number in (114, 115):
             with self.subTest(number=number):
                 before = _state(jobs=[])

@@ -337,8 +337,9 @@ already-queued copies against the same stock.
   QUERN / MILLSTONE / TRAPPARTS +1, counted live — mechanisms
   are TRAPPARTS, not TRAPCOMP (the TRAPCOMP items on the fort
   are phantoms at −30000). Job-type ids are the LIVE values
-  from `df.job_type`; the runtime-enums fixture is +1 vs live
-  and must not be trusted for ids.
+  from `df.job_type`; the runtime-enums fixture is indexed by
+  live value since its 2026-12-04 re-derivation
+  (scripts/derive_runtime_enums.lua) and agrees with them.
 * **MillPlants: UNPROVEN (R2-19).** A MillPlants job (107) at
   the quern with a PLANT job_item (mat −1/−1) was claimed and
   worked but vanished with no dye and no cancel: the dwarf
@@ -347,9 +348,10 @@ already-queued copies against the same stock.
   names the millable plant.
 * **Plain-job numbers drift — verify by name.** The numeric
   `job_type` for a plain job comes from the runtime-enums fixture,
-  and the fixture drifts against the live game (PrepareMeal:
-  fixture 114, live 115; PullLever: fixture 147, live 149). The
-  postcondition verifier therefore matches plain jobs
+  and the fixture used to drift against the live game (PrepareMeal:
+  fixture 114, live 115; PullLever: fixture 147, live 149) before
+  its 2026-12-04 re-derivation, which re-indexed it by live value.
+  The postcondition verifier therefore matches plain jobs
   (`cook`, `make_slab`, `engrave_slab`, `make_craft`) by the live
   job-type NAME from the `jobs` list, not by the number — a queue
   that lands under the wrong number fails loudly instead of

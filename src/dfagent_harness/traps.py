@@ -856,8 +856,9 @@ def plan_link(lever: Any, targets: Any,
 
     The route is the real ``LinkBuildingToTrigger`` job
     (``df.job_type.LinkBuildingToTrigger``, id 148
-    live-verified 2026-11-30 — the runtime fixture still says
-    146, gap VG-19): the job on the lever, the target as
+    live-verified 2026-11-30 — the runtime fixture agrees
+    since its 2026-12-04 re-derivation, gap VG-19's fixture
+    half): the job on the lever, the target as
     ``triggertarget``, two TRAPPARTS job items with roles
     ``LinkToTarget`` / ``LinkToTrigger``, worked by a mechanic
     — built by ``levers.link_job_spec`` and

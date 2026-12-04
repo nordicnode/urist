@@ -166,10 +166,10 @@ TARGET_BEHAVIOR: dict[str, dict[str, Any]] = {
 
 #: The link job type. ``df.job_type.LinkBuildingToTrigger`` is
 #: index 148 of the LIVE ``df.job_type`` enum — verified live by
-#: the coordinator 2026-11-30 on the scratch fort (the fixture
-#: tests/fixtures/runtime-enums-0.47.05-r8.json still says 146:
-#: its job_types list has drifted from the live enum, gap VG-19,
-#: which stays open — do NOT "fix" the fixture here). The Lua
+#: the coordinator 2026-11-30 on the scratch fort, and the
+#: runtime-enums fixture agrees since its 2026-12-04
+#: re-derivation (it used to say 146 — the +1 shift, gap
+#: VG-19's fixture half, closed by the re-derivation). The Lua
 #: helper uses the enum name; the Python spec pins the live
 #: number so a drift is caught by the tests, not by a live game.
 LINK_JOB_TYPE = "LinkBuildingToTrigger"
@@ -196,8 +196,9 @@ LINK_JOB_ROUTE = {
     "job_type_id": LINK_JOB_TYPE_ID,
     "evidence": ("df.job_type.LinkBuildingToTrigger is 148 in the "
                  "live enum (verified 2026-11-30; the fixture "
-                 "still says 146 — its job_types list has drifted, "
-                 "gap VG-19); gui/advfort.lua LinkBuilding shows "
+                 "agrees since its 2026-12-04 re-derivation — it "
+                 "used to say 146, gap VG-19's fixture half); "
+                 "gui/advfort.lua LinkBuilding shows "
                  "the makeJob shape (two TRAPPARTS items, roles "
                  "LinkToTarget / LinkToTrigger, holder + "
                  "triggertarget refs) and the scratch-fort probe "
@@ -992,7 +993,8 @@ def link_job_spec(lever_id: Any, target_id: Any,
     live probe and the Lua helper agree on every field:
 
     * ``job_type`` LinkBuildingToTrigger (id 148, live-verified
-      2026-11-30 — the fixture still says 146, gap VG-19), on the lever
+      2026-11-30 — the fixture agrees since its 2026-12-04
+      re-derivation, gap VG-19's fixture half), on the lever
       building, with the target as ``triggertarget``.
     * Two TRAPPARTS job items (quantity 1 each) with roles
       ``LinkToTarget`` (items[0]) and ``LinkToTrigger``

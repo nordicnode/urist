@@ -401,12 +401,14 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                                     "quantity": 1,
                                     "mat_type": -1, "mat_index": -1}]},
     # LP-26: a stone craft at the craftsdwarf's workshop (plain
-    # job MakeCrafts, fixture job_types[83] — fixture-derived and
-    # DRIFT-PRONE: PrepareMeal is fixture 114 but live 115,
-    # PullLever fixture 147 but live 149, so the live-proof bar
-    # reads the queued job's TYPE NAME back from the jobs list
-    # (jobs.lua emits the live name); postcondition matches plain
-    # jobs by name for exactly this reason. Skill STONECRAFT
+    # job MakeCrafts, fixture job_types[83] == live 83 — the
+    # fixture is indexed by live value since the 2026-12-04
+    # re-derivation; before that it drifted (PrepareMeal fixture
+    # 114 vs live 115, PullLever fixture 147 vs live 149), so the
+    # live-proof bar reads the queued job's TYPE NAME back from
+    # the jobs list (jobs.lua emits the live name);
+    # postcondition matches plain jobs by name for exactly this
+    # reason. Skill STONECRAFT
     # (enums job_skills); labor STONE_CRAFT. A bare MakeCrafts
     # job carries no material and never produces a craft
     # (2026-12-04, this track, live on the scratch fort: the
@@ -449,9 +451,10 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # holder ref is the one act_job.lua proved a job needs or
     # the game segfaults when a dwarf claims it). job_type 149
     # is the LIVE df.job_type.PullLever id, verified by the
-    # coordinator 2026-11-30 on the scratch fort — the runtime
-    # fixture still says 147 (its job_types list has drifted,
-    # gap VG-19, which stays open). skill is None: PullLever
+    # coordinator 2026-11-30 on the scratch fort — and the
+    # runtime fixture agrees since its 2026-12-04 re-derivation
+    # (it used to say 147; gap VG-19's fixture half, closed by
+    # the re-derivation). skill is None: PullLever
     # has no df.job_skill; the dwarf needs the PULL_LEVER labor
     # (a real unit_labor in the fixture). No materials: a pull
     # needs no items (materials.JOB_MATERIALS["pull_lever"] is
@@ -460,9 +463,10 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                    "skill": None},
     # Clothing (R2-19, CLOTHING.md §7/§8). Job-type ids are LIVE
     # values from df.job_type forward lookup on the scratch fort
-    # (2026-12-04) — the runtime-enums fixture is +1 on every one
-    # of these (WeaveCloth fixture 117, live 116), so do not
-    # "fix" them back to the fixture. WeaveCloth 116: the game's
+    # (2026-12-04) — the runtime-enums fixture agrees since its
+    # 2026-12-04 re-derivation (it used to be +1 on every one
+    # of these: WeaveCloth fixture 117, live 116). WeaveCloth
+    # 116: the game's
     # own auto-job carries ONE job_item, THREAD quantity 15000
     # (one thread's length), min_dimension 15000; the harness
     # shape below is identical except act_job.lua leaves
@@ -527,10 +531,11 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # Milling furniture (2026-12-04, this track, live on the
     # scratch fort): ConstructQuern 203, ConstructMillstone
     # 204, ConstructMechanisms 141 — LIVE job-type ids from
-    # df.job_type (the runtime-enums fixture says 204/205/142;
-    # it is +1 vs live). One WOOD, mat -1/-1, is what the
-    # q-menu job carries: the quern job was claimed by the
-    # carpenter and produced 1 QUERN item in ~160 s. The wood
+    # df.job_type (the runtime-enums fixture agrees since its
+    # 2026-12-04 re-derivation; it used to say 204/205/142).
+    # One WOOD, mat -1/-1, is what the q-menu job carries: the
+    # quern job was claimed by the carpenter and produced 1 QUERN
+    # item in ~160 s. The wood
     # the dwarf picks decides the furniture's material — and
     # the quern/millstone workshop placement demands a
     # furniture item of the SAME material it was placed with,

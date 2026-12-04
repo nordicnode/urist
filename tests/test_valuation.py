@@ -511,7 +511,8 @@ def test_probe_lua_references_only_real_item_types():
 
     Regression for the live failure 2026-11-29: probe_item_values.lua
     referenced df.item_type.BAG, which is not in the 0.47.05 enum
-    (92 types, live-verified) — the CONTAINERS table constructor
+    (91 types in the fixture, 92 live values incl. NONE at -1,
+    live-verified) — the CONTAINERS table constructor
     failed with "table index is nil" and the whole probe returned
     ok: False. There is no Lua interpreter on this VM, so the live
     run is the first parse; this test is the offline guard.

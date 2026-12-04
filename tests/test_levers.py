@@ -571,7 +571,9 @@ class TestPlanLink(unittest.TestCase):
         # One route, not two: fake_linking is the read-back
         # spec, not a route (LEVER-1). The route is PROVEN live
         # 2026-11-30 (job 1301); the id is the LIVE enum id 148
-        # — the fixture still says 146 (gap VG-19).
+        # — and the re-derived fixture (2026-12-04) now says
+        # 148 too (gap VG-19's fixture half, closed by the
+        # re-derivation).
         self.assertEqual(LINK_JOB_ROUTE["route"],
                          "LinkBuildingToTrigger job")
         self.assertEqual(LINK_JOB_ROUTE["job_type"],
@@ -626,7 +628,8 @@ class TestLinkJobSpec(unittest.TestCase):
         self.assertEqual(spec["job_type"],
                          "LinkBuildingToTrigger")
         # 148 is the LIVE id (verified 2026-11-30); the fixture
-        # still says 146 (gap VG-19).
+        # agrees since the 2026-12-04 re-derivation (gap VG-19's
+        # fixture half).
         self.assertEqual(spec["job_type_id"], 148)
         self.assertEqual(spec["building_id"], 12)
         self.assertEqual(spec["triggertarget_id"], 41)
@@ -1033,21 +1036,27 @@ class TestBuildingsLuaTrapFields(unittest.TestCase):
 class TestFixtureTrapType(unittest.TestCase):
     """The runtime-enums fixture carries trap_type with
     Lever = 0 (live-verified 2026-11-30: the probe read lever
-    8 as Trap/Lever via getSubtype()). No other trap type is
-    in the fixture — none is live-verified, and the upright
-    spear/spike df.trap_type name is explicitly UNVERIFIED."""
+    8 as Trap/Lever via getSubtype()). The full live enum was
+    re-derived 2026-12-04 (scripts/derive_runtime_enums.lua):
+    Lever 0, PressurePlate 1, CageTrap 2, StoneFallTrap 3,
+    WeaponTrap 4, TrackStop 5 — the old fixture carried only
+    ["Lever"], which was truncation, not a live fact. There is
+    no upright spear/spike entry in the live df.trap_type enum."""
 
     def test_lever_is_trap_type_zero(self):
         fixture = json.loads(
             (Path(__file__).resolve().parent / "fixtures"
              / "runtime-enums-0.47.05-r8.json").read_text())
-        self.assertEqual(fixture["trap_type"], ["Lever"])
+        self.assertEqual(fixture["trap_type"][0], "Lever")
 
-    def test_no_other_trap_types(self):
+    def test_full_trap_type_enum(self):
         fixture = json.loads(
             (Path(__file__).resolve().parent / "fixtures"
              / "runtime-enums-0.47.05-r8.json").read_text())
-        self.assertEqual(len(fixture["trap_type"]), 1)
+        self.assertEqual(fixture["trap_type"], [
+            "Lever", "PressurePlate", "CageTrap", "StoneFallTrap",
+            "WeaponTrap", "TrackStop"])
+        self.assertEqual(len(fixture["trap_type"]), 6)
 
 
 if __name__ == "__main__":

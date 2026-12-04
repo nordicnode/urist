@@ -540,8 +540,9 @@ code or probed live, not remembered.
   `construct_quern` (203), `construct_millstone` (204),
   `construct_mechanisms` (141, MECHANICS), each WOOD qty 1.
   Job-type ids are the LIVE values from `df.job_type`; the
-  runtime-enums fixture is systematically +1 vs live (WeaveCloth
-  fixture 117 vs live 116) and must not be trusted for ids.
+  runtime-enums fixture agrees since its 2026-12-04
+  re-derivation (it used to be systematically +1 vs live:
+  WeaveCloth fixture 117 vs live 116).
   All six garment jobs are live-proved (shoes qty 1 → SHOES
   +2, the rest +1/+2 per pair), the weave is live-proved with
   spawned accessible thread (cloth 7 → 8), and the three

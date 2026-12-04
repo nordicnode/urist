@@ -13,9 +13,11 @@ indices verified live, not from memory or the fixture):
   every index from 42 on, so trusting it queued BringCrutch
   (209) jobs instead of slabs for days (journal rows 2412-2559)
   until the live probe corrected the indices. Never re-pin
-  these from the fixture: the fixture's slab entries are
-  corrected to the live values, and unprobed indices in it are
-  still stale.
+  these from an unprobed index: the fixture is indexed by live
+  value since its 2026-12-04 re-derivation
+  (scripts/derive_runtime_enums.lua), so its slab entries agree
+  with the live values — and the whole fixture was verified
+  index-for-index against the live enums in the same run.
 * A slab is built at the stoneworker's (mason's) workshop from a
   single stone (DF wiki: Slab; STONEWORKING.md §3.1: "Querns,
   slabs, and millstones can only be made here"), then engraved at
@@ -90,8 +92,9 @@ __all__ = [
 CONSTRUCT_SLAB_JOB_TYPE = 212
 ENGRAVE_SLAB_JOB_TYPE = 213
 #: Live value (probed 2026-12-01): df.item_type.SLAB == 86.
-#: The fixture's item_types list is 0-based-ordered, so SLAB
-#: sits at position 87 there — the live VALUE is 86.
+#: The fixture's item_types list is indexed by live value since
+#: its 2026-12-04 re-derivation, so SLAB sits at position 86
+#: there too (it used to sit at 87 under the old +1 layout).
 SLAB_ITEM_TYPE = 86
 
 #: The JOB_SPECS entries in actions.py (see

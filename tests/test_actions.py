@@ -548,7 +548,9 @@ class FakeGame:
                     "after": after,
                     "key": {"item_type": "PLANT",
                             # Live value (runtime-enums fixture:
-                            # PLANT is list index 54, value 53).
+                            # PLANT is list index 53, value 53 —
+                            # index == live value since the
+                            # 2026-12-04 re-derivation).
                             "item_type_id": 53, "item_subtype": -1,
                             "mat_type": 0,
                             "mat_index": params["plant_index"]}}

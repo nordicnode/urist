@@ -58,7 +58,7 @@ import json
 import re
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -620,8 +620,9 @@ class DiffDetector:
                  fort_name: Optional[str] = None) -> None:
         # ``accounting`` is the job-accounting sink (the Store's
         # record_job_queued / record_job_outcome /
-        # seed_job_accounting — error surfacing M7). None means no
-        # accounting: the detector behaves exactly as before.
+        # record_job_completions / seed_job_accounting — error
+        # surfacing M7). None means no accounting: the detector
+        # behaves exactly as before.
         # Duck-typed, so tests can pass a fake; no import of the
         # Store here (it would cycle).
         # ``known_live_job_ids`` / ``known_completed_jobs`` are
@@ -863,6 +864,16 @@ class DiffDetector:
         no usable type never raise and never event-count — a
         missing type cannot be keyed reliably, so the count
         is dropped rather than risk a mis-keyed double count.
+
+        Counted completions flush to the Store in ONE transaction
+        after the loop (``record_job_completions``), not one pair
+        of commits per completion: a full watcher-log replay
+        (9,102 distinct completions on the 2026-12-04 scratch
+        retry) cost ~18,000 commits inside a single poller pass
+        and stalled the daemon for 12+ minutes holding the daemon
+        lock. A sink without the batch method falls back to the
+        per-event pair. A failed flush remembers nothing, so the
+        diff path may still see the jobs.
         """
         if events is None:
             return
@@ -870,6 +881,23 @@ class DiffDetector:
             items = list(events)
         except TypeError:
             return
+        # The counted completions accumulate here and flush once
+        # after the loop (see the flush below).
+        counted: Counter = Counter()
+        to_remember: list[tuple[int, str]] = []
+        seen_in_call: set[tuple[int, str]] = set()
+        record_batch = None
+        record_queued = record_outcome = None
+        if self._accounting is not None:
+            record_batch = getattr(
+                self._accounting, "record_job_completions", None)
+            if record_batch is None:
+                # An old sink without the batch method (test doubles
+                # included): fall back to the per-event pair.
+                record_queued = getattr(
+                    self._accounting, "record_job_queued", None)
+                record_outcome = getattr(
+                    self._accounting, "record_job_outcome", None)
         for event in items:
             if not isinstance(event, dict):
                 continue
@@ -894,6 +922,11 @@ class DiffDetector:
             seen = self._event_counted_ids.get(jid)
             if seen is not None and seen[0] == key:
                 continue
+            if (jid, key) in seen_in_call:
+                # Counted earlier in this same call: the batch has
+                # not flushed yet, so _event_counted_ids cannot see
+                # it — the local set is the in-call dedup.
+                continue
             if self._prev is not None and jid in _jobs(self._prev):
                 self._completed_ids[jid] = self._poll_index
                 continue
@@ -917,10 +950,11 @@ class DiffDetector:
                     continue
             if self._accounting is None:
                 continue
-            record_queued = getattr(
-                self._accounting, "record_job_queued", None)
-            record_outcome = getattr(
-                self._accounting, "record_job_outcome", None)
+            if record_batch is not None:
+                counted[key] += 1
+                seen_in_call.add((jid, key))
+                to_remember.append((jid, key))
+                continue
             if record_queued is None or record_outcome is None:
                 continue
             try:
@@ -936,6 +970,31 @@ class DiffDetector:
                 oldest = min(self._event_counted_ids,
                              key=lambda i: self._event_counted_ids[i][1])
                 del self._event_counted_ids[oldest]
+        if counted and record_batch is not None:
+            try:
+                record_batch(counted)
+            except Exception:  # noqa: BLE001 - accounting must
+                # never kill the tick; nothing counted means
+                # nothing is remembered, so the diff path may
+                # still see these jobs — the all-or-nothing
+                # version of the per-event failure degrade.
+                return
+            for jid, key in to_remember:
+                self._event_counted_ids[jid] = (key, self._poll_index)
+            # One bulk trim, not one min-scan per id: a replay
+            # batch can hold ~9,000 ids against a 10,000 cap, and
+            # the per-id trim would re-scan the whole map for every
+            # overflow. Same invariant as the per-event trim
+            # (oldest poll index evicted first), applied once.
+            if len(self._event_counted_ids) > self._EVENT_COUNTED_MAX:
+                excess = (len(self._event_counted_ids)
+                          - self._EVENT_COUNTED_MAX)
+                oldest = sorted(
+                    self._event_counted_ids,
+                    key=lambda i: self._event_counted_ids[i][1],
+                )[:excess]
+                for jid in oldest:
+                    del self._event_counted_ids[jid]
 
     @staticmethod
     def _event_type_key(job_type: Any) -> Optional[str]:

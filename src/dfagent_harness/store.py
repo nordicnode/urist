@@ -37,6 +37,7 @@ import json
 import os
 import sqlite3
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Optional
 
@@ -810,6 +811,48 @@ class Store:
             "ON CONFLICT(job_type) DO UPDATE SET "
             f"{kind}={kind}+1",
             (key,))
+        self.conn.commit()
+
+    @_locked
+    def record_job_completions(self, counts: Mapping[Any, int]) -> None:
+        """Count many watcher-corroborated completions in ONE
+        transaction.
+
+        ``counts`` maps a job type to how many of its jobs
+        completed; each completion counts queued + completed
+        together (the event path only ever counts a job whose
+        completion is already known, so the window stays
+        reconciled — the same tallies the per-event pair
+        (record_job_queued + record_job_outcome) would write, in
+        one executemany + one commit instead of two commits per
+        completion). A malformed type degrades to "?" via
+        _accounting_key, a non-int or non-positive count is
+        ignored, an empty batch is a no-op (no transaction).
+
+        The batch exists because the per-event pair turned a
+        watcher-log replay into a daemon stall: on a fresh state
+        dir the first poll replays the whole log (10,554
+        JOB_COMPLETED, 9,102 distinct pairs on the 2026-12-04
+        scratch retry) — ~18,000 commits inside one poller pass,
+        12+ minutes holding the daemon lock, no health, no tick.
+        """
+        if not isinstance(counts, Mapping):
+            return
+        rows = []
+        for job_type, n in counts.items():
+            if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
+                continue
+            key = _accounting_key(job_type)
+            rows.append((key, n, n))
+        if not rows:
+            return
+        self.conn.executemany(
+            "INSERT INTO job_accounting (job_type, queued, completed) "
+            "VALUES (?, ?, ?) "
+            "ON CONFLICT(job_type) DO UPDATE SET "
+            "queued=queued+excluded.queued, "
+            "completed=completed+excluded.completed",
+            rows)
         self.conn.commit()
 
     @_locked

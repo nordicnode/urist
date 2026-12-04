@@ -1441,6 +1441,89 @@ class TestDiffDetectorJobAccounting(unittest.TestCase):
                          {"queued": 3, "completed": 3,
                           "cancelled": 0, "vanished": 0})
 
+    def test_watcher_completions_flush_in_one_batch(self):
+        # The stall fix (2026-12-04 scratch retry): N completions
+        # must cost the sink ONE batch call, not N per-event pairs
+        # (a 9,102-completion replay cost ~18,000 commits and
+        # stalled the daemon for 12+ minutes). A counting sink
+        # records every call it receives.
+        calls = []
+
+        class BatchSink:
+            def __init__(self, store):
+                self.store = store
+
+            def record_job_completions(self, counts):
+                calls.append(dict(counts))
+                return self.store.record_job_completions(counts)
+
+            def record_job_queued(self, *args, **kwargs):
+                calls.append(("queued",) + args)
+                return self.store.record_job_queued(*args, **kwargs)
+
+            def record_job_outcome(self, *args, **kwargs):
+                calls.append(("outcome",) + args)
+                return self.store.record_job_outcome(*args, **kwargs)
+
+        det = ev.DiffDetector(accounting=BatchSink(self.store))
+        det.detect(self._jobs_state([]))
+        det.note_watcher_completions(
+            [self._completion(9000 + i, "Drink2") for i in range(5)]
+            + [self._completion(9100 + i, "Eat") for i in range(3)]
+            # A duplicate inside the same batch counts once.
+            + [self._completion(9000, "Drink2")])
+        self.assertEqual(calls, [{"Drink2": 5, "Eat": 3}])
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["Drink2"],
+                         {"queued": 5, "completed": 5,
+                          "cancelled": 0, "vanished": 0})
+        self.assertEqual(deltas["Eat"],
+                         {"queued": 3, "completed": 3,
+                          "cancelled": 0, "vanished": 0})
+
+    def test_watcher_completions_fall_back_without_batch(self):
+        # A sink with only the per-event pair still counts exactly
+        # as before (old sinks, test doubles).
+        calls = []
+
+        class PairSink:
+            def __init__(self, store):
+                self.store = store
+
+            def record_job_queued(self, job_type, n=1):
+                calls.append(("queued", job_type, n))
+                return self.store.record_job_queued(job_type, n)
+
+            def record_job_outcome(self, job_type, kind):
+                calls.append(("outcome", job_type, kind))
+                return self.store.record_job_outcome(job_type, kind)
+
+        det = ev.DiffDetector(accounting=PairSink(self.store))
+        det.detect(self._jobs_state([]))
+        det.note_watcher_completions([self._completion(42, "Drink2")])
+        self.assertEqual(calls, [("queued", "Drink2", 1),
+                                 ("outcome", "Drink2", "completed")])
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["Drink2"],
+                         {"queued": 1, "completed": 1,
+                          "cancelled": 0, "vanished": 0})
+
+    def test_watcher_completions_batch_failure_remembers_nothing(self):
+        # A failed flush must not raise and must not remember any
+        # id — the diff path may still see the job (it vanishes,
+        # uncorroborated, instead of being silently consumed as
+        # already-counted).
+        class FailingSink:
+            def record_job_completions(self, counts):
+                raise RuntimeError("boom")
+
+        det = ev.DiffDetector(accounting=FailingSink())
+        det.detect(self._jobs_state([]))
+        det.note_watcher_completions([self._completion(42, "Drink2")])
+        det.detect(self._jobs_state([{"id": 42, "type": "Drink2"}]))
+        found = det.detect(self._jobs_state([]))
+        self.assertEqual(len(by_type(found, "job_vanished")), 1)
+
     def test_event_count_before_baseline_counts_nothing(self):
         # A completion drained before the first sample may belong
         # to a job the previous daemon run already counted as

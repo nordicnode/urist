@@ -86,7 +86,7 @@ touches the daemon, the journal, or the bus itself.
 from __future__ import annotations
 
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from dfhack_rpc import DFHackClient
 from dfhack_rpc.proto import CoreProtocol_pb2 as core
@@ -281,6 +281,45 @@ def reports_have_no_announcement(reports: Any) -> bool:
 STALE_ANNOUNCEMENT_MIN_AGE_TICKS = 10
 
 
+def newest_announcement_age(reports: Any, now_year: Any,
+                            now_year_tick: Any) -> Optional[int]:
+    """Age in game ticks of the newest text-bearing announcement.
+
+    VG-46 planner path (2026-12-04): the tick-end Space guard
+    needs the NUMBER, not just stale-or-not — the guard's decision
+    (fired / blocked + which input blocked it) must be visible in
+    the daemon log and the journal, and a bare boolean cannot say
+    "blocked, newest 6 ticks old". Returns None when the age
+    cannot be established: no text-bearing announcement, a
+    missing/non-integer year or time on it or on the clock, or an
+    announcement from the future (negative age). The empty-log
+    case is NOT an age — it has no newest announcement — and
+    stays with :func:`reports_have_no_announcement`.
+    """
+    if not isinstance(now_year, int) or isinstance(now_year, bool):
+        return None
+    if not isinstance(now_year_tick, int) \
+            or isinstance(now_year_tick, bool):
+        return None
+    capture = extract_newest_announcement(reports)
+    if not capture.get("ok"):
+        return None
+    rec = capture.get("record")
+    if not isinstance(rec, dict):
+        return None
+    ann_year = rec.get("year")
+    ann_time = rec.get("time")
+    try:
+        from .clock import absolute_tick
+        age = absolute_tick(now_year, now_year_tick) - absolute_tick(
+            ann_year, ann_time)
+    except (TypeError, ValueError):
+        return None
+    if age < 0:
+        return None
+    return age
+
+
 def newest_announcement_is_stale(reports: Any, now_year: Any,
                                  now_year_tick: Any, *,
                                  min_age_ticks: int =
@@ -329,30 +368,17 @@ def newest_announcement_is_stale(reports: Any, now_year: Any,
     an invalid ``min_age_ticks``. The empty-log case is NOT stale
     by this predicate — it has no newest announcement — and stays
     with :func:`reports_have_no_announcement`.
+
+    Defined in terms of :func:`newest_announcement_age`: one
+    definition of the age, shared with the VG-46 guard's
+    decision logging (which needs the number, not just the
+    verdict).
     """
     if not isinstance(min_age_ticks, int) \
             or isinstance(min_age_ticks, bool) or min_age_ticks < 0:
         return False
-    if not isinstance(now_year, int) or isinstance(now_year, bool):
-        return False
-    if not isinstance(now_year_tick, int) \
-            or isinstance(now_year_tick, bool):
-        return False
-    capture = extract_newest_announcement(reports)
-    if not capture.get("ok"):
-        return False
-    rec = capture.get("record")
-    if not isinstance(rec, dict):
-        return False
-    ann_year = rec.get("year")
-    ann_time = rec.get("time")
-    try:
-        from .clock import absolute_tick
-        age = absolute_tick(now_year, now_year_tick) - absolute_tick(
-            ann_year, ann_time)
-    except (TypeError, ValueError):
-        return False
-    return age > min_age_ticks
+    age = newest_announcement_age(reports, now_year, now_year_tick)
+    return age is not None and age > min_age_ticks
 
 
 def read_reports(client: DFHackClient) -> dict[str, Any]:

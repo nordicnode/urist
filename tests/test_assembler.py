@@ -685,6 +685,18 @@ class TestAccountant(WikiFixtureMixin, unittest.TestCase):
 
 
 class TestSuggest(unittest.TestCase):
+    def test_flood_suggests_drain_task(self):
+        # The driver CAN run composed tasks, so its flood
+        # suggestion still names the drain_flood task route.
+        items = [{"priority": 1, "kind": "flood",
+                  "text": "FLOOD (danger): water cluster 0: "
+                          "29 tiles.",
+                  "unit_id": None, "pos": None,
+                  "at_baseline": False}]
+        out = suggest(_state(), items)
+        self.assertIn("drain_flood task", out)
+        self.assertIn("POST /v1/tasks/drain_flood", out)
+
     def test_threat_suggests_query(self):
         items = [{"priority": 1, "kind": "threat",
                   "text": "HOSTILE: a troll is at (38, 176, z124).",
@@ -952,6 +964,23 @@ class TestSuggestLive(unittest.TestCase):
         self.assertIn("keeps the game paused while deciding", out)
         self.assertIn("lets the game run until the next tick", out)
         self.assertIn("no attack action", out)
+
+    def test_live_flood_names_drain_flood_action(self):
+        # The live suggestion for a flood names the
+        # drain_flood action the live loop can run — never a
+        # composed task or a POST (the S2 2026-12-04 failure:
+        # the old text pointed at POST /v1/tasks/drain_flood,
+        # the model proposed drain_flood as an action, and the
+        # validator rejected it as unknown).
+        items = [{"priority": 1, "kind": "flood",
+                  "text": "FLOOD (danger): water cluster 0: "
+                          "29 tiles.",
+                  "unit_id": None, "pos": None,
+                  "at_baseline": False}]
+        out = suggest(_state(), items, live=True)
+        self.assertIn("drain_flood action", out)
+        self.assertNotIn("task:", out)
+        self.assertNotIn("POST /v1/tasks", out)
 
     def test_live_low_drink_names_queue_job_with_still_id(self):
         st = self._brewable_state({

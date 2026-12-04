@@ -3624,20 +3624,19 @@ def suggest(state: dict[str, Any],
             return (f"Suggested action: query unit {item['unit_id']} "
                     f"to see what it is and where it is going — "
                     f"{text}")
-        # Flood (R2-14): water in the fort. The drain is a daemon
-        # task, not a catalog action — the driver runs it (live
-        # play cannot run composed tasks, so the live text points
-        # at the decisions owed instead of the task). An explicit
-        # branch, not a fall-through: a flood item must suggest
-        # the flood response, never a drink/food branch.
+        # Flood (R2-14): water in the fort. The drain is the
+        # drain_flood action — the live loop routes it to the
+        # daemon's drain task, and the driver runs the task
+        # itself. An explicit branch, not a fall-through: a
+        # flood item must suggest the flood response, never a
+        # drink/food branch.
         if kind == "flood":
             if live:
                 return ("Suggested action: decide the flood "
                         "response in the Flood section (isolate "
                         "the source, move dwarves out of the "
-                        "water) — the drain channel itself runs "
-                        "as the drain_flood task (POST "
-                        "/v1/tasks/drain_flood).")
+                        "water) — and propose the drain_flood "
+                        "action to dig the drain channel.")
             return ("Suggested action: run the drain_flood task "
                     "(POST /v1/tasks/drain_flood) — it channels "
                     "the flood to a safe outlet and verifies the "

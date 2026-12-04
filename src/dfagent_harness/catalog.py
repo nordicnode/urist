@@ -821,16 +821,18 @@ def catalog() -> dict[str, Any]:
             "parameters (the 'client' parameter is not yours). "
             "Every action returns "
             "{ok, reason, error_kind, fix, before, after, "
-            "took_ms}. A failed action carries 'fix'. A composed "
-            "task is called the same way as 'task:<name>' with no "
-            "parameters."),
+            "took_ms}. A failed action carries 'fix': the "
+            "corrective action + what it needs. A composed task "
+            "is called the same way, with the action name "
+            "'task:<name>' and no parameters: the harness runs "
+            "the whole chain and reports the outcome."),
         "note": (
             "This catalog is built from the harness code itself. "
             "If a parameter's legal values are listed in "
             "'constraints', use exactly those. Prefer a composed "
-            "task over the raw action when one exists: "
-            "'task:brew' does the whole brew where 'queue_job "
-            "brew' only queues it."),
+            "task over the raw action when one exists for the "
+            "goal: 'task:brew' does the whole brew where 'queue_job brew' "
+            "only queues it."),
     }
 
 

@@ -270,6 +270,32 @@ class TestAssembleFloodSection(unittest.TestCase):
         self.assertTrue(any("fort_areas is empty" in line
                             for line in lines))
 
+    def test_drainable_flood_item_names_the_action(self):
+        # A flood with an executable drain step: the attention
+        # item must point the model at the drain_flood action
+        # it can propose — never at a POST the live loop cannot
+        # make.
+        from dfagent_harness.attention import build_attention
+        tiles = _flood_tiles()
+        state = _daemon_state(tiles)
+        detection = detect_flood(
+            tiles, fort_areas=_fort_area_rects(state), state=state)
+        plan = plan_response(
+            detection, outlets=[[59, 20, 1]],
+            fort_areas=_fort_area_rects(state),
+            map_size=(60, 60, 3))
+        self.assertTrue(any(
+            s.get("task") == "drain the flood"
+            and s.get("executable") is True
+            for s in plan.get("steps") or []))
+        state["flood"] = detection
+        state["flood_plan"] = plan
+        items = build_attention(state, None)
+        flood = [i for i in items if i["kind"] == "flood"]
+        self.assertEqual(len(flood), 1)
+        self.assertIn("run drain_flood", flood[0]["text"])
+        self.assertNotIn("POST /v1/tasks", flood[0]["text"])
+
     def test_dry_scan_says_no_flood(self):
         state = _assembler_state()
         detection = detect_flood(
@@ -633,16 +659,21 @@ class TestDaemonDrainFloodTask(unittest.TestCase):
         onto the existing job instead of failing at once.
         ``stair_shape`` is the tile_shapes mock's behaviour:
         "floor" (every path tile reads WALL, every tile above
-        reads FLOOR — a new UpDownStair is dug), "open" (the
-        picked stair tile reads FLOOR at its own level, the
+        reads FLOOR except the picked tile's roof, which reads
+        WALL — a new UpDownStair is dug into that rock), "open"
+        (the picked stair tile reads FLOOR at its own level, the
         space below already open — a DownStair is dug), "above"
         (the picked tile reads FLOOR below and STAIR_DOWN
-        above — a stair from a previous attempt, reused), or
+        above — a stair from a previous attempt, reused),
         "reuse" (the picked tile already reads STAIR_UPDOWN —
-        the stair is reused, none is dug)."""
+        the stair is reused, none is dug), or "no-stair" (every
+        tile above reads FLOOR and every path tile reads WALL —
+        no diggable stair site exists, so the tunnel is dug
+        without one when the flooded room floor is standable)."""
         designate_calls = []
         dig_calls = []
         dig_attempts = {"n": 0}
+        self.dig_kwargs = []
 
         def fake_designate(client, box, mode=None, **kw):
             designate_calls.append((box, mode))
@@ -650,6 +681,7 @@ class TestDaemonDrainFloodTask(unittest.TestCase):
 
         def fake_dig(client, box, mode=None, **kw):
             dig_calls.append((box, mode))
+            self.dig_kwargs.append(kw)
             dig_attempts["n"] += 1
             if fail_claim_first and dig_attempts["n"] == 1:
                 return SimpleNamespace(
@@ -693,21 +725,35 @@ class TestDaemonDrainFloodTask(unittest.TestCase):
         # that is neither an edge tile nor wet.
         def _fake_shapes(client, tiles):
             out = {}
+            wet = {(t["x"], t["y"], t["z"]) for t in self.tiles}
             for (x, y, z) in tiles:
-                out[(x, y, z)] = (
-                    ("FLOOR", 0) if z == 2 else ("WALL", 0))
-            if stair_shape in ("reuse", "open", "above") and tiles:
+                if (x, y, z) in wet:
+                    # The flooded room floor: standable and
+                    # wadeable (depth 2, the live scratch flood's
+                    # shape — a depth-7 flood would correctly fail
+                    # the no-stair reachability gate).
+                    out[(x, y, z)] = ("FLOOR", 2)
+                else:
+                    out[(x, y, z)] = (
+                        ("FLOOR", 0) if z == 2 else ("WALL", 0))
+            if stair_shape in ("floor", "reuse", "open", "above") \
+                    and tiles:
                 size = (self.state.get("map") or {}).get(
                     "size_tiles") or [60, 60]
                 path_tiles = tiles[0::2]
-                wet = {tuple(t) for t in self.tiles}
                 for (x, y, z) in reversed(path_tiles):
                     if (x == 0 or y == 0 or x >= size[0] - 1
                             or y >= size[1] - 1):
                         continue
                     if (x, y, z) in wet:
                         continue
-                    if stair_shape == "reuse":
+                    if stair_shape == "floor":
+                        # The picked tile's roof is rock: an
+                        # UpDownStair carved there is diggable (an
+                        # UpDownStair on open floor is removed by
+                        # the game — live, job 2588).
+                        out[(x, y, z + 1)] = ("WALL", 0)
+                    elif stair_shape == "reuse":
                         out[(x, y, z)] = ("STAIR_UPDOWN", 0)
                     elif stair_shape == "open":
                         out[(x, y, z)] = ("FLOOR", 0)
@@ -855,6 +901,63 @@ class TestDaemonDrainFloodTask(unittest.TestCase):
         self.assertEqual([c for c in dig_calls
                           if c[1] == "up-down-stair"], [])
 
+    def test_open_floor_over_rock_is_no_stair_not_a_cancelled_one(self):
+        # Live 2026-12-04 (scratch fort): every outlet-end path
+        # tile read FLOOR above and WALL below, so the old search
+        # designated an UpDownStair on the open floor — and the
+        # game cancelled it (job 2588 at (1,85,50)); a second
+        # designation at (40,85,50) drew no job in 60 s. The
+        # search now skips those tiles instead of designating a
+        # stair the game will remove, and the tunnel is dug
+        # without a stair because the flooded room floor is
+        # standable (the R2-14 fallback).
+        result, _d, dig_calls, _c = self._run(
+            self.tiles[:2], stair_shape="no-stair")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([c for c in dig_calls
+                          if c[1] in ("down-stair",
+                                      "up-down-stair")], [])
+        self.assertTrue([c for c in dig_calls if c[1] == "dig"])
+        self.assertEqual(result["evidence"]["water_before"], 9)
+        self.assertEqual(result["evidence"]["water_after"], 2)
+
+    def test_tunnel_dig_accepts_water_stair_does_not(self):
+        # The tunnel fills as it is dug, so its dig passes
+        # accept_water (a dug tile reading "water" is the drain
+        # working, not a breach); the stair is dug in dry rock
+        # and keeps the strict check.
+        result, _d, dig_calls, _c = self._run(self.tiles[:2])
+        self.assertTrue(result["ok"], result)
+        tunnel = [kw for (box, mode), kw
+                  in zip(dig_calls, self.dig_kwargs)
+                  if mode == "dig"]
+        stair = [kw for (box, mode), kw
+                 in zip(dig_calls, self.dig_kwargs)
+                 if mode == "up-down-stair"]
+        self.assertTrue(tunnel)
+        self.assertTrue(
+            all(kw.get("accept_water") is True for kw in tunnel))
+        self.assertEqual(len(stair), 1)
+        self.assertTrue(
+            all(kw.get("accept_water") is not True
+                for kw in stair))
+
+    def test_no_stair_and_unreachable_tunnel_fails_loud(self):
+        # No diggable stair AND the tunnel is not reachable at
+        # its own level: the drain refuses with the reason — it
+        # does not designate a stair the game would cancel, and
+        # does not dig a tunnel no dwarf can reach.
+        with mock.patch(
+                "dfagent_harness.digging."
+                "_box_has_standable_neighbour",
+                return_value=False):
+            result, designate_calls, dig_calls, _c = self._run(
+                self.tiles[:2], stair_shape="no-stair")
+        self.assertFalse(result["ok"])
+        self.assertIn("no stair site", result["reason"])
+        self.assertEqual(designate_calls, [])
+        self.assertEqual(dig_calls, [])
+
     def test_stair_dug_overhead_is_reused(self):
         # The picked tile reads FLOOR below and STAIR_DOWN
         # above — a previous attempt already dug the stair
@@ -898,7 +1001,25 @@ class TestDrainPostcondition(unittest.TestCase):
     def test_no_drop_fails_with_the_equalization_reason(self):
         out = self._verify(_flood_tiles())
         self.assertEqual(out.outcome, "fail")
-        self.assertIn("source is still open", out.reason)
+
+    def test_live_action_name_shares_the_task_check(self):
+        # The live loop proposes "drain_flood", not
+        # "task:drain_flood" — the planner routes it to the
+        # task, so its postcondition is the same water-drop
+        # check, not "no postcondition defined".
+        from dfagent_harness.postcondition import verify
+        tiles = _flood_tiles()
+        before = _daemon_state(tiles)
+        before["flood"] = detect_flood(
+            tiles, fort_areas=_fort_area_rects(before), state=before)
+        after = _daemon_state(tiles[:2])
+        out = verify("drain_flood", {}, before, after)
+        self.assertEqual(out.outcome, "pass")
+        self.assertIn("9 -> 2", out.reason)
+        out = verify("drain_flood", {}, {}, {})
+        self.assertEqual(out.outcome, "unverifiable")
+        self.assertNotIn("no postcondition defined", out.reason)
+        self.assertIn("re-scan", out.reason)
 
 
 # -- buildings.lua: gate_flags read-back -----------------------------

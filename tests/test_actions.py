@@ -1378,7 +1378,7 @@ class TestDig(unittest.TestCase):
         ]
         box = (95, 95, 55, 96, 95, 55)
 
-        def _verify(client, vbox, mode):
+        def _verify(client, vbox, mode, accept_water=False):
             if vbox == (95, 95, 55, 95, 95, 55):
                 # The cancelled tile: designation gone, terrain
                 # unchanged.

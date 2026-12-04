@@ -880,11 +880,14 @@ class M1Driver:
     # The tasks section is never dropped: it is small, and a task
     # is the preferred way to act.
     # The cap lives in dfagent_harness.decision_llm (shared with
-    # the live-loop decider); the measured compact size is 34,304
-    # chars at 28 actions (2026-12-04), so 36000 leaves ~1.7K
+    # the live-loop decider); the measured compact size is 37,072
+    # chars at 30 actions (2026-12-04), so 38800 leaves ~1.7K
     # headroom. The live decider refuses to play on a truncated
-    # catalog; the driver names the omissions instead.
-    CATALOG_MAX_CHARS = 36000
+    # catalog; the driver names the omissions instead. (This
+    # mirror is dead — _catalog() calls compact_catalog_text(),
+    # which reads decision_llm.CATALOG_MAX_CHARS — but it is kept
+    # in step so the next reader is not misled.)
+    CATALOG_MAX_CHARS = 38800
 
     def _catalog(self) -> str:
         if self.catalog_text is None:

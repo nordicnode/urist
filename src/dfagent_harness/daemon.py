@@ -119,6 +119,19 @@ TICK_STAGNANT_AFTER_S = 600.0
 # depend on the tick it watches.
 TICK_WATCH_INTERVAL_S = 30.0
 
+# Region5 stall (2026-12-04): the wall-clock budget for one
+# _derive_sites call. The derivation is five sequential
+# find_sites searches, each up to two 60 s slice renders and
+# twelve 30 s probes — ~40 min worst case with no bound at all,
+# which is how a mature fort's tick 1 wedged for 12+ min. The
+# budget is generous against the healthy cost (~11 s on
+# region5-00245-01-01, ~5 s once slices are shared) and far below
+# the 600 s tick-stagnation alert, so a wedged tick 1 completes
+# instead of starving the loop. A derivation cut short by the
+# budget returns the verified sites found so far (never an
+# unverified site) and journals once as derive_sites_deadline.
+_DERIVE_SITES_BUDGET_S = 120.0
+
 
 def default_state_dir() -> Path:
     """``~/.config/df-agent-harness`` (or ``$XDG_CONFIG_HOME/...``)."""
@@ -4720,21 +4733,39 @@ class Daemon:
         # entrance, centre, surface_z and stockpiles, and rebuilding
         # the context there would double the work.
         self._score_ctx = score_ctx
+        # Region5 stall (2026-12-04): the five searches below
+        # share one slice cache and one deadline (see
+        # _DERIVE_SITES_BUDGET_S). Without the cache the same
+        # z-level rect was rendered once per kind; without the
+        # deadline a slow RPC server could wedge tick 1 for 12+
+        # min in sequential 30-60 s timeouts. A search cut short
+        # by the deadline returns its verified sites so far, and
+        # the kinds it hit are journaled below — never an
+        # unverified site, never a dead tick.
+        _slice_cache: dict = {}
+        _deadline = time.monotonic() + _DERIVE_SITES_BUDGET_S
+        _deadline_hit_kinds: list[str] = []
         # Workshop sites (3x3) and stockpile sites (5x5), verified
         # free + reachable from the fort centre. A site with no path
         # is not a free site.
         try:
             ws = placement_mod.find_sites(
                 self.client, "workshop", 3, 3, centre, surface_z,
-                from_pos, limit=8, ctx=score_ctx)
+                from_pos, limit=8, ctx=score_ctx,
+                slice_cache=_slice_cache, deadline=_deadline)
         except Exception:  # noqa: BLE001 - no sites is "no build"
             ws = {"sites": []}
+        if ws.get("deadline_hit"):
+            _deadline_hit_kinds.append("workshop")
         try:
             sp = placement_mod.find_sites(
                 self.client, "stockpile", 5, 5, centre, surface_z,
-                from_pos, limit=3, ctx=score_ctx)
+                from_pos, limit=3, ctx=score_ctx,
+                slice_cache=_slice_cache, deadline=_deadline)
         except Exception:  # noqa: BLE001 - no sites is "no build"
             sp = {"sites": []}
+        if sp.get("deadline_hit"):
+            _deadline_hit_kinds.append("stockpile")
         workshop_sites = [tuple(s["pos"]) for s in ws.get("sites") or []]
         stockpile_sites = [tuple(s["pos"]) for s in sp.get("sites") or []]
         # Bed sites (LP bed loop, 2026-11-29): the planner's old
@@ -4753,12 +4784,15 @@ class Daemon:
         try:
             bed = placement_mod.find_sites(
                 self.client, "furniture", 1, 1, centre, surface_z,
-                from_pos, limit=8, ctx=score_ctx, subtype="bed")
+                from_pos, limit=8, ctx=score_ctx, subtype="bed",
+                slice_cache=_slice_cache, deadline=_deadline)
             bed_sites = [tuple(s["pos"]) for s in bed.get("sites")
                          or []]
         except Exception:  # noqa: BLE001 - no sites is "no build"
             bed_sites = []
             bed = {"sites": []}
+        if bed.get("deadline_hit"):
+            _deadline_hit_kinds.append("furniture:bed")
         self._placement_cache = {
             "workshop": ws.get("sites") or [],
             "stockpile": sp.get("sites") or [],
@@ -4799,10 +4833,13 @@ class Daemon:
                 farm_under = placement_mod.find_sites(
                     self.client, "farm_plot", 3, 3, centre, surface_z,
                     from_pos, limit=3, search_radius=10,
-                    z_levels=(surface_z - 1,), ctx=score_ctx)
+                    z_levels=(surface_z - 1,), ctx=score_ctx,
+                    slice_cache=_slice_cache, deadline=_deadline)
                 found = farm_under.get("sites") or []
                 if found:
                     underground_farm_site = tuple(found[0]["pos"])
+                if farm_under.get("deadline_hit"):
+                    _deadline_hit_kinds.append("farm_plot:underground")
             except Exception:  # noqa: BLE001 - no site is "no build"
                 underground_farm_site = None
         # Surface farm site (LP-3): derive_sites' fixed offset
@@ -4818,10 +4855,13 @@ class Daemon:
         try:
             farm_sur = placement_mod.find_sites(
                 self.client, "farm_plot", 3, 3, centre, surface_z,
-                from_pos, limit=3, ctx=score_ctx)
+                from_pos, limit=3, ctx=score_ctx,
+                slice_cache=_slice_cache, deadline=_deadline)
             found_sur = farm_sur.get("sites") or []
             if found_sur:
                 surface_farm_site = tuple(found_sur[0]["pos"])
+            if farm_sur.get("deadline_hit"):
+                _deadline_hit_kinds.append("farm_plot:surface")
         except Exception:  # noqa: BLE001 - no site is "no build"
             surface_farm_site = None
         try:
@@ -4837,6 +4877,20 @@ class Daemon:
         out["underground_farm_site"] = underground_farm_site
         out["farm_site"] = surface_farm_site
         out["bed_sites"] = bed_sites
+        # Region5 stall: a derivation cut short by the budget is
+        # partial, never wrong — every site in it was verified —
+        # but the planner must be able to tell "no bed sites
+        # found" from "the bed search never ran". The journal row
+        # names the kinds that were cut short.
+        if _deadline_hit_kinds:
+            out["derive_partial"] = True
+            self.journal.log_event(
+                "derive_sites_deadline",
+                "sites derivation hit the "
+                f"{_DERIVE_SITES_BUDGET_S:.0f}s budget; cut short: "
+                + ", ".join(_deadline_hit_kinds)
+                + " — returned sites are verified, missing kinds "
+                "read as no build this tick")
         return out
 
     def get_placement(self, kind: str, width: int, height: int,

@@ -120,6 +120,25 @@ PAGES = [
      "creatures such as demons and trolls. A cavern creature that "
      "wanders into the fort is a threat, and demons and trolls are "
      "among the most dangerous cavern creatures."),
+    # R2-14: the flood briefing's wiki refs need a Flood page in
+    # the fixture corpus, or prefetch_for_event("flood") returns
+    # [] hermetically and the flood wiring test cannot prove the
+    # mapping exists. Condensed from the real DF wiki Flood page.
+    ("flood", "Flood",
+     "Flooding refers to filling a chamber with water, for a "
+     "variety of reasons. The simplest way to achieve controlled "
+     "flooding is tunneling right up to a riverbed and placing a "
+     "floodgate to stop the flow when the water is initially "
+     "released. When the water is one Z-level below the desired "
+     "level, particularly in the case of an aquifer, it can be "
+     "very easy just to set up a dwarf-powered screw pump near a "
+     "channel to flood rooms when necessary. Pressure flooding "
+     "refers to using pressure mechanics to push water from a "
+     "source, through a channel, and up into an area. To clean up "
+     "a flood, create a drain into a cavern layer below by "
+     "digging an up/down stairway parallel to the flooded areas "
+     "that terminates somewhere below, so the water can drain "
+     "away."),
 ]
 
 

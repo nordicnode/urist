@@ -47,4 +47,9 @@ class WikiFixtureMixin:
     def tearDown(self):
         for patch in reversed(self._wiki_fixture_patches):
             patch.stop()
+        # Drop the cache too: a fixture result cached for a kind
+        # would otherwise leak into a later non-fixture test in
+        # the same process (and vice versa), making results depend
+        # on test order instead of each test's own backend.
+        briefings.clear_wiki_cache()
         super().tearDown()

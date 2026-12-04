@@ -163,27 +163,59 @@ at merge time.
   (the slab route, if a ghost is battering him). The item
   never invents a route: a need with no route says "no
   route", a gate that blocks a route names the gate.
+- Early-response amendment (2026-12-04): a sane highly
+  stressed (category-1) dwarf with a deeply unmet need
+  (focus <= -20000) gets a P1 early-warning item of its own
+  (`stress.stressed_dwarf_item`, kind `stressed_dwarf`):
+  "<name> is highly stressed — one step from breaking point,
+  with <need> deeply unmet (focus <n>). Act now, while he is
+  still sane: a raving dwarf takes no orders." — with the
+  same intervention lines. Fikod Mistêmseng was highly
+  stressed from the 2nd of Hematite and only tipped into
+  raving on the 9th: a week of sane, reachable time with a
+  visible signal and no item at all, and by category 0 he
+  was already raving. The early warning fires one cutoff
+  step earlier so the next breaking dwarf is named while an
+  intervention can still land. An insane dwarf never gets
+  one; a category-1 dwarf with no deeply unmet need gets
+  none either (nothing to relieve).
+- The "live breaking dwarf (S2: Fikod)" verification line
+  below is MOOT, not failed: Fikod died of thirst
+  334-06-08, ~7 in-game days BEFORE the intervention
+  deployed (Store death row, unit 4070, tick 134845359) —
+  the intervention did not fail to reach him, he was already
+  dead, and the diary line re-reporting him dead is the
+  writer restating, not a second death. The item renders
+  (Logem-shaped fixture through the daemon's exact
+  build_attention path; scratch verification in
+  tests/test_attention.py), and live proof now rides the
+  next breaking dwarf.
 - UNVERIFIED: the item carries the intervention lines on a
-  live breaking dwarf (S2: Fikod Mistêmseng), and the
-  meeting-area line flips once a meeting area exists.
+  live breaking dwarf, and the meeting-area line flips once
+  a meeting area exists.
 
 ### 2.4b Meeting area (Socialize relief, rule 1h)
 
-- A sane category-0 dwarf whose Socialize need is deeply
-  unmet (focus <= -20000) gets a meeting area: `create_zone
-  meeting_area`, a 3x3 zone at the first free site (a
-  probe-verified workshop origin; a zone is abstract, it
-  exists at once, no construction job). DF wiki Zone: idle
-  dwarves congregate in a meeting area, social skills rise,
-  "it makes idle dwarves a little less idle". The buildings
-  collect now emits the zone kind (`buildings.lua`:
-  `zone_kind` from the `zone_flags`, best-effort — a Civzone
-  whose kind cannot be read carries none, never a guess),
-  so the rule goes silent once a meeting area exists and the
-  snapshot's Buildings section can tell a meeting area from
-  a pen. An insane dwarf never fires this: he will not
-  socialize. Priority 2, needs domain, goal key
-  `needs:meeting-area`.
+- A sane category-0 or category-1 dwarf whose Socialize
+  need is deeply unmet (focus <= -20000) gets a meeting
+  area: `create_zone meeting_area`, a 3x3 zone at the first
+  free site (a probe-verified workshop origin; a zone is
+  abstract, it exists at once, no construction job). DF wiki
+  Zone: idle dwarves congregate in a meeting area, social
+  skills rise, "it makes idle dwarves a little less idle".
+  The buildings collect now emits the zone kind
+  (`buildings.lua`: `zone_kind` from the `zone_flags`,
+  best-effort — a Civzone whose kind cannot be read carries
+  none, never a guess), so the rule goes silent once a
+  meeting area exists and the snapshot's Buildings section
+  can tell a meeting area from a pen. An insane dwarf never
+  fires this: he will not socialize. Priority 2, needs
+  domain, goal key `needs:meeting-area`. Category 1 is the
+  early band (see §2.4): the rule fires while the dwarf is
+  still sane and reachable, and the cost of firing early is
+  one 3x3 zone — the rule goes silent once one exists, so it
+  can fire at most once per fort. The rule also runs on
+  model ticks through the safety net (§2.4d).
 - UNVERIFIED: the rule fires on a live breaking dwarf with a
   deeply unmet Socialize need, the zone appears in the next
   snapshot as `Civzone (meeting_area)`, and no second zone
@@ -214,12 +246,60 @@ at merge time.
   HERBALIST (want scales with the backlog, LP-26 Run B),
   PlantSeeds / PLANT, Dig / MINE, PrepareMeal / COOK,
   MakeCrafts / STONE_CRAFT, Fish / FISH, Hunt / HUNT, brew
-  (CustomReaction inside a Still rect) / BREWER.
+  (CustomReaction inside a Still rect) / BREWER. The rule
+  also runs on model ticks through the safety net (§2.4d).
 - UNVERIFIED: the rule toggles a labor on an idle dwarf
   while mass idleness holds on a live fort, and the dwarf
   takes the waiting job (scratch proof below covers the
   toggle + uptake on a scratch fort; live S2 proof is the
   coordinator's).
+
+### 2.4d Safety net: the guardrail rules run on model ticks too
+
+- The wiring fault (2026-12-04): under decider `llm`,
+  `_decide_tick` returned the model's decisions whenever
+  the model answered, so the rule engine — and with it
+  rules 1f/1g/1h/1i — only ran on model-failure ticks.
+  S2 journal proof: zero decisions ever with an `idle:` or
+  `needs:meeting-area` goal key, all 382 rule rows
+  fallbacks (network 246, circuit_breaker_open 128,
+  timeout 7, http_502 1), decisions 785–791 all
+  `llm:deepseek-v4-flash`. A rule that never fires is not a
+  safety net.
+- The fix (`planner._safety_net_decisions` /
+  `_merge_safety_net`): on a model tick, the same factored
+  steps decide() calls (stress_relief craft/meal, idle
+  meeting-area / idle-hands) run and merge into the tick's
+  decisions — the same conditions (including the LP-26
+  guard boost and the last-dwarf-insane gate) and the same
+  site discipline (a build/zone claims the first free site
+  no decision this tick already claimed, counting the
+  model's decisions as claimed). A net copy is dropped when
+  the model already ordered the same thing: the same
+  goal_key, the same action+kwargs, or — for a build/zone —
+  the same kind at any site (one meeting area suffices).
+  The merged list is sorted by (effective priority with
+  aging, domain rank), the same sort decide() applies, so a
+  guard-boosted relief outranks the model's brews on a
+  break-imminent tick and a deferred net decision ages into
+  execution; the tick's own budget caps still apply, and a
+  deferred net row ages like any other decision. The net
+  never queues new work beyond what the rules already
+  order, and never runs when the model fails — then the
+  rule engine decides the whole tick as before, and the net
+  does not duplicate it.
+- Journal honesty: a net row credits the rule engine
+  (decider `rule`, fallback_reason `safety_net`), never the
+  model that decided the tick — the decision-log window
+  labels rows by who decided. `safety_net` is not a model
+  failure: `assembler.previous_tick_fallback` exempts it,
+  so a net row never renders a "last tick fell back"
+  notice in the snapshot.
+- UNVERIFIED (live, coordinator-owned): the next breaking
+  dwarf gets an intervention decision on S2, and rules 1h/1i
+  fire on the live loop (journal evidence: rows with
+  goal keys `needs:meeting-area` / `idle:labor:*`,
+  decider `rule`, fallback_reason `safety_net`).
 
 ### 2.5 Relief-labor exception (LP-26 — amends §2.1)
 

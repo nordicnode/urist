@@ -32,6 +32,7 @@ from dfagent_harness import actions, digging  # noqa: E402
 from dfagent_harness.actions import ActionResult  # noqa: E402
 from dfagent_harness.assembler import _history  # noqa: E402
 from dfagent_harness.daemon import evaluate_goal  # noqa: E402
+from dfagent_harness.decision_llm import ModelAttempt  # noqa: E402
 from dfagent_harness.death_backfill import (  # noqa: E402
     RefutedDeath,
     journal_refuted_deaths,
@@ -5966,6 +5967,24 @@ class DecideIdleHandsAndMeetingAreaTests(unittest.TestCase):
         self.assertEqual(zones[0].kwargs["pos"], [97, 96, 175])
         self.assertIn("Dwarf 5073", zones[0].reason)
 
+    def test_meeting_area_for_highly_stressed_dwarf(self):
+        # The early band (breaking-dwarf-early-response): Fikod
+        # was highly stressed for a week before he tipped into
+        # raving; by category 0 he was already unreachable.
+        needs = [{"need": "Socialize", "level": 1,
+                  "focus": -30000}]
+        stressed = self._citizen(5074, idle=True, category=1,
+                                 needs=needs)
+        citizens = [stressed] + \
+            [self._citizen(i, idle=False) for i in range(1, 7)]
+        state = self._state(citizens)
+        decisions = decide(state, sites=_sites())
+        zones = [d for d in decisions
+                 if d.goal_key == "needs:meeting-area"]
+        self.assertEqual(len(zones), 1)
+        self.assertEqual(zones[0].action, "create_zone")
+        self.assertIn("highly stressed", zones[0].reason)
+
     def test_meeting_area_silent_when_area_exists(self):
         needs = [{"need": "Socialize", "level": 1,
                   "focus": -30000}]
@@ -6013,6 +6032,229 @@ class DecideIdleHandsAndMeetingAreaTests(unittest.TestCase):
         for b in builds:
             self.assertNotEqual(b.kwargs["pos"],
                                 zone[0].kwargs["pos"])
+
+
+class SafetyNetTests(unittest.TestCase):
+    """The safety net (breaking-dwarf-early-response): rules
+    1f/1g/1h/1i fire on a MODEL tick too. Before this,
+    _decide_tick returned the model's decisions whenever the
+    model answered, so the rule engine — and these rules —
+    only ran on model-failure ticks. S2 journal proof,
+    2026-12-04: zero decisions ever with an ``idle:`` or
+    ``needs:meeting-area`` goal key; all 382 rule rows are
+    fallbacks; decisions 785–791 are all llm:deepseek-v4-flash.
+    """
+
+    def _citizen(self, cid, idle=True, category=3, labors=(),
+                 needs=None):
+        c = {"id": cid, "name": f"Dwarf {cid}",
+             "profession": "Peasant", "idle": idle,
+             "pos": [90 + cid, 90, 175],
+             "stress": {"level": 0, "category": category},
+             "labors": list(labors),
+             "mood_name": "none"}
+        if needs is not None:
+            c["needs"] = needs
+        return c
+
+    def _state(self, citizens, jobs=(), buildings=()):
+        return {
+            "status": {"year_tick": 200000, "year": 334,
+                       "paused": True,
+                       "population": {"animals": 0}},
+            "stocks": {"drink_units": 100, "food_units": 100,
+                       "edible_raw_units": 100, "wood_units": 50,
+                       "stone_units": 10, "seeds_units": 10,
+                       "food_stacks": 10},
+            "units": {"citizens": citizens, "hostiles": []},
+            "buildings": {"list": list(buildings), "summary": [],
+                          "count": len(buildings)},
+            "jobs": {"list": list(jobs), "manager_orders": []},
+            "items": {"by_type": [], "picks": {}},
+        }
+
+    def _breaking_state(self):
+        needs = [{"need": "Socialize", "level": 1,
+                  "focus": -30000}]
+        citizens = [self._citizen(5073, idle=True, category=0,
+                                  needs=needs)]
+        citizens += [self._citizen(i, idle=True)
+                     for i in range(6)]
+        citizens.append(self._citizen(100, idle=False))
+        jobs = [{"type": "GatherPlants", "id": i}
+                for i in range(3)]
+        return self._state(citizens, jobs=jobs)
+
+    class _StubDecider:
+        """A model decider returning fixed decisions (offline
+        stand-in for llm:deepseek-v4-flash)."""
+
+        def __init__(self, decisions):
+            self._decisions = decisions
+
+        def decide(self, snapshot_text, *, tick=None,
+                   dig_site=None, buildings=None, jobs=None):
+            return ModelAttempt(decisions=list(self._decisions),
+                                decider="llm:stub-model",
+                                fallback_reason=None)
+
+    def _model_brew(self):
+        return Decision(2, "needs", "brew drink now",
+                        "model brew", "queue_job",
+                        {"building_id": 1, "job": "brew",
+                         "count": 1},
+                        goal_key="queue_job:deadbeef")
+
+    def _planner(self, tmp, decider, max_actions=2):
+        journal = Journal(Path(tmp) / "j.db")
+        return Planner(client=object(), journal=journal,
+                       backoff_s=0.0,
+                       max_actions_per_tick=max_actions,
+                       model_decider=decider)
+
+    def test_net_merges_on_model_tick(self):
+        state = self._breaking_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(
+                tmp, self._StubDecider([self._model_brew()]))
+            decisions, decider, fallback = planner._decide_tick(
+                state, sites=_sites(), snapshot_text="SNAPSHOT")
+            self.assertEqual(decider, "llm:stub-model")
+            self.assertIsNone(fallback)
+            keys = {d.goal_key: d for d in decisions}
+            # The model's own decision, credited to the tick.
+            self.assertIn("queue_job:deadbeef", keys)
+            self.assertIsNone(
+                keys["queue_job:deadbeef"].decider)
+            self.assertIsNone(
+                keys["queue_job:deadbeef"].fallback_reason)
+            # Rules 1h + 1i, credited to the rule engine.
+            self.assertIn("needs:meeting-area", keys)
+            self.assertIn("idle:labor:HERBALIST:0", keys)
+            for key in ("needs:meeting-area",
+                        "idle:labor:HERBALIST:0"):
+                self.assertEqual(keys[key].decider, "rule")
+                self.assertEqual(keys[key].fallback_reason,
+                                 "safety_net")
+            journal_rows = planner.journal.recent_decisions()
+            self.assertEqual(journal_rows, [])
+            planner.journal.close()
+
+    def test_net_fires_when_model_decides_nothing(self):
+        # An idle model tick (empty decisions, not a failure)
+        # still gets the intervention: the model decided
+        # nothing, the fort still needs the meeting area.
+        state = self._breaking_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp, self._StubDecider([]))
+            decisions, decider, fallback = planner._decide_tick(
+                state, sites=_sites(), snapshot_text="SNAPSHOT")
+            self.assertEqual(decider, "llm:stub-model")
+            self.assertIsNone(fallback)
+            self.assertEqual(
+                [d.goal_key for d in decisions
+                 if d.goal_key == "needs:meeting-area"],
+                ["needs:meeting-area"])
+            planner.journal.close()
+
+    def test_net_drops_when_model_orders_same_zone(self):
+        # The model already created the meeting area (at a
+        # different site): one zone suffices, no net copy.
+        state = self._breaking_state()
+        model_zone = Decision(5, "expansion",
+                              "create a meeting area",
+                              "model zone", "create_zone",
+                              {"zone_type": "meeting_area",
+                               "pos": [50, 50, 175], "width": 3,
+                               "height": 3},
+                              goal_key="create_zone:zone1")
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(
+                tmp, self._StubDecider([model_zone]))
+            decisions, _, _ = planner._decide_tick(
+                state, sites=_sites(), snapshot_text="SNAPSHOT")
+            zones = [d for d in decisions
+                     if d.action == "create_zone"]
+            self.assertEqual(len(zones), 1)
+            self.assertIsNone(zones[0].decider)
+            self.assertEqual(zones[0].kwargs["pos"],
+                             [50, 50, 175])
+            planner.journal.close()
+
+    def test_net_drops_when_model_reuses_goal_key(self):
+        # The model supplied the rule's stable goal key for
+        # its own decision: the same goal, one decision.
+        state = self._breaking_state()
+        model_same_goal = Decision(
+            2, "needs", "create a meeting area (model)",
+            "model meeting area", "create_zone",
+            {"zone_type": "meeting_area", "pos": [50, 50, 175],
+             "width": 3, "height": 3},
+            goal_key="needs:meeting-area")
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(
+                tmp, self._StubDecider([model_same_goal]))
+            decisions, _, _ = planner._decide_tick(
+                state, sites=_sites(), snapshot_text="SNAPSHOT")
+            zones = [d for d in decisions
+                     if d.goal_key == "needs:meeting-area"]
+            self.assertEqual(len(zones), 1)
+            self.assertIsNone(zones[0].decider)
+            planner.journal.close()
+
+    def test_rule_tick_has_no_net_duplicate(self):
+        # No decider: the rule engine decides, and the net
+        # must not run on top of it (one meeting area, not
+        # two copies of the same rule).
+        state = self._breaking_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp, None)
+            decisions, decider, fallback = planner._decide_tick(
+                state, sites=_sites(), snapshot_text="SNAPSHOT")
+            self.assertEqual(decider, "rule")
+            self.assertEqual(fallback, "decider_rule")
+            zones = [d for d in decisions
+                     if d.goal_key == "needs:meeting-area"]
+            self.assertEqual(len(zones), 1)
+            planner.journal.close()
+
+    def test_tick_journals_net_rows_as_rule(self):
+        # End to end through tick(): the model brew journals
+        # as llm:stub-model, the 1h/1i rows as rule/safety_net
+        # — and all three execute.
+        state = self._breaking_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(
+                tmp, self._StubDecider([self._model_brew()]),
+                max_actions=3)
+            ok_result = mock.Mock(ok=True, reason="ok",
+                                  error_kind=None, fix=None,
+                                  detail=None)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=ok_result):
+                records = planner.tick(
+                    state, sites=_sites(),
+                    snapshot_text="SNAPSHOT")
+            rows = {r["goal_key"]: r
+                    for r in planner.journal.recent_decisions()}
+            self.assertEqual(rows["queue_job:deadbeef"]["decider"],
+                             "llm:stub-model")
+            self.assertIsNone(
+                rows["queue_job:deadbeef"]["fallback_reason"])
+            self.assertEqual(
+                rows["queue_job:deadbeef"]["status"], "executed")
+            for key in ("needs:meeting-area",
+                        "idle:labor:HERBALIST:0"):
+                self.assertEqual(rows[key]["decider"], "rule")
+                self.assertEqual(rows[key]["fallback_reason"],
+                                 "safety_net")
+                self.assertEqual(rows[key]["status"], "executed")
+            self.assertEqual(
+                {r["goal_key"] for r in records
+                 if r["status"] == "executed"},
+                {"queue_job:deadbeef", "needs:meeting-area",
+                 "idle:labor:HERBALIST:0"})
+            planner.journal.close()
 
 
 if __name__ == "__main__":

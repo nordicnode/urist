@@ -29,6 +29,7 @@ from dfagent_harness.stress import (  # noqa: E402
     stress_band,
     stress_block_holds,
     stress_cause,
+    stressed_dwarf_item,
 )
 
 
@@ -410,6 +411,82 @@ class TestBreakingDwarfItem(unittest.TestCase):
             breaking_dwarf_items("not a list")
         with self.assertRaises(TypeError):
             breaking_dwarf_items([citizen(1, "0")])
+
+
+class TestStressedDwarfItem(unittest.TestCase):
+    """The early warning (breaking-dwarf-early-response): a
+    sane highly stressed (category-1) dwarf with a deeply
+    unmet need, one cutoff step from breaking. S2 live, Fikod
+    Mistêmseng was highly stressed from the 2nd of Hematite
+    and only tipped into raving on the 9th — a week with a
+    visible signal and no item; by category 0 he was already
+    raving and unreachable."""
+
+    def _stressed(self, **over):
+        c = citizen(5074, 1, name="Fikod", pos=[29, 22, 180])
+        c["needs"] = [{"need": "Socialize", "level": 1,
+                       "focus": -30000}]
+        c.update(over)
+        return c
+
+    def test_category_one_item(self):
+        item = stressed_dwarf_item(self._stressed())
+        self.assertEqual(item, {
+            "priority": 1,
+            "kind": "stressed_dwarf",
+            "text": ("Fikod is highly stressed — one step from "
+                     "breaking point, with Socialize deeply "
+                     "unmet (focus -30000). Act now, while he "
+                     "is still sane: a raving dwarf takes no "
+                     "orders."),
+            "unit_id": 5074,
+            "pos": [29, 22, 180],
+            "at_baseline": False,
+            "tick": None,
+        })
+
+    def test_not_highly_stressed_is_none(self):
+        for category in (0, 2, 3, 6):
+            c = self._stressed()
+            c["stress"] = {"level": 0, "category": category}
+            self.assertIsNone(stressed_dwarf_item(c),
+                              f"category {category}")
+
+    def test_insane_is_none(self):
+        # Raving at category 1 takes no orders — the breaking
+        # item owns that state, never this one.
+        self.assertIsNone(stressed_dwarf_item(
+            self._stressed(mood=6, mood_name="Raving")))
+
+    def test_no_deep_need_is_none(self):
+        shallow = self._stressed()
+        shallow["needs"] = [{"need": "Socialize", "level": 1,
+                             "focus": -5000}]
+        self.assertIsNone(stressed_dwarf_item(shallow))
+        none = self._stressed()
+        del none["needs"]
+        self.assertIsNone(stressed_dwarf_item(none))
+
+    def test_worst_deep_need_named(self):
+        c = self._stressed()
+        c["needs"] = [{"need": "CraftObject", "level": 1,
+                       "focus": -10000},
+                      {"need": "Socialize", "level": 1,
+                       "focus": -40000}]
+        item = stressed_dwarf_item(c)
+        self.assertIn("Socialize deeply unmet (focus -40000)",
+                      item["text"])
+
+    def test_interventions_appended(self):
+        item = stressed_dwarf_item(self._stressed(),
+                                   "Interventions: foo.")
+        self.assertIn("Interventions: foo.", item["text"])
+
+    def test_malformed(self):
+        with self.assertRaises(TypeError):
+            stressed_dwarf_item("not a dict")
+        with self.assertRaises(TypeError):
+            stressed_dwarf_item({"id": 1})
 
 
 if __name__ == "__main__":

@@ -346,10 +346,11 @@ class TestIdleHandsStep(unittest.TestCase):
 
 
 class TestMeetingAreaStep(unittest.TestCase):
-    def _breaking(self, focus=-30000, **over):
+    def _breaking(self, focus=-30000, category=0, **over):
         needs = [{"need": "Socialize", "level": 5,
                   "focus": focus}]
-        c = _citizen(5073, idle=True, category=0, needs=needs)
+        c = _citizen(5073, idle=True, category=category,
+                     needs=needs)
         c.update(over)
         return c
 
@@ -369,6 +370,26 @@ class TestMeetingAreaStep(unittest.TestCase):
         self.assertEqual(step["kwargs"]["width"], 3)
         self.assertEqual(step["goal_key"], "needs:meeting-area")
         self.assertIn("Dwarf 5073", step["reason"])
+
+    def test_fires_for_highly_stressed_dwarf(self):
+        # The early band (breaking-dwarf-early-response): Fikod
+        # was highly stressed for a week before he tipped into
+        # raving; by category 0 he was already unreachable.
+        citizens = [self._breaking(category=1)] + \
+            [_citizen(i, idle=False) for i in range(1, 7)]
+        summary, site = self._state(citizens)
+        step = idle.meeting_area_step(summary, site)
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "create_zone")
+        self.assertEqual(step["goal_key"], "needs:meeting-area")
+        self.assertIn("highly stressed", step["reason"])
+
+    def test_silent_for_insane_highly_stressed_dwarf(self):
+        citizens = [self._breaking(category=1, mood=6,
+                                   mood_name="Raving")] + \
+            [_citizen(i, idle=False) for i in range(1, 7)]
+        summary, site = self._state(citizens)
+        self.assertIsNone(idle.meeting_area_step(summary, site))
 
     def test_silent_when_meeting_area_exists(self):
         citizens = [self._breaking()] + \

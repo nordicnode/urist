@@ -643,6 +643,57 @@ class TestMassIdlenessItem(unittest.TestCase):
         self.assertIn("build a craftsdwarf's workshop",
                       breaking_items[0]["text"])
 
+    def test_early_warning_for_highly_stressed_dwarf(self):
+        # Breaking-dwarf-early-response: a sane category-1
+        # dwarf with a deeply unmet need gets a P1 item while
+        # an intervention can still land — Fikod spent a week
+        # there with no item at all.
+        stressed = {"id": 5074, "name": "Fikod Mistêmseng",
+                    "pos": [95, 97, 175],
+                    "stress": {"level": 40000, "category": 1},
+                    "needs": [{"need": "Socialize", "level": 1,
+                               "focus": -30000}],
+                    "labors": [], "mood_name": "none"}
+        citizens = [stressed] + \
+            [self._citizen(i, idle=False) for i in range(1, 7)]
+        items = at.build_attention(self._state(citizens), None)
+        early = [i for i in items
+                 if i["kind"] == "stressed_dwarf"]
+        self.assertEqual(len(early), 1)
+        self.assertEqual(early[0]["priority"], 1)
+        self.assertEqual(early[0]["unit_id"], 5074)
+        self.assertIn("highly stressed", early[0]["text"])
+        self.assertIn("Interventions:", early[0]["text"])
+        self.assertIn("meeting-area relief", early[0]["text"])
+        self.assertFalse([i for i in items
+                          if i["kind"] == "breaking_dwarf"])
+
+    def test_no_early_warning_without_deep_need(self):
+        stressed = {"id": 5074, "name": "Fikod Mistêmseng",
+                    "pos": [95, 97, 175],
+                    "stress": {"level": 40000, "category": 1},
+                    "needs": [{"need": "Socialize", "level": 1,
+                               "focus": -5000}],
+                    "labors": [], "mood_name": "none"}
+        citizens = [stressed] + \
+            [self._citizen(i, idle=False) for i in range(1, 7)]
+        items = at.build_attention(self._state(citizens), None)
+        self.assertFalse([i for i in items
+                          if i["kind"] == "stressed_dwarf"])
+
+    def test_no_early_warning_for_insane_dwarf(self):
+        stressed = {"id": 5074, "name": "Fikod Mistêmseng",
+                    "pos": [95, 97, 175],
+                    "stress": {"level": 40000, "category": 1},
+                    "needs": [{"need": "Socialize", "level": 1,
+                               "focus": -30000}],
+                    "labors": [], "mood": 6, "mood_name": "Raving"}
+        citizens = [stressed] + \
+            [self._citizen(i, idle=False) for i in range(1, 7)]
+        items = at.build_attention(self._state(citizens), None)
+        self.assertFalse([i for i in items
+                          if i["kind"] == "stressed_dwarf"])
+
     def test_malformed_state_never_raises(self):
         for bad in ({"status": {}, "units": {}},
                     {"status": {"year_tick": "x"},

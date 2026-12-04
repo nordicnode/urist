@@ -208,6 +208,15 @@ class Decision:
     action: str    # act() name or "ui:<fn>"
     kwargs: dict[str, Any] = field(default_factory=dict)
     goal_key: str = ""  # backoff identity, e.g. "drink:brew"
+    # Who decided THIS row: None means the tick's decider (the
+    # _decide_tick return). Set only by the safety net — a
+    # rule-guardrail decision that fired alongside a model tick
+    # credits the rule engine (decider "rule", fallback_reason
+    # SAFETY_NET_REASON), never the model that decided the
+    # tick. Journal-only metadata: to_dict() keeps the six core
+    # fields, so tick records are unchanged.
+    decider: Optional[str] = None
+    fallback_reason: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {"priority": self.priority, "domain": self.domain,
@@ -1040,6 +1049,30 @@ def effective_priority(priority: Any, ticks_deferred: Any) -> int:
             f"ticks_deferred must be int, got {ticks_deferred!r}")
     return max(1, priority - max(0, ticks_deferred)
                // AGING_STEP_TICKS)
+
+
+def _deferred_ages(deferred_first_seen: Any,
+                   now_tick: Any) -> dict[str, int]:
+    """goal_key -> game ticks deferred, for the sort's aging.
+    The Planner's first-seen map (throughput step E, keyed by
+    goal_key) against the absolute game-tick clock: a decision
+    deferred N game ticks runs N // 5 priority steps hotter
+    (effective_priority). Malformed aging input degrades to no
+    aging: a non-dict map, a non-int clock, or a non-int
+    first-seen entry all read as "never deferred" for that
+    decision — decide() (and the safety-net merge) never die
+    on the aging input."""
+    ages: dict[str, int] = {}
+    if isinstance(deferred_first_seen, dict) \
+            and isinstance(now_tick, int) \
+            and not isinstance(now_tick, bool):
+        for _key, _first in deferred_first_seen.items():
+            if not isinstance(_key, str):
+                continue
+            if isinstance(_first, int) \
+                    and not isinstance(_first, bool):
+                ages[_key] = max(0, now_tick - _first)
+    return ages
 
 
 def _is_survival_decision(d: "Decision") -> bool:
@@ -1943,8 +1976,12 @@ def decide(state: dict[str, Any],
                 goal_key=_relief["goal_key"]))
 
     # -- 1h. Breaking dwarf: meeting area (Socialize relief) ----
-    # A sane category-0 dwarf whose Socialize need is deeply
-    # unmet (focus <= -20000) gets a meeting area: idle dwarves
+    # A sane category-0 or category-1 dwarf whose Socialize need
+    # is deeply unmet (focus <= -20000) gets a meeting area:
+    # category 1 is the early band (Fikod Mistêmseng was highly
+    # stressed for a week before he tipped into raving; by
+    # category 0 he was already unreachable), so the rule fires
+    # while the dwarf is still sane and reachable. Idle dwarves
     # congregate and socialize in one (DF wiki Zone), and the
     # fort has no other Socialize route — the embark wagon is
     # the only meeting area a fort starts with, and it is long
@@ -1957,7 +1994,11 @@ def decide(state: dict[str, Any],
     # not-_last_dwarf_insane like 1f/1g: an insane dwarf will
     # not socialize, and the slab route (4a) remains the lever
     # there. Priority 2, needs domain — the same urgency as
-    # the labor rules, below the survival rules.
+    # the labor rules, below the survival rules. The step also
+    # runs on model ticks through the safety net
+    # (_safety_net_decisions): under decider llm the rule
+    # engine alone only runs when the model fails, and S2 shows
+    # this rule then never fires.
     if not _last_dwarf_insane:
         from .idle import meeting_area_step as _meeting_step_fn
         _meeting = _meeting_step_fn(
@@ -1986,7 +2027,11 @@ def decide(state: dict[str, Any],
     # queue) and the survival rules' job when drink/food run
     # low. Ungated on _last_dwarf_insane, unlike 1f/1g: the
     # step targets sane idle dwarves, and in the 1d2 state the
-    # workable pool is empty so it stays silent anyway.
+    # workable pool is empty so it stays silent anyway. The
+    # step also runs on model ticks through the safety net
+    # (_safety_net_decisions): under decider llm the rule
+    # engine alone only runs when the model fails, and S2 shows
+    # this rule then never fires.
     from .idle import idle_hands_step as _idle_step_fn
     _idle_step = _idle_step_fn(s)
     if _idle_step is not None:
@@ -3240,17 +3285,8 @@ def decide(state: dict[str, Any],
     # degrades to no aging: a non-dict map, a non-int clock, or
     # a non-int first-seen entry all read as "never deferred"
     # for that decision — decide() never dies on the aging
-    # input.
-    _ages: dict[str, int] = {}
-    if isinstance(deferred_first_seen, dict) \
-            and isinstance(now_tick, int) \
-            and not isinstance(now_tick, bool):
-        for _key, _first in deferred_first_seen.items():
-            if not isinstance(_key, str):
-                continue
-            if isinstance(_first, int) \
-                    and not isinstance(_first, bool):
-                _ages[_key] = max(0, now_tick - _first)
+    # input (see _deferred_ages).
+    _ages = _deferred_ages(deferred_first_seen, now_tick)
     decisions.sort(key=lambda d: (
         effective_priority(d.priority, _ages.get(d.goal_key, 0)),
         domain_rank(d.domain)))
@@ -3313,8 +3349,10 @@ class Journal:
         -- model-failure error class when the rule engine decided
         -- because the model failed ("decider_rule" when the rule
         -- engine is the configured decider and the model was
-        -- never attempted). A rule row with NULL fallback_reason
-        -- is a data bug — log_decision enforces it.
+        -- never attempted; "safety_net" when a rule guardrail
+        -- fired alongside a successful model tick). A rule row
+        -- with NULL fallback_reason is a data bug —
+        -- log_decision enforces it.
         decider TEXT NOT NULL DEFAULT 'rule',
         fallback_reason TEXT,
         -- M2 journal-evidence: the action result's detail
@@ -3473,10 +3511,12 @@ class Journal:
         step 2); ``fallback_reason`` is NULL exactly when the LLM
         decided, and the model-failure error class — or
         "decider_rule" when the rule engine is the configured
-        decider — when the rule engine decided. A rule row with a
-        NULL fallback_reason is a data bug, and an LLM row with
-        one is too: both raise ValueError here, at the write,
-        instead of landing silently wrong in the journal.
+        decider, or "safety_net" when a rule guardrail fired
+        alongside a successful model tick — when the rule engine
+        decided. A rule row with a NULL fallback_reason is a data
+        bug, and an LLM row with one is too: both raise
+        ValueError here, at the write, instead of landing
+        silently wrong in the journal.
         """
         if status is None and ok is not None:
             status = "executed" if ok else "failed"
@@ -3886,6 +3926,184 @@ def _interfering_indices(decisions: list[Decision]) -> frozenset:
     return frozenset(interfering)
 
 
+#: fallback_reason for a safety-net decision: a rule-guardrail
+#: row that fired alongside a successful model tick. It is NOT
+#: a model failure (assembler.previous_tick_fallback exempts it)
+#: and NOT "decider_rule" (the model was attempted and decided).
+#: The journal's rule-row invariant (a rule row always names
+#: its reason — Journal.log_decision raises otherwise) is what
+#: forces a value here at all; the value names the guardrail.
+SAFETY_NET_REASON = "safety_net"
+
+
+def _safety_net_decisions(state: dict[str, Any],
+                          events: Optional[list[dict[str, Any]]],
+                          sites: Optional[dict[str, Any]],
+                          decisions: list[Decision]
+                          ) -> list[Decision]:
+    """The safety-net decisions for one model tick, or [].
+
+    The rule engine's breaking-dwarf + idle-hands steps (1f/1g
+    craft/meal relief, 1h meeting area, 1i idle hands), run
+    even when the model decided the tick. The wiring before
+    this: _decide_tick returned the model's decisions whenever
+    the model answered, so the rule engine — and with it rules
+    1h/1i — only ever ran on model-failure ticks. S2 journal
+    proof, 2026-12-04: zero decisions ever with an ``idle:`` or
+    ``needs:meeting-area`` goal key, all 382 rule rows fallbacks
+    (network / circuit_breaker_open / timeout / http_502), and
+    decisions 785–791 all ``llm:deepseek-v4-flash``. A rule
+    that never fires is not a safety net, so the net runs on
+    every model tick and merges in _merge_safety_net below.
+
+    The steps are the same factored functions decide() calls
+    (stress_relief.craft_step / cook_step, idle
+    .meeting_area_step / idle_hands_step), with the same
+    conditions — including the LP-26 guard boost (a
+    break-imminent tick runs the relief at priority 1) and
+    the last-dwarf-insane gate — and the same site discipline:
+    a build/zone claims the first free site no decision this
+    tick already claimed, counting the model's decisions as
+    claimed. Each row credits the rule engine (decider "rule",
+    fallback_reason SAFETY_NET_REASON), never the model that
+    decided the tick. A failure inside a step degrades to no
+    net decision for that step, never a dead tick — the model
+    decisions stand on their own.
+    """
+    try:
+        s = _summary(state)
+    except Exception:  # noqa: BLE001 - no net on a bad summary
+        return []
+    workshop_sites = []
+    if isinstance(sites, dict):
+        workshop_sites = sites.get("workshop_sites") or []
+    living = [c for c in s["citizen_list"]
+              if isinstance(c, dict)]
+    last_dwarf_insane = (
+        len(living) == 1 and _is_mood_insane(living[0]))
+    claimed: list[Decision] = list(decisions)
+    net: list[Decision] = []
+
+    def _credit(d: Decision) -> Decision:
+        d.decider = "rule"
+        d.fallback_reason = SAFETY_NET_REASON
+        return d
+
+    guard_reason: Optional[str] = None
+    if not last_dwarf_insane:
+        try:
+            from .stress_guard import break_imminent as _break_fn
+            guard_reason = _break_fn(
+                s["citizen_list"], events, s["tick"])
+        except Exception:  # noqa: BLE001 - no boost, steps run on
+            guard_reason = None
+    if not last_dwarf_insane:
+        from .stress_relief import cook_step as _cook_step_fn
+        from .stress_relief import craft_step as _craft_step_fn
+        for _relief in (_craft_step_fn(s, workshop_sites),
+                        _cook_step_fn(s, workshop_sites)):
+            if _relief is None:
+                continue
+            try:
+                _relief_kwargs = dict(_relief["kwargs"])
+                if _relief["action"] == "build_workshop":
+                    _site = _first_free_site(workshop_sites, claimed)
+                    if _site is None:
+                        continue
+                    _relief_kwargs["pos"] = list(_site)
+                _d = Decision(
+                    1 if guard_reason is not None
+                    else _relief["priority"], _relief["domain"],
+                    _relief["decision"], _relief["reason"],
+                    _relief["action"], _relief_kwargs,
+                    goal_key=_relief["goal_key"])
+                net.append(_credit(_d))
+                claimed.append(_d)
+            except Exception:  # noqa: BLE001 - that step stays out
+                continue
+        try:
+            from .idle import meeting_area_step as _meeting_step_fn
+            _meeting = _meeting_step_fn(
+                s, _first_free_site(workshop_sites, claimed))
+            if _meeting is not None:
+                _d = Decision(
+                    _meeting["priority"], _meeting["domain"],
+                    _meeting["decision"], _meeting["reason"],
+                    _meeting["action"], _meeting["kwargs"],
+                    goal_key=_meeting["goal_key"])
+                net.append(_credit(_d))
+                claimed.append(_d)
+        except Exception:  # noqa: BLE001 - the zone stays out
+            pass
+    try:
+        from .idle import idle_hands_step as _idle_step_fn
+        _idle_step = _idle_step_fn(s)
+        if _idle_step is not None:
+            _d = Decision(
+                _idle_step["priority"], _idle_step["domain"],
+                _idle_step["decision"], _idle_step["reason"],
+                _idle_step["action"], _idle_step["kwargs"],
+                goal_key=_idle_step["goal_key"])
+            net.append(_credit(_d))
+    except Exception:  # noqa: BLE001 - the toggle stays out
+        pass
+    return net
+
+
+def _merge_safety_net(model_decisions: list[Decision],
+                      net_decisions: list[Decision],
+                      deferred_first_seen: Any,
+                      now_tick: Any) -> list[Decision]:
+    """Merge a model tick's decisions with the safety net's.
+
+    A net copy is dropped when the model already ordered the
+    same thing: the same goal_key (the model may supply a
+    stable slug like ``food:cook``), the same action+kwargs,
+    or — for a build/zone — the same kind at any site (one
+    meeting area suffices; the rule's own has_meeting_area
+    check cannot see the model's not-yet-created zone). The
+    merged list is sorted by (effective priority with aging,
+    domain rank), the same sort decide() applies, so a
+    guard-boosted relief (priority 1) outranks the model's
+    brews on a break-imminent tick, a deferred net decision
+    ages into execution instead of deferring forever, and the
+    model's own decisions keep their priority order (they were
+    already validated and sorted by decision_llm._validate —
+    the merge only adds aging). Dedup identical actions keeps
+    the first (highest-priority) copy, like decide().
+    """
+    model_keys = {d.goal_key for d in model_decisions}
+    model_kinds = {
+        (d.action, d.kwargs.get("kind")
+         or d.kwargs.get("zone_type"))
+        for d in model_decisions
+        if d.action in ("build_workshop", "create_zone")}
+    kept: list[Decision] = []
+    for d in net_decisions:
+        if d.goal_key in model_keys:
+            continue
+        if d.action in ("build_workshop", "create_zone"):
+            kind = d.kwargs.get("kind") \
+                or d.kwargs.get("zone_type")
+            if (d.action, kind) in model_kinds:
+                continue
+        kept.append(d)
+    merged = list(model_decisions) + kept
+    ages = _deferred_ages(deferred_first_seen, now_tick)
+    merged.sort(key=lambda d: (
+        effective_priority(d.priority, ages.get(d.goal_key, 0)),
+        domain_rank(d.domain)))
+    seen: set[tuple[str, str]] = set()
+    deduped: list[Decision] = []
+    for d in merged:
+        key = (d.action, json.dumps(d.kwargs, sort_keys=True))
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(d)
+    return deduped
+
+
 class Planner:
     """Runs :func:`decide` against live state and executes the top
     decisions through the verified action layer.
@@ -4082,7 +4300,12 @@ class Planner:
             fort_save_dir: str = ""
             ) -> tuple[list[Decision], str, Optional[str]]:
         """Decide one tick: the model when a decider is attached
-        and it returns decisions, else the rule engine.
+        and it returns decisions, else the rule engine. A model
+        tick still runs the safety net (_safety_net_decisions:
+        rules 1f/1g/1h/1i) and merges its rows in, so the
+        breaking-dwarf and idle-hands guardrails fire even when
+        the model answers — the rule engine alone only runs on
+        model failure, and S2 shows those rules then never fire.
 
         Returns (decisions, decider, fallback_reason): decider is
         "llm:<model>" with fallback_reason None when the model
@@ -4093,7 +4316,11 @@ class Planner:
         dead tick — the rule engine decides instead. A rule
         decide() failure still raises, for tick()'s existing
         planner_error path: the fallback is per-tick, not a
-        catch-all for the rule engine itself.
+        catch-all for the rule engine itself. Safety-net rows
+        inside a model tick credit the rule engine on
+        themselves (Decision.decider "rule", fallback_reason
+        "safety_net") — the tick's decider above is the
+        model's, the rows' own credit is honest.
         """
         attempt = None
         fallback: Optional[str] = None
@@ -4109,7 +4336,18 @@ class Planner:
                 fallback = "decider_error"
             if attempt is not None \
                     and attempt.decisions is not None:
-                return (attempt.decisions, attempt.decider, None)
+                # The safety net (breaking-dwarf + idle-hands
+                # rules) runs on a model tick too: without it
+                # rules 1h/1i only fire when the model fails,
+                # and S2 shows they then never fire at all.
+                # The tick's decider stays the model's; the net
+                # rows credit the rule engine on themselves.
+                _net = _safety_net_decisions(
+                    state, events, sites, attempt.decisions)
+                _merged = _merge_safety_net(
+                    attempt.decisions, _net,
+                    self._deferred_first_seen, now_tick)
+                return (_merged, attempt.decider, None)
             if fallback is None and attempt is not None:
                 fallback = attempt.fallback_reason
         # Threat seal bookkeeping: drop sealed doors the
@@ -4148,6 +4386,21 @@ class Planner:
             # fallback_reason must never reach the journal.
             return decisions, "rule", fallback or "decider_error"
         return decisions, "rule", "decider_rule"
+
+    def _row_credit(self, d: Decision
+                    ) -> tuple[str, Optional[str]]:
+        """(decider, fallback_reason) for one decision's journal
+        rows: a safety-net decision credits the rule engine
+        (its own decider / fallback_reason, set by
+        _safety_net_decisions); anything else credits the
+        tick's decider, set by _decide_tick. The decision-log
+        window labels live rows by who decided — a rule row
+        journaled as an LLM row would lie about that, and a
+        rule row with a NULL fallback_reason is a data bug
+        (Journal.log_decision raises)."""
+        if d.decider is not None:
+            return d.decider, d.fallback_reason
+        return self._tick_decider, self._tick_fallback_reason
 
     # -- one tick --------------------------------------------------------
     def tick(self, state: dict[str, Any],
@@ -4395,6 +4648,10 @@ class Planner:
         # reporting a negative age.
         deferred_now: list[dict[str, Any]] = []
         for _idx, d in enumerate(decisions):
+            # This row's journal credit: a safety-net decision
+            # credits the rule engine, anything else the tick's
+            # decider (see _row_credit).
+            _dec, _fb = self._row_credit(d)
             _survival = _is_survival_decision(d)
             _bucket = "survival" if _survival else "other"
             _budget = (self.max_actions_per_tick if _survival
@@ -4411,8 +4668,8 @@ class Planner:
                             f"{'survival' if _survival
                               else 'non-survival'} budget cap "
                             f"reached ({_budget} per tick)"),
-                    decider=self._tick_decider,
-                    fallback_reason=self._tick_fallback_reason)
+                    decider=_dec,
+                    fallback_reason=_fb)
                 first_seen = self._deferred_first_seen.get(d.goal_key)
                 if first_seen is None or now_tick < first_seen:
                     first_seen = now_tick
@@ -4436,8 +4693,8 @@ class Planner:
                 self.journal.log_decision(
                     d, tick, year, ok=None, status="blocked",
                     result=f"blocked: {_reason}",
-                    decider=self._tick_decider,
-                    fallback_reason=self._tick_fallback_reason)
+                    decider=_dec,
+                    fallback_reason=_fb)
                 records.append({**d.to_dict(), "status": "blocked",
                                 "ok": None})
                 continue
@@ -4449,8 +4706,8 @@ class Planner:
                     d, tick, year, ok=None, status="backoff",
                     result=(f"backoff: {d.goal_key} failed "
                             f"{round(now - last_fail)}s ago"),
-                    decider=self._tick_decider,
-                    fallback_reason=self._tick_fallback_reason)
+                    decider=_dec,
+                    fallback_reason=_fb)
                 records.append({**d.to_dict(), "status": "backoff",
                                 "ok": None})
                 continue
@@ -4459,9 +4716,8 @@ class Planner:
                 self.journal.log_decision(d, tick, year, ok=True,
                                           result="logged",
                                           status="logged",
-                                          decider=self._tick_decider,
-                                          fallback_reason=
-                                          self._tick_fallback_reason)
+                                          decider=_dec,
+                                          fallback_reason=_fb)
                 records.append({**d.to_dict(), "status": "logged",
                                 "ok": True})
                 continue
@@ -4472,9 +4728,8 @@ class Planner:
                     self.journal.log_decision(d, tick, year, ok=True,
                                               result="paused",
                                               status="executed",
-                                              decider=self._tick_decider,
-                                              fallback_reason=
-                                              self._tick_fallback_reason)
+                                              decider=_dec,
+                                              fallback_reason=_fb)
                     records.append({**d.to_dict(), "status": "executed",
                                     "ok": True})
                     _spend(d)
@@ -4485,9 +4740,8 @@ class Planner:
                     self.journal.log_decision(d, tick, year, ok=False,
                                               result=str(exc),
                                               status="failed",
-                                              decider=self._tick_decider,
-                                              fallback_reason=
-                                              self._tick_fallback_reason)
+                                              decider=_dec,
+                                              fallback_reason=_fb)
                     records.append({**d.to_dict(), "status": "failed",
                                     "ok": False})
                 continue
@@ -4618,12 +4872,13 @@ class Planner:
                 "postcondition_failed",
                 f"{d.action} {d.kwargs} :: {verdict.reason}",
                 tick=tick)
+        _dec, _fb = self._row_credit(d)
         self.journal.log_decision(
             d, tick, year, ok=effective_ok, result=recorded,
             took_ms=took_ms,
             status="executed" if effective_ok else "failed",
-            decider=self._tick_decider,
-            fallback_reason=self._tick_fallback_reason,
+            decider=_dec,
+            fallback_reason=_fb,
             # M2 journal-evidence: the action result's detail
             # (e.g. designate_gather's job_evidence) is persisted
             # with the row; the summarized reason above stays
@@ -5408,12 +5663,12 @@ class Planner:
                 records: list[dict[str, Any]],
                 took_ms: Optional[int] = None,
                 detail: Optional[dict[str, Any]] = None) -> None:
+        _dec, _fb = self._row_credit(d)
         self.journal.log_decision(d, tick, year, ok=ok, result=result,
                                   took_ms=took_ms,
                                   status="executed" if ok else "failed",
-                                  decider=self._tick_decider,
-                                  fallback_reason=
-                                  self._tick_fallback_reason,
+                                  decider=_dec,
+                                  fallback_reason=_fb,
                                   detail=detail)
         records.append({**d.to_dict(),
                         "status": "executed" if ok else "failed",

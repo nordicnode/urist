@@ -334,3 +334,24 @@ marked UNVERIFIED.
 - A failed dismissal is `dialog_blocked` + a raised tick error,
   never a silent retry: the game stays force-paused and the
   coordinator sees it, exactly like any other blocking modal.
+
+## 9. Box popups are a different shape (2026-12-04, artifact-dialog-gate track)
+
+A BOX announcement (`MADE_ARTIFACT` and kin) is NOT this
+popup: it lives in `df.global.world.status.popups`, the focus
+stays `dwarfmode/Default`, and `SetPauseState(False)` STICKS
+while it is up — so the stuck-unpause counter never trips and
+this module's `resolve_popup` never runs for it. Live S2
+2026-12-04: an artifact box sat up ~2 h while decisions kept
+landing. The box has its own path in the same module
+(`read_popups.lua`, `resolve_box_popup`, `BoxPopupDetector`,
+`Daemon._check_box_popup`, once per planner tick) with the same
+capture-then-dismiss rule (full text from the popups vector,
+journal + bus first, Enter only after). Non-BOX announcements
+do not land in the vector (probe6: `MOOD_BUILDING_CLAIMED` via
+`showAutoAnnouncement` → popups empty, no box visible, unpause
+sticks), so the two paths do not overlap: this one only runs
+when the tick-end unpause is refused. See `docs/DIALOGS.md`
+(the announcement BOX section) for the full account, including
+the open question of what refused the unpause at the live
+2026-12-04 08:45 mood claim.

@@ -1918,8 +1918,18 @@ class Daemon:
         # LP-17: in-dwarfmode announcement popup detector — the
         # stuck-unpause counter plus the last captured announcement
         # key (one daemon run; see announcement_popup.py).
-        from .announcement_popup import AnnouncementPopupDetector
+        from .announcement_popup import (
+            AnnouncementPopupDetector,
+            BoxPopupDetector,
+        )
         self._popup_detector = AnnouncementPopupDetector()
+        # Box popup (artifact BOX) detector — the popups-queue
+        # capture dedup plus the per-text Enter budget. Separate
+        # from the LP-17 detector: the box is a different shape
+        # (ordinary pause, unpause sticks) with its own dismissal
+        # path.
+        self._box_detector = BoxPopupDetector()
+        self._last_box_blocked_key: Optional[str] = None
         # VG-46: consecutive failed Space retries on the tick-end
         # unpause path (see _unpause_at_tick_end). Reset on any
         # unpause that sticks; past VG46_MAX_SPACE_RETRIES the
@@ -3438,6 +3448,23 @@ class Daemon:
             # VG-51 follow-up: the gate-decision dedup resets
             # here too, so a new popup episode journals fresh.
             self._last_gate_decision_key = None
+            # Box popup (artifact BOX): the box lives under
+            # dwarfmode/Default and does not refuse unpause, so
+            # neither dialogs.advance nor LP-17 can see it — the
+            # game runs on behind the box and the daemon ticks
+            # happily underneath it (live 2026-12-04: an artifact
+            # box sat up ~2 h while decisions kept landing). Check
+            # once per tick, before the full collect; a stuck box
+            # journals dialog_blocked (deduped) and the tick
+            # CONTINUES — the box never blocks the clock or the
+            # daemon's actions, so it must never skip decisions.
+            # Never raises: a failed check leaves the box for the
+            # next tick, it never kills this one.
+            try:
+                self._check_box_popup()
+            except Exception as exc:  # noqa: BLE001 - best-effort
+                print(f"dfh planner: box popup check failed: {exc}",
+                      flush=True)
         # No blocking screen: a surfaced liaison meeting is gone
         # (resolved by a human), so the next one journals again.
         self._last_liaison_focus = None
@@ -4078,6 +4105,112 @@ class Daemon:
             "dialog_blocked",
             f"announcement popup stuck: {audit.get('reason')}")
         return False
+
+    def _check_box_popup(self) -> None:
+        """Box popup (artifact BOX): capture-then-dismiss the
+        queued announcement box, once per planner tick.
+
+        Runs only when the focus is dwarfmode/Default (the box
+        lives inside dwarfmode; any other focus belongs to
+        dialogs.advance). A tick with no box up is a single extra
+        Lua read and nothing else — no journal, no keys, no
+        decisions skipped. A stuck box journals ``dialog_blocked``
+        (deduped by popup key, so it never spams) and the tick
+        CONTINUES — the box never blocks the clock or the daemon's
+        actions, so it must never skip decisions the way the
+        dialog gate does. Kill-switch (``dialog_advance=false``):
+        the text is captured (journal ``dialog_text_captured``,
+        once per box) and the box is deliberately left up — no
+        Enter is sent on that path, ever. Any exception inside
+        must never kill the tick; the caller wraps this call.
+        """
+        from . import dialogs
+        from .announcement_popup import resolve_box_popup
+        from .events import make_event
+        if self.client is None:
+            return
+        try:
+            focus = dialogs.current_focus(self.client)
+        except Exception:
+            return
+        if focus != "dwarfmode/Default":
+            return
+        last = self.poller.last_state if self.poller is not None else None
+        status = (last or {}).get("status") or {}
+        tick = status.get("year_tick")
+        year = status.get("year")
+
+        def record(rec):
+            # CAPTURE-THEN-DISMISS: this runs BEFORE any Enter is
+            # sent (enforced inside resolve_box_popup). Journal
+            # first (durable, verbatim), then the bus (the
+            # observation stream the LLM and the diary read). The
+            # box popup carries the FULL text in one popups entry
+            # (the poller's reports list splits the same
+            # announcement into fragments), so this is the text
+            # the diary needs — the poller's fragments alone did
+            # not reach it (live 2026-12-04: the artifact
+            # fragments evt-33106–33108 never surfaced in the
+            # diary).
+            detail = (
+                f"world announcement (box popup, tick {tick}, "
+                f"source {rec.get('source')}): {rec['text']}")
+            self.journal.log_event(
+                "world_announcement", detail,
+                tick=tick if isinstance(tick, int) else None)
+            if self.bus is not None:
+                bus_data: dict[str, Any] = {
+                    "text": rec["text"], "pos": None,
+                    "announcement": True,
+                    "source": "announcement-popup"}
+                self.bus.publish(make_event(
+                    "report", "notice", bus_data,
+                    tick=tick if isinstance(tick, int) else None,
+                    year=year if isinstance(year, int) else None,
+                    dedup_key=f"boxpopup:{rec['key']}"))
+
+        audit = resolve_box_popup(
+            self.client, record, detector=self._box_detector,
+            capture_only=not self.config.dialog_advance)
+        if audit.get("empty"):
+            # No box up: clear the blocked dedup so a later box
+            # with the same text journals fresh if it sticks.
+            self._last_box_blocked_key = None
+            return
+        if audit.get("ok"):
+            if audit.get("captured_only"):
+                # Kill-switch path: the text is captured, the box
+                # is deliberately held. Journal the capture once
+                # per box (the record itself is deduped inside
+                # the detector; the audit's recorded flag says
+                # whether this call recorded it).
+                if audit.get("recorded"):
+                    self.journal.log_event(
+                        "dialog_text_captured",
+                        f"box popup text (held; dialog advance "
+                        f"disabled): "
+                        f"{audit['record']['text'][:500]}")
+                return
+            self.journal.log_event(
+                "dialog_dismissed",
+                f"box popup -> dwarfmode/Default "
+                f"(attempts={audit.get('attempts')}); "
+                f"text: {audit['record']['text'][:200]}")
+            print(f"dfh planner: dismissed box popup "
+                  f"({audit.get('attempts')} Enter(s))", flush=True)
+            self._last_box_blocked_key = None
+            return
+        # Failed: loud, deduped by popup key (or the reason, when
+        # there is no key — a failed read has nothing to key on).
+        rec = audit.get("record") or {}
+        key = rec.get("key") or audit.get("reason") or "box popup"
+        if key != self._last_box_blocked_key:
+            self._last_box_blocked_key = key
+            self.journal.log_event(
+                "dialog_blocked",
+                f"box popup stuck: {audit.get('reason')}")
+            print(f"dfh planner: box popup stuck: "
+                  f"{audit.get('reason')}", flush=True)
 
     # -- fortress history (docs/HISTORY.md) --------------------------
     def _season_end_values(self, state: dict[str, Any]

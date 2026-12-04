@@ -8452,6 +8452,179 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
             self._close(daemon)
 
 
+class _BoxPopupClient:
+    """Fake DFHack client with a BOX popup queue up (2026-12-04,
+    artifact box): ``world.status.popups`` holds the queue, the
+    focus is dwarfmode/Default, and the box does NOT force-pause
+    — SetPauseState(False) sticks while one is up. An Enter pops
+    the queue head when ``enter_closes`` is True; when False the
+    box ignores it (the stuck-box case)."""
+
+    def __init__(self, *texts, enter_closes=True):
+        self.popups = [{"text": t, "color": 7, "bright": False}
+                       for t in texts]
+        self.enter_closes = enter_closes
+        self.paused = True
+        self.enters = 0
+
+    def run_lua_json(self, code, timeout=None):
+        if "world.status.popups" in code:
+            return {"ok": True, "popups": self.popups,
+                    "count": len(self.popups)}
+        if "getCurFocus" in code:
+            return {"ok": True, "focus": "dwarfmode/Default"}
+        raise AssertionError(f"unexpected Lua: {code[:80]!r}")
+
+    def call(self, method, request, response_cls=None, **_kw):
+        if method == "GetPauseState":
+            return _VG46Bool(self.paused), ""
+        if method == "SetPauseState":
+            self.paused = bool(request.Value)
+            return None, ""
+        if method == "PassKeyboardEvent":
+            if request.sym == 13 and request.type == 2:
+                self.enters += 1
+                if self.popups and self.enter_closes:
+                    self.popups.pop(0)
+            return None, ""
+        raise AssertionError(f"unexpected RPC: {method}")
+
+
+class TestCheckBoxPopup(unittest.TestCase):
+    """Box popup (artifact BOX, 2026-12-04): the daemon's
+    per-tick check captures the box text into the journal + bus
+    FIRST, then dismisses it with Enter, and a quiet tick is a
+    single extra Lua read with no journal row and no keypress.
+    A stuck box journals dialog_blocked once (deduped) and never
+    raises — the box never blocks the clock, so unlike the
+    dialog gate it must never skip the tick."""
+
+    _BOX = ("Kib Rakustzim, Carpenter has created Kánakir Litast "
+            "Tathtat, a almond wood hatch cover! He claims it as "
+            "an heirloom in the name of the family ancestor "
+            "Mistûm Worshiphalls. Press Enter to close window.")
+
+    def _daemon(self, tmp, **cfg_kw):
+        cfg = DaemonConfig(**cfg_kw)
+        daemon = Daemon(config=cfg, state_dir=Path(tmp))
+        daemon.poller = mock.Mock()
+        daemon.poller.last_state = {"status": {"year_tick": 12345,
+                                               "year": 335}}
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _kinds(self, daemon):
+        return [e["kind"] for e in daemon.journal.recent_events()]
+
+    def _of_kind(self, daemon, kind):
+        return [e for e in daemon.journal.recent_events()
+                if e["kind"] == kind]
+
+    def test_box_captured_then_dismissed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            client = _BoxPopupClient(self._BOX)
+            daemon.client = client
+            published = []
+            daemon.bus = mock.Mock()
+            daemon.bus.publish = lambda ev: published.append(ev)
+            daemon._check_box_popup()
+            announced = self._of_kind(daemon, "world_announcement")
+            self.assertEqual(len(announced), 1)
+            self.assertEqual(announced[0]["tick"], 12345)
+            self.assertIn("box popup", announced[0]["detail"])
+            self.assertIn("Kánakir Litast Tathtat",
+                          announced[0]["detail"])
+            dismissed = self._of_kind(daemon, "dialog_dismissed")
+            self.assertEqual(len(dismissed), 1)
+            self.assertIn("box popup -> dwarfmode/Default",
+                          dismissed[0]["detail"])
+            # Capture precedes dismissal: recent_events is id
+            # DESC, so the dismissal row is newer than the
+            # capture row.
+            self.assertEqual(self._kinds(daemon)[:2],
+                             ["dialog_dismissed", "world_announcement"])
+            # The bus carries the same full text, under the
+            # boxpopup: dedup namespace.
+            self.assertEqual(len(published), 1)
+            self.assertEqual(published[0]["type"], "report")
+            self.assertEqual(published[0]["data"]["text"], self._BOX)
+            self.assertEqual(published[0]["dedup_key"],
+                             f"boxpopup:{self._BOX}")
+            self.assertEqual(client.enters, 1)
+            self.assertEqual(client.popups, [])
+            self._close(daemon)
+
+    def test_quiet_tick_is_one_read_no_journal_no_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            client = _BoxPopupClient()
+            daemon.client = client
+            daemon._check_box_popup()
+            self.assertEqual(self._of_kind(daemon, "world_announcement"),
+                             [])
+            self.assertEqual(self._of_kind(daemon, "dialog_dismissed"),
+                             [])
+            self.assertEqual(self._of_kind(daemon, "dialog_blocked"),
+                             [])
+            self.assertEqual(client.enters, 0)
+            self._close(daemon)
+
+    def test_stuck_box_journals_blocked_once_and_never_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            client = _BoxPopupClient(self._BOX, enter_closes=False)
+            daemon.client = client
+            # First tick: the text is recorded, 3 Enters fail,
+            # dialog_blocked journals once.
+            daemon._check_box_popup()
+            self.assertEqual(len(self._of_kind(daemon,
+                                               "world_announcement")),
+                             1)
+            blocked = self._of_kind(daemon, "dialog_blocked")
+            self.assertEqual(len(blocked), 1)
+            self.assertIn("box popup stuck", blocked[0]["detail"])
+            self.assertEqual(client.enters, 3)
+            # Second tick: no re-record, no second blocked row,
+            # no more Enters — the budget is spent, a human
+            # decides. The check never raises, so the tick
+            # continues underneath the stuck box.
+            daemon._check_box_popup()
+            self.assertEqual(len(self._of_kind(daemon,
+                                               "world_announcement")),
+                             1)
+            self.assertEqual(len(self._of_kind(daemon,
+                                               "dialog_blocked")), 1)
+            self.assertEqual(client.enters, 3)
+            self.assertEqual(client.popups[0]["text"], self._BOX)
+            self._close(daemon)
+
+    def test_capture_only_holds_box_and_journals_capture_once(self):
+        # Kill-switch path (dialog_advance=false): the text is
+        # captured and the box is deliberately left up — no Enter.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, dialog_advance=False)
+            client = _BoxPopupClient(self._BOX)
+            daemon.client = client
+            daemon._check_box_popup()
+            captured = self._of_kind(daemon, "dialog_text_captured")
+            self.assertEqual(len(captured), 1)
+            self.assertIn("Kánakir Litast Tathtat", captured[0]["detail"])
+            self.assertEqual(self._of_kind(daemon, "dialog_dismissed"),
+                             [])
+            self.assertEqual(client.enters, 0)
+            self.assertEqual(len(client.popups), 1)
+            # A second tick does not re-journal the same capture.
+            daemon._check_box_popup()
+            self.assertEqual(len(self._of_kind(
+                daemon, "dialog_text_captured")), 1)
+            self.assertEqual(client.enters, 0)
+            self._close(daemon)
+
+
 class _StopPauseClient:
     """Fake DFHack client with a pause flag, for the
     stop-pauses-game tests: SetPauseState sticks on the first

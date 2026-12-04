@@ -30,6 +30,29 @@ dropping a death on a type error would hide a corrupt journal. A
 ``unit_death`` event with a missing or non-int ``tick`` (``make_event``
 can stamp ``tick=None``) cannot be keyed (the Store's deaths PRIMARY
 KEY is ``(unit_id, tick)``) and is skipped.
+
+Stale-replay guard (2026-12-04, this track): the journal lives in
+the state dir, which is shared across forts, and its rows carry no
+fort identity — the same shape 1e60171 fixed for job accounting.
+Restarting a daemon backfilled thousands of historical ``unknown —
+no history recorded`` death rows from other forts, including a
+future-dated row for a LIVING citizen (Ingish, unit 10830, tick
+99029486 — year 245 — on scratch). So :func:`record_missing_deaths`
+records a journal death only when the row is attributable to the
+running fort: the death tick is not after the daemon-start now
+bound (``now_tick``), and the Store holds a unit_history sample
+for the unit at or before the death tick — the unit was observed
+alive in this fort. The corroboration gate above already refutes
+a death with a sample AFTER its tick; the new gate is its mirror:
+no sample at all means never observed alive here. Cost, stated
+honestly: a genuine death for a unit the Store never sampled
+(a non-citizen — ``record_citizens`` samples citizens only — or
+a citizen who arrived and died between daily samples) no
+longer backfills on restart; the per-snapshot sweep still
+records such deaths while the daemon runs, because a live event
+IS attributable. Skipped rows are never silent: each lands in
+the caller's ``skipped`` out-list (see :class:`SkippedDeath`),
+and the daemon journals one ``deaths_skipped`` summary event.
 """
 
 import json
@@ -38,17 +61,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from .store import diagnose_death
+from .store import TICKS_PER_YEAR, diagnose_death
 
 if TYPE_CHECKING:
     from .store import Store
 
-__all__ = ["JournalDeath", "RefutedDeath", "collect_journal_deaths",
+__all__ = ["JournalDeath", "RefutedDeath", "SkippedDeath",
+           "collect_journal_deaths",
            "journal_refuted_death", "journal_refuted_deaths",
            "latest_sample_tick",
            "missing_deaths", "parse_refuted_death_detail",
            "record_missing_deaths",
-           "refuted_death_detail", "refuting_sample_tick"]
+           "refuted_death_detail", "refuting_sample_tick",
+           "resolve_backfill_now_tick", "skipped_death_detail"]
 
 
 @dataclass(frozen=True)
@@ -142,6 +167,76 @@ def refuted_death_detail(refuted: RefutedDeath) -> str:
     return (f"unit {refuted.unit_id} death at tick "
             f"{refuted.death_tick} refuted by Store sample at "
             f"tick {refuted.sample_tick} — not recorded")
+
+
+@dataclass(frozen=True)
+class SkippedDeath:
+    """A ``unit_death`` the backfill refused to record — not
+    because the unit was alive after it (that is
+    :class:`RefutedDeath`), but because the row is not
+    attributable to the running fort at all:
+
+    * ``reason == "no-history"``: the Store holds no
+      unit_history sample for the unit at or before the death
+      tick — the unit was never observed alive in this fort,
+      so the row is another fort's history (or a unit that died
+      before ever being sampled; the live sweep still records
+      those while the daemon runs).
+    * ``reason == "future"``: the death tick is after the
+      daemon-start now bound — the death has not happened yet
+      (live case: Ingish 10830 @99029486, year 245, a LIVING
+      citizen on scratch).
+
+    Frozen and hashable, like :class:`RefutedDeath`, so a list
+    of them dedupes with a set and compares directly in tests.
+    """
+    unit_id: int
+    death_tick: int
+    reason: str
+
+
+def skipped_death_detail(skipped: SkippedDeath) -> str:
+    """One human-readable line for a skipped death, naming the
+    unit, the death tick, and the reason — the refusal must be
+    visible, never a silent drop (no event data is ever
+    silently discarded)."""
+    if skipped.reason == "future":
+        why = "the death is dated after the fort's now"
+    else:
+        why = ("the Store holds no sample for the unit at or "
+               "before the death tick")
+    return (f"unit {skipped.unit_id} death at tick "
+            f"{skipped.death_tick} skipped "
+            f"({skipped.reason}): {why} — not recorded")
+
+
+def resolve_backfill_now_tick(
+        live_tick: Any, last_drained_tick: Any) -> Optional[int]:
+    """The backfill's not-future bound: the absolute tick no
+    backfilled death may pass, or None when no bound is known.
+
+    ``live_tick`` is the absolute tick the daemon-start status
+    read observed (``Daemon._check_rewind_at_start``); it wins
+    whenever it is a strict int at or above one year — it is
+    the fort's actual now, including after a rewind (deaths
+    past the rewound-to tick belong to the voided timeline).
+    Otherwise the persisted watcher-continuity ``last_tick`` —
+    the newest record tick the previous run drained — bounds
+    it: every journaled death was drained while the daemon
+    ran, so none postdates it. A pre-VG-48 continuity file
+    holds a raw year_tick (below one year); that is NOT an
+    absolute tick, so it is ignored rather than read as a now
+    in year 0 — using it would skip every genuine death.
+    Anything else (None, a bool, a str, a too-small int)
+    means no bound: the caller backfills unbounded (fail-open
+    — the history gate still applies), never a raise.
+    """
+    if type(live_tick) is int and live_tick >= TICKS_PER_YEAR:
+        return live_tick
+    if (type(last_drained_tick) is int
+            and last_drained_tick >= TICKS_PER_YEAR):
+        return last_drained_tick
+    return None
 
 
 # The detail line above, parsed back: the journal's
@@ -350,7 +445,9 @@ def record_missing_deaths(
         reports: Optional[list[Any]] = None,
         journal: object = None,
         refuted: Optional[list[RefutedDeath]] = None,
-        fort: str = ""
+        fort: str = "",
+        now_tick: Optional[int] = None,
+        skipped: Optional[list[SkippedDeath]] = None,
         ) -> list[JournalDeath]:
     """Backfill every missing journal death into ``store``.
 
@@ -377,11 +474,42 @@ def record_missing_deaths(
     (the daemon's Journal; ``None`` means journaling is skipped
     but the ``refuted`` list still holds the refusal, so it is
     never silently dropped).
+
+    Stale-replay gates (2026-12-04, this track): the journal is
+    shared across forts and its rows carry no fort identity, so
+    a missing journal death is recorded only when it is
+    attributable to the running fort:
+
+    * Not-future: when ``now_tick`` is a strict int, a death
+      with ``tick > now_tick`` is skipped as ``"future"`` — the
+      death has not happened yet (Ingish 10830 @99029486, year
+      245, a living citizen). A death AT ``now_tick`` records:
+      the unit may have died in that tick. A non-int
+      ``now_tick`` (``None`` included) means no bound — fail-open,
+      the history gate below still applies. The daemon passes
+      :func:`resolve_backfill_now_tick`'s output.
+    * Known unit: a death for a unit with NO Store sample at or
+      before the death tick is skipped as ``"no-history"`` — the
+      unit was never observed alive in this fort, so the row is
+      another fort's history. Each skipped death is appended to
+      ``skipped`` (when the caller supplies the list); the daemon
+      journals one ``deaths_skipped`` summary event, never one
+      event per row (a poisoned restart skips thousands). A
+      genuine death for a never-sampled unit (a non-citizen, or
+      a citizen who died between daily samples) is skipped too
+      — the live sweep still records those while the daemon
+      runs, because a live event IS attributable.
     """
     recorded = {(d["unit_id"], d["tick"]) for d in store.deaths()}
     missing = missing_deaths(journal_path, recorded)
     actually_recorded: list[JournalDeath] = []
+    bound = now_tick if type(now_tick) is int else None
     for death in missing:
+        if bound is not None and death.tick > bound:
+            if skipped is not None:
+                skipped.append(SkippedDeath(
+                    death.unit_id, death.tick, "future"))
+            continue
         sample_tick = refuting_sample_tick(
             store, death.unit_id, death.tick)
         if sample_tick is not None:
@@ -390,6 +518,11 @@ def record_missing_deaths(
             if refuted is not None:
                 refuted.append(refusal)
             journal_refuted_death(journal, refusal)
+            continue
+        if latest_sample_tick(store, death.unit_id) is None:
+            if skipped is not None:
+                skipped.append(SkippedDeath(
+                    death.unit_id, death.tick, "no-history"))
             continue
         history = store.unit_history(death.unit_id)
         cause, ref = diagnose_death(death.unit_id, history, reports)

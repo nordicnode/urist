@@ -747,16 +747,20 @@ The stoneworking-specific rules are:
 
 Engraving and smoothing are part of the stone industry but not
 part of this chain. An engraver smooths stone floors and walls,
-then engraves them with images, which raises room value and gives
-dwarves happy thoughts. The labor is Engraving, the skill is
-Engraver, and it needs no workshop and no material: the dwarf
-works on the stone where it stands. It is cheap value, it trains
-a skill the fort otherwise never trains, and it is the only stone
-work that happens after construction instead of before it. It is
-out of scope for the phases in this doc, which cover making things
-out of stone, not decorating stone that is already placed. The
-harness already supports the labor through `act_labor.lua`, and
-a later doc can pick engraving up without touching this one.
+then engraves them with images, which raises room value. The labor
+is DETAIL (skill DETAILSTONE — 0.47.05 has one stone-detailing
+labor, not separate Stonecutting/Engraver labors), and it needs no
+workshop and no material: the dwarf works on the stone where it
+stands. It is cheap value, it trains a skill the fort otherwise
+never trains, and it is the only stone work that happens after
+construction instead of before it. Do NOT claim engravings make
+dwarves happy — the wiki marks that [Verify] ("It is unknown if
+dwarves currently look at engravings"). It is out of scope for the
+phases in this doc, which cover making things out of stone, not
+decorating stone that is already placed. The harness has
+`designate_smooth` / `designate_engrave` actions for it (R2-18,
+verified live 2026-12-04; see ACTIONS.md and ADVANCED_MECHANICS
+§5), and the labor is toggled through `act_labor.lua`.
 
 ## 12. Model presentation
 

@@ -1191,6 +1191,142 @@ def _check_designate_dig(kwargs: dict[str, Any],
         f"dig_total went {total_before} -> {total_after}")
 
 
+def _smooth_counts(section: dict[str, Any]) -> dict[str, int] | None:
+    """(smooth_total, smooth value-1 count, engrave value-2 count)
+    from a designations section, or None when the section carries no
+    smooth counts at all."""
+    total = section.get("smooth_total")
+    if not isinstance(total, int):
+        return None
+    by_value = section.get("smooth_by_value")
+    counts = {1: 0, 2: 0}
+    if isinstance(by_value, list):
+        for e in by_value:
+            if (isinstance(e, dict)
+                    and isinstance(e.get("value"), int)
+                    and isinstance(e.get("count"), int)):
+                counts[e["value"]] = e["count"]
+    return {"smooth_total": total, "smooth_count": counts.get(1, 0),
+            "engrave_count": counts.get(2, 0)}
+
+
+def _check_designate_smooth(kwargs: dict[str, Any],
+                            before: dict[str, Any],
+                            after: dict[str, Any]) -> Verdict:
+    _require_box(kwargs, "box")
+    mode = kwargs.get("mode", "smooth")
+    if not isinstance(mode, str) or not mode:
+        raise ValueError(f"{'mode'!r} must be a non-empty string, "
+                         f"got {mode!r}")
+    before_sec = _section(before, "designations")
+    after_sec = _section(after, "designations")
+    if before_sec is None or after_sec is None:
+        return _cannot(
+            "the designations section is on-demand only; collect it "
+            "in both states to verify smooth designations")
+    counts_before = _smooth_counts(before_sec)
+    counts_after = _smooth_counts(after_sec)
+    if counts_before is None or counts_after is None:
+        return _cannot(
+            "the designations section carries no smooth_total in one "
+            "of the states")
+    # The section carries global counts only (no coordinates), so
+    # this is a global delta, not a per-box check — the reason says so.
+    if mode == "clear":
+        if (counts_after["smooth_total"]
+                < counts_before["smooth_total"]):
+            return _pass(
+                f"smooth designations cleared: smooth_total "
+                f"{counts_before['smooth_total']} -> "
+                f"{counts_after['smooth_total']} (global count — "
+                f"the designations section carries no coordinates)")
+        return _fail(
+            f"expected smooth designations to clear, but "
+            f"smooth_total went {counts_before['smooth_total']} -> "
+            f"{counts_after['smooth_total']}")
+    # A smooth is value 1, an engrave is value 2: only the
+    # by-value split can tell them apart. A section without it
+    # cannot verify a smooth at all — never fall back to the
+    # undifferentiated smooth_total.
+    before_by = before_sec.get("smooth_by_value")
+    after_by = after_sec.get("smooth_by_value")
+    if not isinstance(before_by, list) or not isinstance(after_by, list):
+        return _cannot(
+            "the designations section carries no smooth_by_value "
+            "split in one of the states, so a smooth designation "
+            "cannot be told from an engrave designation")
+    if (counts_after["smooth_count"]
+            > counts_before["smooth_count"]):
+        return _pass(
+            f"smooth designated: smooth value-1 count "
+            f"{counts_before['smooth_count']} -> "
+            f"{counts_after['smooth_count']} (global count — the "
+            f"designations section carries no coordinates)")
+    return _fail(
+        f"expected smooth designations to increase, but the smooth "
+        f"value-1 count went {counts_before['smooth_count']} -> "
+        f"{counts_after['smooth_count']}")
+
+
+def _check_designate_engrave(kwargs: dict[str, Any],
+                             before: dict[str, Any],
+                             after: dict[str, Any]) -> Verdict:
+    _require_box(kwargs, "box")
+    mode = kwargs.get("mode", "engrave")
+    if not isinstance(mode, str) or not mode:
+        raise ValueError(f"{'mode'!r} must be a non-empty string, "
+                         f"got {mode!r}")
+    before_sec = _section(before, "designations")
+    after_sec = _section(after, "designations")
+    if before_sec is None or after_sec is None:
+        return _cannot(
+            "the designations section is on-demand only; collect it "
+            "in both states to verify engrave designations")
+    counts_before = _smooth_counts(before_sec)
+    counts_after = _smooth_counts(after_sec)
+    if counts_before is None or counts_after is None:
+        return _cannot(
+            "the designations section carries no smooth_total in one "
+            "of the states")
+    # The section carries global counts only (no coordinates), so
+    # this is a global delta, not a per-box check — the reason says so.
+    if mode == "clear":
+        if (counts_after["smooth_total"]
+                < counts_before["smooth_total"]):
+            return _pass(
+                f"engrave designations cleared: smooth_total "
+                f"{counts_before['smooth_total']} -> "
+                f"{counts_after['smooth_total']} (global count — "
+                f"the designations section carries no coordinates)")
+        return _fail(
+            f"expected engrave designations to clear, but "
+            f"smooth_total went {counts_before['smooth_total']} -> "
+            f"{counts_after['smooth_total']}")
+    # An engrave is value 2, a smooth is value 1: only the
+    # by-value split can tell them apart. A section without it
+    # cannot verify an engrave at all — never fall back to the
+    # undifferentiated smooth_total.
+    before_by = before_sec.get("smooth_by_value")
+    after_by = after_sec.get("smooth_by_value")
+    if not isinstance(before_by, list) or not isinstance(after_by, list):
+        return _cannot(
+            "the designations section carries no smooth_by_value "
+            "split in one of the states, so a smooth designation "
+            "cannot be told from an engrave designation")
+    if (counts_after["engrave_count"]
+            > counts_before["engrave_count"]):
+        return _pass(
+            f"engrave designated: engrave value-2 count "
+            f"{counts_before['engrave_count']} -> "
+            f"{counts_after['engrave_count']} (global count — the "
+            f"designations section carries no coordinates)")
+    return _fail(
+        f"expected engrave designations to increase, but the "
+        f"engrave value-2 count went "
+        f"{counts_before['engrave_count']} -> "
+        f"{counts_after['engrave_count']}")
+
+
 def _check_dig_to_completion(kwargs: dict[str, Any],
                              before: dict[str, Any],
                              after: dict[str, Any]) -> Verdict:
@@ -2092,6 +2228,8 @@ def _check_ui(action: str) -> Verdict:
 
 _CHECKS: dict[str, Any] = {
     "designate_dig": _check_designate_dig,
+    "designate_smooth": _check_designate_smooth,
+    "designate_engrave": _check_designate_engrave,
     "dig_to_completion": _check_dig_to_completion,
     "designate_chop": _check_designate_chop,
     "designate_gather": _check_designate_gather,

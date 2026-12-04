@@ -108,6 +108,14 @@ class FakeGame:
     def __init__(self):
         self.paused = True
         self.dig = {}  # (x, y, z) -> mode name
+        self.smooth = {}  # (x, y, z) -> 1 (smooth) or 2 (engrave)
+        # Tiles whose tiletype.special is SMOOTH (tests set per
+        # case): the real act_smooth refuses smooth on them and
+        # requires them for engrave. Tiles carrying an engraving
+        # (tests set per case): the real act_smooth refuses
+        # engrave on them (a tile can only be engraved once).
+        self.smoothed = set()  # (x, y, z)
+        self.engraved = set()  # (x, y, z)
         # Tiles with no allocated map block (live S1 755/756: the
         # deep z-levels). Tests set this per case.
         self.unallocated = set()  # (x, y, z)
@@ -118,6 +126,8 @@ class FakeGame:
         # When set, probe_dig.lua fails with this error (the live
         # nil-index error, verbatim) instead of returning counts.
         self.probe_dig_error = None
+        # Same, for probe_smooth.lua.
+        self.probe_smooth_error = None
         self.plants = [
             {"pos": [101, 103, 32], "kind": "tree",
              "des": [101, 103, 32], "marked": False},
@@ -330,6 +340,80 @@ class FakeGame:
                 for y in range(params["y0"], params["y1"] + 1)
                 if (x, y, params["z0"]) in self.unallocated)
             return {"ok": True, "action": "dig", "mode": "clear",
+                    "set": 0, "cleared": cleared,
+                    "skipped_unallocated": skipped}
+        if name == "probe_smooth.lua":
+            if self.probe_smooth_error is not None:
+                return {"ok": False, "probe": "smooth",
+                        "error": self.probe_smooth_error}
+            in_rect = [(x, y, z) for (x, y, z) in self.smooth
+                       if params["x0"] <= x <= params["x1"]
+                       and params["y0"] <= y <= params["y1"]
+                       and z == params["z0"]]
+            unallocated = sum(
+                1 for x in range(params["x0"], params["x1"] + 1)
+                for y in range(params["y0"], params["y1"] + 1)
+                if (x, y, params["z0"]) in self.unallocated)
+            return {"ok": True, "probe": "smooth",
+                    "smooth_total": len(in_rect),
+                    "smooth_count": sum(
+                        1 for k in in_rect if self.smooth[k] == 1),
+                    "engrave_count": sum(
+                        1 for k in in_rect if self.smooth[k] == 2),
+                    "unallocated": unallocated}
+        if name == "act_smooth.lua":
+            kind = params["kind"]
+            if kind != "clear":
+                bad = []
+                for x in range(params["x0"], params["x1"] + 1):
+                    for y in range(params["y0"], params["y1"] + 1):
+                        tile = (x, y, params["z0"])
+                        if tile in self.unallocated:
+                            bad.append([x, y, "unallocated"])
+                        elif kind == "smooth" \
+                                and tile in self.smoothed:
+                            bad.append([x, y, "already smooth"])
+                        elif kind == "engrave" \
+                                and tile not in self.smoothed:
+                            bad.append(
+                                [x, y, "not smooth yet (smooth first)"])
+                        elif kind == "engrave" \
+                                and tile in self.engraved:
+                            bad.append([x, y, "already engraved"])
+                if bad:
+                    return {"ok": False, "action": "smooth",
+                            "kind": "precondition",
+                            "error": "not all tiles are valid for "
+                            + kind,
+                            "bad_tiles": bad,
+                            "unallocated_count": sum(
+                                1 for t in bad
+                                if t[2] == "unallocated")}
+                value = 1 if kind == "smooth" else 2
+                for x in range(params["x0"], params["x1"] + 1):
+                    for y in range(params["y0"], params["y1"] + 1):
+                        self.smooth[(x, y, params["z0"])] = value
+                return {"ok": True, "action": "smooth", "kind": kind,
+                        "set": (params["x1"] - params["x0"] + 1)
+                        * (params["y1"] - params["y0"] + 1),
+                        "cleared": 0, "skipped_unallocated": 0}
+            cleared = sum(1 for (x, y, z) in list(self.smooth)
+                          if params["x0"] <= x <= params["x1"]
+                          and params["y0"] <= y <= params["y1"]
+                          and z == params["z0"]
+                          and (x, y, z) not in self.unallocated)
+            for k in list(self.smooth):
+                x, y, z = k
+                if ((x, y, z) not in self.unallocated
+                        and params["x0"] <= x <= params["x1"]
+                        and params["y0"] <= y <= params["y1"]
+                        and z == params["z0"]):
+                    del self.smooth[k]
+            skipped = sum(
+                1 for x in range(params["x0"], params["x1"] + 1)
+                for y in range(params["y0"], params["y1"] + 1)
+                if (x, y, params["z0"]) in self.unallocated)
+            return {"ok": True, "action": "smooth", "kind": "clear",
                     "set": 0, "cleared": cleared,
                     "skipped_unallocated": skipped}
         if name in ("probe_plants.lua", "act_plants.lua"):
@@ -805,7 +889,8 @@ class FakeClient:
                     and i + 1 < len(lines):
                 header = lines[i + 1]
                 break
-        for name in ("probe_dig.lua", "act_dig.lua", "probe_plants.lua",
+        for name in ("probe_dig.lua", "act_dig.lua", "probe_smooth.lua",
+                     "act_smooth.lua", "probe_plants.lua",
                      "act_plants.lua", "probe_jobs_at.lua",
                      "probe_picks.lua",
                      "probe_material.lua", "probe_site.lua",
@@ -1388,6 +1473,160 @@ class TestDig(unittest.TestCase):
         self.assertEqual(r.error_kind, "verification")
         mutates = [c for c in self.game.calls if c[0] == "act_dig.lua"]
         self.assertEqual(len(mutates), 1, "mutation must run exactly once")
+
+
+class TestSmooth(unittest.TestCase):
+    """designate_smooth / designate_engrave (R2-18).
+
+    The smooth values are plain ints (0/1/2), not an enum — the
+    fake mirrors the real act_smooth preconditions: smooth refuses
+    an already-smooth tile, engrave requires a smoothed tile and
+    refuses an already-engraved one, and a set over unallocated
+    tiles refuses atomically.
+    """
+
+    def setUp(self):
+        self.game = FakeGame()
+        self.client = _run_with_fake(self, self.game)
+
+    def test_smooth_set_and_clear_roundtrip(self):
+        box = (90, 90, 41, 92, 92, 41)
+        r = actions.act(self.client, "designate_smooth", box=box)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.before, {"smooth_total": 0,
+                                    "smooth_count": 0,
+                                    "engrave_count": 0})
+        self.assertEqual(r.after["smooth_total"], 9)
+        self.assertEqual(r.after["smooth_count"], 9)
+        self.assertEqual(r.after["engrave_count"], 0)
+        r2 = actions.act(self.client, "designate_smooth", box=box,
+                         mode="clear")
+        self.assertTrue(r2.ok, r2.reason)
+        self.assertEqual(r2.after["smooth_total"], 0)
+        self.assertEqual(self.game.smooth, {})
+
+    def test_engrave_needs_smoothed_tile(self):
+        # The game degrades an engrave on a rough tile to a smooth
+        # (live 2026-12-04, job 94), so the action refuses the
+        # rough tile outright — and writes nothing.
+        box = (90, 90, 41, 90, 90, 41)
+        r = actions.act(self.client, "designate_engrave", box=box)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("not smooth yet", r.reason)
+        self.assertEqual(self.game.smooth, {})
+        # On a smoothed tile it designates with value 2.
+        self.game.smoothed = {(90, 90, 41)}
+        r2 = actions.act(self.client, "designate_engrave", box=box)
+        self.assertTrue(r2.ok, r2.reason)
+        self.assertEqual(r2.after["engrave_count"], 1)
+        self.assertEqual(r2.after["smooth_count"], 0)
+
+    def test_smooth_refuses_already_smooth_tile(self):
+        self.game.smoothed = {(91, 91, 41)}
+        r = actions.act(self.client, "designate_smooth",
+                        box=(90, 90, 41, 92, 92, 41))
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("already smooth", r.reason)
+        self.assertIn("91,91", r.reason)
+        self.assertEqual(self.game.smooth, {})
+
+    def test_engrave_refuses_already_engraved_tile(self):
+        self.game.smoothed = {(90, 90, 41)}
+        self.game.engraved = {(90, 90, 41)}
+        r = actions.act(self.client, "designate_engrave",
+                        box=(90, 90, 41, 90, 90, 41))
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("already engraved", r.reason)
+        self.assertEqual(self.game.smooth, {})
+
+    def test_smooth_set_over_unallocated_tiles_refuses_named(self):
+        self.game.unallocated = {(91, 91, 41)}
+        r = actions.act(self.client, "designate_smooth",
+                        box=(90, 90, 41, 92, 92, 41))
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("unallocated map blocks", r.reason)
+        self.assertIn("91,91", r.reason)
+        self.assertEqual(self.game.smooth, {})
+
+    def test_smooth_clear_over_unallocated_tiles_succeeds(self):
+        box = (90, 90, 41, 92, 92, 41)
+        r = actions.act(self.client, "designate_smooth", box=box)
+        self.assertTrue(r.ok, r.reason)
+        self.game.unallocated = {(93, 93, 41)}
+        r2 = actions.act(self.client, "designate_smooth",
+                         box=(90, 90, 41, 93, 93, 41), mode="clear")
+        self.assertTrue(r2.ok, r2.reason)
+        self.assertEqual(r2.after["smooth_total"], 0)
+        self.assertEqual(r2.detail["skipped_unallocated"], 1)
+        self.assertEqual(self.game.smooth, {})
+
+    def test_smooth_readback_nil_error_names_the_cause(self):
+        # Same shape as the dig read-back failure (live S1 755/756):
+        # a nil-index in the probe names unallocated blocks.
+        self.game.probe_smooth_error = (
+            "(lua command):426: attempt to index a nil value "
+            "(local 'b')")
+        r = actions.act(self.client, "designate_smooth",
+                        box=(90, 90, 41, 92, 92, 41))
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "transport")
+        self.assertIn("never allocated", r.reason)
+        self.assertNotIn("(lua command)", r.reason)
+
+    def test_unknown_smooth_mode_is_precondition(self):
+        r = actions.act(self.client, "designate_smooth",
+                        box=(90, 90, 41, 90, 90, 41), mode="engrave")
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        r2 = actions.act(self.client, "designate_engrave",
+                         box=(90, 90, 41, 90, 90, 41), mode="smooth")
+        self.assertFalse(r2.ok)
+        self.assertEqual(r2.error_kind, "precondition")
+
+    def test_name_smooth_act_error_malformed_bad_tiles(self):
+        # Malformed-input table for the Lua-JSON consumer: bad
+        # bad_tiles never crashes the naming, and the raw error
+        # still reads.
+        base = {"ok": False, "action": "smooth",
+                "error": "not all tiles are valid for smooth"}
+        cases = [
+            ({}, "no bad_tiles key"),
+            ({"bad_tiles": "nope"}, "bad_tiles a string"),
+            ({"bad_tiles": [["a", "b"]]}, "entry too short"),
+            ({"bad_tiles": ["nope"]}, "entry a string"),
+            ({"bad_tiles": [[90, 90, "already smooth"]]},
+             "a named reason, not unallocated"),
+            ({"bad_tiles": [[90, 90, "unallocated"],
+                            [91, 91, "unallocated"]]},
+             "two unallocated tiles"),
+        ]
+        for extra, label in cases:
+            with self.subTest(label):
+                out = dict(base, **extra)
+                reason = actions._name_smooth_act_error(out)
+                self.assertIn("not all tiles are valid", reason)
+        two = actions._name_smooth_act_error(
+            dict(base, bad_tiles=[[90, 90, "unallocated"],
+                                  [91, 91, "unallocated"]]))
+        self.assertIn("2 tile(s)", two)
+        self.assertIn("90,90", two)
+        self.assertIn("91,91", two)
+        capped = actions._name_smooth_act_error(
+            dict(base, bad_tiles=[[90, 90, "unallocated"]],
+                 unallocated_count=240))
+        self.assertIn("240 tile(s)", capped)
+        malformed = actions._name_smooth_act_error(
+            dict(base, bad_tiles=[[90, 90, "unallocated"]],
+                 unallocated_count="many"))
+        self.assertIn("1 tile(s)", malformed)
+        named = actions._name_smooth_act_error(
+            dict(base, bad_tiles=[[90, 90, "already smooth"],
+                                  [91, 91, "already smooth"]]))
+        self.assertIn("already smooth: 90,90, 91,91", named)
 
 
 class TestPlants(unittest.TestCase):

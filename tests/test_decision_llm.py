@@ -231,12 +231,12 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
 
     def test_compact_catalog_size_measured(self):
         text, _omitted = compact_catalog_text()
-        # 28 actions at the time of writing; the cap is 36000
-        # (re-measured 2026-12-04: R2-15 added create_burrow +
-        # set_civilian_alert). If the catalog grows past the cap
+        # 30 actions at the time of writing; the cap is 38800
+        # (re-measured 2026-12-04: R2-18 added designate_smooth +
+        # designate_engrave). If the catalog grows past the cap
         # this fails and the cap choice must be re-measured, not
         # silently kept.
-        self.assertLess(len(text), 36000)
+        self.assertLess(len(text), 38800)
         self.assertGreater(len(text), 20000)
 
 
@@ -491,10 +491,12 @@ class TestLiveCatalogScoping(unittest.TestCase):
     def test_live_catalog_size_measured(self):
         text, _omitted = compact_catalog_text(
             include_tasks=False, include_query_routes=False)
-        # ~27.5K at the time of writing against the 32000 cap:
-        # stripping tasks + query routes bought ~3K headroom
-        # over the driver catalog, so the cap stays 32000.
-        self.assertLess(len(text), 32000)
+        # 33,934 chars at the time of writing (re-measured
+        # 2026-12-04: R2-18 added designate_smooth +
+        # designate_engrave), against the 36000 pin: stripping
+        # tasks + query routes bought ~3K headroom over the
+        # driver catalog.
+        self.assertLess(len(text), 36000)
         self.assertGreater(len(text), 20000)
 
     def test_driver_catalog_unchanged(self):

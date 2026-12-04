@@ -189,7 +189,10 @@ Headline fortress stocks, counted over `world.items.other.IN_PLAY`
 
 Full map-block scan: counts of `dig` designations by `df.tile_dig_designation`
 name (`Default`, `Channel`, `Ramp`, `UpDownStair`, `DownStair`, `UpStair`),
-`smooth_total`, `dig_total`, and `scan_seconds`. **~4 s on a 192×192×58
+`smooth_total`, `smooth_by_value` (designation.smooth decoded by value:
+`{value: 1, count}` = smooth designations, `{value: 2, count}` = engrave
+designations — the field is a plain int, not an enum; see ACTIONS.md),
+`dig_total`, and `scan_seconds`. **~4 s on a 192×192×58
 embark** — this is why it is not in the default set.
 
 ### `moods` (on demand, not a collect section)

@@ -291,16 +291,16 @@ def parse_model_reply(text: str) -> tuple[str, list[dict]]:
 # ----------------------------------------------------------------------
 
 #: The compact catalog must always fit whole: the measured compact
-#: size is 34,304 chars at 28 actions (2026-12-04 — R2-15 added
-#: create_burrow + set_civilian_alert), so 36000 leaves ~1.7K
+#: size is 37,072 chars at 30 actions (2026-12-04 — R2-18 added
+#: designate_smooth + designate_engrave), so 38800 leaves ~1.7K
 #: headroom, the same margin as the original 32000 choice. The
-#: live catalog (no tasks, no query routes) measures 31,166. The
+#: live catalog (no tasks, no query routes) measures 33,934. The
 #: live decider refuses to play on a truncated catalog — see
 #: ModelDecider.decide — and the offline completeness test pins
 #: the measurement, so a catalog that outgrows the cap fails
 #: loudly instead of silently dropping queue_job / set_farm_crop
 #: again (info-delivery review L3).
-CATALOG_MAX_CHARS = 36000
+CATALOG_MAX_CHARS = 38800
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,
@@ -419,6 +419,8 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     "designate_gather": ("needs", 2),
     "designate_chop": ("production", 4),
     "designate_dig": ("expansion", 5),
+    "designate_smooth": ("expansion", 5),
+    "designate_engrave": ("expansion", 5),
     "dig_to_completion": ("expansion", 5),
     "build_workshop": ("production", 4),
     "build_farm_plot": ("expansion", 5),

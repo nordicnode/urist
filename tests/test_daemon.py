@@ -4424,7 +4424,8 @@ class TestDiaryEnabledKillSwitch(unittest.TestCase):
                 "diary path must not run with diary_enabled=False")
         names = ("build_diary_feed", "feed_is_writable",
                  "merge_driver_record", "write_ai_entry",
-                 "write_gap_marker", "feed_gap_detail")
+                 "write_gap_marker", "write_failure_marker",
+                 "failure_reason", "feed_gap_detail")
         patches = [mock.patch(
             f"dfagent_harness.diary.{name}",
             side_effect=_tripwire) for name in names]
@@ -4537,6 +4538,151 @@ class TestDiaryEnabledKillSwitch(unittest.TestCase):
                 daemon._record_snapshot(self._state())
             self.assertEqual(write.call_count, 1)
             self.assertEqual(client.call_count, 1)
+            self._close(daemon)
+
+
+class TestDiaryFailureGapMarker(unittest.TestCase):
+    """A failed diary day leaves a dated gap marker (R3-P2-1):
+    the model write failing and the feed build failing both
+    mark the day instead of leaving it silently absent. The
+    marker never overwrites an entry the day already has."""
+
+    def _daemon(self, tmp, **cfg_kw):
+        cfg = DaemonConfig(**cfg_kw)
+        daemon = Daemon(config=cfg, state_dir=Path(tmp))
+        daemon.server = None
+        daemon.poller = None
+        daemon.planner = None
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _state(self, year_tick=2400):
+        return {"status": {"year_tick": year_tick, "year": 1,
+                           "season": 0, "fort_name": "Test",
+                           "population": 1},
+                "units": {"citizens": []},
+                "buildings": {"list": []},
+                "stocks": {"drink_units": 26, "food_units": 19,
+                           "wood_units": 85, "stone_units": 0}}
+
+    def _snap(self):
+        return {"text": "", "sections": {}, "tokens": 0,
+                "wire_tokens": 0, "tick": 405600, "cuts": [],
+                "suggestion": "", "cost": {}}
+
+    def _events(self, daemon):
+        return [(e["kind"], e["detail"])
+                for e in daemon.journal.recent_events()]
+
+    def _drive(self, daemon, feed_side=None, write_side=None):
+        """One _record_snapshot ending day 0-12-28: the sampled
+        day is 403200, so the ended day is absolute tick 402000
+        (year-local 402000, year 0)."""
+        feed = {"summary": {"date": "0-12-28",
+                            "date_words": "28th of Obsidian, 0",
+                            "fort_name": "Test"}}
+        patches = [
+            mock.patch("dfagent_harness.assembler.assemble",
+                       return_value=self._snap()),
+            mock.patch(
+                "dfagent_harness.assembler.sample_daily_days",
+                return_value=[403200]),
+            mock.patch("dfagent_harness.diary.feed_is_writable",
+                       return_value=(True, "ok")),
+            mock.patch("dfagent_harness.diary.merge_driver_record"),
+            mock.patch(
+                "dfagent_harness.freeinference.FreeInferenceClient",
+                return_value=mock.Mock()),
+        ]
+        if feed_side is not None:
+            patches.append(mock.patch(
+                "dfagent_harness.diary.build_diary_feed",
+                side_effect=feed_side))
+        else:
+            patches.append(mock.patch(
+                "dfagent_harness.diary.build_diary_feed",
+                return_value=feed))
+        if write_side is not None:
+            patches.append(mock.patch(
+                "dfagent_harness.diary.write_ai_entry",
+                side_effect=write_side))
+        else:
+            patches.append(mock.patch(
+                "dfagent_harness.diary.write_ai_entry"))
+        with contextlib.ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+            daemon._record_snapshot(self._state())
+
+    def test_model_failure_writes_dated_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, diary_enabled=True)
+            self._drive(daemon,
+                        write_side=RuntimeError("model down"))
+            text = (Path(tmp) / "diary.md").read_text()
+            self.assertIn("## 0-12-28 — 28th of Obsidian, 0", text)
+            self.assertIn("GAP — no diary entry for this day:",
+                          text)
+            self.assertIn("the diary writer failed: model down",
+                          text)
+            self.assertEqual(text.count("## 0-12-28"), 1)
+            errors = [d for k, d in self._events(daemon)
+                      if k == "diary_error"]
+            self.assertTrue(any("model down" in d for d in errors))
+            self._close(daemon)
+
+    def test_feed_build_failure_writes_dated_marker(self):
+        # No feed, so no summary: the marker is dated from the
+        # day's own tick (LP-15's "tuple index out of range"
+        # is the shape that used to leave the day silent).
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp, diary_enabled=True)
+            self._drive(
+                daemon,
+                feed_side=IndexError("tuple index out of range"))
+            text = (Path(tmp) / "diary.md").read_text()
+            self.assertIn("## 0-12-28 — 28th of Obsidian, 0", text)
+            self.assertIn("the day's feed could not be built: "
+                          "tuple index out of range", text)
+            self.assertEqual(text.count("## 0-12-28"), 1)
+            self._close(daemon)
+
+    def test_failure_after_entry_landed_keeps_entry(self):
+        # The pre-seeded entry stands in for one the writer
+        # landed before failing (e.g. the HTML render raising
+        # after the markdown write): the marker must not
+        # replace it.
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "diary.md").write_text(
+                "# Diary of Test\n\n"
+                "## 0-12-28 — 28th of Obsidian, 0\n\n"
+                "A real entry.\n")
+            daemon = self._daemon(tmp, diary_enabled=True)
+            self._drive(daemon,
+                        write_side=RuntimeError("render failed"))
+            text = (Path(tmp) / "diary.md").read_text()
+            self.assertIn("A real entry.", text)
+            self.assertNotIn("GAP —", text)
+            self._close(daemon)
+
+    def test_existing_marker_stands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "diary.md").write_text(
+                "# Diary of Test\n\n"
+                "## 0-12-28 — 28th of Obsidian, 0\n\n"
+                "GAP — no diary entry for this day: the feed held "
+                "nothing true to write from, so nothing was "
+                "invented.\n")
+            daemon = self._daemon(tmp, diary_enabled=True)
+            self._drive(daemon,
+                        write_side=RuntimeError("model down"))
+            text = (Path(tmp) / "diary.md").read_text()
+            self.assertIn("the feed held nothing true", text)
+            self.assertNotIn("model down", text)
+            self.assertEqual(text.count("## 0-12-28"), 1)
             self._close(daemon)
 
 

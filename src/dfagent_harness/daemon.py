@@ -3843,8 +3843,10 @@ class Daemon:
         # renderer is retired from the write path (Mikey: it reads
         # as a list, not a diary entry). Every claim traces to a
         # recorded Store/Journal row via the feed. On model failure
-        # the day is skipped (logged, never fatal to the tick); a
-        # template list is never written instead.
+        # the day gets a dated gap marker naming the failure
+        # (diary.write_failure_marker, R3-P2-1 — logged, never
+        # fatal to the tick); a template list is never written
+        # instead.
         # skipped entirely while the flag is off: no feed build,
         # no model call, no gap marker, no diary_error rows from
         # the diary path. The snapshot/history/events wiring
@@ -3854,10 +3856,14 @@ class Daemon:
             try:
                 from .diary import (TICKS_PER_DAY as _TPD,
                                     build_diary_feed,
+                                    date_str as _date_str,
+                                    date_words as _date_words,
+                                    failure_reason,
                                     feed_gap_detail,
                                     feed_is_writable,
                                     merge_driver_record,
                                     write_ai_entry,
+                                    write_failure_marker,
                                     write_gap_marker)
                 # Diary (GOAL.md step 4): when a new day is sampled, the day
                 # that just ended gets its entry. Written via
@@ -3892,6 +3898,9 @@ class Daemon:
                 for _i, _d in enumerate(ended):
                     if _d <= 0:
                         continue
+                    feed = None
+                    prev_start = None
+                    year = None
                     try:
                         prev_start = year_tick_of(_d)
                         year = _d // TICKS_PER_YEAR
@@ -3972,6 +3981,43 @@ class Daemon:
                             "diary_error",
                             f"diary write failed: {exc}\n"
                             f"{traceback.format_exc()}")
+                        # R3-P2-1: a failed day leaves a dated gap
+                        # marker naming the failure, so the diary's
+                        # date sequence stays complete and a reader
+                        # can tell a failed day from a quiet one.
+                        # Best-effort: a marker write that itself
+                        # fails is logged, never fatal to the tick.
+                        # write_failure_marker never overwrites an
+                        # entry the day already has — a failure
+                        # after the entry landed leaves the entry
+                        # in place, and a marker already there
+                        # stands. A feed that never built has no
+                        # summary, so the marker is dated from the
+                        # day's own tick instead.
+                        try:
+                            if prev_start is not None \
+                                    and year is not None:
+                                if feed is None:
+                                    summary = {
+                                        "date": _date_str(prev_start,
+                                                          year),
+                                        "date_words": _date_words(
+                                            prev_start, year),
+                                        "fort_name": fort}
+                                    reason = failure_reason(
+                                        exc, "feed")
+                                else:
+                                    summary = feed["summary"]
+                                    reason = failure_reason(
+                                        exc, "write")
+                                write_failure_marker(
+                                    self.state_dir, summary, reason)
+                        except Exception as exc2:  # noqa: BLE001
+                            # Best-effort marker: log, never kill
+                            # the tick.
+                            self.journal.log_event(
+                                "diary_error",
+                                f"gap marker write failed: {exc2}")
             except Exception as exc:  # noqa: BLE001 - never kill tick
                 # LP-15: log the traceback, not just the message —
                 # "tuple index out of range" names no raising site.

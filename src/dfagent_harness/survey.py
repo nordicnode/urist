@@ -42,6 +42,12 @@ __all__ = [
 # citizen position is a stable anchor. The wagon itself is not in
 # ``world.buildings.all`` (verified live 2026-11-26: zero buildings),
 # so the recorded embark point is the anchor, not a live lookup.
+# It is only the fallback: the live survey path (server/context.py
+# get_survey) passes the buildings-centroid centre from the areas
+# instead, so distances are measured from the live fort, not the
+# embark point (2026-12-04: the summary read "~110 tiles away"
+# for a point ~26 tiles from the live centre, because the z gap
+# to the embark point dominated the Chebyshev distance).
 FORT_CENTRE: tuple[int, int, int] = (97, 97, 175)
 
 # One in-game season in ticks (design §7: a survey older than one
@@ -203,6 +209,31 @@ def _nearest_block_point(fort: tuple[int, int, int],
     return best
 
 
+def _touches_surface_blocks(blocks: set[int],
+                            surface_blocks: set[int],
+                            xb: int, yb: int, zc: int) -> bool:
+    """True when a body block IS open surface ground, or sits
+    face-adjacent to one (a dwarf standing next to the water can
+    drink from it — the water block itself need not be "open" in
+    the scan's sense, and a pond block usually is not: it holds
+    water over a brook bed, not a floor tile). This is the one
+    surface-contact predicate: the reachability note and the
+    water name below both read it, so they can never disagree
+    about the same body."""
+    if blocks & surface_blocks:
+        return True
+    for idx in blocks:
+        bx, by, bz = _block_xyz(idx, xb, yb)
+        for nbx, nby, nbz in (
+                (bx - 1, by, bz), (bx + 1, by, bz),
+                (bx, by - 1, bz), (bx, by + 1, bz),
+                (bx, by, bz - 1), (bx, by, bz + 1)):
+            if 0 <= nbx < xb and 0 <= nby < yb and 0 <= nbz < zc:
+                if _block_index(nbx, nby, nbz, xb, yb) in surface_blocks:
+                    return True
+    return False
+
+
 def _finish_body(body: dict[str, Any], kind: str,
                  fort: tuple[int, int, int],
                  surface_blocks: Optional[set[int]],
@@ -221,23 +252,8 @@ def _finish_body(body: dict[str, Any], kind: str,
     reach_note = "reachability unknown — no area data yet"
     if surface_blocks is not None:
         if kind in ("water", "magma"):
-            reach = bool(body["blocks"] & surface_blocks)
-            if not reach:
-                for idx in body["blocks"]:
-                    bx, by, bz = _block_xyz(idx, xb, yb)
-                    for nbx, nby, nbz in (
-                            (bx - 1, by, bz), (bx + 1, by, bz),
-                            (bx, by - 1, bz), (bx, by + 1, bz),
-                            (bx, by, bz - 1), (bx, by, bz + 1)):
-                        if 0 <= nbx < xb and 0 <= nby < yb \
-                                and 0 <= nbz < zc:
-                            if _block_index(nbx, nby, nbz, xb, yb) \
-                                    in surface_blocks:
-                                reach = True
-                                break
-                    if reach:
-                        break
-            reachable = reach
+            reachable = _touches_surface_blocks(
+                body["blocks"], surface_blocks, xb, yb, zc)
             reach_note = (
                 "reachable on foot — open water on the surface"
                 if reachable else
@@ -310,7 +326,25 @@ def build_survey(raw: dict[str, Any],
     waters = _flood_bodies(raw["water_blocks"], xb, yb, zc)
     water_bodies = []
     for w in waters:
-        underground = w["bbox"]["z1"] < fort_z - 10
+        # "Underground" is the same evidence as the reachability
+        # note, not a second opinion: a body is underground only
+        # when it is deep below the fort AND no block of it touches
+        # open surface ground. The old z-only rule named a body
+        # "underground lake" while its note said "open water on
+        # the surface" whenever the body sat in the fort region
+        # (the no-surface proxy's surface_blocks) more than 10
+        # levels below the fort — the S2 case, 2026-12-04. Depth
+        # alone still matters: a shallow body that touches no
+        # surface ground is a pool, not an underground lake.
+        # With no area data there is no surface evidence, so the
+        # z rule stands on its own.
+        if surface_blocks is not None:
+            underground = (
+                w["bbox"]["z1"] < fort_z - 10
+                and not _touches_surface_blocks(
+                    w["blocks"], surface_blocks, xb, yb, zc))
+        else:
+            underground = w["bbox"]["z1"] < fort_z - 10
         name = ("underground lake" if underground else "pool")
         if w["tiles"] >= 1000:
             name = ("underground lake" if underground

@@ -295,6 +295,22 @@ class TestFortCentreLottery(unittest.TestCase):
     def test_fort_centre_is_none_without_buildings_or_citizens(self):
         self.assertIsNone(spatial._fort_centre(_state()))
 
+    def test_derive_areas_reports_the_fort_centre(self):
+        # The survey measures from the centre the areas carry —
+        # the buildings' centroid — not the embark-point default.
+        buildings = [self._b(1, "Bed", [10, 20, 5]),
+                     self._b(2, "Bed", [30, 20, 5]),
+                     self._b(3, "Bed", [20, 40, 5])]
+        scan = _scan(3, 3, 6, [(0, 1, 5), (1, 1, 5), (1, 2, 5),
+                               (0, 0, 5)])
+        out = spatial.derive_areas(_state(buildings), scan)
+        self.assertEqual(out["fort_centre"], [20, 26, 5])
+
+    def test_derive_areas_fort_centre_is_none_without_anchor(self):
+        scan = _scan(3, 3, 1, [(0, 0, 0), (1, 0, 0)])
+        out = spatial.derive_areas(_state(), scan)
+        self.assertIsNone(out["fort_centre"])
+
     def test_stockpile_label_does_not_follow_the_first_citizen(self):
         # The S2 shape, synthetic: one region holding a stockpile
         # and the citizens. Whether the first citizen stands

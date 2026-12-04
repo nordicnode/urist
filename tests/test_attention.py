@@ -904,5 +904,137 @@ class TestBuildAttentionMoods(unittest.TestCase):
                       moods[0]["text"])
 
 
+class TestBuildAttentionJustice(unittest.TestCase):
+    """R2-16: justice attention items — crime P1, downgrade P1,
+    mandate expiring P2, no sheriff P3, jail short P2."""
+
+    def _crime(self, **over):
+        crime = {"id": 1, "mode": 99, "criminal": 1, "victim": 2,
+                 "flags": {"needs_trial": True, "sentenced": False},
+                 "incident_id": 5, "witnesses": [{"witness_id": 2}]}
+        crime.update(over)
+        return crime
+
+    def _justice_state(self, crimes=(), punishments=(), officers=None,
+                       justice_active=False, buildings=None,
+                       mandates=None):
+        state = _state(citizens=_TWO_CITIZENS)
+        state["justice"] = {
+            "justice_active": justice_active,
+            "crimes": list(crimes), "incidents": [],
+            "punishments": list(punishments),
+            "officers": officers or {},
+            "guard": {"squad_count": 0}}
+        state["buildings"] = {"list": buildings or []}
+        if mandates is not None:
+            state["mandates"] = mandates
+        return state
+
+    def test_no_justice_section_no_items(self):
+        items = at.build_attention(_state(citizens=_TWO_CITIZENS),
+                                   StubDetector([]))
+        self.assertEqual(
+            [i for i in items
+             if i["kind"] in ("crime", "punishment_downgrade",
+                              "mandate_expiring", "no_sheriff",
+                              "jail_short")], [])
+
+    def test_new_crime_is_p1_with_player_conviction(self):
+        state = self._justice_state(crimes=[self._crime()])
+        items = at.build_attention(state, StubDetector([]))
+        crimes = [i for i in items if i["kind"] == "crime"]
+        self.assertEqual(len(crimes), 1)
+        self.assertEqual(crimes[0]["priority"], 1)
+        self.assertEqual(crimes[0]["unit_id"], 1)
+        self.assertIn("Case 1", crimes[0]["text"])
+        self.assertIn("Awaiting player conviction", crimes[0]["text"])
+        self.assertEqual(crimes[0]["briefing"]["kind"], "crime")
+
+    def test_sentenced_crime_is_not_open(self):
+        crime = self._crime(flags={"sentenced": True})
+        state = self._justice_state(crimes=[crime])
+        items = at.build_attention(state, StubDetector([]))
+        self.assertEqual(
+            [i for i in items if i["kind"] == "crime"], [])
+
+    def test_punishment_downgrade_is_p1(self):
+        chain = {"id": 7, "type": "Chain", "x1": 90, "y1": 90,
+                 "x2": 90, "y2": 90, "z": 175}
+        punishment = {"criminal": 1, "officer": 4, "beating": False,
+                      "hammer_strikes": 0, "prison_counter": 1200,
+                      "time_to_assign": 0, "chain": 7, "victims": [2]}
+        state = self._justice_state(punishments=[punishment],
+                                    buildings=[chain])
+        items = at.build_attention(state, StubDetector([]))
+        downs = [i for i in items
+                 if i["kind"] == "punishment_downgrade"]
+        self.assertEqual(len(downs), 1)
+        self.assertEqual(downs[0]["priority"], 1)
+        self.assertIn("downgrades to a beating", downs[0]["text"])
+        self.assertEqual(downs[0]["briefing"]["kind"],
+                         "punishment_downgrade")
+
+    def test_mandate_expiring_is_p2(self):
+        mandate = {"id": 3, "mode": "Make", "item_type": "CHAIR",
+                   "amount_total": 2, "amount_remaining": 1,
+                   "timeout_counter": 800, "timeout_limit": 1000,
+                   "punishment": {"hammerstrikes": 0,
+                                  "prison_time": 1}}
+        state = self._justice_state(mandates=[mandate])
+        items = at.build_attention(state, StubDetector([]))
+        expiring = [i for i in items
+                    if i["kind"] == "mandate_expiring"]
+        self.assertEqual(len(expiring), 1)
+        self.assertEqual(expiring[0]["priority"], 2)
+        self.assertIn("CHAIR", expiring[0]["text"])
+        self.assertIn("1 month(s) in prison", expiring[0]["text"])
+        self.assertEqual(expiring[0]["briefing"]["kind"],
+                         "mandate_expiring")
+
+    def test_no_sheriff_is_p3_with_open_case(self):
+        state = self._justice_state(crimes=[self._crime()])
+        items = at.build_attention(state, StubDetector([]))
+        missing = [i for i in items if i["kind"] == "no_sheriff"]
+        self.assertEqual(len(missing), 1)
+        self.assertEqual(missing[0]["priority"], 3)
+        self.assertIn("no sheriff", missing[0]["text"].lower())
+        self.assertEqual(missing[0]["briefing"]["kind"], "no_sheriff")
+
+    def test_sheriff_appointed_no_item(self):
+        officers = {"LAW_ENFORCEMENT": [
+            {"id": 6, "position_id": 6, "histfig_id": 100,
+             "unit_id": 1, "name": "Urist McTest"}]}
+        state = self._justice_state(crimes=[self._crime()],
+                                    officers=officers)
+        items = at.build_attention(state, StubDetector([]))
+        self.assertEqual(
+            [i for i in items if i["kind"] == "no_sheriff"], [])
+
+    def test_jail_short_is_p2_when_justice_active(self):
+        state = self._justice_state(justice_active=True)
+        items = at.build_attention(state, StubDetector([]))
+        short = [i for i in items if i["kind"] == "jail_short"]
+        self.assertEqual(len(short), 1)
+        self.assertEqual(short[0]["priority"], 2)
+        self.assertIn("JAIL SHORT", short[0]["text"])
+        self.assertEqual(short[0]["briefing"]["kind"], "jail_short")
+
+    def test_jail_short_needs_active_justice(self):
+        state = self._justice_state(justice_active=False)
+        items = at.build_attention(state, StubDetector([]))
+        self.assertEqual(
+            [i for i in items if i["kind"] == "jail_short"], [])
+
+    def test_malformed_justice_section_no_items(self):
+        state = _state(citizens=_TWO_CITIZENS)
+        state["justice"] = {"crimes": "nope"}
+        items = at.build_attention(state, StubDetector([]))
+        self.assertEqual(
+            [i for i in items
+             if i["kind"] in ("crime", "punishment_downgrade",
+                              "mandate_expiring", "no_sheriff",
+                              "jail_short")], [])
+
+
 if __name__ == "__main__":
     unittest.main()

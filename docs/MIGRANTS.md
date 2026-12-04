@@ -507,16 +507,32 @@ commander. The harness must spot that, not leave it to chance.
   the appointment.
 - The appointment route is the blocker. Today `appoint_noble` works
   only through the nobles screen with xdotool keystrokes, and the
-  Lua-write path was verified live to not register. That is step 2
-  remainder work: the researched programmatic route is inserting into
-  `ent.positions.assignments` (not `assignments_by_type`), with the id
-  from `next_assignment_id`, plus `position_vector_idx`, `histfig2`,
-  and a `histfig_entity_link_positionst` on the histfig, with
-  read-back through `dfhack.units.getNoblePositions(unit)`. Whether
-  `assignments_by_type` also needs an insert is still open. Until that
-  route lands and is verified live, the harness recommends
-  appointments and a human confirms them through the screen. The plan
-  does not pretend the keystroke path is a harness action.
+  harness still recommends appointments for a human to confirm
+  through the screen — it never appoints speculatively. The
+  programmatic route is PROVEN for the screen-visible appointment
+  (R2-16 probe, 2026-12-04, scratch fort): fill the EXISTING vacant
+  assignment row (`histfig = histfig2 = <holder hf id>` — no new
+  row, `next_assignment_id` is not consumed) and insert the row
+  pointer into `ent.assignments_by_type[<responsibility>]` (the
+  index lists FILLED rows only). Zulban Rithgemesh was appointed
+  sheriff this way and the nobles screen lists him, the appointment
+  survives quicksave + reload, and the `justice` section reports
+  him. The remaining gap is the histfig's position link:
+  `df.new` cannot construct it (nor the assignment struct), the
+  game does not rebuild it, and `dfhack.units.getNoblePositions`
+  (which reads the link) stays blind to a programmatic appointee —
+  so that function is NOT the read-back; the nobles screen and
+  `assignments_by_type` are. The target entity is the fort's
+  SITE-GOVERNMENT entity — id 601 "Engigast" here, proven by the
+  expedition leader's position link pointing at entity 601,
+  assignment 8 — not the civ entity 67, whose `positions.site`
+  only mirrors the codes. SHERIFF is position id 6; its vacant
+  row is assignment id 10. There is NO `position_vector_idx`
+  field on the r8 assignment struct — fields are flags, histfig,
+  histfig2, id, position_id, squad_id, unk_1..unk_6 — and a
+  filled row carries histfig == histfig2 == the holder (the
+  leader row carries 10614 / 10614; -1/-1 is what vacant rows
+  carry). See ADVANCED_MECHANICS.md §8.
 - Mandates and demands: higher nobles make demands and set mandates,
   and unmet mandates upset them, which matters once the justice system
   is active. The appointment suggestion names the mandate risk for

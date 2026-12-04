@@ -1338,6 +1338,38 @@ class TestDiffDetectorJobAccounting(unittest.TestCase):
                          {"queued": 1, "completed": 0,
                           "cancelled": 1, "vanished": 0})
 
+    def test_corroborated_completion_beats_unrelated_cancel(self):
+        # Cancels-reorder: a watcher-corroborated completion
+        # counts completed even when an unrelated cancel report
+        # arrives in the same batch. _cancels_in is batch-wide,
+        # so the old cancels-first order mislabelled it
+        # cancelled (PrepareMeal windows, 2026-12-04: watcher
+        # completions 99/145 vs accounting completed +63/+100,
+        # ZERO "Prepare Meal" cancel reports). The unrelated
+        # ConstructBuilding vanishing still counts cancelled,
+        # and the cancel report still fires its own event.
+        live = [{"id": 540, "type": "PrepareMeal"},
+                {"id": 7, "type": "ConstructBuilding",
+                 "pos": [100, 85, 42]}]
+        self.det.detect(self._jobs_state(live))
+        self.det.note_completed([540])
+        s2 = self._jobs_state([])
+        s2["reports"]["announcements"] = list(
+            self.base["reports"]["announcements"]) + [{
+                "text": "Udil cancels Construct Building: "
+                        "Needs building material",
+                "year": 306, "time": 94000, "pos": [100, 85, 42]}]
+        found = self.det.detect(s2)
+        self.assertEqual(by_type(found, "job_vanished"), [])
+        self.assertEqual(len(by_type(found, "job_cancelled")), 1)
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["PrepareMeal"],
+                         {"queued": 1, "completed": 1,
+                          "cancelled": 0, "vanished": 0})
+        self.assertEqual(deltas["ConstructBuilding"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 1, "vanished": 0})
+
     def test_baseline_seeds_once_across_restart(self):
         # A daemon restart mid-window must not double-count the
         # jobs still live: the seed inserts only types with no row

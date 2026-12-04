@@ -43,6 +43,7 @@ from dfhack_rpc import DFHackClient
 from .actions import act
 from .clock import absolute_tick_from_state
 from .death_backfill import parse_refuted_death_detail
+from .events import same_fort_save
 from .loop_detector import LoopDetector
 from .military import assess_threat, select_response
 from .store import TICKS_PER_DAY, TICKS_PER_YEAR
@@ -790,7 +791,8 @@ def _distressed(summary: dict[str, Any]) -> list[dict[str, Any]]:
 
 def recent_death_needs(deaths: Any, refuted: Any,
                        now_tick: Optional[int],
-                       year: Any) -> dict[str, Any]:
+                       year: Any,
+                       fort_save_dir: str = "") -> dict[str, Any]:
     """Recent, diagnosed, unrefuted thirst/hunger deaths.
 
     R3-P2-2: the planner's read of the Store's death diagnoses
@@ -813,6 +815,14 @@ def recent_death_needs(deaths: Any, refuted: Any,
       (``tick // TICKS_PER_YEAR``) — the deaths table spans
       forts and years, and a pre-LP-14 year-local tick reads as
       year 0, so it can never pass;
+    - the death must belong to this fort: when both the row's
+      ``fort`` (the save dir it was recorded under, c562f1d)
+      and ``fort_save_dir`` are known non-empty strings, the
+      row counts only when :func:`same_fort_save` says so (a
+      dated-backup reload and a -dup/-clean aside are the same
+      fort). An unattributed row (pre-column, unknown save dir)
+      or an unknown current dir fails OPEN — the row counts,
+      as the year filter alone did before;
     - the death must be within DEATH_RECENT_TICKS of
       ``now_tick`` and not in the future (a future tick is a
       rewound-timeline report, not a death that happened).
@@ -857,6 +867,12 @@ def recent_death_needs(deaths: Any, refuted: Any,
         if (_uid, _tick) in refuted_pairs:
             continue
         if _tick // TICKS_PER_YEAR != year:
+            continue
+        _fort = _death.get("fort")
+        if (isinstance(_fort, str) and _fort
+                and isinstance(fort_save_dir, str)
+                and fort_save_dir
+                and not same_fort_save(_fort, fort_save_dir)):
             continue
         if _tick > now_tick or now_tick - _tick > DEATH_RECENT_TICKS:
             continue
@@ -1070,7 +1086,8 @@ def decide(state: dict[str, Any],
            deferred_first_seen: Optional[dict[str, int]] = None,
            now_tick: Optional[int] = None,
            deaths: Optional[list[dict[str, Any]]] = None,
-           refuted_deaths: Any = None
+           refuted_deaths: Any = None,
+           fort_save_dir: str = ""
            ) -> list[Decision]:
     """Decide what to do next from one snapshot (+ recent events).
 
@@ -1126,7 +1143,10 @@ def decide(state: dict[str, Any],
     -> sample_tick, or a set of such pairs) — both threaded by
     the daemon, both read only by rule 2d (R3-P2-2) through
     :func:`recent_death_needs`. A missing pair means no death
-    rule this tick, never a raise.
+    rule this tick, never a raise. ``fort_save_dir`` is the
+    loaded save-dir name the deaths are filtered against (the
+    daemon's resolved save dir); '' means unknown — the year
+    filter alone applies, as before.
     Returns decisions sorted by (effective priority, domain
     rank), threat first at equal priority.
     """
@@ -1166,7 +1186,8 @@ def decide(state: dict[str, Any],
     if _now_abs is None and type(now_tick) is int:
         _now_abs = now_tick
     _death_needs = recent_death_needs(deaths, refuted_deaths,
-                                      _now_abs, s["year"])
+                                      _now_abs, s["year"],
+                                      fort_save_dir)
     decisions: list[Decision] = []
     events = events or []
     blocked = blocked or frozenset()
@@ -3911,7 +3932,8 @@ class Planner:
             buildings: Any = None,
             jobs: Any = None,
             deaths: Optional[list[dict[str, Any]]] = None,
-            refuted_deaths: Any = None
+            refuted_deaths: Any = None,
+            fort_save_dir: str = ""
             ) -> tuple[list[Decision], str, Optional[str]]:
         """Decide one tick: the model when a decider is attached
         and it returns decisions, else the rule engine.
@@ -3960,7 +3982,8 @@ class Planner:
             suspended_reachable=suspended_reachable,
             deferred_first_seen=self._deferred_first_seen,
             now_tick=now_tick,
-            deaths=deaths, refuted_deaths=refuted_deaths)
+            deaths=deaths, refuted_deaths=refuted_deaths,
+            fort_save_dir=fort_save_dir)
         if self._model_decider is not None:
             # A decider that returns a fallback with no reason is
             # itself a decider error — a rule row with a NULL
@@ -3989,7 +4012,8 @@ class Planner:
              # and the tick falls back to the rule engine.
              snapshot_text: Optional[str] = None,
              deaths: Optional[list[dict[str, Any]]] = None,
-             refuted_deaths: Any = None
+             refuted_deaths: Any = None,
+             fort_save_dir: str = ""
              ) -> list[dict[str, Any]]:
         """Decide + execute. Returns one journal-ready record per
         decision considered (executed, logged, or skipped).
@@ -4133,7 +4157,8 @@ class Planner:
                 now_tick=now_tick, snapshot_text=snapshot_text,
                 buildings=s.get("buildings"),
                 jobs=s.get("jobs"),
-                deaths=deaths, refuted_deaths=refuted_deaths)
+                deaths=deaths, refuted_deaths=refuted_deaths,
+                fort_save_dir=fort_save_dir)
             # The decider for THIS tick, for every journal row
             # the execute loop writes below.
             self._tick_decider = _decider

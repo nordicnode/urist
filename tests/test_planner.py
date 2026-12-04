@@ -5232,21 +5232,32 @@ class DecideDeathDiagnosisTests(unittest.TestCase):
     NOW = 306 * 403200 + 21290
     BOX = (70, 87, 175, 92, 98, 175)
 
-    def _death(self, unit_id, tick, cause):
-        return {"unit_id": unit_id, "tick": tick, "cause": cause,
-                "history_ref": str(tick - 1200)}
+    #: The fort the decide() calls below are for (the current
+    #: save dir); other-fort deaths must not count.
+    FORT = "region5-00245-04-20"
+    FORT_BACKUP = "region5-00245-04-20-00245-06-05"
+    FORT_OTHER = "region2-00125-04-01"
 
-    def _thirst(self, days_ago=1, unit_id=501):
+    def _death(self, unit_id, tick, cause, fort=None):
+        row = {"unit_id": unit_id, "tick": tick, "cause": cause,
+               "history_ref": str(tick - 1200)}
+        if fort is not None:
+            row["fort"] = fort
+        return row
+
+    def _thirst(self, days_ago=1, unit_id=501, fort=None):
         return self._death(
             unit_id, self.NOW - days_ago * 1200,
             "died of thirst (thirst counter 21000, drinks at "
-            "20,000; no drink available)")
+            "20,000; no drink available)",
+            fort=fort)
 
-    def _hunger(self, days_ago=1, unit_id=502):
+    def _hunger(self, days_ago=1, unit_id=502, fort=None):
         return self._death(
             unit_id, self.NOW - days_ago * 1200,
             "died of hunger (hunger counter 41000, eats at "
-            "40,000; no food available)")
+            "40,000; no food available)",
+            fort=fort)
 
     def _add_still(self, state, bid=10):
         entry = {"id": bid, "type": "Workshop", "type_id": 0,
@@ -5426,6 +5437,65 @@ class DecideDeathDiagnosisTests(unittest.TestCase):
                                       death["tick"]): 99999999})
         self.assertEqual(self._death_keys(got), [])
 
+    def test_other_fort_death_ignored(self):
+        # Same-year thirst death from another fort: the year
+        # filter cannot separate it, the fort guard must.
+        # (Gate fix, 2026-12-04: the brief requires the fort
+        # attribution guard "once merged" — c562f1d — and the
+        # track shipped the year filter only.)
+        state = load_state()
+        self._add_still(state)
+        self._set_plants(state, 10)
+        death = self._thirst(fort=self.FORT_OTHER)
+        got = decide(state, deaths=[death],
+                     fort_save_dir=self.FORT)
+        self.assertEqual(self._death_keys(got), [])
+        # The helper itself, same case.
+        self.assertEqual(
+            recent_death_needs(
+                [death], None, self.NOW, 306, self.FORT),
+            {"thirst": 0, "hunger": 0,
+             "thirst_tick": None, "hunger_tick": None})
+
+    def test_same_fort_death_counts(self):
+        # Exact save dir, and a dated-backup reload of the same
+        # fort (same_fort_save): both count.
+        state = load_state()
+        self._add_still(state)
+        self._set_plants(state, 10)
+        for fort in (self.FORT, self.FORT_BACKUP):
+            with self.subTest(fort=fort):
+                death = self._thirst(fort=fort)
+                got = decide(state, deaths=[death],
+                             fort_save_dir=self.FORT)
+                self.assertEqual(
+                    len([d for d in got
+                         if d.goal_key == "drink:brew:death"]), 1)
+
+    def test_unattributed_death_fails_open(self):
+        # No fort key (pre-column row) and no current dir both
+        # fail open to the year filter — the row counts, never
+        # dropped. A malformed (non-string) fort counts too.
+        state = load_state()
+        self._add_still(state)
+        self._set_plants(state, 10)
+        got = decide(state, deaths=[self._thirst()],
+                     fort_save_dir=self.FORT)
+        self.assertEqual(len([d for d in got
+                              if d.goal_key == "drink:brew:death"]),
+                         1)
+        got = decide(state,
+                     deaths=[self._thirst(fort=self.FORT)],
+                     fort_save_dir="")
+        self.assertEqual(len([d for d in got
+                              if d.goal_key == "drink:brew:death"]),
+                         1)
+        got = decide(state, deaths=[self._thirst(fort=42)],
+                     fort_save_dir=self.FORT)
+        self.assertEqual(len([d for d in got
+                              if d.goal_key == "drink:brew:death"]),
+                         1)
+
     def test_non_actionable_causes_ignored(self):
         state = load_state()
         self._add_still(state)
@@ -5517,11 +5587,13 @@ class DecideDeathDiagnosisTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / "world.db")
             store.record_death(live["tick"], live["unit_id"],
-                               live["cause"], live["history_ref"])
+                               live["cause"], live["history_ref"],
+                               fort=self.FORT)
             store.record_death(refuted["tick"],
                                refuted["unit_id"],
                                refuted["cause"],
-                               refuted["history_ref"])
+                               refuted["history_ref"],
+                               fort=self.FORT_OTHER)
             journal = Journal(Path(tmp) / "j.db")
             journal.log_event(
                 "death_refuted",
@@ -5534,6 +5606,7 @@ class DecideDeathDiagnosisTests(unittest.TestCase):
             decisions, decider, _fallback = planner._decide_tick(
                 state, deaths=store.deaths(),
                 refuted_deaths=journal_refuted_deaths(journal),
+                fort_save_dir=self.FORT,
                 sites=_sites())
             brews = [d for d in decisions
                      if d.goal_key == "drink:brew:death"]

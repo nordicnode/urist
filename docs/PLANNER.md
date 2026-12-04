@@ -79,7 +79,10 @@ that could unblock it.
   `diagnose_death` causes ("died of thirst", "died of hunger"),
   within 14 in-game days and in the current calendar year, and
   never a refuted death (the Journal's durable `death_refuted`
-  rows). Wounds, exhaustion and unknown causes have no brew/cook
+  rows). Deaths attributed to another fort (the Store's `fort`
+  column, c562f1d) never count either — a same-year death from
+  another fort is excluded via `same_fort_save`; unattributed
+  rows fail open to the year filter, as in the diary. Wounds, exhaustion and unknown causes have no brew/cook
   response and stay silent here. The daemon threads
   `store.deaths()` + `journal_refuted_deaths()` into
   `planner.tick()` each tick; the model path is unaffected (the

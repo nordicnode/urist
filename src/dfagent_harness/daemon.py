@@ -2704,7 +2704,8 @@ class Daemon:
             depot_plan=(self._trading_cache or {}).get("depot_plan"),
             suspended_reachable=suspended_reachable,
             snapshot_text=snapshot_text,
-            deaths=_deaths, refuted_deaths=_refuted_deaths)
+            deaths=_deaths, refuted_deaths=_refuted_deaths,
+            fort_save_dir=self._vg36c_save_dir or "")
         self._check_goals(state)
         self._quicksave_if_due()
         # R2-8 tick timing: the "tick done" line carries the

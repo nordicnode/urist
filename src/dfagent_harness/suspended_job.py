@@ -290,6 +290,9 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     # under WOOD_BURNING (job_skills) -> BURN_WOOD (unit_labors).
     ("MakeCharcoal", None): "BURN_WOOD",
     ("MakeAsh", None): "BURN_WOOD",
+    # Smelt (live 2026-12-04, job #1271): SMELT (job_skills) ->
+    # SMELT (unit_labors) — the worker held SMELT + BURN_WOOD.
+    ("SmeltOre", None): "SMELT",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT"): "BREWER",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT_GROWTH"): "BREWER",
     ("CustomReaction", "MAKE WOODEN BED"): "CARPENTER",
@@ -405,6 +408,11 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     # (materials.JOB_MATERIALS).
     ("MakeCharcoal", None): [("wood_units", 1, "1 wood")],
     ("MakeAsh", None): [("wood_units", 1, "1 wood")],
+    # Smelt (live 2026-12-04, job #1271): 1 ore boulder + 1
+    # fuel per smelt; the ore row is token-specific (see
+    # materials._ORE_BOULDER_1).
+    ("SmeltOre", None): [("ore_boulders", 1, "1 ore boulder"),
+                         ("fuel_units", 1, "1 fuel")],
 }
 
 #: Alternative material sets, OR over sets — the jobs whose

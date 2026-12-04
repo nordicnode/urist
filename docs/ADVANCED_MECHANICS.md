@@ -899,7 +899,7 @@ The metal / fuel / glass / ceramics / soap / wood / bone /
 leather / gems / milling chains, as pure logic in
 `src/dfagent_harness/industries.py` (zero harness imports),
 surfaced by `GET /v1/industries`, the `industry_shortage`
-event, five attention items, and planner §4d rules 1–8.
+event, five attention items, and planner §4d rules 1–9.
 
 ### VERIFIED (live on the region2 scratch fort, 2026-12-04)
 
@@ -930,19 +930,141 @@ event, five attention items, and planner §4d rules 1–8.
 - **Furnace subtype read-back** — buildings.lua reads the
   Furnace subtype via `df.furnace_type` (WoodFurnace / Smelter
   / GlassFurnace / Kiln / Magma* / Custom).
+- **Smelt completes via a MATERIAL-SPECIFIC manager order**
+  (smelt-ore track, 2026-12-04, region2 scratch fort) — see
+  "Smelt, proven" below for the dump and the three traps.
+  One boulder + one fuel yields FOUR bars of the ore's metal
+  (gold proven: 1 native-gold boulder + 1 charcoal → 4 gold
+  bars). The smelt_ore JOB_SPEC ships on this proof, with the
+  manager-order route only — the direct queue_job path stays
+  disproved.
+
+### Smelt, proven (2026-12-04, smelt-ore track)
+
+The working SmeltOre job is manager-created, never direct.
+The route, in order:
+
+1. **A manager must be appointed** — an order with no manager
+   sits unvalidated. (The harness appoints one with
+   `ui:appoint_noble`.)
+2. **The manager must have an office.** With 20+ dwarves the
+   manager must go to his office to "validate" each work order
+   before it is acted on (DF wiki, Manager page); without an
+   office the orders sit unvalidated indefinitely — live: a
+   SmeltOre and a MakeCharcoal order sat 150 s+ and 13+ game
+   days with a manager appointed but no office, and dispatched
+   within ~30 s of the office being assigned. A meager office
+   suffices (one chair). The harness ensures it at runtime
+   (`ensure_manager_office`: assign an unassigned chair, else
+   make a chair at the Carpenter's, place it beside the
+   workshop, and assign it — the office read-back is
+   `dfhack.buildings.getRoomDescription` returning "Meager
+   Office"). The planner does NOT check the office — the
+   snapshot carries no office field — the task ensures it.
+3. **The order must name the ore.** A BARE SmeltOre order
+   (mat_type / mat_index -1) dispatches as "Smelt unknown
+   material Ore", completes vacuously, and consumes 1 fuel +
+   1 arbitrary boulder while producing NO bar (live: a
+   hornblende boulder + charcoal gone, no bar). The order is
+   created with mat_type 0 and mat_index the ore's 0-based
+   `raws.inorganics` index — resolved live from the ore token
+   by `ore_index.lua`, never guessed or cached across forts.
+   The index is world-specific, and DFHack vectors are
+   0-based: an `ipairs` scan reads one too low (188 is
+   GARNIERITE; the gold boulder's own mat_index is 189). The
+   wrong index is caught live — the job announces the wrong
+   ore ("Smelt garnierite Ore") and the worker cancels it
+   ("Needs garnierite") — and the order is removed, not
+   retried.
+4. **One boulder + one fuel per smelt, four bars out.** The
+   job below consumed 1 native-gold boulder + 1 charcoal and
+   produced 4 gold bars (gamelog: "Smelt native gold Ore (1)
+   has been completed"; gold boulders 7 → 6, charcoal 3 → 2,
+   `BAR|INORGANIC:GOLD` ×4). Galena → 4 lead + 0–4 silver,
+   tetrahedrite → 4 copper + 0–4 silver (variable secondary,
+   never counted by the postcondition). The old "one boulder,
+   one bar" line was wrong; the need math is
+   `ceil(bars_wanted / 4)`.
+
+Ground-truth dump — SmeltOre job #1271 (scratch fort, smelter
+#14 at (93,102,174), worker äs Oslanlumash #5407):
+
+- Job: id 1271, type `SmeltOre`, job_type 90, pos
+  [93,102,174], `reaction_name: ""`, `flags.by_manager:
+  true`, `flags.fetching: true`, `fields.order_id: 3`,
+  `fields.mat_type: 0`, `fields.mat_index: 189`.
+- `general_refs`: `BUILDING_HOLDER` + `UNIT_WORKER` unit_id
+  5407. `specific_refs`: [].
+- `job_items[0]` (ore): `item_type: 4` (BOULDER), `mat_type:
+  0`, `mat_index: 189` (NATIVE_GOLD), `quantity: 1`,
+  `metal_ore: -1`, `reaction_id: -1`, `reagent_index: -1`,
+  `vector_id: 19`, `flags4: 0`.
+- `job_items[1]` (fuel): `item_type: 0` (BAR), `mat_type: 7`
+  (COAL), `mat_index: -1`, `quantity: 1`, `metal_ore: -1`,
+  `reaction_id: -1`, `reagent_index: -1`, `vector_id: 91`.
+
+Discriminators vs the four failed direct shapes: the
+manager-created job carries `mat_index: 189` at job level AND
+in job_item[0], `by_manager: true`, and `order_id`.
+`reaction_id` / `reagent_index` are -1 on the WORKING job too
+— not the discriminator. `metal_ore` is -1 on both items —
+the metal_ore=1 hypothesis is definitively dead. The product
+bar reads in `by_material` as `BAR|INORGANIC:GOLD` (not
+`BAR|METAL:GOLD`).
+
+Ore → metal (DF wiki, Ore page): NATIVE_ALUMINUM → ALUMINUM,
+BISMUTHINITE → BISMUTH, CASSITERITE → TIN, NATIVE_COPPER →
+COPPER, GALENA → LEAD (+SILVER), GARNIERITE → NICKEL,
+NATIVE_GOLD → GOLD, HEMATITE → IRON, HORN_SILVER → SILVER,
+LIMONITE → IRON, MAGNETITE → IRON, MALACHITE → COPPER,
+NATIVE_PLATINUM → PLATINUM, NATIVE_SILVER → SILVER,
+SPHALERITE → ZINC, TETRAHEDRITE → COPPER (+SILVER).
+PYROLUSITE / RUTILE / CHROMITE / COBALTITE / ILMENITE are in
+`ORE_TOKENS` but have no smeltable product — no smelt rule
+fires for them.
+
+A second finding from the same session, in `stocks.lua`:
+`by_material` NEVER carried a BOULDER row before this fix —
+the `add_mat` gate covered only the 12 food/drink/bar/wood/
+cloth types — so `industries.ore_on_hand`, `flux_have`,
+`ore_have_need`, and the alloy ore reagents ALWAYS read
+unknown even with 7 native-gold boulders lying in the open
+(IN_PLAY, token INORGANIC:NATIVE_GOLD, verified live), and
+the "ore before smelter" planner rule could never fire. The
+gate now includes BOULDER + ROUGH.
+
+Two more read-path traps, found when the shipped code first
+ran live (2026-12-04, same fort — both fixed, both re-proved
+by the harness task run: `ensure_manager_office` assigned
+chair #17 to manager #5409 live, then `task:smelt_ore`
+completed order #4, gold bars 4 → 8):
+
+- **Nobles are dicts, not lists.** `probe_nobles.lua`
+  returns each responsibility as a dict keyed by assignment
+  id (`{"1": {...}}`, as `ui.appoint_noble` already knew);
+  `ensure_manager_office` iterated it as a list, read its
+  keys, and failed "no manager appointed" with Olon
+  appointed. `actions.nobles()` now normalizes each
+  responsibility to a list sorted by assignment id — which
+  also fixes the daemon's `_broker_name` and
+  `_leader_available`, which iterated the raw dict the same
+  way. The offline fakes now use the dict shape.
+- **by_material rows carry the material prefix.**
+  `INORGANIC:NATIVE_GOLD`, not `NATIVE_GOLD` — so
+  `ore_on_hand` (bare-token comparison) and every
+  `_by_material_units` caller (`flux_have`,
+  `ore_have_need`, the alloy ore reagents) read None with
+  ore on the fort; the first harness smelt run failed
+  "NATIVE_GOLD ore unreadable (no BOULDER row)" with 6 gold
+  boulders in stock. Both now strip / suffix-match the
+  prefix (exact match wins first). The offline fakes now use
+  the prefixed shape. Still blind, flagged not fixed:
+  `alloy_have_need`'s bar reagents ask for `BAR|METAL:<name>`
+  and no such prefix exists live (bars read
+  `INORGANIC:<metal>`).
 
 ### BLOCKED live (do not ship the spec)
 
-- **smelt_ore** — four direct-job shapes (ore+fuel, reversed
-  order, `metal_ore=1`, ore-only) all consume the galena +
-  fuel and produce NO lead bar. The labor hypothesis is dead
-  (the worker held SMELT + BURN_WOOD). Plain jobs with
-  MATERIAL-DERIVED products fail via the direct job path;
-  plain jobs with FIXED products (make_charcoal, make_ash)
-  work. The smelter catalog row stays (the build is proven);
-  the smelt_ore JOB_SPEC must NOT ship until a live smelt
-  produces a bar. Next step: manager-order ground truth (dump
-  a real SmeltOre job's job_items).
 - **cut_gems** — two shapes (rough -1/-1, rough white jade
   0:81) both consume the rough gem and produce NO cut gem.
   Same material-derived-product failure. The jeweler catalog

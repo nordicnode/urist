@@ -178,7 +178,7 @@ Mark trees for chopping / shrubs for gathering in a rect
   0→1 marked, a GatherPlants job spawned at the tile. Both unmark to
   0 marked.
 
-### `manager_order_create(job_type, amount=1)`
+### `manager_order_create(job_type, amount=1, mat_type=None, mat_index=None, ore_token=None)`
 
 Create a manager order (e.g. `MakeBarrel` x5). Follows DFHack's own
 `workorder.lua` pattern: id from `world.manager_order_next_id`,
@@ -194,8 +194,11 @@ Create a manager order (e.g. `MakeBarrel` x5). Follows DFHack's own
   manager the order sits unvalidated indefinitely (live 2026-12-04:
   a PrepareMeal order sat 120 s unvalidated on a fort with no
   manager). The harness can appoint one: `ui.appoint_noble`
-  (expedition leader Lòr Mebzuthkin, unit 5410, appointed manager
-  on the scratch fort; the planner emits the appoint decision when
+  (on the scratch fort the appoint landed on Olon Medtobalod,
+  unit 5409 — the appoint call targeted Lòr Mebzuthkin, unit
+  5410, and read-back showed 5409 instead: a chooser
+  off-by-one in `ui.appoint_noble`, noted for the coordinator,
+  not fixed here; the planner emits the appoint decision when
   no manager exists). The daemon must not assume a created order
   will be worked.
 * **`PrepareMeal`: the cook route (live 2026-12-04).** Cooking
@@ -210,12 +213,67 @@ Create a manager order (e.g. `MakeBarrel` x5). Follows DFHack's own
   `food_units` / `food_stacks` do NOT rise when cooking, so the
   verification is FOOD stacks in the items section. `task:cook`
   and the planner cook step both route through this action.
+* **`SmeltOre`: the smelt route (live 2026-12-04).** Smelting
+  goes through a MATERIAL-SPECIFIC manager order, never
+  `queue_job` (four direct SmeltOre shapes consumed ore+fuel
+  and produced no bar — see `docs/ADVANCED_MECHANICS.md` §9).
+  The order MUST name the ore: `ore_token` (e.g.
+  `"NATIVE_GOLD"`, resolved live to the ore's 0-based
+  `raws.inorganics` index by `ore_index.lua`) or an explicit
+  `mat_type`/`mat_index` pair. A bare SmeltOre order is refused
+  by this action — a bare order dispatches as "Smelt unknown
+  material Ore", completes vacuously, and eats 1 fuel + 1
+  arbitrary boulder with no bar (live 2026-12-04). One boulder
+  + one fuel yields FOUR bars of the ore's metal (gold proven:
+  1 boulder + 1 charcoal → 4 gold bars). Preconditions: an
+  appointed manager WITH an office (see
+  `ensure_manager_office` — on forts with 20+ dwarves an
+  order with no office sits unvalidated), a built Smelter, ore
+  on hand, and fuel. `task:smelt_ore` and the planner smelt
+  rule (§4d rule 9) both route through this action.
 * **Live evidence:** MakeBarrel x5 created as order #1,
   `manager_order_count` 0→1, `amount_left`/`amount_total` 5/5.
   PrepareMeal x1/x2: six meals on the scratch fort (orders #0–#4),
   FOOD stacks 0→6, one raw stack per meal; planner `food:cook`
   decision executed live 2026-12-04 (FOOD 0→2 in ~47 s) and
-  `task:cook` (FOOD +1).
+  `task:cook` (FOOD +1). SmeltOre x1 (NATIVE_GOLD): job #1271,
+  "Smelt native gold Ore (1) has been completed", gold boulders
+  7→6, charcoal 3→2, `BAR|INORGANIC:GOLD` ×4.
+
+### `ensure_manager_office()`
+
+Make sure the appointed manager has an office — the
+precondition every manager order silently depends on. With
+20+ dwarves the manager must go to his office to "validate"
+each work order before it is acted on (DF wiki, Manager
+page); without an office the orders sit unvalidated
+indefinitely (live 2026-12-04: a SmeltOre and a MakeCharcoal
+order sat 150 s+ and 13+ game days with a manager appointed
+but no office, then dispatched within ~30 s of the office
+being assigned). A meager office suffices — one chair.
+
+* **Steps:** read the manager's unit id from the nobles probe
+  (fails when no manager is appointed — appoint one first
+  with `ui:appoint_noble`); read the rooms; return ok at once
+  when an office is already owned by the manager; else assign
+  an unassigned chair (`assign_office.lua` — the Lua write
+  route, `is_room` + `owner_id`, read back as "Meager Office"
+  via `dfhack.buildings.getRoomDescription`); else make a chair
+  at the Carpenter's workshop, place it on a free tile beside
+  the workshop, and assign it. Every step is verified by a
+  rooms re-read — the action never claims an office the game
+  does not show.
+* **Preconditions:** a manager is appointed; a Carpenter's
+  workshop exists when no chair is on the fort.
+* **Postcondition:** the rooms read shows an office owned by
+  the manager, and the returned detail names its building id.
+* **Live evidence:** chair #17 at (91,105,175) assigned as
+  Olon Medtobalod's office ("Meager Office") on the scratch
+  fort, 2026-12-04; both pending orders (SmeltOre #0,
+  MakeCharcoal #1) dispatched within ~30 s. Harness run the
+  same day: the chair was unassigned first, and
+  `ensure_manager_office` re-assigned it live (manager #5409,
+  chair #17, "Meager Office") before `task:smelt_ore` ran.
 
 ### `manager_order_remove(order_id)`
 

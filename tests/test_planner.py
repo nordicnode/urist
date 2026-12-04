@@ -7019,10 +7019,11 @@ class DecideJusticeTests(unittest.TestCase):
 
 
 class TestPlannerIndustries(unittest.TestCase):
-    """R2-20 planner rules 1-3, 6, 8 (§4d): fuel first, ore
+    """R2-20 planner rules 1-3, 6, 8, 9 (§4d): fuel first, ore
     before smelter, one chain at a time at bootstrap, lye only
     when the ashery reads back, never a job for a workshop
-    that does not read back."""
+    that does not read back, and smelt via a material-specific
+    manager order."""
 
     def _ind_state(self):
         state = load_state()
@@ -7099,6 +7100,88 @@ class TestPlannerIndustries(unittest.TestCase):
         _add_building(state, "Workshop", "Ashery", bid=15)
         goals = self._goals(state)
         self.assertNotIn("production:make_lye", goals)
+
+    def _smelt_state(self, ore=(("GALENA", 3),), fuel=2):
+        # Smelter stands, fuel on hand, ore on hand — the
+        # shape the smelt rule fires on.
+        state = self._ind_state()
+        _add_building(state, "Furnace", "WoodFurnace", bid=13)
+        _add_building(state, "Furnace", "Smelter", bid=14)
+        _set_stock(state, fuel_units=fuel)
+        state["stocks"]["fuel_by_kind"] = {"charcoal": fuel,
+                                           "coke": 0}
+        for token, units in ore:
+            state["stocks"]["by_material"].append(
+                {"type": "BOULDER", "material": token,
+                 "units": units})
+        return state
+
+    def _smelt_decision(self, state, manager=None):
+        decisions = decide(state, sites=_sites(), manager=manager)
+        return [d for d in decisions
+                if d.goal_key == "production:smelt_ore"]
+
+    def test_smelt_fires_with_ore_and_fuel(self):
+        state = self._smelt_state()
+        found = self._smelt_decision(state)
+        self.assertEqual(len(found), 1)
+        d = found[0]
+        self.assertEqual(d.action, "manager_order_create")
+        # 3 galena boulders, 2 fuel: capped at the fuel.
+        self.assertEqual(d.kwargs["job_type"], "SmeltOre")
+        self.assertEqual(d.kwargs["amount"], 2)
+        self.assertEqual(d.kwargs["ore_token"], "GALENA")
+
+    def test_smelt_picks_most_plentiful_ore(self):
+        state = self._smelt_state(ore=(("GALENA", 3),
+                                       ("NATIVE_GOLD", 5)), fuel=2)
+        found = self._smelt_decision(state)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].kwargs["ore_token"], "NATIVE_GOLD")
+        self.assertEqual(found[0].kwargs["amount"], 2)
+
+    def test_smelt_held_without_manager(self):
+        state = self._smelt_state()
+        self.assertEqual(self._smelt_decision(state, manager=False),
+                         [])
+
+    def test_smelt_held_without_fuel(self):
+        state = self._smelt_state(fuel=0)
+        self.assertEqual(self._smelt_decision(state), [])
+        # Rule 1 fires instead: charcoal first.
+        self.assertIn("production:make_charcoal",
+                      self._goals(state))
+
+    def test_smelt_held_without_smelter(self):
+        state = self._ind_state()
+        _add_building(state, "Furnace", "WoodFurnace", bid=13)
+        _set_stock(state, fuel_units=2)
+        state["stocks"]["fuel_by_kind"] = {"charcoal": 2, "coke": 0}
+        state["stocks"]["by_material"].append(
+            {"type": "BOULDER", "material": "GALENA", "units": 3})
+        self.assertEqual(self._smelt_decision(state), [])
+        # Rule 2 fires instead: build the smelter.
+        self.assertIn("production:smelter", self._goals(state))
+
+    def test_smelt_held_when_in_flight(self):
+        # A queued SmeltOre job holds the rule.
+        state = self._smelt_state()
+        state["jobs"]["list"].append(
+            {"id": 500, "type": "SmeltOre", "worker": None})
+        self.assertEqual(self._smelt_decision(state), [])
+        # So does a pending SmeltOre manager order.
+        state = self._smelt_state()
+        state["jobs"]["manager_orders"] = [
+            {"id": 3, "job_type": "SmeltOre",
+             "job_type_name": "SmeltOre", "amount_left": 1,
+             "amount_total": 1}]
+        self.assertEqual(self._smelt_decision(state), [])
+
+    def test_smelt_held_for_unsmeltable_ore_only(self):
+        # PYROLUSITE is an ore token but has no smeltable
+        # product (Ore page) — the rule never picks it.
+        state = self._smelt_state(ore=(("PYROLUSITE", 5),))
+        self.assertEqual(self._smelt_decision(state), [])
 
 
 if __name__ == "__main__":

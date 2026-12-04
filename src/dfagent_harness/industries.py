@@ -21,13 +21,26 @@ base, RPC 5006) and in the raws
   wood furnace (jobs 145/146, ~37s, wood 122 -> 120, bars 0 -> 2).
   Fuel tokens read live: charcoal ``COAL:CHARCOAL``, ash ``ASH``.
   Coke ``COAL:COKE`` is a pattern guess, UNVERIFIED live.
-* ``smelt_ore`` (90) and ``cut_gems`` (85) do NOT complete via the
-  direct ``act_job`` path: four smelt shapes consumed ore + fuel
-  and produced no bar; two cut shapes consumed rough jade and
-  produced no cut gem. Plain jobs with FIXED products work
-  (make_charcoal, make_ash); plain jobs with MATERIAL-DERIVED
-  products fail via the direct path. Those JOB_SPECS are NOT
-  shipped; this module never assumes a smelt or a cut will run.
+* ``smelt_ore`` (90) does NOT complete via the direct ``act_job``
+  path: four smelt shapes consumed ore + fuel and produced no bar;
+  ``cut_gems`` (85) likewise (two cut shapes consumed rough jade,
+  no cut gem). Plain jobs with FIXED products work (make_charcoal,
+  make_ash); plain jobs with MATERIAL-DERIVED products fail via the
+  direct path. Smelt DOES complete via a MATERIAL-SPECIFIC manager
+  order (live 2026-12-04, smelt-ore track, scratch fort, job #1271
+  dumped — docs/ADVANCED_MECHANICS.md §9): mat_type 0, mat_index
+  the ore's 0-based raws.inorganics index, job_items [BOULDER
+  0/<ore> x1] + [BAR 7 (COAL) x1], metal_ore -1; 1 native-gold
+  boulder + 1 charcoal -> 4 gold bars. A BARE order (mat_index -1)
+  is NOT a working route: it dispatches as "Smelt unknown material
+  Ore", completes vacuously, and eats 1 fuel + 1 arbitrary boulder
+  with no bar. The manager must also HAVE an office on forts with
+  20+ dwarves, or the order sits unvalidated. One ore boulder
+  smelts to FOUR bars of its metal (DF wiki, Smelting page; gold
+  proven live) — the old "one boulder, one bar" line was wrong;
+  galena / tetrahedrite add a variable 0-4 silver on top of their
+  4 primary bars. This module never assumes a smelt or a cut will
+  run without the manager-order route and its preconditions.
 * Stocks headlines the module reads (stocks.lua, live): fuel_units,
   fuel_by_kind {charcoal, coke}, ash_units, anvil_units,
   blocks_units, metal_bar_units, wood_units, stone_units,
@@ -95,7 +108,14 @@ def _by_material_units(stocks: dict[str, Any], key: str) -> int | None:
     units). Returns None when the row is absent (unknown, not
     zero) or malformed. The caller names the token; this function
     never invents one. A dict-shaped by_material (an old collect)
-    is accepted as a fallback.
+    is accepted as a fallback. Live rows carry the material with
+    its prefix (``INORGANIC:NATIVE_GOLD``, ``COAL:CHARCOAL``), so
+    a bare token also matches a row whose material ends with
+    ``":" + token`` — an exact match wins first, so a caller that
+    already names the full material is unaffected. (Live
+    2026-12-04: flux_have, ore_have_need, and the alloy ore
+    reagents all read None with bare tokens against prefixed
+    rows — the same blind read the smelt task hit.)
     """
     by_material = stocks.get("by_material")
     if isinstance(by_material, dict):
@@ -108,13 +128,20 @@ def _by_material_units(stocks: dict[str, Any], key: str) -> int | None:
     if "|" not in key:
         return None
     want_type, want_mat = key.split("|", 1)
+    suffix = None
     for row in _as_list(by_material):
         if not isinstance(row, dict):
             continue
-        if (row.get("type") == want_type
-                and row.get("material") == want_mat):
+        if row.get("type") != want_type:
+            continue
+        material = row.get("material")
+        if not isinstance(material, str):
+            continue
+        if material == want_mat:
             return _int(row.get("units"))
-    return None
+        if suffix is None and material.endswith(":" + want_mat):
+            suffix = _int(row.get("units"))
+    return suffix
 
 
 def _by_material_prefix_units(stocks: dict[str, Any],
@@ -531,10 +558,14 @@ def ore_have_need(stocks: Any, ore_token: Any,
 
     ``ore_token`` is the boulder material token the caller names
     (e.g. ``"GALENA"`` — the module never invents an ore list).
-    One ore boulder smelts to one bar on the plain SmeltOre job,
-    so the need is ``bars_wanted`` boulders. Flux stone is
-    counted separately (steel needs it; the steel rule refuses
-    without flux named, it does not substitute).
+    One ore boulder smelts to FOUR bars of its metal (DF wiki,
+    Smelting page; native gold proven live 2026-12-04: 1 boulder
+    -> 4 gold bars), so the need is ``ceil(bars_wanted / 4)``
+    boulders — the old 1:1 line was wrong. Galena / tetrahedrite
+    add a variable 0-4 silver on top of their 4 primary bars;
+    the need counts primary bars only. Flux stone is counted
+    separately (steel needs it; the steel rule refuses without
+    flux named, it does not substitute).
 
     When the ore row is absent from by_material the have is None
     (unknown, not zero) — the fort may hold the ore under a token
@@ -557,9 +588,10 @@ def ore_have_need(stocks: Any, ore_token: Any,
         have = _int(by_kind.get(ore_token))
     if have is None:
         have = _by_material_units(stocks, "BOULDER|" + ore_token)
-    shortfall = None if have is None else max(0, bars - have)
+    need = -(-bars // ORE_BARS_PER_BOULDER)
+    shortfall = None if have is None else max(0, need - have)
     return {"available": True, "ore": ore_token, "have": have,
-            "need": bars, "shortfall": shortfall,
+            "need": need, "shortfall": shortfall,
             "flux_have": flux_have(stocks),
             "reason": None if have is not None else
             f"no BOULDER|{ore_token} row in by_material"}
@@ -578,6 +610,53 @@ ORE_TOKENS: frozenset[str] = frozenset({
     "COBALTITE", "ILMENITE",
 })
 
+#: Primary bars per ore boulder on the plain SmeltOre job (DF
+#: wiki, Smelting page: "Smelting an ore gives 4 bars of metal";
+#: native gold proven live 2026-12-04: 1 boulder -> 4 gold bars).
+#: Galena / tetrahedrite add a variable 0-4 silver on top of
+#: their 4 primary bars — the count here is primary bars only,
+#: the number a postcondition can assert.
+ORE_BARS_PER_BOULDER = 4
+
+#: Ore token -> product metal token on the plain SmeltOre job
+#: (DF wiki, Ore page, "Metal created" column). Only ores with a
+#: known product are listed: PYROLUSITE / RUTILE / CHROMITE /
+#: COBALTITE / ILMENITE are in ORE_TOKENS but the Ore page lists
+#: no metal for them (they do not smelt), so no smelt rule fires
+#: for them — an ore with no product here is held, never guessed.
+ORE_PRODUCT: dict[str, str] = {
+    "NATIVE_ALUMINUM": "ALUMINUM",
+    "BISMUTHINITE": "BISMUTH",
+    "CASSITERITE": "TIN",
+    "NATIVE_COPPER": "COPPER",
+    "GALENA": "LEAD",
+    "GARNIERITE": "NICKEL",
+    "NATIVE_GOLD": "GOLD",
+    "HEMATITE": "IRON",
+    "HORN_SILVER": "SILVER",
+    "LIMONITE": "IRON",
+    "MAGNETITE": "IRON",
+    "MALACHITE": "COPPER",
+    "NATIVE_PLATINUM": "PLATINUM",
+    "NATIVE_SILVER": "SILVER",
+    "SPHALERITE": "ZINC",
+    "TETRAHEDRITE": "COPPER",
+}
+
+
+def smelt_product(ore_token: Any) -> dict[str, Any] | None:
+    """The plain-smelt product of one ore token, or None when the
+    ore has no known product (not smeltable, or not in the table
+    — never guessed). Returns ``{"ore", "product", "bars"}`` with
+    ``bars`` the primary bars per boulder (4)."""
+    if not isinstance(ore_token, str):
+        return None
+    product = ORE_PRODUCT.get(ore_token)
+    if product is None:
+        return None
+    return {"ore": ore_token, "product": product,
+            "bars": ORE_BARS_PER_BOULDER}
+
 
 def ore_on_hand(stocks: Any) -> dict[str, Any]:
     """Ore boulders on hand, by token.
@@ -586,7 +665,13 @@ def ore_on_hand(stocks: Any) -> dict[str, Any]:
     headline when it exists) and returns only the rows whose
     material is in ORE_TOKENS. A token with no row is absent
     from the result (unknown, not zero) — the caller must not
-    treat a missing token as zero.
+    treat a missing token as zero. Live by_material rows carry
+    the material with its prefix (``INORGANIC:NATIVE_GOLD``),
+    so the prefix is stripped before the ORE_TOKENS check —
+    a bare-token comparison reads no ore at all (live
+    2026-12-04: the smelt task failed "no BOULDER row" with 6
+    gold boulders on the fort, because the rows read
+    ``INORGANIC:NATIVE_GOLD``).
     """
     if not isinstance(stocks, dict):
         return {"available": False}
@@ -594,15 +679,17 @@ def ore_on_hand(stocks: Any) -> dict[str, Any]:
     by_kind = _as_dict(stocks.get("ore_by_kind"))
     if by_kind:
         for token, units in by_kind.items():
-            if token in ORE_TOKENS:
+            bare = str(token).split(":")[-1]
+            if bare in ORE_TOKENS:
                 n = _int(units)
                 if n is not None and n > 0:
-                    found[token] = n
+                    found[bare] = n
     if not found:
         for token, n in _by_material_prefix_units(
                 stocks, "BOULDER|").items():
-            if token in ORE_TOKENS and n > 0:
-                found[token] = found.get(token, 0) + n
+            bare = str(token).split(":")[-1]
+            if bare in ORE_TOKENS and n > 0:
+                found[bare] = found.get(bare, 0) + n
     return {"available": True, "ore": found,
             "total": sum(found.values())}
 

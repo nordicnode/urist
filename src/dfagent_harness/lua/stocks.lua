@@ -242,13 +242,24 @@ local ok, err = pcall(function()
         picks_on_ground = picks_on_ground + 1
       end
     end
+    -- by_material breakdown (live 2026-12-04, smelt-ore track):
+    -- BOULDER and ROUGH are in the gate. Before this fix the gate
+    -- covered only the 12 food/drink/bar/wood/cloth types, so
+    -- by_material NEVER carried a BOULDER row — and industries
+    -- ore_on_hand / flux_have / ore_have_need / alloy ore reagents,
+    -- which all read BOULDER rows, always returned unknown even
+    -- with 7 native-gold boulders lying in the open on the fort
+    -- (IN_PLAY, token INORGANIC:NATIVE_GOLD, verified live). The
+    -- "ore before smelter" planner rule could never fire, and no
+    -- smelt rule keyed on ore_on_hand could either.
     if t == df.item_type.DRINK or t == df.item_type.FOOD
       or t == df.item_type.MEAT or t == df.item_type.FISH
       or t == df.item_type.PLANT or t == df.item_type.SEEDS
       or t == df.item_type.BAR or t == df.item_type.WOOD
       or t == df.item_type.CLOTH or t == df.item_type.THREAD
       or t == df.item_type.SKIN_TANNED
-      or t == df.item_type.POWDER_MISC then
+      or t == df.item_type.POWDER_MISC
+      or t == df.item_type.BOULDER or t == df.item_type.ROUGH then
       add_mat(t, it)
     end
     -- R2-19 clothing: garment counts by slot. ARMOR splits by

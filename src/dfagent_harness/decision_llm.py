@@ -291,21 +291,26 @@ def parse_model_reply(text: str) -> tuple[str, list[dict]]:
 # ----------------------------------------------------------------------
 
 #: The compact catalog must always fit whole: the measured compact
-#: size is 40,631 chars at 30 actions / 22 tasks (2026-12-04 —
+#: size is 42,411 chars at 31 actions / 23 tasks (2026-12-04 —
 #: R2-19 added 7 clothing tasks + 3 milling-furniture tasks,
 #: R2-14 added drain_flood; R2-20 added make_charcoal + make_ash
 #: and trimmed the catalog prose + task notes to 40,439; this
 #: track added the dig_to_completion accept_water parameter and
-#: the drain_flood snapshot wording, landing at 40,631), so
-#: 41000 leaves ~369 chars of headroom — the NEXT catalog
+#: the drain_flood snapshot wording, landing at 40,631; the
+#: smelt-ore track added ensure_manager_office + task:smelt_ore
+#: and the SmeltOre manager-order notes, landing at 42,411 after
+#: tightening its own prose — the predicted breach, re-measured
+#: rather than trimmed further, since the new prose is the
+#: teaching content the model needs to smelt at all), so
+#: 43200 leaves ~789 chars of headroom — the NEXT catalog
 #: addition likely breaches the cap and forces a re-measure.
 #: The live catalog (no tasks, no query routes) measures
-#: 35,361. The live decider refuses to play on a truncated
+#: 36,772. The live decider refuses to play on a truncated
 #: catalog — see ModelDecider.decide — and the offline
 #: completeness test pins the measurement, so a catalog that
 #: outgrows the cap fails loudly instead of silently dropping
 #: queue_job / set_farm_crop again (info-delivery review L3).
-CATALOG_MAX_CHARS = 41000
+CATALOG_MAX_CHARS = 43200
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,
@@ -442,6 +447,10 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     "link_lever": ("threat", 3),
     "manager_order_create": ("production", 4),
     "manager_order_remove": ("production", 4),
+    # The manager's office is a production prerequisite (a
+    # manager order sits unvalidated without one, live
+    # 2026-12-04) — same row as the order it enables.
+    "ensure_manager_office": ("production", 4),
     "set_item_forbidden": ("needs", 2),
     "lock_door": ("threat", 2),
     "unlock_door": ("threat", 2),

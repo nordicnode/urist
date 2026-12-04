@@ -2118,6 +2118,155 @@ class DepotPlanDerivationTests(unittest.TestCase):
             self._close(daemon)
 
 
+class FarmPlanDerivationTests(unittest.TestCase):
+    """Farm wiring: Daemon._derive_farm_plan derives the season
+    plan for the planner tick (planner-farm-rule-alignment,
+    2026-12-04) — the same plan the farm task plants from — and
+    caches it. No probes when no plot needs a crop; a probe
+    failure is None + a journal event, never a dead tick."""
+
+    def _daemon(self, tmp):
+        cfg = DaemonConfig()
+        return Daemon(config=cfg, state_dir=Path(tmp))
+
+    def _state(self, plots):
+        return {"status": {"season": "Autumn", "year": 125,
+                           "year_tick": 214190,
+                           "population": {"citizens": 9}},
+                "stocks": {"drink_units": 64, "food_units": 93},
+                "buildings": {"list": plots}}
+
+    def _plot(self, bid, crop_index=-1, crop=None, stage=3):
+        plot = {"id": bid, "type": "FarmPlot",
+                "x1": 90, "y1": 90, "z": 174,
+                "x2": 92, "y2": 92,
+                "construction_stage": stage,
+                "crop_index": crop_index}
+        if crop is not None:
+            plot["crop"] = crop
+        return plot
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def test_no_built_plots_is_empty_no_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            with mock.patch.object(
+                    daemon, "_season_plan",
+                    side_effect=AssertionError("must not probe")):
+                self.assertEqual(
+                    daemon._derive_farm_plan(self._state([])), {})
+            self._close(daemon)
+
+    def test_all_plots_growing_brewable_is_empty_no_probe(self):
+        # Every built plot already grows a brewable: nothing
+        # needs a crop, so no probes run.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state([self._plot(21, crop_index=100,
+                                            crop="BILBERRY")])
+            with mock.patch.object(
+                    daemon, "_season_plan",
+                    side_effect=AssertionError("must not probe")):
+                self.assertEqual(daemon._derive_farm_plan(state), {})
+            self._close(daemon)
+
+    def test_needy_plot_plans_and_caches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state([self._plot(21)])
+            wanted = {21: {"plant": "MUSHROOM_HELMET_PLUMP",
+                           "why": "staple, food and drink"}}
+            calls = {"n": 0}
+
+            def fake_plan(state_arg, plots):
+                calls["n"] += 1
+                self.assertIs(state_arg, state)
+                self.assertEqual(len(plots), 1)
+                self.assertEqual(plots[0]["id"], 21)
+                return wanted
+
+            with mock.patch.object(daemon, "_season_plan",
+                                   side_effect=fake_plan):
+                self.assertEqual(daemon._derive_farm_plan(state),
+                                 wanted)
+                # Second call reuses the cache: no second probe.
+                self.assertEqual(daemon._derive_farm_plan(state),
+                                 wanted)
+            self.assertEqual(calls["n"], 1)
+            self._close(daemon)
+
+    def test_new_plot_after_cache_reprobes(self):
+        # A plot built since the cache needs a fresh plan, not a
+        # missing entry: the cached keys no longer cover the
+        # built plots, so the plan is recomputed.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            first = {21: {"plant": "MUSHROOM_HELMET_PLUMP",
+                          "why": "staple, food and drink"}}
+            second = {21: {"plant": "MUSHROOM_HELMET_PLUMP",
+                           "why": "staple, food and drink"},
+                      22: {"plant": "BILBERRY",
+                           "why": "variety, drink variety"}}
+            plans = [first, second]
+            with mock.patch.object(
+                    daemon, "_season_plan",
+                    side_effect=lambda s, p: plans.pop(0)):
+                self.assertEqual(daemon._derive_farm_plan(
+                    self._state([self._plot(21)])), first)
+                self.assertEqual(daemon._derive_farm_plan(
+                    self._state([self._plot(21), self._plot(22)])),
+                    second)
+            self.assertEqual(plans, [])
+            self._close(daemon)
+
+    def test_cache_expiry_reprobes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state([self._plot(21)])
+            calls = {"n": 0}
+
+            def fake_plan(s, p):
+                calls["n"] += 1
+                return {21: {"plant": "BILBERRY",
+                             "why": "variety, drink variety"}}
+
+            with mock.patch.object(daemon, "_season_plan",
+                                   side_effect=fake_plan):
+                daemon._derive_farm_plan(state)
+                daemon._farm_plan_at -= 1000.0  # past the interval
+                daemon._derive_farm_plan(state)
+            self.assertEqual(calls["n"], 2)
+            self._close(daemon)
+
+    def test_probe_failure_is_none_not_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state([self._plot(21)])
+            daemon.journal.log_event = mock.Mock()
+            with mock.patch.object(
+                    daemon, "_season_plan",
+                    side_effect=RuntimeError("probe_site failed")):
+                self.assertIsNone(daemon._derive_farm_plan(state))
+            daemon.journal.log_event.assert_called_once()
+            args, _ = daemon.journal.log_event.call_args
+            self.assertEqual(args[0], "farm_plan_error")
+            self._close(daemon)
+
+    def test_malformed_buildings_is_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            with mock.patch.object(
+                    daemon, "_season_plan",
+                    side_effect=AssertionError("must not probe")):
+                self.assertEqual(
+                    daemon._derive_farm_plan({"buildings": "junk"}),
+                    {})
+            self._close(daemon)
+
+
 class DeriveSitesNoCitizenTests(unittest.TestCase):
     """LP-20 (2026-11-29): _derive_sites with 0 citizens must
     complete, not die on list(None). Live, the sole citizen went

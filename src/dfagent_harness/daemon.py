@@ -10175,6 +10175,12 @@ class Daemon:
         falls back to food_stacks, the old number). Verification
         is FOOD stacks in stock (postcondition task:cook), not
         food_units — the unit total is flat across real cooking.
+        The order is only worked with an appointed manager WITH
+        an office — the dispatch branch fail-fasts on no manager,
+        and this task ensures the office (ensure_manager_office)
+        before creating the order, because an order with no
+        office sits unvalidated on forts with 20+ dwarves (same
+        manager-order mechanism as smelt, live 2026-12-04).
 
         The wait ends when the meals are in stock or the order is
         done (gone, or amount_left 0). A meal cooked and then
@@ -10210,6 +10216,16 @@ class Daemon:
                     "reason": msg, "detail": msg,
                     "fix": ("Fix: gather plants for raw food "
                             "first, then retry the cook."),
+                    "evidence": None,
+                    "took_ms": round((time.monotonic() - started)
+                                     * 1000)}
+        office = act(self.client, "ensure_manager_office")
+        if not office.ok:
+            msg = (f"cannot cook: the manager has no office — "
+                   f"{office.reason}")
+            return {"ok": False, "action": f"task:{name}",
+                    "reason": msg, "detail": msg,
+                    "fix": office.fix,
                     "evidence": None,
                     "took_ms": round((time.monotonic() - started)
                                      * 1000)}
@@ -10708,7 +10724,10 @@ class Daemon:
             # so a missing manager fails fast here instead of
             # creating an order that sits unvalidated forever —
             # the planner appoints one (ui:appoint_noble) on the
-            # same tick it holds the cook.
+            # same tick it holds the cook. The office is ensured
+            # inside the task (ensure_manager_office): on forts
+            # with 20+ dwarves an order with no office sits
+            # unvalidated too.
             manager = self._manager_present()
             if manager is False:
                 msg = ("cannot cook: no manager appointed — "

@@ -308,6 +308,138 @@ class TestSmeltTaskOffline(unittest.TestCase):
         self.assertEqual(calls["act"], [])
 
 
+class TestCookTaskOffline(unittest.TestCase):
+    """The manager-order cook task, offline — the smelt shape:
+    the office is ensured inside the task before the PrepareMeal
+    order is created, and a missing office fails fast with no
+    order. The postcondition is stubbed — it is tested on its own
+    in test_postcondition.py."""
+
+    def _daemon(self):
+        daemon = daemon_mod.Daemon()
+        daemon.client = mock.Mock()
+        return daemon
+
+    def _state(self, raw=2, food=0, held=0):
+        return {
+            "status": {"year": 125, "year_tick": 100800,
+                       "date": "125-04-01"},
+            "stocks": {"raw_food_stacks": raw, "food_stacks": food},
+            "items": {"by_type": [{"type": "FOOD", "stacks": food}]},
+            "jobs": {"list": ([{"id": 500, "type": "PrepareMeal",
+                                "job_type": 115}]
+                             if held else []),
+                     "manager_orders": []},
+        }
+
+    def _run(self, state, count=1, food_after=None,
+             verdict=None, office_ok=True, reports=None,
+             order_pending=False):
+        if food_after is None:
+            food_after = (state["items"]["by_type"][0]["stacks"]
+                          + count)
+        if verdict is None:
+            verdict = Verdict("pass", "cook completed")
+        calls = {"act": []}
+
+        def fake_act(client, action_name, **kw):
+            calls["act"].append((action_name, kw))
+            if action_name == "ensure_manager_office":
+                if not office_ok:
+                    return actions.ActionResult(
+                        ok=False, action=action_name, before={},
+                        after={}, reason="no chair on the fort",
+                        error_kind="precondition",
+                        detail={"manager_id": 1})
+                return actions.ActionResult(
+                    ok=True, action=action_name, before={},
+                    after={"description": "Meager Office"},
+                    reason="manager already has an office",
+                    detail={"manager_id": 1})
+            return actions.ActionResult(
+                ok=True, action=action_name, before={}, after={},
+                reason="manager order #3: PrepareMeal x1",
+                detail={"order_id": 3})
+
+        def fake_collect(client, sections=None):
+            if sections == ("reports",):
+                return {"reports": {"reports": reports or []}}
+            orders = ([{"id": 3, "job_type": "PrepareMeal",
+                        "job_type_name": "PrepareMeal",
+                        "amount_left": 1, "amount_total": 1}]
+                      if order_pending else [])
+            return {"jobs": {"list": [], "manager_orders": orders},
+                    "items": {"by_type": [{"type": "FOOD",
+                                           "stacks": food_after}]}}
+
+        def fake_wait(client, fn, timeout):
+            return fn()
+
+        daemon = self._daemon()
+        with mock.patch.object(daemon_mod, "act",
+                               side_effect=fake_act), \
+            mock.patch.object(daemon_mod.observe, "collect",
+                              side_effect=fake_collect), \
+            mock.patch.object(actions, "_wait_for_paused",
+                              side_effect=fake_wait), \
+            mock.patch.object(
+                daemon_mod.Daemon, "_verify_task_postcondition",
+                return_value=verdict):
+            return daemon._run_cook_task(
+                "cook", state, 0.0, 120.0, count, {}), calls
+
+    def test_cook_completes_via_manager_order(self):
+        res, calls = self._run(self._state())
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(calls["act"][0][0], "ensure_manager_office")
+        self.assertEqual(calls["act"][1][0], "manager_order_create")
+        self.assertEqual(calls["act"][1][1]["job_type"], "PrepareMeal")
+        self.assertEqual(calls["act"][1][1]["amount"], 1)
+        self.assertIn("FOOD stacks 0 -> 1", res["reason"])
+        self.assertEqual(res["evidence"]["order_id"], 3)
+
+    def test_cook_no_office_fails_before_ordering(self):
+        res, calls = self._run(self._state(), office_ok=False)
+        self.assertFalse(res["ok"])
+        self.assertIn("no office", res["reason"])
+        self.assertEqual([c[0] for c in calls["act"]],
+                         ["ensure_manager_office"])
+
+    def test_cook_short_on_food_fails_fast(self):
+        # No raw food on hand: the shortage names the free count,
+        # and nothing is ordered — and the office is not ensured
+        # either (the material check precedes it).
+        res, calls = self._run(self._state(raw=0))
+        self.assertFalse(res["ok"])
+        self.assertIn("need 1 raw food stack", res["reason"])
+        self.assertEqual(calls["act"], [])
+
+    def test_cook_held_food_does_not_double_spend(self):
+        # One raw stack on hand, one already held by a queued
+        # PrepareMeal job: nothing free to cook.
+        res, calls = self._run(self._state(raw=1, held=1))
+        self.assertFalse(res["ok"])
+        self.assertIn("have 0 free", res["reason"])
+        self.assertEqual(calls["act"], [])
+
+    def test_cook_timeout_fails(self):
+        # Meals never land and the order stays pending: the wait
+        # returns False and the task fails, naming the order.
+        res, _ = self._run(self._state(), food_after=0,
+                           order_pending=True)
+        self.assertFalse(res["ok"])
+        self.assertIn("did not finish", res["reason"])
+        self.assertEqual(res["evidence"]["order_id"], 3)
+
+    def test_cook_cancellation_fails(self):
+        reports = [{"time": 100900,
+                    "text": "Mestthos Zassezuk, Cook cancels "
+                            "Prepare Meal: Needs plump helmet"}]
+        res, _ = self._run(self._state(), reports=reports)
+        self.assertFalse(res["ok"])
+        self.assertIn("cancelled", res["reason"])
+
+
 class TestFarmTaskOffline(unittest.TestCase):
     """The farm task's choice logic, offline (the action's own
     preconditions are tested in test_farming.py; the live path in

@@ -356,6 +356,65 @@ class TestModelDeciderValidation(unittest.TestCase):
         self.assertEqual(
             len(journal.kinds("model_action_rejected")), 2)
 
+    def test_drain_flood_accepted_as_live_action(self):
+        # S2, 2026-12-04 (journal 3783-3784): the model proposed
+        # drain_flood and the validator answered "unknown action"
+        # — the whole tick fell back to the rule engine. The
+        # drain is a live-loop action now (the planner routes it
+        # to the daemon's drain task), so the proposal validates.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(_action(
+            "drain_flood", kwargs={}, priority=2, domain="threat",
+            goal_key="flood:drain", reason="drain the flood")),
+            journal=journal)
+        self.assertEqual(len(attempt.decisions), 1)
+        d = attempt.decisions[0]
+        self.assertEqual(d.action, "drain_flood")
+        self.assertEqual(d.kwargs, {})
+        self.assertEqual((d.priority, d.domain), (2, "threat"))
+        self.assertEqual(journal.kinds("model_action_rejected"), [])
+
+    def test_drain_flood_derives_threat_priority(self):
+        # No priority/domain supplied: the ACTION_DEFAULTS row
+        # derives (threat, 2), and the goal key derives from the
+        # (empty) kwargs.
+        attempt, _j, _t = self._decide(_reply(_action(
+            "drain_flood", reason="drain the flood")))
+        self.assertEqual(len(attempt.decisions), 1)
+        d = attempt.decisions[0]
+        self.assertEqual((d.priority, d.domain), (2, "threat"))
+        self.assertTrue(d.goal_key.startswith("drain_flood:"))
+
+    def test_drain_flood_kwargs_dropped_with_note(self):
+        # Model coordinates are never trusted for the drain —
+        # it runs on the daemon's detected flood. Supplied
+        # kwargs are dropped and the drop is journaled, never
+        # silent.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(_action(
+            "drain_flood", kwargs={"cluster_id": 1},
+            reason="drain the flood")), journal=journal)
+        self.assertEqual(len(attempt.decisions), 1)
+        self.assertEqual(attempt.decisions[0].kwargs, {})
+        notes = journal.kinds("model_validation")
+        self.assertEqual(len(notes), 1)
+        self.assertIn("ignores model kwargs", notes[0]["detail"])
+
+    def test_drain_flood_survives_alongside_rejected_task(self):
+        # The S2 shape: one drain proposal plus a task proposal
+        # — the drain validates and the task rejects, so the tick
+        # runs the drain instead of falling back to rule.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(
+            _action("drain_flood", kwargs={}, reason="drain it"),
+            _action("task:brew", kwargs={}, priority=1,
+                    domain="needs", goal_key="t")),
+            journal=journal)
+        self.assertEqual(
+            [d.action for d in attempt.decisions], ["drain_flood"])
+        self.assertEqual(
+            len(journal.kinds("model_action_rejected")), 1)
+
     def test_unknown_kwarg_rejected(self):
         journal = FakeJournal()
         attempt, _j, _t = self._decide(_reply(_action(
@@ -1712,6 +1771,125 @@ class TestPlannerHook(unittest.TestCase):
             self.assertEqual(rows[0]["decider"], "rule")
             self.assertEqual(rows[0]["fallback_reason"],
                              "decider_error")
+            journal.close()
+
+
+    def _drain_attempt(self):
+        return ModelAttempt(
+            decisions=[Decision(
+                2, "threat", "drain the flood", "water in the fort",
+                "drain_flood", {}, "flood:drain")],
+            decider="llm:deepseek-v4-flash", fallback_reason=None)
+
+    def _drain_runner(self, calls, result):
+        def runner(name, **kw):
+            calls.append(name)
+            return result
+        return runner
+
+    def test_drain_flood_tick_runs_task_runner(self):
+        # The live loop's drain: the tick routes the decision to
+        # the daemon's task runner and journals the outcome like
+        # any act() result — executed, llm credit, the task's
+        # own water-drop numbers in the record.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = self._journal(tmp)
+            calls = []
+            runner = self._drain_runner(calls, {
+                "ok": True, "action": "task:drain_flood",
+                "reason": ("drain_flood: tunnel dug (3 boxes, "
+                           "9 path tiles) and the flooded area "
+                           "dropped 9 -> 2 water tiles"),
+                "detail": ("drain_flood: tunnel dug (3 boxes, "
+                           "9 path tiles) and the flooded area "
+                           "dropped 9 -> 2 water tiles"),
+                "evidence": {"boxes": [], "water_before": 9,
+                             "water_after": 2, "sump": False},
+                "took_ms": 123})
+            planner = Planner(
+                client=object(), journal=journal,
+                model_decider=_FakeDecider(self._drain_attempt()),
+                task_runner=runner)
+            records = planner.tick(self._state(),
+                                   snapshot_text=SNAPSHOT)
+            self.assertEqual(calls, ["drain_flood"])
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["status"], "executed")
+            self.assertTrue(records[0]["ok"])
+            self.assertIn("9 -> 2", records[0]["result"])
+            rows = journal.recent_decisions(limit=10)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["decider"],
+                             "llm:deepseek-v4-flash")
+            self.assertIsNone(rows[0]["fallback_reason"])
+            journal.close()
+
+    def test_drain_flood_tick_refusal_fails_loud(self):
+        # A refused drain — no executable drain step in the
+        # plan — fails the tick's decision with the reason +
+        # fix, never silently and never dug.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = self._journal(tmp)
+            runner = self._drain_runner([], {
+                "ok": False, "action": "task:drain_flood",
+                "reason": ("the current flood has no executable "
+                           "drain step"),
+                "detail": ("the current flood has no executable "
+                           "drain step"),
+                "fix": ("Fix: see the Flood section's decisions "
+                        "owed — the drain was refused and needs "
+                        "a decision, not a dig."),
+                "evidence": None, "took_ms": 5})
+            planner = Planner(
+                client=object(), journal=journal,
+                model_decider=_FakeDecider(self._drain_attempt()),
+                task_runner=runner)
+            records = planner.tick(self._state(),
+                                   snapshot_text=SNAPSHOT)
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["status"], "failed")
+            self.assertFalse(records[0]["ok"])
+            self.assertIn("no executable drain step",
+                          records[0]["result"])
+            self.assertIn("decisions owed", records[0]["result"])
+            journal.close()
+
+    def test_drain_flood_tick_without_runner_fails_loud(self):
+        # No task runner (a standalone Planner): the decision
+        # fails with the cause named, never a dead tick and
+        # never a silent pass.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = self._journal(tmp)
+            planner = Planner(
+                client=object(), journal=journal,
+                model_decider=_FakeDecider(self._drain_attempt()))
+            records = planner.tick(self._state(),
+                                   snapshot_text=SNAPSHOT)
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["status"], "failed")
+            self.assertFalse(records[0]["ok"])
+            self.assertIn("no task runner", records[0]["result"])
+            journal.close()
+
+    def test_drain_flood_runner_raising_fails_loud(self):
+        # A runner that raises is a failed action with the cause
+        # named — the tick survives to journal it.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = self._journal(tmp)
+
+            def boom(name, **kw):
+                raise RuntimeError("boom")
+
+            planner = Planner(
+                client=object(), journal=journal,
+                model_decider=_FakeDecider(self._drain_attempt()),
+                task_runner=boom)
+            records = planner.tick(self._state(),
+                                   snapshot_text=SNAPSHOT)
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["status"], "failed")
+            self.assertFalse(records[0]["ok"])
+            self.assertIn("raised: boom", records[0]["result"])
             journal.close()
 
 

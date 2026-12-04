@@ -813,7 +813,8 @@ def _box_has_standable_neighbour(
 
 
 def verify_dig(client: DFHackClient, box: tuple[int, ...],
-               mode: str) -> dict[str, Any]:
+               mode: str, accept_water: bool = False
+               ) -> dict[str, Any]:
     """Verify a dig completed: the designation must be gone AND
     every tile in the box must read the mode's expected post-dig
     class (see EXPECTED_DIG_CLASS). A designation still set, or a
@@ -823,9 +824,23 @@ def verify_dig(client: DFHackClient, box: tuple[int, ...],
     "terrain_ok", "reason"}. Raises ValueError on an unknown mode:
     a mode with no expected class must fail loudly, never silently
     pass (mode 'clear' never reaches here — it has no job type and
-    dig_to_completion rejects it first)."""
+    dig_to_completion rejects it first).
+
+    ``accept_water`` (default False) additionally accepts a tile
+    reading "water" as dug. Only a caller whose expected outcome
+    IS water over the dug floor passes it: the flood drain's
+    tunnel fills as it is dug, so a dug tile reading "water" is
+    the drain working, not a breach (proven live on the scratch
+    fort: the 81-tile tunnel read FLOOR by shape with water over
+    it, and the strict check timed out at 120 s on a fully dug
+    tunnel). Every other dig keeps the strict rule — a dug tile
+    that hit water is a flood, not a completed dig. Magma is
+    never accepted: water only, never magma.
+    """
     x0, y0, z0, x1, y1, z1 = box
     expected = EXPECTED_DIG_CLASS.get(mode)
+    if accept_water and expected is not None:
+        expected = expected | {"water"}
     if expected is None:
         raise ValueError(
             f"verify_dig: unknown dig mode {mode!r} "

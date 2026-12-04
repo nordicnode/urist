@@ -1400,7 +1400,8 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                       entrance: Optional[Any] = None,
                       allow_new_entrance: bool = False,
                       allow_cavern: bool = False,
-                      buildings: Optional[Any] = None) -> ActionResult:
+                      buildings: Optional[Any] = None,
+                      accept_water: bool = False) -> ActionResult:
     """The end-to-end dig loop (the digging gap): check the site,
     designate, wait for a Dig job to spawn, wait for the dig to
     complete (designation gone AND terrain changed).
@@ -1425,7 +1426,12 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
     duplicate CarveDownwardStaircase jobs at one tile, one per timed
     out tick). Completion is verified by digging.verify_dig, not by
     the job disappearing (Dig jobs can linger in the list after the
-    terrain changes). Between spawn and completion runs the claim
+    terrain changes). ``accept_water`` (default False) is passed
+    through to that check: only the flood drain's tunnel passes
+    it, because a drain tunnel fills with water as it is dug and
+    a dug tile reading "water" is the drain working, not a breach.
+    Every other dig keeps the strict rule. Between spawn and
+    completion runs the claim
     watch (2026-12-02, Udibendok): a posted job no miner claims
     within ``claim_timeout`` is unclaimable, not slow — the live
     case is a fort whose only working miner holds no pick — so the
@@ -1575,7 +1581,7 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                         and not isinstance(v, bool) for v in pos):
             tile_box = (pos[0], pos[1], pos[2],
                         pos[0], pos[1], pos[2])
-            tv = digging.verify_dig(client, tile_box, mode)
+            tv = digging.verify_dig(client, tile_box, mode, accept_water=accept_water)
             if tv["designations_left"] == 0 and not tv["complete"]:
                 return {"cancelled": tv}
             if tv["complete"]:
@@ -1585,11 +1591,11 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                 # the claim is proven and the completion wait below
                 # is the backstop — return the job so the watch
                 # succeeds instead of timing out on a dead id.
-                v = digging.verify_dig(client, box, mode)
+                v = digging.verify_dig(client, box, mode, accept_water=accept_water)
                 if v["complete"]:
                     return {"completed": v}
                 return job
-        v = digging.verify_dig(client, box, mode)
+        v = digging.verify_dig(client, box, mode, accept_water=accept_water)
         if v["complete"]:
             return {"completed": v}
         if v["designations_left"] == 0:
@@ -1626,7 +1632,7 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
         # must not claim "picks in play: 0" when the probe errored.
         census = _pick_census(client, timeout)
         census_txt = _census_text(census)
-        cur = digging.verify_dig(client, box, mode)
+        cur = digging.verify_dig(client, box, mode, accept_water=accept_water)
         # Which reason the failure carries depends on the census:
         # "no miner holds a pick" is only true when no citizen
         # holds one. When a citizen DOES hold a pick, the job is
@@ -1667,13 +1673,13 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                     "verify": done})
     # 5. Wait for completion (designation gone + terrain changed).
     def _done() -> Any:
-        v = digging.verify_dig(client, box, mode)
+        v = digging.verify_dig(client, box, mode, accept_water=accept_water)
         return v if v["complete"] else None
 
     done = _wait_for_paused(client, _done, complete_timeout)
     took_ms = round((time.monotonic() - started) * 1000)
     if not done:
-        cur = digging.verify_dig(client, box, mode)
+        cur = digging.verify_dig(client, box, mode, accept_water=accept_water)
         return ActionResult(
             ok=False, action="dig_to_completion",
             before={"dig_total": _dig_before},

@@ -2613,6 +2613,10 @@ _CHECKS: dict[str, Any] = {
     "task:farm": _check_task_farm,
     "task:stock_drink": _check_task_stock_drink,
     "task:drain_flood": _check_task_drain_flood,
+    # The live-loop action name for the same drain: the
+    # planner routes drain_flood to the task, so its
+    # postcondition is the task's water-drop check.
+    "drain_flood": _check_task_drain_flood,
     "task:weave_cloth": _check_task_weave_cloth,
     "task:make_shoes": _make_garment_check(118, "SHOES",
                                           "make-shoes"),

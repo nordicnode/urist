@@ -825,16 +825,14 @@ def catalog() -> dict[str, Any]:
             "corrective action + what it needs. A composed task "
             "is called the same way, with the action name "
             "'task:<name>' and no parameters: the harness runs "
-            "the whole chain (find the workshop, queue the job, "
-            "wait for it) and reports the outcome."),
+            "the whole chain and reports the outcome."),
         "note": (
             "This catalog is built from the harness code itself "
             "(parameter names, types and defaults are the real "
             "ones). If a parameter's legal values are listed in "
             "'constraints', use exactly those. Prefer a composed "
             "task over the raw action when one exists for the "
-            "goal: 'task:brew' does the whole brew (find the "
-            "still, queue the job, wait) where 'queue_job brew' "
+            "goal: 'task:brew' does the whole brew where 'queue_job brew' "
             "only queues it."),
     }
 

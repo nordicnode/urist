@@ -550,7 +550,8 @@ class TestVerifyDig(unittest.TestCase):
     def setUp(self):
         self.client = mock.Mock()
 
-    def _verify(self, dig_total, col, mode="down-stair"):
+    def _verify(self, dig_total, col, mode="down-stair",
+                accept_water=False):
         def _helper(client, name, params, timeout=30.0):
             if name == "probe_dig.lua":
                 return {"ok": True, "dig_total": dig_total}
@@ -561,7 +562,8 @@ class TestVerifyDig(unittest.TestCase):
                 mock.patch.object(digging.column_mod, "read_column",
                                   return_value=col):
             return digging.verify_dig(
-                self.client, (97, 97, 175, 97, 97, 175), mode)
+                self.client, (97, 97, 175, 97, 97, 175), mode,
+                accept_water=accept_water)
 
     def test_complete_when_designation_gone_and_terrain_changed(self):
         # The floor at z175 is now a stair (not a solid floor).
@@ -643,6 +645,28 @@ class TestVerifyDig(unittest.TestCase):
         out = self._verify(0, col, mode="dig")
         self.assertFalse(out["complete"])
         self.assertIn("still water", out["reason"])
+
+    def test_dig_mode_water_is_dug_when_accepted(self):
+        # The drain tunnel fills as it is dug: a dug tile reading
+        # "water" is the drain working, not a breach (live
+        # 2026-12-04: the strict check timed out at 120 s on a
+        # fully dug 81-tile tunnel). Only a caller that passes
+        # accept_water gets this — the default stays strict (see
+        # test_water_is_not_dug).
+        col = _col(97, 97, [
+            {"z0": 175, "z1": 175, "class": "water"},
+            {"z0": 0, "z1": 174, "class": "stone"},
+        ])
+        out = self._verify(0, col, mode="dig", accept_water=True)
+        self.assertTrue(out["complete"], out["reason"])
+        # Magma is never accepted: water only, never magma.
+        col = _col(97, 97, [
+            {"z0": 175, "z1": 175, "class": "magma"},
+            {"z0": 0, "z1": 174, "class": "stone"},
+        ])
+        out = self._verify(0, col, mode="dig", accept_water=True)
+        self.assertFalse(out["complete"])
+        self.assertIn("still magma", out["reason"])
 
     def test_unknown_mode_raises(self):
         # A mode with no expected class must fail loudly, never

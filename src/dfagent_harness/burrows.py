@@ -1271,7 +1271,8 @@ def burrow_snapshot_lines(state: Any) -> list[str]:
     (capped at 3, then "and N more"), plus one line for the
     civilian alert: "none (Inactive)" when the index is 0 or
     the entry is named Inactive, otherwise RAISED with the
-    burrow names it covers. Never more than 4 lines.
+    burrow names it covers. Never more than 5 lines (3 burrow
+    lines + "and N more" + alert).
     """
     state = _require_dict(state, "state")
     parsed = state.get("burrows")

@@ -55,13 +55,13 @@ Honest limits of this module (the observe state is the bound):
   detail (body part, type, bleeding) is named in
   INTEGRATION-R2-11.md as the follow-up that would make triage
   exact.
-* The buildings section carries no zone-kind field (buildings.lua
-  emits the building type only), so from the buildings list alone
-  this module cannot tell a hospital zone from a meeting-area zone.
-  ``assess_hospital`` reports hospital presence as ``None``
-  (unknown, never a false negative) unless the caller passes a
-  ``zones`` list with kinds — the shape the buildings.lua
-  extension in INTEGRATION-R2-11.md will emit.
+* The buildings section carries the zone kind since R2-11's
+  buildings.lua extension (``zone_kind`` on Civzone entries), and
+  :func:`hospital_summary` derives the zones list from the
+  buildings list when the caller passes none. ``assess_hospital``
+  still takes an explicit ``zones`` list; without any zones list
+  or zone-kind field it reports hospital presence as ``None``
+  (unknown, never a false negative).
 * The stocks section does not break powder down by material, so
   plaster-powder stock is ``None`` (unknown) unless the caller
   passes ``plaster_powder_units`` explicitly. Water is map state,
@@ -794,13 +794,55 @@ def hospital_summary(state: Any) -> dict[str, Any]:
     units = state.get("units") or {}
     if not isinstance(units, dict):
         raise ValueError("state['units'] must be a dict")
+    buildings = state.get("buildings") or {}
+    if not isinstance(buildings, dict):
+        raise ValueError("state['buildings'] must be a dict")
+    stocks = state.get("stocks") or {}
+    if not isinstance(stocks, dict):
+        raise ValueError("state['stocks'] must be a dict")
     citizens = units.get("citizens") or []
     triage = triage_all(citizens)
     staff = staffing(citizens)
-    hospital = assess_hospital(state.get("buildings") or {},
-                               state.get("zones"),
+    # Zones: the caller may pass an explicit ``zones`` list, but
+    # the usual path is the buildings list — buildings.lua emits
+    # ``zone_kind`` on Civzone entries (R2-11), so the zones are
+    # derived here when no explicit list is given. A Civzone
+    # without a readable kind is skipped, never guessed — and it
+    # keeps presence unknown: a kind-less zone could BE the
+    # hospital, so a derived list with no hospital in it is a
+    # false negative while any kind is unreadable. The
+    # derivation runs only on a non-empty buildings list: an
+    # empty or missing list is a failed collect, and deriving
+    # ``[]`` from it would read unknown as "no hospital".
+    zones = state.get("zones")
+    zone_kind_unknown = False
+    if zones is None:
+        buildings_list = buildings.get("list") or []
+        if isinstance(buildings_list, list) and buildings_list:
+            zones = []
+            for e in buildings_list:
+                if not isinstance(e, dict):
+                    continue
+                if e.get("type") != "Civzone":
+                    continue
+                kind = e.get("zone_kind")
+                if not isinstance(kind, str):
+                    zone_kind_unknown = True
+                    continue
+                zone = {"id": e.get("id"), "kind": kind}
+                for key in ("x1", "y1", "z", "x2", "y2"):
+                    value = e.get(key)
+                    if isinstance(value, int) and not isinstance(
+                            value, bool):
+                        zone[key] = value
+                zones.append(zone)
+    hospital = assess_hospital(buildings,
+                               zones,
                                patients=triage["total"])
-    supplies = supply_status(state.get("stocks") or {},
+    if zone_kind_unknown and not hospital["hospital_zones"]:
+        hospital["hospital_present"] = None
+        hospital["ready"] = False
+    supplies = supply_status(stocks,
                              state.get("items"),
                              patients=triage["total"],
                              serious=triage["counts"]["serious"],

@@ -424,6 +424,66 @@ def test_hospital_summary_missing_sections_is_not_zero_patients():
     assert out["supplies"]["supplies"]["thread"]["have"] is None
 
 
+# ------------------------------------------- zone_kind derivation (R2-11 wiring)
+#
+# buildings.lua emits zone_kind on Civzone entries; hospital_summary
+# derives the zones list from the buildings list when the caller
+# passes none. A kind-less Civzone keeps presence unknown (it could
+# BE the hospital); a buildings list with no Civzone at all reads
+# absent; an empty/missing buildings list stays unknown.
+
+def _state_with_buildings(entries):
+    return {
+        "units": {"citizens": [_citizen(1, "Fine")]},
+        "buildings": {"list": entries, "summary": []},
+        "stocks": {},
+        "items": {},
+    }
+
+
+def test_hospital_summary_zone_kind_hospital_is_present():
+    entry = _building(1, "Civzone")
+    entry["zone_kind"] = "hospital"
+    out = hospital_summary(_state_with_buildings(
+        [entry, _building(2, "Bed")]))
+    assert out["hospital"]["hospital_present"] is True
+    assert out["hospital"]["scope"] == "hospital zone"
+    assert "Hospital: present" in out["brief"]
+
+
+def test_hospital_summary_zone_kind_other_is_absent():
+    entry = _building(1, "Civzone")
+    entry["zone_kind"] = "meeting_area"
+    out = hospital_summary(_state_with_buildings(
+        [entry, _building(2, "Bed")]))
+    assert out["hospital"]["hospital_present"] is False
+    assert "Hospital: absent" in out["brief"]
+
+
+def test_hospital_summary_kindless_civzone_stays_unknown():
+    out = hospital_summary(_state_with_buildings(
+        [_building(1, "Civzone"), _building(2, "Bed")]))
+    assert out["hospital"]["hospital_present"] is None
+    assert "Hospital: unknown" in out["brief"]
+
+
+def test_hospital_summary_no_civzone_is_absent():
+    out = hospital_summary(_state_with_buildings(
+        [_building(2, "Bed")]))
+    assert out["hospital"]["hospital_present"] is False
+
+
+def test_hospital_summary_explicit_zones_win_over_buildings():
+    entry = _building(1, "Civzone")
+    entry["zone_kind"] = "meeting_area"
+    state = _state_with_buildings([entry, _building(2, "Bed")])
+    state["zones"] = [{"id": 9, "kind": "hospital",
+                       "x1": 50, "y1": 50, "z": 100,
+                       "x2": 54, "y2": 54}]
+    out = hospital_summary(state)
+    assert out["hospital"]["hospital_present"] is True
+
+
 # ------------------------------------------------------- malformed input
 
 @pytest.mark.parametrize("bad", [None, 42, "x", 3.5])
@@ -447,6 +507,31 @@ def test_malformed_top_level_inputs(bad):
     if bad is not None:
         with pytest.raises(ValueError):
             supply_status(bad)
+
+
+def test_malformed_summary_sections_raise_like_units():
+    # A non-dict buildings/stocks section is a malformed collect,
+    # not an empty one: raise ValueError like the units check,
+    # never read it as "no hospital" / "no supplies".
+    base = {"units": {"citizens": []}, "buildings": {"list": []},
+            "stocks": {}, "items": []}
+    for section in ("buildings", "stocks"):
+        bad = dict(base)
+        bad[section] = "not-a-dict"
+        with pytest.raises(ValueError):
+            hospital_summary(bad)
+
+
+def test_malformed_buildings_list_raises():
+    # A non-list buildings list is a malformed collect:
+    # assess_hospital raises ValueError for it (its own
+    # contract), so hospital_summary raises too — never a
+    # silent "no hospital" false negative.
+    with pytest.raises(ValueError):
+        hospital_summary({
+            "units": {"citizens": []},
+            "buildings": {"list": "not-a-list"},
+            "stocks": {}, "items": []})
 
 
 def test_supply_status_tolerates_missing_section():

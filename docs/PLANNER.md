@@ -215,8 +215,43 @@ that could unblock it.
 ### Needs: distress
 - A citizen past a distress line (starving / dehydrated / exhausted /
   wounded / stressed) logs a priority-1 `needs:distress` decision
-  naming the dwarf and the kinds. There is no hospital yet, so the
-  decision is a log + a pointer to drink/food (the usual cause).
+  naming the dwarf and the kinds. The decision is a log + a pointer
+  to drink/food (the usual cause). A wounded dwarf ALSO fires the
+  hospital rule below, so the distress log no longer claims there
+  is no hospital.
+
+### Needs: hospital (R2-11; rule 2e)
+- The daemon calls `hospital.hospital_summary(state)` once per
+  planner tick (triage, staffing, hospital presence, supplies) and
+  threads the one next step (`survival.hospital_next_step`) into
+  `decide()` as `hospital_step`, with a verified zone site
+  (`hospital_zone_site` — from the placement cache, falling back
+  to an underground search one level below the surface, where a
+  hospital belongs; a built-up fort has no free surface 5x5, and
+  the search falls back to 3x3 when no 5x5 fits the dug rooms) when
+  the step needs one. Order: hospital zone first (no zone, no treatment),
+  then staffing gaps (no diagnostician, no treatment), then
+  supplies. The zone step builds via `create_zone`
+  (`zone_type` "hospital", 5x5 on a verified surface site, or 3x3
+  from the underground search when no 5x5 fits); the staffing
+  step enables the missing labor (`labor_toggle`, `on: True`) on
+  the best-skilled dwarf the summary names, resolved to a unit id
+  by the daemon; the supplies step is a log naming the shortfall.
+  A surgery proposal is never auto-queued: `propose_treatment`
+  marks it `requires_model_decision`, so it surfaces to the model
+  instead. The step is validated in `decide()`, never trusted: a
+  zone step without a verified site and a labor step without a
+  resolved dwarf degrade to a held log (`:held` goal key), never a
+  blind build or a toggle on nobody. The hospital brief is
+  journaled (kind `hospital`) only when it changes.
+- Known bounds (see `INTEGRATION-R2-11.md`): triage severity is a
+  heuristic over wound count and parts (the observe state carries
+  no wound type / bleeding flag); plaster-powder stock, water on
+  hand, and crutch need stay `None` (unknown, never zero); the
+  zone site is a verified surface 5x5 or an underground 5x5/3x3
+  one level below the surface — furniture inside the hospital
+  (beds/tables/traction bench/chests) is NOT auto-built, and an
+  indoor site near the beds is a follow-up.
 
 ### Needs: stress relief (LP-26; VG-55 construction labor; LP-26 stress fix)
 - When a citizen's CraftObject or EatGoodMeal need is deeply unmet

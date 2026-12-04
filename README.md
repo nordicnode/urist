@@ -17,8 +17,8 @@ Pinned to **Dwarf Fortress 0.47.05** with **DFHack 0.47.05-r8**.
 
 - **Observe** — the full fort as JSON and readable text: dwarves, stocks,
   buildings, jobs, reports, map, designations.
-- **Act** — dig, chop, gather, build, manager orders, labors. Every action
-  is checked before and after it runs.
+- **Act** — dig, chop, gather, build, manager orders, labors, drain a
+  flood. Every action is checked before and after it runs.
 - **Events** — a watcher inside the game fires on deaths, job completions,
   reports, invasions, and arrivals, and streams them to the AI.
 - **Plan** — a daemon drives the loop tick after tick, and every decision

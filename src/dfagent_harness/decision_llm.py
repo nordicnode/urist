@@ -291,17 +291,20 @@ def parse_model_reply(text: str) -> tuple[str, list[dict]]:
 # ----------------------------------------------------------------------
 
 #: The compact catalog must always fit whole: the measured compact
-#: size is 40,795 chars at 30 actions / 20 tasks (2026-12-04 —
+#: size is 40,631 chars at 30 actions / 22 tasks (2026-12-04 —
 #: R2-19 added 7 clothing tasks + 3 milling-furniture tasks,
-#: R2-14 added drain_flood), so 41000 leaves only ~205 chars
-#: of headroom — the NEXT catalog addition likely breaches the
-#: cap and forces a re-measure. The live catalog (no tasks, no
-#: query routes) measures 35,038. The live decider refuses to
-#: play on a truncated catalog — see ModelDecider.decide — and
-#: the offline completeness test pins the measurement, so a
-#: catalog that outgrows the cap fails loudly instead of
-#: silently dropping queue_job / set_farm_crop again
-#: (info-delivery review L3).
+#: R2-14 added drain_flood; R2-20 added make_charcoal + make_ash
+#: and trimmed the catalog prose + task notes to 40,439; this
+#: track added the dig_to_completion accept_water parameter and
+#: the drain_flood snapshot wording, landing at 40,631), so
+#: 41000 leaves ~369 chars of headroom — the NEXT catalog
+#: addition likely breaches the cap and forces a re-measure.
+#: The live catalog (no tasks, no query routes) measures
+#: 35,361. The live decider refuses to play on a truncated
+#: catalog — see ModelDecider.decide — and the offline
+#: completeness test pins the measurement, so a catalog that
+#: outgrows the cap fails loudly instead of silently dropping
+#: queue_job / set_farm_crop again (info-delivery review L3).
 CATALOG_MAX_CHARS = 41000
 
 
@@ -450,6 +453,12 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     # switch — the live equivalent of locking a door.
     "create_burrow": ("threat", 3),
     "set_civilian_alert": ("threat", 2),
+    # R2-14: the flood drain is the emergency response to
+    # water in the fort — a threat at the door's priority.
+    # It is not an act() name (the planner routes it to the
+    # daemon's drain task), but it still needs a row: the
+    # validator derives priority/domain from this table.
+    "drain_flood": ("threat", 2),
 }
 
 #: queue_job jobs that are survival (drink/food) rather than
@@ -1422,7 +1431,28 @@ class ModelDecider:
             name = raw["action"]
             kwargs = dict(raw.get("kwargs") or {})
             reason = raw.get("reason", "") or ""
-            if name not in ACTIONS:
+            if name == "drain_flood":
+                # The flood drain IS runnable in the live loop:
+                # the planner routes it to the daemon's drain
+                # task (the cached detection + planned channel).
+                # It is not an act() name, so it skips the
+                # ACTIONS check — and it takes no model
+                # coordinates: any model-supplied kwargs are
+                # dropped, never trusted (the drain runs on the
+                # daemon's detected flood, and a refused drain
+                # fails loud with the plan's reason). The rest
+                # of the validation below still applies
+                # (priority/domain derive from its
+                # ACTION_DEFAULTS row).
+                if kwargs:
+                    self._note(
+                        f"drain_flood ignores model kwargs "
+                        f"{kwargs!r} — the drain runs on the "
+                        f"daemon's detected flood, never on "
+                        f"model coordinates",
+                        tick)
+                    kwargs = {}
+            elif name not in ACTIONS:
                 if name == "query":
                     why = ("query actions are not available in "
                            "live play")
@@ -1488,8 +1518,11 @@ class ModelDecider:
             # and kill the tick, so it rejects the action here.
             # act() itself pops state/placement/from_pos/
             # entrance/buildings before calling the function,
-            # so those are legal keys too.
-            params = inspect.signature(ACTIONS[name]).parameters
+            # so those are legal keys too. drain_flood has no
+            # act() signature — its kwargs were already dropped
+            # to {} above — so there is nothing to check.
+            params = ({} if name == "drain_flood" else
+                      inspect.signature(ACTIONS[name]).parameters)
             legal = {p for p in params if p != "client"} | {
                 "state", "placement", "from_pos", "entrance",
                 "buildings"}

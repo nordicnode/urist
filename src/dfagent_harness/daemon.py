@@ -2160,7 +2160,12 @@ class Daemon:
             # LLM live play (step 2): the model decider, only
             # when the flag says llm — with the flag on rule the
             # Planner is exactly the rule engine it was before.
-            model_decider=self._model_decider())
+            model_decider=self._model_decider(),
+            # The flood drain (R2-14): the planner routes a
+            # drain_flood decision to run_task, so the live loop
+            # can run the drain it proposes instead of answering
+            # "unknown action".
+            task_runner=self.run_task)
         self.poller.start()
         self.bus.publish(make_event(
             "daemon_started", "info",
@@ -9165,33 +9170,43 @@ class Daemon:
         open water, and a Default dig cannot dig a FLOOR tile
         anyway).
 
-        The tunnel needs dry access at its own level (the
+        The tunnel needs access at its own level (the
         reachability check demands an open neighbour tile a
-        dwarf can stand on, and a flooded room floor does not
-        count — proven live: the naive 82-tile tunnel was
-        refused for exactly that). So the composition digs a
-        stair first, at the dry path tile nearest the outlet
-        whose tile above is FLOOR. The mode follows the tile
-        below the stair: open space below takes a DownStair
-        (it carves just the roof and opens into the space —
-        an UpDownStair there is purged by the game, proven
-        live 2026-12-04: jobs 1681/1691 at (2,82,50) vanished
-        unclaimed in ~10 s, while the DownStair job 1694 at
-        the same tile was claimed in 15 s); solid rock below
-        takes an UpDownStair (it carves both levels — job 1697
-        over solid rock survived 120 s unclaimed). A lone
-        down-stair over SOLID below is a stair to nowhere
-        (proven live 2026-12-04, the (1,82) down-stair left
-        (1,82,49) WALL), so the mode must match the below
-        tile. The tunnel boxes are dug nearest the stair
-        first, flood-adjacent last: each box is dug from dry
-        open ground, and the flood-adjacent box is dug last,
-        so the water enters only at the end. (Pure
-        outlet-first ordering fails: the outlet boxes have no
-        open neighbour until the stair-adjacent box is dug.)
-        Map-edge tiles are never stair sites: a down-stair
-        designated at x=0 never spawned a job (proven live
-        2026-12-04).
+        dwarf can stand on). The check's column model does not
+        count a flooded room floor, but the shape fallback in
+        digging does — a shallow-flooded floor (depth below
+        DROWNING_DEPTH 4) is standable, so miners can stand in
+        the flooded room and dig from the flood end. The
+        composition still digs a stair first when a diggable
+        site exists near the outlet, at the dry path tile
+        nearest the outlet: it gives dry access, and the tunnel
+        boxes are then dug nearest the stair first,
+        flood-adjacent last, so the water enters only at the
+        end. (Pure outlet-first ordering fails: the outlet
+        boxes have no open neighbour until the stair-adjacent
+        box is dug.) The MODE follows the tile ABOVE the stair
+        (the designated tile): FLOOR above + open space below
+        takes a DownStair (it carves just the roof and opens
+        into the space — an UpDownStair there is purged by the
+        game, proven live 2026-12-04: jobs 1681/1691 at
+        (2,82,50) vanished unclaimed in ~10 s, while the
+        DownStair job 1694 at the same tile was claimed in
+        15 s); WALL above takes an UpDownStair (it carves the
+        rock above — job 1697 over solid rock survived 120 s
+        unclaimed). FLOOR above + solid rock below has no
+        diggable mode — an UpDownStair designated on open floor
+        is removed by the game and never dug (proven live on
+        the scratch fort: job 2588 at (1,85,50) was cancelled,
+        and a second designation at (40,85,50) drew no job in
+        60 s), and a lone down-stair over SOLID below is a
+        stair to nowhere (proven live 2026-12-04, the (1,82)
+        down-stair left (1,82,49) WALL). When no diggable stair
+        site exists, the tunnel is dug without a stair if it is
+        reachable at its own level (flood-end first, each box
+        dug from the open ground of the last), and the drain
+        refuses when it is not. Map-edge tiles are never stair
+        sites: a down-stair designated at x=0 never spawned a
+        job (proven live 2026-12-04).
         The flood's max depth is 2, below DROWNING_DEPTH 4,
         so the wading at the end is safe.
         A refused drain, a failed dig, or a re-scan that does
@@ -9317,7 +9332,8 @@ class Daemon:
         # a refused or stuck dig only burns the tick. Three
         # attempts, each with a 2-minute claim window.
         def _dig_retry(box: tuple[int, ...], mode: str,
-                       allow_new_entrance: bool = False
+                       allow_new_entrance: bool = False,
+                       accept_water: bool = False
                        ) -> Any:
             # Exceptions propagate to the call sites' handlers
             # (they name the failure); only the claim failure
@@ -9330,7 +9346,8 @@ class Daemon:
                     claim_timeout=120.0,
                     surface_z=surface_z,
                     buildings=buildings,
-                    allow_new_entrance=allow_new_entrance)
+                    allow_new_entrance=allow_new_entrance,
+                    accept_water=accept_water)
                 last = res
                 if res.ok:
                     return res
@@ -9345,21 +9362,27 @@ class Daemon:
         # room floor — which the reachability check's column
         # model does not count (the shape fallback in digging
         # does). So dig a stair first, at the dry path tile
-        # nearest the outlet whose tile above is FLOOR. The
-        # MODE depends on the tile below the stair: when the
-        # space below is already open (the path tile reads
-        # FLOOR/RAMP/stair), a DownStair carves just the roof
-        # tile and opens into it — an UpDownStair there is
-        # purged by the game (proven live 2026-12-04: jobs
-        # 1681/1691 at (2,82,50) vanished unclaimed in ~10 s,
-        # while the DownStair job 1694 at the same tile was
-        # claimed in 15 s). When the tile below is solid rock,
-        # the stair must carve both levels, so it is an
-        # UpDownStair (proven live: job 1697 over solid rock
-        # survived 120 s unclaimed). (A lone down-stair over
-        # SOLID below is a stair to nowhere — proven live
-        # 2026-12-04, the (1,82) down-stair left (1,82,49)
-        # WALL — so the mode must match the below tile.)
+        # nearest the outlet with a diggable site — unless the
+        # tunnel is already reachable at its own level (the
+        # shape fallback counts the flooded room floor), in
+        # which case no stair is dug and the tunnel is dug from
+        # the flood end. The MODE follows the tile ABOVE the
+        # stair (the designated tile): FLOOR above + open space
+        # below takes a DownStair, which carves just the roof
+        # tile and opens into it (proven live: the DownStair
+        # job 1694 at (2,82,50) was claimed in 15 s, while the
+        # UpDownStair jobs 1681/1691 at the same tile vanished
+        # unclaimed in ~10 s); WALL above takes an UpDownStair,
+        # which carves the rock above (and below) into a stair
+        # (proven live: job 1697 over solid rock survived 120 s
+        # unclaimed). FLOOR above + solid rock below has no
+        # diggable mode — an UpDownStair designated on open
+        # floor is removed by the game and never dug (proven
+        # live on the scratch fort: job 2588 at (1,85,50) was
+        # cancelled, and a second designation at (40,85,50)
+        # drew no job in 60 s), and a DownStair over rock is a
+        # stair to nowhere (proven live 2026-12-04, the (1,82)
+        # down-stair left (1,82,49) WALL).
         # The shapes of every path tile at its own level and
         # one above come from one batch probe: the stair search
         # and the already-open skip set both read it, so no
@@ -9377,7 +9400,9 @@ class Daemon:
         # (proven live 2026-12-04 — designation set, no
         # CarveDownwardStaircase job in 60 s), and the edge is
         # the one place the game will not send a miner to dig.
-        from .digging import _STANDABLE_SHAPES, tile_shapes
+        from .digging import (
+            _box_has_standable_neighbour, _STANDABLE_SHAPES,
+            tile_shapes)
         probe_tiles: list[tuple[int, int, int]] = []
         for p in path:
             if isinstance(p, (list, tuple)) and len(p) == 3:
@@ -9444,25 +9469,55 @@ class Daemon:
             if (tx, ty, tz) in wet:
                 continue
             stair_checked += 1
-            if above_shape == "FLOOR":
+            if above_shape == "FLOOR" \
+                    and at_shape in _STANDABLE_SHAPES:
+                # DownStair: carve the open roof tile down into
+                # the open space below (proven live: job 1694 at
+                # (2,82,50) was claimed in 15 s).
                 stair = (tx, ty, tz)
-                # The mode follows the tile below the stair:
-                # open space below takes a DownStair (carves
-                # just the roof); solid rock below takes an
-                # UpDownStair (carves both levels).
-                if at_shape in _STANDABLE_SHAPES:
-                    stair_mode = "down-stair"
+                stair_mode = "down-stair"
                 break
+            if above_shape == "WALL":
+                # UpDownStair: carve the rock above (and the rock
+                # below) into a stair (proven live: job 1697 over
+                # solid rock survived 120 s unclaimed).
+                stair = (tx, ty, tz)
+                stair_mode = "up-down-stair"
+                break
+            # Above FLOOR + below rock: no diggable stair here.
+            # An UpDownStair designated on open floor is removed
+            # by the game and never dug (proven live on the
+            # scratch fort: job 2588 at (1,85,50) was cancelled,
+            # and a second designation at (40,85,50) drew no job
+            # in 60 s), and a DownStair over rock is a stair to
+            # nowhere (proven live: the (1,82) down-stair left
+            # (1,82,49) WALL). Keep searching.
         if stair is None:
-            return _fail(
-                "no stair site for the drain tunnel: no dry path "
-                "tile near the outlet has a FLOOR tile above it",
-                "Fix: the tunnel cannot be reached from dry "
-                "ground; the drain needs a different outlet or a "
-                "surface route (see the Flood section's decisions "
-                "owed).")
-        sx, sy, sz = stair
-        if not stair_exists:
+            # No diggable stair near the outlet. The tunnel may
+            # still be reachable at its own level — the R2-14
+            # shape fallback counts a shallow-flooded floor as
+            # standable, so miners can stand in the flooded room
+            # and dig from the flood end (proven live on the
+            # scratch fort: the (1,85,49)-(81,85,49) box reads
+            # reachable that way). Only when the tunnel is
+            # unreachable does the drain genuinely need a stair.
+            _boxes = _drain_boxes(path, skip)
+            if not _boxes or not _box_has_standable_neighbour(
+                    self.client, _boxes[0]):
+                return _fail(
+                    "no stair site for the drain tunnel: no dry "
+                    "path tile near the outlet has a diggable "
+                    "stair site, and the tunnel is not reachable "
+                    "at its own level",
+                    "Fix: the tunnel cannot be reached from dry "
+                    "ground or from the flooded room; the drain "
+                    "needs a different outlet or a surface route "
+                    "(see the Flood section's decisions owed).")
+        if stair is not None:
+            sx, sy, sz = stair
+        else:
+            sx = sy = sz = None
+        if stair is not None and not stair_exists:
             try:
                 res = _dig_retry((sx, sy, sz + 1, sx, sy, sz + 1),
                                  stair_mode,
@@ -9482,10 +9537,12 @@ class Daemon:
         boxes = _drain_boxes(path, skip)
         if not boxes:
             return _fail(
-                "drain path is entirely wet — nothing dry to dig",
-                "Fix: the flood covers the whole planned path; "
-                "wait for the water to settle or pick a different "
-                "outlet.")
+                "drain path has no diggable tiles — every path "
+                "tile is already open or wet",
+                "Fix: the planned route is already open ground, "
+                "so there is no tunnel to dig; the water needs a "
+                "downhill route, not a level channel (see the "
+                "Flood section's decisions owed).")
         path_index = {}
         for i, p in enumerate(path):
             if isinstance(p, (list, tuple)) and len(p) == 3:
@@ -9514,8 +9571,13 @@ class Daemon:
                     idx = path_index.get((x, y, z1))
                     if idx is None:
                         continue
+                    # No stair: dig from the flood end
+                    # outward (the flood-adjacent box is reachable
+                    # from the flooded room, and each box dug opens
+                    # the next). With a stair: nearest the stair
+                    # first, flood-adjacent last.
                     dist = (abs(idx - stair_idx)
-                            if stair_idx is not None else -idx)
+                            if stair_idx is not None else idx)
                     if best is None or dist < best:
                         best = dist
             if best is None:
@@ -9547,8 +9609,13 @@ class Daemon:
                 # map-edge outlet (drain_check approved the
                 # outlet); without it the §7.2 gate refuses the
                 # outlet box (proven live 2026-12-04).
+                # accept_water: the tunnel fills as it is dug —
+                # a dug tile reading "water" is the drain working,
+                # not a breach (the strict check timed out at 120 s
+                # on a fully dug 81-tile tunnel, live 2026-12-04).
                 res = _dig_retry(box, "dig",
-                                 allow_new_entrance=True)
+                                 allow_new_entrance=True,
+                                 accept_water=True)
             except Exception as exc:  # noqa: BLE001 - named failure
                 return _fail(
                     f"tunnel dig failed at {list(box)}: {exc}")

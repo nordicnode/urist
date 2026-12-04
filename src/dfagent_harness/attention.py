@@ -1016,7 +1016,7 @@ def build_attention(state: dict[str, Any],
     # flood is P2 like low stocks. The item carries the
     # decisions_owed the response plan names (isolate / rescue /
     # refused drain) so the model sees what it must decide, and
-    # the drain task route when the plan has an executable drain
+    # the drain_flood action when the plan has an executable drain
     # step. The text never uses "drink"/"thirst"/"food"/"hunger":
     # the suggestion scanner below keys on those words, and a
     # flood item must suggest the flood response, never brewing.
@@ -1046,8 +1046,9 @@ def build_attention(state: dict[str, Any],
                 _flood_text += (" Decisions owed: "
                                 + ", ".join(_owed) + ".")
             if _drainable:
-                _flood_text += (" Drain: run the drain_flood task "
-                                "(POST /v1/tasks/drain_flood).")
+                _flood_text += (" Drain: run drain_flood — it digs "
+                                "the drainage tunnel to a safe "
+                                "outlet and verifies the water drops.")
             _clusters = _flood.get("clusters") or []
             _pos = None
             if _clusters and isinstance(_clusters[0], dict):

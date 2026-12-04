@@ -44,7 +44,7 @@ from typing import Any, Callable, Optional
 
 from dfhack_rpc import DFHackClient
 
-from .actions import act
+from .actions import ActionResult, act
 from .clock import absolute_tick_from_state
 from .death_backfill import parse_refuted_death_detail
 from .events import same_fort_save
@@ -4977,10 +4977,19 @@ class Planner:
                  # ModelAttempt — decisions, or None for a rule
                  # fallback. The daemon owns it and passes it in.
                  model_decider: Any = None,
+                 # The flood drain (R2-14): the daemon's composed
+                 # task runner, or None. Appended last like the
+                 # decider. drain_flood is a live-loop action but
+                 # not an act() name — the execute loop routes it
+                 # here, to daemon.run_task, instead of act().
+                 # None (tests, standalone use) means a drain
+                 # decision fails loud, never silently.
+                 task_runner: Any = None,
                  ) -> None:
         self.client = client
         self.journal = journal
         self._model_decider = model_decider
+        self._task_runner = task_runner
         # The decider + fallback reason for the tick in progress
         # (LLM live play, step 2): set by _decide_tick before the
         # execute loop, read by every log_decision below, so the
@@ -5973,10 +5982,27 @@ class Planner:
                     _spend(d)
                 continue
             started = time.monotonic()
-            result = act(self.client, d.action, state=state,
-                         placement=placement, from_pos=from_pos,
-                         blocked=blocked, picked_out=picked_out,
-                         **d.kwargs)
+            if d.action == "drain_flood":
+                # The flood drain is a live-loop action but not
+                # an act() name: it runs the daemon's composed
+                # drain task (the cached detection + planned
+                # channel, re-checked by drain_check, dug by
+                # designate_dig + dig_to_completion, verified by
+                # a re-scan) through the task runner the daemon
+                # passed in. The task's dict becomes an
+                # ActionResult so the shared tail below
+                # (batching, verification, journal, backoff,
+                # loop detector) treats it exactly like an
+                # act() result. A refused drain — no flood, no
+                # executable drain step, no safe path — comes
+                # back ok=False with the reason + fix, never
+                # silent and never dug.
+                result = self._run_drain_flood_action(d)
+            else:
+                result = act(self.client, d.action, state=state,
+                             placement=placement, from_pos=from_pos,
+                             blocked=blocked, picked_out=picked_out,
+                             **d.kwargs)
             took_ms = round((time.monotonic() - started) * 1000)
             # The recorded result carries the fix (layer 4) so the
             # journal shows cause AND fix, and the loop detector can
@@ -6951,6 +6977,54 @@ class Planner:
         except Exception as exc:  # noqa: BLE001 - UI failure is a result
             return False, f"ui action {name} failed: {exc}"
         return False, f"no UI handler for {name}"
+
+    def _run_drain_flood_action(self, d: Decision) -> ActionResult:
+        """One drain_flood decision as an ActionResult.
+
+        Runs the daemon's composed drain task through the task
+        runner (daemon.run_task) and adapts its dict to the
+        ActionResult the execute loop works with — same shape
+        as an act() result, so the shared tail (batching,
+        verification, journal, backoff, loop detector) needs no
+        special case. The runner's ``"action"`` is
+        ``"task:drain_flood"``; the result carries the live
+        action name instead, so the journal row names what the
+        model proposed. A task that raises, or returns a
+        non-dict, is a failed action with the cause named —
+        never a dead tick and never a silent pass.
+        """
+        if self._task_runner is None:
+            return ActionResult(
+                ok=False, action="drain_flood",
+                reason=("drain_flood has no task runner — the "
+                        "daemon must pass one (Planner "
+                        "task_runner)"),
+                fix=("run the drain from the daemon, not from a "
+                     "standalone Planner"),
+                took_ms=0)
+        try:
+            out = self._task_runner("drain_flood")
+        except Exception as exc:  # noqa: BLE001 - named failure
+            return ActionResult(
+                ok=False, action="drain_flood",
+                reason=f"drain_flood task raised: {exc}",
+                took_ms=0)
+        if not isinstance(out, dict):
+            return ActionResult(
+                ok=False, action="drain_flood",
+                reason=("drain_flood task returned a non-dict "
+                        f"result: {type(out).__name__}"),
+                took_ms=0)
+        detail = out.get("evidence")
+        fix = out.get("fix")
+        took = out.get("took_ms")
+        return ActionResult(
+            ok=bool(out.get("ok")),
+            action="drain_flood",
+            reason=str(out.get("reason") or out.get("detail") or ""),
+            detail=detail if isinstance(detail, dict) else {},
+            fix=fix if isinstance(fix, str) else None,
+            took_ms=took if isinstance(took, int) else 0)
 
     # -- status ----------------------------------------------------------
     def status(self) -> dict[str, Any]:

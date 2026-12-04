@@ -226,8 +226,7 @@ BRIEFINGS: dict[str, dict[str, str]] = {
                     "stockpiles under water stop working. Magma in "
                     "the fort is always critical and is sealed off, "
                     "never drained."),
-        "options": ("Drain it with the drain_flood task "
-                    "(POST /v1/tasks/drain_flood) — it channels "
+        "options": ("Drain it with drain_flood — it channels "
                     "the water to a safe outlet and verifies the "
                     "water drops. Closing the floodgate, walling "
                     "off the source, and moving dwarves out of the "

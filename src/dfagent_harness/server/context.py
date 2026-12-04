@@ -133,7 +133,8 @@ class ServerContext:
         if cached_survey is None:
             return
         descs = spatial.area_descriptions(
-            areas["areas"], areas["graph"], cached_survey, FORT_CENTRE)
+            areas["areas"], areas["graph"], cached_survey, FORT_CENTRE,
+            surface_z=areas.get("surface_z"))
         for a in areas["areas"]:
             a["description"] = descs[a["id"]]
     def get_slice(self, x0: int, y0: int, z: int, x1: int, y1: int,

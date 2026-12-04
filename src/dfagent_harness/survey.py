@@ -295,8 +295,11 @@ def build_survey(raw: dict[str, Any],
 
     ``surface_blocks`` is the set of block indices in the surface
     region (from the area derivation); it drives the reachability
-    proxy. ``cavern_top_z`` is the highest z of the big cavern (from
-    the areas); it gives the depth to the first cavern.
+    proxy. On a fort with no surface area it is the fort's main
+    region's blocks (the spatial.surface_area fallback), so
+    fort-region bodies read reachable. ``cavern_top_z`` is the
+    highest z of the big cavern (from the areas); it gives the
+    depth to the first cavern.
     """
     t0 = time.monotonic()
     xb, yb, zc = raw["x_blocks"], raw["y_blocks"], raw["z_count"]

@@ -818,24 +818,19 @@ def catalog() -> dict[str, Any]:
                          for name in sorted(QUERY_ROUTES)],
         "how_to_call": (
             "POST /v1/actions/<name> with a JSON body of the "
-            "parameters (the 'client' parameter is not yours — "
-            "the harness supplies it). Every action returns "
+            "parameters (the 'client' parameter is not yours). "
+            "Every action returns "
             "{ok, reason, error_kind, fix, before, after, "
-            "took_ms}. A failed action carries 'fix': the "
-            "corrective action + what it needs. A composed task "
-            "is called the same way, with the action name "
-            "'task:<name>' and no parameters: the harness runs "
-            "the whole chain (find the workshop, queue the job, "
-            "wait for it) and reports the outcome."),
+            "took_ms}. A failed action carries 'fix'. A composed "
+            "task is called the same way as 'task:<name>' with no "
+            "parameters."),
         "note": (
-            "This catalog is built from the harness code itself "
-            "(parameter names, types and defaults are the real "
-            "ones). If a parameter's legal values are listed in "
+            "This catalog is built from the harness code itself. "
+            "If a parameter's legal values are listed in "
             "'constraints', use exactly those. Prefer a composed "
-            "task over the raw action when one exists for the "
-            "goal: 'task:brew' does the whole brew (find the "
-            "still, queue the job, wait) where 'queue_job brew' "
-            "only queues it."),
+            "task over the raw action when one exists: "
+            "'task:brew' does the whole brew where 'queue_job "
+            "brew' only queues it."),
     }
 
 
@@ -849,8 +844,7 @@ def catalog() -> dict[str, Any]:
 # imports server.py at module level.
 _TASK_NOTES: dict[str, dict[str, str]] = {
     "brew": {
-        "about": ("Brew drink at a Still: find the still, queue "
-                  "the brew job, wait for it to finish."),
+        "about": ("Brew drink at a Still."),
         "needs": ("a Still workshop; 1 brewable plant + 1 empty "
                   "barrel or pot per brew (5 drink + 1 seed back)"),
     },
@@ -863,23 +857,19 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
                   "one); 1 raw food stack per meal"),
     },
     "make_bed": {
-        "about": ("Make a bed at a Carpenter's workshop: find "
-                  "the workshop, queue the job, wait for it."),
+        "about": ("Make a bed at a Carpenter's workshop."),
         "needs": ("a Carpenter's workshop; 1 wood"),
     },
     "make_barrel": {
-        "about": ("Make a barrel at a Carpenter's workshop: "
-                  "find the workshop, queue the job, wait."),
+        "about": ("Make a barrel at a Carpenter's workshop."),
         "needs": ("a Carpenter's workshop; 1 wood"),
     },
     "make_slab": {
-        "about": ("Make a memorial slab at a Mason's workshop: "
-                  "find the workshop, queue the job, wait for it."),
+        "about": ("Make a memorial slab at a Mason's workshop."),
         "needs": ("a Masons workshop; 1 stone"),
     },
     "engrave_slab": {
-        "about": ("Engrave a memorial slab at a Mason's workshop: "
-                  "find the workshop, queue the job, wait for it."),
+        "about": ("Engrave a memorial slab at a Mason's workshop."),
         "needs": ("a Masons workshop; 1 slab in stock"),
     },
     "gather": {
@@ -911,36 +901,40 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
                   "flood response plan"),
     },
     "weave_cloth": {
-        "about": ("Weave thread into cloth at a Loom: find the "
-                  "loom, queue the weave job, wait for it."),
+        "about": ("Weave thread into cloth at a Loom."),
         "needs": "a Loom workshop; 1 thread in the fort",
     },
     "make_shoes": {
-        "about": ("Make shoes at a Clothier's shop: find the "
-                  "clothier, queue the job, wait for it. One "
-                  "cloth makes one pair."),
+        "about": ("Make shoes at a Clothier's shop. One cloth "
+                  "makes one pair."),
         "needs": "a Clothiers workshop; 1 cloth",
     },
     "make_shirt": {
-        "about": ("Make a shirt at a Clothier's shop: find the "
-                  "clothier, queue the job, wait for it."),
+        "about": ("Make a shirt at a Clothier's shop."),
         "needs": "a Clothiers workshop; 1 cloth",
     },
     "make_trousers": {
-        "about": ("Make trousers at a Clothier's shop: find the "
-                  "clothier, queue the job, wait for it."),
+        "about": ("Make trousers at a Clothier's shop."),
         "needs": "a Clothiers workshop; 1 cloth",
     },
     "make_gloves": {
-        "about": ("Make gloves at a Clothier's shop: find the "
-                  "clothier, queue the job, wait for it. One "
-                  "cloth makes one pair."),
+        "about": ("Make gloves at a Clothier's shop. One cloth "
+                  "makes one pair."),
         "needs": "a Clothiers workshop; 1 cloth",
     },
     "make_helm": {
-        "about": ("Make a cap at a Clothier's shop: find the "
-                  "clothier, queue the job, wait for it."),
+        "about": ("Make a cap at a Clothier's shop."),
         "needs": "a Clothiers workshop; 1 cloth",
+    },
+    "make_charcoal": {
+        "about": ("Make charcoal at a wood furnace: 1 log makes "
+                  "1 charcoal bar (smelter/forge fuel)."),
+        "needs": "a WoodFurnace furnace; 1 wood",
+    },
+    "make_ash": {
+        "about": ("Make ash at a wood furnace: 1 log makes 1 "
+                  "ash bar (soap chain)."),
+        "needs": "a WoodFurnace furnace; 1 wood",
     },
     "make_shoes_from_thread": {
         "about": ("Make shoes from raw thread, two steps: weave "
@@ -951,23 +945,20 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
                   "workshop; 1 cloth"),
     },
     "construct_quern": {
-        "about": ("Make a quern at a Carpenter's workshop: find "
-                  "the carpenter, queue the job, wait for it. "
+        "about": ("Make a quern at a Carpenter's workshop. "
                   "The quern is what a quern workshop build "
                   "consumes."),
         "needs": "a Carpenters workshop; 1 wood",
     },
     "construct_millstone": {
-        "about": ("Make a millstone at a Carpenter's workshop: "
-                  "find the carpenter, queue the job, wait for "
-                  "it. The millstone is what a millstone "
+        "about": ("Make a millstone at a Carpenter's workshop. "
+                  "The millstone is what a millstone "
                   "workshop build consumes."),
         "needs": "a Carpenters workshop; 1 wood",
     },
     "construct_mechanisms": {
-        "about": ("Make a mechanism at a Mechanic's workshop: "
-                  "find the mechanic, queue the job, wait for "
-                  "it. A millstone workshop build also needs "
+        "about": ("Make a mechanism at a Mechanic's workshop. "
+                  "A millstone workshop build also needs "
                   "one in stock."),
         "needs": "a Mechanics workshop; 1 wood",
     },

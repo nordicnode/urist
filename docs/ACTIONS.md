@@ -231,7 +231,8 @@ Remove a manager order by id (erase from `world.manager_orders` +
 Place a workshop (`carpenter`, `mason`, `still`, `kitchen`,
 `craftsdwarf`, `loom`, `glassfurnace`, `butcher`, `tanner`,
 `bowyer`, `mechanic`, `clothier`, `leatherworks`, `dyer`,
-`farmers`, `quern`, `millstone` — all 3×3) at a corner position
+`farmers`, `quern`, `millstone`, `woodfurnace`, `smelter`,
+`kiln`, `ashery` — all 3×3) at a corner position
 and wait for construction to complete. `craftsdwarf` builds from
 stone or wood (LP-26: the CraftObject relief needs the workshop;
 subtype `Craftsdwarfs`); `kitchen` builds from stone or wood
@@ -244,6 +245,16 @@ quern and millstone are built live (stage 1 — furniture
 workshops complete in one stage). The dyer does NOT build via
 this action on the scratch fort (R2-19 §6.2: mat-NONE placement,
 unclaimed job) — do not claim it does.
+* **Furnaces are fire-safe only (R2-20, VERIFIED live
+  2026-12-04).** `woodfurnace`, `smelter`, `kiln`, and `forge`
+  build from STONE (`BOULDER`) only — ordinary wood cancels in
+  ~2s ("Needs pecan wood item"). A wood furnace from a
+  limestone boulder builds (stage 3, 56.5s); a smelter builds
+  (stage 3, underground room). Limestone (a flux stone) IS
+  accepted. `ashery` builds from BLOCKS (1 boulder makes 4
+  blocks at the mason's). The forge build is placed but
+  construction never finished (FORGE_ANVIL_STEP UNVERIFIED —
+  the mason never claimed the job on the degraded fort).
 
 * **Preconditions:** the kind is known; the site is free (see
   "Stale building occupancy" — the probe now checks the occupancy
@@ -313,12 +324,25 @@ Queue `count` copies of a `JOB_SPECS` job on a workshop
 `make_craft`, `weave_cloth`, `make_shoes`, `make_shirt`,
 `make_trousers`, `make_gloves`, `make_helm`,
 `construct_quern`, `construct_millstone`,
-`construct_mechanisms`, … — plain jobs carry no reaction;
+`construct_mechanisms`, `make_charcoal`, `make_ash`, … — plain jobs carry no reaction;
 reaction jobs carry a `reaction_name`). The material fail-fast
 (`JOB_MATERIALS`, plus `JOB_MATERIAL_ALTERNATIVES` for jobs
 with an either-or material — a craft passes on stone OR wood)
 refuses a queue whose materials are short, counting
 already-queued copies against the same stock.
+
+* **Industry jobs (R2-20): VERIFIED live 2026-12-04.**
+  `make_charcoal` (MakeCharcoal 186, WOOD_BURNING, WOOD qty 1)
+  and `make_ash` (MakeAsh 187, same shape) complete on a wood
+  furnace: jobs 145/146 in ~37s, wood 122 → 120, bars 0 → 2
+  (charcoal bar token `COAL:CHARCOAL`, ash bar `ASH`). These
+  are the ONLY industry JOB_SPECS shipped: `smelt_ore` (90)
+  and `cut_gems` (85) are BLOCKED live — four smelt shapes and
+  two cut shapes all consume their inputs and produce nothing
+  via the direct job path (plain jobs with material-derived
+  products fail; plain jobs with fixed products work). Do not
+  ship a smelt or cut spec until a live run produces a bar or
+  a gem.
 
 * **Clothing jobs (R2-19): VERIFIED live 2026-12-04.**
   `weave_cloth` (WeaveCloth 116, WEAVING, THREAD qty 15000)

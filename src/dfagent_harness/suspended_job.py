@@ -286,6 +286,10 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     ("ConstructQuern", None): "CARPENTER",
     ("ConstructMillstone", None): "CARPENTER",
     ("ConstructMechanisms", None): "MECHANIC",
+    # R2-20 industries: charcoal + ash run at the wood furnace
+    # under WOOD_BURNING (job_skills) -> BURN_WOOD (unit_labors).
+    ("MakeCharcoal", None): "BURN_WOOD",
+    ("MakeAsh", None): "BURN_WOOD",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT"): "BREWER",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT_GROWTH"): "BREWER",
     ("CustomReaction", "MAKE WOODEN BED"): "CARPENTER",
@@ -397,6 +401,10 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     ("ConstructQuern", None): [("wood_units", 1, "1 wood")],
     ("ConstructMillstone", None): [("wood_units", 1, "1 wood")],
     ("ConstructMechanisms", None): [("wood_units", 1, "1 wood")],
+    # R2-20 industries: one wood per job at the wood furnace
+    # (materials.JOB_MATERIALS).
+    ("MakeCharcoal", None): [("wood_units", 1, "1 wood")],
+    ("MakeAsh", None): [("wood_units", 1, "1 wood")],
 }
 
 #: Alternative material sets, OR over sets — the jobs whose

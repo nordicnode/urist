@@ -248,6 +248,9 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     "construct_quern": [_WOOD_1],
     "construct_millstone": [_WOOD_1],
     "construct_mechanisms": [_WOOD_1],
+    # R2-20 industries: one wood log per job at the wood furnace.
+    "make_charcoal": [_WOOD_1],
+    "make_ash": [_WOOD_1],
 }
 
 #: Jobs whose material is an either/or, one alternative set per
@@ -319,13 +322,34 @@ WORKSHOP_MATERIALS: dict[str, list[dict[str, Any]]] = {
         _WOOD_1,
     ],
     # R2-17 mood workshops (WORKSHOP_CATALOG kinds): stone first,
-    # wood second, except the magma forge (stone only — magma-safe).
+    # wood second, except the magma forge and the forge (stone
+    # only — magma-safe / fire-safe rule, R2-20).
     # The craftsdwarf entry above (LP-26) already covers that kind.
     "jeweler": [_STONE_1, _WOOD_1],
-    "forge": [_STONE_1, _WOOD_1],
+    # R2-20 fire-safe rule (live 2026-12-04): the forge is a
+    # Workshop but still needs fire-safe material (wiki Fire-safe:
+    # "all conventional furnaces and the metalsmith's forge"), so
+    # no WOOD alternative — stone only. Same for every furnace.
+    "forge": [_STONE_1],
     "magmaforge": [_STONE_1],
     "loom": [_STONE_1, _WOOD_1],
-    "glassfurnace": [_STONE_1, _WOOD_1],
+    "glassfurnace": [_STONE_1],
+    # R2-20 industries: smelter + kiln — fire-safe stone only
+    # (see actions.WORKSHOP_CATALOG).
+    "smelter": [_STONE_1],
+    "kiln": [_STONE_1],
+    # R2-20 industries: ashery builds from BLOCKS, not logs or
+    # boulders (design track, live: "Needs oaken blocks").
+    "ashery": [{
+        "stock": "blocks_units",
+        "per_job": 1,
+        "label": "1 block",
+        "gather": "make blocks at the mason's first "
+                  "(construct_blocks — 1 boulder makes 4 blocks)",
+    }],
+    # R2-20 industries: the wood furnace builds from 1 unit of
+    # fire-safe material (stone — see actions.WORKSHOP_CATALOG).
+    "woodfurnace": [_STONE_1],
     "butcher": [_STONE_1, _WOOD_1],
     "tanner": [_STONE_1, _WOOD_1],
     "bowyer": [_STONE_1, _WOOD_1],

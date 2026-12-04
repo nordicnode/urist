@@ -170,24 +170,29 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
     # must be magma-safe (stone only; a wooden magma forge would
     # burn). Furnace note: glassfurnace is a Furnace, not a
     # Workshop — act_build.lua does a type-aware subtype lookup.
-    # Material acceptance per kind, live on scratch 2026-12-04:
-    # jeweler built from wood to stage 3 (workshop #10); the glass
-    # furnace placed as a Furnace with the right job (building
-    # #9/#11) but its construction was twice cancelled by the game
-    # for "Needs pecan wood item" — the probed wood species had no
-    # reachable log left on this fort (0 within 40 tiles), not a
-    # rejection of wood as a furnace material; the mason's stone
-    # build is in progress via the daemon's prerequisite chain
-    # (digging for stone). The other kinds are unproven. If a kind
-    # rejects a material live, the build action fails loud with
-    # the game's error and the list here is corrected, never
-    # silently narrowed.
+    # FIRE-SAFE RULE (R2-20, live 2026-12-04, this track): every
+    # Furnace — and the forge, a Workshop — must be built from a
+    # FIRE-SAFE material (wiki Furnace / Fire-safe pages: "Every
+    # furnace-type workshop must be built from fire-safe
+    # materials"; only nether-cap wood is fire-safe and the game
+    # does not recognise it as a building material). The old
+    # comment here blamed the R2-17 glass-furnace cancels on the
+    # probed wood species having "no reachable log left" — WRONG:
+    # the loom builds from pecan at the same site while a wood
+    # furnace with byte-identical job_items cancels "Needs pecan
+    # wood item", and a no-filter furnace cancels too. The game's
+    # ConstructBuilding item lookup rejects non-fire-safe material
+    # for furnaces at construction time (placement never refuses).
+    # So NO furnace or forge row may offer WOOD: stone only until
+    # a metal-bar/block route is proven. The mason's stone build
+    # is done: the wood furnace #13 built from a limestone
+    # boulder live 2026-12-04.
     "jeweler": {"type": "Workshop", "subtype": "Jewelers",
                 "width": 3, "height": 3, "material": "BOULDER",
                 "materials": ["BOULDER", "WOOD"]},
     "forge": {"type": "Workshop", "subtype": "MetalsmithsForge",
               "width": 3, "height": 3, "material": "BOULDER",
-              "materials": ["BOULDER", "WOOD"]},
+              "materials": ["BOULDER"]},
     "magmaforge": {"type": "Workshop", "subtype": "MagmaForge",
                    "width": 3, "height": 3, "material": "BOULDER",
                    "materials": ["BOULDER"]},
@@ -206,7 +211,40 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
                 "materials": ["BOULDER", "WOOD"]},
     "glassfurnace": {"type": "Furnace", "subtype": "GlassFurnace",
                      "width": 3, "height": 3, "material": "BOULDER",
-                     "materials": ["BOULDER", "WOOD"]},
+                     "materials": ["BOULDER"]},
+    # R2-20 industries: smelter + kiln — Furnaces, so the
+    # fire-safe rule applies (stone only, never wood; proven by
+    # the wood-furnace cancels + the stone build, 2026-12-04).
+    # The design doc's "fire-safe stone" is the build material;
+    # WHICH stones count (non-economic) is settled live per
+    # build — limestone (a flux stone) built the wood furnace,
+    # so the lookup does not exclude flux.
+    "smelter": {"type": "Furnace", "subtype": "Smelter",
+                "width": 3, "height": 3, "material": "BOULDER",
+                "materials": ["BOULDER"]},
+    "kiln": {"type": "Furnace", "subtype": "Kiln",
+             "width": 3, "height": 3, "material": "BOULDER",
+             "materials": ["BOULDER"]},
+    # R2-20 industries: ashery — a Workshop, but its build
+    # material is BLOCKS, not logs or boulders (proven live by
+    # the design track: "Needs oaken blocks"). Blocks come from
+    # the mason's workshop (1 boulder -> 4 blocks); until blocks
+    # exist the build fails fast naming them.
+    "ashery": {"type": "Workshop", "subtype": "Ashery",
+               "width": 3, "height": 3, "material": "BLOCKS",
+               "materials": ["BLOCKS"]},
+    # R2-20 industries (INTEGRATION-R2-20.md): the wood furnace
+    # is the fuel bootstrap — 1 unit of FIRE-SAFE material (stone;
+    # see the fire-safe rule above). WOOD is NOT an alternative:
+    # a wood furnace built from ordinary wood cancels live
+    # ("Needs pecan wood item", 2026-12-04, this track) because
+    # the game's furnace construction lookup rejects non-fire-safe
+    # material. The design doc's "WOOD (log)" build material was
+    # wrong; the wiki infobox says "Fire-safe building material
+    # (non-economic)".
+    "woodfurnace": {"type": "Furnace", "subtype": "WoodFurnace",
+                    "width": 3, "height": 3, "material": "BOULDER",
+                    "materials": ["BOULDER"]},
     "butcher": {"type": "Workshop", "subtype": "Butchers",
                 "width": 3, "height": 3, "material": "BOULDER",
                 "materials": ["BOULDER", "WOOD"]},
@@ -562,6 +600,29 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                                             "quantity": 1,
                                             "mat_type": -1,
                                             "mat_index": -1}]},
+    # R2-20 industries (INTEGRATION-R2-20.md): wood-furnace
+    # jobs. Job-type ids are LIVE df.job_type values
+    # (MakeCharcoal 186, MakeAsh 187 — design doc chain table).
+    # One WOOD log per job, mat -1/-1 (the dwarf picks the log),
+    # skill WOOD_BURNING / labor BURN_WOOD (fixture
+    # runtime-enums-0.47.05-r8.json). Live-proved 2026-12-04 on
+    # the scratch fort: make_charcoal (job 145, worker 5412) and
+    # make_ash (job 146) in wood furnace #13 (stone build) both
+    # completed in ~37 s; wood 122 -> 120, bars 0 -> 2, tokens
+    # read live: charcoal COAL:CHARCOAL, ash ASH. A bare job (no
+    # job_item) is NOT shippable — the slab precedent.
+    "make_charcoal": {"job_type": 186, "reaction_name": None,
+                      "skill": "WOOD_BURNING",
+                      "job_items": [{"item_type": "WOOD",
+                                     "quantity": 1,
+                                     "mat_type": -1,
+                                     "mat_index": -1}]},
+    "make_ash": {"job_type": 187, "reaction_name": None,
+                 "skill": "WOOD_BURNING",
+                 "job_items": [{"item_type": "WOOD",
+                                "quantity": 1,
+                                "mat_type": -1,
+                                "mat_index": -1}]},
 }
 
 #: Furniture kind -> item type that must exist in stock to place it

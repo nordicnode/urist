@@ -7075,8 +7075,9 @@ class TestPlannerIndustries(unittest.TestCase):
         goals = self._goals(state)
         self.assertIn("production:smelter", goals)
 
-    def test_no_forge_build(self):
-        # Forge never fires: FORGE_ANVIL_STEP is UNPROVEN.
+    def _forge_state(self):
+        # Wood furnace + smelter stand, fuel + ore on hand,
+        # anvil on hand: the shape the forge rule fires on.
         state = self._ind_state()
         _add_building(state, "Furnace", "WoodFurnace", bid=13)
         _add_building(state, "Furnace", "Smelter", bid=14)
@@ -7085,8 +7086,70 @@ class TestPlannerIndustries(unittest.TestCase):
                                            "coke": 0}
         state["stocks"]["by_material"].append(
             {"type": "BOULDER", "material": "GALENA", "units": 3})
+        return state
+
+    def test_forge_build_held_without_forge_labor(self):
+        # Rule 3 forge-labor precondition: no citizen holds a
+        # forge labor, so the build must NOT fire — the planner
+        # enables FORGE_WEAPON first (the proven labor) and
+        # the build waits a tick.
+        state = self._forge_state()
         goals = self._goals(state)
         self.assertNotIn("production:forge", goals)
+        decisions = decide(state, sites=_sites())
+        toggles = [d for d in decisions
+                   if d.action == "labor_toggle"
+                   and d.kwargs.get("labor") == "FORGE_WEAPON"]
+        self.assertEqual(len(toggles), 1)
+        self.assertTrue(toggles[0].goal_key.startswith(
+            "labor:FORGE_WEAPON:"))
+
+    def test_forge_builds_with_forge_labor(self):
+        # A forge labor held: the build fires.
+        state = self._forge_state()
+        state["units"]["citizens"][0]["labors"].append(
+            "FORGE_WEAPON")
+        goals = self._goals(state)
+        self.assertIn("production:forge", goals)
+        decisions = decide(state, sites=_sites())
+        builds = [d for d in decisions
+                  if d.goal_key == "production:forge"]
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(builds[0].action, "build_workshop")
+        self.assertEqual(builds[0].kwargs["kind"], "forge")
+
+    def test_forge_build_held_with_no_candidate(self):
+        # No citizen can take the labor (no labors list
+        # anywhere): no toggle, no build — a held log names
+        # the reason instead of a doomed build.
+        state = self._forge_state()
+        for c in state["units"]["citizens"]:
+            c.pop("labors", None)
+        goals = self._goals(state)
+        self.assertNotIn("production:forge", goals)
+        decisions = decide(state, sites=_sites())
+        self.assertEqual(
+            [d for d in decisions
+             if d.action == "labor_toggle"
+             and d.kwargs.get("labor") == "FORGE_WEAPON"], [])
+        held = [d for d in decisions
+                if d.goal_key == "production:forge:held"]
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0].action, "log")
+
+    def test_forge_build_held_without_anvil(self):
+        # No anvil on hand: no toggle, no build.
+        state = self._forge_state()
+        _set_stock(state, anvil_units=0)
+        goals = self._goals(state)
+        self.assertNotIn("production:forge", goals)
+        decisions = decide(state, sites=_sites())
+        self.assertEqual(
+            [d for d in decisions
+             if d.goal_key == "production:forge"
+             or (d.action == "labor_toggle"
+                 and d.kwargs.get("labor") == "FORGE_WEAPON")],
+            [])
 
     def test_make_lye_never_fires_without_job_spec(self):
         # Gate fix-up 2026-12-04: make_lye has no JOB_SPEC

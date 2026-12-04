@@ -1125,8 +1125,10 @@ completed order #4, gold bars 4 → 8):
    smelter — the smelter build fires only when an ore boulder
    is on hand. 3. One chain at a time at bootstrap (wood
    furnace → smelter → forge, one build per tick); the forge
-   waits for FORGE_ANVIL_STEP. 4. Alloy choice is owed to the
-   model, never a default. 5. Steel is gated on flux + iron
+   fires only behind a forge-labor precondition (a forge labor
+   held, else FORGE_WEAPON enabled first via labor_toggle;
+   held with a reason if no dwarf can take one). 4. Alloy
+   choice is owed to the model, never a default. 5. Steel is gated on flux + iron
    bars. 6. Soap is P2, never P1 — lye to soap before potash;
    no potash job fires, and make_lye does NOT fire (no JOB_SPEC
    proven live — the rule stays dormant until one lands). 7.
@@ -1158,7 +1160,8 @@ completed order #4, gold bars 4 → 8):
 7. **Industries (§9)** — the production chains. Wood furnace +
    make_charcoal / make_ash proven live 2026-12-04 (furnace #13,
    smelter #14, jeweler's #15 built; smelt_ore + cut_gems BLOCKED
-   live — do not ship those specs; forge construction unproven).
+   live — do not ship those specs; forge construction proven
+   (FORGE_ANVIL_STEP, forge #8 stage 3).
 
 ## Standing rules for this library
 

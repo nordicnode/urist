@@ -17,7 +17,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.clock import absolute_tick  # noqa: E402
-from dfagent_harness.day_events import read_day_events
+from dfagent_harness.day_events import (  # noqa: E402
+    _ANNOUNCEMENT_KIND_BY_TYPE, read_day_events, report_kind)
 
 DAY = 100800  # 125-04-01
 
@@ -844,3 +845,177 @@ class TestBirthRedating(unittest.TestCase):
         out = read_day_events(path, 125, DAY)
         self.assertEqual(out["reports"], ["A caravan has arrived."])
         self.assertEqual(out["cancellations"], [])
+
+
+class TestReportKind(unittest.TestCase):
+    """Announcement classification reads the game's type first
+    (reports.lua / watch.lua resolve df.announcement_type to the
+    entry's ``announcement_type`` name) and falls back to the
+    report text when the type is absent or malformed."""
+
+    def test_mood_detected_via_type_with_reworded_text(self):
+        # A reworded mood announcement carries none of the old
+        # substrings ("strange mood", "has claimed", "artifact") —
+        # the old code dropped it as noise. The type still says
+        # mood, because the game knows.
+        self.assertEqual(
+            report_kind("Urist McUrist has been possessed by an idea!",
+                        "STRANGE_MOOD"),
+            "mood")
+        self.assertEqual(
+            report_kind("Urist McUrist has taken up a workshop.",
+                        "MOOD_BUILDING_CLAIMED"),
+            "mood")
+        self.assertEqual(
+            report_kind("Urist McUrist has finished something odd.",
+                        "MADE_ARTIFACT"),
+            "mood")
+
+    def test_ambush_with_artifact_text_is_not_a_mood(self):
+        # The type wins over the text: an ambush report mentioning
+        # an artifact is an ambush, not a mood.
+        self.assertEqual(
+            report_kind("The thief has stolen the artifact!",
+                        "AMBUSH_THIEF"),
+            "ambush")
+        self.assertEqual(
+            report_kind("A goblin has stolen the artifact!",
+                        "AMBUSH_AMBUSHER"),
+            "ambush")
+
+    def test_siege_has_no_game_type_and_stays_substring(self):
+        # Live-grounded: df.announcement_type 0-338 holds no
+        # SIEGE_* value, so no type can ever say "siege" — the
+        # prose still does.
+        self.assertFalse(any(k.startswith("SIEGE")
+                             for k in _ANNOUNCEMENT_KIND_BY_TYPE))
+        self.assertEqual(
+            report_kind("The siege has begun!", None), "siege")
+        self.assertEqual(
+            report_kind("A vile force of darkness has arrived!",
+                        "AMBUSH_AMBUSHER"),
+            "ambush")
+
+    def test_missing_type_falls_back_to_substring(self):
+        # Old collects carry no type: the mood is still detected,
+        # exactly as before.
+        self.assertEqual(
+            report_kind("Urist has been possessed by a strange mood!",
+                        None),
+            "mood")
+        self.assertEqual(
+            report_kind("Urist has claimed a Craftsdwarf's Workshop.",
+                        None),
+            "mood")
+        self.assertEqual(
+            report_kind("Urist has created a masterful artifact!",
+                        None),
+            "mood")
+
+    def test_malformed_type_falls_back_to_substring(self):
+        # Malformed-input table (standing rule): a number (the raw
+        # ``type`` field), a blank, a bool, a list, an unknown name
+        # — all degrade to the substring match, never a raise, never
+        # a silent miss where the old code caught it.
+        for bad in (270, "", "   ", True, ["STRANGE_MOOD"], 3.5,
+                    "NOT_A_REAL_TYPE"):
+            with self.subTest(bad=bad):
+                self.assertEqual(
+                    report_kind("Urist has been possessed by a strange "
+                                "mood!", bad),
+                    "mood")
+                self.assertEqual(
+                    report_kind("It has started raining.", bad),
+                    "weather")
+                self.assertIsNone(
+                    report_kind("The stray dog misses the hoary marmot!",
+                                bad))
+
+    def test_weather_via_type(self):
+        self.assertEqual(
+            report_kind("Something else entirely.",
+                        "WEATHER_BECOMES_RAIN"),
+            "weather")
+        self.assertEqual(
+            report_kind("Something else entirely.", "SEASON_SUMMER"),
+            "weather")
+
+    def test_combat_chatter_with_type_still_dropped(self):
+        self.assertIsNone(
+            report_kind("The stray dog misses the hoary marmot!",
+                        "COMBAT_DODGE"))
+        self.assertIsNone(report_kind("ashen item.", None))
+        self.assertIsNone(report_kind(None, "STRANGE_MOOD"))
+        self.assertIsNone(report_kind(12345, "STRANGE_MOOD"))
+
+    def test_cancel_type_is_not_a_report_kind(self):
+        # CANCEL_JOB is deliberately unmapped: a cancellation
+        # belongs in the cancellations bucket, not in reports.
+        self.assertIsNone(
+            report_kind("Udil cancels Construct Building: Needs logs",
+                        "CANCEL_JOB"))
+
+
+class TestReadDayEventsAnnouncementType(unittest.TestCase):
+    def test_typed_mood_report_is_kept_verbatim(self):
+        # The type carries the kind; the text field is unchanged.
+        text = "Urist McUrist has been possessed by an idea!"
+        path = _write([
+            _event("report", 100900, text=text,
+                   announcement_type="STRANGE_MOOD"),
+        ])
+        out = read_day_events(path, 125, DAY)
+        self.assertEqual(out["reports"], [text])
+        self.assertEqual(out["dropped_reports"], 0)
+
+    def test_untyped_mood_report_still_kept(self):
+        path = _write([
+            _event("report", 100900, text=(
+                "Urist has been possessed by a strange mood!")),
+        ])
+        out = read_day_events(path, 125, DAY)
+        self.assertEqual(
+            out["reports"],
+            ["Urist has been possessed by a strange mood!"])
+
+    def test_typed_weather_goes_to_weather_not_reports(self):
+        path = _write([
+            _event("report", 100900, text="Something else entirely.",
+                   announcement_type="WEATHER_BECOMES_RAIN"),
+        ])
+        out = read_day_events(path, 125, DAY)
+        self.assertEqual(out["weather"], ["Something else entirely."])
+        self.assertEqual(out["reports"], [])
+
+    def test_malformed_type_on_bus_event_falls_back(self):
+        path = _write([
+            _event("report", 100900, text=(
+                "Urist has been possessed by a strange mood!"),
+                   announcement_type=270),
+            _event("report", 100901, text="The stray dog misses!",
+                   announcement_type=""),
+        ])
+        out = read_day_events(path, 125, DAY)
+        self.assertEqual(
+            out["reports"],
+            ["Urist has been possessed by a strange mood!"])
+        self.assertEqual(out["dropped_reports"], 1)
+
+    def test_watch_log_report_carries_type(self):
+        # The watcher path (watch.lua) carries the type into the
+        # raw log, and the reader classifies by it there too.
+        bus = _write([])
+        raw = _write_raw([
+            _raw("REPORT", 100900, index=5,
+                 text="Urist McUrist has been possessed by an idea!",
+                 announcement_type="STRANGE_MOOD"),
+            _raw("REPORT", 100901, index=6,
+                 text="The thief has stolen the artifact!",
+                 announcement_type="AMBUSH_THIEF"),
+        ])
+        out = read_day_events(bus, 125, DAY, watch_log_path=raw)
+        self.assertEqual(out["reports"], [
+            "Urist McUrist has been possessed by an idea!",
+            "The thief has stolen the artifact!",
+        ])
+        self.assertEqual(out["dropped_reports"], 0)

@@ -2039,7 +2039,17 @@ _WEATHER_PREFIXES = (
 )
 
 
-def _is_weather(text: str) -> bool:
+def _is_weather(text: str, announcement_type: Any = None) -> bool:
+    """True for a weather/season announcement. The game's type
+    decides when present (WEATHER_* / SEASON_* — the same names
+    day_events.report_kind maps to "weather"); the opening words
+    are the fallback for old collects and malformed rows."""
+    if isinstance(announcement_type, str):
+        name = announcement_type.strip()
+        if name.startswith(("WEATHER_", "SEASON_")):
+            return True
+        if name:
+            return False
     return any(text.startswith(p) for p in _WEATHER_PREFIXES)
 
 
@@ -2064,8 +2074,10 @@ def _reports(state: dict[str, Any]) -> tuple[str, str]:
         # skip it instead of printing the rain twice.
         if _report_key(c) in shown:
             continue
-        if _is_weather((c.get("text") or "")
-                        if isinstance(c, dict) else str(c)):
+        if _is_weather(
+                (c.get("text") or "") if isinstance(c, dict) else str(c),
+                c.get("announcement_type") if isinstance(c, dict)
+                else None):
             continue
         lines.append(f"  - combat: {_report_line(c)}")
     return "\n".join(lines), f"{len(anns)} announcements"

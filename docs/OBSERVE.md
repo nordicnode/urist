@@ -173,7 +173,7 @@ Headline fortress stocks, counted over `world.items.other.IN_PLAY`
 
 | Field | Meaning |
 |---|---|
-| `announcements`, `announcement_count` | Last 20 announcements (oldest→newest of the tail) + total count. Each entry is a generic scalar dump of its struct fields plus best-effort `text`, `year`, `time`, `pos` (the struct field is `time`, tick within the year — not `year_tick`). Verified on non-empty lists in phase 2 (build-cancellation and weather announcements; the 0-based `take_tail` fix in `reports.lua` was required for non-empty lists to read at all). |
+| `announcements`, `announcement_count` | Last 20 announcements (oldest→newest of the tail) + total count. Each entry is a generic scalar dump of its struct fields plus best-effort `text`, `year`, `time`, `pos` (the struct field is `time`, tick within the year — not `year_tick`) and `announcement_type`: the game's own kind, resolved from `df.report.type` through `df.announcement_type` (e.g. `STRANGE_MOOD`, `WEATHER_BECOMES_RAIN`; the numeric `type` rides along in the dump). No siege value exists in the game's enum (0–338, dumped live 2026-12-03), so sieges are still prose-detected downstream. Verified on non-empty lists in phase 2 (build-cancellation and weather announcements; the 0-based `take_tail` fix in `reports.lua` was required for non-empty lists to read at all). |
 | `reports`, `report_count` | Same, for combat reports in `world.status.reports`. Combat reports themselves are still unverified on non-empty data (no combat on this fort). |
 
 ### `map`

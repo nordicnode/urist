@@ -596,7 +596,7 @@ NOTES: dict[str, dict[str, Any]] = {
     "build_furniture": {
         "params": {
             "kind": "The furniture type, e.g. Bed, Table, Chair, "
-                    "Door, Cabinet, Chest.",
+                    "Door, Cabinet, Chest, Chain.",
         },
         "constraints": [
             "Placing a bed needs a bed ITEM in stock — wood alone "
@@ -604,6 +604,10 @@ NOTES: dict[str, dict[str, Any]] = {
             "job=make_bed at the carpenter (1 wood each), then "
             "place it. The place failure names that exact call. "
             "Dwarves sleep on the floor without one.",
+            "Placing a Chain needs a chain ITEM in stock "
+            "(embark/MakeChain) — proven live 2026-12-04. A Cage "
+            "is unproven on the same route. Restraints count only "
+            "inside a dungeon.",
         ],
         "example": {"kind": "Bed", "pos": [95, 95, 175]},
     },

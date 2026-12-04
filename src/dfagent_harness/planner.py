@@ -52,6 +52,9 @@ from .loop_detector import LoopDetector
 from .military import (assess_threat, doors_in_state, locked_doors,
                        select_response, unlocked_doors)
 from .moods import detect_moods, plan_mood_response
+from .justice import (crime_is_open, jail_inventory, mandate_watch,
+                      occupied_from_punishments, parse_justice_probe,
+                      punishment_readiness, staffing)
 from .store import TICKS_PER_DAY, TICKS_PER_YEAR
 
 __all__ = [
@@ -3038,6 +3041,151 @@ def decide(state: dict[str, Any],
                             "log",
                             {"message": detail},
                             goal_key="mood:material"))
+
+    # -- 2g. Justice (R2-16) ----------------------------------------
+    # Planner rules 1-6 (INTEGRATION-R2-16.md). Justice is mostly
+    # observed, not executed: NO planner step appoints, convicts,
+    # interrogates, or sentences — rule 1 (new crime) and rule 6
+    # (needs_trial) are attention-only by design, and the
+    # attention items carry them. What the planner does is surface
+    # the preparation gap as a log decision, so the model acts on
+    # it through normal play. The Chain route is proven
+    # (RESTRAINT_PROBE, 2026-12-04: Chain #10 built via
+    # build_furniture and read back), so rule 2's "may emit a
+    # build_furniture Chain step" is unblocked at the route
+    # level — but the step stays log-only until DUNGEON_PROBE
+    # lands: the game counts only restraints inside a dungeon,
+    # and a dungeon the harness built is not yet proven to
+    # count, so a Chain placed in an unverified spot may not
+    # prevent the downgrade at all. When the dungeon lands, the
+    # step becomes build_furniture Chain inside the dungeon.
+    # A mandate expiring gets a log decision naming the
+    # fulfilment (a work order for the goods is the model's call —
+    # no order is queued here: the mandate item -> manager-order
+    # mapping is unproven); a banned export is never auto-traded
+    # back. decide() is pure and must never raise on malformed
+    # state: every justice call validates and raises
+    # ValueError/TypeError on a malformed section, so a bad entry
+    # degrades to "no justice seen this tick", like the mood rule.
+    _justice_section = state.get("justice") \
+        if isinstance(state, dict) else None
+    if isinstance(_justice_section, dict):
+        try:
+            _jparsed = parse_justice_probe(_justice_section)
+        except (ValueError, TypeError):
+            _jparsed = None
+        if _jparsed is not None:
+            _jcitizens = s["citizen_list"]
+            _jbuildings = state.get("buildings")
+            _jbuildings_list = _jbuildings.get("list") \
+                if isinstance(_jbuildings, dict) else None
+            try:
+                _jail = jail_inventory(
+                    _jbuildings_list or [], citizens=_jcitizens,
+                    occupied=occupied_from_punishments(
+                        _jparsed["punishments"]))
+                _ready = punishment_readiness(
+                    _jparsed["punishments"], _jail)
+            except (ValueError, TypeError):
+                _jail = None
+                _ready = {"punishments": []}
+            # Rule 2: active punishment with a downgrade (P1).
+            for _row in _ready["punishments"]:
+                if _row["downgrades_to"] is None:
+                    continue
+                _detail = (
+                    f"the {_row['sentence']} sentence for unit "
+                    f"{_row['criminal']} downgrades to a beating — "
+                    f"{_row['reason']}. Build the missing piece "
+                    f"({_row['missing']}) before the sentence "
+                    f"lands; no Chain/Cage build step exists yet "
+                    f"(RESTRAINT_PROBE open).")
+                decisions.append(Decision(
+                    1, "needs",
+                    f"punishment for unit {_row['criminal']} "
+                    f"downgrades to a beating",
+                    _detail, "log", {"message": _detail},
+                    goal_key="justice:downgrade"))
+            # Rule 5: jail below the ~pop/10 request while justice
+            # is active (P2).
+            if _jail is not None \
+                    and _jparsed.get("justice_active") \
+                    and _jail.get("missing"):
+                _detail = (
+                    f"jail short {_jail['missing']} restraint(s) "
+                    f"({_jail['restraints']} of {_jail['requested']} "
+                    f"requested, about one tenth of the population, "
+                    f"wiki rule). Build restraints first — a "
+                    f"beating is what an unprepared fort gets; no "
+                    f"Chain/Cage build step exists yet "
+                    f"(RESTRAINT_PROBE open).")
+                decisions.append(Decision(
+                    2, "needs", "jail short of restraints",
+                    _detail, "log", {"message": _detail},
+                    goal_key="justice:jail"))
+            # Rule 3: mandate expiring unfulfilled (P2).
+            try:
+                _watched = mandate_watch(state.get("mandates") or [])
+            except (ValueError, TypeError):
+                _watched = []
+            for _mandate in _watched:
+                if not _mandate["expiring"]:
+                    continue
+                _remaining = _mandate["amount_remaining"]
+                _total = _mandate["amount_total"]
+                _amount = (f"{_remaining} of {_total} left"
+                           if _remaining is not None
+                           and _total is not None
+                           else "amount unknown")
+                _ticks = _mandate["ticks_left"]
+                _when = (f"{_ticks} ticks left"
+                         if _ticks is not None
+                         else "time left unknown")
+                _detail = (
+                    f"mandate expiring: "
+                    f"{_mandate['item'] or 'unknown item'} "
+                    f"({_amount}, {_when}). Fulfil it with a work "
+                    f"order for the goods; never trade a banned "
+                    f"good out while the ban stands, and never "
+                    f"auto-trade it back — that is a decision owed "
+                    f"to the model with the caravan-departure risk "
+                    f"stated.")
+                decisions.append(Decision(
+                    2, "needs",
+                    f"mandate expiring: "
+                    f"{_mandate['item'] or 'unknown item'}",
+                    _detail, "log", {"message": _detail},
+                    goal_key="justice:mandate-expiring"))
+            # Rule 4: no sheriff / captain AND (open cases exist
+            # OR a mandate is active) (P3). The harness never
+            # appoints — a human confirms on the nobles screen.
+            try:
+                _open = [c for c in _jparsed["crimes"]
+                         if crime_is_open(c)]
+            except (ValueError, TypeError):
+                _open = []
+            _officers = _jparsed["officers"]
+            if (_open or _watched) \
+                    and not (_officers.get("LAW_ENFORCEMENT") or []):
+                try:
+                    _pick = (staffing(_jcitizens)
+                             .get("recommended_sheriff") or {})
+                except (ValueError, TypeError):
+                    _pick = {}
+                _name = _pick.get("name")
+                _detail = (
+                    "cases open or a mandate active with no "
+                    "sheriff or captain of the guard appointed. "
+                    "Appoint one on the nobles screen — but build "
+                    "restraints first, or every sentence becomes "
+                    "a beating."
+                    + (f" Suggested candidate: {_name} (highest "
+                       f"observed combat skill)."
+                       if _name else ""))
+                decisions.append(Decision(
+                    3, "nobles", "appoint a sheriff",
+                    _detail, "log", {"message": _detail},
+                    goal_key="justice:no-sheriff"))
 
     # -- 3. Nobles (manager gates all manager orders) -------------------
     if manager is False:

@@ -157,6 +157,12 @@ def prefetch_for_event(event_kind: str, detail: str = "") -> list[dict[str, Any]
         # R2-14: the flood briefing's wiki refs (flooding, water,
         # aquifer, drainage).
         "flood": "flood water aquifer drain",
+        # R2-16: the justice briefings' wiki refs.
+        "crime": "justice crime punishment sheriff",
+        "punishment_downgrade": "justice punishment jail hammering",
+        "mandate_expiring": "mandate noble demand",
+        "no_sheriff": "sheriff captain of the guard justice",
+        "jail_short": "dungeon jail restraint chain",
     }
     query = queries.get(event_kind)
     if not query:

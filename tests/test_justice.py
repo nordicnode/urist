@@ -19,13 +19,22 @@ from dfagent_harness.justice import (
     PRISON_MONTHS_SERIOUS,
     assess_jail,
     classify_case,
+    crime_mode_name,
     detect_crimes,
+    detect_new_crimes,
+    jail_inventory,
+    justice_event,
     justice_snapshot_lines,
     justice_summary,
+    mandate_watch,
+    occupied_from_punishments,
+    parse_justice_probe,
     plan_jail,
     plan_punishment,
     punishment_options,
+    punishment_readiness,
     staffing,
+    summarize_case,
 )
 
 
@@ -52,12 +61,59 @@ def _case(**over):
     return case
 
 
-def _state(citizens=None, buildings=None):
-    return {
+def _state(citizens=None, buildings=None, justice=None, mandates=None):
+    state = {
         "status": {"year_tick": 100, "date": "125-04-01"},
         "units": {"citizens": citizens if citizens is not None else []},
         "buildings": {"list": buildings if buildings is not None else []},
     }
+    if justice is not None:
+        state["justice"] = justice
+    if mandates is not None:
+        state["mandates"] = mandates
+    return state
+
+
+def _probe_crime(**over):
+    """One probe crime record (lua/probe_justice.lua shape): mode 99
+    is an unmapped fortress-crime number on purpose — the live
+    map must never name it."""
+    crime = {"id": 1, "mode": 99, "criminal": 1, "accused": 1,
+             "victim": 2, "flags": {"needs_trial": True,
+                                    "sentenced": False,
+                                    "discovered": True},
+             "incident_id": 5, "event_year": 125, "event_time": 1000,
+             "discovered_year": 125, "discovered_time": 1001,
+             "witnesses": [{"witness_id": 3, "incident_id": 5,
+                            "crime_id": 1}],
+             "punishment": {"hammerstrikes": 0, "prison_time": 1,
+                            "flags": {}}}
+    crime.update(over)
+    return crime
+
+
+def _probe_incident(**over):
+    incident = {"id": 5, "type": 1, "type_name": "Crime",
+                "witnesses": [3], "victim": 2, "criminal": 1,
+                "crime_id": 1, "event_year": 125, "event_time": 1000}
+    incident.update(over)
+    return incident
+
+
+def _probe_punishment(**over):
+    punishment = {"criminal": 1, "officer": 4, "beating": False,
+                  "hammer_strikes": 0, "prison_counter": 1200,
+                  "time_to_assign": 0, "chain": None, "victims": [2]}
+    punishment.update(over)
+    return punishment
+
+
+def _justice_section(**over):
+    section = {"justice_active": False, "crimes": [],
+               "incidents": [], "punishments": [], "officers": {},
+               "guard": {"squad_count": 0}}
+    section.update(over)
+    return section
 
 
 class TestClassifyCase(unittest.TestCase):
@@ -386,42 +442,69 @@ class TestStaffing(unittest.TestCase):
 class TestSummaryAndSnapshot(unittest.TestCase):
     def test_quiet_fort_brief_and_no_lines(self):
         chain = _building(id=1, type="Chain", x1=90, y1=90, x2=90, y2=90)
-        state = _state(citizens=[_citizen()], buildings=[chain])
+        state = _state(citizens=[_citizen()], buildings=[chain],
+                       justice=_justice_section())
         out = justice_summary(state, [])
         self.assertIn("no open cases", out["brief"])
-        self.assertEqual(justice_snapshot_lines(state, []), [])
+        self.assertEqual(justice_snapshot_lines(state), [])
 
     def test_open_case_brief_and_line(self):
         chain = _building(id=1, type="Chain", x1=90, y1=90, x2=90, y2=90)
-        state = _state(citizens=[_citizen()], buildings=[chain])
+        state = _state(citizens=[_citizen()], buildings=[chain],
+                       justice=_justice_section(
+                           crimes=[_probe_crime()],
+                           incidents=[_probe_incident()]))
         cases = [_case(crime="Murder")]
         out = justice_summary(state, cases)
         self.assertIn("1 case(s) open", out["brief"])
         self.assertIn("awaiting conviction", out["brief"])
-        lines = justice_snapshot_lines(state, cases)
+        lines = justice_snapshot_lines(state)
         self.assertEqual(len(lines), 2)
-        self.assertIn("open case(s)", lines[0])
-        self.assertIn("awaiting conviction", lines[0])
+        self.assertIn("Case 1", lines[0])
+        self.assertIn("unknown kind (mode 99)", lines[0])
+        self.assertIn("needs the player's conviction", lines[0])
         self.assertIn("no sheriff", lines[1])
 
     def test_jail_shortfall_line(self):
         citizens = [_citizen(id=i) for i in range(30)]
-        state = _state(citizens=citizens)
-        lines = justice_snapshot_lines(state, [])
+        state = _state(citizens=citizens,
+                       justice=_justice_section(justice_active=True))
+        lines = justice_snapshot_lines(state)
         self.assertEqual(len(lines), 1)
         self.assertIn("jail short 3 restraint(s)", lines[0])
 
+    def test_jail_shortfall_quiet_without_active_justice(self):
+        # No sheriff, no crimes, no mandates: the shortfall is
+        # not an exception yet, so the snapshot stays quiet even
+        # with zero restraints (matches attention/planner rule 5).
+        citizens = [_citizen(id=i) for i in range(30)]
+        state = _state(citizens=citizens,
+                       justice=_justice_section())
+        self.assertEqual(justice_snapshot_lines(state), [])
+
     def test_backlog_without_sheriff_line(self):
-        state = _state(citizens=[_citizen()])
-        lines = justice_snapshot_lines(state, [_case()])
+        state = _state(citizens=[_citizen()],
+                       justice=_justice_section(
+                           crimes=[_probe_crime()],
+                           justice_active=True))
+        lines = justice_snapshot_lines(state)
         self.assertEqual(len(lines), 3)
         self.assertIn("no sheriff", lines[2])
 
     def test_lines_capped(self):
         citizens = [_citizen(id=i) for i in range(30)]
-        state = _state(citizens=citizens)
-        lines = justice_snapshot_lines(state, [_case()], max_lines=2)
+        state = _state(citizens=citizens,
+                       justice=_justice_section(
+                           crimes=[_probe_crime()]))
+        lines = justice_snapshot_lines(state, limit=2)
         self.assertEqual(len(lines), 2)
+
+    def test_no_justice_section_is_quiet(self):
+        # A state predating the probe (no justice key at all) is
+        # quiet, never a crash.
+        chain = _building(id=1, type="Chain", x1=90, y1=90, x2=90, y2=90)
+        state = _state(citizens=[_citizen()], buildings=[chain])
+        self.assertEqual(justice_snapshot_lines(state), [])
 
     def test_summary_carries_jail_and_staffing(self):
         state = _state(citizens=[_citizen()])
@@ -512,9 +595,9 @@ class TestMalformedInput(unittest.TestCase):
         with self.assertRaises(ValueError):
             staffing([_citizen()], officials={"one": "sheriff"})
 
-    def test_snapshot_bad_max_lines(self):
+    def test_snapshot_bad_limit(self):
         with self.assertRaises(ValueError):
-            justice_snapshot_lines(_state(), [], max_lines=0)
+            justice_snapshot_lines(_state(), limit=0)
 
     def test_summary_state_not_a_dict(self):
         with self.assertRaises(TypeError):
@@ -523,6 +606,343 @@ class TestMalformedInput(unittest.TestCase):
     def test_bool_is_not_an_int(self):
         with self.assertRaises(ValueError):
             classify_case(_case(id=True), [])
+
+
+class TestCrimeModeName(unittest.TestCase):
+    def test_live_r8_enum_names(self):
+        self.assertEqual(crime_mode_name(-1), "NONE")
+        self.assertEqual(crime_mode_name(0), "Bribery")
+        self.assertEqual(crime_mode_name(1), "BringIntoNetwork")
+        self.assertEqual(crime_mode_name(2), "Corruption")
+        self.assertEqual(crime_mode_name(3), "Embezzlement")
+
+    def test_unmapped_mode_is_none_never_guessed(self):
+        # A fortress crime's mode number stays unknown until a live
+        # crime dump maps it — never a master-list name.
+        self.assertIsNone(crime_mode_name(4))
+        self.assertIsNone(crime_mode_name(99))
+        self.assertIsNone(crime_mode_name(None))
+
+    def test_non_int_mode_raises(self):
+        with self.assertRaises(ValueError):
+            crime_mode_name("Bribery")
+
+
+class TestParseJusticeProbe(unittest.TestCase):
+    """Malformed-input table for the Lua consumer (AGENTS.md rule)."""
+
+    def test_full_probe_output(self):
+        out = parse_justice_probe(
+            {"ok": True, "section": "justice",
+             "justice": _justice_section(crimes=[_probe_crime()])})
+        self.assertFalse(out["justice_active"])
+        self.assertEqual(len(out["crimes"]), 1)
+        self.assertEqual(out["crimes"][0]["mode"], 99)
+
+    def test_nested_section_value(self):
+        out = parse_justice_probe(_justice_section())
+        self.assertEqual(out["crimes"], [])
+        self.assertEqual(out["officers"], {})
+
+    def test_json_string(self):
+        import json as _json
+        out = parse_justice_probe(_json.dumps(
+            {"ok": True, "justice": _justice_section()}))
+        self.assertEqual(out["punishments"], [])
+
+    def test_empty_crime_lists_are_valid(self):
+        out = parse_justice_probe(_justice_section())
+        self.assertEqual(out["incidents"], [])
+
+    def test_not_json(self):
+        with self.assertRaises(ValueError):
+            parse_justice_probe("{not json")
+
+    def test_not_a_dict(self):
+        with self.assertRaises(TypeError):
+            parse_justice_probe(["justice"])
+
+    def test_probe_failed(self):
+        with self.assertRaises(ValueError):
+            parse_justice_probe({"ok": False, "error": "boom"})
+
+    def test_section_not_a_dict(self):
+        with self.assertRaises(TypeError):
+            parse_justice_probe({"ok": True, "justice": "nope"})
+
+    def test_missing_crimes_list(self):
+        section = _justice_section()
+        del section["crimes"]
+        with self.assertRaises(ValueError):
+            parse_justice_probe(section)
+
+    def test_crime_without_id(self):
+        crime = _probe_crime()
+        del crime["id"]
+        with self.assertRaises(ValueError):
+            parse_justice_probe(_justice_section(crimes=[crime]))
+
+    def test_crime_mode_bool(self):
+        with self.assertRaises(ValueError):
+            parse_justice_probe(_justice_section(
+                crimes=[_probe_crime(mode=True)]))
+
+    def test_crime_witness_not_a_dict(self):
+        with self.assertRaises(TypeError):
+            parse_justice_probe(_justice_section(
+                crimes=[_probe_crime(witnesses=["three"])]))
+
+    def test_incident_witness_not_an_int(self):
+        with self.assertRaises(ValueError):
+            parse_justice_probe(_justice_section(
+                incidents=[_probe_incident(witnesses=["three"])]))
+
+    def test_punishment_victim_not_an_int(self):
+        with self.assertRaises(ValueError):
+            parse_justice_probe(_justice_section(
+                punishments=[_probe_punishment(victims=["two"])]))
+
+    def test_justice_active_bool(self):
+        with self.assertRaises(ValueError):
+            parse_justice_probe(_justice_section(justice_active=1))
+
+    def test_officers_malformed_entry(self):
+        with self.assertRaises(TypeError):
+            parse_justice_probe(_justice_section(
+                officers={"LAW_ENFORCEMENT": ["sheriff"]}))
+
+
+class TestDetectNewCrimes(unittest.TestCase):
+    def test_new_crime_found_with_raw_mode(self):
+        found = detect_new_crimes([], [_probe_crime()])
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["mode"], 99)
+        self.assertIsNone(found[0]["mode_name"])
+        self.assertEqual(found[0]["criminal"], 1)
+        self.assertEqual(found[0]["victim"], 2)
+        self.assertTrue(found[0]["needs_trial"])
+        self.assertEqual(found[0]["witnesses"], 1)
+
+    def test_live_enum_mode_named(self):
+        found = detect_new_crimes([], [_probe_crime(mode=0)])
+        self.assertEqual(found[0]["mode_name"], "Bribery")
+
+    def test_baseline_crime_fires_nothing(self):
+        crime = _probe_crime()
+        self.assertEqual(detect_new_crimes([crime], [crime]), [])
+
+    def test_sentenced_crime_is_not_open(self):
+        crime = _probe_crime(flags={"sentenced": True})
+        found = detect_new_crimes([], [crime])
+        self.assertFalse(found[0]["open"])
+
+    def test_unknown_flags_count_as_open(self):
+        crime = _probe_crime(flags=None)
+        found = detect_new_crimes([], [crime])
+        self.assertTrue(found[0]["open"])
+        self.assertIsNone(found[0]["needs_trial"])
+
+
+class TestSummarizeCase(unittest.TestCase):
+    def test_plain_words_with_names(self):
+        citizens = [_citizen(id=1, name="Urist McTest"),
+                    _citizen(id=2, name="Doren McVictim"),
+                    _citizen(id=3, name="Meb McWitness")]
+        out = summarize_case(_probe_crime(), [_probe_incident()],
+                             citizens)
+        self.assertEqual(out["accused_name"], "Urist McTest")
+        self.assertEqual(out["victim_name"], "Doren McVictim")
+        self.assertEqual(out["witness_names"], ["Meb McWitness"])
+        self.assertTrue(out["needs_trial"])
+        self.assertEqual(out["linked_incident_type"], 1)
+        self.assertEqual(out["punishment"]["prison_time"], 1)
+        self.assertIn("unknown kind (mode 99)", out["summary"])
+        self.assertIn("needs the player's conviction", out["summary"])
+
+    def test_unknown_suspect_never_matched(self):
+        out = summarize_case(_probe_crime(criminal=999), [], [])
+        self.assertIsNone(out["accused_name"])
+        self.assertIn("unit 999", out["summary"])
+
+    def test_no_incident_link(self):
+        out = summarize_case(_probe_crime(incident_id=77), [], [])
+        self.assertIsNone(out["linked_incident_type"])
+
+
+class TestPunishmentReadiness(unittest.TestCase):
+    def test_imprisonment_with_free_cell(self):
+        jail = jail_inventory([_building(type="Chain", id=7)],
+                              citizens=[_citizen()],
+                              occupied={7: None})
+        out = punishment_readiness([_probe_punishment()], jail)
+        self.assertEqual(out["active"], 1)
+        self.assertEqual(out["downgrades"], 0)
+        self.assertEqual(out["punishments"][0]["sentence"],
+                         "imprisonment")
+        self.assertIsNone(out["punishments"][0]["downgrades_to"])
+
+    def test_imprisonment_no_free_cell_downgrades(self):
+        jail = jail_inventory([_building(type="Chain", id=7)],
+                              citizens=[_citizen()],
+                              occupied={7: 9})
+        out = punishment_readiness([_probe_punishment()], jail)
+        self.assertEqual(out["downgrades"], 1)
+        self.assertEqual(out["punishments"][0]["downgrades_to"],
+                         "beating")
+        self.assertEqual(out["punishments"][0]["missing"], "jail cells")
+
+    def test_hammering_no_free_chain_downgrades(self):
+        # A cage does not count for hammering (Bug:5172): only a
+        # free CHAIN keeps the sentence.
+        jail = jail_inventory([_building(type="Cage", id=7)],
+                              citizens=[_citizen()],
+                              occupied={7: None})
+        out = punishment_readiness(
+            [_probe_punishment(hammer_strikes=50, prison_counter=0)],
+            jail)
+        self.assertEqual(out["downgrades"], 1)
+        self.assertEqual(out["punishments"][0]["missing"],
+                         "a free chain")
+
+    def test_unknown_jail_never_downgrades(self):
+        out = punishment_readiness([_probe_punishment()], None)
+        self.assertEqual(out["downgrades"], 0)
+        self.assertIsNotNone(out["punishments"][0]["reason"])
+
+    def test_chain_id_carried(self):
+        out = punishment_readiness(
+            [_probe_punishment(chain=7)], None)
+        self.assertEqual(out["punishments"][0]["chain"], 7)
+
+    def test_occupied_from_punishment_chain(self):
+        # A punishment naming a chain occupies it — the derived
+        # occupancy the attention/planner path uses.
+        jail = jail_inventory(
+            [_building(type="Chain", id=7)], citizens=[_citizen()],
+            occupied=occupied_from_punishments(
+                [_probe_punishment(chain=7, criminal=1)]))
+        self.assertEqual(jail["free_restraints"], 0)
+        self.assertEqual(
+            occupied_from_punishments(
+                [_probe_punishment(chain=None)]), {})
+
+
+class TestJailInventory(unittest.TestCase):
+    def test_counts_and_request(self):
+        out = jail_inventory(
+            [_building(type="Chain", id=1),
+             _building(type="Cage", id=2)],
+            citizens=[_citizen(id=i) for i in range(20)])
+        self.assertEqual(out["restraints"], 2)
+        self.assertEqual(out["chains"], 1)
+        self.assertEqual(out["cages"], 1)
+        self.assertEqual(out["requested"], 2)
+        self.assertEqual(out["missing"], 0)
+
+    def test_inside_dungeon_unknown_until_probe(self):
+        out = jail_inventory([_building(type="Chain", id=1)])
+        self.assertIsNone(out["inside_dungeon"])
+        self.assertIn("DUNGEON_PROBE",
+                      out["inside_dungeon_reason"])
+        self.assertIn("wiki rule", out["requested_rule"])
+
+
+class TestMandateWatch(unittest.TestCase):
+    def _mandate(self, **over):
+        mandate = {"id": 3, "mode": "Make", "item_type": "CHAIR",
+                   "item_subtype": None, "amount_total": 2,
+                   "amount_remaining": 1, "timeout_counter": 750,
+                   "timeout_limit": 1000,
+                   "punishment": {"hammerstrikes": 0,
+                                  "prison_time": 1}}
+        mandate.update(over)
+        return mandate
+
+    def test_expiring_in_final_quarter(self):
+        out = mandate_watch([self._mandate()])
+        self.assertTrue(out[0]["expiring"])
+        self.assertEqual(out[0]["fraction_left"], 0.25)
+        self.assertEqual(out[0]["ticks_left"], 2500)
+        self.assertIn("10 frames", out[0]["ticks_left_rule"])
+        self.assertEqual(out[0]["punishment"]["prison_time"], 1)
+
+    def test_not_yet_expiring(self):
+        out = mandate_watch([self._mandate(timeout_counter=100)])
+        self.assertFalse(out[0]["expiring"])
+        self.assertEqual(out[0]["fraction_left"], 0.9)
+
+    def test_no_timeout_limit_is_unknown(self):
+        out = mandate_watch([self._mandate(timeout_limit=None)])
+        self.assertIsNone(out[0]["fraction_left"])
+        self.assertIsNone(out[0]["ticks_left"])
+        self.assertFalse(out[0]["expiring"])
+
+    def test_int_mode_reported_raw_never_mapped(self):
+        out = mandate_watch([self._mandate(mode=1)])
+        self.assertEqual(out[0]["mode"], 1)
+        self.assertIsNone(out[0]["mode_name"])
+
+    def test_bad_fraction_raises(self):
+        with self.assertRaises(ValueError):
+            mandate_watch([], expiring_fraction=1.5)
+
+
+class TestJusticeEvent(unittest.TestCase):
+    def _states(self, crimes=(), punishments=(), mandates=()):
+        prev = _state(justice=_justice_section())
+        curr = _state(justice=_justice_section(
+            crimes=list(crimes), punishments=list(punishments)),
+            mandates=list(mandates))
+        return prev, curr
+
+    def test_new_crime_event(self):
+        prev, curr = self._states(crimes=[_probe_crime()])
+        events = justice_event(prev, curr, tick=200)
+        self.assertEqual([e["kind"] for e in events], ["crime"])
+        self.assertEqual(events[0]["id"], 1)
+        self.assertEqual(events[0]["tick"], 200)
+
+    def test_baseline_crime_fires_nothing(self):
+        crime = _probe_crime()
+        prev = _state(justice=_justice_section(crimes=[crime]))
+        curr = _state(justice=_justice_section(crimes=[crime]))
+        self.assertEqual(justice_event(prev, curr), [])
+
+    def test_persists_no_refire(self):
+        prev, curr = self._states(crimes=[_probe_crime()])
+        justice_event(prev, curr)
+        self.assertEqual(justice_event(curr, curr), [])
+
+    def test_new_punishment_event(self):
+        prev, curr = self._states(punishments=[_probe_punishment()])
+        events = justice_event(prev, curr)
+        self.assertEqual([e["kind"] for e in events], ["punishment"])
+        self.assertEqual(events[0]["criminal"], 1)
+
+    def test_mandate_crossing_into_expiry(self):
+        mandate = {"id": 3, "mode": "Make", "item_type": "CHAIR",
+                   "amount_total": 2, "amount_remaining": 1,
+                   "timeout_counter": 100, "timeout_limit": 1000}
+        prev = _state(mandates=[mandate])
+        curr = _state(mandates=[dict(mandate, timeout_counter=800)])
+        events = justice_event(prev, curr)
+        self.assertEqual([e["kind"] for e in events],
+                         ["mandate_expiring"])
+        self.assertEqual(events[0]["id"], 3)
+
+    def test_already_expiring_mandate_fires_nothing(self):
+        mandate = {"id": 3, "mode": "Make", "item_type": "CHAIR",
+                   "amount_total": 2, "amount_remaining": 1,
+                   "timeout_counter": 800, "timeout_limit": 1000}
+        prev = _state(mandates=[mandate])
+        curr = _state(mandates=[mandate])
+        self.assertEqual(justice_event(prev, curr), [])
+
+    def test_malformed_sections_degrade_to_no_events(self):
+        prev = _state(justice={"crimes": "nope"})
+        curr = _state(justice={"crimes": "nope"},
+                      mandates="nope")
+        self.assertEqual(justice_event(prev, curr), [])
 
 
 if __name__ == "__main__":

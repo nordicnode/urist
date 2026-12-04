@@ -216,6 +216,46 @@ them). `active: false` means no mood is on, not a probe failure; a
 failed probe is journaled as `mood_probe_error` and the tick
 continues with demands unknown.
 
+### `justice` (fast section, R2-16)
+
+From `lua/probe_justice.lua` (one Lua call, three small vectors).
+`{justice_active, crimes, incidents, punishments, officers, guard}`.
+`justice_active` is `df.global.ui.justice_active` (false with no
+sheriff appointed). `crimes` is `world.crimes.all` (a
+`crime_handlerst`; `.all` is the list — `.order_load` does NOT exist
+in r8): each `{id, mode, mode_name, punishment, criminal, accused,
+victim, criminal_hf, accused_hf, victim_hf, flags, incident_id,
+event_year, event_time, discovered_year, discovered_time, site,
+entity, item_id, witnesses, agreement_id, raw}` — `mode` is the raw
+number (the live r8 `df.crime_type` enum has exactly 4 values;
+fortress-crime mode numbers are unmapped until a live crime dump
+shows them), `flags` is the `crime_flag` dump (`sentenced` /
+`discovered` / `needs_trial`), `witnesses` is the
+`witness_reportst` list, `raw` is the generic scalar dump.
+`incidents` is `world.incidents.all`: each `{id, type, type_name,
+witnesses, victim, criminal, victim_hf, criminal_hf, victim_race,
+victim_caste, criminal_race, criminal_caste, crime_id, site, entity,
+event_year, event_time, flags, death_cause, conflict_level, world_x,
+world_y, world_z, raw}` — type 0 is Death, type 1 is Crime, and a
+Crime incident links to its crime by `crime_id`. `punishments` is
+`ui.punishments`, the ACTIVE sentences queue: each `{criminal,
+officer, beating, hammer_strikes, prison_counter, time_to_assign,
+chain, victims, raw}` — `chain` is the restraint building id.
+`officers` is `{LAW_ENFORCEMENT: [...], EXECUTIONS: [...]}` from the
+fortress entity's `assignments_by_type` (responsibilities 1 and 13),
+each entry `{id, position_id, histfig_id, unit_id, name}` — an empty
+list is VACANT, never a guess. `guard` is `{squad_count, first_id,
+first_name}` — the first squad in `ui.squads.list` is the fortress
+guard by the wiki's rule. Mandates are NOT in this section: they
+come from the existing `mandates.lua` probe on the poller's slow
+cadence (`state["mandates"]`), and the daemon attaches the poller's
+latest read to the planner tick state. An empty `crimes` list is
+valid (no crimes recorded); a failed probe is a collect error, never
+a silent empty list. Verified live 2026-12-04 on the scratch fort
+(crimes 0, incidents 1 — a real Death incident — punishments 0,
+justice_active false, officers vacant); no live crime, punishment,
+or mandate has been read yet.
+
 ## Text rendering
 
 `render_text(state)` prints sections in order: header (fort, date,

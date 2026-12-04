@@ -237,6 +237,112 @@ BRIEFINGS: dict[str, dict[str, str]] = {
                  "adds stress to a fort that may already be on "
                  "the edge."),
     },
+    # R2-16 (justice): one briefing per attention kind. A case
+    # with needs_trial is a decision owed to the PLAYER, never
+    # the model — the briefings say so, and nothing here appoints,
+    # convicts, interrogates, or sentences.
+    "crime": {
+        "what": ("A crime has been recorded in the fortress — "
+                 "witnessed and reported. The case lists the "
+                 "accused, the victim, and the witnesses."),
+        "matters": ("Whether the case needs the player's "
+                    "conviction (murder always does; mandate "
+                    "violations usually do not), and whether a "
+                    "sheriff or captain of the guard is appointed "
+                    "to carry the sentence out. With no officer, "
+                    "cases pile up and nothing is punished."),
+        "options": ("Read the case (accused, victim, witnesses) "
+                    "and decide the conviction yourself — the "
+                    "harness never picks a convict. If no sheriff "
+                    "is appointed, appoint one on the nobles "
+                    "screen first, and build restraints before "
+                    "you do: an unprepared fort turns every "
+                    "sentence into a beating."),
+        "cost": ("Ignoring a case costs nothing at once — there "
+                 "is no statute of limitations, so the backlog "
+                 "only grows, and the law works swiftly down the "
+                 "list once an officer is appointed."),
+    },
+    "punishment_downgrade": {
+        "what": ("A sentence is about to be downgraded to a "
+                 "beating: imprisonment with no free restraint, "
+                 "or hammering with no free chain."),
+        "matters": ("The downgraded criminal is happy and the "
+                    "injured party is unhappy — justice is not "
+                    "seen to be done. Beatings can also kill: "
+                    "punches to the head have a very high "
+                    "fatality rate, and a metal helm on the "
+                    "criminal helps them live."),
+        "options": ("Build the missing piece before the sentence "
+                    "lands: a chain (or rope) restraint for a "
+                    "jail term, a free chain specifically for a "
+                    "hammering — a cage cannot be used for "
+                    "hammering. Nothing here executes the "
+                    "punishment; the guard and hammerer do that."),
+        "cost": ("Letting the downgrade happen turns a prison "
+                 "term or hammering into a beating that may kill "
+                 "the criminal and leaves the victim unsatisfied."),
+    },
+    "mandate_expiring": {
+        "what": ("A noble's mandate is in its final stretch, "
+                 "unfulfilled. On expiry the noble is unhappy "
+                 "and one or more dwarves are sentenced for the "
+                 "violation."),
+        "matters": ("What is wanted, how much is still missing, "
+                    "and how long is left — and what punishment "
+                    "the mandate carries. An export ban "
+                    "incriminates the HAULER who carried the "
+                    "banned good to the depot, not the trader — "
+                    "including goods traded before the ban, if "
+                    "the caravan has not left."),
+        "options": ("Fulfil a production mandate with a work "
+                    "order for the goods, or buy back a banned "
+                    "export before the caravan leaves. Never "
+                    "trade a banned good out while the ban "
+                    "stands."),
+        "cost": ("An unfulfilled mandate sentences a dwarf — "
+                 "often one with a relevant skill, sometimes at "
+                 "random — and upsets the noble."),
+    },
+    "no_sheriff": {
+        "what": ("Cases are open or a mandate is active, and no "
+                 "sheriff or captain of the guard is appointed."),
+        "matters": ("Without an officer there are no punishments "
+                    "— but also no backlog clearing: cases pile "
+                    "up, and the law works swiftly down the list "
+                    "once one is appointed. A sheriff needs a "
+                    "modest office, quarters, and dining room, "
+                    "plus a chest, cabinet, weapon rack, and "
+                    "armor stand."),
+        "options": ("Appoint a sheriff on the nobles screen — a "
+                    "dwarf with combat skill and steadiness — "
+                    "but build restraints first: appointing one "
+                    "activates punishments, and an unprepared "
+                    "fort turns every sentence into a beating. "
+                    "The harness recommends; a human confirms."),
+        "cost": ("Appointing a sheriff into a fort with no jail "
+                 "beats every convict. Not appointing one leaves "
+                 "the backlog to grow."),
+    },
+    "jail_short": {
+        "what": ("The fort has fewer restraints (chains and "
+                 "cages in a dungeon) than the fortress guard "
+                 "requests — about one tenth of the population."),
+        "matters": ("A crime calling for imprisonment with no "
+                    "free restraint is downgraded to a beating, "
+                    "and a hammering with no free chain is "
+                    "downgraded too. A chain lets the prisoner "
+                    "move in a 3x3 cube to eat, drink, and sleep; "
+                    "a caged prisoner must be fed and watered by "
+                    "others or they die."),
+        "options": ("Build restraints before appointing a "
+                    "sheriff: a chain from one metal bar at a "
+                    "metalsmith's forge, or a rope from one cloth "
+                    "at a clothier's shop. Place a bed, table, "
+                    "and chair within one tile of each chain."),
+        "cost": ("A short jail turns prison sentences into "
+                 "beatings, which can kill the criminal."),
+    },
     # R2-19 (CLOTHING.md §14.4): one briefing kind for the
     # naked / barefoot / tattered / empty-cloth attention items.
     # Fires only on the event tick, never per tick.

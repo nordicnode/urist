@@ -6889,5 +6889,131 @@ class DecideMoodTests(unittest.TestCase):
             [])
 
 
+class DecideJusticeTests(unittest.TestCase):
+    """R2-16: the planner surfaces justice gaps as log decisions —
+    never a build step (RESTRAINT_PROBE / DUNGEON_PROBE open),
+    never an appointment, conviction, or sentence."""
+
+    def _justice_state(self, crimes=(), punishments=(),
+                       officers=None, justice_active=False,
+                       mandates=None):
+        state = load_state()
+        state["justice"] = {
+            "justice_active": justice_active,
+            "crimes": list(crimes), "incidents": [],
+            "punishments": list(punishments),
+            "officers": officers or {},
+            "guard": {"squad_count": 0}}
+        if mandates is not None:
+            state["mandates"] = mandates
+        return state
+
+    def _crime(self, **over):
+        crime = {"id": 1, "mode": 99, "criminal": 1, "victim": 2,
+                 "flags": {"needs_trial": True, "sentenced": False},
+                 "incident_id": 5, "witnesses": [{"witness_id": 3}]}
+        crime.update(over)
+        return crime
+
+    def test_quiet_fort_no_justice_decisions(self):
+        state = self._justice_state()
+        decisions = decide(state, sites=_sites())
+        self.assertEqual(
+            [d for d in decisions
+             if d.goal_key.startswith("justice:")], [])
+
+    def test_new_crime_alone_adds_no_planner_step(self):
+        # Rule 1 + rule 6: a new crime and a needs_trial case are
+        # attention-only — the planner executes nothing on them.
+        state = self._justice_state(crimes=[self._crime()])
+        decisions = decide(state, sites=_sites())
+        self.assertEqual(
+            [d for d in decisions
+             if d.goal_key.startswith("justice:")],
+            [d for d in decisions
+             if d.goal_key == "justice:no-sheriff"])
+
+    def test_downgrade_surfaces_the_missing_piece(self):
+        state = self._justice_state()
+        _add_building(state, "Chain", bid=7)
+        state["justice"]["punishments"] = [{
+            "criminal": 1, "officer": 4, "beating": False,
+            "hammer_strikes": 0, "prison_counter": 1200,
+            "time_to_assign": 0, "chain": 7, "victims": [2]}]
+        decisions = decide(state, sites=_sites())
+        downs = [d for d in decisions
+                 if d.goal_key == "justice:downgrade"]
+        self.assertEqual(len(downs), 1)
+        self.assertEqual(downs[0].priority, 1)
+        self.assertEqual(downs[0].action, "log")
+        self.assertIn("jail cells", downs[0].reason)
+        self.assertNotIn("build_furniture",
+                         [d.action for d in decisions])
+
+    def test_jail_short_surfaces_when_justice_active(self):
+        state = self._justice_state(justice_active=True)
+        decisions = decide(state, sites=_sites())
+        short = [d for d in decisions
+                 if d.goal_key == "justice:jail"]
+        self.assertEqual(len(short), 1)
+        self.assertEqual(short[0].priority, 2)
+        self.assertEqual(short[0].action, "log")
+        self.assertIn("RESTRAINT_PROBE", short[0].reason)
+
+    def test_jail_short_needs_active_justice(self):
+        state = self._justice_state(justice_active=False)
+        decisions = decide(state, sites=_sites())
+        self.assertEqual(
+            [d for d in decisions if d.goal_key == "justice:jail"],
+            [])
+
+    def test_expiring_mandate_surfaces_fulfilment(self):
+        mandate = {"id": 3, "mode": "Make", "item_type": "CHAIR",
+                   "amount_total": 2, "amount_remaining": 1,
+                   "timeout_counter": 800, "timeout_limit": 1000,
+                   "punishment": {"hammerstrikes": 0,
+                                  "prison_time": 1}}
+        state = self._justice_state(mandates=[mandate])
+        decisions = decide(state, sites=_sites())
+        expiring = [d for d in decisions
+                    if d.goal_key == "justice:mandate-expiring"]
+        self.assertEqual(len(expiring), 1)
+        self.assertEqual(expiring[0].priority, 2)
+        self.assertIn("CHAIR", expiring[0].reason)
+        self.assertIn("never trade a banned good out",
+                      expiring[0].reason)
+
+    def test_no_sheriff_recommends_appointment_without_making_one(self):
+        state = self._justice_state(crimes=[self._crime()])
+        decisions = decide(state, sites=_sites())
+        missing = [d for d in decisions
+                   if d.goal_key == "justice:no-sheriff"]
+        self.assertEqual(len(missing), 1)
+        self.assertEqual(missing[0].priority, 3)
+        self.assertEqual(missing[0].action, "log")
+        self.assertNotIn("ui:appoint_noble",
+                         [d.action for d in decisions
+                          if d.goal_key.startswith("justice:")])
+
+    def test_sheriff_appointed_no_recommendation(self):
+        officers = {"LAW_ENFORCEMENT": [
+            {"id": 6, "position_id": 6, "histfig_id": 100,
+             "unit_id": 1, "name": "Urist McTest"}]}
+        state = self._justice_state(crimes=[self._crime()],
+                                    officers=officers)
+        decisions = decide(state, sites=_sites())
+        self.assertEqual(
+            [d for d in decisions
+             if d.goal_key == "justice:no-sheriff"], [])
+
+    def test_malformed_justice_section_no_decisions(self):
+        state = load_state()
+        state["justice"] = {"crimes": "nope"}
+        decisions = decide(state, sites=_sites())
+        self.assertEqual(
+            [d for d in decisions
+             if d.goal_key.startswith("justice:")], [])
+
+
 if __name__ == "__main__":
     unittest.main()

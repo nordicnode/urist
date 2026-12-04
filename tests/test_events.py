@@ -879,6 +879,118 @@ class TestDiffDetectorMoods(unittest.TestCase):
         self.assertEqual(found[0]["data"]["stage"], "announced")
 
 
+class TestDiffDetectorJustice(unittest.TestCase):
+    """R2-16: a new crime / punishment / expiring mandate fires a
+    justice event — edge-triggered, baseline fires nothing."""
+
+    def setUp(self):
+        self.det = ev.DiffDetector()
+        self.base = load_base()
+
+    def _crime(self, **over):
+        crime = {"id": 1, "mode": 99, "criminal": 100, "victim": 101,
+                 "flags": {"needs_trial": True, "sentenced": False},
+                 "incident_id": 5, "witnesses": [{"witness_id": 102}]}
+        crime.update(over)
+        return crime
+
+    def _punishment(self, **over):
+        punishment = {"criminal": 100, "officer": 103, "beating": False,
+                      "hammer_strikes": 0, "prison_counter": 1200,
+                      "time_to_assign": 0, "chain": None,
+                      "victims": [101]}
+        punishment.update(over)
+        return punishment
+
+    def _justice(self, crimes=(), punishments=()):
+        return {"justice_active": False, "crimes": list(crimes),
+                "incidents": [], "punishments": list(punishments),
+                "officers": {}, "guard": {"squad_count": 0}}
+
+    def test_crime_fires_once(self):
+        self.det.detect(self.base)
+        s2 = copy.deepcopy(self.base)
+        s2["justice"] = self._justice(crimes=[self._crime()])
+        found = self.det.detect(s2)
+        crimes = by_type(found, "crime")
+        self.assertEqual(len(crimes), 1)
+        self.assertEqual(crimes[0]["severity"], "warning")
+        self.assertEqual(crimes[0]["data"]["id"], 1)
+        self.assertEqual(crimes[0]["data"]["mode"], 99)
+        self.assertEqual(crimes[0]["dedup_key"], "crime:1")
+        # Persists: no re-fire.
+        self.assertEqual(self.det.detect(copy.deepcopy(s2)), [])
+
+    def test_crime_at_baseline_fires_nothing(self):
+        s1 = copy.deepcopy(self.base)
+        s1["justice"] = self._justice(crimes=[self._crime()])
+        self.assertEqual(self.det.detect(s1), [])
+
+    def test_punishment_fires_once(self):
+        self.det.detect(self.base)
+        s2 = copy.deepcopy(self.base)
+        s2["justice"] = self._justice(
+            punishments=[self._punishment()])
+        found = self.det.detect(s2)
+        punishments = by_type(found, "punishment")
+        self.assertEqual(len(punishments), 1)
+        self.assertEqual(punishments[0]["data"]["criminal"], 100)
+        self.assertEqual(
+            punishments[0]["dedup_key"],
+            "punishment:100:103:0:1200")
+        self.assertEqual(self.det.detect(copy.deepcopy(s2)), [])
+
+    def test_mandate_crossing_into_expiry(self):
+        mandate = {"id": 3, "mode": "Make", "item_type": "CHAIR",
+                   "amount_total": 2, "amount_remaining": 1,
+                   "timeout_counter": 100, "timeout_limit": 1000}
+        s1 = copy.deepcopy(self.base)
+        s1["mandates"] = [mandate]
+        self.det.detect(s1)
+        s2 = copy.deepcopy(s1)
+        s2["mandates"] = [dict(mandate, timeout_counter=800)]
+        found = self.det.detect(s2)
+        expiring = by_type(found, "mandate_expiring")
+        self.assertEqual(len(expiring), 1)
+        self.assertEqual(expiring[0]["data"]["id"], 3)
+        self.assertEqual(expiring[0]["dedup_key"],
+                         "mandate_expiring:mandate:3")
+        self.assertEqual(self.det.detect(copy.deepcopy(s2)), [])
+
+    def test_crime_witness_announcement_is_early_warning(self):
+        self.det.detect(self.base)
+        s2 = copy.deepcopy(self.base)
+        reports = s2.setdefault("reports", {})
+        reports["announcements"] = [{
+            "text": "Urist McTest has witnessed a theft.",
+            "announcement_type": "CRIME_WITNESS_STOLEN",
+            "year": 125, "time": 1000}]
+        found = self.det.detect(s2)
+        crimes = by_type(found, "crime")
+        self.assertEqual(len(crimes), 1)
+        self.assertTrue(crimes[0]["data"]["early_warning"])
+        self.assertEqual(crimes[0]["data"]["announcement_type"],
+                         "CRIME_WITNESS_STOLEN")
+        # And a non-witness announcement fires no crime event.
+        s3 = copy.deepcopy(self.base)
+        s3.setdefault("reports", {})["announcements"] = [{
+            "text": "A migrant wave has arrived.",
+            "announcement_type": "NEW_MIGRANT_WAVE",
+            "year": 125, "time": 1001}]
+        found = self.det.detect(s3)
+        self.assertEqual(by_type(found, "crime"), [])
+
+    def test_malformed_justice_section_fires_nothing(self):
+        self.det.detect(self.base)
+        s2 = copy.deepcopy(self.base)
+        s2["justice"] = {"crimes": "nope"}
+        self.assertEqual(self.det.detect(s2), [])
+
+    def test_new_event_types_registered(self):
+        for kind in ("crime", "punishment", "mandate_expiring"):
+            self.assertIn(kind, ev.EVENT_TYPES)
+
+
 class TestEventReadersMalformed(unittest.TestCase):
     """events.py section readers: a malformed section degrades to
     empty, never a raise. The detector runs every tick, so a crash

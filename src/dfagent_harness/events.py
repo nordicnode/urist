@@ -145,6 +145,12 @@ EVENT_TYPES = (
     "new_arrival",
     "caravan", "caravan_departed",
     "strange_mood",
+    # R2-16 (justice): a new crime, a new active punishment, a
+    # mandate crossing into its final stretch. The crime event
+    # also fires as an early warning on a CRIME_WITNESS_*
+    # announcement (theft only — there is no generic CRIME
+    # announcement type).
+    "crime", "punishment", "mandate_expiring",
     # R2-14 (flood wiring): water in fort areas where it should
     # not be. Fired by the daemon's planner tick from
     # flood.flood_event, on a NEW cluster only — never on every
@@ -152,6 +158,20 @@ EVENT_TYPES = (
     # it: it has no water data (the scan is slow-cadence).
     "flood",
 )
+
+#: Crime-witness announcement types (live-verified
+#: df.announcement_type numbers 330-333, 2026-12-04). The only
+#: announcement kinds that witness a crime — murder / vandalism /
+#: disorderly conduct have no announcement kind of their own, so
+#: the reports section alone cannot catch those; the crimes.all
+#: diff is the reliable signal and these are the early warning
+#: for theft.
+_CRIME_WITNESS_TYPES = frozenset({
+    "CRIME_WITNESS_HANDOFF",
+    "CRIME_WITNESS_STOLEN",
+    "CRIME_WITNESS_ITEM_MOVED",
+    "CRIME_WITNESS_ITEM_MISSING",
+})
 
 _LUA_DIR = Path(__file__).resolve().parent / "lua"
 _DEFAULT_DF_DIR = (
@@ -1165,6 +1185,7 @@ class DiffDetector:
         events.extend(self._diff_reports(prev, state, tick, year))
         events.extend(self._diff_stocks(state, tick, year))
         events.extend(self._diff_mandates(state, tick, year))
+        events.extend(self._diff_justice(prev, state, tick, year))
         events.extend(self._diff_caravans(prev, state, tick, year))
         return events
 
@@ -1828,6 +1849,21 @@ class DiffDetector:
                         "report", "notice", data,
                         tick=tick, year=year,
                         dedup_key=f"report:{rk}"))
+                # R2-16: a crime-witness announcement is the early
+                # warning for theft — there is NO generic CRIME
+                # announcement type, so murder / vandalism /
+                # disorderly conduct witnessing has no announcement
+                # of its own and only the crimes.all diff catches
+                # those. The witness types (live-verified 330-333)
+                # feed the same crime event, flagged early-warning.
+                if atype in _CRIME_WITNESS_TYPES:
+                    events.append(make_event(
+                        "crime", "warning",
+                        {"text": text, "pos": e.get("pos"),
+                         "announcement_type": atype,
+                         "early_warning": True},
+                        tick=tick, year=year,
+                        dedup_key=f"crime_witness:{rk}"))
         return events
 
     # -- stocks -----------------------------------------------------------
@@ -1933,6 +1969,43 @@ class DiffDetector:
                  "mandate_id": m.get("id")},
                 tick=tick, year=year,
                 dedup_key=key))
+        return events
+
+    # -- justice ----------------------------------------------------------
+    def _diff_justice(self, prev, state, tick, year):
+        """R2-16: a new crime, a new active punishment, or a mandate
+        crossing into its final stretch fires a ``crime`` /
+        ``punishment`` / ``mandate_expiring`` event (warning).
+        Edge-triggered via justice.justice_event on the prev/curr
+        states: a crime already present at the baseline fires
+        nothing, and a persisting crime / punishment / expiring
+        mandate does not re-fire. A malformed justice section
+        degrades to no events, never a failed poll."""
+        from . import justice as _justice
+        try:
+            records = _justice.justice_event(prev, state, tick=tick)
+        except Exception:  # noqa: BLE001 - advisory, never kill poll
+            return []
+        events: list[dict[str, Any]] = []
+        for record in records:
+            kind = record.get("kind")
+            data = {k: v for k, v in record.items()
+                    if k not in ("kind", "tick")}
+            if kind == "crime":
+                key = f"crime:{record.get('id')}"
+            elif kind == "punishment":
+                key = ("punishment:"
+                       f"{record.get('criminal')}:"
+                       f"{record.get('officer')}:"
+                       f"{record.get('hammer_strikes')}:"
+                       f"{record.get('prison_counter')}")
+            elif kind == "mandate_expiring":
+                key = f"mandate_expiring:{record.get('key')}"
+            else:
+                continue
+            events.append(make_event(
+                kind, "warning", data,
+                tick=tick, year=year, dedup_key=key))
         return events
 
 
@@ -2360,7 +2433,7 @@ class EventPoller:
     ~3 s/30 s + slow ~5 s/30 s -> queueing -> 30 s timeouts).
     """
 
-    FAST_SECTIONS = ("status", "units", "jobs", "reports")
+    FAST_SECTIONS = ("status", "units", "jobs", "reports", "justice")
     SLOW_EVERY = 15  # fast ticks between slow collections
 
     def __init__(self, client: DFHackClient, bus: EventBus,

@@ -745,6 +745,175 @@ def build_attention(state: dict[str, Any],
                     "at_baseline": False,
                     "briefing": _briefing_for("strange_mood"),
                 })
+    # Justice (R2-16, planner rules 1-6): a new crime is P1, a
+    # punishment downgrade is P1, an expiring mandate is P2, no
+    # sheriff with open cases or an active mandate is P3, and a
+    # jail below the ~pop/10 request while justice is active is
+    # P2. The lines come from justice.justice_snapshot_lines
+    # (capped, exceptions only); each item carries its briefing.
+    # A case with needs_trial is a decision owed to the PLAYER,
+    # never the model — the snapshot carries it as "awaiting
+    # player conviction" and no planner step touches it. Without
+    # the justice module (or without a justice section) this
+    # section is skipped, never a crash; a malformed section
+    # degrades to no items, never a false alarm.
+    try:
+        from .justice import (jail_inventory,
+                              justice_snapshot_lines, mandate_watch,
+                              punishment_readiness, summarize_case)
+        _justice_ok = True
+    except Exception:  # noqa: BLE001 - no justice module, no items
+        _justice_ok = False
+    if _justice_ok:
+        try:
+            _jsection = state.get("justice")
+            # The snapshot lines (capped, exceptions only) are the
+            # crime items' base text — crimes come first in the
+            # lines, so lines[i] is the i-th open case's line.
+            _jlines = justice_snapshot_lines(state)
+        except Exception:  # noqa: BLE001 - malformed, no items
+            _jsection = None
+            _jlines = []
+        if isinstance(_jsection, dict):
+            try:
+                from .justice import parse_justice_probe
+                _jparsed = parse_justice_probe(_jsection)
+            except Exception:  # noqa: BLE001 - malformed, no items
+                _jparsed = {"crimes": [], "incidents": [],
+                            "punishments": [], "officers": {},
+                            "guard": None, "justice_active": None}
+            _jcitizens = units.get("citizens") or []
+            _open = [c for c in _jparsed["crimes"]
+                     if c.get("flags") is None
+                     or (isinstance(c.get("flags"), dict)
+                         and c["flags"].get("sentenced") is not True)]
+            for _i, _crime in enumerate(_open):
+                try:
+                    _case = summarize_case(
+                        _crime, _jparsed["incidents"], _jcitizens)
+                except Exception:  # noqa: BLE001 - malformed case
+                    continue
+                _text = _jlines[_i] if _i < len(_jlines) else (
+                    f"Justice: {_case['summary']}")
+                if _case["needs_trial"]:
+                    _text += (" Awaiting player conviction — the "
+                              "harness never picks a convict.")
+                items.append({
+                    "priority": 1, "kind": "crime",
+                    "text": _text,
+                    "unit_id": _case["accused_id"], "pos": None,
+                    "at_baseline": False,
+                    "briefing": _briefing_for("crime"),
+                })
+            try:
+                from .justice import occupied_from_punishments
+                _occupied = occupied_from_punishments(
+                    _jparsed["punishments"])
+                _jail = jail_inventory(
+                    (state.get("buildings") or {}).get("list") or [],
+                    citizens=_jcitizens, occupied=_occupied)
+            except Exception:  # noqa: BLE001 - malformed, no items
+                _jail = None
+            try:
+                _ready = punishment_readiness(
+                    _jparsed["punishments"], _jail)
+            except Exception:  # noqa: BLE001 - malformed, no items
+                _ready = {"punishments": []}
+            for _row in _ready["punishments"]:
+                if _row["downgrades_to"] is None:
+                    continue
+                items.append({
+                    "priority": 1, "kind": "punishment_downgrade",
+                    "text": (
+                        f"PUNISHMENT DOWNGRADE: the "
+                        f"{_row['sentence']} sentence for unit "
+                        f"{_row['criminal']} downgrades to a "
+                        f"beating — {_row['reason']}. "
+                        f"Build the missing piece ({_row['missing']}) "
+                        f"before the sentence lands."),
+                    "unit_id": _row["criminal"], "pos": None,
+                    "at_baseline": False,
+                    "briefing": _briefing_for("punishment_downgrade"),
+                })
+            try:
+                _watched = mandate_watch(state.get("mandates") or [])
+            except Exception:  # noqa: BLE001 - malformed, no items
+                _watched = []
+            for _mandate in _watched:
+                if not _mandate["expiring"]:
+                    continue
+                _remaining = _mandate["amount_remaining"]
+                _total = _mandate["amount_total"]
+                _amount = (f"{_remaining} of {_total} left"
+                           if _remaining is not None
+                           and _total is not None
+                           else "amount unknown")
+                _ticks = _mandate["ticks_left"]
+                _when = (f"{_ticks} ticks left"
+                         if _ticks is not None
+                         else "time left unknown")
+                _pun = _mandate["punishment"] or {}
+                _ps = []
+                if _pun.get("hammerstrikes"):
+                    _ps.append(f"{_pun['hammerstrikes']} hammerstrikes")
+                if _pun.get("prison_time"):
+                    _ps.append(f"{_pun['prison_time']} month(s) in prison")
+                _ptext = ("; the mandate carries " + " and ".join(_ps)
+                          if _ps else "")
+                items.append({
+                    "priority": 2, "kind": "mandate_expiring",
+                    "text": (
+                        f"MANDATE EXPIRING: "
+                        f"{_mandate['item'] or 'unknown item'} "
+                        f"({_amount}, {_when}){_ptext}. Fulfil it "
+                        f"with a work order, or buy back a banned "
+                        f"export before the caravan leaves."),
+                    "unit_id": None, "pos": None,
+                    "at_baseline": False,
+                    "briefing": _briefing_for("mandate_expiring"),
+                })
+            _officers = _jparsed["officers"]
+            _sheriff_filled = bool(
+                _officers.get("LAW_ENFORCEMENT") or [])
+            if (_open or _watched) and not _sheriff_filled:
+                try:
+                    from .justice import staffing as _staffing
+                    _rec = _staffing(_jcitizens)
+                    _pick = _rec.get("recommended_sheriff") or {}
+                except Exception:  # noqa: BLE001 - no pick, no name
+                    _pick = {}
+                _name = _pick.get("name")
+                _rec_text = (
+                    f" Suggested candidate: {_name} "
+                    f"(highest observed combat skill)."
+                    if _name else "")
+                items.append({
+                    "priority": 3, "kind": "no_sheriff",
+                    "text": (
+                        "No sheriff or captain of the guard is "
+                        "appointed, and cases are open or a mandate "
+                        "is active. Appoint one on the nobles "
+                        "screen — but build restraints first, or "
+                        "every sentence becomes a beating."
+                        f"{_rec_text}"),
+                    "unit_id": _pick.get("id"), "pos": None,
+                    "at_baseline": False,
+                    "briefing": _briefing_for("no_sheriff"),
+                })
+            if _jail is not None and _jail.get("missing") \
+                    and _jparsed.get("justice_active"):
+                items.append({
+                    "priority": 2, "kind": "jail_short",
+                    "text": (
+                        f"JAIL SHORT: {_jail['missing']} restraint(s) "
+                        f"short of the {_jail['requested']} requested "
+                        f"(about one tenth of the population, wiki "
+                        f"rule). Build restraints first — a beating "
+                        f"is what an unprepared fort gets."),
+                    "unit_id": None, "pos": None,
+                    "at_baseline": False,
+                    "briefing": _briefing_for("jail_short"),
+                })
     # Flood (R2-14): water in fort areas where it should not be,
     # from the daemon's slow-cadence water scan (state["flood"],
     # the detect_flood result — never derived here). Critical and

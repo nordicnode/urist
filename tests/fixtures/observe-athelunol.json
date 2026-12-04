@@ -2062,6 +2062,19 @@
     "manager_order_count": 0,
     "count": 0
   },
+  "justice": {
+    "justice_active": false,
+    "crimes": [],
+    "incidents": [],
+    "punishments": [],
+    "officers": {
+      "LAW_ENFORCEMENT": [],
+      "EXECUTIONS": []
+    },
+    "guard": {
+      "squad_count": 0
+    }
+  },
   "kitchen": {
     "count": 110,
     "seed_cook_ban": 110,

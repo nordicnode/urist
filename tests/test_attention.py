@@ -558,5 +558,100 @@ class TestBreakingDwarfItem(unittest.TestCase):
         self.assertEqual(breaking[0]["unit_id"], 5073)
 
 
+class TestMassIdlenessItem(unittest.TestCase):
+    """Idle-and-breaking-dwarf: mass idleness is a first-class
+    attention item — the idle count plus the specific work
+    waiting — not a number buried in the Population line."""
+
+    def _citizen(self, cid, idle=True, category=3):
+        return {"id": cid, "name": f"Dwarf {cid}",
+                "profession": "Peasant", "idle": idle,
+                "pos": [90 + cid, 90, 175],
+                "stress": {"level": 0, "category": category},
+                "labors": [], "mood_name": "none"}
+
+    def _state(self, citizens, jobs=(), buildings=()):
+        return {
+            "status": {"year_tick": 200000, "year": 334},
+            "stocks": {"drink_units": 105, "food_units": 80},
+            "units": {"citizens": citizens, "hostiles": []},
+            "buildings": {"list": list(buildings), "summary": [],
+                          "count": len(buildings)},
+            "jobs": {"list": list(jobs), "manager_orders": []},
+            "items": {"by_type": [], "picks": {}},
+        }
+
+    def _idle_citizens(self, n_idle=6, n_busy=1):
+        citizens = [self._citizen(i, idle=True)
+                    for i in range(n_idle)]
+        citizens += [self._citizen(100 + i, idle=False)
+                     for i in range(n_busy)]
+        return citizens
+
+    def test_item_present_with_waiting_jobs(self):
+        jobs = [{"type": "GatherPlants", "id": i}
+                for i in range(3)]
+        items = at.build_attention(
+            self._state(self._idle_citizens(), jobs=jobs), None)
+        idle_items = [i for i in items
+                      if i["kind"] == "mass_idleness"]
+        self.assertEqual(len(idle_items), 1)
+        self.assertEqual(idle_items[0]["priority"], 2)
+        self.assertIn("6 of 7 adult dwarves are idle",
+                      idle_items[0]["text"])
+        self.assertIn("3 GatherPlants job(s) queued",
+                      idle_items[0]["text"])
+
+    def test_item_names_no_waiting_work(self):
+        items = at.build_attention(
+            self._state(self._idle_citizens()), None)
+        idle_items = [i for i in items
+                      if i["kind"] == "mass_idleness"]
+        self.assertEqual(len(idle_items), 1)
+        self.assertIn("no work is queued", idle_items[0]["text"])
+
+    def test_no_item_without_mass_idleness(self):
+        citizens = [self._citizen(i, idle=True)
+                    for i in range(2)]
+        citizens += [self._citizen(100 + i, idle=False)
+                     for i in range(5)]
+        items = at.build_attention(self._state(citizens), None)
+        self.assertFalse([i for i in items
+                          if i["kind"] == "mass_idleness"])
+
+    def test_breaking_item_carries_interventions(self):
+        # A breaking dwarf with a deeply unmet CraftObject need
+        # and no workshop: the item names the craft relief, not
+        # just the unblock condition.
+        breaking = {"id": 5073, "name": "Logem Uzolònul",
+                    "pos": [95, 97, 175],
+                    "stress": {"level": 99994, "category": 0},
+                    "needs": [{"need": "CraftObject", "level": 5,
+                               "focus": -70330}],
+                    "labors": [], "mood_name": "none"}
+        citizens = [breaking] + \
+            [self._citizen(i, idle=False) for i in range(1, 7)]
+        state = self._state(citizens)
+        state["stocks"]["stone_units"] = 3
+        items = at.build_attention(state, None)
+        breaking_items = [i for i in items
+                          if i["kind"] == "breaking_dwarf"]
+        self.assertEqual(len(breaking_items), 1)
+        self.assertIn("Interventions:", breaking_items[0]["text"])
+        self.assertIn("CraftObject deeply unmet",
+                      breaking_items[0]["text"])
+        self.assertIn("build a craftsdwarf's workshop",
+                      breaking_items[0]["text"])
+
+    def test_malformed_state_never_raises(self):
+        for bad in ({"status": {}, "units": {}},
+                    {"status": {"year_tick": "x"},
+                     "units": {"citizens": "x"}},
+                    {"status": {}, "units": {"citizens": [None]}}):
+            with self.subTest(bad=repr(bad)[:40]):
+                items = at.build_attention(bad, None)
+                self.assertIsInstance(items, list)
+
+
 if __name__ == "__main__":
     unittest.main()

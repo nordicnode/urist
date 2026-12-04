@@ -501,17 +501,62 @@ def build_attention(state: dict[str, Any],
     # counted — the attention list is advisory and must never
     # raise out of the snapshot. Same degrade as
     # stress_guard._breaking_citizens; classify()'s own
-    # fail-loud contract is untouched.
+    # fail-loud contract is untouched. The item carries the
+    # intervention lines (idle.breaking_interventions): the
+    # dwarf's worst unmet needs with the executable route for
+    # each — craft / meal relief, the meeting area, or the
+    # honest no-route — so the model sees what CAN be done,
+    # not only that nothing is proposed. The summary for the
+    # interventions is built once here; a failure degrades to
+    # the bare item, never a dead attention section.
+    from .idle import breaking_interventions
+    from .planner import state_summary as _state_summary_fn
     from .stress import breaking_dwarf_item
+    _breaking_summary: Optional[dict[str, Any]] = None
+    try:
+        _breaking_summary = _state_summary_fn(state)
+    except Exception:  # noqa: BLE001 - advisory degrade
+        _breaking_summary = None
     for c in citizen_list:
         if not isinstance(c, dict):
             continue
         try:
-            item = breaking_dwarf_item(c)
+            _interventions = None
+            if _breaking_summary is not None:
+                try:
+                    _interventions = breaking_interventions(
+                        _breaking_summary, c)
+                except Exception:  # noqa: BLE001 - bare item
+                    _interventions = None
+            item = breaking_dwarf_item(c, _interventions)
         except TypeError:
             continue
         if item is not None:
             items.append(item)
+    # Mass idleness (priority 2, idle-and-breaking-dwarf): the
+    # S2 live case is 22 of 25 dwarves idle while the fort
+    # stays alive — the model keeps the fort alive but does not
+    # develop it, and the idle count was buried in the
+    # Population line. The item is first-class: the idle count
+    # plus the specific work waiting (idle.describe_
+    # mass_idleness), so the model sees what to assign, not
+    # just that dwarves stand around. A failure degrades to no
+    # item, never a dead attention section.
+    try:
+        from .idle import describe_mass_idleness
+        _idle_summary = _breaking_summary
+        if _idle_summary is None:
+            _idle_summary = _state_summary_fn(state)
+        _idle_text = describe_mass_idleness(_idle_summary)
+    except Exception:  # noqa: BLE001 - advisory degrade
+        _idle_text = None
+    if isinstance(_idle_text, str) and _idle_text:
+        items.append({
+            "priority": 2, "kind": "mass_idleness",
+            "text": _idle_text,
+            "unit_id": None, "pos": None,
+            "at_baseline": False, "tick": None,
+        })
     # Threats (priority 1): hostiles, nearest distance to a citizen.
     for h in hostile_list:
         if not isinstance(h, dict):

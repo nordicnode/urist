@@ -307,15 +307,39 @@ def stress_block_holds(reason: str,
     return True
 
 
-def breaking_dwarf_item(citizen: dict[str, Any]
+def has_meeting_area(buildings: Any) -> bool:
+    """True when the buildings list carries a Civzone whose
+    zone_kind is meeting_area (buildings.lua emits the kind
+    from the zone_flags; a Civzone with no zone_kind — a
+    pre-change collect, or a failed read — is NOT a meeting
+    area, never a guess). A non-list buildings reads as no
+    meeting area."""
+    if not isinstance(buildings, list):
+        return False
+    for b in buildings:
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") == "Civzone" \
+                and b.get("zone_kind") == "meeting_area":
+            return True
+    return False
+
+
+def breaking_dwarf_item(citizen: dict[str, Any],
+                        interventions: Optional[str] = None
                         ) -> Optional[dict[str, Any]]:
     """The breaking-dwarf attention item for one citizen (§2.4),
     or None when they are not category 0. Pure data — the shape
     build_attention() emits (priority, kind, text, unit_id, pos,
     at_baseline, tick) — with no attention.py import. The model
     sees WHY nothing is proposed for this dwarf instead of a
-    silent fort. Raises TypeError on a citizen classify()
-    rejects.
+    silent fort. ``interventions`` is the plain-words
+    intervention lines for this dwarf (idle
+    .breaking_interventions): when given, they are appended,
+    so the item names the executable path — the need, the
+    route, and whether it can run right now — instead of only
+    the unblock condition. Raises TypeError on a citizen
+    classify() rejects.
     """
     if not isinstance(citizen, dict):
         raise TypeError(
@@ -329,13 +353,16 @@ def breaking_dwarf_item(citizen: dict[str, Any]
         pos = None
     else:
         pos = list(pos)
+    text = (f"{_citizen_name(citizen)} is at breaking point "
+            "— no production is proposed for them; what "
+            "would unblock it is stress recovery, a calmer "
+            "dwarf, or migrants.")
+    if isinstance(interventions, str) and interventions:
+        text += f" {interventions}"
     return {
         "priority": 1,
         "kind": "breaking_dwarf",
-        "text": (f"{_citizen_name(citizen)} is at breaking point "
-                 "— no production is proposed for them; what "
-                 "would unblock it is stress recovery, a calmer "
-                 "dwarf, or migrants."),
+        "text": text,
         "unit_id": _citizen_id(citizen),
         "pos": pos,
         "at_baseline": False,

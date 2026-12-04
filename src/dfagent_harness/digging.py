@@ -74,6 +74,7 @@ from dfhack_rpc import DFHackClient
 
 from . import column as column_mod
 from .actions import _run_helper
+from .spatial import surface_area
 
 #: How far below a down-stair / channel to look for hazards (levels).
 HAZARD_LOOKAHEAD = 3
@@ -589,9 +590,21 @@ def _in_reachable_area(areas: dict[str, Any], x: int, y: int,
     so this is an approximation — the Dig job wait is the proof that
     a dwarf can actually get there."""
     area_list = areas.get("areas") or []
+    # The Surface area, or the fort's main region when there is
+    # none (spatial.surface_area): on a fort whose surface and
+    # fort are one connected region there is no kind=="surface"
+    # area, and reachability is read against that region instead.
+    # The inside-a-surface early return below is unchanged: any
+    # surface area still counts, not only the first. When surface
+    # areas exist the last one is the graph target, as before —
+    # the fallback only fires when there are none, so a
+    # multi-surface fort (region5 has seven) reads exactly as
+    # it did.
     surface = None
     target = None
     for a in area_list:
+        if a.get("kind") == "surface":
+            surface = a
         b = a.get("bbox") or {}
         inside = (b.get("x0", 0) <= x <= b.get("x1", -1)
                   and b.get("y0", 0) <= y <= b.get("y1", -1)
@@ -600,8 +613,8 @@ def _in_reachable_area(areas: dict[str, Any], x: int, y: int,
             if a.get("kind") == "surface":
                 return True
             target = a
-        if a.get("kind") == "surface":
-            surface = a
+    if surface is None:
+        surface = surface_area(areas)
     if target is None or surface is None:
         return False
     # Connected to the Surface through the graph?
@@ -975,23 +988,22 @@ def derive_dig_site(areas: dict[str, Any],
     {"stairs": (x, y, z), "room": (x0, y0, z0, x1, y1, z1),
     "surface_z": <the embark level, so the dig action's site check
     can tell surface from cavern/dug space>, "reason"}. The room is
-    7x7 around the stairs. Raises ValueError when there is no
-    Surface area to derive from, or when every tile near the centre
+    7x7 around the stairs. Raises ValueError when there are no
+    areas to derive from, or when every tile near the centre
     is covered by a building. ``buildings`` is the state's buildings
     list: the stair goes on the nearest tile no building covers —
     the clamped centre is the embark centre, where the wagon lands,
     and the game cancels a dig on the wagon tile ("Inappropriate
     dig square", G3), so deriving the wagon tile retries a doomed
     site forever. None means no building data: the old centre
-    stands."""
-    area_list = areas.get("areas") or []
-    surface = None
-    for a in area_list:
-        if a.get("kind") == "surface":
-            surface = a
-            break
+    stands. The Surface area is spatial.surface_area: on a fort
+    whose surface and fort are one connected region there is no
+    kind=="surface" area, and the fort's main region stands in —
+    without that fallback the dig site would die with the label
+    fix on S2 (area_0001 labelled stockpile)."""
+    surface = surface_area(areas)
     if surface is None:
-        raise ValueError("no Surface area — cannot derive a dig site")
+        raise ValueError("no areas — cannot derive a dig site")
     # The Surface's bbox is its extent; pick the tile in it nearest
     # the fort centre (clamped into the bbox), at the surface z.
     b = surface.get("bbox") or {}

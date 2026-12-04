@@ -162,6 +162,62 @@ class TestCheckDigSite(unittest.TestCase):
         self.assertIsNone(out["reachable"])
         self.assertIn("unknown", out["reason"])
 
+    def test_reachable_area_without_a_surface_area(self):
+        # S2 (area-label-lottery): no kind=="surface" area — the
+        # fort's main region stands in, so a tile inside it is
+        # reachable and a tile in a disconnected cavern is not.
+        areas = {
+            "areas": [
+                {"id": "area_0001", "name": "Stockpile",
+                 "kind": "stockpile",
+                 "bbox": {"x0": 80, "y0": 80, "z0": 50,
+                          "x1": 111, "y1": 111, "z1": 60},
+                 "blocks": 585},
+                {"id": "area_0002", "name": "Cavern", "kind": "cavern",
+                 "bbox": {"x0": 0, "y0": 0, "z0": 19,
+                          "x1": 31, "y1": 31, "z1": 113},
+                 "blocks": 1972},
+            ],
+            "graph": {"area_0001": [], "area_0002": []},
+        }
+        self.assertTrue(
+            digging._in_reachable_area(areas, 97, 97, 55))
+        self.assertFalse(
+            digging._in_reachable_area(areas, 10, 10, 55))
+
+    def test_reachable_area_uses_the_last_surface_area(self):
+        # Multi-surface fort (region5 has seven): the graph target
+        # is the last surface area, as before — the area-label-lottery
+        # fallback must not silently switch it to the first.
+        areas = {
+            "areas": [
+                {"id": "area_0001", "name": "Surface A",
+                 "kind": "surface",
+                 "bbox": {"x0": 0, "y0": 0, "z0": 50,
+                          "x1": 31, "y1": 31, "z1": 50},
+                 "blocks": 10},
+                {"id": "area_0002", "name": "Surface B",
+                 "kind": "surface",
+                 "bbox": {"x0": 160, "y0": 160, "z0": 50,
+                          "x1": 191, "y1": 191, "z1": 50},
+                 "blocks": 10},
+                {"id": "area_0003", "name": "Room", "kind": "room",
+                 "bbox": {"x0": 80, "y0": 80, "z0": 50,
+                          "x1": 111, "y1": 111, "z1": 50},
+                 "blocks": 100},
+            ],
+            "graph": {"area_0001": [], "area_0002": ["area_0003"],
+                      "area_0003": ["area_0002"]},
+        }
+        # The room connects only to the last surface area.
+        self.assertTrue(
+            digging._in_reachable_area(areas, 97, 97, 50))
+        # ...and to no other: drop the link and it is unreachable.
+        areas["graph"] = {"area_0001": [], "area_0002": [],
+                          "area_0003": []}
+        self.assertFalse(
+            digging._in_reachable_area(areas, 97, 97, 50))
+
     def test_down_stair_in_reachable_area_is_ok(self):
         # Underground floor, but the block is in the Surface area
         # (a dug room connected to the fort).
@@ -695,6 +751,27 @@ class TestDeriveDigSite(unittest.TestCase):
     def test_no_surface_raises(self):
         with self.assertRaises(ValueError):
             digging.derive_dig_site({"areas": []}, (97, 97), 175)
+
+    def test_derives_site_without_a_surface_area(self):
+        # S2 (area-label-lottery): the fort's surface and fort are
+        # one region labelled stockpile — no kind=="surface" area.
+        # The dig site derives from the fort's main region instead
+        # of raising; the stairs land on the fort centre as before.
+        areas = {
+            "areas": [
+                {"id": "area_0001", "name": "Stockpile",
+                 "kind": "stockpile",
+                 "bbox": {"x0": 80, "y0": 80, "z0": 50,
+                          "x1": 111, "y1": 111, "z1": 60},
+                 "blocks": 585},
+            ],
+            "surface_z": 55,
+            "graph": {"area_0001": []},
+        }
+        out = digging.derive_dig_site(areas, (95, 95), 55)
+        self.assertEqual(out["stairs"], (95, 95, 55))
+        self.assertEqual(out["room"], (92, 92, 54, 98, 98, 54))
+        self.assertEqual(out["surface_z"], 55)
 
     def test_derives_off_the_wagon_tile(self):
         # G3 (S1, live 2026-12-02): the fort centre (95, 95) is

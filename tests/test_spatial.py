@@ -251,6 +251,125 @@ class TestLivedBlocks(unittest.TestCase):
         self.assertEqual(out["lived_blocks"], [])
 
 
+class TestFortCentreLottery(unittest.TestCase):
+    """The warm-time label lottery (2026-12-04): _fort_centre was
+    the first citizen's position, so area_0001 flipped stockpile
+    (lived_blocks 565) vs surface (lived_blocks empty) depending
+    on where that dwarf stood at daemon warm — and the flood scan
+    + classification followed the label, not the fort. The centre
+    is the buildings' centroid now, and the centre-to-surface
+    override never fires on a region holding buildings.
+    """
+
+    def _b(self, bid, btype, center, subtype=None):
+        b = {"id": bid, "type": btype, "type_id": 0,
+             "x1": 0, "y1": 0, "x2": 5, "y2": 5, "z": center[2],
+             "center": center}
+        if subtype is not None:
+            b["subtype"] = subtype
+        return b
+
+    def test_fort_centre_is_the_buildings_centroid(self):
+        # Citizens scattered far from the fort must not move it.
+        buildings = [self._b(1, "Bed", [10, 20, 5]),
+                     self._b(2, "Bed", [30, 20, 5]),
+                     self._b(3, "Bed", [20, 40, 5]),
+                     # Malformed centres never anchor anything.
+                     {"id": 4, "type": "Bed", "type_id": 0,
+                      "x1": 0, "y1": 0, "x2": 0, "y2": 0, "z": 5,
+                      "center": [1, 1]},
+                     {"id": 5, "type": "Bed", "type_id": 0,
+                      "x1": 0, "y1": 0, "x2": 0, "y2": 0, "z": 5,
+                      "center": [1, 1, True]}]
+        citizens = [{"pos": [100, 100, 9]}, {"pos": [0, 0, 0]}]
+        state = _state(buildings, citizens)
+        self.assertEqual(spatial._fort_centre(state), (20, 26, 5))
+
+    def test_fort_centre_falls_back_to_first_citizen(self):
+        # No buildings: the old derivation stands — a fort with
+        # no buildings has no lived rooms to mislabel.
+        citizens = [{"pos": [7, 8, 9]}, {"pos": [1, 1, 1]}]
+        self.assertEqual(
+            spatial._fort_centre(_state(citizens=citizens)), (7, 8, 9))
+
+    def test_fort_centre_is_none_without_buildings_or_citizens(self):
+        self.assertIsNone(spatial._fort_centre(_state()))
+
+    def test_stockpile_label_does_not_follow_the_first_citizen(self):
+        # The S2 shape, synthetic: one region holding a stockpile
+        # and the citizens. Whether the first citizen stands
+        # inside the region or outside it, the label is stockpile
+        # and the region's blocks are lived — the pre-fix code
+        # labelled it surface when the first citizen stood inside.
+        scan = _scan(3, 3, 1, [(0, 0, 0), (1, 0, 0)])
+        buildings = [self._b(1, "Stockpile", [2, 2, 0])]
+        inside = _state(buildings, [{"pos": [2, 2, 0]},
+                                    {"pos": [5, 5, 0]}])
+        outside = _state(buildings, [{"pos": [40, 40, 0]},
+                                     {"pos": [2, 2, 0]}])
+        for state in (inside, outside):
+            out = spatial.derive_areas(state, scan)
+            self.assertEqual(len(out["areas"]), 1)
+            self.assertEqual(out["areas"][0]["kind"], "stockpile")
+            self.assertEqual(out["lived_blocks"], [0, 1])
+
+    def test_workshop_region_is_a_room_not_surface(self):
+        # The gate is not stockpile-only: any region holding
+        # buildings is labelled by its contents, never overridden
+        # to surface by the centre.
+        scan = _scan(3, 3, 1, [(0, 0, 0), (1, 0, 0)])
+        buildings = [self._b(1, "Workshop", [2, 2, 0],
+                             subtype="Carpenters")]
+        state = _state(buildings, [{"pos": [2, 2, 0]}])
+        out = spatial.derive_areas(state, scan)
+        self.assertEqual(out["areas"][0]["kind"], "room")
+        self.assertEqual(out["lived_blocks"], [0, 1])
+
+    def test_surface_area_prefers_a_real_surface(self):
+        areas = {"areas": [
+            {"id": "area_0001", "kind": "stockpile",
+             "bbox": {"x0": 0, "y0": 0, "z0": 63,
+                      "x1": 191, "y1": 191, "z1": 69}},
+            {"id": "area_0002", "kind": "surface",
+             "bbox": {"x0": 0, "y0": 0, "z0": 70,
+                      "x1": 191, "y1": 191, "z1": 70}},
+        ]}
+        self.assertEqual(
+            spatial.surface_area(areas)["id"], "area_0002")
+
+    def test_surface_area_falls_back_to_the_main_region(self):
+        # S2: no surface area at all — the first (most relevant)
+        # area stands in for the dig path. A malformed entry is
+        # skipped, never picked.
+        areas = {"areas": [
+            "not-an-area",
+            {"id": "area_0001", "kind": "stockpile",
+             "bbox": {"x0": 0, "y0": 0, "z0": 63,
+                      "x1": 191, "y1": 191, "z1": 69}},
+            {"id": "area_0002", "kind": "cavern",
+             "bbox": {"x0": 0, "y0": 0, "z0": 45,
+                      "x1": 191, "y1": 191, "z1": 50}},
+        ]}
+        self.assertEqual(
+            spatial.surface_area(areas)["id"], "area_0001")
+
+    def test_surface_area_is_none_without_areas(self):
+        self.assertIsNone(spatial.surface_area({"areas": []}))
+        self.assertIsNone(spatial.surface_area({}))
+
+    def test_building_free_region_below_surface_is_still_surface(self):
+        # The override keeps its original job (hills): a region
+        # holding no buildings, entirely below the surface pin,
+        # is the surface when the centre falls in it. Without the
+        # override it would read as a stairwell here.
+        scan = _scan(3, 3, 3, [(0, 0, 0), (1, 0, 0)])
+        citizens = [{"pos": [5, 5, 0]}]
+        out = spatial.derive_areas(
+            _state(citizens=citizens), scan, embark_z=2)
+        self.assertEqual(out["areas"][0]["kind"], "surface")
+        self.assertEqual(out["lived_blocks"], [])
+
+
 class TestSurfaceZPin(unittest.TestCase):
     """LP-10: the surface pin must survive a clear_timeline wipe.
 
@@ -370,7 +489,12 @@ class TestSurfaceZPin(unittest.TestCase):
     def test_derive_areas_pins_surface_from_buildings(self):
         # End to end: stale embark_z=170, buildings at 175. The
         # region one level below the fort must label cavern, not
-        # surface — with the stale pin it labelled surface.
+        # surface — with the stale pin it labelled surface. The
+        # fort region itself holds 10 workshops, so since the
+        # area-label-lottery fix it is labelled by its contents
+        # (a workshop room), not overridden to surface by the
+        # centre — the pin is what this test guards, and the dig
+        # path reads the fort region via spatial.surface_area.
         fort_blocks = [(2, 2, 175), (2, 3, 175),
                        (3, 2, 175), (3, 3, 175)]
         dug_blocks = [(x, y, 174) for x in range(5)
@@ -383,7 +507,7 @@ class TestSurfaceZPin(unittest.TestCase):
         self.assertEqual(out["surface_z"], 175)
         by_z0 = {a["bbox"]["z0"]: a for a in out["areas"]}
         self.assertEqual(by_z0[174]["kind"], "cavern")
-        self.assertEqual(by_z0[175]["kind"], "surface")
+        self.assertEqual(by_z0[175]["kind"], "room")
 
     def test_malformed_scan_raises_not_silent_default(self):
         # No buildings, no citizens, no embark_z: the scan

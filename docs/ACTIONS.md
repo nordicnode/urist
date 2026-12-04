@@ -209,14 +209,21 @@ Remove a manager order by id (erase from `world.manager_orders` +
 ### `build_workshop(kind, pos, build_timeout=120.0)`
 
 Place a workshop (`carpenter`, `mason`, `still`, `kitchen`,
-`craftsdwarf` — all 3×3) at a corner position and wait for
-construction to complete. `craftsdwarf` builds from stone or
-wood (LP-26: the CraftObject relief needs the workshop; subtype
-`Craftsdwarfs`); `kitchen` builds from stone or wood (LP-26
-stress fix: DF wiki 23a Kitchen infobox — "Materials: 1 of
-Block Stone Wood" — and the still, the same class of food
+`craftsdwarf`, `loom`, `glassfurnace`, `butcher`, `tanner`,
+`bowyer`, `mechanic`, `clothier`, `leatherworks`, `dyer`,
+`farmers`, `quern`, `millstone` — all 3×3) at a corner position
+and wait for construction to complete. `craftsdwarf` builds from
+stone or wood (LP-26: the CraftObject relief needs the workshop;
+subtype `Craftsdwarfs`); `kitchen` builds from stone or wood
+(LP-26 stress fix: DF wiki 23a Kitchen infobox — "Materials: 1
+of Block Stone Wood" — and the still, the same class of food
 workshop, was proven wood-buildable live 2026-11-26; the
-kitchen's own wood build is UNVERIFIED live).
+kitchen's own wood build is UNVERIFIED live). Loom, clothier,
+farmers, leatherworks, and mechanic's are built live (stage 3);
+quern and millstone are built live (stage 1 — furniture
+workshops complete in one stage). The dyer does NOT build via
+this action on the scratch fort (R2-19 §6.2: mat-NONE placement,
+unclaimed job) — do not claim it does.
 
 * **Preconditions:** the kind is known; the site is free (see
   "Stale building occupancy" — the probe now checks the occupancy
@@ -260,6 +267,18 @@ kitchen's own wood build is UNVERIFIED live).
   assumed. If the building vanishes instead, the game cancelled the
   job; the reason is taken from the newest matching announcement
   ("cancels" / "unable to complete").
+* **Material pick (R2-19):** `probe_material.lua` returns the MOST
+  NUMEROUS accessible material, not the first hit — the first hit is
+  IN_PLAY order, which shifts, and it landed on ash (2 logs) while 53
+  pecan logs sat in stock, cancelling the planner's loom builds with
+  "Needs ashen item". The mat-NONE fail-fast is skipped for quern /
+  millstone: their building mat reads −1 until the furniture item is
+  installed, so the wait (stage / cancel) is the verification. A
+  quern workshop consumes 1 quern item, a millstone workshop 1
+  millstone item (+ 1 mechanism in stock); the placement passes the
+  furniture item's own material, so the job's demand matches the
+  item on hand — passing raw wood cancels with "Needs pecan wood
+  quern" when the quern on hand is another wood.
 * **Live evidence:** carpenter's workshop built at (100,85)–(102,87,42)
   (building #2, `construction_stage` 3), then deconstructed by the
   test. An earlier attempt at (85,85) was cancelled by the game with
@@ -271,13 +290,41 @@ kitchen's own wood build is UNVERIFIED live).
 
 Queue `count` copies of a `JOB_SPECS` job on a workshop
 (`brew`, `cook`, `make_bed`, `make_slab`, `engrave_slab`,
-`make_craft`, … — plain jobs carry no reaction; reaction jobs
-carry a `reaction_name`). The material fail-fast
+`make_craft`, `weave_cloth`, `make_shoes`, `make_shirt`,
+`make_trousers`, `make_gloves`, `make_helm`,
+`construct_quern`, `construct_millstone`,
+`construct_mechanisms`, … — plain jobs carry no reaction;
+reaction jobs carry a `reaction_name`). The material fail-fast
 (`JOB_MATERIALS`, plus `JOB_MATERIAL_ALTERNATIVES` for jobs
 with an either-or material — a craft passes on stone OR wood)
 refuses a queue whose materials are short, counting
 already-queued copies against the same stock.
 
+* **Clothing jobs (R2-19): VERIFIED live 2026-12-04.**
+  `weave_cloth` (WeaveCloth 116, WEAVING, THREAD qty 15000)
+  turns 1 accessible thread into 1 cloth — the fort's 270 silk
+  thread is unreachable in the caverns, so the game's own weave
+  jobs cancel with "Needs 1 unused thread" once reachable
+  thread is spent. `make_shoes` (118), `make_shirt` (101),
+  `make_trousers` (103), `make_gloves` (117), `make_helm`
+  (102) — all CLOTHESMAKING (there is no SHOEMAKING skill or
+  labor in 0.47.05), CLOTH qty 1, mat −1/−1: shoes → SHOES +2
+  (one pair), the rest +1/+2 per pair. No subtype choice: the
+  game picks the garment from the job type. A bare Make* job
+  (no job_item) runs its timer and vanishes producing nothing.
+  `construct_quern` (203) / `construct_millstone` (204) /
+  `construct_mechanisms` (141, MECHANICS), WOOD qty 1 each:
+  QUERN / MILLSTONE / TRAPPARTS +1, counted live — mechanisms
+  are TRAPPARTS, not TRAPCOMP (the TRAPCOMP items on the fort
+  are phantoms at −30000). Job-type ids are the LIVE values
+  from `df.job_type`; the runtime-enums fixture is +1 vs live
+  and must not be trusted for ids.
+* **MillPlants: UNPROVEN (R2-19).** A MillPlants job (107) at
+  the quern with a PLANT job_item (mat −1/−1) was claimed and
+  worked but vanished with no dye and no cancel: the dwarf
+  fetched a non-millable plant instead of the spawned dimple
+  cups. No `mill_plants` JOB_SPEC exists until the job_item
+  names the millable plant.
 * **Plain-job numbers drift — verify by name.** The numeric
   `job_type` for a plain job comes from the runtime-enums fixture,
   and the fixture drifts against the live game (PrepareMeal:

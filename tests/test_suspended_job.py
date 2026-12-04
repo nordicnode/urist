@@ -891,7 +891,10 @@ class TestTablesGrounded(unittest.TestCase):
         skill_to_labor = {"BREWING": "BREWER", "CARPENTRY": "CARPENTER",
                           "COOK": "COOK", "MASONRY": "MASON",
                           "DETAILSTONE": "DETAIL",
-                          "STONECRAFT": "STONE_CRAFT"}
+                          "STONECRAFT": "STONE_CRAFT",
+                          "WEAVING": "WEAVER",
+                          "CLOTHESMAKING": "CLOTHESMAKER",
+                          "MECHANICS": "MECHANIC"}
         for _name, spec in JOB_SPECS.items():
             reaction = spec.get("reaction_name")
             skill = spec.get("skill")
@@ -911,7 +914,15 @@ class TestTablesGrounded(unittest.TestCase):
                 # Plain job (cook): keyed by type.
                 job_type = {115: "PrepareMeal", 212: "ConstructSlab",
                             213: "EngraveSlab",
-                            83: "MakeCrafts"}.get(spec["job_type"])
+                            83: "MakeCrafts",
+                            116: "WeaveCloth", 118: "MakeShoes",
+                            101: "MakeArmor", 103: "MakePants",
+                            117: "MakeGloves",
+                            102: "MakeHelm",
+                            203: "ConstructQuern",
+                            204: "ConstructMillstone",
+                            141: "ConstructMechanisms"}.get(
+                                spec["job_type"])
                 got = suspended_job._JOB_LABOR.get((job_type, None))
             else:
                 got = suspended_job._JOB_LABOR.get(
@@ -930,7 +941,15 @@ class TestTablesGrounded(unittest.TestCase):
                 job_type = {115: "PrepareMeal", 212: "ConstructSlab",
                             213: "EngraveSlab",
                             83: "MakeCrafts",
-                            149: "PullLever"}.get(spec["job_type"])
+                            149: "PullLever",
+                            116: "WeaveCloth", 118: "MakeShoes",
+                            101: "MakeArmor", 103: "MakePants",
+                            117: "MakeGloves",
+                            102: "MakeHelm",
+                            203: "ConstructQuern",
+                            204: "ConstructMillstone",
+                            141: "ConstructMechanisms"}.get(
+                                spec["job_type"])
                 mine = suspended_job._JOB_MATERIALS.get((job_type, None))
             else:
                 mine = suspended_job._JOB_MATERIALS.get(

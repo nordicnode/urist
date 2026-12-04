@@ -708,6 +708,39 @@ TASK_DEFS: dict[str, dict[str, Any]] = {
                "need": None, "wait_job": "GatherPlants"},
     "farm": {"action": "set_farm_crop",
              "need": None, "wait_job": "PlantSeeds"},
+    # Clothing (R2-19, CLOTHING.md §7/§8): weave at the loom,
+    # garments at the clothier's. wait_job is the live job-type
+    # name jobs.lua emits (not the fixture's drifted id).
+    "weave_cloth": {"action": "queue_job", "job": "weave_cloth",
+                    "need": "loom", "wait_job": "WeaveCloth"},
+    "make_shoes": {"action": "queue_job", "job": "make_shoes",
+                   "need": "clothier", "wait_job": "MakeShoes"},
+    "make_shirt": {"action": "queue_job", "job": "make_shirt",
+                   "need": "clothier", "wait_job": "MakeArmor"},
+    "make_trousers": {"action": "queue_job",
+                      "job": "make_trousers",
+                      "need": "clothier", "wait_job": "MakePants"},
+    "make_gloves": {"action": "queue_job", "job": "make_gloves",
+                    "need": "clothier", "wait_job": "MakeGloves"},
+    "make_helm": {"action": "queue_job", "job": "make_helm",
+                  "need": "clothier", "wait_job": "MakeHelm"},
+    # Milling furniture (R2-19, CLOTHING.md §9): the quern and
+    # millstone are made at the carpenter's (wood) and the
+    # mechanisms at the mechanic's; the furniture items are what
+    # a quern/millstone workshop build consumes. wait_job is the
+    # live job-type name jobs.lua emits.
+    "construct_quern": {"action": "queue_job",
+                        "job": "construct_quern",
+                        "need": "carpenter",
+                        "wait_job": "ConstructQuern"},
+    "construct_millstone": {"action": "queue_job",
+                            "job": "construct_millstone",
+                            "need": "carpenter",
+                            "wait_job": "ConstructMillstone"},
+    "construct_mechanisms": {"action": "queue_job",
+                             "job": "construct_mechanisms",
+                             "need": "mechanic",
+                             "wait_job": "ConstructMechanisms"},
 }
 
 #: Multi-step recipes (R3-P0-4, ADVANCED_MECHANICS §0): a task whose
@@ -730,6 +763,19 @@ RECIPE_DEFS: dict[str, dict[str, Any]] = {
                         "a Carpenters workshop; 1 wood",
                         "a Still workshop; 1 brewable plant + "
                         "1 empty barrel"]},
+    # Shoes from raw thread: weave at the loom, then cut at the
+    # clothier's. The second runnable recipe — both steps exist
+    # as verified single tasks, and the chain is the one the
+    # clean base is stuck on (275 thread, no loom, no clothier).
+    # Its own live proof doubles as framework evidence alongside
+    # stock_drink (whose end-to-end live proof is still open).
+    "make_shoes_from_thread": {"action": "recipe", "need": None,
+                               "wait_job": None,
+                               "steps": [{"task": "weave_cloth"},
+                                         {"task": "make_shoes"}],
+                               "preconditions": [
+                                   "a Loom workshop; 1 thread",
+                                   "a Clothiers workshop; 1 cloth"]},
 }
 
 # Recipes live in TASK_DEFS alongside the single-action tasks so
@@ -8133,7 +8179,8 @@ class Daemon:
         need = spec["need"]
         subtype = {"still": "Still", "kitchen": "Kitchen",
                    "carpenter": "Carpenters",
-                   "mason": "Masons"}[need]
+                   "mason": "Masons", "mechanic": "Mechanics",
+                   "loom": "Loom", "clothier": "Clothiers"}[need]
         workshop = _find_workshop(state, subtype)
         if workshop is None:
             return {"ok": False, "action": f"task:{name}",

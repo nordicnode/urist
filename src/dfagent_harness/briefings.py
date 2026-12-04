@@ -211,6 +211,33 @@ BRIEFINGS: dict[str, dict[str, str]] = {
                  "adds stress to a fort that may already be on "
                  "the edge."),
     },
+    # R2-19 (CLOTHING.md §14.4): one briefing kind for the
+    # naked / barefoot / tattered / empty-cloth attention items.
+    # Fires only on the event tick, never per tick.
+    "clothing": {
+        "what": ("A dwarf has no clothes, is barefoot, or is "
+                 "wearing tattered clothing (X or XX wear). "
+                 "Clothes are armor level 0 items made at a "
+                 "clothier's shop from cloth, which is woven "
+                 "at a loom from thread."),
+        "matters": ("The unhappy thoughts stack: nudity, missing "
+                    "upper or lower body, missing footwear, and "
+                    "tattered clothing each add one, and stacked "
+                    "unhappiness ends in a tantrum. Footwear "
+                    "matters twice — bare feet step in "
+                    "contaminants."),
+        "options": ("Make the missing garments at the clothier's "
+                    "shop (shoes first, then upper body, then "
+                    "lower body). If there is no cloth, weave "
+                    "thread at a loom; if there is no loom, build "
+                    "one; if there is no thread, gather webs or "
+                    "grow fiber. Trade for clothes at a caravan "
+                    "if the chain cannot make them."),
+        "cost": ("Ignoring it stacks unhappy thoughts until a "
+                 "dwarf snaps. A tattered garment stays an "
+                 "unhappy thought even while the dwarf is "
+                 "covered."),
+    },
     "last_living_citizen": {
         "what": ("Only one living citizen is left. Ghosts are not "
                  "citizens — the count is living dwarves only — "

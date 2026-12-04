@@ -212,6 +212,53 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
     "clothier": {"type": "Workshop", "subtype": "Clothiers",
                  "width": 3, "height": 3, "material": "BOULDER",
                  "materials": ["BOULDER", "WOOD"]},
+    # R2-19 clothing chain (docs/CLOTHING.md §2.3/§9): the
+    # remaining chain workshops. Subtypes are the live
+    # df.workshop_type names (runtime enums). Stone first, wood
+    # second, same shape as the loom/clothier/tanner entries
+    # above; a kind that rejects a material live fails loud
+    # with the game's error and the list is corrected, never
+    # silently narrowed (R2-17 precedent). The dyer's shop
+    # also needs a barrel and a bucket to build (wiki Dyer's
+    # shop page) — the game takes those from stock at build
+    # time — but the dyer does NOT build via the harness on
+    # this fort (2026-12-04: mat-NONE placement, the job sits
+    # unclaimed with 8 empty barrels and 3 empty buckets in
+    # stock; see CLOTHING.md §6.2). Do not claim it does.
+    "leatherworks": {"type": "Workshop", "subtype": "Leatherworks",
+                     "width": 3, "height": 3, "material": "BOULDER",
+                     "materials": ["BOULDER", "WOOD"]},
+    "dyer": {"type": "Workshop", "subtype": "Dyers",
+             "width": 3, "height": 3, "material": "BOULDER",
+             "materials": ["BOULDER", "WOOD"]},
+    "farmers": {"type": "Workshop", "subtype": "Farmers",
+                "width": 3, "height": 3, "material": "BOULDER",
+                "materials": ["BOULDER", "WOOD"]},
+    # Quern/millstone (2026-12-04, this track, live on the
+    # scratch fort): these do NOT build from raw stone/wood.
+    # The construction consumes a FURNITURE item — a quern
+    # (item_type QUERN) or a millstone (MILLSTONE) — and the
+    # job demands one of the SAME material the placement
+    # passed. Passing wood (the old BOULDER/WOOD list) made
+    # the game cancel with "Needs pecan wood quern" even
+    # though a quern was in stock, because the quern on hand
+    # was made of a different wood (mat_index 197, not pecan
+    # 167). So the material list names the furniture item
+    # itself: build_workshop probes it with probe_material.lua
+    # (which returns the most numerous accessible item's
+    # material) and passes THAT as the filter, so the job's
+    # demand matches the item in stock. The millstone build also
+    # needs a mechanism in stock (game cancel "Needs
+    # mechanisms", pre-crash fort) — the mechanism is a second
+    # job item the game takes itself, not the placement
+    # material, so it is a precondition in materials.py, not
+    # in this list.
+    "quern": {"type": "Workshop", "subtype": "Quern",
+              "width": 3, "height": 3, "material": "QUERN",
+              "materials": ["QUERN"]},
+    "millstone": {"type": "Workshop", "subtype": "Millstone",
+                  "width": 3, "height": 3, "material": "MILLSTONE",
+                  "materials": ["MILLSTONE"]},
 }
 
 #: Build material (df.item_type, as probe_material.lua returns it)
@@ -401,6 +448,105 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # []); the suspended-job tables name the labor the same way.
     "pull_lever": {"job_type": 149, "reaction_name": None,
                    "skill": None},
+    # Clothing (R2-19, CLOTHING.md §7/§8). Job-type ids are LIVE
+    # values from df.job_type forward lookup on the scratch fort
+    # (2026-12-04) — the runtime-enums fixture is +1 on every one
+    # of these (WeaveCloth fixture 117, live 116), so do not
+    # "fix" them back to the fixture. WeaveCloth 116: the game's
+    # own auto-job carries ONE job_item, THREAD quantity 15000
+    # (one thread's length), min_dimension 15000; the harness
+    # shape below is identical except act_job.lua leaves
+    # min_dimension at its default — live-proved 2026-12-04:
+    # with 3 spawned pig-tail thread on the fort floor the job
+    # was claimed by the weaver and cloth rose 7 -> 8. The eight
+    # earlier harness weave jobs all vanished with "Needs 1
+    # unused thread" because the fort's 270 silk thread sits on
+    # cavern floors at z=125 with no stairs down from the fort
+    # at z=175 — counted by stocks.lua, unreachable by any
+    # dwarf — and the 5 pig-tail thread had already been woven
+    # by the game's own jobs. The shape was never the problem.
+    # Make* (shoes 118, armor 101, pants 103, gloves 117,
+    # helm 102): one CLOTH, quantity 1, mat -1/-1 — live-proved
+    # 2026-12-04: shoes qty 1 -> SHOES +2 (one pair), armor
+    # qty 10000 -> ARMOR +1, and qty 1 for armor/pants/gloves/
+    # helm in the same session. A bare Make* job (no job_item)
+    # runs its timer and vanishes producing nothing, like the
+    # slab lesson. No subtype choice is observed: the game
+    # picks the garment from the job type.
+    "weave_cloth": {"job_type": 116, "reaction_name": None,
+                    "skill": "WEAVING",
+                    "job_items": [{"item_type": "THREAD",
+                                   "quantity": 15000,
+                                   "mat_type": -1,
+                                   "mat_index": -1}]},
+    # SHOEMAKING is not a 0.47.05 skill or labor (neither is in
+    # the runtime-enums fixture): the clothier's jobs — shoes
+    # included — run under CLOTHESMAKING / the CLOTHESMAKER
+    # labor, verified against the fixture's job_skills and
+    # unit_labors lists.
+    "make_shoes": {"job_type": 118, "reaction_name": None,
+                   "skill": "CLOTHESMAKING",
+                   "job_items": [{"item_type": "CLOTH",
+                                  "quantity": 1,
+                                  "mat_type": -1,
+                                  "mat_index": -1}]},
+    "make_shirt": {"job_type": 101, "reaction_name": None,
+                   "skill": "CLOTHESMAKING",
+                   "job_items": [{"item_type": "CLOTH",
+                                  "quantity": 1,
+                                  "mat_type": -1,
+                                  "mat_index": -1}]},
+    "make_trousers": {"job_type": 103, "reaction_name": None,
+                      "skill": "CLOTHESMAKING",
+                      "job_items": [{"item_type": "CLOTH",
+                                     "quantity": 1,
+                                     "mat_type": -1,
+                                     "mat_index": -1}]},
+    "make_gloves": {"job_type": 117, "reaction_name": None,
+                    "skill": "CLOTHESMAKING",
+                    "job_items": [{"item_type": "CLOTH",
+                                   "quantity": 1,
+                                   "mat_type": -1,
+                                   "mat_index": -1}]},
+    "make_helm": {"job_type": 102, "reaction_name": None,
+                  "skill": "CLOTHESMAKING",
+                  "job_items": [{"item_type": "CLOTH",
+                                 "quantity": 1,
+                                 "mat_type": -1,
+                                 "mat_index": -1}]},
+    # Milling furniture (2026-12-04, this track, live on the
+    # scratch fort): ConstructQuern 203, ConstructMillstone
+    # 204, ConstructMechanisms 141 — LIVE job-type ids from
+    # df.job_type (the runtime-enums fixture says 204/205/142;
+    # it is +1 vs live). One WOOD, mat -1/-1, is what the
+    # q-menu job carries: the quern job was claimed by the
+    # carpenter and produced 1 QUERN item in ~160 s. The wood
+    # the dwarf picks decides the furniture's material — and
+    # the quern/millstone workshop placement demands a
+    # furniture item of the SAME material it was placed with,
+    # so a quern made of one wood will not satisfy a placement
+    # that passed another (live: "Needs pecan wood quern"
+    # with a non-pecan quern in stock). build_workshop now
+    # probes the furniture item's own material, so the
+    # placement and the item always agree.
+    "construct_quern": {"job_type": 203, "reaction_name": None,
+                        "skill": "CARPENTRY",
+                        "job_items": [{"item_type": "WOOD",
+                                       "quantity": 1,
+                                       "mat_type": -1,
+                                       "mat_index": -1}]},
+    "construct_millstone": {"job_type": 204, "reaction_name": None,
+                            "skill": "CARPENTRY",
+                            "job_items": [{"item_type": "WOOD",
+                                           "quantity": 1,
+                                           "mat_type": -1,
+                                           "mat_index": -1}]},
+    "construct_mechanisms": {"job_type": 141, "reaction_name": None,
+                             "skill": "MECHANICS",
+                             "job_items": [{"item_type": "WOOD",
+                                            "quantity": 1,
+                                            "mat_type": -1,
+                                            "mat_index": -1}]},
 }
 
 #: Furniture kind -> item type that must exist in stock to place it
@@ -2214,6 +2360,14 @@ def build_workshop(client: DFHackClient, kind: str,
     # 2026-11-26) and the wait below would burn the whole timeout.
     # The building's material is read back through the material probe
     # helper (buildings.lua does not expose mat_type).
+    # EXCEPT furniture-item workshops (quern, millstone): their
+    # material IS the furniture item, and the building's mat field
+    # reads -1 until a dwarf installs it — the mat-NONE verdict
+    # would be a false positive (2026-12-04, this track: the quern
+    # placement read mat NONE here and then the game cancelled it
+    # for a material mismatch, not for a missing material). For
+    # those kinds the wait below (stage 3, or the building
+    # vanishing on a game cancel) is the verification.
     placed_mat = _run_helper(client, "probe_bldg_mat.lua",
                              {"building_id": building_id}, timeout=timeout)
     if not placed_mat.get("ok", False):
@@ -2225,7 +2379,8 @@ def build_workshop(client: DFHackClient, kind: str,
         raise _Fail("transport",
                     f"material read-back failed: "
                     f"{placed_mat.get('error')}")
-    if placed_mat.get("mat_type", -1) in (None, -1):
+    if (placed_mat.get("mat_type", -1) in (None, -1)
+            and kind not in ("quern", "millstone")):
         return ActionResult(
             ok=False, action="build_workshop",
             before={"building_count": before.get("count")},

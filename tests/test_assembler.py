@@ -638,16 +638,18 @@ class TestAccountant(unittest.TestCase):
         self.assertTrue(
             snap["sections"]["history"].startswith(
                 "Recent decisions:"))
-        # The cuts brought the total down (from 761 uncut), but
-        # the never-cut floor (header + attention + status +
-        # compacted sections + the suggestion, which names the
-        # still build when no still exists) cannot go below ~558
-        # for this state. The floor grew since the test was
-        # written: the attention now carries the low-drink briefing
-        # (+wiki refs, ~200 tokens, never cut — the model needs the
+        # The cuts brought the total down, but the never-cut
+        # floor (header + attention + status + compacted
+        # sections + the suggestion, which names the still build
+        # when no still exists) cannot go below ~558 for this
+        # state. The floor grew since the test was written: the
+        # attention now carries the low-drink briefing (+wiki
+        # refs, ~200 tokens, never cut — the model needs the
         # teaching on the item it is facing) and the materials
-        # section exists at all.
-        self.assertLess(snap["tokens"], 761)
+        # section exists at all. R2-19: the Clothing section's
+        # first line (15 tokens, cut from 63) is now part of the
+        # floor too — 759 on base, 775 measured with the section.
+        self.assertLess(snap["tokens"], 777)
 
     def test_fit_no_cuts_under_target(self):
         acct = TokenAccountant()

@@ -1993,6 +1993,16 @@ class TestCoverage(unittest.TestCase):
         "task:gather": {},
         "task:farm": {},
         "task:stock_drink": {},
+        "task:weave_cloth": {},
+        "task:make_shoes": {},
+        "task:make_shirt": {},
+        "task:make_trousers": {},
+        "task:make_gloves": {},
+        "task:make_helm": {},
+        "task:make_shoes_from_thread": {},
+        "task:construct_quern": {},
+        "task:construct_millstone": {},
+        "task:construct_mechanisms": {},
     }
 
     def test_every_action_has_a_check(self):

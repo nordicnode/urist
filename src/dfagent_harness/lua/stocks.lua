@@ -174,6 +174,11 @@ local ok, err = pcall(function()
   local stone_units, stone_stacks = 0, 0
   local wood_units, wood_stacks = 0, 0
   local bed_units, bed_stacks = 0, 0
+  -- R2-19 clothing garment accumulators (see the ARMOR split
+  -- in the loop below).
+  local garments_upper_clothes, garments_upper_armor = 0, 0
+  local garments_lower, garments_footwear = 0, 0
+  local garments_hand, garments_head = 0, 0
   for _, it in ipairs(df.global.world.items.other.IN_PLAY) do
     if is_trader_held(it) then
       goto continue
@@ -230,8 +235,39 @@ local ok, err = pcall(function()
       or t == df.item_type.MEAT or t == df.item_type.FISH
       or t == df.item_type.PLANT or t == df.item_type.SEEDS
       or t == df.item_type.BAR or t == df.item_type.WOOD
-      or t == df.item_type.CLOTH or t == df.item_type.THREAD then
+      or t == df.item_type.CLOTH or t == df.item_type.THREAD
+      or t == df.item_type.SKIN_TANNED
+      or t == df.item_type.POWDER_MISC then
       add_mat(t, it)
+    end
+    -- R2-19 clothing: garment counts by slot. ARMOR splits by
+    -- armor level (raws.itemdefs.armor[subtype].armorlevel —
+    -- the field is `armorlevel`, no underscore; probed live
+    -- 2026-12-04: breastplate 3, mail shirt 2, leather armor 1,
+    -- the nine soft items 0): level 0 is clothing, level 1+
+    -- is armor. These are IN_PLAY totals — worn garments
+    -- included — so the Python side subtracts the per-dwarf
+    -- worn counts (units.lua clothing read) to get stock on
+    -- hand. A lookup failure counts as armor, never as
+    -- clothing: an unknown ARMOR item must not read as a
+    -- shirt the fort can hand out.
+    if t == df.item_type.ARMOR then
+      local lvl = dfh_try(function()
+        return df.global.world.raws.itemdefs.armor[it:getSubtype()].armorlevel
+      end, nil)
+      if lvl == 0 then
+        garments_upper_clothes = garments_upper_clothes + qty
+      else
+        garments_upper_armor = garments_upper_armor + qty
+      end
+    elseif t == df.item_type.PANTS then
+      garments_lower = garments_lower + qty
+    elseif t == df.item_type.SHOES then
+      garments_footwear = garments_footwear + qty
+    elseif t == df.item_type.GLOVES then
+      garments_hand = garments_hand + qty
+    elseif t == df.item_type.HELM then
+      garments_head = garments_head + qty
     end
     ::continue::
   end
@@ -307,6 +343,25 @@ local ok, err = pcall(function()
       bed_stacks = bed_stacks,
       cloth_units = get(df.item_type.CLOTH).units,
       thread_units = get(df.item_type.THREAD).units,
+      -- R2-19 clothing headlines (docs/CLOTHING.md §6.1/§8.3):
+      -- leather (tanned skin) and dye powder, plus garment
+      -- counts by slot (IN_PLAY totals, worn included — see
+      -- the ARMOR-split comment in the loop).
+      leather_units = get(df.item_type.SKIN_TANNED).units,
+      dye_units = get(df.item_type.POWDER_MISC).units,
+      -- R2-19 milling furniture (2026-12-04): a quern/millstone
+      -- workshop build consumes one furniture item of that type,
+      -- so the count belongs in the headlines next to leather/dye.
+      quern_units = get(df.item_type.QUERN).units,
+      millstone_units = get(df.item_type.MILLSTONE).units,
+      garments = {
+        upper_clothes = garments_upper_clothes,
+        upper_armor = garments_upper_armor,
+        lower = garments_lower,
+        footwear = garments_footwear,
+        hand = garments_hand,
+        head = garments_head,
+      },
       metal_bar_units = get(df.item_type.BAR).units,
       metal_bar_stacks = get(df.item_type.BAR).stacks,
       barrels = get(df.item_type.BARREL).stacks,

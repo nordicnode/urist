@@ -270,6 +270,22 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     # LEVER-1 wiring: a PullLever job is worked by a dwarf with
     # the PULL_LEVER labor (a real unit_labor in the fixture).
     ("PullLever", None): "PULL_LEVER",
+    # R2-19 clothing: WEAVING -> WEAVER, CLOTHESMAKING ->
+    # CLOTHESMAKER (both labors in the fixture). There is no
+    # SHOEMAKER labor in 0.47.05 — shoes run under the
+    # clothesmaker like every other clothier job.
+    ("WeaveCloth", None): "WEAVER",
+    ("MakeShoes", None): "CLOTHESMAKER",
+    ("MakeArmor", None): "CLOTHESMAKER",
+    ("MakePants", None): "CLOTHESMAKER",
+    ("MakeGloves", None): "CLOTHESMAKER",
+    ("MakeHelm", None): "CLOTHESMAKER",
+    # R2-19 milling furniture: the quern/millstone jobs run at
+    # the carpenter's under CARPENTRY; mechanisms at the
+    # mechanic's under MECHANICS.
+    ("ConstructQuern", None): "CARPENTER",
+    ("ConstructMillstone", None): "CARPENTER",
+    ("ConstructMechanisms", None): "MECHANIC",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT"): "BREWER",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT_GROWTH"): "BREWER",
     ("CustomReaction", "MAKE WOODEN BED"): "CARPENTER",
@@ -308,6 +324,19 @@ _TYPE_WORKSHOP: dict[str, str] = {
     "MakeBarrel": "Carpenters",
     # LP-26: a stone craft runs at the craftsdwarf's workshop.
     "MakeCrafts": "Craftsdwarfs",
+    # R2-19 clothing: weaving at the loom, garments at the
+    # clothier's.
+    "WeaveCloth": "Loom",
+    "MakeShoes": "Clothiers",
+    "MakeArmor": "Clothiers",
+    "MakePants": "Clothiers",
+    "MakeGloves": "Clothiers",
+    "MakeHelm": "Clothiers",
+    # R2-19 milling furniture: quern/millstone at the
+    # carpenter's, mechanisms at the mechanic's.
+    "ConstructQuern": "Carpenters",
+    "ConstructMillstone": "Carpenters",
+    "ConstructMechanisms": "Mechanics",
 }
 
 #: Job -> its material needs, as (stock key, per job, label).
@@ -353,6 +382,19 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     ("MakeCrafts", None): [("stone_units", 1, "1 stone")],
     # LEVER-1 wiring: a pull needs no materials.
     ("PullLever", None): [],
+    # R2-19 clothing: one thread per weave, one cloth per
+    # garment (materials.JOB_MATERIALS).
+    ("WeaveCloth", None): [("thread_units", 1, "1 thread")],
+    ("MakeShoes", None): [("cloth_units", 1, "1 cloth")],
+    ("MakeArmor", None): [("cloth_units", 1, "1 cloth")],
+    ("MakePants", None): [("cloth_units", 1, "1 cloth")],
+    ("MakeGloves", None): [("cloth_units", 1, "1 cloth")],
+    ("MakeHelm", None): [("cloth_units", 1, "1 cloth")],
+    # R2-19 milling furniture: one wood per job
+    # (materials.JOB_MATERIALS).
+    ("ConstructQuern", None): [("wood_units", 1, "1 wood")],
+    ("ConstructMillstone", None): [("wood_units", 1, "1 wood")],
+    ("ConstructMechanisms", None): [("wood_units", 1, "1 wood")],
 }
 
 #: Alternative material sets, OR over sets — the jobs whose

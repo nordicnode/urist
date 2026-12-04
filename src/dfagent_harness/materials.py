@@ -74,6 +74,31 @@ _WOOD_1 = {
               "with the CUTWOOD labor)",
 }
 
+#: 1 thread — one weave job (verified live 2026-12-04: a
+#: WeaveCloth job with a THREAD job_item of quantity 15000
+#: consumed 1 thread unit and produced 1 cloth).
+_THREAD_1 = {
+    "stock": "thread_units",
+    "per_job": 1,
+    "label": "1 thread",
+    "gather": "process fiber plants at the farmer's workshop "
+              "(process_plants), shear sheep, or collect webs — "
+              "thread in the caverns does not count: it must be "
+              "in the fort for a weaver to reach it",
+}
+
+#: 1 cloth — one garment at the clothier's (verified live
+#: 2026-12-04: a MakeShoes job with a CLOTH job_item of
+#: quantity 1 consumed 1 cloth and produced a pair of shoes;
+#: a MakeArmor job the same way produced 1 armor piece).
+_CLOTH_1 = {
+    "stock": "cloth_units",
+    "per_job": 1,
+    "label": "1 cloth",
+    "gather": "weave thread into cloth first (weave_cloth at "
+              "the loom — 1 thread per cloth)",
+}
+
 #: 1 brewable plant — one brew job (verified live).
 _PLANT_1 = {
     "stock": "brewable_plants",
@@ -190,6 +215,26 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     # material fail-fast a pass (and the drift test requires
     # every JOB_SPECS key to have a materials entry).
     "pull_lever": [],
+    # Clothing (R2-19): one thread per weave, one cloth per
+    # garment. The 10-thread / 5-cloth healthcare reserves are
+    # NOT in these rows — the planner's weaveable/makeable
+    # counts hold them back before a job is ever decided, and
+    # the fail-fast counts only the raw need. A fort whose
+    # thread sits in the caverns (the clean base's 270 silk at
+    # z=125) passes this check and still cancels with "Needs 1
+    # unused thread": stocks cannot see reachability, and the
+    # cancel names the real fix (get thread into the fort).
+    "weave_cloth": [_THREAD_1],
+    "make_shoes": [_CLOTH_1],
+    "make_shirt": [_CLOTH_1],
+    "make_trousers": [_CLOTH_1],
+    "make_gloves": [_CLOTH_1],
+    "make_helm": [_CLOTH_1],
+    # Milling furniture (2026-12-04, this track, live): one
+    # wood log per job at the carpenter's / mechanic's.
+    "construct_quern": [_WOOD_1],
+    "construct_millstone": [_WOOD_1],
+    "construct_mechanisms": [_WOOD_1],
 }
 
 #: Jobs whose material is an either/or, one alternative set per
@@ -273,6 +318,36 @@ WORKSHOP_MATERIALS: dict[str, list[dict[str, Any]]] = {
     "bowyer": [_STONE_1, _WOOD_1],
     "mechanic": [_STONE_1, _WOOD_1],
     "clothier": [_STONE_1, _WOOD_1],
+    # R2-19 clothing chain (WORKSHOP_CATALOG kinds): stone
+    # first, wood second, same shape as loom/clothier/tanner.
+    "leatherworks": [_STONE_1, _WOOD_1],
+    "dyer": [_STONE_1, _WOOD_1],
+    "farmers": [_STONE_1, _WOOD_1],
+    # Quern/millstone (2026-12-04, this track, live on the
+    # scratch fort): the build consumes a FURNITURE item, not
+    # raw stone/wood — the old rows were wrong and the game
+    # cancelled both builds ("Needs pecan wood quern",
+    # "Needs mechanisms"). A quern workshop needs 1 quern
+    # item; a millstone workshop needs 1 millstone item AND
+    # 1 mechanism in stock (the mechanism is a second job item
+    # the game takes itself). The gather text names the job
+    # that makes the item at the carpenter's / mechanic's.
+    "quern": [{
+        "stock": "quern_units",
+        "per_job": 1,
+        "label": "1 quern",
+        "gather": "make one at the carpenter's first "
+                  "(construct_quern — 1 wood)",
+    }],
+    "millstone": [{
+        "stock": "millstone_units",
+        "per_job": 1,
+        "label": "1 millstone",
+        "gather": "make one at the carpenter's first "
+                  "(construct_millstone — 1 wood); also needs "
+                  "1 mechanism in stock (construct_mechanisms "
+                  "at the mechanic's — 1 wood)",
+    }],
 }
 
 

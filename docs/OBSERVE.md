@@ -125,6 +125,7 @@ Per citizen:
 | `labors` | Enabled labor names, sorted |
 | `wounds`, `wound_count` | `{id, parts}` per wound in `body.wounds` (count of affected body parts). A healthy dwarf has `[]`. `unit.health` does not exist as a field in this DFHack build — wounds are the health signal. |
 | `goal` | `{type, name}` — the dwarf's dream goal via `getGoalType(u, 0)` / `getGoalName(u, 0)`, e.g. `Master a Skill`; `null` when absent |
+| `clothing` | Worn clothing only (inventory mode Worn): `[{type, subtype, wear}]` per item — `type` is the `df.item_type` name (ARMOR/PANTS/SHOES/GLOVES/HELM), `wear` is 0 new, 1 x, 2 X, 3 XX. R2-19: `clothing.py` turns this into per-slot coverage; a citizen with NO `clothing` key reads as unknown, never naked. |
 
 ### `stocks`
 
@@ -142,6 +143,9 @@ Headline fortress stocks, counted over `world.items.other.IN_PLAY`
 | `stone_stacks`, `stone_units` | BOULDER + ROUGH + BLOCKS a dwarf can pick up: construction material (`in_building` — e.g. the boulder a workshop is built from) is excluded. |
 | `bed_stacks`, `bed_units` | BED items a dwarf can actually place: placed beds (`in_building` — the Bed building's own item) and beds reserved by a job (`in_job` — being hauled, or taken by a Construct job) are excluded. The bed rule reads this, not `items.by_type` BED. |
 | `cloth_units`, `thread_units` | Cloth / thread |
+| `leather_units`, `dye_units` | Tanned skin (SKIN_TANNED) / dye powder (POWDER_MISC). R2-19. |
+| `quern_units`, `millstone_units` | Quern / millstone furniture items in play — what a quern/millstone workshop build consumes (R2-19). |
+| `garments` | `{upper_clothes, upper_armor, lower, footwear, hand, head}` — IN_PLAY garment totals by slot, worn included. ARMOR splits by `armorlevel` (0 = clothes, ≥1 = armor). R2-19. |
 | `metal_bar_stacks`, `metal_bar_units` | Metal bars (`BAR`) |
 | `barrels`, `bins`, `buckets` | Container counts |
 | `category_stacks` | Raw `items.other` category counts for the headline categories DF players use: `ANY_GOOD_FOOD`, `ANY_COOKABLE`, `ANY_EDIBLE_RAW`, `ANY_DRINK`, `WOOD`, `BAR`, `CLOTH`, `SEEDS`. Note `ANY_GOOD_FOOD` (50 stacks at embark) counts more than the `food_*` sum — it is DFHack's own category, not a subset of the food types above. |
@@ -370,6 +374,16 @@ GET /v1/state. The agent asks for the snapshot once per decision
 tick and queries the detail routes when it needs to choose, never
 as a matter of routine. The schema (`schema_version: 1`) is
 versioned so the model can tell when the shape changes.
+
+### Query route: GET /v1/clothing (live, R2-19)
+
+GET /v1/clothing returns the clothing read on a fresh paused
+collect: `cloth` / `thread` / `leather` / `dye` (with `*_known`
+flags — a missing read is unknown, never 0), `thread_top` (top 2
+materials), `citizens` / `covered`, and per-citizen `coverage`
+rows plus the `barefoot` / `uncovered` / `naked` / `tattered`
+name lists. 503s when the collect fails or the read is
+unavailable.
 
 ### Briefing: none from this layer
 

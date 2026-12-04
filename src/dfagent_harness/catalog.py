@@ -80,6 +80,60 @@ NOTES: dict[str, dict[str, Any]] = {
         "example": {"box": [97, 97, 175, 97, 97, 175],
                     "mode": "down-stair"},
     },
+    "designate_smooth": {
+        "params": {
+            "box": "A rectangle (x1, y1, z1, x2, y2, z2). The z is a "
+                   "single level; use one level per call.",
+            "mode": "smooth (designate smoothing) or clear (remove "
+                    "smooth/engrave designations).",
+        },
+        "constraints": [
+            "Only natural stone floors and walls can be smoothed: "
+            "soil, constructions, and already-smooth tiles are "
+            "refused. Smoothing is a DetailWall/DetailFloor job "
+            "done by a dwarf with the DETAIL labor.",
+            "Smoothing raises room value (smooth cave floor 4x, "
+            "smooth cave wall 5x; constructed floor 7x, "
+            "constructed wall 9x). It is the required first step "
+            "before engraving: engrave a smoothed tile with "
+            "designate_engrave, never a rough one.",
+            "Verified live 2026-12-04 on a scratch fort: a stone "
+            "floor and a mineral wall were designated, the "
+            "DetailFloor/DetailWall jobs spawned, and both tiles "
+            "became SMOOTH.",
+        ],
+        "example": {"box": [94, 100, 175, 94, 100, 175],
+                    "mode": "smooth"},
+    },
+    "designate_engrave": {
+        "params": {
+            "box": "A rectangle (x1, y1, z1, x2, y2, z2). The z is a "
+                   "single level; use one level per call.",
+            "mode": "engrave (designate engraving) or clear (remove "
+                    "smooth/engrave designations).",
+        },
+        "constraints": [
+            "The tile must ALREADY be smooth — designate_smooth "
+            "first. The game does not enforce this itself: an "
+            "engrave designation on a rough tile spawns a job that "
+            "SMOOTHS the tile and never engraves it (proved live "
+            "2026-12-04), so this action refuses a rough tile "
+            "rather than silently smoothing it.",
+            "A tile can only be engraved once; an already-engraved "
+            "tile is refused. Engraving is a DetailWall/DetailFloor "
+            "job done by a dwarf with the DETAIL labor.",
+            "Engraving adds 10x material value x quality modifier "
+            "to room/fortress value. It does NOT make dwarves "
+            "happy — the wiki marks that [Verify] (unknown whether "
+            "dwarves look at engravings), so never claim it.",
+            "Verified live 2026-12-04 on a scratch fort: a smoothed "
+            "stone floor was designated, the DetailFloor job "
+            "spawned, and an Ordinary engraving appeared at the "
+            "tile.",
+        ],
+        "example": {"box": [99, 96, 175, 99, 96, 175],
+                    "mode": "engrave"},
+    },
     "designate_chop": {
         "params": {
             "box": "A rectangle (x1, y1, z1, x2, y2, z2) containing "

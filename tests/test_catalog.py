@@ -164,6 +164,27 @@ class TestCatalogOffline(unittest.TestCase):
         for action in catalog.catalog()["actions"]:
             self.assertIn("example", action, action["name"])
 
+    def test_engrave_catalog_names_smooth_first_and_no_happiness(self):
+        # R2-18: the catalog must route engraving through smooth
+        # first (the game silently smooths a rough tile instead —
+        # proved live 2026-12-04, job 94), name the DETAIL labor,
+        # and never claim engravings make dwarves happy (wiki
+        # [Verify]).
+        desc = catalog.describe("designate_engrave")
+        text = str(desc["constraints"])
+        self.assertIn("ALREADY be smooth", text)
+        self.assertIn("DETAIL", text)
+        self.assertIn("does NOT make dwarves", text)
+        self.assertNotIn("happy thoughts", text)
+        self.assertIn("engrave", desc["params"]["mode"]["about"])
+
+    def test_smooth_catalog_names_natural_stone_only(self):
+        desc = catalog.describe("designate_smooth")
+        text = str(desc["constraints"])
+        self.assertIn("natural stone", text)
+        self.assertIn("DETAIL", text)
+        self.assertIn("designate_engrave", text)
+
     def test_unknown_action_is_none(self):
         self.assertIsNone(catalog.describe("bogus_action"))
 

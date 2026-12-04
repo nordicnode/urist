@@ -1302,13 +1302,13 @@ class DecideFarmTests(unittest.TestCase):
                              for d in decisions))
 
     def test_farm_crop_lists_agree(self):
-        # The planner's table and the farm task's list are twins;
+        # The planner's table and the farm plan's list are twins;
         # a crop added to one and not the other is a drift bug.
-        from dfagent_harness.daemon import _FARM_SURFACE_CROPS
+        from dfagent_harness.farm_plan import SURFACE_CANDIDATES
         from dfagent_harness.planner import _FARM_CROPS
         surface = {raw for raw, (_, under) in _FARM_CROPS.items()
                    if not under}
-        self.assertEqual(surface, set(_FARM_SURFACE_CROPS))
+        self.assertEqual(surface, set(SURFACE_CANDIDATES))
 
 
 class DecideFarmScaleTests(unittest.TestCase):

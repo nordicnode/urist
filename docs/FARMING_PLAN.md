@@ -116,7 +116,6 @@ mountains, glaciers, and tundra, unless noted):
 
 | Crop | Seasons | Days | Eat raw | Brew | Processed product |
 | --- | --- | --- | --- | --- | --- |
-| Wild strawberry | all | 25 | yes | strawberry wine | none |
 | Rope reed | all | 25 | no | river spirits | thread (farmer's workshop) |
 | Longland grass | all | 25 | no | longland beer | flour (mill) |
 | Prickle berry | all | 25 | yes | prickle berry wine | none |
@@ -131,14 +130,19 @@ Garden plants (artichoke, cabbage, potato, and dozens more) are
 above-ground, grow year-round, and are biome-specific. They also
 produce growths: leaves, buds, flowers, pods, fruits. They are
 variety crops for later, not staples. Two wild plants, kobold bulb
-and valley herb, have no seeds and cannot be farmed at all.
+and valley herb, have no seeds and cannot be farmed at all. Wild
+strawberry has no plant raw in DF 0.47.05 at all (verified live
+2026-12-04: probe_crop returns "no plant raw STRAWBERRY", and the
+raw enumeration has no STRAWBERRY id) — the wiki's strawberry row
+does not apply to this version. Sun berry (BERRY_SUN) is unprobed
+and a possible follow-up candidate, not a Phase 1 crop.
 
 Crop roles, in one line each: plump helmet is the staple (food and
 drink, every season). Pig tail is cloth. Cave wheat is flour for
 cooking. Sweet pod is sugar and syrup. Quarry bush is leaves and
 oil, and it is the hardest crop to farm early without fertilizer.
-Dimple cup is dye only. Strawberry, rope reed, and longland grass
-are the above-ground staples. Sun berries are the most valuable
+Dimple cup is dye only. Rope reed and longland grass are the
+above-ground staples. Sun berries are the most valuable
 above-ground drink. Everything else is variety.
 
 ## 3. What the harness knows and does today
@@ -147,20 +151,26 @@ Verified against the repo on 2026-11-27. Anything the harness
 cannot do yet is named here so the plan does not pretend otherwise.
 
 - `set_farm_crop` (actions.py) is the verified setter. It refuses
-  a wrong crop, wrong season, mixed light, wrong biome, and zero
-  seeds, and verifies the write by read-back. The full refusal
-  matrix is in FARMING.md. It does NOT check days left in the
-  season against growdur, and it does NOT know the fort's needs.
+  a wrong crop, wrong season, a crop that cannot ripen in the days
+  left in the season (naming the days left), mixed light, wrong
+  biome, and zero seeds, and verifies the write by read-back. The
+  full refusal matrix is in FARMING.md. The season plan
+  (farm_plan.py, Phase 1) ranks crops by the fort's needs: staple
+  first, industrial second when the workshop exists, variety
+  third, dye last.
 - `build_farm_plot` builds the plot and carries the farm summary
   (soil, light, biome) in its result.
-- The `farm` task (daemon.py `_run_farm_task`) finds a built plot,
-  picks the crop (dark plots always get plump helmets; light plots
-  get the surface crop with the most seeds on hand that grows in
-  this biome and season, from a hardcoded list of two: rope reed
-  and longland grass), sets it, and waits for PlantSeeds jobs. It
-  accepts building_id, plant, and season overrides. It plants one
-  plot, once. It does not plan the season, the fort, or the next
-  plot.
+- The `farm` task (daemon.py `_run_farm_task`) takes the season
+  plan (farm_plan.py, Phase 1): it finds every built plot, computes
+  the plan from fresh collects, and plants the plan's crop on the
+  plot it was asked for (dark plots still default to plump
+  helmets; light plots choose from the full surface crop list the
+  fort has seeds for — seven crops: rope reed, longland grass,
+  bilberry, raspberry, turnip, finger millet, kaniwa — ranked by
+  need, not by seed count alone). It accepts building_id, plant,
+  and season overrides. It plants one plot, once. It does not plan
+  the next plot, the seed reserve, or the sizing — those are later
+  phases.
 - The suggestion (assembler.py) fires when no farm plot exists and
   seeds exist: build a plot, then run the farm task.
 - The farm task is verified live: plot #5 on the scratch fort,
@@ -172,8 +182,10 @@ cannot do yet is named here so the plan does not pretend otherwise.
   when drink is low and cooks when food is low.
 - `labor_toggle` (actions.py) enables or disables a labor on one
   citizen by name, with read-back verification. The farming plan
-  uses it to assign planters. UNVERIFIED: the exact labor enum name
-  the action expects for Farming (Fields). Phase 6 verifies it live.
+  uses it to assign planters. The exact labor enum name the action
+  expects for Farming (Fields) is PLANT (docs/LABOR.md — the live
+  runtime enum fixture, `tests/fixtures/runtime-enums-0.47.05-r8.json`,
+  84 labors). Phase 6 verifies the assignment live.
 - Fertilizer is not implemented. FARMING.md records the potash
   cost (floor(plot size / 4) + 1) and that a 3x3 plot has a maximum
   fertilization of 3. Nothing sets a plot to fertilize, nothing
@@ -183,11 +195,10 @@ cannot do yet is named here so the plan does not pretend otherwise.
   cannot verify mud directly today.
 - There is no seed reserve policy, no seed stockpile placement,
   no kitchen cook/brew permission control, no harvest monitoring,
-  and no sizing rule. The planner's farm site is a hardcoded
-  offset in sites.py (the old Athelunol coordinates), kept as a
-  fallback. Farm plot placement must come from the scored site
-  selection work (docs/SITE_SELECTION.md does not exist yet; it is
-  queued work, not existing work).
+  and no sizing rule. The planner's farm site comes from the
+  scored site selection (docs/SITE_SELECTION.md — it exists now;
+  the old hardcoded Athelunol offset in sites.py is gone, sites
+  are derived from the areas).
 - The scoring system records a "first farm" milestone, but
   scoring.py documents it as always False today. Farming work
   makes it detectable.
@@ -206,17 +217,18 @@ the fort actually needs. The default plan for a young fort:
 
 | Season | Underground plots | Surface plots |
 | --- | --- | --- |
-| Spring | plump helmet (staple) + sweet pod + quarry bush | strawberry, rope reed, longland grass |
-| Summer | plump helmet + pig tail + cave wheat + sweet pod | strawberry, rope reed, longland grass |
-| Autumn | plump helmet + pig tail + cave wheat + quarry bush | strawberry, rope reed, longland grass |
+| Spring | plump helmet (staple) + sweet pod + quarry bush | rope reed, longland grass |
+| Summer | plump helmet + pig tail + cave wheat + sweet pod | rope reed, longland grass |
+| Autumn | plump helmet + pig tail + cave wheat + quarry bush | rope reed, longland grass |
 | Winter | plump helmet only | all-season surface crops only |
 
 Rules the plan follows, in order:
 
-1. The staple first. One plot always grows plump helmets (or
-   strawberries above ground) every season, because drink is the
-   survival need and plump helmets grow in all four seasons. A fort
-   with no staple plot is a fort one bad season from thirst.
+1. The staple first. One plot always grows plump helmets (above
+   ground, the best-ranked surface brewable) every season, because
+   drink is the survival need and plump helmets grow in all four
+   seasons. A fort with no staple plot is a fort one bad season
+   from thirst.
 2. The season's industrial crop second. Pig tail in summer and
    autumn (cloth), cave wheat in summer and autumn (flour), sweet
    pod in spring and summer (sugar, syrup), quarry bush in spring
@@ -225,8 +237,8 @@ Rules the plan follows, in order:
    pig tail; no quern or millstone, no cave wheat.
 3. Variety third. Dwarves want variety in drink and food for happy
    thoughts, so once the staple and the industrial crop are covered,
-   a third plot grows a different brewable (strawberry, fisher
-   berry, sweet pod) for drink variety.
+   a third plot grows a different brewable (fisher berry, sweet
+   pod, or a surface brewable) for drink variety.
 4. Dye last. Dimple cup grows only when the fort has a loom and a
    dyer and clothing to dye. It feeds no dwarf.
 5. Never plant a crop the fort has no seeds for, no workshop to
@@ -625,9 +637,9 @@ priority order:
    flour when the kitchen is short of cookable solids, dye when
    the fort has cloth to dye.
 3. Eat raw, for the surplus of eatable crops. Eating returns the
-   seed, so raw eating is seed-safe. Plump helmets, strawberries,
-   prickle berries, fisher berries, and bloated tubers are eaten
-   raw when the fort has more than the brew floor needs.
+   seed, so raw eating is seed-safe. Plump helmets, prickle
+   berries, fisher berries, and bloated tubers are eaten raw when
+   the fort has more than the brew floor needs.
 4. Cook, for the surplus above the seed reserve and the brew
    floor. Cooking destroys the seed, so cooking is last, and the
    harness refuses to cook a crop at or below its seed reserve.
@@ -837,6 +849,23 @@ written.
   late 42-day crop with the days named, and a full season runs
   with the plan's crops planted and harvested.
 
+  Built 2026-12-04 (track r2-21-farming-phase1, verified on the
+  scratch fort region2, RPC 5004): the plan names plump helmets
+  for the first dark plot (staple-first) and the industrial crop
+  for the second (quarry bush, then pig tail once the first
+  plot's seeds were spent — the plan recomputes from fresh
+  collects per task run); plot #8 planted plump helmet 9 of 9
+  tiles and plot #9 pig tail 5 of 9 (only 5 seeds on hand),
+  PlantSeeds jobs appeared and finished for both; the days-left
+  check refused cave wheat live ("needs 42 days to ripen but
+  only 31 days are left in summer"); the surface plot went
+  fallow with the reason named (no surface seeds); the summer
+  crop was harvested (HarvestPlants jobs on plot #8 on 125-06-13,
+  finished by 125-06-15; PLANT items in stock; plump helmet
+  seeds 9 → 29 across the season) and the season turned to
+  autumn on 125-07-02. Live proof owed on S2 (coordinator's
+  job): the model's farm step follows the plan on the live fort.
+
 ### Phase 2: Seed management
 
 - Seed reserve policy (section 5.2) enforced in the farm task
@@ -897,7 +926,7 @@ written.
 - Planter assignment through `labor_toggle`: one dedicated
   planter (highest skill, other labors disabled), one backup,
   trainee plots for new growers. The exact labor enum name is
-  verified live in this phase.
+  PLANT (docs/LABOR.md); this phase verifies the assignment live.
 - Seasonal re-plan: the sizing rule recomputed every season from
   population and measured yield, with plots added a season ahead
   of need. New-crop onboarding from gathered and traded seeds
@@ -929,7 +958,9 @@ written.
   place a pit/pond zone and set it to pond is UNVERIFIED. The
   zone machinery does not exist yet.
 - Labor enum name. The exact name `labor_toggle` expects for
-  Farming (Fields) is UNVERIFIED until phase 6 runs it live.
+  Farming (Fields) is PLANT — resolved from the live runtime enum
+  fixture (docs/LABOR.md, 2026-12-04); phase 6 still verifies the
+  assignment live.
 - "Red crop" state. Whether the game exposes, through DFHack,
   the knowledge that a crop will not ripen before the season
   ends is UNVERIFIED. The plan does the days-left arithmetic

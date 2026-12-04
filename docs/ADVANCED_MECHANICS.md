@@ -341,12 +341,14 @@ read-back or verify via the `t` query state.
 - Not found anywhere: `df.mood_type` enum member names/values; any
   `unit.mood_skill` field; any `unit.flags1/flags2` mood bit.
 
-### Engraving
+### Engraving — VERIFIED (live, scratch fort, 2026-12-04)
+
 - Only natural stone can be smoothed (soil cannot; constructions are
   already smooth for most purposes). Designate smooth with `v-m`,
-  engrave with `v-g`. Requires Stonecutting labor to smooth, Engraver
-  skill to engrave (Stone engraving labor). Natural stone must be
-  smoothed first; constructions do not need smoothing first.
+  engrave with `v-g`. Requires the DETAIL labor to smooth and to
+  engrave (skill DETAILSTONE — 0.47.05 has one stone-detailing
+  labor, not separate Stonecutting/Engraver labors). Natural stone
+  must be smoothed FIRST; constructions do not need smoothing first.
 - Smoothing increases zone/room value (smooth cave floor 4×, smooth
   cave wall 5×; constructed floor 7×, constructed wall 9×).
   Engraving adds 10 × material value × quality modifier (quality
@@ -361,19 +363,46 @@ read-back or verify via the `t` query state.
   thought in the artist. Engraving gives only 10 XP per job — the
   lowest of any skill.
 - Job types exist: `DetailWall`, `DetailFloor`, `EngraveSlab`
-  (fixture). Designation struct: `designations.lua` reads
-  `blk.designation[x][y]` (`d.dig` decoded, `d.smooth` counted only)
-  — the enum name/values for `designation.smooth` are **unknown
-  from files** (not in any repo file, DFHack doc, or the fixture);
-  needs df-structures or a live probe. No `designate_smooth` /
-  `designate_engrave` action exists. A new engrave action follows
-  the `act_dig.lua` pattern (new Lua file + `actions.py` wrapper +
+  (fixture). The job type depends on the tile SHAPE (wall vs floor),
+  not on smooth-vs-engrave: smoothing and engraving a floor both
+  spawn `DetailFloor`, a wall both spawn `DetailWall`.
+- Designation struct: `blk.designation[x][y]`. **`designation.smooth`
+  is a plain integer, not an enum** — `df.tile_smooth_designation`
+  does not exist (the global is nil, probed live 2026-12-04). The
+  values are DFHack's own quickfort dig module
+  (`hack/scripts/internal/quickfort/dig.lua`, `values_run`):
+  **0 = none, 1 = smooth, 2 = engrave**. The read-back counts by
+  value, so smooth and engrave designations ARE distinguishable
+  (and both from dig designations, which live in `d.dig`).
+- The `designate_smooth` / `designate_engrave` actions follow the
+  `act_dig.lua` pattern (new Lua file + `actions.py` wrapper +
   dispatch entry), writing `d.smooth` per tile **plus the block flag**
   (`b.flags.designated = true` — the digging gap proved the game's
   sweep only processes flagged blocks), then verifying via a
-  re-read and/or waiting for `DetailWall`/`DetailFloor` jobs.
-  `dfhack.job.checkDesignationsNow()` exists to force the check.
+  re-read while paused (the designation is consumed when the game
+  creates the job — `d.smooth` reads back 0 afterwards).
+  `dfhack.job.checkDesignationsNow()` forces the check.
   No `dfhack.designations.*` Lua module exists.
+- **The game does NOT enforce smooth-first.** Smooth=2 on a rough
+  tile spawns a DetailWall/DetailFloor job that SMOOTHS the tile and
+  never engraves it (proved live 2026-12-04: job 94 on rough stone
+  floor (100,99,175) completed as `StoneFloorSmooth`, no engraving).
+  The harness action refuses a rough tile outright rather than
+  silently producing a smooth instead of an engrave. Preconditions
+  mirror quickfort's `do_smooth` / `do_engrave`: smooth needs a
+  hard natural material (STONE, FEATURE, LAVA_STONE, MINERAL,
+  FROZEN_LIQUID), FLOOR or WALL shape, not hidden, not construction,
+  not already smooth; engrave needs the tile already SMOOTH, not
+  hidden, not construction, and carrying no engraving yet
+  (`df.global.world.engravings` — fields `pos`, `tile`, `quality`,
+  `artist`, `art_id`, `flags`; there is NO `id` or `name` field).
+- Live proof (scratch fort, region2 clean base, 2026-12-04):
+  smooth=1 on stone floor (94,100,175) → DetailFloor job in ~1 s,
+  tile `StoneFloorSmooth` / SMOOTH in ~7 s; smooth=1 on mineral
+  wall (93,92,175) → DetailWall job in ~1 s, tile SMOOTH in ~7 s;
+  smooth=2 on the smoothed floor → DetailFloor job in ~1 s, an
+  Ordinary engraving at the tile in ~7 s. Re-proved on second tiles
+  (floor (99,96,175), wall (94,91,175)).
 
 ## 6. Floods — detection and response (general hazard pattern)
 
@@ -585,9 +614,9 @@ attention item.
 4. **Floods (§6)** — detection (water diff in fort areas) +
    composed flood-response task + the general hazard pattern.
 5. **Fey moods / engraving / artifacts (§5)** — mood detection +
-   claimed-materials probe + smooth/engrave action. Live
-   verification of a real mood needs ≥20 dwarves (synthetic force
-   via `strangemood` or a bigger fort).
+   claimed-materials probe (smooth/engrave actions verified live
+   2026-12-04). Live verification of a real mood needs ≥20 dwarves
+   (synthetic force via `strangemood` or a bigger fort).
 6. **Invasions / burrows / military (§7)** — the hardest (no creation
    APIs anywhere; burrow + alert construction verified live
    2026-12-04, squads/barracks still unproven). Squad
@@ -605,9 +634,10 @@ attention item.
   guessed. Where the wiki and DFHack's tables disagree (well rope,
   cage-trap cage), verify live and record which one was right.
 - Where a value is unknown from files (burrow colors, `tile` field,
-  `designation.smooth` enum, alert entry constructor), read it off
-  a live game or a UI-created instance first — never guess a
-  default into the code.
+  alert entry constructor), read it off a live game or a
+  UI-created instance first — never guess a default into the code.
+  (`designation.smooth` was on this list until 2026-12-04, when a
+  live probe showed it is a plain int — 0/1/2 — not an enum.)
 - If some screen/route genuinely has NO programmatic route after a
   real investigation, report that specific thing with the evidence —
   that is a finding, not a punt.

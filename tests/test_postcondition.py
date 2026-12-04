@@ -915,6 +915,122 @@ class TestDesignateDig(unittest.TestCase):
         self.assertEqual(out.outcome, UNVERIFIABLE)
 
 
+class TestDesignateSmooth(unittest.TestCase):
+    def _des(self, total, smooth=0, engrave=0):
+        return {"smooth_total": total,
+                "smooth_by_value": [{"value": 1, "count": smooth},
+                                    {"value": 2, "count": engrave}]}
+
+    def test_smooth_increase_passes(self):
+        before = _state(designations=self._des(0))
+        after = _state(designations=self._des(9, smooth=9))
+        out = verify("designate_smooth",
+                     {"box": [94, 100, 175, 94, 100, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_smooth_increase_must_be_value_1(self):
+        # An engrave increase (value 2) must NOT pass a smooth
+        # check: the by-value split is the distinction.
+        before = _state(designations=self._des(0))
+        after = _state(designations=self._des(1, engrave=1))
+        out = verify("designate_smooth",
+                     {"box": [94, 100, 175, 94, 100, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_no_increase_fails(self):
+        before = _state(designations=self._des(0))
+        after = _state(designations=self._des(0))
+        out = verify("designate_smooth",
+                     {"box": [94, 100, 175, 94, 100, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_clear_decrease_passes(self):
+        before = _state(designations=self._des(9, smooth=9))
+        after = _state(designations=self._des(0))
+        out = verify("designate_smooth",
+                     {"box": [94, 100, 175, 94, 100, 175],
+                      "mode": "clear"},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_missing_by_value_split_is_unverifiable(self):
+        # Without the split, a smooth_total increase cannot be
+        # told from an engrave — never fall back to the total.
+        before = _state(designations={"smooth_total": 0})
+        after = _state(designations={"smooth_total": 9})
+        out = verify("designate_smooth",
+                     {"box": [94, 100, 175, 94, 100, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_missing_designations_section_is_unverifiable(self):
+        out = verify("designate_smooth",
+                     {"box": [94, 100, 175, 94, 100, 175]},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
+class TestDesignateEngrave(unittest.TestCase):
+    def _des(self, total, smooth=0, engrave=0):
+        return {"smooth_total": total,
+                "smooth_by_value": [{"value": 1, "count": smooth},
+                                    {"value": 2, "count": engrave}]}
+
+    def test_engrave_increase_passes(self):
+        before = _state(designations=self._des(0))
+        after = _state(designations=self._des(1, engrave=1))
+        out = verify("designate_engrave",
+                     {"box": [99, 96, 175, 99, 96, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_engrave_increase_must_be_value_2(self):
+        # A smooth increase (value 1) must NOT pass an engrave
+        # check: the by-value split is the distinction.
+        before = _state(designations=self._des(0))
+        after = _state(designations=self._des(1, smooth=1))
+        out = verify("designate_engrave",
+                     {"box": [99, 96, 175, 99, 96, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_no_increase_fails(self):
+        before = _state(designations=self._des(0))
+        after = _state(designations=self._des(0))
+        out = verify("designate_engrave",
+                     {"box": [99, 96, 175, 99, 96, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_clear_decrease_passes(self):
+        before = _state(designations=self._des(1, engrave=1))
+        after = _state(designations=self._des(0))
+        out = verify("designate_engrave",
+                     {"box": [99, 96, 175, 99, 96, 175],
+                      "mode": "clear"},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_missing_by_value_split_is_unverifiable(self):
+        # Without the split, a smooth_total increase cannot be
+        # told from an engrave — never fall back to the total.
+        before = _state(designations={"smooth_total": 0})
+        after = _state(designations={"smooth_total": 1})
+        out = verify("designate_engrave",
+                     {"box": [99, 96, 175, 99, 96, 175]},
+                     before, after)
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_missing_designations_section_is_unverifiable(self):
+        out = verify("designate_engrave",
+                     {"box": [99, 96, 175, 99, 96, 175]},
+                     _state(), _state())
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
 class TestDigToCompletion(unittest.TestCase):
     def test_dig_completion_is_unverifiable_from_state(self):
         # Tile terrain is not carried in the observe state; the
@@ -1831,6 +1947,8 @@ class TestCoverage(unittest.TestCase):
     # raising on a missing kwarg.
     ACTION_KWARGS = {
         "designate_dig": {"box": [0, 0, 175, 1, 1, 175]},
+        "designate_smooth": {"box": [0, 0, 175, 1, 1, 175]},
+        "designate_engrave": {"box": [0, 0, 175, 1, 1, 175]},
         "dig_to_completion": {"box": [0, 0, 175, 1, 1, 175]},
         "designate_chop": {"box": [0, 0, 175, 1, 1, 175]},
         "designate_gather": {"box": [0, 0, 175, 1, 1, 175]},

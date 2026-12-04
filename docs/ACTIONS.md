@@ -50,6 +50,7 @@ Lua path already handles with a precise read-back.
 | Action | Mechanism |
 |---|---|
 | `designate_dig` | Lua (designation bits + probe) |
+| `designate_smooth`, `designate_engrave` | Lua (`act_smooth.lua` + `probe_smooth.lua`: designation.smooth ints + block flag + `checkDesignationsNow`) |
 | `designate_chop`, `designate_gather` | Lua (designation bits + probes) + RFR pause for the job-spawn/removal waits |
 | `manager_order_create`, `manager_order_remove` | Lua (`act_order.lua`) + observe `jobs` section |
 | `build_workshop` | Lua (`act_build.lua`, `probe_site.lua`, `probe_material.lua`) + observe `buildings`/`jobs` sections + RFR pause for the construction wait |
@@ -97,6 +98,59 @@ Modes: `dig`, `channel`, `ramp`, `up-stair`, `down-stair`,
   Dig job spawns during the action.
 * **Live evidence:** rect (90,90,41)–(91,91,41) went 0→4 designated
   tiles, then 4→0 on clear; no Dig job spawned while paused.
+
+### `designate_smooth(box, mode="smooth")` / `designate_engrave(box, mode="engrave")`
+
+Designate a rectangle for smoothing or engraving, or clear it
+(`mode="clear"`). Both write `designation.smooth` per tile plus the
+map-block flag, then force the game's check with
+`dfhack.job.checkDesignationsNow()` — the `act_dig.lua` pattern.
+
+* **The enum that isn't:** `designation.smooth` is a plain integer,
+  not an enum — `df.tile_smooth_designation` does not exist (the
+  global is nil, probed live 2026-12-04). The values are DFHack's
+  own quickfort dig module (`hack/scripts/internal/quickfort/dig.lua`,
+  `values_run`): 0 = none, 1 = smooth, 2 = engrave. The read-back
+  (`probe_smooth.lua`) counts by value, so a smooth designation IS
+  distinguishable from an engrave designation, and both from a dig
+  designation (different field, `d.dig`).
+* **Preconditions (`act_smooth.lua`, atomic — nothing is written when
+  any tile fails):** the box is 6 ints in order and inside the map;
+  every tile is a natural-stone FLOOR or WALL (hard material: STONE,
+  FEATURE, LAVA_STONE, MINERAL, FROZEN_LIQUID), not hidden, not a
+  construction. Smooth additionally refuses an already-smooth tile.
+  Engrave additionally requires the tile already SMOOTH and carrying
+  no engraving (a tile can only be engraved once).
+* **Why engrave refuses a rough tile:** the game does NOT enforce
+  smooth-first itself. Smooth=2 on a rough tile spawns a
+  DetailWall/DetailFloor job that SMOOTHS the tile and never engraves
+  it (proved live 2026-12-04 on a scratch fort: job 94 on a rough
+  stone floor completed as `StoneFloorSmooth`, no engraving). The
+  action refuses the rough tile rather than silently producing a
+  smooth instead of an engrave.
+* **Postcondition:** a targeted probe counts smooth designations in
+  the rect before and after, split by value. A set requires every
+  tile designated with the requested value; a clear requires none
+  remaining.
+* **Verification:** designation-level only, while paused. No
+  DetailWall/DetailFloor job spawns and no terrain changes while
+  paused — the designation is consumed when the game creates the job
+  (`d.smooth` reads back 0 afterwards), so the bits are only readable
+  while paused. The job-spawn and completion proof is the live probe
+  below, not the action itself.
+* **Labor:** smoothing and engraving are DetailWall/DetailFloor jobs
+  done by a dwarf with the DETAIL labor (skill DETAILSTONE). The
+  action only designates; it does not enable the labor.
+* **Live evidence (scratch fort, region2 clean base, 2026-12-04):**
+  smooth=1 on stone floor (94,100,175): DetailFloor job in ~1 s,
+  tile `StoneFloorSmooth` / SMOOTH in ~7 s. Smooth=1 on mineral wall
+  (93,92,175): DetailWall job in ~1 s, tile SMOOTH in ~7 s.
+  Smooth=2 on the smoothed floor: DetailFloor job in ~1 s, an
+  Ordinary engraving (artist unit, `df.global.world.engravings`) at
+  the tile in ~7 s. The same sequence re-proved on second tiles
+  (floor (99,96,175), wall (94,91,175)). The negative: smooth=2 on
+  rough floor (100,99,175) spawned a DetailFloor job that completed
+  as a smooth, no engraving — the finding above.
 
 ### `designate_chop(box, mark=True)` / `designate_gather(box, mark=True)`
 

@@ -77,6 +77,8 @@ __all__ = [
     "NOBLES_SCREEN_ORDER",
     "act",
     "designate_dig",
+    "designate_smooth",
+    "designate_engrave",
     "designate_chop",
     "designate_gather",
     "manager_order_create",
@@ -978,6 +980,215 @@ def designate_dig(client: DFHackClient, box: tuple[int, ...],
                 "unallocated": after.get("unallocated") or 0,
                 "skipped_unallocated":
                     out.get("skipped_unallocated", 0)})
+
+
+#: CLI smooth kind -> designation.smooth integer. The field is a
+#: plain int, not an enum — there is no df.tile_smooth_designation
+#: (probed live 2026-12-04: the global is nil). Values are DFHack's
+#: own quickfort dig module (hack/scripts/internal/quickfort/dig.lua,
+#: values_run): 0 = none, 1 = smooth, 2 = engrave.
+SMOOTH_VALUES: dict[str, int] = {
+    "smooth": 1,
+    "engrave": 2,
+    "clear": 0,
+}
+
+
+def _name_smooth_readback_error(error: object) -> str:
+    """Name the cause of a smooth read-back failure.
+
+    Inside probe_smooth.lua the only nil-index is the map block
+    itself, so a Lua nil-index error there means the box covers map
+    blocks the game never allocated (deep, unrevealed tiles have no
+    tile block to read — the live S1 failure, decisions 755/756).
+    Say that instead of leaking the Lua line number as the whole
+    story.
+    """
+    text = str(error or "")
+    if "attempt to index a nil value" in text:
+        return ("smooth read-back failed: the box covers map blocks "
+                "the game never allocated (deep, unrevealed tiles "
+                "have no tile block to read) — narrow the box to "
+                "allocated ground")
+    return f"smooth read-back failed: {text}"
+
+
+def _name_smooth_act_error(out: dict[str, Any]) -> str:
+    """Name the cause of a failed smooth/engrave write.
+
+    act_smooth.lua refuses a box with invalid tiles as a shape
+    precondition, listing them as bad tiles with [x, y, reason] —
+    but _helper_or_fail drops bad_tiles, so the model would only
+    see "not all tiles are valid" and retry the same box forever
+    (the S1 dig loop). Name the reasons here, and the unallocated
+    tiles (bad_tiles is capped at 10; unallocated_count is the
+    true total — never under-report it). Malformed bad_tiles is
+    ignored, never a crash: the raw error still reads.
+    """
+    error = out.get("error") or f"act_smooth.lua failed: {out!r:.200}"
+    bad = out.get("bad_tiles")
+    if not isinstance(bad, list):
+        return error
+    reasons: dict[str, list[str]] = {}
+    for t in bad:
+        if isinstance(t, (list, tuple)) and len(t) >= 3:
+            reasons.setdefault(str(t[2]), []).append(f"{t[0]},{t[1]}")
+    if not reasons:
+        return error
+    parts = []
+    for reason, tiles in sorted(reasons.items()):
+        if reason == "unallocated":
+            total = out.get("unallocated_count")
+            if type(total) is not int or total < len(tiles):
+                total = len(tiles)
+            parts.append(
+                f"{total} tile(s) are unallocated map blocks (no "
+                f"tile exists there to designate), e.g. "
+                f"{', '.join(tiles[:3])}")
+        else:
+            parts.append(f"{reason}: {', '.join(tiles[:3])}"
+                         + ("..." if len(tiles) > 3 else ""))
+    return f"{error} — " + "; ".join(parts)
+
+
+def _designate_smooth_impl(client: DFHackClient, box: tuple[int, ...],
+                           action: str, kind: str,
+                           timeout: float = 30.0) -> ActionResult:
+    """Shared core of designate_smooth / designate_engrave.
+
+    Verification: a targeted probe counts smooth designations in the
+    rect before and after, split by value (1 = smooth, 2 = engrave).
+    For a set, every tile must end up designated with the requested
+    value; for a clear, none may remain. The game is left paused
+    throughout — no DetailWall/DetailFloor job spawns, so no terrain
+    changes (the designation is consumed when the game creates the
+    job, so the bits are only readable while paused).
+    """
+    started = time.monotonic()
+    if kind not in SMOOTH_VALUES:
+        raise _Fail("precondition",
+                    f"unknown smooth kind {kind!r} (choose from "
+                    f"{', '.join(sorted(SMOOTH_VALUES))})")
+    _check_box(client, box, timeout=timeout)
+    params = {"x0": box[0], "y0": box[1], "z0": box[2],
+              "x1": box[3], "y1": box[4], "z1": box[5], "kind": kind}
+    before = _run_helper(client, "probe_smooth.lua", params,
+                         timeout=timeout)
+    if not before.get("ok", False):
+        raise _Fail("transport",
+                    _name_smooth_readback_error(before.get("error")))
+    area = (box[3] - box[0] + 1) * (box[4] - box[1] + 1)
+    # Not _helper_or_fail: the act's bad_tiles must reach the
+    # reason (see _name_smooth_act_error), and _helper_or_fail drops
+    # them. Kind handling mirrors it (precondition vs verification).
+    out = _run_helper(client, "act_smooth.lua", params, timeout=timeout)
+    if not out.get("ok", False):
+        kind_out = out.get("kind") or "verification"
+        if kind_out not in ("precondition", "verification"):
+            kind_out = "verification"
+        # Mirror _helper_or_fail: a refusal over an unknown input
+        # name is a precondition, not a failed effect.
+        error = out.get("error") or ""
+        if kind_out == "verification" and isinstance(error, str) \
+                and error.startswith("unknown "):
+            kind_out = "precondition"
+        raise _Fail(kind_out, _name_smooth_act_error(out))
+    if kind != "clear":
+        # The game only acts on the designation once its process_dig
+        # flag is set (see _flag_process_dig); set it now so the
+        # DetailWall/DetailFloor jobs appear on later ticks. The
+        # game stays paused, so nothing spawns during this action.
+        _flag_process_dig(client)
+    after = _run_helper(client, "probe_smooth.lua", params,
+                        timeout=timeout)
+    if not after.get("ok", False):
+        raise _Fail("transport",
+                    _name_smooth_readback_error(after.get("error")))
+    took_ms = round((time.monotonic() - started) * 1000)
+    before_counts = {"smooth_total": before["smooth_total"],
+                     "smooth_count": before["smooth_count"],
+                     "engrave_count": before["engrave_count"]}
+    after_counts = {"smooth_total": after["smooth_total"],
+                    "smooth_count": after["smooth_count"],
+                    "engrave_count": after["engrave_count"]}
+    if kind == "clear":
+        good = after["smooth_total"] == 0
+        want = "0 designated tiles"
+    else:
+        key = "smooth_count" if kind == "smooth" else "engrave_count"
+        good = (after["smooth_total"] == area
+                and after[key] == area)
+        want = f"{area} tiles designated {kind}"
+    if not good:
+        unallocated = after.get("unallocated") or 0
+        return ActionResult(
+            ok=False, action=action,
+            before=before_counts, after=after_counts,
+            reason=(f"{kind} designation not verified: wanted {want}, "
+                    f"observed {after['smooth_total']} designated tiles "
+                    f"in the rect"),
+            error_kind="verification", took_ms=took_ms,
+            detail={"box": list(box), "kind": kind,
+                    "set": out.get("set"), "cleared": out.get("cleared"),
+                    "unallocated": unallocated,
+                    "skipped_unallocated":
+                        out.get("skipped_unallocated", 0)})
+    return ActionResult(
+        ok=True, action=action,
+        before=before_counts, after=after_counts,
+        reason=(f"{after['smooth_total']} tiles designated {kind}"
+                if kind != "clear"
+                else "designations cleared")
+        + f" in rect {list(box)}",
+        took_ms=took_ms,
+        detail={"box": list(box), "kind": kind,
+                "set": out.get("set"), "cleared": out.get("cleared"),
+                "unallocated": after.get("unallocated") or 0,
+                "skipped_unallocated":
+                    out.get("skipped_unallocated", 0)})
+
+
+def designate_smooth(client: DFHackClient, box: tuple[int, ...],
+                     mode: str = "smooth",
+                     timeout: float = 30.0) -> ActionResult:
+    """Designate a rectangle for smoothing (or clear it with mode 'clear').
+
+    Only natural stone floors/walls can be smoothed (soil and
+    constructions are refused, as is an already-smooth tile). The
+    smoothing itself is a DetailWall/DetailFloor job done by a dwarf
+    with the DETAIL labor — the action only designates, while paused,
+    and verifies the designation bits on re-read.
+    """
+    if mode not in ("smooth", "clear"):
+        raise _Fail("precondition",
+                    f"unknown smooth mode {mode!r} (choose from "
+                    f"smooth, clear)")
+    return _designate_smooth_impl(client, box, "designate_smooth",
+                                  mode, timeout=timeout)
+
+
+def designate_engrave(client: DFHackClient, box: tuple[int, ...],
+                      mode: str = "engrave",
+                      timeout: float = 30.0) -> ActionResult:
+    """Designate a rectangle for engraving (or clear it with mode 'clear').
+
+    The tile must already be SMOOTH: the game does not enforce
+    smooth-first itself — smooth=2 on a rough tile spawns a
+    DetailWall/DetailFloor job that SMOOTHS the tile and never
+    engraves it (proved live 2026-12-04, scratch job 94) — so the
+    action refuses a rough tile outright rather than silently
+    producing a smooth instead of an engrave. An already-engraved
+    tile is refused the same way (a wall can only be engraved once).
+    The engraving itself is a DetailWall/DetailFloor job done by a
+    dwarf with the DETAIL labor — the action only designates, while
+    paused, and verifies the designation bits on re-read.
+    """
+    if mode not in ("engrave", "clear"):
+        raise _Fail("precondition",
+                    f"unknown engrave mode {mode!r} (choose from "
+                    f"engrave, clear)")
+    return _designate_smooth_impl(client, box, "designate_engrave",
+                                  mode, timeout=timeout)
 
 
 def _pick_census(client: DFHackClient,
@@ -4217,6 +4428,8 @@ def nobles(client: DFHackClient,
 
 ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "designate_dig": designate_dig,
+    "designate_smooth": designate_smooth,
+    "designate_engrave": designate_engrave,
     "dig_to_completion": dig_to_completion,
     "designate_chop": designate_chop,
     "designate_gather": designate_gather,

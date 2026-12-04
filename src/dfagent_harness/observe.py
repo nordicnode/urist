@@ -726,10 +726,17 @@ def render_text(state: dict[str, Any]) -> str:
     if des:
         by_type = des.get("dig_by_type") or []
         dig_s = ", ".join(f"{e['type']} x{e['count']}" for e in by_type)
+        # smooth_by_value decodes designation.smooth (1 = smooth,
+        # 2 = engrave — plain ints, proved live 2026-12-04).
+        by_value = {e.get("value"): e.get("count")
+                    for e in des.get("smooth_by_value") or []
+                    if isinstance(e, dict)}
+        smooth_s = (f"smooth x{by_value.get(1, 0)}, "
+                    f"engrave x{by_value.get(2, 0)}")
         lines.append(
             f"Designations: {des.get('dig_total')} dig tiles "
             f"({dig_s or 'none'}), "
-            f"{des.get('smooth_total')} smooth, "
+            f"{des.get('smooth_total')} smooth ({smooth_s}), "
             f"scan {des.get('scan_seconds'):.1f}s")
 
     for err in state.get("errors") or []:

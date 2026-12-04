@@ -1305,6 +1305,127 @@ class TestSnapshotLoopWarnings(_HttpCase):
         self.assertEqual(status, 200, raw)
         self.assertEqual(captured.get("suppressed"), suppressed)
 
+    def test_snapshot_passes_flood_detection(self):
+        # Flood wiring (R2-14): GET /v1/snapshot (the route the
+        # model reads) must pass the daemon's latest flood
+        # detection + response plan into the fresh state, so the
+        # Flood section and the attention flood item reach the
+        # snapshot. The daemon's _record_snapshot already does
+        # (the tick state carries them); this route assembled
+        # fresh from a new collect — which never runs the
+        # slow-cadence water scan — so without the injection it
+        # always rendered "Flood: no water scan yet" and the
+        # model never saw the flood (found live on the scratch
+        # fort: the tick's snapshot carried the danger flood
+        # while GET /v1/snapshot did not, and the re-assembly
+        # overwrote the tick's recorded flood section in the
+        # Store). The fake detection is the live scratch one:
+        # 27 tiles, danger, 1 dwarf in the water.
+        detection = {
+            "ok": True, "flood": True, "severity": "danger",
+            "summary": ("water cluster 0: 27 tiles, max depth 2, "
+                        "at (84, 84, z49); 1 dwarves in the water, "
+                        "0 adjacent; 3 workshops flooded"),
+            "clusters": [{"id": 0, "liquid": "water",
+                          "tile_count": 27, "max_depth": 2,
+                          "centroid": [84, 84, 49]}]}
+        plan = {"steps": [
+            {"task": "drain the flood", "executable": True}],
+            "decisions_owed": [
+                {"step": "isolate",
+                 "reason": "no lever-link route"}]}
+
+        class _Planner:
+            def loop_warnings(self):
+                return []
+
+            def deferred_queue(self):
+                return []
+
+            def blocked_goals(self):
+                return []
+
+        class _Daemon:
+            def __init__(self):
+                self.planner = _Planner()
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+                self._flood_detection = detection
+                self._flood_plan = plan
+
+            def suppressed_jobs_snapshot(self):
+                return []
+
+        captured_state = {}
+
+        def fake_assemble(state, **kw):
+            captured_state.update(state)
+            return {"text": "snap", "tokens": 1, "sections": {},
+                    "wire_tokens": 1, "tick": 1000, "cuts": [],
+                    "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(captured_state.get("flood"), detection)
+        self.assertEqual(captured_state.get("flood_plan"), plan)
+
+    def test_snapshot_without_flood_detection_has_no_flood_key(self):
+        # A daemon with no detection yet (before the first slow
+        # scan) leaves the fresh state without a flood key, so
+        # the section renders its no-scan-yet line — never a
+        # guessed detection.
+        class _Planner:
+            def loop_warnings(self):
+                return []
+
+            def deferred_queue(self):
+                return []
+
+            def blocked_goals(self):
+                return []
+
+        class _Daemon:
+            def __init__(self):
+                self.planner = _Planner()
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+                self._flood_detection = None
+                self._flood_plan = None
+
+            def suppressed_jobs_snapshot(self):
+                return []
+
+        captured_state = {}
+
+        def fake_assemble(state, **kw):
+            captured_state.update(state)
+            return {"text": "snap", "tokens": 1, "sections": {},
+                    "wire_tokens": 1, "tick": 1000, "cuts": [],
+                    "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        self.assertNotIn("flood", captured_state)
+        self.assertNotIn("flood_plan", captured_state)
+
     def test_snapshot_without_planner_has_no_loops(self):
         # A missing planner (before start) means no loop has been
         # detected: the route must still serve the snapshot, with

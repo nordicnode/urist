@@ -1993,6 +1993,7 @@ class TestCoverage(unittest.TestCase):
         "task:gather": {},
         "task:farm": {},
         "task:stock_drink": {},
+        "task:drain_flood": {},
     }
 
     def test_every_action_has_a_check(self):

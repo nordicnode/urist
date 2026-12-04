@@ -81,6 +81,42 @@ local ok, err = pcall(function()
       if tname ~= 'Door' and tname ~= 'Hatch' then return nil end
       return b.door_flags.forbidden
     end, nil)
+    -- Floodgate / hatch / grate / bars state (R2-14 flood
+    -- wiring): gate_flags (closed / closing / opening /
+    -- collapsing / has_support) + timer. A Door has no
+    -- gate_flags (its state lives in door_flags.closed, VG-24),
+    -- so Door is not in this list even though Hatch is. One
+    -- dfh_try per field: a missing field omits itself, never
+    -- the whole read (the struct's field set is documented in
+    -- ADVANCED_MECHANICS §6, not proven live). A type that does
+    -- not respond to gate_flags carries no gate_flags, never a
+    -- guess — the flood module treats gate state as "unknown"
+    -- until this read-back lands.
+    local gate_flags = dfh_try(function()
+      if tname ~= 'Floodgate' and tname ~= 'Hatch'
+        and tname ~= 'GrateWall' and tname ~= 'GrateFloor'
+        and tname ~= 'BarsVertical' and tname ~= 'BarsFloor' then
+        return nil
+      end
+      local g = b.gate_flags
+      if g == nil then return nil end
+      local out = {}
+      local closed = dfh_try(function() return g.closed end, nil)
+      if closed ~= nil then out.closed = closed end
+      local closing = dfh_try(function() return g.closing end, nil)
+      if closing ~= nil then out.closing = closing end
+      local opening = dfh_try(function() return g.opening end, nil)
+      if opening ~= nil then out.opening = opening end
+      local collapsing = dfh_try(function()
+        return g.collapsing end, nil)
+      if collapsing ~= nil then out.collapsing = collapsing end
+      local has_support = dfh_try(function()
+        return g.has_support end, nil)
+      if has_support ~= nil then out.has_support = has_support end
+      local timer = dfh_try(function() return b.timer end, nil)
+      if timer ~= nil then out.timer = timer end
+      return out
+    end, nil)
     local linked_mechanisms = dfh_try(function()
       if tname ~= 'Trap' then return nil end
       local linked = dfh_arr()
@@ -180,6 +216,7 @@ local ok, err = pcall(function()
     if trap_state ~= nil then entry.state = trap_state end
     if zone_kind ~= nil then entry.zone_kind = zone_kind end
     if forbidden ~= nil then entry.forbidden = forbidden end
+    if gate_flags ~= nil then entry.gate_flags = gate_flags end
     if linked_mechanisms ~= nil then
       entry.linked_mechanisms = linked_mechanisms
     end

@@ -679,6 +679,20 @@ def check_dig_box(client: DFHackClient,
                                 "reason": (f"box {list(box)} {mode}: "
                                            "reachable, no hazard"),
                                 "detail": {}}
+        # Fallback (R2-14): the column model cannot see that a
+        # stair tile is standable (it reads as 'soil') nor that a
+        # shallow-flooded floor is standable (it reads as
+        # 'water') — both blocked a real drain whose miners
+        # could plainly stand there. One batch shape probe over
+        # the box's perimeter neighbours; a probe failure reads
+        # as no standable neighbour (fail closed, as above).
+        if _box_has_standable_neighbour(client, box):
+            return {"ok": True, "reachable": True,
+                    "hazards": all_hazards,
+                    "reason": (f"box {list(box)} {mode}: reachable "
+                               f"(standable neighbour by tiletype "
+                               f"shape), no hazard"),
+                    "detail": {}}
         return {"ok": False, "reachable": False,
                 "hazards": all_hazards,
                 "reason": (f"no dwarf can reach box {list(box)} to "
@@ -713,6 +727,87 @@ def _has_open_neighbour(client: DFHackClient, x: int, y: int,
         if _class_at(col, z) in ("air", "floor", "passage",
                                  "open space", "cavern space",
                                  "open sky"):
+            return True
+    return False
+
+
+#: Tiletype shapes a dwarf can stand on (for the box-level
+#: reachability fallback below): a floor, a ramp, or a stair in
+#: either direction. The column model cannot see these — a stair
+#: tile reads as 'soil' and a shallow-flooded floor reads as
+#: 'water' — so a dig beside a stair or beside wadeable water
+#: was refused as unreachable even though a dwarf can stand
+#: there (proven live, R2-14 drain). Depth is the tile's water
+#: depth (flow_size 0-7); only wadeable water counts — a floor
+#: under drowning-depth water is not standable.
+_STANDABLE_SHAPES: frozenset[str] = frozenset({
+    "FLOOR", "RAMP", "STAIR_UP", "STAIR_DOWN", "STAIR_UPDOWN"})
+_WADEABLE_DEPTH = 4  # == flood.DROWNING_DEPTH (a dwarf drowns at 4+)
+
+
+def tile_shapes(client: DFHackClient,
+                tiles: list[tuple[int, int, int]]
+                ) -> dict[tuple[int, int, int],
+                          tuple[str, int]]:
+    """Tiletype shapes + water depths for tiles (one batch Lua
+    probe). Returns {(x, y, z): (shape, depth)}; a tile the probe
+    could not read is absent (fail closed — the caller treats a
+    missing tile as not standable, never as open). A probe failure
+    returns {} (same fail-closed rule), never raises.
+    """
+    if not tiles:
+        return {}
+    try:
+        out = _run_helper(
+            client, "probe_tile_shapes.lua",
+            {"tiles": [[x, y, z] for x, y, z in tiles]})
+    except Exception:  # noqa: BLE001 - unreadable is "no shapes"
+        return {}
+    if not isinstance(out, dict) or not out.get("ok", False):
+        return {}
+    shapes: dict[tuple[int, int, int], tuple[str, int]] = {}
+    for t in out.get("tiles") or []:
+        if not isinstance(t, dict):
+            continue
+        try:
+            x, y, z = t["x"], t["y"], t["z"]
+            shape, depth = t["shape"], t["depth"]
+        except (KeyError, TypeError):
+            continue
+        if not all(isinstance(v, int) and not isinstance(v, bool)
+                   for v in (x, y, z)):
+            continue
+        if not isinstance(shape, str) \
+                or not isinstance(depth, int) \
+                or isinstance(depth, bool):
+            continue
+        shapes[(x, y, z)] = (shape, depth)
+    return shapes
+
+
+def _box_has_standable_neighbour(
+        client: DFHackClient, box: tuple[int, ...]) -> bool:
+    """True when a tile beside the box (same z) is standable by
+    tiletype shape — the fallback for _has_open_neighbour's column
+    model, which cannot see stairs ('soil') or shallow-flooded
+    floors ('water'). One batch probe over the box's perimeter
+    neighbours; a probe failure reads as no standable neighbour
+    (fail closed, exactly as the column check does).
+    """
+    x0, y0, z0, x1, y1, z1 = box
+    neighbours: set[tuple[int, int, int]] = set()
+    in_box = set()
+    for x in range(x0, x1 + 1):
+        for y in range(y0, y1 + 1):
+            in_box.add((x, y, z0))
+    for (x, y, z) in in_box:
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            n = (x + dx, y + dy, z)
+            if n not in in_box:
+                neighbours.add(n)
+    shapes = tile_shapes(client, sorted(neighbours))
+    for shape, depth in shapes.values():
+        if shape in _STANDABLE_SHAPES and depth < _WADEABLE_DEPTH:
             return True
     return False
 

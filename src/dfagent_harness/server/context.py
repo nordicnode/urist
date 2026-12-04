@@ -21,6 +21,27 @@ from dfhack_rpc import DFHackClient
 from ..events import EventBus, EventPoller
 
 
+def _live_fort_centre(
+        areas: Optional[dict[str, Any]]) -> tuple[int, int, int]:
+    """The live fort centre from derived areas, or the embark-point
+    default when the areas carry none.
+
+    The same buildings-centroid anchor ``derive_areas`` reports as
+    ``fort_centre`` — the survey already reads it this way. A fort
+    with no buildings or citizens carries no centre, and areas
+    not derived yet carry none either, so the default stands.
+    The centre is validated (three ints, not bools) before use.
+    """
+    from ..survey import FORT_CENTRE
+    if areas is not None:
+        fc = areas.get("fort_centre")
+        if (isinstance(fc, (list, tuple)) and len(fc) == 3
+                and all(isinstance(v, int)
+                        and not isinstance(v, bool) for v in fc)):
+            return (fc[0], fc[1], fc[2])
+    return FORT_CENTRE
+
+
 @dataclass
 class ServerContext:
     """Everything a route handler needs. Built once by create_server."""
@@ -128,12 +149,17 @@ class ServerContext:
         graph-only, so this upgrades them whenever the survey exists.
         """
         from .. import spatial
-        from ..survey import FORT_CENTRE
         cached_survey = self.spatial_cache.get("survey")
         if cached_survey is None:
             return
+        # The live fort centre from the areas — the same anchor
+        # the derivation-time descriptions use — not the
+        # embark-point default: re-describing with the default
+        # moved every area's "X of the fort centre" back to the
+        # embark point (2026-12-04).
         descs = spatial.area_descriptions(
-            areas["areas"], areas["graph"], cached_survey, FORT_CENTRE,
+            areas["areas"], areas["graph"], cached_survey,
+            _live_fort_centre(areas),
             surface_z=areas.get("surface_z"))
         for a in areas["areas"]:
             a["description"] = descs[a["id"]]
@@ -141,13 +167,16 @@ class ServerContext:
                       layer: str, allow_full: bool) -> dict[str, Any]:
         from .. import spatial
         from ..read_safety import paused_read
-        from ..survey import FORT_CENTRE
         if self.client is None:
             raise ConnectionError("no DFHack client")
-        landmarks = [{"x": FORT_CENTRE[0], "y": FORT_CENTRE[1],
-                      "z": FORT_CENTRE[2], "char": "F",
-                      "what": "fort centre (the embark point, "
-                              "where the wagon stands)"}]
+        # The F landmark is the live fort centre from the cached
+        # areas when they exist — the slice never triggers a
+        # derivation (areas_in_rect below is cache-only too) —
+        # or the embark-point default when they do not.
+        fort = _live_fort_centre(self.spatial_cache.get("areas"))
+        landmarks = [{"x": fort[0], "y": fort[1],
+                      "z": fort[2], "char": "F",
+                      "what": "fort centre"}]
         with self.rpc_lock:
             out = paused_read(
                 self.client,
@@ -205,8 +234,12 @@ class ServerContext:
             # the areas came from an older cache): re-derive once.
             self.get_areas(refresh=True)
             scan = self.spatial_cache.get("scan")
-        from ..survey import FORT_CENTRE
-        out = spatial.render_overview(scan, survey_out, FORT_CENTRE)
+        # The F landmark is the live fort centre from the areas
+        # (derived above), not the embark-point default: the old
+        # code drew the fort's column 110 levels above the fort
+        # on S2 (embark z 175, live z 65).
+        fort = _live_fort_centre(self.spatial_cache.get("areas"))
+        out = spatial.render_overview(scan, survey_out, fort)
         out["stale"] = bool(survey_out.get("stale"))
         return out
     def get_survey(self, refresh: bool = False) -> dict[str, Any]:

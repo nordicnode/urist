@@ -39,7 +39,7 @@ LEGEND = {
     "o": "boulder/loose stone", "B": "building",
     "D": "designated for digging", "S": "smoothed/engraved",
     "d": "citizen dwarf", "u": "other unit",
-    "F": "fort centre (the embark point, where the wagon stands)",
+    "F": "fort centre",
     " ": "open air, void, or hidden tile (blank)",
 }
 

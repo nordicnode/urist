@@ -1121,6 +1121,129 @@ class TestSpatialStampede(_HttpCase):
         self.assertEqual(json.loads(raw)["fort_centre"], [20, 20, 0])
 
 
+class TestFortCentreLandmarks(_HttpCase):
+    """The 2026-12-04 follow-up to the survey fix: the overview's
+    F landmark, the slice's F landmark, and the enriched area
+    descriptions all read from the live fort centre, not the
+    (97, 97, 175) embark-point default."""
+
+    def setUp(self):
+        self._start(client=_StampedeClient())
+
+    def _live_state(self):
+        # Two beds: the buildings' centroid is (20, 20, 0).
+        return {
+            "status": {"year_tick": 1000},
+            "buildings": {"list": [
+                {"id": 1, "type": "Bed", "type_id": 0,
+                 "x1": 0, "y1": 0, "x2": 0, "y2": 0, "z": 0,
+                 "center": [10, 20, 0]},
+                {"id": 2, "type": "Bed", "type_id": 0,
+                 "x1": 1, "y1": 0, "x2": 1, "y2": 0, "z": 0,
+                 "center": [30, 20, 0]}]},
+            "units": {"citizens": []},
+            "map": {"size_tiles": [48, 48], "z_levels": 3},
+        }
+
+    def test_overview_f_landmark_uses_the_live_fort_centre(self):
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: self._live_state()), \
+             mock.patch("dfagent_harness.spatial.scan_blocks",
+                        return_value=_synthetic_scan()), \
+             mock.patch("dfagent_harness.survey.run_survey",
+                        return_value=_minimal_raw()):
+            status, raw = self._req("GET", "/v1/overview")
+        self.assertEqual(status, 200)
+        out = json.loads(raw)
+        self.assertEqual(out["fort"], [20, 20, 0])
+        # F at x-block 1 (20 // 16), y-block 1 (20 // 16).
+        self.assertIn("F", out["top_down"][1])
+
+    def test_slice_landmark_uses_the_live_fort_centre(self):
+        captured = {}
+
+        def fake_render(client, x0, y0, z, x1, y1, layer="terrain",
+                        allow_full=False, landmarks=None):
+            captured["landmarks"] = landmarks
+            return {"markers": []}
+
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: self._live_state()), \
+             mock.patch("dfagent_harness.spatial.scan_blocks",
+                        return_value=_synthetic_scan()), \
+             mock.patch("dfagent_harness.spatial.render_slice",
+                        side_effect=fake_render):
+            status, _ = self._req("GET", "/v1/areas")
+            self.assertEqual(status, 200)
+            status, _ = self._req(
+                "GET", "/v1/slice?x0=0&y0=0&z=0&x1=47&y1=47")
+        self.assertEqual(status, 200)
+        self.assertEqual(captured["landmarks"],
+                         [{"x": 20, "y": 20, "z": 0, "char": "F",
+                           "what": "fort centre"}])
+        # The slice legend names F the same way (not the embark
+        # point, where the wagon stands).
+        from dfagent_harness import spatial  # noqa: E402
+        self.assertEqual(spatial.LEGEND["F"], "fort centre")
+
+    def test_slice_landmark_falls_back_to_the_embark_point(self):
+        # No areas derived yet: the slice landmark is the
+        # embark-point default, as before.
+        captured = {}
+
+        def fake_render(client, x0, y0, z, x1, y1, layer="terrain",
+                        allow_full=False, landmarks=None):
+            captured["landmarks"] = landmarks
+            return {"markers": []}
+
+        with mock.patch("dfagent_harness.spatial.render_slice",
+                        side_effect=fake_render):
+            status, _ = self._req(
+                "GET", "/v1/slice?x0=0&y0=0&z=0&x1=47&y1=47")
+        self.assertEqual(status, 200)
+        self.assertEqual(captured["landmarks"],
+                         [{"x": 97, "y": 97, "z": 175, "char": "F",
+                           "what": "fort centre"}])
+
+    def test_enriched_descriptions_use_the_live_fort_centre(self):
+        # The synthetic region spans x0..31, y0..15, z0..0, so
+        # its middle (15, 7, 0) is 5 tiles west and 13 tiles
+        # north of the live centre (20, 20, 0) — the embark
+        # default would read 175 levels below instead.
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: self._live_state()), \
+             mock.patch("dfagent_harness.spatial.scan_blocks",
+                        return_value=_synthetic_scan()), \
+             mock.patch("dfagent_harness.survey.run_survey",
+                        return_value=_minimal_raw()):
+            status, _ = self._req("GET", "/v1/survey")
+            self.assertEqual(status, 200)
+            status, raw = self._req("GET", "/v1/areas")
+        self.assertEqual(status, 200)
+        descs = [a["description"]
+                 for a in json.loads(raw)["areas"]]
+        self.assertTrue(any("5 tiles west and 13 tiles north" in d
+                            for d in descs))
+        self.assertFalse(any("175 levels below" in d for d in descs))
+
+    def test_enriched_descriptions_fall_back_without_a_centre(self):
+        # No buildings and no citizens: no live centre, so the
+        # enriched descriptions fall back to the embark default.
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+             mock.patch("dfagent_harness.spatial.scan_blocks",
+                        return_value=_synthetic_scan()), \
+             mock.patch("dfagent_harness.survey.run_survey",
+                        return_value=_minimal_raw()):
+            status, _ = self._req("GET", "/v1/survey")
+            self.assertEqual(status, 200)
+            status, raw = self._req("GET", "/v1/areas")
+        self.assertEqual(status, 200)
+        descs = [a["description"]
+                 for a in json.loads(raw)["areas"]]
+        self.assertTrue(any("175 levels below" in d for d in descs))
+
+
 class TestAreaSliceZ(_HttpCase):
     """GET /v1/area/:id slices the fort's main region at its
     top z on a fort with no surface area (the ground), not

@@ -1,0 +1,861 @@
+"""Tests for the R2-14 flood wiring (pure flood module -> live loop).
+
+Offline only: a fake DFHack client, a Daemon with mocked RPC, and
+synthetic states. No DF install needed.
+
+Covers the wiring points, not the module itself (tests/test_flood.py
+owns that): the slow-cadence scan, the per-tick detection + event,
+the snapshot Flood section, the briefing, the drain composition
+(drain_check, never check_dig_box), and the buildings.lua
+gate_flags read-back.
+"""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from dfagent_harness import daemon as daemon_mod  # noqa: E402
+from dfagent_harness.assembler import assemble  # noqa: E402
+from dfagent_harness.briefings import brief_for  # noqa: E402
+from dfagent_harness.catalog import _TASK_NOTES, describe_task  # noqa: E402
+from dfagent_harness.daemon import (  # noqa: E402
+    WATER_SCAN_EVERY_TICKS,
+    _drain_boxes,
+    _flood_cluster_signature,
+    _flood_outlets,
+    _fort_area_rects,
+    _fort_water_bbox,
+)
+from dfagent_harness.events import EVENT_TYPES  # noqa: E402
+from dfagent_harness.flood import (  # noqa: E402
+    detect_flood,
+    plan_response,
+)
+from dfagent_harness.observe import (  # noqa: E402
+    FAST_SECTIONS,
+    SECTIONS,
+    collect,
+    run_fort_water_scan,
+)
+from dfagent_harness.store import Store  # noqa: E402
+from dfagent_harness.wiki import prefetch_for_event  # noqa: E402
+from test_assembler import _state as _assembler_state  # noqa: E402
+
+# -- shared synthetic fixtures --------------------------------------
+# A workshop rect at z=1, and a 3x3 flood of depth-7 water inside it.
+# The map is 60x60, 3 z-levels, so the map-edge outlets sit far from
+# the fort rect (drain_check wants the outlet >= 3 tiles away).
+WORKSHOP = {"id": 1, "type": "Workshop", "subtype": "Masons",
+            "x1": 20, "y1": 20, "x2": 22, "y2": 22, "z": 1}
+MAP = {"size_tiles": [60, 60], "z_levels": 3}
+
+
+def _flood_tiles(x1=20, y1=20, x2=22, y2=22, z=1, depth=7):
+    return [{"x": x, "y": y, "z": z, "depth": depth, "liquid": "water"}
+            for x in range(x1, x2 + 1) for y in range(y1, y2 + 1)]
+
+
+def _daemon_state(tiles=None):
+    """A minimal state with one workshop, a status clock, and a map."""
+    return {
+        "status": {"year": 125, "year_tick": 72000, "paused": True,
+                   "population": {"citizens": 7, "animals": 0}},
+        "buildings": {"list": [dict(WORKSHOP)], "summary": []},
+        "units": {"citizens": [], "hostiles": []},
+        "stocks": {},
+        "jobs": {"list": []},
+        "map": dict(MAP),
+        "water": {"tiles": tiles or [], "bbox": [20, 20, 1, 22, 22, 1],
+                  "scan_seconds": 0.5},
+    }
+
+
+class FakeWaterClient:
+    """Serves a canned fort-water-scan payload; records the codes."""
+
+    def __init__(self, tiles, scan_seconds=0.5):
+        self.tiles = tiles
+        self.scan_seconds = scan_seconds
+        self.lua_calls: list[str] = []
+
+    def get_version(self):
+        return {"version": "0.47.05-r8"}
+
+    def run_lua_json(self, code, timeout=None):
+        self.lua_calls.append(code)
+        if "FORT_WATER_SCAN_LUA" not in code:
+            raise AssertionError("fake client got a non-water probe")
+        return {"ok": True, "section": "water",
+                "water": {"tiles": [dict(t) for t in self.tiles],
+                          "scan_seconds": self.scan_seconds}}
+
+
+def _make_daemon(tmp):
+    """A Daemon with a real journal (tmp state dir), no client/bus."""
+    daemon = daemon_mod.Daemon(state_dir=Path(tmp))
+    daemon.journal = mock.Mock()
+    daemon.bus = mock.Mock()
+    daemon.planner = SimpleNamespace(ticks=0)
+    return daemon
+
+
+# -- observe: the water probe ----------------------------------------
+class TestRunFortWaterScan(unittest.TestCase):
+    def test_valid_bbox_returns_tiles(self):
+        tiles = _flood_tiles()
+        out = run_fort_water_scan(FakeWaterClient(tiles),
+                                  (20, 20, 1, 22, 22, 1))
+        self.assertTrue(out["ok"])
+        self.assertEqual(len(out["tiles"]), 9)
+        self.assertEqual(out["scan_seconds"], 0.5)
+        # The tiles are the parsed scan rows, not the raw payload.
+        self.assertEqual(out["tiles"][0]["liquid"], "water")
+
+    def test_malformed_bboxes_refuse(self):
+        client = FakeWaterClient([])
+        for bad in (None, (1, 2, 3, 4, 5), (1, 2, 3, 4, 5, 6, 7),
+                    ("20", 20, 1, 22, 22, 1), (True, 20, 1, 22, 22, 1),
+                    (22, 20, 1, 20, 22, 1), (20, 22, 1, 22, 20, 1),
+                    (20, 20, 2, 22, 22, 1)):
+            out = run_fort_water_scan(client, bad)
+            self.assertFalse(out["ok"], f"bbox {bad!r} must refuse")
+            self.assertIn("error", out)
+        # Nothing was sent to the game for any of them.
+        self.assertEqual(client.lua_calls, [])
+
+    def test_non_object_json_refuses(self):
+        class BadClient(FakeWaterClient):
+            def run_lua_json(self, code, timeout=None):
+                self.lua_calls.append(code)
+                return [1, 2, 3]
+
+        out = run_fort_water_scan(BadClient([]), (20, 20, 1, 22, 22, 1))
+        self.assertFalse(out["ok"])
+        self.assertIn("error", out)
+
+    def test_water_is_a_section_but_not_fast(self):
+        self.assertIn("water", SECTIONS)
+        self.assertNotIn("water", FAST_SECTIONS)
+
+    def test_collect_water_without_bbox_refuses_without_probing(self):
+        client = FakeWaterClient(_flood_tiles())
+        state = collect(client, sections=("water",))
+        self.assertNotIn("water", state)
+        self.assertEqual(len(state["errors"]), 1)
+        self.assertEqual(state["errors"][0]["section"], "water")
+        self.assertIn("bbox", state["errors"][0]["error"])
+        self.assertEqual(client.lua_calls, [])
+
+    def test_collect_water_with_bbox_stores_scan(self):
+        tiles = _flood_tiles()
+        client = FakeWaterClient(tiles)
+        state = collect(client, sections=("water",),
+                        water_bbox=(20, 20, 1, 22, 22, 1))
+        self.assertEqual(state["errors"], [])
+        self.assertEqual(len(state["water"]["tiles"]), 9)
+        self.assertEqual(state["water"]["bbox"], [20, 20, 1, 22, 22, 1])
+        self.assertEqual(len(client.lua_calls), 1)
+
+
+# -- events / briefing / wiki / catalog ------------------------------
+class TestFloodKindWiring(unittest.TestCase):
+    def test_flood_is_an_event_kind(self):
+        self.assertIn("flood", EVENT_TYPES)
+
+    def test_flood_briefing_exists_and_promises_nothing_fake(self):
+        brief = brief_for("flood")
+        self.assertIsNotNone(brief)
+        for key in ("what", "matters", "options", "cost"):
+            self.assertIn(key, brief)
+            self.assertTrue(brief[key], f"briefing {key} is empty")
+        text = " ".join(v for v in brief.values()
+                        if isinstance(v, str)).lower()
+        # The briefing must not promise a wall-build action, a
+        # burrow route, or lever linking — none of those exist, and
+        # the briefing says so outright.
+        self.assertIn("drain_flood", text)
+        self.assertIn("no lever-link route, wall-build action, or "
+                      "burrow route exists yet", text)
+
+    def test_flood_wiki_prefetch(self):
+        queries = prefetch_for_event("flood")
+        self.assertTrue(queries)
+        self.assertTrue(all(isinstance(q, dict)
+                            and "slug" in q and "title" in q
+                            for q in queries))
+        self.assertTrue(any(q["slug"] == "flood" for q in queries))
+
+    def test_drain_flood_task_described(self):
+        desc = describe_task("drain_flood")
+        self.assertIsNotNone(desc)
+        self.assertEqual(desc["name"], "task:drain_flood")
+        self.assertIn("drain", desc["about"].lower())
+        self.assertIn("flood", _TASK_NOTES["drain_flood"]["needs"])
+
+
+# -- assembler: the Flood section ------------------------------------
+class TestAssembleFloodSection(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "store.db")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _flood_lines(self, state):
+        snap = assemble(state, store=self.store)
+        text = snap["sections"].get("flood")
+        return text.splitlines() if text is not None else None
+
+    def test_no_scan_yet(self):
+        state = _assembler_state()
+        state.pop("flood", None)
+        lines = self._flood_lines(state)
+        self.assertIsNotNone(lines)
+        self.assertTrue(any("no water scan yet" in line
+                            for line in lines))
+
+    def test_live_flood_capped_at_three_lines(self):
+        state = _assembler_state()
+        tiles = _flood_tiles()
+        detection = detect_flood(
+            tiles, fort_areas=_fort_area_rects(_daemon_state()),
+            state=_daemon_state(tiles))
+        self.assertTrue(detection["flood"])
+        state["flood"] = detection
+        lines = self._flood_lines(state)
+        self.assertIsNotNone(lines)
+        self.assertLessEqual(len(lines), 3)
+        self.assertTrue(any("Flood" in line for line in lines))
+
+    def test_detection_refusal_shows_the_failure(self):
+        state = _assembler_state()
+        state["flood"] = {"ok": False,
+                          "error": "fort_areas is empty"}
+        lines = self._flood_lines(state)
+        self.assertIsNotNone(lines)
+        self.assertTrue(any("fort_areas is empty" in line
+                            for line in lines))
+
+    def test_dry_scan_says_no_flood(self):
+        state = _assembler_state()
+        detection = detect_flood(
+            [], fort_areas=_fort_area_rects(_daemon_state()),
+            state=_daemon_state())
+        self.assertFalse(detection["flood"])
+        state["flood"] = detection
+        lines = self._flood_lines(state)
+        self.assertIsNotNone(lines)
+        self.assertTrue(any("no water in fort areas" in line.lower()
+                            for line in lines))
+
+
+# -- daemon pure helpers ---------------------------------------------
+class TestDaemonFloodHelpers(unittest.TestCase):
+    def test_fort_area_rects_from_buildings(self):
+        rects = _fort_area_rects(_daemon_state())
+        self.assertEqual(rects, [{"x1": 20, "y1": 20, "x2": 22,
+                                  "y2": 22, "z": 1}])
+
+    def test_fort_water_bbox_wraps_rects(self):
+        rects = _fort_area_rects(_daemon_state())
+        bbox = _fort_water_bbox(rects)
+        self.assertEqual(bbox, (20, 20, 1, 22, 22, 1))
+
+    def test_cluster_signature_stable_and_distinct(self):
+        tiles = _flood_tiles()
+        detection = detect_flood(
+            tiles, fort_areas=_fort_area_rects(_daemon_state()),
+            state=_daemon_state(tiles))
+        sig = _flood_cluster_signature(detection["clusters"][0])
+        self.assertIsNotNone(sig)
+        self.assertEqual(
+            sig, _flood_cluster_signature(detection["clusters"][0]))
+        moved = _flood_tiles(x1=30, y1=30, x2=32, y2=32)
+        other = detect_flood(
+            moved, fort_areas=[{"x1": 30, "y1": 30, "x2": 32,
+                                "y2": 32, "z": 1}],
+            state=_daemon_state(moved))
+        self.assertNotEqual(
+            sig, _flood_cluster_signature(other["clusters"][0]))
+
+    def test_flood_outlets_are_map_edges(self):
+        tiles = _flood_tiles()
+        detection = detect_flood(
+            tiles, fort_areas=_fort_area_rects(_daemon_state()),
+            state=_daemon_state(tiles))
+        outlets = _flood_outlets(_daemon_state(tiles), detection)
+        self.assertTrue(outlets)
+        for outlet in outlets:
+            self.assertTrue(outlet[0] in (0, 59)
+                            or outlet[1] in (0, 59))
+            self.assertEqual(outlet[2], 1)
+
+    def test_drain_boxes_group_dry_runs_and_skip_wet(self):
+        # An L-path: east along y=20 from x=20 to x=10, then north
+        # to y=30. The first three tiles (x=20..22) are wet.
+        path = [(x, 20, 1) for x in range(20, 9, -1)]
+        path += [(10, y, 1) for y in range(21, 31)]
+        wet = {(20, 20, 1), (21, 20, 1), (22, 20, 1)}
+        boxes = _drain_boxes(path, wet)
+        self.assertEqual(len(boxes), 2)
+        # The east run starts after the wet tiles; the turn closes
+        # it, and the north run is its own box.
+        self.assertEqual(boxes[0], (10, 20, 1, 19, 20, 1))
+        self.assertEqual(boxes[1], (10, 21, 1, 10, 30, 1))
+        # A path that is entirely wet yields no boxes.
+        self.assertEqual(
+            _drain_boxes([(20, 20, 1), (21, 20, 1), (22, 20, 1)],
+                         wet), [])
+
+    def test_drain_boxes_split_on_z_change(self):
+        path = [(10, 20, 1), (11, 20, 1), (11, 20, 2), (12, 20, 2)]
+        boxes = _drain_boxes(path, set())
+        self.assertEqual(boxes, [(10, 20, 1, 11, 20, 1),
+                                 (11, 20, 2, 12, 20, 2)])
+
+
+# -- daemon: scan cadence + detection + event ------------------------
+class TestDaemonWaterScanCadence(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.daemon = _make_daemon(self.tmp.name)
+        self.paused = mock.patch(
+            "dfagent_harness.read_safety.paused_read",
+            lambda client, fn, **kw: fn())
+        self.paused.start()
+
+    def tearDown(self):
+        self.paused.stop()
+        self.tmp.cleanup()
+
+    def _scan_state(self, ticks):
+        self.daemon.planner.ticks = ticks
+        self.daemon.client = FakeWaterClient(_flood_tiles())
+        return _daemon_state()
+
+    def test_no_scan_off_cadence(self):
+        state = self._scan_state(1)
+        self.assertFalse(self.daemon._maybe_water_scan(state))
+        self.assertEqual(self.daemon.client.lua_calls, [])
+        self.assertIsNone(self.daemon._flood_scan)
+
+    def test_scan_on_cadence_tick(self):
+        state = self._scan_state(WATER_SCAN_EVERY_TICKS)
+        self.assertTrue(self.daemon._maybe_water_scan(state))
+        self.assertEqual(len(self.daemon.client.lua_calls), 1)
+        self.assertEqual(len(self.daemon._flood_scan), 9)
+
+    def test_scan_forced_by_dig_warning_flag(self):
+        state = self._scan_state(3)
+        self.daemon._flood_scan_due = True
+        self.assertTrue(self.daemon._maybe_water_scan(state))
+        self.assertEqual(len(self.daemon.client.lua_calls), 1)
+        # The flag is consumed: the next off-cadence tick scans
+        # nothing.
+        self.assertFalse(self.daemon._maybe_water_scan(state))
+
+    def test_no_fort_areas_refuses_and_journals_once(self):
+        state = self._scan_state(WATER_SCAN_EVERY_TICKS)
+        state["buildings"] = {"list": []}
+        self.assertFalse(self.daemon._maybe_water_scan(state))
+        self.assertEqual(self.daemon.client.lua_calls, [])
+        self.daemon.journal.log_event.assert_called()
+        calls = self.daemon.journal.log_event.call_count
+        self.assertFalse(self.daemon._maybe_water_scan(state))
+        self.assertEqual(self.daemon.journal.log_event.call_count,
+                         calls)
+
+    def test_oversize_bbox_refuses(self):
+        state = self._scan_state(WATER_SCAN_EVERY_TICKS)
+        state["buildings"] = {"list": [
+            {"id": 1, "type": "Workshop",
+             "x1": 0, "y1": 0, "x2": 500, "y2": 500, "z": 1}]}
+        self.assertFalse(self.daemon._maybe_water_scan(state))
+        self.assertEqual(self.daemon.client.lua_calls, [])
+
+
+class TestDaemonDetectFlood(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.daemon = _make_daemon(self.tmp.name)
+        self.paused = mock.patch(
+            "dfagent_harness.read_safety.paused_read",
+            lambda client, fn, **kw: fn())
+        self.paused.start()
+
+    def tearDown(self):
+        self.paused.stop()
+        self.tmp.cleanup()
+
+    def _detect(self, tiles, ticks=10):
+        self.daemon.planner.ticks = ticks
+        self.daemon.client = FakeWaterClient(tiles)
+        state = _daemon_state(tiles)
+        self.daemon._detect_flood(state)
+        return state
+
+    def test_flood_fires_event_once_per_new_cluster(self):
+        state = self._detect(tiles=_flood_tiles())
+        self.assertTrue(state["flood"]["flood"])
+        self.assertEqual(state["flood"]["severity"], "danger")
+        self.assertIn("flood_plan", state)
+        self.assertEqual(self.daemon.bus.publish.call_count, 1)
+        event = self.daemon.bus.publish.call_args[0][0]
+        self.assertEqual(event["type"], "flood")
+        self.assertEqual(event["severity"], "warning")
+        self.assertIn("clusters", event["data"])
+        # The same flood on the next tick (same cached scan) fires
+        # nothing new.
+        self._detect(tiles=_flood_tiles(), ticks=11)
+        self.assertEqual(self.daemon.bus.publish.call_count, 1)
+
+    def test_new_cluster_fires_again(self):
+        self._detect(tiles=_flood_tiles())
+        self.assertEqual(self.daemon.bus.publish.call_count, 1)
+        # A second cluster elsewhere is a new signature.
+        moved = _flood_tiles(x1=40, y1=40, x2=42, y2=42)
+        state = _daemon_state(moved)
+        state["buildings"]["list"].append(
+            {"id": 2, "type": "Workshop",
+             "x1": 40, "y1": 40, "x2": 42, "y2": 42, "z": 1})
+        self.daemon._flood_scan = moved
+        self.daemon._flood_scan_tick = 200000
+        self.daemon.planner.ticks = 11
+        self.daemon._detect_flood(state)
+        self.assertEqual(self.daemon.bus.publish.call_count, 2)
+
+    def test_dry_scan_fires_nothing_and_clears(self):
+        self._detect(tiles=_flood_tiles())
+        self.assertEqual(self.daemon.bus.publish.call_count, 1)
+        state = self._detect(tiles=[], ticks=20)
+        self.assertFalse(state["flood"]["flood"])
+        self.assertNotIn("flood_plan", state)
+        self.assertEqual(self.daemon.bus.publish.call_count, 1)
+        self.assertEqual(self.daemon._flood_known_clusters, set())
+
+
+# -- daemon: the drain composition -----------------------------------
+class TestDaemonDrainFloodTask(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.daemon = _make_daemon(self.tmp.name)
+        self.paused = mock.patch(
+            "dfagent_harness.read_safety.paused_read",
+            lambda client, fn, **kw: fn())
+        self.paused.start()
+        # A real detection + plan on the synthetic flood, so the
+        # drain step is the module's own (never hand-built).
+        tiles = _flood_tiles()
+        state = _daemon_state(tiles)
+        rects = _fort_area_rects(state)
+        detection = detect_flood(tiles, fort_areas=rects, state=state)
+        assert detection["flood"]
+        outlets = _flood_outlets(state, detection)
+        plan = plan_response(detection, state=state, outlets=outlets,
+                             fort_areas=rects, map_size=(60, 60, 3))
+        self.tiles = tiles
+        self.state = state
+        self.detection = detection
+        self.plan = plan
+        self.daemon._flood_detection = detection
+        self.daemon._flood_plan = plan
+        self.daemon._flood_scan = tiles
+        self.daemon._flood_scan_bbox = (20, 20, 1, 22, 22, 1)
+        self.daemon.client = mock.Mock()
+
+    def tearDown(self):
+        self.paused.stop()
+        self.tmp.cleanup()
+
+    def _run(self, after_tiles, fail_claim_first=False,
+             stair_shape="floor"):
+        """Run the drain task with the dig fakes + a verification
+        re-scan returning ``after_tiles``. With
+        ``fail_claim_first``, the first dig_to_completion call
+        fails with the unclaimed-job reason (a busy pick-holder)
+        and the second succeeds — the composition must retry
+        onto the existing job instead of failing at once.
+        ``stair_shape`` is the tile_shapes mock's behaviour:
+        "floor" (every path tile reads WALL, every tile above
+        reads FLOOR — a new UpDownStair is dug), "open" (the
+        picked stair tile reads FLOOR at its own level, the
+        space below already open — a DownStair is dug), "above"
+        (the picked tile reads FLOOR below and STAIR_DOWN
+        above — a stair from a previous attempt, reused), or
+        "reuse" (the picked tile already reads STAIR_UPDOWN —
+        the stair is reused, none is dug)."""
+        designate_calls = []
+        dig_calls = []
+        dig_attempts = {"n": 0}
+
+        def fake_designate(client, box, mode=None, **kw):
+            designate_calls.append((box, mode))
+            return SimpleNamespace(ok=True, reason="ok")
+
+        def fake_dig(client, box, mode=None, **kw):
+            dig_calls.append((box, mode))
+            dig_attempts["n"] += 1
+            if fail_claim_first and dig_attempts["n"] == 1:
+                return SimpleNamespace(
+                    ok=False,
+                    reason=("Dig job 1562 was not claimed by any "
+                            "miner within 30.0s"))
+            return SimpleNamespace(ok=True, reason="ok")
+
+        self.daemon._run_water_scan = \
+            lambda state, bbox: after_tiles
+        drain_check_calls = []
+        real_drain_check = __import__(
+            "dfagent_harness.flood", fromlist=["drain_check"]
+        ).drain_check
+
+        def recording_drain_check(*args, **kwargs):
+            drain_check_calls.append((args, kwargs))
+            return real_drain_check(*args, **kwargs)
+
+        patches = [
+            mock.patch("dfagent_harness.actions.designate_dig",
+                       fake_designate),
+            mock.patch("dfagent_harness.actions.dig_to_completion",
+                       fake_dig),
+            mock.patch("dfagent_harness.flood.drain_check",
+                       recording_drain_check),
+            mock.patch("dfagent_harness.digging.check_dig_box",
+                       side_effect=AssertionError(
+                           "drain must never call check_dig_box")),
+        ]
+        # The stair site probe (tile_shapes): path tiles read
+        # WALL, the tiles above them FLOOR — except in "reuse"
+        # mode, where the interior path tile the search would
+        # pick for a new stair already reads STAIR_UPDOWN (a
+        # stair from a previous attempt), and in "open" mode,
+        # where that tile reads FLOOR at its own level (the
+        # space below is already open — a DownStair, not an
+        # UpDownStair, carves its roof). The outlet-end tile
+        # itself is a map-edge tile, which the search skips
+        # outright, so the picked tile is the last path tile
+        # that is neither an edge tile nor wet.
+        def _fake_shapes(client, tiles):
+            out = {}
+            for (x, y, z) in tiles:
+                out[(x, y, z)] = (
+                    ("FLOOR", 0) if z == 2 else ("WALL", 0))
+            if stair_shape in ("reuse", "open", "above") and tiles:
+                size = (self.state.get("map") or {}).get(
+                    "size_tiles") or [60, 60]
+                path_tiles = tiles[0::2]
+                wet = {tuple(t) for t in self.tiles}
+                for (x, y, z) in reversed(path_tiles):
+                    if (x == 0 or y == 0 or x >= size[0] - 1
+                            or y >= size[1] - 1):
+                        continue
+                    if (x, y, z) in wet:
+                        continue
+                    if stair_shape == "reuse":
+                        out[(x, y, z)] = ("STAIR_UPDOWN", 0)
+                    elif stair_shape == "open":
+                        out[(x, y, z)] = ("FLOOR", 0)
+                    else:  # "above": stair already dug overhead
+                        out[(x, y, z)] = ("FLOOR", 0)
+                        out[(x, y, z + 1)] = ("STAIR_DOWN", 0)
+                    break
+            return out
+
+        patches.append(
+            mock.patch("dfagent_harness.digging.tile_shapes",
+                       side_effect=_fake_shapes))
+        for p in patches:
+            p.start()
+        self.addCleanup(lambda: [p.stop() for p in patches])
+        import time
+        result = self.daemon._run_drain_flood_task(
+            self.state, time.monotonic(), 120.0, {})
+        return result, designate_calls, dig_calls, drain_check_calls
+
+    def test_drain_digs_dry_boxes_and_verifies(self):
+        drain_step = next(
+            s for s in self.plan["steps"]
+            if s.get("task") == "drain the flood")
+        self.assertTrue(drain_step["executable"])
+        # The re-scan shows only 2 of the 9 tiles left.
+        after = self.tiles[:2]
+        result, designate_calls, dig_calls, drain_check_calls = \
+            self._run(after)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["evidence"]["water_before"], 9)
+        self.assertEqual(result["evidence"]["water_after"], 2)
+        # drain_check ran (the composition's gate); check_dig_box
+        # never did (the AssertionError patch would have fired).
+        self.assertEqual(len(drain_check_calls), 1)
+        # Every tunnel box was designated as a Default dig, then
+        # dug as one — plus one UpDownStair (the tunnel's dry
+        # access, dug first at the path tile nearest the outlet).
+        # The mode is "dig", not "channel": a Channel needs FLOOR
+        # tiles one level above the path, and this path's surface
+        # has 17 non-FLOOR tiles with no clearing route (probed
+        # live 2026-12-04) — so the composition digs the path
+        # rock itself (see _run_drain_flood_task). The stair is
+        # an UpDownStair here because the picked tile reads WALL
+        # at its own level (solid rock below — it must carve
+        # both levels); see test_stair_over_open_space_is_a_
+        # down_stair for the open-below case.
+        self.assertTrue(designate_calls)
+        stair_calls = [c for c in dig_calls
+                       if c[1] == "up-down-stair"]
+        self.assertEqual(len(stair_calls), 1)
+        self.assertEqual(len(dig_calls),
+                         len(designate_calls) + 1)
+        for _box, mode in designate_calls:
+            self.assertEqual(mode, "dig")
+        for _box, mode in dig_calls:
+            self.assertIn(mode, ("dig", "up-down-stair"))
+        # The stair is a 1x1 box one level above the path, and
+        # never on the map edge (a down-stair at x=0 never
+        # spawns a job — proven live 2026-12-04).
+        stair_box = stair_calls[0][0]
+        self.assertEqual(stair_box[2], stair_box[5])
+        self.assertEqual(stair_box[2], 2)
+        self.assertGreater(stair_box[0], 0)
+        self.assertGreater(stair_box[1], 0)
+        # No box covers a wet tile: the path's flooded start is
+        # skipped, never designated.
+        wet = {(t["x"], t["y"], t["z"]) for t in self.tiles}
+        for (box, _mode) in designate_calls:
+            x1, y1, z1, x2, y2, z2 = box
+            for x in range(x1, x2 + 1):
+                for y in range(y1, y2 + 1):
+                    self.assertNotIn((x, y, z1), wet)
+
+    def test_drain_reports_equalization_not_success(self):
+        # The re-scan shows no drop: the source is still open.
+        result, _d, _g, _c = self._run(self.tiles)
+        self.assertFalse(result["ok"])
+        self.assertIn("source is still open", result["reason"])
+
+    def test_no_flood_refuses_without_digging(self):
+        self.daemon._flood_detection = {"ok": True, "flood": False}
+        self.daemon._flood_plan = None
+        result, designate_calls, dig_calls, _c = self._run([])
+        self.assertFalse(result["ok"])
+        self.assertIn("no current flood", result["reason"])
+        self.assertEqual(designate_calls, [])
+        self.assertEqual(dig_calls, [])
+
+    def test_malformed_drain_path_refuses_without_digging(self):
+        # A drain step whose path carries a short entry (or a
+        # non-int coordinate) must refuse, never crash the task
+        # in the stair search (which indexes tile[2]).
+        for bad_path in ([[1, 2], [3, 4, 5]], [[1, 2, "x"]]):
+            step = next(s for s in self.plan["steps"]
+                        if s.get("task") == "drain the flood")
+            step["action"]["path"] = bad_path
+            result, designate_calls, dig_calls, _c = self._run([])
+            self.assertFalse(result["ok"])
+            self.assertIn("drain step is malformed",
+                          result["reason"])
+            self.assertEqual(designate_calls, [])
+            self.assertEqual(dig_calls, [])
+
+    def test_unclaimed_job_retries_onto_the_existing_job(self):
+        # The first dig fails because no miner claimed the job
+        # (a busy pick-holder — live 2026-12-02); the
+        # composition retries instead of failing at once, and
+        # the retry succeeds.
+        result, _d, dig_calls, _c = self._run(
+            self.tiles[:2], fail_claim_first=True)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["evidence"]["water_after"], 2)
+        # The stair dig was attempted twice (claim fail + retry);
+        # the tunnel boxes once each.
+        stair_calls = [c for c in dig_calls
+                       if c[1] == "up-down-stair"]
+        self.assertEqual(len(stair_calls), 2)
+
+    def test_existing_stair_is_reused_not_redug(self):
+        # A previous drain attempt already dug the stair (the
+        # outlet-end path tile reads STAIR_UPDOWN): the
+        # composition reuses it instead of digging a second
+        # stair one tile over.
+        result, _d, dig_calls, _c = self._run(
+            self.tiles[:2], stair_shape="reuse")
+        self.assertTrue(result["ok"], result)
+        stair_calls = [c for c in dig_calls
+                       if c[1] == "up-down-stair"]
+        self.assertEqual(stair_calls, [])
+
+    def test_stair_over_open_space_is_a_down_stair(self):
+        # The picked stair tile reads FLOOR at its own level —
+        # the space below is already open (a corridor, a
+        # cavern, a previous drain's work). An UpDownStair
+        # there is purged by the game (jobs 1681/1691, live
+        # 2026-12-04); a DownStair carves just the roof and
+        # opens into the space (job 1694, claimed in 15 s).
+        result, _d, dig_calls, _c = self._run(
+            self.tiles[:2], stair_shape="open")
+        self.assertTrue(result["ok"], result)
+        stair_calls = [c for c in dig_calls
+                       if c[1] == "down-stair"]
+        self.assertEqual(len(stair_calls), 1)
+        self.assertEqual([c for c in dig_calls
+                          if c[1] == "up-down-stair"], [])
+
+    def test_stair_dug_overhead_is_reused(self):
+        # The picked tile reads FLOOR below and STAIR_DOWN
+        # above — a previous attempt already dug the stair
+        # overhead, and the space below is open, so it already
+        # gives access. No second stair one tile over.
+        result, _d, dig_calls, _c = self._run(
+            self.tiles[:2], stair_shape="above")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([c for c in dig_calls
+                          if c[1] in ("down-stair",
+                                      "up-down-stair")], [])
+
+
+# -- postcondition: the drain check --------------------------------
+class TestDrainPostcondition(unittest.TestCase):
+    def _verify(self, after_tiles):
+        from dfagent_harness.postcondition import verify
+        tiles = _flood_tiles()
+        before = _daemon_state(tiles)
+        before["flood"] = detect_flood(
+            tiles, fort_areas=_fort_area_rects(before), state=before)
+        after = _daemon_state(after_tiles)
+        return verify("task:drain_flood", {}, before, after)
+
+    def test_waterless_states_are_unverifiable_not_undefined(self):
+        # The postcondition collect carries no water section, so
+        # the check cannot re-verify — but a check EXISTS (the
+        # coverage test requires one), and it says so honestly
+        # instead of "no postcondition defined".
+        from dfagent_harness.postcondition import verify
+        out = verify("task:drain_flood", {}, {}, {})
+        self.assertEqual(out.outcome, "unverifiable")
+        self.assertNotIn("no postcondition defined", out.reason)
+        self.assertIn("re-scan", out.reason)
+
+    def test_water_drop_passes(self):
+        out = self._verify(_flood_tiles()[:2])
+        self.assertEqual(out.outcome, "pass")
+        self.assertIn("9 -> 2", out.reason)
+
+    def test_no_drop_fails_with_the_equalization_reason(self):
+        out = self._verify(_flood_tiles())
+        self.assertEqual(out.outcome, "fail")
+        self.assertIn("source is still open", out.reason)
+
+
+# -- buildings.lua: gate_flags read-back -----------------------------
+class TestBuildingsLuaGateFlags(unittest.TestCase):
+    def setUp(self):
+        root = Path(__file__).resolve().parent.parent
+        self.lua = (root / "src" / "dfagent_harness" / "lua"
+                    / "buildings.lua").read_text()
+
+    def test_gate_flags_block_present(self):
+        self.assertIn("gate_flags", self.lua)
+        for field in ("closed", "closing", "opening", "collapsing",
+                      "has_support", "timer"):
+            self.assertIn(field, self.lua)
+
+    def test_all_six_gate_buildings_covered(self):
+        for name in ("Floodgate", "Hatch", "GrateWall", "GrateFloor",
+                     "BarsVertical", "BarsFloor"):
+            self.assertIn(f"'{name}'", self.lua)
+
+    def test_door_excluded(self):
+        # A Door has no gate_flags — its state lives in
+        # door_flags.closed (VG-24), so it must not appear in the
+        # gate_flags type list.
+        block = self.lua.split("gate_flags")[1]
+        self.assertNotIn("'Door'", block.split("local g =")[0])
+
+
+class TestPauseGuardStandsDownForTasks(unittest.TestCase):
+    """R2-14: the pause guard raced the drain's dig bursts — the
+    guard re-paused the game in the same second the drain's burst
+    unpause verified, killing the tunnel dig with "pause flag did
+    not stick" (live 2026-12-04, twice). While a task runs the
+    guard stands down: a running task IS the driver."""
+
+    def _daemon(self, tmp):
+        daemon = daemon_mod.Daemon(
+            config=daemon_mod.DaemonConfig(), state_dir=Path(tmp))
+        daemon._loop_paused = True
+        daemon.client = mock.Mock()
+        return daemon
+
+    def test_guard_repauses_when_no_task_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            with mock.patch.object(daemon_mod, "get_paused",
+                                   return_value=False) as gp, \
+                    mock.patch.object(daemon_mod, "set_paused") as sp:
+                daemon._pause_guard()
+            gp.assert_called_once_with(daemon.client)
+            sp.assert_called_once_with(daemon.client, True)
+
+    def test_guard_stands_down_while_a_task_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._task_depth = 1
+            with mock.patch.object(daemon_mod, "get_paused") as gp, \
+                    mock.patch.object(daemon_mod, "set_paused") as sp:
+                daemon._pause_guard()
+            gp.assert_not_called()
+            sp.assert_not_called()
+
+    def test_run_task_sets_and_clears_depth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            seen = []
+
+            def _fake(*args, **kwargs):
+                seen.append(daemon._task_depth)
+                return {"ok": True, "action": "task:drain_flood",
+                        "reason": "ok", "detail": "ok",
+                        "evidence": None, "took_ms": 0}
+
+            with mock.patch.object(daemon, "_run_single_task",
+                                   side_effect=_fake):
+                out = daemon.run_task("drain_flood", wait=1.0)
+            self.assertTrue(out["ok"])
+            self.assertEqual(seen, [1])
+            self.assertEqual(daemon._task_depth, 0)
+
+    def test_run_task_clears_depth_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            with mock.patch.object(
+                    daemon, "_run_single_task",
+                    side_effect=RuntimeError("boom")):
+                with self.assertRaises(RuntimeError):
+                    daemon.run_task("drain_flood", wait=1.0)
+            self.assertEqual(daemon._task_depth, 0)
+
+
+class TestProbeTileShapesLua(unittest.TestCase):
+    def setUp(self):
+        root = Path(__file__).resolve().parent.parent
+        self.lua = (root / "src" / "dfagent_harness" / "lua"
+                    / "probe_tile_shapes.lua").read_text()
+
+    def test_tiles_array_uses_dfh_arr(self):
+        # The harness JSON encoder serializes a plain Lua table
+        # as an OBJECT (string keys "1", "2", ...), not a list —
+        # tile_shapes then iterates a dict and returns {} (proven
+        # live 2026-12-04: the drain refused for "no stair site"
+        # with a 0-tile probe). Arrays must be built with
+        # dfh_arr(), like every other helper.
+        self.assertIn("dfh_arr()", self.lua)
+
+
+if __name__ == "__main__":
+    unittest.main()

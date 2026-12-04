@@ -273,6 +273,7 @@ _SECTION_DISPLAY = {
     "trade": "Trade",
     "military": "Military",
     "levers": "Levers",
+    "flood": "Flood",
     "opportunities": "Opportunities",
     "events": "Events",
     "history": "History",
@@ -2002,6 +2003,31 @@ def _levers(state: dict[str, Any]) -> tuple[str, str]:
     return "\n".join(lines), lines[0]
 
 
+def _flood(state: dict[str, Any]) -> tuple[str, str]:
+    """Compact Flood section (R2-14 wiring): the daemon's latest
+    flood detection, via flood.flood_snapshot_lines (capped at 3
+    lines by the module, per the scaling invariant). A state with
+    no detection yet renders as no scan yet, never as "no flood"
+    — the first slow-cadence scan has not run, so "no flood"
+    would be a claim without a read. A failed detection names
+    the failure. A failure in the lines is a short error line,
+    never a crash — the section is advisory, the tick must not
+    die on it.
+    """
+    from .flood import flood_snapshot_lines
+    detection = state.get("flood") if isinstance(state, dict) else None
+    if detection is None:
+        return ("Flood: no water scan yet (the first slow-cadence "
+                "scan has not run).", "no scan yet")
+    try:
+        lines = flood_snapshot_lines(detection)
+    except (ValueError, TypeError) as exc:
+        return (f"Flood: unavailable ({exc}).", "unavailable")
+    if not lines:
+        return ("Flood: no water in fort areas.", "no flood")
+    return "\n".join(lines), lines[0]
+
+
 def _kitchen(state: dict[str, Any]) -> tuple[str, str]:
     """Compact Kitchen section (VG-52): which brewable plants are
     Cook/Brew-forbidden, from the kitchen observe section.
@@ -3539,6 +3565,25 @@ def suggest(state: dict[str, Any],
             return (f"Suggested action: query unit {item['unit_id']} "
                     f"to see what it is and where it is going — "
                     f"{text}")
+        # Flood (R2-14): water in the fort. The drain is a daemon
+        # task, not a catalog action — the driver runs it (live
+        # play cannot run composed tasks, so the live text points
+        # at the decisions owed instead of the task). An explicit
+        # branch, not a fall-through: a flood item must suggest
+        # the flood response, never a drink/food branch.
+        if kind == "flood":
+            if live:
+                return ("Suggested action: decide the flood "
+                        "response in the Flood section (isolate "
+                        "the source, move dwarves out of the "
+                        "water) — the drain channel itself runs "
+                        "as the drain_flood task (POST "
+                        "/v1/tasks/drain_flood).")
+            return ("Suggested action: run the drain_flood task "
+                    "(POST /v1/tasks/drain_flood) — it channels "
+                    "the flood to a safe outlet and verifies the "
+                    "water drops; the Flood section names the "
+                    "decisions owed alongside.")
         # Low drink: brew — BUT the brew task needs a still to
         # already exist (it fails "no still workshop exists" without
         # one). M1 run #4 proved the gap: the model enabled brewers
@@ -4084,6 +4129,13 @@ def assemble(state: dict[str, Any],
     levers_text, levers_short = _guard("levers",
                                        lambda: _levers(state))
 
+    # Flood (R2-14 wiring): the daemon's latest detection, or the
+    # no-scan-yet line before the first slow-cadence scan. Capped
+    # at 3 lines by flood_snapshot_lines, per the scaling
+    # invariant — the section cannot grow with the flood.
+    flood_text, flood_short = _guard("flood",
+                                     lambda: _flood(state))
+
     # Trade (depot / caravan / broker; top 3 buy items; sell
     # readiness). The daemon feeds its trading cache (buy list,
     # caravan, broker); the section is capped at three buy items by
@@ -4224,6 +4276,8 @@ def assemble(state: dict[str, Any],
                  cut=lambda: military_text.split("\n")[0]),
         _section("levers", levers_text, levers_short, 75,
                  cut=lambda: levers_text.split("\n")[0]),
+        _section("flood", flood_text, flood_short, 80,
+                 cut=lambda: flood_text.split("\n")[0]),
         _section("events", events_text, events_short, 75,
                  cut=lambda: ""),
         # M9 (error surfacing): History is the lowest-priority

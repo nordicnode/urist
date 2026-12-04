@@ -499,7 +499,7 @@ class TestLiveCatalogScoping(unittest.TestCase):
         text, omitted = compact_catalog_text()
         payload = json.loads(text)
         self.assertIn("tasks", payload)
-        self.assertEqual(len(payload["tasks"]), 9)
+        self.assertEqual(len(payload["tasks"]), 10)
         self.assertIn("query_routes", payload)
         self.assertEqual(len(payload["query_routes"]), 1)
         self.assertIn("task:brew",

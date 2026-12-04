@@ -19,6 +19,11 @@ Sections (``--section`` filter values; ``all`` is the default):
 ``reports``, ``map``, ``designations``. ``stocks`` and ``items`` come
 from one Lua call (``stocks.lua`` returns both). ``designations`` does
 a full map-block scan (~4 s) and is only collected when requested.
+``water`` is the bounded fort-bbox water scan (R2-14, flood wiring):
+it runs the embedded ``FORT_WATER_SCAN_LUA`` probe over a caller
+supplied bbox and is only collected when requested WITH that bbox —
+never per tick and never full-map (a full-map per-tile read wedged DF
+for 180 s+, survey.lua).
 
 Read-only: nothing here designates, orders, builds, or otherwise
 changes game state. The only RPC calls are GetVersionInfo, GetPauseState
@@ -40,6 +45,7 @@ __all__ = [
     "collect",
     "render_text",
     "measure_fps",
+    "run_fort_water_scan",
 ]
 
 #: All section names, in the order they are collected / rendered.
@@ -59,14 +65,24 @@ SECTIONS = (
     "designations",
     "wealth",
     "caravans",
+    # R2-14 (flood wiring): the bounded fort-bbox water scan. An
+    # embedded probe (flood.FORT_WATER_SCAN_LUA), not a file-backed
+    # section — run it and parse it in run_fort_water_scan, like
+    # the caravan dump below. Never in FAST_SECTIONS.
+    "water",
 )
 
 #: Sections collected by default (``all`` minus the slow block scan and
 #: the on-demand-only sections). ``wealth`` is on-demand only: it is a
 #: per-run measurement (run start / run end), not a per-tick signal,
-#: and the item-value pass is too slow to run every tick.
+#: and the item-value pass is too slow to run every tick. ``water``
+#: is on-demand only too: the bbox scan is slow-cadence work (the
+#: daemon runs it every WATER_SCAN_EVERY_TICKS planner ticks), never
+#: a per-tick signal, and it needs a bbox the collect call must be
+#: given — without one the section refuses rather than scanning
+#: full-map.
 FAST_SECTIONS = tuple(s for s in SECTIONS
-                      if s not in ("designations", "wealth"))
+                      if s not in ("designations", "wealth", "water"))
 
 #: Lua file that backs each section. ``stocks`` and ``items`` share one.
 _SECTION_LUA: dict[str, str] = {
@@ -355,6 +371,64 @@ def run_item_values_dump(client: DFHackClient,
         return {"ok": False, "error": str(exc)}
 
 
+def run_fort_water_scan(client: DFHackClient,
+                        bbox: tuple[int, ...],
+                        timeout: float = 30.0) -> dict[str, Any]:
+    """Run the bounded fort-bbox water scan (R2-14 flood wiring).
+
+    ``bbox`` is (x1, y1, z1, x2, y2, z2), tile coords, inclusive —
+    the daemon derives it from the fort-area rects. Returns
+    ``{"ok": True, "tiles": [...], "scan_seconds": ...}`` (an empty
+    tile list is a valid result — no water in the bbox) or
+    ``{"ok": False, "error": ...}`` (never raises) when the probe
+    fails or its output is malformed. A failed scan is a collect
+    error, not a silent empty list. Mirrors :func:`run_caravan_dump`;
+    an on-demand read (slow cadence), never a FAST_SECTION. The
+    bbox is validated here, never trusted: a missing or malformed
+    bbox refuses instead of scanning full-map (a full-map per-tile
+    read wedged DF for 180 s+, survey.lua).
+    """
+    from .flood import FORT_WATER_SCAN_LUA, parse_fort_water_scan
+    try:
+        if (not isinstance(bbox, (list, tuple)) or len(bbox) != 6
+                or not all(isinstance(v, int)
+                           and not isinstance(v, bool) for v in bbox)):
+            raise ValueError(
+                f"water scan bbox must be 6 ints, got {bbox!r}")
+        x1, y1, z1, x2, y2, z2 = (int(v) for v in bbox)
+        if x1 > x2 or y1 > y2 or z1 > z2:
+            raise ValueError(
+                f"water scan bbox must have x1<=x2, y1<=y2, z1<=z2, "
+                f"got {list(bbox)!r}")
+        # PARAMS injection mirrors actions._load_lua (prelude +
+        # PARAMS block + chunk); observe must not import actions
+        # at module level (actions imports observe), so the
+        # encoder is imported lazily, like the other probes here.
+        from .actions import _lua_literal
+        prelude = (_LUA_DIR / "json.lua").read_text()
+        params = {"x1": x1, "y1": y1, "z1": z1,
+                  "x2": x2, "y2": y2, "z2": z2}
+        code = (prelude + "\nPARAMS = " + _lua_literal(params)
+                + "\n" + FORT_WATER_SCAN_LUA)
+        raw = client.run_lua_json(code, timeout=timeout)
+        if not isinstance(raw, dict):
+            raise ValueError(
+                "fort water scan returned non-object JSON: "
+                f"{raw!r:.200}")
+        tiles = parse_fort_water_scan(raw)
+        water = raw.get("water")
+        seconds = None
+        if isinstance(water, dict):
+            seconds = water.get("scan_seconds")
+            if not isinstance(seconds, (int, float)) \
+                    or isinstance(seconds, bool):
+                seconds = None
+        return {"ok": True, "tiles": tiles,
+                "scan_seconds": seconds}
+    except Exception as exc:  # noqa: BLE001 - surfaced as section error
+        return {"ok": False, "error": str(exc)}
+
+
 def _load_lua_text(text: str) -> str:
     """Shared JSON prelude + an embedded Lua chunk (the caravan
     dump is owned by trade_screen.py, not a file in lua/)."""
@@ -425,7 +499,9 @@ def measure_fps(client: DFHackClient, sample_seconds: float = 1.0) -> Optional[f
 
 def collect(client: DFHackClient, sections: tuple[str, ...] = FAST_SECTIONS,
             timeout: float = 30.0, fps: bool = False,
-            lite_units: bool = False) -> dict[str, Any]:
+            lite_units: bool = False,
+            water_bbox: Optional[tuple[int, ...]] = None
+            ) -> dict[str, Any]:
     """Collect the requested sections into one state document.
 
     ``sections`` may contain ``"all"``. Unknown names raise ValueError.
@@ -433,6 +509,10 @@ def collect(client: DFHackClient, sections: tuple[str, ...] = FAST_SECTIONS,
     empty). Sections that fail still appear in ``errors``; the rest of
     the document is unaffected. ``lite_units`` (see :func:`run_section`)
     uses the cheap units helper for the ``units`` section.
+    ``water_bbox`` is the (x1, y1, z1, x2, y2, z2) fort bbox for the
+    ``"water"`` section (R2-14): without it the section refuses with
+    a collect error — the scan is never run without a bbox, and
+    never full-map.
     """
     if "all" in sections:
         # "all" = fast sections; designations only when named explicitly.
@@ -475,6 +555,30 @@ def collect(client: DFHackClient, sections: tuple[str, ...] = FAST_SECTIONS,
                      "error": out.get("error", "unknown helper failure")})
                 continue
             state["caravans"] = out["caravans"]
+            continue
+        if section == "water":
+            # R2-14: the bounded fort-bbox water scan (embedded
+            # probe, flood.FORT_WATER_SCAN_LUA), not a file-backed
+            # section — run it and parse it here. Without a bbox
+            # the scan refuses (never full-map); a scan failure
+            # is a collect error, not a silent empty list.
+            if water_bbox is None:
+                state["errors"].append(
+                    {"section": section,
+                     "error": "water scan needs a bbox "
+                              "(x1, y1, z1, x2, y2, z2) — refusing "
+                              "rather than scanning full-map"})
+                continue
+            out = run_fort_water_scan(client, water_bbox,
+                                      timeout=timeout)
+            if not out.get("ok", False):
+                state["errors"].append(
+                    {"section": section,
+                     "error": out.get("error", "unknown helper failure")})
+                continue
+            state["water"] = {"tiles": out["tiles"],
+                              "bbox": [int(v) for v in water_bbox],
+                              "scan_seconds": out.get("scan_seconds")}
             continue
         lua_file = _SECTION_LUA[section]
         if lite_units and section == "units":
@@ -701,6 +805,19 @@ def render_text(state: dict[str, Any]) -> str:
             f"({dig_s or 'none'}), "
             f"{des.get('smooth_total')} smooth, "
             f"scan {des.get('scan_seconds'):.1f}s")
+
+    # R2-14: the slow-cadence water scan — tile count + scan cost
+    # only; the flood detection (if any) rides the snapshot's
+    # Flood section, not this line.
+    water = state.get("water")
+    if isinstance(water, dict):
+        tiles = water.get("tiles") or []
+        secs = water.get("scan_seconds")
+        secs_txt = (f"{secs:.1f}s" if isinstance(secs, (int, float))
+                    and not isinstance(secs, bool) else "?s")
+        lines.append(
+            f"Water scan: {len(tiles)} water tiles in the fort "
+            f"bbox, scan {secs_txt}")
 
     for err in state.get("errors") or []:
         lines.append(

@@ -783,6 +783,14 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
         "needs": ("a Carpenters workshop; 1 wood; a Still "
                   "workshop; 1 brewable plant + 1 empty barrel"),
     },
+    "drain_flood": {
+        "about": ("Drain the fort's current flood: dig a drainage "
+                  "tunnel along the planned drain path to a safe "
+                  "outlet and verify the water drops on a re-scan."),
+        "needs": ("a flood the daemon has detected (slow-cadence "
+                  "water scan); an executable drain step in the "
+                  "flood response plan"),
+    },
 }
 
 

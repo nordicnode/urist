@@ -144,6 +144,12 @@ EVENT_TYPES = (
     "task_completed", "task_failed", "goal_satisfied", "save",
     "new_arrival",
     "caravan", "caravan_departed",
+    # R2-14 (flood wiring): water in fort areas where it should
+    # not be. Fired by the daemon's planner tick from
+    # flood.flood_event, on a NEW cluster only — never on every
+    # tick a flood persists. The poll-diff detector cannot fire
+    # it: it has no water data (the scan is slow-cadence).
+    "flood",
 )
 
 _LUA_DIR = Path(__file__).resolve().parent / "lua"

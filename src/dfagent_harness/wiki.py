@@ -154,6 +154,9 @@ def prefetch_for_event(event_kind: str, detail: str = "") -> list[dict[str, Any]
         "unit_death": "dwarf death cause",
         "new_arrival": "migrant visitor",
         "cavern_creature": "cavern creature demon troll",
+        # R2-14: the flood briefing's wiki refs (flooding, water,
+        # aquifer, drainage).
+        "flood": "flood water aquifer drain",
     }
     query = queries.get(event_kind)
     if not query:

@@ -331,6 +331,29 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
                     model_events = None
             recent = getattr(ctx.daemon, "_recent_events", None)
             events = list(recent) if recent else None
+        # Flood (R2-14): the daemon's latest flood detection +
+        # response plan ride the snapshot the same way the
+        # trading cache does — the daemon's _record_snapshot
+        # assembles from the tick state (which _detect_flood
+        # fills), this route assembles fresh from a new collect
+        # (which never runs the slow-cadence water scan), so
+        # without the injection GET /v1/snapshot always rendered
+        # "Flood: no water scan yet" and the model — which reads
+        # via this route — never saw the flood (and the
+        # re-assembly overwrote the tick's recorded flood
+        # section in the Store). The cache is at most one tick
+        # stale — the same convention as placement/sites — and
+        # _detect_flood refreshes it every tick, including the
+        # cleared state. A daemon with no detection yet (before
+        # the first scan) leaves the section at its no-scan-yet
+        # line, never a failed route.
+        if ctx.daemon is not None:
+            _flood = getattr(ctx.daemon, "_flood_detection", None)
+            if isinstance(_flood, dict):
+                state["flood"] = _flood
+            _flood_plan = getattr(ctx.daemon, "_flood_plan", None)
+            if isinstance(_flood_plan, dict):
+                state["flood_plan"] = _flood_plan
         snap = assembler.assemble(
             state, store=store, detector=detector,
             areas=(ctx.spatial_cache.get("areas") or {}).get("areas"),

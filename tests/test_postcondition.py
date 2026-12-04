@@ -1701,6 +1701,36 @@ class TestTasks(unittest.TestCase):
         out = verify("task:cook", {}, before, after)
         self.assertEqual(out.outcome, PASS)
 
+    def test_cook_stale_pending_order_does_not_pass(self):
+        # Gate fix-up 2026-12-04: a timed-out task:cook leaves
+        # its order pending. The next task's verification names
+        # its own order_id, so a stale pending order from the
+        # earlier task must not pass this one when no meal landed.
+        before = _state(items=[{"type": "FOOD", "stacks": 2,
+                                "units": 10}], jobs=[])
+        after = _state(items=[{"type": "FOOD", "stacks": 2,
+                               "units": 10}],
+                       manager_orders=[_order(
+                           "PrepareMeal", 1, 2, id=7)])
+        out = verify("task:cook", {"count": 1, "order_id": 9},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("FOOD stacks went 2 -> 2", out.reason)
+
+    def test_cook_own_pending_order_passes(self):
+        # The scoped twin of the unscoped pass: the pending order
+        # IS this task's order, so it is still a cook in progress.
+        before = _state(items=[{"type": "FOOD", "stacks": 2,
+                                "units": 10}], jobs=[])
+        after = _state(items=[{"type": "FOOD", "stacks": 2,
+                               "units": 10}],
+                       manager_orders=[_order(
+                           "PrepareMeal", 1, 2, id=7)])
+        out = verify("task:cook", {"count": 1, "order_id": 7},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+        self.assertIn("#7", out.reason)
+
     def test_cook_queued_with_items_passes(self):
         # A queued cook carrying an item is work in progress:
         # the product has not landed yet, but the job can

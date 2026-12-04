@@ -449,13 +449,19 @@ def _item_stacks(state: dict[str, Any], item_type: str) -> int | None:
 
 
 def _pending_manager_order_amount(state: dict[str, Any],
-                                  job_type_name: str) -> int | None:
+                                  job_type_name: str,
+                                  order_id: Any = None) -> int | None:
     """Total amount_left on manager orders of one job type, or
     None when the jobs section has no manager orders to read.
 
     An order that is dispatched but not yet finished still holds
     its amount_left: a pending PrepareMeal order is a cook in
-    progress, not a cook that never happened.
+    progress, not a cook that never happened. When ``order_id``
+    is given, only that order counts: a stale pending order from
+    an earlier task must not pass this task's verification (gate
+    fix-up 2026-12-04 — a timed-out task:cook leaves its order
+    pending, and an unscoped pending pass would report the next
+    task's meal-less finish as a success).
     """
     orders = _manager_orders(state)
     if orders is None:
@@ -468,6 +474,8 @@ def _pending_manager_order_amount(state: dict[str, Any],
         if not isinstance(name, str):
             continue
         if name.lower() != job_type_name.lower():
+            continue
+        if order_id is not None and order.get("id") != order_id:
             continue
         left = order.get("amount_left")
         if isinstance(left, int) and not isinstance(left, bool):
@@ -2068,6 +2076,10 @@ def _check_task_cook(kwargs: dict[str, Any],
     # amount_left has not run out yet). The order check comes
     # before the bare-job fail: a pending order is real work in
     # progress even if a separate bare direct job is also queued.
+    # When kwargs names order_id (the daemon's task:cook path),
+    # only that order counts — a stale pending order from an
+    # earlier timed-out task must not pass this one (see
+    # _pending_manager_order_amount).
     if _task_job_present(after, 115, None):
         items = _task_job_item_count(after, 115, None)
         if items is not None and items >= 1:
@@ -2075,10 +2087,14 @@ def _check_task_cook(kwargs: dict[str, Any],
                 f"cook job queued carrying {items} item(s) "
                 f"(FOOD stacks {food_before} -> {food_after}, no "
                 f"meal landed yet — the job is still running)")
-    pending = _pending_manager_order_amount(after, "PrepareMeal")
+    pending = _pending_manager_order_amount(
+        after, "PrepareMeal", kwargs.get("order_id"))
     if pending is not None and pending > 0:
+        scoped = (f"manager order #{kwargs['order_id']} "
+                  if kwargs.get("order_id") is not None
+                  else "manager order ")
         return _pass(
-            f"manager order for PrepareMeal pending "
+            f"{scoped}for PrepareMeal pending "
             f"({pending} meal(s) left; FOOD stacks "
             f"{food_before} -> {food_after}, no meal landed yet "
             f"— the order is still being worked)")

@@ -9447,7 +9447,8 @@ class Daemon:
             # finished, so report it as completed.
             pass
         verdict = self._verify_task_postcondition(
-            f"task:{name}", {"count": count, **kwargs}, state)
+            f"task:{name}",
+            {"count": count, "order_id": order_id, **kwargs}, state)
         if verdict is not None and verdict.outcome == "fail":
             if peak[0] >= before_food + count:
                 # The meals landed (the wait saw them) and were

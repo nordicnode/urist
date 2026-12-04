@@ -132,12 +132,18 @@ def area(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, l
         return
     # A slice of the area: its centre, clamped to 40x40, at
     # the top z for the surface (the ground) and the bottom z
-    # otherwise (the floor). The area may be larger than the
-    # slice cap; the response says so.
+    # otherwise (the floor). On a fort with no surface area the
+    # fort's main region holds the embark surface ground, so it
+    # takes the top z too (the spatial.surface_area fallback).
+    # The area may be larger than the slice cap; the response
+    # says so.
     b = area["bbox"]
     cx = (b["x0"] + b["x1"]) // 2
     cy = (b["y0"] + b["y1"]) // 2
-    z = b["z1"] if area["kind"] == "surface" else b["z0"]
+    surface = spatial.surface_area({"areas": areas["areas"]})
+    z = (b["z1"] if area["kind"] == "surface"
+         or (surface is not None and surface["id"] == area["id"])
+         else b["z0"])
     x0 = max(b["x0"], cx - 20)
     x1 = min(b["x1"], cx + 19)
     y0 = max(b["y0"], cy - 20)

@@ -370,6 +370,47 @@ class TestFortCentreLottery(unittest.TestCase):
         self.assertEqual(out["lived_blocks"], [])
 
 
+class TestNoSurfaceFort(unittest.TestCase):
+    """A fort with no surface area (S2): one connected region
+    labelled stockpile by its contents. The main region stands
+    in for the surface — for the survey proxy and the words.
+    """
+
+    def _no_surface_out(self):
+        # Two z-levels joined by a stair, holding a stockpile:
+        # labelled by its contents, so no area is a surface.
+        # Block indices (xb = yb = 3): (0,0,0)=0, (1,0,0)=1,
+        # (0,0,1)=9, (1,0,1)=10.
+        scan = _scan(3, 3, 2,
+                     [(0, 0, 0), (1, 0, 0), (0, 0, 1), (1, 0, 1)],
+                     up_blocks=[(0, 0, 0)])
+        buildings = [{"id": 1, "type": "Stockpile", "type_id": 0,
+                      "x1": 0, "y1": 0, "x2": 5, "y2": 5, "z": 1,
+                      "center": [2, 2, 1]}]
+        return spatial.derive_areas(_state(buildings), scan)
+
+    def test_surface_blocks_fall_back_to_main_region(self):
+        out = self._no_surface_out()
+        self.assertEqual(len(out["areas"]), 1)
+        self.assertEqual(out["areas"][0]["kind"], "stockpile")
+        self.assertEqual(out["surface_blocks"], [0, 1, 9, 10])
+        # Only the proxy changes: the region keeps its label
+        # and stays lived (it is not kind==surface).
+        self.assertEqual(out["lived_blocks"], [0, 1, 9, 10])
+
+    def test_derived_description_names_the_fort_start(self):
+        out = self._no_surface_out()
+        text = out["areas"][0]["description"]
+        self.assertIn("This is where the fort starts.", text)
+        self.assertIn("Above it is open sky.", text)
+        self.assertNotIn("From the Surface: no path", text)
+
+    def test_surface_blocks_empty_without_areas(self):
+        out = spatial.derive_areas(_state(), _scan(3, 3, 1, []))
+        self.assertEqual(out["areas"], [])
+        self.assertEqual(out["surface_blocks"], [])
+
+
 class TestSurfaceZPin(unittest.TestCase):
     """LP-10: the surface pin must survive a clear_timeline wipe.
 
@@ -751,6 +792,77 @@ class TestDescribeArea(unittest.TestCase):
                                      fort_centre=(97, 97, 175))
         self.assertIn("buildings: table x4, chair x4", text)
         self.assertIn("3 dwarfs inside", text)
+
+    def _no_surface_areas(self):
+        # S2 shape, as plain area dicts: the main region is a
+        # stockpile whose top reaches the surface (z175), and
+        # a disconnected cavern below it.
+        stockpile = _area(
+            "area_0001", "Stockpile", "stockpile",
+            {"x0": 80, "y0": 80, "z0": 170,
+             "x1": 111, "y1": 111, "z1": 175},
+            "storage", {"buildings": ["stockpile x1"]},
+            blocks=586, conf=1.0)
+        cavern = _area(
+            "area_0002", "Cavern", "cavern",
+            {"x0": 0, "y0": 0, "z0": 19,
+             "x1": 191, "y1": 191, "z1": 113},
+            "open underground space, unclaimed",
+            blocks=1972, conf=0.6)
+        return stockpile, cavern
+
+    def test_no_surface_main_region_is_the_fort_start(self):
+        stockpile, cavern = self._no_surface_areas()
+        text = spatial.describe_area(
+            stockpile, [stockpile, cavern],
+            {"area_0001": [], "area_0002": []},
+            fort_centre=(97, 97, 175), surface_z=175)
+        self.assertIn("This is where the fort starts.", text)
+        self.assertIn("Above it is open sky.", text)
+
+    def test_no_surface_disconnected_area_names_the_fort(self):
+        stockpile, cavern = self._no_surface_areas()
+        text = spatial.describe_area(
+            cavern, [stockpile, cavern],
+            {"area_0001": [], "area_0002": []},
+            fort_centre=(97, 97, 175), surface_z=175)
+        self.assertIn("From the Stockpile: no path", text)
+        self.assertIn("sealed off by solid rock", text)
+        self.assertNotIn("From the Surface:", text)
+
+    def test_no_surface_path_from_fort_region_is_named(self):
+        stockpile, cavern = self._no_surface_areas()
+        text = spatial.describe_area(
+            cavern, [stockpile, cavern],
+            {"area_0001": ["area_0002"],
+             "area_0002": ["area_0001"]},
+            fort_centre=(97, 97, 175), surface_z=175)
+        self.assertIn("From the Stockpile: Stockpile → Cavern.",
+                      text)
+
+    def test_no_surface_open_sky_needs_the_surface_level(self):
+        # The main region's top below the surface level: no
+        # open-sky claim, even though it is the fallback.
+        stockpile, cavern = self._no_surface_areas()
+        stockpile["bbox"] = {"x0": 80, "y0": 80, "z0": 165,
+                             "x1": 111, "y1": 111, "z1": 170}
+        text = spatial.describe_area(
+            stockpile, [stockpile, cavern],
+            {"area_0001": [], "area_0002": []},
+            fort_centre=(97, 97, 175), surface_z=175)
+        self.assertIn("This is where the fort starts.", text)
+        self.assertNotIn("Above it is open sky.", text)
+        self.assertIn("Above it is solid rock", text)
+
+    def test_no_surface_open_sky_needs_surface_z(self):
+        # Without the surface level the claim cannot be
+        # checked, so it is not made.
+        stockpile, cavern = self._no_surface_areas()
+        text = spatial.describe_area(
+            stockpile, [stockpile, cavern],
+            {"area_0001": [], "area_0002": []},
+            fort_centre=(97, 97, 175))
+        self.assertNotIn("Above it is open sky.", text)
 
 
 class TestRenderOverview(unittest.TestCase):

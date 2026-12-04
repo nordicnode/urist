@@ -26,6 +26,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .spatial import surface_area
+
 __all__ = ["derive_sites", "find_free_rects"]
 
 # Offsets from the fort centre, mirroring the old Athelunol layout
@@ -85,18 +87,21 @@ def derive_sites(areas: dict[str, Any],
     coordinates). Returns {"workshop_sites": [...], "bed_origin":
     (x, y, z), "farm_site": (x, y, z), "food_stockpile_box":
     (x0, y0, z, x1, y1, z)}. The Surface area must exist (raises
-    ValueError when it does not — the planner then does not build
-    rather than building blind). ``floor_rects`` is the searched
+    ValueError when there are no areas at all — the planner then
+    does not build rather than building blind). The area is
+    spatial.surface_area: on a fort whose surface and fort are one
+    connected region there is no kind=="surface" area, and the
+    fort's main region stands in — without that fallback the
+    planner could not derive any site on S2 once area_0001 was
+    labelled stockpile. ``floor_rects`` is the searched
     free floor (find_free_rects + probe_site); when given, the
     workshop sites are those rects. When None, the workshop sites
     are fixed offsets from the fort centre (the offline-test
     fallback — the surface is hilly, so live the daemon always
     passes the searched rects)."""
-    area_list = areas.get("areas") or []
-    surface = next((a for a in area_list if a.get("kind") == "surface"),
-                   None)
+    surface = surface_area(areas)
     if surface is None:
-        raise ValueError("no Surface area — cannot derive sites")
+        raise ValueError("no areas — cannot derive sites")
     # Clamp into the Surface bbox so a site never lands outside the
     # area (the fort centre is inside it by construction, but the
     # offsets can push a site out on a small embark).

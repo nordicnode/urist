@@ -1160,14 +1160,23 @@ def _fort_centre(areas: dict[str, Any]) -> Optional[tuple[int, int]]:
     """The fort centre: the Surface area's bbox centre (the embark
     centre, where the wagon lands). NOT the median citizen position
     — the citizens scatter and the median drifts to the map edge
-    (verified live: median (53, 9) while the fort is at (97, 97))."""
-    for a in areas.get("areas") or []:
-        if a.get("kind") == "surface":
-            b = a.get("bbox") or {}
-            if "x0" in b and "x1" in b and "y0" in b and "y1" in b:
-                return ((b["x0"] + b["x1"]) // 2,
-                        (b["y0"] + b["y1"]) // 2)
-            return None
+    (verified live: median (53, 9) while the fort is at (97, 97)).
+    The area is spatial.surface_area: when no area is labelled
+    surface (a fort whose embark surface and dug fort are one
+    connected region, labelled by its contents since the
+    area-label-lottery fix), the fort's main region stands in —
+    its bbox centre is the same ground the old surface warm read
+    (S2: (95, 95)), so the dig site survives the label fix.
+    Without that fallback the dig site would die with the label
+    on S2 (area_0001 labelled stockpile, no surface area)."""
+    from .spatial import surface_area
+    surface = surface_area(areas)
+    if surface is None:
+        return None
+    b = surface.get("bbox") or {}
+    if "x0" in b and "x1" in b and "y0" in b and "y1" in b:
+        return ((b["x0"] + b["x1"]) // 2,
+                (b["y0"] + b["y1"]) // 2)
     return None
 
 

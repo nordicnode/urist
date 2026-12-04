@@ -40,6 +40,7 @@ sys.path.insert(0, str(HARNESS / "scripts"))
 
 from dfagent_harness import embark  # noqa: E402
 from dfagent_harness import evaluation as ev  # noqa: E402
+from dfagent_harness.deblibs import deblibs_ld_library_path  # noqa: E402
 from dfhack_rpc import DFHackClient  # noqa: E402
 import generate_scenario as gs  # noqa: E402
 
@@ -109,9 +110,12 @@ def screen_one(df_dir: Path, region: int, seed: int,
     env = dict(os.environ)
     env["DISPLAY"] = display
     env["DFHACK_PORT"] = str(port)
-    ldpath = HARNESS / "scratch" / "deblibs-ldpath.txt"
-    if ldpath.is_file():
-        env["LD_LIBRARY_PATH"] = ldpath.read_text().strip()
+    # Deblibs path built from the package list in
+    # dfagent_harness.deblibs (single source of truth) — never from
+    # a hand-written ldpath file, which went stale (2026-12-04).
+    ld = deblibs_ld_library_path()
+    if ld:
+        env["LD_LIBRARY_PATH"] = ld
     proc = subprocess.Popen(["./dfhack"], cwd=df_dir, env=env,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)

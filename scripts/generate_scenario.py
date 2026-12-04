@@ -46,6 +46,7 @@ from dfagent_harness import embark  # noqa: E402
 from dfagent_harness.actions import set_paused  # noqa: E402
 from dfagent_harness import evaluation as ev  # noqa: E402
 from dfagent_harness import ui  # noqa: E402
+from dfagent_harness.deblibs import deblibs_ld_library_path  # noqa: E402
 from dfhack_rpc import DFHackClient  # noqa: E402
 
 GEN_DF_DIR = HARNESS / "scratch" / "scenario-gen-df"
@@ -989,9 +990,12 @@ def main(argv: list[str] | None = None) -> int:
     # of the Xvfb display. Force X11 unless the caller set a
     # driver explicitly (found on a Wayland desktop 2026-11-28).
     env.setdefault("SDL_VIDEODRIVER", "x11")
-    ldpath = HARNESS / "scratch" / "deblibs-ldpath.txt"
-    if ldpath.is_file():
-        env["LD_LIBRARY_PATH"] = ldpath.read_text().strip()
+    # Deblibs path built from the package list in
+    # dfagent_harness.deblibs (single source of truth) — never from
+    # a hand-written ldpath file, which went stale (2026-12-04).
+    ld = deblibs_ld_library_path()
+    if ld:
+        env["LD_LIBRARY_PATH"] = ld
     proc = subprocess.Popen(["./dfhack"], cwd=df_dir, env=env,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)

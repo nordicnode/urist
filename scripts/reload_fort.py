@@ -56,17 +56,15 @@ EXIT_MISSING_SAVE = 2
 
 # Deblibs: the SDL/GTK/GL .debs extracted under scratch/deblibs
 # (apt is locked by the system replay; see scripts/recover.sh).
-# DF dies on missing libSDL without them — a hand-listed path once
-# omitted libglu1-mesa and broke a relaunch, so this builds the path
-# from the same package list recover.sh uses.
-_DEBLIB_PKGS = (
-    "libsdl1.2debian",
-    "libsdl-image1.2",
-    "libsdl-ttf2.0-0",
-    "libgtk2.0-0t64",
-    "libglu1-mesa",
-    "libgl1",
-)
+# DF dies on missing libSDL without them. The package list and the
+# path assembly live in src/dfagent_harness/deblibs.py — the single
+# source of truth (a hand-listed path once omitted libglu1-mesa and
+# broke a relaunch, and a second hand-written ldpath file went stale
+# the same way, 2026-12-04). This module re-exports both names so
+# existing callers and tests keep working unchanged.
+from dfagent_harness import deblibs as _deblibs  # noqa: E402
+
+_DEBLIB_PKGS = _deblibs.DEBLIB_PACKAGES
 
 
 def deblibs_ld_library_path() -> str | None:
@@ -74,16 +72,7 @@ def deblibs_ld_library_path() -> str | None:
     are absent (then the system libs are used as-is). Only dirs that
     exist are included, so a partial extraction never breaks the
     launch with a dangling path entry."""
-    base = HARNESS / "scratch" / "deblibs"
-    dirs = []
-    for pkg in _DEBLIB_PKGS:
-        d = base / pkg / "usr" / "lib" / "x86_64-linux-gnu"
-        if d.is_dir():
-            dirs.append(str(d))
-    if not dirs:
-        return None
-    existing = os.environ.get("LD_LIBRARY_PATH")
-    return ":".join(dirs) + (f":{existing}" if existing else "")
+    return _deblibs.deblibs_ld_library_path(HARNESS)
 
 
 def launch_env() -> dict:

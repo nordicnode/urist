@@ -38,6 +38,7 @@ HARNESS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HARNESS / "src"))
 
 from dfagent_harness import embark, ui  # noqa: E402
+from dfagent_harness.deblibs import deblibs_ld_library_path  # noqa: E402
 from dfhack_rpc import DFHackClient  # noqa: E402
 
 
@@ -58,9 +59,12 @@ def _launch_df(df_dir: Path, display: str) -> subprocess.Popen:
     """Launch ./dfhack on the display (deblibs LD_LIBRARY_PATH)."""
     env = dict(os.environ)
     env["DISPLAY"] = display
-    ldpath = HARNESS / "scratch" / "deblibs-ldpath.txt"
-    if ldpath.is_file():
-        env["LD_LIBRARY_PATH"] = ldpath.read_text().strip()
+    # Deblibs path built from the package list in
+    # dfagent_harness.deblibs (single source of truth) — never from
+    # a hand-written ldpath file, which went stale (2026-12-04).
+    ld = deblibs_ld_library_path()
+    if ld:
+        env["LD_LIBRARY_PATH"] = ld
     proc = subprocess.Popen(["./dfhack"], cwd=df_dir, env=env,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)

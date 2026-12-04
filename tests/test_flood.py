@@ -43,6 +43,9 @@ def rect(x1, y1, x2, y2, z, kind=None):
 FORT = [rect(90, 90, 110, 110, 175)]
 WELL = [rect(95, 95, 95, 95, 175, "well")]
 
+#: The live scratch map (region5 flooded save): 192x192, 66 z-levels.
+MAP_SIZE = (192, 192, 66)
+
 
 def state_with(citizens=(), buildings=()):
     return {
@@ -344,6 +347,52 @@ class TestDrainCheck(unittest.TestCase):
                             outlets=[])
         self.assertFalse(check["ok"])
 
+    def test_path_ending_at_west_edge_refused(self):
+        # Proven live 2026-12-04: no Dig job is ever created at
+        # x=0, so a drain ending there is refused — and x==0 is
+        # an edge on every map, so no map_size is needed.
+        path = [[100, 100, 175], [50, 100, 175], [0, 100, 175]]
+        check = drain_check(path, fort_areas=FORT,
+                            outlets=[[0, 100, 175]])
+        self.assertFalse(check["ok"])
+        self.assertIn("map-edge", check["reason"])
+        self.assertIn("sump", check["fix"])
+
+    def test_path_ending_at_north_edge_refused(self):
+        # y==0 is likewise an edge on every map (proven live:
+        # the job is claimed then cancelled as "Inappropriate
+        # dig square").
+        path = [[100, 100, 175], [100, 50, 175], [100, 0, 175]]
+        check = drain_check(path, fort_areas=FORT,
+                            outlets=[[100, 0, 175]])
+        self.assertFalse(check["ok"])
+        self.assertIn("map-edge", check["reason"])
+
+    def test_path_ending_at_far_edge_refused_with_map_size(self):
+        path = [[100, 100, 175], [150, 100, 175], [191, 100, 175]]
+        check = drain_check(path, fort_areas=FORT,
+                            outlets=[[191, 100, 175]],
+                            map_size=MAP_SIZE)
+        self.assertFalse(check["ok"])
+        self.assertIn("map-edge", check["reason"])
+
+    def test_far_edge_unchecked_without_map_size(self):
+        # Without the size the far edges cannot be tested — the
+        # check passes, so callers that know the map size must
+        # pass it (the daemon always does).
+        path = [[100, 100, 175], [150, 100, 175], [191, 100, 175]]
+        check = drain_check(path, fort_areas=FORT,
+                            outlets=[[191, 100, 175]])
+        self.assertTrue(check["ok"])
+
+    def test_interior_outlet_passes_with_map_size(self):
+        path = [[100, 100, 175], [110, 100, 175], [115, 100, 175],
+                [120, 100, 175], [120, 100, 174]]
+        check = drain_check(path, fort_areas=FORT,
+                            outlets=[[120, 100, 174]],
+                            map_size=MAP_SIZE)
+        self.assertTrue(check["ok"])
+
 
 class TestPlanDrainChannel(unittest.TestCase):
     def test_channel_to_lower_outlet(self):
@@ -371,6 +420,51 @@ class TestPlanDrainChannel(unittest.TestCase):
                                   outlets=[[120, 100, 174]],
                                   fort_areas=FORT)
         self.assertFalse(plan["ok"])
+
+    def test_west_edge_outlet_truncates_to_sump(self):
+        # The nearest outlet is a map-edge tile: the plan ends
+        # one tile inside the edge (the sump) and says so.
+        cluster = {"id": 0, "tiles": [tile(100, 100, 175, depth=5)]}
+        plan = plan_drain_channel(cluster, outlets=[[0, 100, 174]],
+                                  fort_areas=FORT,
+                                  map_size=MAP_SIZE)
+        self.assertTrue(plan["ok"])
+        self.assertTrue(plan["sump"])
+        self.assertEqual(plan["intended_outlet"], [0, 100, 174])
+        self.assertEqual(plan["outlet"], [1, 100, 175])
+        self.assertEqual(plan["path"][-1], [1, 100, 175])
+        self.assertNotIn([0, 100, 175], plan["path"])
+        self.assertNotIn([0, 100, 174], plan["path"])
+
+    def test_far_edge_outlet_truncates_to_sump_with_map_size(self):
+        cluster = {"id": 0, "tiles": [tile(100, 100, 175, depth=5)]}
+        plan = plan_drain_channel(cluster, outlets=[[191, 100, 174]],
+                                  fort_areas=FORT,
+                                  map_size=MAP_SIZE)
+        self.assertTrue(plan["ok"])
+        self.assertTrue(plan["sump"])
+        self.assertEqual(plan["intended_outlet"], [191, 100, 174])
+        self.assertEqual(plan["outlet"], [190, 100, 175])
+        self.assertEqual(plan["path"][-1], [190, 100, 175])
+
+    def test_interior_outlet_is_not_a_sump(self):
+        cluster = {"id": 0, "tiles": [tile(100, 100, 175, depth=5)]}
+        plan = plan_drain_channel(cluster, outlets=[[120, 100, 174]],
+                                  fort_areas=FORT,
+                                  map_size=MAP_SIZE)
+        self.assertTrue(plan["ok"])
+        self.assertFalse(plan["sump"])
+        self.assertEqual(plan["outlet"], [120, 100, 174])
+
+    def test_flood_on_the_edge_has_nowhere_to_truncate(self):
+        # The flood itself sits on the edge: the whole path is
+        # edge tiles, so there is no diggable tile to end on.
+        cluster = {"id": 0, "tiles": [tile(0, 100, 175, depth=5)]}
+        plan = plan_drain_channel(cluster, outlets=[[0, 100, 174]],
+                                  fort_areas=FORT,
+                                  map_size=MAP_SIZE)
+        self.assertFalse(plan["ok"])
+        self.assertIn("no diggable tile", plan["reason"])
 
 
 class TestPlanResponse(unittest.TestCase):
@@ -420,6 +514,22 @@ class TestPlanResponse(unittest.TestCase):
         drain = [s for s in plan["steps"]
                  if s["task"] == "drain the flood"][0]
         self.assertFalse(drain["executable"])
+
+    def test_edge_outlet_drain_step_is_a_sump(self):
+        # The drain step must say it ends in a sump, not off the
+        # map — the edge outlet is undiggable by game rule.
+        det = self._detection()
+        plan = plan_response(det, outlets=[[0, 100, 174]],
+                             map_size=MAP_SIZE)
+        drain = [s for s in plan["steps"]
+                 if s["task"] == "drain the flood"][0]
+        self.assertTrue(drain["executable"])
+        self.assertTrue(drain["action"]["sump"])
+        self.assertEqual(drain["action"]["intended_outlet"],
+                         [0, 100, 174])
+        self.assertEqual(drain["action"]["outlet"], [1, 100, 175])
+        self.assertIn("sump", drain["verify"])
+        self.assertIn("cannot empty off the map", drain["verify"])
 
     def test_drowning_dwarf_gets_rescue_step(self):
         det = self._detection(dwarves=[(1, "Urist", 100, 100, 175)])
@@ -573,8 +683,18 @@ class TestMalformedInput(unittest.TestCase):
             (lambda: diff_scans([], "nope")),
             (lambda: drain_check([[1, 2]], fort_areas=FORT,
                                  outlets=[[1, 2, 3]])),
+            (lambda: drain_check([[100, 100, 175]], fort_areas=FORT,
+                                 outlets=[[120, 100, 174]],
+                                 map_size="nope")),
+            (lambda: drain_check([[100, 100, 175]], fort_areas=FORT,
+                                 outlets=[[120, 100, 174]],
+                                 map_size=[1, 2])),
             (lambda: plan_drain_channel({"tiles": "nope"},
                                         outlets=[], fort_areas=FORT)),
+            (lambda: plan_drain_channel(
+                {"id": 0, "tiles": [tile(100, 100, 175)]},
+                outlets=[[120, 100, 174]], fort_areas=FORT,
+                map_size="nope")),
             (lambda: plan_response("nope")),
             (lambda: plan_prevention([], [], fort_areas=FORT,
                                      entrances="nope")),

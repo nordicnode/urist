@@ -1269,7 +1269,14 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
     both, so that triple is the cancel signature, not a slow claim.
     The reason then says so (digging.DIG_CANCELLED_REASON) instead
     of blaming a slow claim, and the planner blocks the site while
-    a building overlaps it instead of retrying it forever.
+    a building overlaps it instead of retrying it forever. The
+    triple is checked on the JOB'S OWN TILE, not the whole box:
+    in a multi-tile box one tile's job can be cancelled while its
+    siblings still hold designations (the flood drain's outlet
+    box, 2026-12-04: the edge tile's job cancelled as
+    inappropriate, the box still reporting designations left, so
+    the watch timed out as "was not claimed" for a job the game
+    had cancelled) — the whole-box check alone misses it.
     """
     from . import digging
     started = time.monotonic()
@@ -1384,7 +1391,34 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
         # game cancels takes the job AND its designation with it
         # while the terrain stays unchanged; a job nobody claimed
         # keeps both). The triple — job gone, designation gone,
-        # terrain unchanged — is the cancel signature.
+        # terrain unchanged — is the cancel signature. It is
+        # checked on the JOB'S OWN TILE, not the whole box: in a
+        # multi-tile box one tile's job can be cancelled (the
+        # flood drain's outlet box: the edge tile's job cancelled
+        # as inappropriate while its siblings still hold
+        # designations) and the whole-box check then still reports
+        # designations left, so the watch timed out as "was not
+        # claimed" for a job the game had cancelled (2026-12-04).
+        pos = job.get("pos") if isinstance(job, dict) else None
+        if isinstance(pos, (list, tuple)) and len(pos) == 3 \
+                and all(isinstance(v, int)
+                        and not isinstance(v, bool) for v in pos):
+            tile_box = (pos[0], pos[1], pos[2],
+                        pos[0], pos[1], pos[2])
+            tv = digging.verify_dig(client, tile_box, mode)
+            if tv["designations_left"] == 0 and not tv["complete"]:
+                return {"cancelled": tv}
+            if tv["complete"]:
+                # The job's tile is dug, so the job WAS claimed
+                # (only a claimed job digs its tile). If the whole
+                # box is done too, the dig is complete; otherwise
+                # the claim is proven and the completion wait below
+                # is the backstop — return the job so the watch
+                # succeeds instead of timing out on a dead id.
+                v = digging.verify_dig(client, box, mode)
+                if v["complete"]:
+                    return {"completed": v}
+                return job
         v = digging.verify_dig(client, box, mode)
         if v["complete"]:
             return {"completed": v}

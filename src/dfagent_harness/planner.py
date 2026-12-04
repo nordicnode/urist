@@ -499,9 +499,14 @@ def _first_free_site(workshop_sites: Any,
     returned; a non-list sites value returns None."""
     if not isinstance(workshop_sites, (list, tuple)):
         return None
+    # A site claimed this tick by a build_workshop OR a
+    # create_zone decision is taken: a zone is abstract but
+    # occupies its tiles, so a later workshop build on the
+    # same origin would overlap it (the meeting-area rule 1h
+    # claims through here too).
     claimed = {tuple(d.kwargs["pos"])
                for d in decisions
-               if d.action == "build_workshop"
+               if d.action in ("build_workshop", "create_zone")
                and isinstance(d.kwargs.get("pos"), (list, tuple))
                and len(d.kwargs["pos"]) == 3
                and all(isinstance(v, int)
@@ -1862,6 +1867,60 @@ def decide(state: dict[str, Any],
                 _relief["decision"], _relief["reason"],
                 _relief["action"], _relief_kwargs,
                 goal_key=_relief["goal_key"]))
+
+    # -- 1h. Breaking dwarf: meeting area (Socialize relief) ----
+    # A sane category-0 dwarf whose Socialize need is deeply
+    # unmet (focus <= -20000) gets a meeting area: idle dwarves
+    # congregate and socialize in one (DF wiki Zone), and the
+    # fort has no other Socialize route — the embark wagon is
+    # the only meeting area a fort starts with, and it is long
+    # gone on an established fort. One 3x3 zone at the first
+    # free site (a probe-verified workshop origin; a zone is
+    # abstract, it exists at once, no construction job). The
+    # step reads the zone_kind the buildings collect now emits,
+    # so once a meeting area exists the rule goes silent and
+    # never orders a second one. Gated on
+    # not-_last_dwarf_insane like 1f/1g: an insane dwarf will
+    # not socialize, and the slab route (4a) remains the lever
+    # there. Priority 2, needs domain — the same urgency as
+    # the labor rules, below the survival rules.
+    if not _last_dwarf_insane:
+        from .idle import meeting_area_step as _meeting_step_fn
+        _meeting = _meeting_step_fn(
+            s, _first_free_site(workshop_sites, decisions))
+        if _meeting is not None:
+            decisions.append(Decision(
+                _meeting["priority"], _meeting["domain"],
+                _meeting["decision"], _meeting["reason"],
+                _meeting["action"], _meeting["kwargs"],
+                goal_key=_meeting["goal_key"]))
+
+    # -- 1i. Idle hands: assign idle dwarves to waiting work ----
+    # S2 live (2026-12-03): 22 of 25 dwarves idle while the
+    # fort stays alive — the model keeps the fort alive but
+    # does not develop it, and no rule assigns hands to work
+    # that is already queued. When mass idleness holds (idle
+    # .mass_idleness: >= 5 workable idle adults, >= half the
+    # workable adults), the largest waiting job type whose
+    # labor is short of its want gets one toggle on the best
+    # idle workable adult — an idle dwarf does not pick up a
+    # job he holds no labor for, so the toggle IS the
+    # assignment. One toggle per tick; the goal key carries the
+    # unit id so a failed toggle backs off only that dwarf.
+    # The step never queues new work: queueing is the model's
+    # job (the mass-idleness attention item names what to
+    # queue) and the survival rules' job when drink/food run
+    # low. Ungated on _last_dwarf_insane, unlike 1f/1g: the
+    # step targets sane idle dwarves, and in the 1d2 state the
+    # workable pool is empty so it stays silent anyway.
+    from .idle import idle_hands_step as _idle_step_fn
+    _idle_step = _idle_step_fn(s)
+    if _idle_step is not None:
+        decisions.append(Decision(
+            _idle_step["priority"], _idle_step["domain"],
+            _idle_step["decision"], _idle_step["reason"],
+            _idle_step["action"], _idle_step["kwargs"],
+            goal_key=_idle_step["goal_key"]))
 
     # -- 2. Survival: drink --------------------------------------------
     # VG-14: gated on not-_last_dwarf_insane (1d2 above) — brewing

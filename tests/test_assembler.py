@@ -994,6 +994,27 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
         self.assertIn("empty barrels 2", head)
         self.assertIn("food stacks 12", head)
 
+    def test_buildings_names_civzone_kind(self):
+        # Idle-and-breaking-dwarf: the buildings collect now
+        # carries a Civzone's kind (buildings.lua zone_kind),
+        # and the map prints it — the model must tell a meeting
+        # area from a pen without guessing.
+        st = _state(buildings={
+            "summary": [{"type": "Civzone", "count": 2}],
+            "list": [{"id": 9, "type": "Civzone",
+                      "zone_kind": "meeting_area",
+                      "x1": 90, "y1": 90, "x2": 92, "y2": 92,
+                      "z": 175, "center": [91, 91, 175]},
+                     {"id": 10, "type": "Civzone",
+                      "x1": 95, "y1": 90, "x2": 97, "y2": 92,
+                      "z": 175, "center": [96, 91, 175]}]})
+        text, _short = _buildings(st)
+        self.assertIn("Civzone (meeting_area) bldg_9", text)
+        # A Civzone with no kind reads as a bare Civzone, never
+        # a guessed kind.
+        self.assertIn("Civzone bldg_10", text)
+        self.assertNotIn("Civzone (meeting_area) bldg_10", text)
+
     def test_assemble_carries_calendar_date(self):
         # The M1 driver's start_tick log took "date" from the
         # status section text ("Population: ...") — the wrong line.

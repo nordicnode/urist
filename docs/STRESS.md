@@ -149,6 +149,77 @@ at merge time.
 - Wiring: attention.build_attention breaking-dwarf item.
 - UNVERIFIED: the item appears in GET /v1/snapshot while
   Logem is category 0 (live).
+- Idle-and-breaking-dwarf amendment (2026-12-03): the item
+  now carries the intervention lines (`idle
+  .breaking_interventions`): the dwarf's worst unmet needs
+  with the executable route for each — craft / meal relief
+  with its live gate (workshop, labor, material, queue),
+  the meeting area for Socialize, the honest no-route for
+  PrayOrMeditate (a temple is a location, not a zone — no
+  DFHack route creates one) and for the rest. An insane
+  (raving) dwarf's item says so plainly — insane dwarves
+  take no orders and no labor or job can be assigned to
+  them — and names only what the fort around him can do
+  (the slab route, if a ghost is battering him). The item
+  never invents a route: a need with no route says "no
+  route", a gate that blocks a route names the gate.
+- UNVERIFIED: the item carries the intervention lines on a
+  live breaking dwarf (S2: Fikod Mistêmseng), and the
+  meeting-area line flips once a meeting area exists.
+
+### 2.4b Meeting area (Socialize relief, rule 1h)
+
+- A sane category-0 dwarf whose Socialize need is deeply
+  unmet (focus <= -20000) gets a meeting area: `create_zone
+  meeting_area`, a 3x3 zone at the first free site (a
+  probe-verified workshop origin; a zone is abstract, it
+  exists at once, no construction job). DF wiki Zone: idle
+  dwarves congregate in a meeting area, social skills rise,
+  "it makes idle dwarves a little less idle". The buildings
+  collect now emits the zone kind (`buildings.lua`:
+  `zone_kind` from the `zone_flags`, best-effort — a Civzone
+  whose kind cannot be read carries none, never a guess),
+  so the rule goes silent once a meeting area exists and the
+  snapshot's Buildings section can tell a meeting area from
+  a pen. An insane dwarf never fires this: he will not
+  socialize. Priority 2, needs domain, goal key
+  `needs:meeting-area`.
+- UNVERIFIED: the rule fires on a live breaking dwarf with a
+  deeply unmet Socialize need, the zone appears in the next
+  snapshot as `Civzone (meeting_area)`, and no second zone
+  is ordered.
+
+### 2.4c Mass idleness (rule 1i + attention item)
+
+- S2 live (2026-12-03): 22 of 25 dwarves idle while the
+  fort stays alive — the model keeps the fort alive but does
+  not develop it, and the idle count was buried in the
+  Population line. Mass idleness is now first-class: an
+  attention item (priority 2, kind `mass_idleness`) carrying
+  the idle count plus the specific work waiting (queued jobs
+  by type, brews at stills, idle workshops, fallow plots —
+  or the honest "no work is queued" when nothing waits), and
+  a planner rule that assigns idle dwarves to work already
+  queued: the largest waiting job type whose labor is short
+  of its want gets one toggle on the best idle workable
+  adult (stress-aware ranking; category 0 excluded, band
+  first, then idle-first). The toggle IS the assignment — an
+  idle dwarf does not pick up a job he holds no labor for.
+  The count is workable adults only (children, babies,
+  breaking and insane dwarves never count); the rule never
+  queues new work — queueing is the model's job (the item
+  names what to queue) and the survival rules' job when
+  drink/food run low. Job -> labor map (`idle.JOB_LABORS`,
+  tokens pinned against the runtime enums): GatherPlants /
+  HERBALIST (want scales with the backlog, LP-26 Run B),
+  PlantSeeds / PLANT, Dig / MINE, PrepareMeal / COOK,
+  MakeCrafts / STONE_CRAFT, Fish / FISH, Hunt / HUNT, brew
+  (CustomReaction inside a Still rect) / BREWER.
+- UNVERIFIED: the rule toggles a labor on an idle dwarf
+  while mass idleness holds on a live fort, and the dwarf
+  takes the waiting job (scratch proof below covers the
+  toggle + uptake on a scratch fort; live S2 proof is the
+  coordinator's).
 
 ### 2.5 Relief-labor exception (LP-26 — amends §2.1)
 

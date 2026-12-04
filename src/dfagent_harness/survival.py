@@ -68,6 +68,13 @@ __all__ = [
     "EAT_NEVER_SUSPEND_JOBS",
     "NEED_JOB_TYPES",
     "TREND_METRICS",
+    "SURVIVAL_IGNORE_TICKS",
+    "DYING_THIRST",
+    "DYING_HUNGER",
+    "DISTRESS_THIRST",
+    "DISTRESS_HUNGER",
+    "ESCALATION_CANDIDATE_GOAL_KEYS",
+    "ESCALATION_CANDIDATE_PREFIXES",
     "parse_trends",
     "days_left",
     "trend_tier",
@@ -81,6 +88,13 @@ __all__ = [
     "survival_attention_items",
     "wounded_citizens",
     "hospital_next_step",
+    "dying_citizens",
+    "rule_survival_family",
+    "family_addressed",
+    "model_survival_families",
+    "is_escalation_candidate",
+    "survival_immediate",
+    "survival_block_text",
 ]
 
 #: One in-game day in ticks. Same value as store.TICKS_PER_DAY;
@@ -244,6 +258,72 @@ NEED_JOB_TYPES = frozenset({"Eat", "Drink", "Drink2", "Sleep"})
 #: Metrics the trend plumbing carries. Anything else is dropped by
 #: parse_trends (fail closed: an unknown metric never drives a rule).
 TREND_METRICS = ("drink", "food", "wood", "stone")
+
+#: Survival escalation (2026-12-04, survival-escalation track):
+#: consecutive model ticks that may ignore one survival need
+#: before the harness takes the step itself. A planner tick is
+#: ~30 s wall (~210 game ticks at ~7 FPS); two ignored ticks are
+#: ~420 game ticks of thirst/hunger — patience for a model that
+#: is mid-plan, not a licence to watch a dwarf die. The
+#: immediate line below (a dwarf already at the dying line, or
+#: a fresh diagnosed need-death) skips the wait entirely.
+SURVIVAL_IGNORE_TICKS = 2
+
+#: Distress lines (the planner._distressed lines, duplicated so
+#: this module stays dependency-free): a citizen past either one
+#: is named in the SURVIVAL block and as a P0 attention item.
+#: Thirst 30000 is the "thirsty" line; hunger 50000 is the
+#: "starving" line.
+DISTRESS_THIRST = 30_000
+DISTRESS_HUNGER = 50_000
+
+#: Immediate-escalation counter lines: a dwarf at or past either
+#: one is dying now, and the harness takes the survival step on
+#: the FIRST ignored model tick instead of waiting out
+#: SURVIVAL_IGNORE_TICKS. Hunger 50000 is the starving line
+#: itself. Thirst has no measured death line — the only observed
+#: thirst death is Fikod at 65190 (live S2, 2026-12-04), and the
+#: Store's diagnosis fires at 20000 — so 50000 is chosen as
+#: "past the distress line by a wide margin, approaching the one
+#: observed death", not as a claimed death threshold. If live
+#: evidence ever pins the real line, move this to it with the
+#: numbers cited — never on a hunch.
+DYING_THIRST = 50_000
+DYING_HUNGER = 50_000
+
+#: Rule goal keys the harness may take over on the escalation
+#: ladder (planner.tick). The base is planner._SURVIVAL_GOAL_KEYS
+#: (the level/trend/death rules' drink/food keys) — the two sets
+#: must agree, and test_lp13_survival pins that every planner
+#: survival key is a candidate here. Added here, because the
+#: takeover must cover the whole survival chain, not just the
+#: brew/cook: the still build (no still, no brew), the second
+#: still (brew scale), the barrels build/make (0 barrels blocks
+#: brewing), the survival labors (rule 1b: no hands, no brew),
+#: and the eat suspend/resume (a hungry dwarf stuck mid-long-job
+#: never reaches a meal). Log-only keys are NOT candidates:
+#: "survival:last-dwarf-insane" and the ":held" block logs name
+#: a state with no game action to take, so there is nothing to
+#: take over. A candidate is one concrete game action (plus the
+#: labor enables that staff it) — the ladder never takes over
+#: production, expansion, or any other domain.
+ESCALATION_CANDIDATE_GOAL_KEYS = frozenset({
+    "drink:brew", "drink:gather", "food:cook", "food:gather",
+    "drink:brew:trend", "drink:gather:trend",
+    "food:cook:trend", "food:gather:trend",
+    "drink:brew:death", "drink:gather:death",
+    "drink:still:death",
+    "food:cook:death", "food:gather:death",
+    "drink:still", "drink:still2", "drink:barrels",
+})
+
+#: Goal-key prefixes that are candidates with a per-unit suffix
+#: (the labor enables carry the unit id; the eat suspend/resume
+#: keys carry it too).
+ESCALATION_CANDIDATE_PREFIXES = (
+    "labor:HERBALIST:", "labor:PLANT:", "labor:BREWER:",
+    "labor:COOK:", "needs:eat-suspend:", "needs:eat-resume:",
+)
 
 #: Distress names shown per attention item before collapsing.
 _MAX_DISTRESS_NAMES = 3
@@ -1598,3 +1678,380 @@ def hospital_next_step(wounded: Any,
             "goal_key": "needs:hospital:supplies"}
     return None
 
+
+# ----------------------------------------------------------------------
+# Survival escalation (2026-12-04, survival-escalation track).
+#
+# Live S2 evidence (2026-12-04): Fikod Mistêmseng died of thirst
+# (Store diagnosis, thirst counter 65190) while drink sat at
+# 85–94 in stock — an insane dwarf who does not drink, not a
+# supply failure ("no drink available" is the diagnosis's fixed
+# phrasing at thirst >= 20000, not a stock claim). Food fell
+# 64 -> 38 -> 34 over two days with 22 of 24 dwarves idle, and
+# the model noticed problems in the diary but did not chain a
+# multi-step plan. The rule engine already has the survival
+# answers (levels, trends, death rule 2d, eat boundary); on LLM
+# ticks it never runs, and the snapshot's P1/P2 attention items
+# are skimmable. So the harness does two things the snapshot
+# alone cannot: it puts the survival need in a P0 block the
+# model cannot skim past (survival_block_text, rendered first
+# by the assembler), and when the model keeps ignoring it, it
+# takes the one survival step itself (the ladder in
+# planner.tick, driven by the helpers below). The model stays
+# the decider for everything else; the ladder is bounded to one
+# survival action per tick, only while the need persists, and
+# every takeover is journaled with fallback_reason
+# "survival_escalation".
+# ----------------------------------------------------------------------
+
+
+def _citizen_counters(citizen: Any) -> tuple[Any, Any]:
+    """A citizen's (thirst, hunger) counters, or (None, None)
+    when the record is malformed. Bools are not ints here, as
+    everywhere else in this module."""
+    if not isinstance(citizen, dict):
+        return None, None
+    counters = citizen.get("counters")
+    if not isinstance(counters, dict):
+        return None, None
+
+    def _n(key: str) -> Optional[int]:
+        v = counters.get(key)
+        return v if isinstance(v, int) and not isinstance(v, bool) \
+            else None
+    return _n("thirst"), _n("hunger")
+
+
+def dying_citizens(citizens: Any) -> list[dict[str, Any]]:
+    """Citizens past a distress line (planner._distressed's
+    lines: thirst >= 30000, hunger >= 50000), with their exact
+    counters. Each row is {id, name, thirst, hunger, insane} —
+    thirst/hunger None when that counter is unreadable (the
+    other half can still fire the row). A malformed citizen list
+    reads as no dying dwarves, never a raise: unknown is never
+    read as dying, and the P0 item must never fire on a guessed
+    counter. ``insane`` is the canonical mood check (deferred
+    import — planner imports this module, so a top-level import
+    would be circular); a record whose mood cannot be read is
+    sane here, the same fail-open as _is_mood_insane itself."""
+    from .planner import _is_mood_insane
+    if not isinstance(citizens, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for citizen in citizens:
+        if not isinstance(citizen, dict):
+            continue
+        thirst, hunger = _citizen_counters(citizen)
+        if not ((isinstance(thirst, int)
+                 and thirst >= DISTRESS_THIRST)
+                or (isinstance(hunger, int)
+                    and hunger >= DISTRESS_HUNGER)):
+            continue
+        uid = citizen.get("id")
+        name = citizen.get("name")
+        out.append({
+            "id": uid if isinstance(uid, int)
+            and not isinstance(uid, bool) else None,
+            "name": name if isinstance(name, str) and name
+            else None,
+            "thirst": thirst, "hunger": hunger,
+            "insane": _is_mood_insane(citizen)})
+    return out
+
+
+def rule_survival_family(goal_key: Any) -> Optional[str]:
+    """The need family of a rule goal key: "drink", "food",
+    "both" (a step that serves either — the gather labors), or
+    None when the key is not a survival need. A malformed key
+    reads as None, never a guessed family."""
+    if not isinstance(goal_key, str) or not goal_key:
+        return None
+    if goal_key.startswith("drink:"):
+        return "drink"
+    if goal_key.startswith("food:"):
+        return "food"
+    if goal_key.startswith(("labor:BREWER:",)):
+        return "drink"
+    if goal_key.startswith(("labor:COOK:",)):
+        return "food"
+    if goal_key.startswith(("labor:HERBALIST:", "labor:PLANT:")):
+        return "both"
+    if goal_key.startswith(("needs:eat-suspend:",
+                            "needs:eat-resume:")):
+        return "food"
+    return None
+
+
+def family_addressed(family: Optional[str],
+                     model_families: Any) -> bool:
+    """True when the model's families cover a rule need's
+    family: an exact match, a "both" model step (gather serves
+    either need), or a "both" need (gather labors) covered by
+    any model survival step. A None family is never addressed
+    — the model cannot have addressed a need that has no
+    family. Malformed model_families reads as empty."""
+    if family is None:
+        return False
+    if not isinstance(model_families, (set, frozenset)):
+        return False
+    if family in model_families:
+        return True
+    if "both" in model_families and family in ("drink", "food"):
+        return True
+    if family == "both" and model_families:
+        return True
+    return False
+
+
+def _decision_fields(decision: Any) -> tuple[Any, Any, Any]:
+    """(action, kwargs, goal_key) off a Decision or a plain
+    dict, or (None, {}, None) when the shape is unreadable.
+    The model decider's decisions are Decision objects; tests
+    and the rule side may pass dicts — both read here."""
+    if isinstance(decision, dict):
+        return (decision.get("action"),
+                decision.get("kwargs") if isinstance(
+                    decision.get("kwargs"), dict) else {},
+                decision.get("goal_key"))
+    action = getattr(decision, "action", None)
+    kwargs = getattr(decision, "kwargs", None)
+    kwargs = kwargs if isinstance(kwargs, dict) else {}
+    return action, kwargs, getattr(decision, "goal_key", None)
+
+
+def model_survival_families(decisions: Any) -> set[str]:
+    """The need families the model's decisions address, by the
+    ACTION (never the goal_key — the decider derives a digest
+    goal_key when the model omits one, so a model brew carries
+    no "drink:brew" key to match on). queue_job brew/cook,
+    designate_gather (either need), a Still/Kitchen build, the
+    survival labor enables, and an eat-boundary suspend/resume
+    named as such. Anything else — a kitchen exclusion, a
+    production build, a bare suspend_job with no eat key —
+    addresses nothing: the fail-closed direction is to keep
+    counting the ignored need and let the ladder fire, not to
+    credit the model for an ambiguous step."""
+    families: set[str] = set()
+    if not isinstance(decisions, (list, tuple)):
+        return families
+    for decision in decisions:
+        action, kwargs, goal_key = _decision_fields(decision)
+        if action == "queue_job":
+            job = kwargs.get("job")
+            if job == "brew":
+                families.add("drink")
+            elif job == "cook":
+                families.add("food")
+        elif action == "designate_gather":
+            families.add("both")
+        elif action == "build_workshop":
+            kind = kwargs.get("kind")
+            kind = kind.lower() if isinstance(kind, str) else ""
+            if kind == "still":
+                families.add("drink")
+            elif kind == "kitchen":
+                families.add("food")
+        elif action == "labor_toggle":
+            labor = kwargs.get("labor")
+            if labor == "BREWER":
+                families.add("drink")
+            elif labor == "COOK":
+                families.add("food")
+            elif labor in ("HERBALIST", "PLANT"):
+                families.add("both")
+        elif action in ("suspend_job", "resume_job"):
+            if isinstance(goal_key, str) and goal_key.startswith(
+                    "needs:eat-"):
+                families.add("food")
+    return families
+
+
+def is_escalation_candidate(decision: Any) -> bool:
+    """True when a rule decision is a step the ladder may take
+    over: its goal_key is in ESCALATION_CANDIDATE_GOAL_KEYS or
+    under one of the ESCALATION_CANDIDATE_PREFIXES. A malformed
+    decision reads as not a candidate — the ladder never takes
+    over a step it cannot name."""
+    _, _, goal_key = _decision_fields(decision)
+    if not isinstance(goal_key, str) or not goal_key:
+        return False
+    if goal_key in ESCALATION_CANDIDATE_GOAL_KEYS:
+        return True
+    return goal_key.startswith(ESCALATION_CANDIDATE_PREFIXES)
+
+
+def survival_immediate(citizens: Any, death_needs: Any) -> bool:
+    """True when the need is immediate — no patience budget:
+    a citizen at or past a dying line (thirst/hunger >= 50000),
+    or a recent diagnosed thirst/hunger death (the
+    recent_death_needs counts: a death means the chain already
+    failed once while a dwarf was dying of it). Malformed input
+    reads as not immediate, never a guessed emergency."""
+    if isinstance(citizens, list):
+        for citizen in citizens:
+            thirst, hunger = _citizen_counters(citizen)
+            if ((isinstance(thirst, int)
+                 and thirst >= DYING_THIRST)
+                    or (isinstance(hunger, int)
+                        and hunger >= DYING_HUNGER)):
+                return True
+    if isinstance(death_needs, dict):
+        for key in ("thirst", "hunger"):
+            v = death_needs.get(key)
+            if isinstance(v, int) and not isinstance(v, bool) \
+                    and v > 0:
+                return True
+    return False
+
+
+def survival_block_text(summary: Any, trends: Any,
+                        distressed: Any, death_needs: Any,
+                        suggestion: Optional[str]) -> Optional[str]:
+    """The SURVIVAL block: the one survival need the model must
+    answer first, as plain text for the top of the snapshot.
+
+    Fires when a citizen is past a distress line, when drink or
+    eat-now is at/below critical (5), when a stock's trend says
+    7 days or fewer left, or when a recent diagnosed thirst /
+    hunger death is on the record. Nothing fires on unknown
+    state: a missing stock, a missing trend, or a malformed
+    summary reads as no block, never a guessed emergency.
+
+    ``summary`` is the planner _summary shape, ``trends`` the
+    Store trend dict (re-parsed here), ``distressed`` the
+    planner._distressed list, ``death_needs`` the
+    recent_death_needs counts, ``suggestion`` the assembler's
+    one suggested action (or None when there is none). The block
+    names the dying dwarves with their exact counters and —
+    the Fikod correction — says plainly when an insane dwarf
+    will not be saved by brewing, so the model does not misread
+    a breaking-dwarf death as a supply failure and does not
+    brew at a fort that already has drink. When the last living
+    citizen is insane, the block says so and names the slab
+    route instead of demanding food or drink no dwarf will
+    take (the planner rule 1d2 gate, in snapshot words).
+    """
+    if not isinstance(summary, dict):
+        return None
+    trends = parse_trends(trends)
+    citizens = summary.get("citizen_list")
+    dying = dying_citizens(citizens)
+    drink = summary.get("drink")
+    drink = drink if isinstance(drink, int) \
+        and not isinstance(drink, bool) else None
+    eat_now = summary.get("eat_now")
+    eat_now = eat_now if isinstance(eat_now, int) \
+        and not isinstance(eat_now, bool) else None
+    n_citizens = summary.get("citizens")
+    n_citizens = n_citizens if isinstance(n_citizens, int) \
+        and not isinstance(n_citizens, bool) else None
+    drink_days = (trends.get("drink") or {}).get("days_left")
+    food_days = (trends.get("food") or {}).get("days_left")
+    deaths = False
+    if isinstance(death_needs, dict):
+        for key in ("thirst", "hunger"):
+            v = death_needs.get(key)
+            if isinstance(v, int) and not isinstance(v, bool) \
+                    and v > 0:
+                deaths = True
+    critical_stock = (
+        (drink is not None and drink <= 5)
+        or (eat_now is not None and eat_now <= 5))
+    critical_trend = (
+        (isinstance(drink_days, (int, float))
+         and drink_days <= 7.0)
+        or (isinstance(food_days, (int, float))
+            and food_days <= 7.0))
+    if not dying and not critical_stock and not critical_trend \
+            and not deaths:
+        return None
+    # Last dwarf insane: no supply step can save him, and the
+    # block must not demand one (rule 1d2) — whether or not he
+    # is past a distress line yet. The slab route is the only
+    # lever; name it and stop.
+    if n_citizens == 1 and isinstance(citizens, list) \
+            and len(citizens) == 1:
+        from .planner import _is_mood_insane
+        _sole = citizens[0]
+        if isinstance(_sole, dict) and _is_mood_insane(_sole):
+            _name = _sole.get("name")
+            _name = _name if isinstance(_name, str) and _name \
+                else "the last dwarf"
+            return (
+                "SURVIVAL — ACT FIRST, before anything else this "
+                f"tick: {_name} is the last living citizen and "
+                "insane — he will not eat or drink, so no brew, "
+                "cook, or gather can save him. The only levers "
+                "are memorial slabs for the ghosts, or new "
+                "migrants. Do not queue food or drink for him.")
+    lines = ["SURVIVAL — ACT FIRST, before anything else this "
+             "tick:"]
+    for d in dying[:3]:
+        name = d["name"] or (f"unit {d['id']}"
+                             if d["id"] is not None else "a dwarf")
+        if (isinstance(d["thirst"], int)
+                and d["thirst"] >= DISTRESS_THIRST):
+            lines.append(
+                f"  {name} is dying of thirst (thirst "
+                f"{d['thirst']})"
+                + (" — raving/melancholy: insane dwarves do not "
+                   "drink reliably even with drink in stock, so "
+                   "brewing will not save him; it keeps the "
+                   "other dwarves alive."
+                   if d["insane"] else
+                   " — he will drink if drink is in stock."))
+        if (isinstance(d["hunger"], int)
+                and d["hunger"] >= DISTRESS_HUNGER):
+            lines.append(
+                f"  {name} is starving (hunger {d['hunger']})"
+                + (" — insane: he will not eat, so cooking will "
+                   "not save him; it keeps the other dwarves "
+                   "alive."
+                   if d["insane"] else
+                   " — he will eat if food is in stock."))
+    if len(dying) > 3:
+        lines.append(f"  (+{len(dying) - 3} more dwarves past a "
+                     f"distress line)")
+    if drink is not None and drink <= 5:
+        lines.append(f"  Drink is CRITICAL: {drink}u left.")
+    if eat_now is not None and eat_now <= 5:
+        lines.append(f"  Edible food is CRITICAL: {eat_now}u left.")
+    if isinstance(drink_days, (int, float)) \
+            and drink_days <= 7.0:
+        level = (trends.get("drink") or {}).get("level")
+        level_txt = (f"{level:.0f}u" if isinstance(
+            level, (int, float)) else "unknown stock")
+        lines.append(f"  Drink runs out in {drink_days:.1f} days "
+                     f"({level_txt} left at the current burn "
+                     f"rate).")
+    if isinstance(food_days, (int, float)) and food_days <= 7.0:
+        level = (trends.get("food") or {}).get("level")
+        level_txt = (f"{level:.0f}u" if isinstance(
+            level, (int, float)) else "unknown stock")
+        lines.append(f"  Food runs out in {food_days:.1f} days "
+                     f"({level_txt} left at the current burn "
+                     f"rate).")
+    if deaths:
+        if isinstance(death_needs, dict):
+            thirst_n = death_needs.get("thirst")
+            hunger_n = death_needs.get("hunger")
+        else:
+            thirst_n = hunger_n = None
+        kinds = []
+        if isinstance(thirst_n, int) and thirst_n > 0:
+            kinds.append("thirst")
+        if isinstance(hunger_n, int) and hunger_n > 0:
+            kinds.append("hunger")
+        lines.append(
+            "  A dwarf died of "
+            + (" and ".join(kinds) if kinds else "thirst/hunger")
+            + " recently (Store diagnosis — the supply chain "
+            "failed while a dwarf was dying of it).")
+    if suggestion:
+        lines.append(f"  DO THIS FIRST: {suggestion}")
+    else:
+        lines.append(
+            "  DO THIS FIRST: no survival action was suggested — "
+            "check the Stocks/Buildings sections for the blocker "
+            "(no still, no brewable plants, no gather box).")
+    return "\n".join(lines)

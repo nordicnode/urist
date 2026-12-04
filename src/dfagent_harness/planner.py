@@ -4387,6 +4387,22 @@ class Planner:
         # journal's deferred rows are the durable record.
         self._deferred_first_seen: dict[str, int] = {}
         self._deferred: list[dict[str, Any]] = []
+        # Survival escalation (2026-12-04): the ignored-need
+        # count, need goal_key -> consecutive model ticks that
+        # ignored it while the rule engine's survival answer
+        # persisted, and the goal keys the ladder injected this
+        # tick (for status(); the per-row decider override in
+        # _decider_for uses the injected Decision object
+        # itself, below). Per daemon run, like the maps above:
+        # a restart resets every count to 0, and the journal's
+        # survival_escalation events are the durable record.
+        self._survival_ignored: dict[str, int] = {}
+        self._survival_escalated: set[str] = set()
+        # The injected Decision object itself (identity, not
+        # goal_key: a model decision could forge the same key,
+        # and matching by key would mislabel the model's row as
+        # rule work). _decider_for checks this first.
+        self._survival_escalated_decision: Optional[Decision] = None
         self.ticks = 0
         self.decisions_made = 0
         self.actions_ok = 0
@@ -4577,17 +4593,200 @@ class Planner:
     def _row_credit(self, d: Decision
                     ) -> tuple[str, Optional[str]]:
         """(decider, fallback_reason) for one decision's journal
-        rows: a safety-net decision credits the rule engine
-        (its own decider / fallback_reason, set by
-        _safety_net_decisions); anything else credits the
-        tick's decider, set by _decide_tick. The decision-log
-        window labels live rows by who decided — a rule row
-        journaled as an LLM row would lie about that, and a
-        rule row with a NULL fallback_reason is a data bug
-        (Journal.log_decision raises)."""
+        rows: a survival-ladder injection credits the rule
+        engine as "survival_escalation"; a safety-net decision
+        credits the rule engine (its own decider /
+        fallback_reason, set by _safety_net_decisions);
+        anything else credits the tick's decider, set by
+        _decide_tick. The decision-log window labels live rows
+        by who decided — a rule row journaled as an LLM row
+        would lie about that, and a rule row with a NULL
+        fallback_reason is a data bug (Journal.log_decision
+        raises)."""
+        if d is self._survival_escalated_decision:
+            return "rule", "survival_escalation"
         if d.decider is not None:
             return d.decider, d.fallback_reason
         return self._tick_decider, self._tick_fallback_reason
+    def _decider_for(self, d: Decision
+                     ) -> tuple[str, Optional[str]]:
+        """The (decider, fallback_reason) for one journal row — _row_credit, the single credit rule
+        (see there): a
+        survival-ladder injection reads decider "rule" +
+        fallback_reason "survival_escalation", never the
+        model's label, so the journal shows who really decided
+        it (the Journal validates the pair: a rule row must
+        carry a fallback reason, an LLM row must not)."""
+        return self._row_credit(d)
+    def _log_decision(self, d: Decision, tick: Optional[int],
+                      year: Optional[int], **kwargs: Any) -> int:
+        """Journal one decision with the tick's decider (see
+        _decider_for). Every tick-path log_decision goes through
+        here, so an escalated row is never journaled under the
+        model's label by accident. Callers pass every other
+        log_decision kwarg through."""
+        decider, fallback = self._decider_for(d)
+        kwargs.setdefault("decider", decider)
+        kwargs.setdefault("fallback_reason", fallback)
+        return self.journal.log_decision(d, tick, year, **kwargs)
+
+    def _survival_escalate(
+            self, state: dict[str, Any],
+            decisions: list[Decision], *,
+            events: Optional[list[dict[str, Any]]] = None,
+            manager: Optional[bool] = None,
+            blocked: Any = frozenset(),
+            dig_site: Optional[dict[str, Any]] = None,
+            sites: Optional[dict[str, Any]] = None,
+            gather_box: Optional[tuple[int, ...]] = None,
+            trends: Optional[dict[str, Any]] = None,
+            readiness: Optional[dict[str, Any]] = None,
+            ghost_name: Optional[str] = None,
+            engraved_slabs: int = 0,
+            slab_site: Optional[tuple[int, int, int]] = None,
+            depot_plan: Optional[dict[str, Any]] = None,
+            suspended_reachable: Optional[Any] = None,
+            now_tick: Any = None,
+            deaths: Optional[list[dict[str, Any]]] = None,
+            refuted_deaths: Any = None,
+            fort_save_dir: str = "") -> None:
+        """The survival escalation ladder (2026-12-04): the
+        backstop for a model that keeps ignoring a survival
+        need. Only ever called on a tick the model decided
+        (tick() guards on the decider) — on a rule tick the
+        rule engine already decided, so there is nothing to
+        escalate against and the ignored-need count resets
+        there instead.
+
+        Ladder: the rule engine's survival answer for this
+        state (the same decide() call the fallback path runs,
+        with the same args) is the need. When the model's
+        decisions address the need's family (by ACTION — the
+        decider derives a digest goal_key when the model omits
+        one, so the key cannot be matched on), the need's
+        count resets and nothing is injected. When the model
+        ignores it, the count rises; at SURVIVAL_IGNORE_TICKS
+        (2) consecutive ignored ticks — or on the FIRST ignored
+        tick when the need is immediate (a dwarf at a dying
+        line, or a recent diagnosed need-death) — the ladder
+        injects the rule engine's top survival decision at the
+        FRONT of the tick's decisions, marked in its reason,
+        and journals a survival_escalation event. The injected
+        decision then runs through the normal execute loop:
+        the survival budget, the backoff check, and the
+        failure-memory block all apply to it, so a failing
+        step backs off for 180 s instead of hammering, and a
+        step that lands removes that candidate (the brew is
+        queued at that still, the meal is in flight) — with
+        several stills the rule may offer the same need at the
+        next still, and the ladder takes it while the need
+        persists; it stops when no candidate remains, the model
+        takes a survival step, or the need clears. Bounds: at most
+        ONE injected action per tick, only while the need
+        persists, only a survival-candidate goal key
+        (survival.is_escalation_candidate — brew/cook/gather,
+        the still/barrels builds, the survival labors, the eat
+        suspend/resume; never production, expansion, or a
+        log-only block note). The counter is per need goal_key:
+        a need that clears and returns starts over, and a need
+        the model addresses resets at once. A decide() failure
+        here never kills the tick — the ladder stays silent and
+        the model's decisions stand (the failure is journaled
+        as planner_error, the same shape as the other advisory
+        prunes in tick()).
+        """
+        from .survival import (
+            SURVIVAL_IGNORE_TICKS, family_addressed,
+            is_escalation_candidate, model_survival_families,
+            rule_survival_family, survival_immediate)
+        self._survival_escalated = set()
+        self._survival_escalated_decision = None
+        s = _summary(state)
+        # Last dwarf insane (rule 1d2): no supply step can save
+        # him, and rule 1b's labor enables are NOT gated on it —
+        # without this guard the ladder would enable a labor on
+        # a dwarf who will not work. The ladder stays silent
+        # here, exactly like rules 2/2b/2b2.
+        _living = [c for c in s["citizen_list"]
+                   if isinstance(c, dict)]
+        if len(_living) == 1 and _is_mood_insane(_living[0]):
+            self._survival_ignored.clear()
+            return
+        model_families = model_survival_families(decisions)
+        for _key in list(self._survival_ignored):
+            if family_addressed(rule_survival_family(_key),
+                                model_families):
+                del self._survival_ignored[_key]
+        try:
+            _rule = decide(
+                state, events, manager=manager, blocked=blocked,
+                dig_site=dig_site, sites=sites,
+                gather_box=gather_box, trends=trends,
+                readiness=readiness,
+                threat_sealed_doors=frozenset(
+                    self._threat_sealed_doors),
+                ghost_name=ghost_name,
+                engraved_slabs=engraved_slabs,
+                slab_site=slab_site,
+                distress_sig=self._distress_sig,
+                distress_tick=self._distress_tick,
+                depot_plan=depot_plan,
+                eat_suspended=self._eat_suspended,
+                construction_suspended=self._construction_suspended,
+                logged_suspended_constructions=
+                self._suspended_construction_logged,
+                suspended_reachable=suspended_reachable,
+                deferred_first_seen=self._deferred_first_seen,
+                now_tick=now_tick,
+                deaths=deaths, refuted_deaths=refuted_deaths,
+                fort_save_dir=fort_save_dir)
+        except Exception as exc:  # noqa: BLE001 - ladder is advisory
+            self.journal.log_event(
+                "planner_error",
+                f"survival escalation decide() failed: {exc}",
+                tick=s["tick"])
+            return
+        _candidates = [d for d in _rule
+                       if is_escalation_candidate(d)]
+        if not _candidates:
+            self._survival_ignored.clear()
+            return
+        _present = {d.goal_key for d in _candidates}
+        for _key in list(self._survival_ignored):
+            if _key not in _present:
+                del self._survival_ignored[_key]
+        _need = _candidates[0]
+        _family = rule_survival_family(_need.goal_key)
+        if family_addressed(_family, model_families):
+            self._survival_ignored.pop(_need.goal_key, None)
+            return
+        _count = self._survival_ignored.get(_need.goal_key, 0) + 1
+        self._survival_ignored[_need.goal_key] = _count
+        _death_needs = recent_death_needs(
+            deaths, refuted_deaths, now_tick, s["year"],
+            fort_save_dir)
+        _immediate = survival_immediate(s["citizen_list"],
+                                        _death_needs)
+        if _count < SURVIVAL_IGNORE_TICKS and not _immediate:
+            return
+        _injected = Decision(
+            1, _need.domain, _need.decision,
+            f"{_need.reason} (SURVIVAL ESCALATION: the model "
+            f"ignored this survival need for {_count} tick(s) "
+            f"while it persisted — the harness is taking the "
+            f"step itself; it stops the moment the model takes "
+            f"a survival step or the need clears)",
+            _need.action, dict(_need.kwargs),
+            goal_key=_need.goal_key)
+        decisions.insert(0, _injected)
+        self._survival_escalated = {_need.goal_key}
+        self._survival_escalated_decision = _injected
+        self.journal.log_event(
+            "survival_escalation",
+            f"escalated {_need.goal_key} ({_need.action} "
+            f"{_need.kwargs}) after {_count} ignored tick(s); "
+            f"immediate={_immediate}",
+            tick=s["tick"])
 
     # -- one tick --------------------------------------------------------
     def tick(self, state: dict[str, Any],
@@ -4802,6 +5001,30 @@ class Planner:
         # drink is critical and neither stone nor wood is on hand).
         decisions = self._apply_prerequisite_chains(
             decisions, s, state, dig_site, tick, year, records)
+        # Survival escalation (2026-12-04): on a model tick the
+        # ladder may inject the rule engine's survival step at
+        # the front of the decisions (see _survival_escalate
+        # for the ladder and its bounds). On a rule tick the
+        # harness already decided, so the ignored-need count
+        # resets instead of counting the rule engine's own
+        # decisions as ignored.
+        if self._tick_decider.startswith("llm:"):
+            self._survival_escalate(
+                state, decisions, events=events,
+                manager=manager, blocked=blocked,
+                dig_site=dig_site, sites=sites,
+                gather_box=gather_box, trends=trends,
+                readiness=readiness, ghost_name=ghost_name,
+                engraved_slabs=engraved_slabs, slab_site=slab_site,
+                depot_plan=depot_plan,
+                suspended_reachable=suspended_reachable,
+                now_tick=now_tick,
+                deaths=deaths, refuted_deaths=refuted_deaths,
+                fort_save_dir=fort_save_dir)
+        else:
+            self._survival_ignored.clear()
+            self._survival_escalated = set()
+            self._survival_escalated_decision = None
         # VG-35b: a blocked-log decision decide() emitted this
         # tick counts as logged — the execution loop below
         # journals it (status logged, or deferred when the action
@@ -4871,7 +5094,7 @@ class Planner:
                 # pending queue the throughput design wants
                 # visible is exactly this set, and until it is
                 # recorded it exists only in daemon stdout.
-                self.journal.log_decision(
+                self._log_decision(
                     d, tick, year, ok=None, status="deferred",
                     result=(f"deferred: "
                             f"{'survival' if _survival
@@ -4899,7 +5122,7 @@ class Planner:
             if rec is not None:
                 _reason = (rec.get("reason") or "").strip() \
                     or "unknown cause"
-                self.journal.log_decision(
+                self._log_decision(
                     d, tick, year, ok=None, status="blocked",
                     result=f"blocked: {_reason}",
                     decider=_dec,
@@ -4911,7 +5134,7 @@ class Planner:
             last_fail = self._failure_time(
                 self._last_failure.get(d.goal_key))
             if now - last_fail < self.backoff_s:
-                self.journal.log_decision(
+                self._log_decision(
                     d, tick, year, ok=None, status="backoff",
                     result=(f"backoff: {d.goal_key} failed "
                             f"{round(now - last_fail)}s ago"),
@@ -5970,4 +6193,12 @@ class Planner:
                 # stuck count here names a construction the game
                 # suspended and the loop has not resumed.
                 "game_suspended_constructions":
-                    len(self._suspended_construction_logged)}
+                    len(self._suspended_construction_logged),
+                # Survival escalation (2026-12-04): needs the
+                # model is ignoring (goal_key -> consecutive
+                # ignored ticks) and the goal keys the ladder
+                # injected this tick.
+                "survival_ignored_needs": dict(
+                    self._survival_ignored),
+                "survival_escalated_this_tick": sorted(
+                    self._survival_escalated)}

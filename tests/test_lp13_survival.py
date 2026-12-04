@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from dfagent_harness import planner as planner_mod  # noqa: E402
 from dfagent_harness import survival as survival_mod  # noqa: E402
 from dfagent_harness.survival import (  # noqa: E402
     EAT_NEVER_SUSPEND_JOBS,
@@ -22,12 +23,19 @@ from dfagent_harness.survival import (  # noqa: E402
     days_left,
     distress_drink_clause,
     distress_signature,
+    dying_citizens,
     eat_boundary_actions,
+    family_addressed,
     hospital_next_step,
+    is_escalation_candidate,
+    model_survival_families,
     parse_trends,
     pending_workshop_constructions,
+    rule_survival_family,
     should_log_distress,
     survival_attention_items,
+    survival_block_text,
+    survival_immediate,
     trend_survival_actions,
     trend_tier,
     wounded_citizens,
@@ -1208,6 +1216,276 @@ class TestConstructionBoundary(unittest.TestCase):
             [_eat_citizen(hunger=35000, job=_pickup())],
             [_pickup_job()], eat_now=329,
             other_suspended={1: set()})), 1)
+
+
+# ----------------------------------------------------------------------
+# Survival escalation (2026-12-04): the P0 surfacing + the ladder's
+# pure helpers. The ladder itself (Planner.tick injection) is
+# covered in tests/test_planner.py::TestSurvivalEscalationTick.
+# ----------------------------------------------------------------------
+
+def _dying_citizen(uid=1, name="Fikod", thirst=1000, hunger=1000,
+                   mood=0, mood_name="none"):
+    return {"id": uid, "name": name,
+            "counters": {"thirst": thirst, "hunger": hunger},
+            "mood": mood, "mood_name": mood_name}
+
+
+def _block_summary(drink=85, eat_now=40, citizens=2, citizen_list=None):
+    return {"drink": drink, "eat_now": eat_now, "citizens": citizens,
+            "citizen_list": (citizen_list if citizen_list is not None
+                             else [_dying_citizen(uid=1),
+                                    _dying_citizen(uid=2,
+                                                   name="Catten")]),
+            "has_stocks": True}
+
+
+class TestDyingCitizens(unittest.TestCase):
+    def test_thirst_line_fires(self):
+        rows = dying_citizens([_dying_citizen(thirst=30000)])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["thirst"], 30000)
+        self.assertEqual(rows[0]["name"], "Fikod")
+        self.assertFalse(rows[0]["insane"])
+
+    def test_below_the_lines_is_not_dying(self):
+        self.assertEqual(
+            dying_citizens([_dying_citizen(thirst=29999,
+                                           hunger=49999)]), [])
+
+    def test_hunger_line_fires(self):
+        rows = dying_citizens([_dying_citizen(hunger=50000)])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["hunger"], 50000)
+
+    def test_insane_is_flagged(self):
+        rows = dying_citizens(
+            [_dying_citizen(thirst=40000, mood=6,
+                            mood_name="Raving")])
+        self.assertTrue(rows[0]["insane"])
+
+    def test_malformed_abstains(self):
+        for bad in (None, "x", [None, {"id": 1}],
+                    [_dying_citizen(thirst="high")],
+                    [{"id": 1, "counters": {"thirst": True}}]):
+            with self.subTest(bad=bad):
+                self.assertEqual(dying_citizens(bad), [])
+
+
+class TestEscalationCandidates(unittest.TestCase):
+    def test_planner_survival_keys_are_candidates(self):
+        # The two sets must agree: every survival goal key the
+        # rule engine can emit is a step the ladder may take
+        # over, or the ladder silently skips the need.
+        for key in planner_mod._SURVIVAL_GOAL_KEYS:
+            with self.subTest(key=key):
+                self.assertTrue(is_escalation_candidate(
+                    {"goal_key": key}))
+
+    def test_chain_keys_are_candidates(self):
+        for key in ("drink:still", "drink:still2", "drink:barrels",
+                    "labor:HERBALIST:7", "labor:PLANT:7",
+                    "labor:BREWER:7", "labor:COOK:7",
+                    "needs:eat-suspend:5", "needs:eat-resume:5"):
+            with self.subTest(key=key):
+                self.assertTrue(is_escalation_candidate(
+                    {"goal_key": key}))
+
+    def test_log_only_keys_are_not_candidates(self):
+        for key in ("survival:last-dwarf-insane",
+                    "drink:gather:held", "food:gather:held",
+                    "needs:distress", "needs:no-able-worker",
+                    "threat:hold", "labor:MINE:7"):
+            with self.subTest(key=key):
+                self.assertFalse(is_escalation_candidate(
+                    {"goal_key": key}))
+
+    def test_malformed_is_not_a_candidate(self):
+        for bad in (None, {}, {"goal_key": None},
+                    {"goal_key": 7}, {"goal_key": ""}):
+            with self.subTest(bad=bad):
+                self.assertFalse(is_escalation_candidate(bad))
+
+
+class TestModelSurvivalFamilies(unittest.TestCase):
+    def test_brew_cook_gather(self):
+        self.assertEqual(model_survival_families([
+            {"action": "queue_job",
+             "kwargs": {"job": "brew"}, "goal_key": "model:x"}]),
+            {"drink"})
+        self.assertEqual(model_survival_families([
+            {"action": "queue_job",
+             "kwargs": {"job": "cook"}, "goal_key": "model:x"}]),
+            {"food"})
+        self.assertEqual(model_survival_families([
+            {"action": "designate_gather", "kwargs": {},
+             "goal_key": "model:x"}]), {"both"})
+
+    def test_builds_and_labors(self):
+        self.assertEqual(model_survival_families([
+            {"action": "build_workshop",
+             "kwargs": {"kind": "Still"}, "goal_key": "m"}]),
+            {"drink"})
+        self.assertEqual(model_survival_families([
+            {"action": "build_workshop",
+             "kwargs": {"kind": "kitchen"}, "goal_key": "m"}]),
+            {"food"})
+        self.assertEqual(model_survival_families([
+            {"action": "labor_toggle",
+             "kwargs": {"labor": "HERBALIST"}, "goal_key": "m"}]),
+            {"both"})
+        self.assertEqual(model_survival_families([
+            {"action": "labor_toggle",
+             "kwargs": {"labor": "BREWER"}, "goal_key": "m"}]),
+            {"drink"})
+
+    def test_eat_suspend_counts_only_when_named(self):
+        self.assertEqual(model_survival_families([
+            {"action": "suspend_job", "kwargs": {},
+             "goal_key": "needs:eat-suspend:5"}]), {"food"})
+        # A bare suspend (no eat key) is ambiguous: not credited.
+        self.assertEqual(model_survival_families([
+            {"action": "suspend_job", "kwargs": {},
+             "goal_key": "model:x"}]), set())
+
+    def test_non_survival_actions_address_nothing(self):
+        self.assertEqual(model_survival_families([
+            {"action": "set_kitchen_exclusion", "kwargs": {},
+             "goal_key": "kitchen:cook:PLUMP"},
+            {"action": "designate_dig", "kwargs": {},
+             "goal_key": "model:y"},
+            {"action": "log", "kwargs": {}, "goal_key": "m"}]),
+            set())
+        self.assertEqual(model_survival_families(None), set())
+        self.assertEqual(model_survival_families("x"), set())
+
+    def test_rule_family_and_addressed(self):
+        self.assertEqual(rule_survival_family("drink:brew"),
+                         "drink")
+        self.assertEqual(rule_survival_family("food:cook:trend"),
+                         "food")
+        self.assertEqual(rule_survival_family("labor:HERBALIST:7"),
+                         "both")
+        self.assertEqual(rule_survival_family("labor:BREWER:7"),
+                         "drink")
+        self.assertEqual(rule_survival_family("needs:eat-suspend:5"),
+                         "food")
+        self.assertIsNone(rule_survival_family("threat:hold"))
+        self.assertIsNone(rule_survival_family(None))
+        self.assertTrue(family_addressed("drink", {"drink"}))
+        self.assertTrue(family_addressed("drink", {"both"}))
+        self.assertTrue(family_addressed("both", {"food"}))
+        self.assertFalse(family_addressed("drink", {"food"}))
+        self.assertFalse(family_addressed(None, {"drink"}))
+        self.assertFalse(family_addressed("drink", set()))
+
+
+class TestSurvivalImmediate(unittest.TestCase):
+    def test_dying_lines_are_immediate(self):
+        self.assertTrue(survival_immediate(
+            [_dying_citizen(thirst=50000)], {}))
+        self.assertTrue(survival_immediate(
+            [_dying_citizen(hunger=50000)], {}))
+        # Past distress but below the dying line: not immediate.
+        self.assertFalse(survival_immediate(
+            [_dying_citizen(thirst=30000)], {}))
+        self.assertFalse(survival_immediate(
+            [_dying_citizen(hunger=49999)], {}))
+
+    def test_recent_death_is_immediate(self):
+        self.assertTrue(survival_immediate(
+            [], {"thirst": 1, "hunger": 0}))
+        self.assertTrue(survival_immediate(
+            [], {"thirst": 0, "hunger": 2}))
+        self.assertFalse(survival_immediate(
+            [], {"thirst": 0, "hunger": 0}))
+        self.assertFalse(survival_immediate([], {}))
+        self.assertFalse(survival_immediate(None, None))
+
+
+class TestSurvivalBlock(unittest.TestCase):
+    def test_healthy_is_no_block(self):
+        self.assertIsNone(survival_block_text(
+            _block_summary(), {}, [], {}, "Suggested action: none"))
+
+    def test_drink_critical_block_names_action(self):
+        text = survival_block_text(
+            _block_summary(drink=4), {}, [],
+            {"thirst": 0, "hunger": 0},
+            "Suggested action: queue_job brew at Still bldg_10")
+        self.assertIn("SURVIVAL — ACT FIRST", text)
+        self.assertIn("Drink is CRITICAL: 4u left.", text)
+        self.assertIn("DO THIS FIRST: Suggested action: queue_job "
+                      "brew at Still bldg_10", text)
+
+    def test_dying_dwarf_is_named_with_counter(self):
+        text = survival_block_text(
+            _block_summary(citizen_list=[
+                _dying_citizen(thirst=40000),
+                _dying_citizen(uid=2, name="Catten")]),
+            {}, [{"id": 1, "name": "Fikod", "kinds": ["thirsty"]}],
+            {"thirst": 0, "hunger": 0}, None)
+        self.assertIn("Fikod is dying of thirst (thirst 40000)",
+                      text)
+        self.assertIn("he will drink if drink is in stock", text)
+        self.assertIn("no survival action was suggested", text)
+
+    def test_insane_dwarf_block_says_brewing_will_not_save_him(self):
+        # The Fikod correction: the block must never claim a
+        # brew saves an insane dwarf, and must never misread
+        # his death as a supply failure.
+        text = survival_block_text(
+            _block_summary(citizen_list=[
+                _dying_citizen(thirst=65190, mood=6,
+                               mood_name="Raving"),
+                _dying_citizen(uid=2, name="Catten")]),
+            {}, [], {"thirst": 0, "hunger": 0}, None)
+        self.assertIn("Fikod is dying of thirst (thirst 65190)",
+                      text)
+        self.assertIn("insane dwarves do not drink reliably", text)
+        self.assertIn("brewing will not save him", text)
+
+    def test_last_dwarf_insane_names_the_slab_route(self):
+        text = survival_block_text(
+            _block_summary(drink=2, citizens=1, citizen_list=[
+                _dying_citizen(thirst=40000, mood=6,
+                               mood_name="Raving")]),
+            {}, [], {"thirst": 0, "hunger": 0},
+            "Suggested action: queue_job brew at Still bldg_10")
+        self.assertIn("last living citizen and insane", text)
+        self.assertIn("memorial slabs", text)
+        self.assertNotIn("DO THIS FIRST: Suggested action", text)
+
+    def test_last_dwarf_insane_not_yet_dying_names_slab_too(self):
+        # Rule 1d2, not the dying line: a single insane dwarf
+        # with drink critical but counters still low must not
+        # get a "brew" demand — no supply step can save him.
+        text = survival_block_text(
+            _block_summary(drink=0, citizens=1, citizen_list=[
+                _dying_citizen(thirst=1000, hunger=1000, mood=6,
+                               mood_name="Raving")]),
+            {}, [], {"thirst": 0, "hunger": 0},
+            "Suggested action: queue_job brew at Still bldg_10")
+        self.assertIn("last living citizen and insane", text)
+        self.assertIn("memorial slabs", text)
+        self.assertNotIn("Drink is CRITICAL", text)
+        self.assertNotIn("DO THIS FIRST: Suggested action", text)
+
+    def test_trend_and_death_lines(self):
+        text = survival_block_text(
+            _block_summary(),
+            {"drink": {"level": 30, "burn_rate": 5.0,
+                       "days_left": 6.0}},
+            [], {"thirst": 1, "hunger": 0}, None)
+        self.assertIn("Drink runs out in 6.0 days", text)
+        self.assertIn("died of thirst recently", text)
+        self.assertIn("Store diagnosis", text)
+
+    def test_malformed_abstains(self):
+        for summary in (None, {}, "x", {"drink": "low"}):
+            with self.subTest(summary=summary):
+                self.assertIsNone(survival_block_text(
+                    summary, {}, [], {}, None))
 
 
 if __name__ == "__main__":

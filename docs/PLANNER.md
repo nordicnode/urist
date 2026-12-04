@@ -314,6 +314,68 @@ that could unblock it.
   dwarf is already insane. Deliberately no suppression of
   brew/gather and no priority 0 (see STRESS.md §2.6).
 
+### Needs: survival escalation (2026-12-04)
+- Live S2 evidence: Fikod Mistêmseng died of thirst (Store
+  diagnosis, thirst counter 65190) while drink sat at 85–94 in
+  stock — an insane dwarf who does not drink, not a supply
+  failure ("no drink available" is the diagnosis's fixed
+  phrasing at thirst >= 20,000, not a stock claim). Food fell
+  64 -> 38 -> 34 over two days with 22 of 24 dwarves idle, and
+  the model noticed problems in the diary but did not chain a
+  multi-step plan. The rule engine already has the survival
+  answers, but on LLM ticks it never runs, and the snapshot's
+  P1/P2 attention items are skimmable — so the harness does
+  two things the snapshot alone cannot.
+- Surfacing: the snapshot carries a SURVIVAL block first, ahead
+  of Attention, never cut and never diffed away
+  (`survival.survival_block_text`, `assembler._survival_section`).
+  It fires on a citizen past a distress line, drink/eat-now at
+  or below critical (5), a stock trend of 7 days or fewer, or a
+  recent diagnosed thirst/hunger death, and names the exact
+  first action ("DO THIS FIRST: <the suggestion>"). A dwarf
+  past a distress line is also a priority-0 attention item
+  (`attention.build_attention`, kind `dying_dwarf`, one item
+  per need), naming the dwarf and the exact counter — and when
+  he is insane it says plainly that brewing will not save HIM,
+  so the model does not misread a breaking-dwarf death as a
+  supply failure. The suggestion skips a dying-dwarf item when
+  the corresponding stock is ample (drink > 20 / eat-now > 15):
+  that is a breaking case, not a supply case. When the last
+  living citizen is insane, the block names the slab route
+  instead of demanding food or drink no dwarf will take
+  (rule 1d2, in snapshot words).
+- The ladder (`Planner._survival_escalate`, in `tick()` after
+  the model decides): the rule engine's survival answer for
+  the state is the need. When the model's decisions address
+  the need's family — by ACTION, never the goal_key (the
+  decider derives a digest key when the model omits one) —
+  the need's count resets. When the model ignores it, the
+  count rises; at 2 consecutive ignored ticks — or on the
+  FIRST ignored tick when the need is immediate (a dwarf at
+  thirst/hunger >= 50000, or a recent diagnosed need-death) —
+  the ladder injects the rule engine's top survival decision
+  at the front of the tick's decisions, marked in its reason.
+  Bounds: at most one injected action per tick, only while
+  the need persists, only a survival-candidate goal key
+  (`survival.ESCALATION_CANDIDATE_GOAL_KEYS` + prefixes:
+  brew/cook/gather, the still/barrels builds, the survival
+  labors, the eat suspend/resume; never production, expansion,
+  or a log-only block note). The injected decision runs
+  through the normal execute loop — survival budget, backoff,
+  and failure-memory block all apply — so a failing step
+  backs off instead of hammering, and a step that lands
+  removes that candidate (the brew is queued at that still,
+  the meal is in flight) — with several stills the rule may
+  offer the same need at the next still, and the ladder takes
+  it while the need persists; it stops when no candidate
+  remains, the model takes a survival step, or the need
+  clears. The ladder never fires on a rule tick (the
+  harness already decided) or when the last dwarf is insane.
+  Every takeover is journaled with decider `rule` and
+  fallback_reason `survival_escalation`, plus a
+  `survival_escalation` journal event — never under the
+  model's label.
+
 ### Needs: idle hands (rule 1i) and meeting area (rule 1h)
 - Mass idleness (S2 live 2026-12-03: 22 of 25 dwarves idle
   while the fort stays alive): the snapshot carries a

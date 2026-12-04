@@ -175,7 +175,8 @@ MODEL_EVENT_WINDOW = 100
 MAX_STUCK_IDLE_NAMES = 3
 
 # Sections that are never cut, in any order.
-NEVER_CUT = ("attention", "header", "status", "suggestion")
+NEVER_CUT = ("attention", "header", "status", "suggestion",
+             "survival")
 
 
 class TokenAccountant:
@@ -410,6 +411,62 @@ def _attention(state: dict[str, Any], detector: Any,
     items = build_attention(state, detector, surface_z=surface_z,
                             loops=loops, trends=trends, ghosts=ghosts)
     return _attention_items(items)
+
+
+def _survival_section(state: dict[str, Any],
+                      store: Optional[Store],
+                      abs_tick: Optional[int],
+                      deaths: list[dict[str, Any]],
+                      refuted_deaths: Any,
+                      fort_save_dir: str,
+                      suggestion: Optional[str]
+                      ) -> tuple[str, str]:
+    """The SURVIVAL block (survival-escalation, 2026-12-04):
+    the one survival need the model must answer first, or ("",
+    "") when nothing is survival-critical. Built from the same
+    numbers the planner's rules read (state_summary, the Store
+    trends, the recent diagnosed deaths with the Journal's
+    refutations) so the block and the escalation ladder never
+    disagree about the need. A failure degrades to no block
+    (the _guard caller renders it as an unavailable line),
+    never a dead snapshot."""
+    from .planner import (_distressed, recent_death_needs,
+                          state_summary)
+    from .survival import survival_block_text
+    summary = state_summary(state)
+    status = state.get("status") or {}
+    year = status.get("year")
+    death_needs = recent_death_needs(
+        deaths, refuted_deaths, abs_tick, year, fort_save_dir)
+    text = survival_block_text(
+        summary, trends_dict(store, abs_tick, state.get("stocks")),
+        _distressed(summary), death_needs, suggestion)
+    if not text:
+        return "", ""
+    return text, "survival emergency"
+
+
+def _dying_drink_low(state: dict[str, Any]) -> bool:
+    """True when drink is low enough that a dying-thirst item
+    is a supply case (suggest the brew/still): at or below the
+    attention warn line (20). Above it the dwarf's thirst is a
+    breaking-dwarf case, not a supply case (Fikod: thirst
+    65190, drink 85 in stock), and the suggestion must not
+    point at brewing. A malformed stock reads as not low."""
+    n = (state.get("stocks") or {}).get("drink_units")
+    return type(n) is int and n <= 20
+
+
+def _dying_food_low(state: dict[str, Any]) -> bool:
+    """True when edible food is low enough that a starving item
+    is a supply case (suggest the cook/kitchen): at or below
+    the attention warn line (15, on the eat-now count — VG-17).
+    Above it the dwarf's hunger is a breaking-dwarf case, not
+    a supply case. A malformed stock reads as not low."""
+    from .materials import eat_now_units
+    n = eat_now_units(state.get("stocks") or {},
+                      state.get("items"))
+    return type(n) is int and n <= 15
 
 
 def _goals(goals: Optional[list[dict[str, Any]]]) -> tuple[str, str]:
@@ -3490,6 +3547,15 @@ def suggest(state: dict[str, Any],
         # still exists, the suggestion must name the still build
         # itself, first, and only then the brew task.
         if "drink" in text.lower() or "thirst" in text.lower():
+            # A dying-dwarf item is a supply case only when
+            # drink itself is low (see _dying_drink_low): a
+            # thirsty dwarf with drink in stock is breaking,
+            # not thirsty for want of a brew — skip the item
+            # so a later item (e.g. the hunger half, or the
+            # trend item) can suggest instead.
+            if kind == "dying_dwarf" \
+                    and not _dying_drink_low(state):
+                continue
             if not _has_workshop(state, "Still"):
                 blocked = _material_blocker_suggestion(
                     state, "still", live=live)
@@ -3511,6 +3577,13 @@ def suggest(state: dict[str, Any],
                     "(POST /v1/tasks/brew) — the fort is short on "
                     "drink and brewing turns plants into drink.")
         if "food" in text.lower() or "hunger" in text.lower():
+            # Same breaking-vs-supply gate as the drink branch
+            # above (see _dying_food_low): a starving dwarf
+            # with food in stock is breaking, not hungry for
+            # want of a cook — skip the item.
+            if kind == "dying_dwarf" \
+                    and not _dying_food_low(state):
+                continue
             if live:
                 # Live: the cook needs a Kitchen to exist, and
                 # the suggestion must name its id — the old text
@@ -3650,6 +3723,7 @@ def assemble(state: dict[str, Any],
              model_events: Optional[list[dict[str, Any]]] = None,
              live: bool = False,
              fort_save_dir: str = "",
+             refuted_deaths: Any = None,
              accountant: Optional[TokenAccountant] = None,
              accounting_consume: bool = True
              ) -> dict[str, Any]:
@@ -3765,6 +3839,12 @@ def assemble(state: dict[str, Any],
     dir): the death attention items are filtered to this fort,
     the same rule the planner's death rule uses. '' means
     unknown — the year + recency guards still apply.
+    ``refuted_deaths`` is the Journal's durable death
+    refutations (death_backfill's tolerant reader, or None):
+    the SURVIVAL block's recent-death line reads only
+    unrefuted diagnosed deaths, the same rule the planner's
+    death rule uses — a refuted death must not keep the block
+    firing for 14 days.
     ``accounting_consume`` (M7): when true (the daemon's tick
     snapshot — the model decider's prompt input) rendering a job
     accounting line marks its tallies rendered, so the line fires
@@ -4072,8 +4152,22 @@ def assemble(state: dict[str, Any],
         _note("suggestion", exc)
         suggestion = None
 
+    # The SURVIVAL block (survival-escalation, 2026-12-04):
+    # the one survival need, ahead of everything else. Built
+    # after the suggestion so the block can name the exact
+    # first action ("DO THIS FIRST: ...") — the suggestion is
+    # the action, the block is the reason it cannot be skipped.
+    # An empty block (nothing survival-critical) renders as
+    # nothing: the section drops out of the text join.
+    survival_text, survival_short = _guard(
+        "survival",
+        lambda: _survival_section(
+            state, store, abs_tick, _deaths_for_attention,
+            refuted_deaths, fort_save_dir, suggestion))
+
     sections = [
         _section("header", header_text, header_short, 99),
+        _section("survival", survival_text, survival_short, 99),
         _section("attention", att_text, att_short, 99),
         _section("opportunities", opp_text, opp_short, 45,
                  cut=lambda: _cut_or_first(
@@ -4146,12 +4240,15 @@ def assemble(state: dict[str, Any],
 
     # Diffing: an unchanged section renders as a one-liner. The
     # full text is still stored as the next baseline. Threats,
-    # attention, and failure feedback are never diffed away — the
-    # attention section is always rendered in full.
+    # attention, survival, and failure feedback are never diffed
+    # away — the attention section is always rendered in full,
+    # and the survival block must re-appear every tick the need
+    # persists, not collapse to "unchanged" while a dwarf dies.
     rendered: list[dict[str, Any]] = []
     for s in sections:
         full = s["text"]
-        if store is not None and s["name"] not in ("attention",):
+        if store is not None and s["name"] not in ("attention",
+                                                   "survival"):
             prev = store.get_snapshot(s["name"])
             if prev is not None and prev["text"] == full:
                 s["text"] = (f"{s['name']}: unchanged "

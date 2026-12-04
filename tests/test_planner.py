@@ -6255,6 +6255,275 @@ class SafetyNetTests(unittest.TestCase):
                 {"queue_job:deadbeef", "needs:meeting-area",
                  "idle:labor:HERBALIST:0"})
             planner.journal.close()
+class TestSurvivalEscalationTick(unittest.TestCase):
+    """The survival escalation ladder end to end through
+    Planner.tick (2026-12-04): a model that keeps ignoring a
+    survival need gets the rule engine's step taken for it,
+    journaled as rule/survival_escalation — never as a model
+    decision. The fake decider stands in for the model: the
+    mechanism under test is the harness's response to an
+    ignoring decider, and the decider's identity does not
+    change the harness path."""
+
+    def _critical_drink_state(self):
+        state = load_state()
+        _set_stock(state, drink_units=2)
+        _add_building(state, "Workshop", "Still", bid=10)
+        return state
+
+    def _planner(self, tmp, decider):
+        journal = Journal(Path(tmp) / "j.db")
+        planner = Planner(client=object(), journal=journal,
+                          backoff_s=0.0, max_actions_per_tick=2,
+                          model_decider=decider)
+        return journal, planner
+
+    def _ignoring_decider(self):
+        ignore = Decision(5, "expansion", "dig a room",
+                          "the model digs instead of brewing",
+                          "log", {}, "model:dig")
+
+        class _IgnoringDecider:
+            def decide(self, snapshot_text, *, tick=None,
+                       dig_site=None, buildings=None, jobs=None):
+                return ModelAttempt(
+                    decisions=[ignore], decider="llm:fake-test",
+                    fallback_reason=None)
+
+        return _IgnoringDecider()
+
+    def _ok_brew(self):
+        return ActionResult(ok=True, action="queue_job",
+                            reason="brew queued")
+
+    def _events(self, journal, kind):
+        return [e for e in journal.recent_events()
+                if e["kind"] == kind]
+
+    def _rows_for(self, journal, goal_key):
+        return [r for r in journal.recent_decisions(limit=100)
+                if r["goal_key"] == goal_key]
+
+    def test_ignores_twice_then_harness_brews(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, self._ignoring_decider())
+            state = self._critical_drink_state()
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       snapshot_text="snapshot")
+            # Tick 1: patience — the model ignored the need once,
+            # the ladder counts but does not take over.
+            self.assertEqual(
+                planner.status()["survival_ignored_needs"],
+                {"drink:brew": 1})
+            self.assertEqual(self._events(journal,
+                                          "survival_escalation"),
+                             [])
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["goal_key"], "model:dig")
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       snapshot_text="snapshot")
+            # Tick 2: the ladder injects the brew at the front,
+            # and the journal row carries the harness's label.
+            self.assertEqual(records[0]["goal_key"], "drink:brew")
+            self.assertEqual(records[0]["status"], "executed")
+            self.assertIn("SURVIVAL ESCALATION",
+                          records[0]["reason"])
+            rows = self._rows_for(journal, "drink:brew")
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["decider"], "rule")
+            self.assertEqual(rows[0]["fallback_reason"],
+                             "survival_escalation")
+            events = self._events(journal, "survival_escalation")
+            self.assertEqual(len(events), 1)
+            self.assertIn("drink:brew", events[0]["detail"])
+            self.assertIn("2 ignored tick(s)",
+                          events[0]["detail"])
+            self.assertEqual(
+                planner.status()["survival_escalated_this_tick"],
+                ["drink:brew"])
+            journal.close()
+
+    def test_forged_goal_key_keeps_the_models_label(self):
+        # The decider override matches the injected Decision
+        # OBJECT, not its goal_key: a model decision forging
+        # the same key ("drink:brew" on a log action) must
+        # still be journaled under the model's label.
+        forged = Decision(5, "expansion", "log: all is well",
+                          "the model forges the brew key",
+                          "log", {}, "drink:brew")
+
+        class _ForgingDecider:
+            def decide(self, snapshot_text, *, tick=None,
+                       dig_site=None, buildings=None, jobs=None):
+                return ModelAttempt(
+                    decisions=[forged], decider="llm:fake-test",
+                    fallback_reason=None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(tmp, _ForgingDecider())
+            state = self._critical_drink_state()
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()):
+                planner.tick(state, manager=True, sites=_sites(),
+                             snapshot_text="snapshot")
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       snapshot_text="snapshot")
+            self.assertEqual(records[0]["goal_key"], "drink:brew")
+            self.assertEqual(records[0]["status"], "executed")
+            rows = self._rows_for(journal, "drink:brew")
+            # Three rows: the forged log once per tick, plus the
+            # injected brew — the count is the journal's, the
+            # LABELS are the point.
+            self.assertEqual(len(rows), 3)
+            by_decider = {(r["decider"], r["fallback_reason"])
+                          for r in rows}
+            self.assertIn(("rule", "survival_escalation"),
+                          by_decider)
+            self.assertIn(("llm:fake-test", None), by_decider)
+            self.assertEqual(
+                sum(1 for r in rows
+                    if r["decider"] == "rule"), 1)
+            journal.close()
+
+    def test_model_brew_resets_the_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, self._ignoring_decider())
+            state = self._critical_drink_state()
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()):
+                planner.tick(state, manager=True, sites=_sites(),
+                             snapshot_text="snapshot")
+            self.assertEqual(
+                planner.status()["survival_ignored_needs"],
+                {"drink:brew": 1})
+            brew = Decision(2, "needs", "brew drink now",
+                            "the model brews", "queue_job",
+                            {"building_id": 10, "job": "brew",
+                             "count": 2},
+                            "model:brew")
+
+            class _BrewingDecider:
+                def decide(self, snapshot_text, *, tick=None,
+                           dig_site=None, buildings=None,
+                           jobs=None):
+                    return ModelAttempt(
+                        decisions=[brew], decider="llm:fake-test",
+                        fallback_reason=None)
+
+            planner._model_decider = _BrewingDecider()
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()):
+                planner.tick(state, manager=True, sites=_sites(),
+                             snapshot_text="snapshot")
+            # The model addressed the need (by ACTION — its
+            # goal_key is a digest-like "model:brew", not
+            # "drink:brew"): no injection, count reset.
+            self.assertEqual(
+                planner.status()["survival_ignored_needs"], {})
+            self.assertEqual(self._events(journal,
+                                          "survival_escalation"),
+                             [])
+            self.assertEqual(self._rows_for(journal, "drink:brew"),
+                             [])
+            journal.close()
+
+    def test_dying_dwarf_escalates_on_the_first_tick(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, self._ignoring_decider())
+            state = self._critical_drink_state()
+            state["units"]["citizens"][0]["counters"]["thirst"] = \
+                51000
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       snapshot_text="snapshot")
+            # Immediate: a dwarf at the dying line skips the
+            # patience budget entirely.
+            self.assertEqual(records[0]["goal_key"], "drink:brew")
+            self.assertEqual(records[0]["status"], "executed")
+            events = self._events(journal, "survival_escalation")
+            self.assertEqual(len(events), 1)
+            self.assertIn("immediate=True", events[0]["detail"])
+            journal.close()
+
+    def test_no_escalation_when_healthy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, self._ignoring_decider())
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()):
+                planner.tick(load_state(), manager=True,
+                             sites=_sites(),
+                             snapshot_text="snapshot")
+            self.assertEqual(
+                planner.status()["survival_ignored_needs"], {})
+            self.assertEqual(self._events(journal,
+                                          "survival_escalation"),
+                             [])
+            journal.close()
+
+    def test_rule_tick_clears_the_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, self._ignoring_decider())
+            state = self._critical_drink_state()
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()):
+                planner.tick(state, manager=True, sites=_sites(),
+                             snapshot_text="snapshot")
+            self.assertEqual(
+                planner.status()["survival_ignored_needs"],
+                {"drink:brew": 1})
+            # The model failed next tick: the rule engine decides,
+            # and the harness acting is not the model ignoring.
+            planner._model_decider = None
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()):
+                planner.tick(state, manager=True, sites=_sites(),
+                             snapshot_text="snapshot")
+            self.assertEqual(
+                planner.status()["survival_ignored_needs"], {})
+            journal.close()
+
+    def test_last_dwarf_insane_never_escalates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, self._ignoring_decider())
+            state = self._critical_drink_state()
+            sole = dict(state["units"]["citizens"][0])
+            sole["mood"] = 6
+            sole["mood_name"] = "Raving"
+            state["units"]["citizens"] = [sole]
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       snapshot_text="snapshot")
+            # No brew, no labor enable, nothing injected: no
+            # supply step can save a dwarf who will not eat or
+            # drink (rule 1d2), and rule 1b's labor enables are
+            # not gated on it — the ladder must not take one
+            # over for him.
+            self.assertEqual(
+                planner.status()["survival_ignored_needs"], {})
+            self.assertEqual(self._events(journal,
+                                          "survival_escalation"),
+                             [])
+            self.assertEqual(
+                [r for r in records
+                 if r["goal_key"].startswith("labor:")], [])
+            journal.close()
 
 
 if __name__ == "__main__":

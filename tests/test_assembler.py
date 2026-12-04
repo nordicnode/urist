@@ -114,6 +114,40 @@ class TestAssemble(unittest.TestCase):
         self.assertIn("Erushtathtat", snap["text"])
         self.assertIn("125-06-02", snap["text"])
 
+    def test_survival_block_is_first_after_header(self):
+        # Drink critical: the SURVIVAL block renders ahead of
+        # Attention, never cut, never diffed away.
+        state = _state()
+        state["stocks"] = dict(state["stocks"])
+        state["stocks"]["drink_units"] = 4
+        snap = assemble(state, store=self.store,
+                        detector=_Detector())
+        self.assertIn("survival", snap["sections"])
+        text = snap["text"]
+        self.assertLess(text.index("SURVIVAL — ACT FIRST"),
+                        text.index("Attention"))
+        self.assertIn("Drink is CRITICAL: 4u left.",
+                      snap["sections"]["survival"])
+        self.assertIn("DO THIS FIRST:",
+                      snap["sections"]["survival"])
+
+    def test_healthy_state_has_no_survival_section(self):
+        # The default fixture (drink 9, no dying dwarf, no
+        # trend data in a fresh Store) is not survival-critical:
+        # the block renders as nothing and drops out.
+        snap = assemble(_state(), store=self.store,
+                        detector=_Detector())
+        self.assertNotIn("survival", snap["sections"])
+
+    def test_survival_block_names_dying_dwarf(self):
+        state = _state()
+        state["units"]["citizens"][0]["counters"]["thirst"] = 40000
+        snap = assemble(state, store=self.store,
+                        detector=_Detector())
+        self.assertIn("survival", snap["sections"])
+        self.assertIn("Dwarf 0 is dying of thirst (thirst 40000)",
+                      snap["sections"]["survival"])
+
     def test_assemble_malformed_distress_stock_table(self):
         # Per-value coercion (events per-value track): the
         # snapshot assembles against every malformed distress /
@@ -682,7 +716,54 @@ class TestSuggest(unittest.TestCase):
         out = suggest(_state(), items, sites=sites)
         self.assertIn("build_workshop kind=still at 96, 105, 175", out)
 
-    def test_nothing_urgent_no_suggestion(self):
+    def test_dying_dwarf_drink_ample_suggests_nothing_for_drink(self):
+        # Fikod: a dwarf dying of thirst with drink in stock is
+        # breaking, not thirsty for want of a brew — the
+        # suggestion must not point at brewing.
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Fikod is dying of thirst "
+                          "(thirst 65190) — insane: he will not "
+                          "drink reliably even with drink in "
+                          "stock, so brewing will not save him.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 1, "type": "Workshop",
+                      "subtype": "Still"}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 85
+        self.assertIsNone(suggest(st, items))
+
+    def test_dying_dwarf_drink_low_suggests_brew(self):
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Fikod is dying of thirst "
+                          "(thirst 40000) — he will drink if drink "
+                          "is in stock.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 1, "type": "Workshop",
+                      "subtype": "Still"}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 4
+        out = suggest(st, items)
+        self.assertIn("brew", out)
+
+    def test_dying_dwarf_food_ample_suggests_nothing_for_food(self):
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Fikod is starving "
+                          "(hunger 60000) — insane: he will not "
+                          "eat, so cooking will not save him.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        st = _state()
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 120
+        st["stocks"]["food_units"] = 300
+        st["stocks"]["edible_raw_units"] = 300
+        self.assertIsNone(suggest(st, items))
         # No attention items, a still present, drink plentiful:
         # nothing urgent, so no suggestion. (A no-still state
         # with finite drink DOES get the proactive still-build

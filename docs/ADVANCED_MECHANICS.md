@@ -486,20 +486,35 @@ attention item.
   mirrors it (`squad.rooms` = {building_id, mode}). `SquadUseFlags`
   bits: sleep 0, train 1, indiv_eq 2, squad_eq 3. No write precedent.
 
-### Burrows — no DFHack create; direct struct construction is the route
-- `df.burrow` (sizeof 128): id, name, tile (uint8 — semantics not
-  documented anywhere; do not guess), fg_color, bg_color,
-  block_x/block_y/block_z (parallel vectors of map-block coords),
-  units (vector of unit ids), limit_workshops.
+### Burrows — direct struct construction, VERIFIED live (2026-12-04)
+- `df.burrow` (sizeof 128): id, name, tile (uint8 — the burrow's
+  symbol: 43 is '+', the UI default), fg_color, bg_color,
+  block_x/block_y/block_z (parallel vectors — NOT map-block
+  coords: for local blocks (5,5),(6,5),(5,6),(6,6) at z 175 they
+  read (2489/2490, 2330/2331, 146), an offset frame the game
+  owns; do not construct or interpret them),
+  units (vector of unit ids), limit_workshops (an INTEGER —
+  assigning a bool raises "integer expected").
+  **There is NO active/suspended flag** on the struct or in
+  `Ui_TBurrows`: in 0.47.05 a burrow restricts its assigned
+  citizens from the moment they are assigned. The wiki's
+  "define suspended, activate on threat" pattern does not apply;
+  the 0.47.05 equivalents are assignment itself (an unassigned
+  burrow restricts nobody) and the civilian alert (below).
 - Container: `df.global.ui.burrows` (`Ui_TBurrows`): list
   (vector of `Burrow*`), next_id, sel_index/sel_id, list_units,
   sel_units, unit_cursor_pos, rect_start, brush/symbol pickers.
+  (`df.global.world.burrows` does NOT exist — the earlier draft
+  of this doc and of burrows.py named it; do not use it.)
 - **Critical:** tile membership is NOT stored in `df.burrow`. It
   lives per map block: `MapBlock.block_burrows` is a linked list of
-  `BlockBurrow` (id, tile_bitmask 16×16, link). The burrow's own
-  block_x/y/z vectors list the blocks it touches. Any creation route
-  must maintain both sides (or use `dfhack.burrows.setAssignedTile`,
-  which does).
+  `BlockBurrow` (id, tile_bitmask 16×16, link) whose HEAD node is
+  a sentinel (no item); real entries follow via `.next`. The
+  burrow's own block_x/y/z vectors list the blocks it touches.
+  `dfhack.burrows.setAssignedTile` maintains both sides. The raw
+  `tile_bitmask` is not `[0]`-indexable from Lua ("Cannot read
+  field tile_bitmask.0") — read tile membership through
+  `isAssignedTile` / `isAssignedBlockTile` instead.
 - What `dfhack.burrows` offers (blocker confirmed): `findByName`,
   `clearUnits`, `isAssignedUnit`, `setAssignedUnit`,
   `clearTiles`, `listBlocks`, `isAssignedTile`, `setAssignedTile`,
@@ -507,43 +522,50 @@ attention item.
   `renameBurrow`, `copyUnits`, `copyTiles`, `setTilesByKeyword`
   (keywords: ABOVE_GROUND SUBTERRANEAN INSIDE OUTSIDE LIGHT DARK
   HIDDEN REVEALED). **No create command, no create function
-  anywhere.** The blocker in `docs/PLANNER.md:117` is accurate.
-- Direct-construction route (plausible, unproven — precedented for
-  other compounds: `df.construction:new()` + `utils.insert_sorted`
-  in `build-now.lua`; `df.manager_order:new()` + insert in
-  `workorder.lua`; `clone-uniform.lua` is the closest template:
-  `uniform:new()`, id from `entity.next_uniform_id`, insert):
+  anywhere** — creation is raw struct construction (below), and
+  there is no delete either: a created burrow stays, empty or not.
+- Direct-construction route (VERIFIED live 2026-12-04, scratch
+  fort, region2 clean base, 7 citizens — `actions.create_burrow`
+  / `act_burrow.lua`):
   1. `local b = df.burrow:new()`
   2. `b.id = df.global.ui.burrows.next_id;` increment next_id
-  3. `b.name = 'Shelter'`; fg_color / bg_color / limit_workshops —
-     **values unknown from files**; copy them from a burrow created
-     by hand in the UI first (do not guess defaults)
+  3. `b.name = 'Shelter'`; UI-copied defaults read off a
+     UI-created burrow: fg_color=11, bg_color=3, tile=43 ('+'),
+     limit_workshops=0
   4. `df.global.ui.burrows.list:insert('#', b)`
-  5. Tiles: do NOT hand-build `BlockBurrow` entries first — test
-     whether `dfhack.burrows.setAssignedTile(b, {x,y,z}, true)` per
-     tile works on the hand-inserted burrow (it should maintain
-     block_x/y/z + the block's tile_bitmask). If it errors or
-     silently drops tiles, fall back to constructing
-     `BlockBurrow` entries in each block's `block_burrows` list —
-     that path has **no precedent** and is the riskiest step.
+  5. Tiles: `dfhack.burrows.setAssignedTile(b, {x,y,z}, true)` per
+     tile — verified: 121 tiles over an 11×11 rect, `isAssignedTile`
+     spot checks correct (inside true, outside false, other z
+     false), `listBlocks` = 4, tiles highlight in the `w` screen
+     in the burrow colour. Do NOT hand-build `BlockBurrow` entries.
   6. Units: `dfhack.burrows.setAssignedUnit(b, unit, true)` per
-     citizen (should populate `unit.burrows`).
-  7. Verify live: burrow appears in the `w` burrow UI list, tiles
-     highlight, `unit.burrows` is populated, civilians actually
-     restrict to it under an alert, and it survives save/load. Read
-     the `tile` uint8 field's meaning off a UI-created burrow during
-     that test.
-- Civilian alerts: `df.global.ui.alerts` (`Ui_TAlerts`): list of
-  entries {id, name, burrows (vector of burrow ids)},
-  next_id, `civ_alert_idx` (the active alert, -1 = none). Each squad
-  also carries `cur_alert_idx`. **Missing:** no DFHack API creates
-  an alert; no script creates one; the alert entry type is an
-  anonymous compound (`Ui_TAlerts_TList`) with no discoverable Lua
-  constructor name in the files. Live test must determine whether
-  the entry can be `new()`'d, or whether the only viable path is
-  cloning an existing entry / using whatever default alert entry the
-  game creates. Also unknown: whether a fresh fort already has a
-  default alert entry (live read needed).
+     citizen — verified: all 7 citizens, `isAssignedUnit` true,
+     `unit.burrows` populated, the `w` list shows the unit count
+     beside the name.
+  7. Verified live: burrow appears in the `w` burrow UI list,
+     tiles highlight, `unit.burrows` is populated, and it survives
+     save/load (quicksave + relaunch: name, colours, symbol, 7
+     units, 4 blocks, tile spot all intact).
+- Civilian alerts (VERIFIED live 2026-12-04, same fort —
+  `actions.set_civilian_alert` / `act_alert.lua`):
+  `df.global.ui.alerts` (`Ui_TAlerts`): list of entries {id, name,
+  burrows (vector of burrow ids)}, next_id, `civ_alert_idx` (the
+  INDEX of the active alert into the list — 0 = "Inactive", NOT
+  -1). A fresh fort already has two entries: id 0 "Inactive" and
+  id 1 "Active/Training". The entry type is an anonymous compound
+  (`Ui_TAlerts_TList`) with no discoverable Lua constructor name,
+  but `df.new()` on an EXISTING entry copies it — a fresh entry is
+  a copy with id/name/burrows overwritten (the copy inherits the
+  template's burrows vector, so clear it first). Raising an alert
+  on a burrow restricts ALL civilians to it, regardless of their
+  individual assignments — proven behaviourally: with the alert
+  raised, an outside dig went unworked for 1009 ticks while an
+  inside dig completed and all 7 citizens sat idle inside the
+  rect; with the alert lowered, the same outside tile was dug
+  within 999 ticks and the citizens dispersed (gamelog: "cancels
+  Fish: Forbidden area", "cancels Dig: Inappropriate dig square").
+  The alert survives save/load with its burrows and with
+  `civ_alert_idx` intact.
 
 ## Build order
 
@@ -560,7 +582,8 @@ attention item.
    verification of a real mood needs ≥20 dwarves (synthetic force
    via `strangemood` or a bigger fort).
 6. **Invasions / burrows / military (§7)** — the hardest (no creation
-   APIs anywhere; direct struct construction, unproven). Squad
+   APIs anywhere; burrow + alert construction verified live
+   2026-12-04, squads/barracks still unproven). Squad
    creation, training, equipping, invasion-response task; burrow
    creation + civilian-alert assignment; fix the briefing drift.
 

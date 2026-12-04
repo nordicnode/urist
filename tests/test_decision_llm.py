@@ -231,10 +231,12 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
 
     def test_compact_catalog_size_measured(self):
         text, _omitted = compact_catalog_text()
-        # 26 actions at the time of writing; the cap is 34000.
-        # If the catalog grows past the cap this fails and the
-        # cap choice must be re-measured, not silently kept.
-        self.assertLess(len(text), 34000)
+        # 28 actions at the time of writing; the cap is 36000
+        # (re-measured 2026-12-04: R2-15 added create_burrow +
+        # set_civilian_alert). If the catalog grows past the cap
+        # this fails and the cap choice must be re-measured, not
+        # silently kept.
+        self.assertLess(len(text), 36000)
         self.assertGreater(len(text), 20000)
 
 

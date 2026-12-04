@@ -273,6 +273,7 @@ _SECTION_DISPLAY = {
     "trade": "Trade",
     "military": "Military",
     "levers": "Levers",
+    "burrows": "Burrows",
     "opportunities": "Opportunities",
     "events": "Events",
     "history": "History",
@@ -1999,6 +2000,24 @@ def _levers(state: dict[str, Any]) -> tuple[str, str]:
         return (f"Levers: unavailable ({exc}).", "unavailable")
     if not lines:
         return ("Levers: none built yet.", "no levers")
+    return "\n".join(lines), lines[0]
+
+
+def _burrows(state: dict[str, Any]) -> tuple[str, str]:
+    """Compact Burrows section (R2-15): one line per burrow
+    (capped at 3 by burrows.burrow_snapshot_lines) plus one
+    line for the civilian alert — raised or none. A state
+    with no burrows section renders as unavailable, never as
+    "none defined" — a failed collect must not make the model
+    create a shelter burrow it cannot see. A failure in the
+    lines is a short error line, never a crash — the section
+    is advisory, the tick must not die on it.
+    """
+    from .burrows import burrow_snapshot_lines
+    try:
+        lines = burrow_snapshot_lines(state)
+    except (ValueError, TypeError) as exc:
+        return (f"Burrows: unavailable ({exc}).", "unavailable")
     return "\n".join(lines), lines[0]
 
 
@@ -4084,6 +4103,13 @@ def assemble(state: dict[str, Any],
     levers_text, levers_short = _guard("levers",
                                        lambda: _levers(state))
 
+    # Burrows (R2-15): burrow list + civilian alert state, one
+    # line per burrow (capped at 3) plus the alert line. A fort
+    # with no burrows renders as none defined, never a guessed
+    # state; a missing section renders as unavailable.
+    burrows_text, burrows_short = _guard(
+        "burrows", lambda: _burrows(state))
+
     # Trade (depot / caravan / broker; top 3 buy items; sell
     # readiness). The daemon feeds its trading cache (buy list,
     # caravan, broker); the section is capped at three buy items by
@@ -4224,6 +4250,8 @@ def assemble(state: dict[str, Any],
                  cut=lambda: military_text.split("\n")[0]),
         _section("levers", levers_text, levers_short, 75,
                  cut=lambda: levers_text.split("\n")[0]),
+        _section("burrows", burrows_text, burrows_short, 75,
+                 cut=lambda: burrows_text.split("\n")[0]),
         _section("events", events_text, events_short, 75,
                  cut=lambda: ""),
         # M9 (error surfacing): History is the lowest-priority

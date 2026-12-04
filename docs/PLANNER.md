@@ -553,7 +553,7 @@ partial state.
 | Bookkeeper / broker appointment | Not implemented. Manager first (it gates all manager orders); the other two use the same `n`-screen path and are a small follow-up. |
 | Manager orders | The planner never creates them (only `run_task`/TASK_DEFS does). Manager-order-worked verification is still open. |
 | Clothing | Not implemented. No loom/clothier chain yet; no dwarf has died of exposure. |
-| Burrows / civilian alerts | Not implemented. `df.global.ui.burrows` exists but `dfhack.burrows` has no create; v1 threat response is pause + tier by proximity. |
+| Burrows / civilian alerts | Implemented (R2-15, verified live 2026-12-04): `create_burrow` (direct struct construction) + `set_civilian_alert` (raise/lower); no suspend state in 0.47.05 — assignment / alert is the switch. No planner rule emits shelter steps yet; the model calls the actions directly. |
 
 ## Verified live on Athelunol (2026-11-25/26)
 

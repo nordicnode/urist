@@ -3919,6 +3919,198 @@ def create_zone(client: DFHackClient, zone_type: str,
                 "size": [width, height], "building_id": building_id})
 
 
+def create_burrow(client: DFHackClient, burrow_name: str,
+                  rect: tuple[int, int, int, int, int, int],
+                  *, assign_all_citizens: bool = False,
+                  citizen_ids: Optional[list[int]] = None,
+                  limit_workshops: bool = False,
+                  timeout: float = 30.0) -> ActionResult:
+    """Create a burrow over one rect, optionally assigning
+    citizens to it.
+
+    The route (verified live 2026-12-04, scratch fort):
+    ``df.burrow:new()`` with the UI-copied defaults (fg 11,
+    bg 3, tile 43 '+', limit_workshops as an int), id from
+    ``ui.burrows.next_id``, inserted into
+    ``df.global.ui.burrows.list``; tiles via
+    ``dfhack.burrows.setAssignedTile``, units via
+    ``dfhack.burrows.setAssignedUnit``. There is NO suspended
+    state in 0.47.05 — a burrow restricts its assigned
+    citizens from the moment they are assigned, so a burrow
+    created without citizens restricts nobody until citizens
+    are assigned or the civilian alert is raised on it. The
+    burrow is verified by re-reading the burrows section:
+    the named burrow must exist with the expected tile count
+    and the expected unit ids. No delete API exists — a
+    created burrow stays, empty or not; do not call this to
+    "try" a burrow.
+    """
+    started = time.monotonic()
+    burrow_name = str(burrow_name).strip()
+    if not burrow_name:
+        raise _Fail("precondition", "bad burrow name: want a "
+                    "non-empty string")
+    if len(rect) != 6 or not all(isinstance(v, int)
+                                 and not isinstance(v, bool)
+                                 for v in rect):
+        raise _Fail("precondition",
+                    f"bad rect: {rect!r} (want 6 ints)")
+    x0, y0, z0, x1, y1, z1 = rect
+    if not (x0 <= x1 and y0 <= y1 and z0 == z1):
+        raise _Fail("precondition",
+                    f"bad rect: {rect!r} (want x0<=x1, y0<=y1, "
+                    f"z0==z1 — one z-level per call)")
+    if not isinstance(limit_workshops, bool):
+        raise _Fail("precondition",
+                    "limit_workshops: want a bool, got "
+                    f"{type(limit_workshops).__name__}")
+    if not isinstance(assign_all_citizens, bool):
+        raise _Fail("precondition",
+                    "assign_all_citizens: want a bool, got "
+                    f"{type(assign_all_citizens).__name__}")
+    if citizen_ids is not None and assign_all_citizens:
+        raise _Fail("precondition",
+                    "pass citizen_ids or assign_all_citizens, "
+                    "not both")
+    ids: list[int] = []
+    if assign_all_citizens:
+        units = _read_section(client, "units", timeout=timeout)
+        for citizen in units.get("citizens") or []:
+            if isinstance(citizen, dict) and _is_int(
+                    citizen.get("id")):
+                ids.append(citizen["id"])
+    elif citizen_ids is not None:
+        if not isinstance(citizen_ids, list) or not all(
+                isinstance(v, int) and not isinstance(v, bool)
+                for v in citizen_ids):
+            raise _Fail("precondition",
+                        "citizen_ids: want a list of unit ids")
+        ids = list(citizen_ids)
+    expected_tiles = (x1 - x0 + 1) * (y1 - y0 + 1)
+    before = _read_section(client, "burrows", timeout=timeout)
+    out = _helper_or_fail(client, "act_burrow.lua",
+                          {"name": burrow_name, "x0": x0, "y0": y0,
+                           "z0": z0, "x1": x1, "y1": y1, "z1": z1,
+                           "limit_workshops": limit_workshops,
+                           "citizen_ids": ids},
+                          timeout=timeout)
+    burrow_id = out["burrow_id"]
+    after = _read_section(client, "burrows", timeout=timeout)
+    placed = next((b for b in after.get("burrows") or []
+                   if b.get("name") == burrow_name), None)
+    if placed is None:
+        raise _Fail("verification",
+                    f"burrow {burrow_name!r} created (id {burrow_id}) "
+                    f"but not found in burrows on re-read")
+    if placed.get("tiles") != expected_tiles:
+        raise _Fail("verification",
+                    f"burrow {burrow_name!r} has "
+                    f"{placed.get('tiles')} tiles on re-read, "
+                    f"want {expected_tiles}")
+    got_units = sorted(placed.get("units") or [])
+    if got_units != sorted(ids):
+        raise _Fail("verification",
+                    f"burrow {burrow_name!r} has units {got_units} on "
+                    f"re-read, want {sorted(ids)}")
+    return ActionResult(
+        ok=True, action="create_burrow",
+        before={"burrow_count": len(before.get("burrows") or [])},
+        after={"burrow_count": len(after.get("burrows") or []),
+               "burrow": placed},
+        reason=(f"burrow {burrow_name!r} (id {burrow_id}) created over "
+                f"({x0},{y0},{z0})-({x1},{y1},{z1}) "
+                f"({expected_tiles} tiles, {len(ids)} citizen(s) "
+                f"assigned)"),
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={"burrow_name": burrow_name, "burrow_id": burrow_id,
+                "rect": list(rect), "tiles": expected_tiles,
+                "citizen_ids": ids,
+                "limit_workshops": limit_workshops})
+
+
+def set_civilian_alert(client: DFHackClient,
+                       burrow_name: Optional[str] = None, *,
+                       alert_name: str = "Shelter Alert",
+                       timeout: float = 30.0) -> ActionResult:
+    """Raise or lower the civilian alert.
+
+    ``burrow_name`` raises the alert on that burrow (all
+    civilians are restricted to it, regardless of their
+    individual burrow assignments — proven live 2026-12-04:
+    with the alert raised an outside dig went unworked for
+    1009 ticks while an inside dig completed; with it lowered
+    the same tile was dug within 999 ticks). ``None`` lowers
+    it back to "Inactive". The alert entry is created on
+    first raise by copying the "Inactive" template and is
+    reused across raises under ``alert_name``. Verified by
+    re-reading the burrows section: the active alert index
+    must point at the named entry (raise) or at "Inactive"
+    (lower), and the raised entry's burrows must be exactly
+    the named burrow.
+    """
+    started = time.monotonic()
+    if burrow_name is not None:
+        burrow_name = str(burrow_name).strip()
+        if not burrow_name:
+            raise _Fail("precondition",
+                        "burrow_name: want a non-empty string "
+                        "or None to lower the alert")
+    alert_name = str(alert_name).strip()
+    if not alert_name:
+        raise _Fail("precondition", "alert_name: want a "
+                    "non-empty string")
+    mode = "raise" if burrow_name is not None else "lower"
+    out = _helper_or_fail(client, "act_alert.lua",
+                          {"mode": mode,
+                           "burrow_name": burrow_name,
+                           "alert_name": alert_name},
+                          timeout=timeout)
+    after = _read_section(client, "burrows", timeout=timeout)
+    alerts = after.get("alerts") or []
+    idx = after.get("civ_alert_idx")
+    if not isinstance(idx, int) or not 0 <= idx < len(alerts):
+        raise _Fail("verification",
+                    f"civilian alert index {idx!r} on re-read is "
+                    f"not a valid alert entry")
+    entry = alerts[idx]
+    if mode == "lower":
+        if entry.get("name") != "Inactive" or idx != 0:
+            raise _Fail("verification",
+                        f"alert not lowered on re-read: index "
+                        f"{idx}, entry {entry.get('name')!r}")
+        return ActionResult(
+            ok=True, action="set_civilian_alert",
+            before={}, after={"civ_alert_idx": idx,
+                             "alert": entry.get("name")},
+            reason="civilian alert lowered (Inactive)",
+            took_ms=round((time.monotonic() - started) * 1000),
+            detail={"mode": "lower", "civ_alert_idx": idx})
+    if entry.get("name") != alert_name:
+        raise _Fail("verification",
+                    f"alert not raised on re-read: index {idx}, "
+                    f"entry {entry.get('name')!r}, want "
+                    f"{alert_name!r}")
+    burrow_id = out["burrow_id"]
+    if list(entry.get("burrows") or []) != [burrow_id]:
+        raise _Fail("verification",
+                    f"raised alert covers burrows "
+                    f"{entry.get('burrows')}, want [{burrow_id}]")
+    return ActionResult(
+        ok=True, action="set_civilian_alert",
+        before={}, after={"civ_alert_idx": idx,
+                         "alert": entry.get("name"),
+                         "burrow_id": burrow_id},
+        reason=(f"civilian alert raised: {alert_name!r} on "
+                f"burrow {burrow_name!r} (id {burrow_id}) — all "
+                f"civilians restricted to it"),
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={"mode": "raise", "alert_name": alert_name,
+                "alert_id": out["alert_id"],
+                "alert_idx": idx, "civ_alert_idx": idx,
+                "burrow_name": burrow_name,
+                "burrow_id": burrow_id})
+
+
 def deconstruct_building(client: DFHackClient, building_id: int,
                          timeout: float = 30.0,
                          wait_timeout: float = 60.0) -> ActionResult:
@@ -4002,6 +4194,8 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "deconstruct_building": deconstruct_building,
     "create_stockpile": create_stockpile,
     "create_zone": create_zone,
+    "create_burrow": create_burrow,
+    "set_civilian_alert": set_civilian_alert,
 }
 
 

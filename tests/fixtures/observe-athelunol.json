@@ -2085,5 +2085,27 @@
     "plants_total": 2449,
     "z_levels": 58,
     "region_x": 12
+  },
+  "burrows": {
+    "burrows": [],
+    "alerts": [
+      {
+        "id": 0,
+        "name": "Inactive",
+        "burrows": []
+      },
+      {
+        "id": 1,
+        "name": "Active/Training",
+        "burrows": []
+      }
+    ],
+    "civ_alert_idx": 0,
+    "next_burrow_id": 0,
+    "next_alert_id": 2,
+    "create_probe": {
+      "constructor_exists": true,
+      "has_name_field": true
+    }
   }
 }

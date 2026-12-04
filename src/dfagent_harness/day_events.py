@@ -179,31 +179,148 @@ def _bus_row_duplicates_raw(bus_row: dict[str, Any],
             return True
     return False
 
-# Report-text substrings that mark a fort announcement (matched
-# case-insensitively). Built from the actual year-125 report texts
-# in the daemon's events.jsonl (26 distinct texts, 2026-11-27):
-# caravan/liaison/migrants, a dwarf becoming something, a build the
-# dwarves could not complete, births, deaths, moods, sieges. A text
-# matching none of these is dropped — combat chatter between
-# wildlife and truncated fragments ("ashen item.") never reach the
-# feed. Weather is kept apart under its own bucket.
-_KEEP_SUBSTRINGS = (
-    "caravan", "liaison", "merchant", "trader", "depot",
-    "migrant", "has arrived", "have arrived",
-    "has given birth", "has created", "has been struck down",
-    "has died", "has gone missing", "has been found dead",
-    "siege", "ambush", "strange mood", "has claimed", "artifact",
-    "is on fire", "has drowned", "elected", "mandate", "demand",
-    "were abducted", "has become a", "were unable to complete",
-    "has been spotted", "thief", "has been wounded",
-    "nothing to catch",
-    # LP-17: a world-event announcement popup ("The hamlet of
-    # Metfevries ... has been conquered ...") is captured into the
-    # bus as a report event by announcement_popup.resolve_popup.
-    # Without this the feed drops it as unrecognised noise and the
-    # diary never sees the conquest — the exact loss LP-17 exists
-    # to prevent.
-    "conquered",
+# The game's own announcement kinds (df.announcement_type names,
+# resolved live in reports.lua / watch.lua to each entry's
+# ``announcement_type`` field) mapped to the feed's kinds. The game
+# knows the kind; the harness reads it instead of re-deriving it
+# from prose. A name with no mapping here is NOT a miss — it falls
+# through to the substring match below, so the old behaviour is
+# the floor: a type can only ADD a keep, never remove one the
+# substrings caught.
+#
+# Two honest gaps, both live-grounded (enum 0-338 dumped on the
+# scratch fort 2026-12-03):
+# - NO siege value exists in the game's enum, so a siege arrival
+#   is announced in prose only and "siege" stays substring-detected.
+# - CANCEL_JOB is deliberately unmapped: a cancellation belongs in
+#   the feed's cancellations bucket (the bus job_cancelled event),
+#   not in reports — the old code dropped watch-log cancels from
+#   reports, and this keeps that.
+_ANNOUNCEMENT_KIND_BY_TYPE = {
+    # Moods: the dwarf, the claim, the artifact.
+    "STRANGE_MOOD": "mood",
+    "MOOD_BUILDING_CLAIMED": "mood",
+    "ARTIFACT_BEGUN": "mood",
+    "MADE_ARTIFACT": "mood",
+    "NAMED_ARTIFACT": "mood",
+    # Ambushes: every AMBUSH_* value the game fires.
+    "AMBUSH_DEFENDER": "ambush",
+    "AMBUSH_RESIDENT": "ambush",
+    "AMBUSH_THIEF": "ambush",
+    "AMBUSH_THIEF_SUPPORT_SKULKING": "ambush",
+    "AMBUSH_THIEF_SUPPORT_NATURE": "ambush",
+    "AMBUSH_THIEF_SUPPORT": "ambush",
+    "AMBUSH_MISCHIEVOUS": "ambush",
+    "AMBUSH_SNATCHER": "ambush",
+    "AMBUSH_SNATCHER_SUPPORT": "ambush",
+    "AMBUSH_AMBUSHER_NATURE": "ambush",
+    "AMBUSH_AMBUSHER": "ambush",
+    "AMBUSH_INJURED": "ambush",
+    "AMBUSH_OTHER": "ambush",
+    "AMBUSH_INCAPACITATED": "ambush",
+    "AMBUSH_HERO": "ambush",
+    # Deaths.
+    "CITIZEN_DEATH": "death",
+    "PET_DEATH": "death",
+    # Births.
+    "BIRTH_CITIZEN": "birth",
+    "BIRTH_ANIMAL": "birth",
+    "BIRTH_WILD_ANIMAL": "birth",
+    # Mandates and demands.
+    "NEW_MANDATE": "mandate",
+    "NEW_DEMAND": "mandate",
+    "DEMAND_FORGOTTEN": "mandate",
+    "MANDATE_ENDS": "mandate",
+    "NEW_WORK_MANDATE": "mandate",
+    # Caravans, liaisons, merchants.
+    "CARAVAN_ARRIVAL": "caravan",
+    "TRADE_DIPLOMAT_ARRIVAL": "caravan",
+    "LIAISON_ARRIVAL": "caravan",
+    "DIPLOMAT_ARRIVAL": "caravan",
+    "MERCHANTS_UNLOADING": "caravan",
+    "MERCHANTS_NEED_DEPOT": "caravan",
+    "MERCHANT_WAGONS_BYPASSED": "caravan",
+    "MERCHANTS_LEAVING_SOON": "caravan",
+    "MERCHANTS_EMBARKED": "caravan",
+    # Migrants and guests.
+    "MIGRANT_ARRIVAL": "migrant",
+    "MIGRANT_ARRIVAL_NAMED": "migrant",
+    "D_MIGRANTS_ARRIVAL": "migrant",
+    "D_MIGRANT_ARRIVAL": "migrant",
+    "D_MIGRANT_ARRIVAL_DISCOURAGED": "migrant",
+    "D_NO_MIGRANT_ARRIVAL": "migrant",
+    "GUEST_ARRIVAL": "migrant",
+    "NOBLE_ARRIVAL": "migrant",
+    # Weather and seasons.
+    "WEATHER_BECOMES_CLEAR": "weather",
+    "WEATHER_BECOMES_SNOW": "weather",
+    "WEATHER_BECOMES_RAIN": "weather",
+    "STRANGE_RAIN_SNOW": "weather",
+    "STRANGE_CLOUD": "weather",
+    "SEASON_WET": "weather",
+    "SEASON_DRY": "weather",
+    "SEASON_SPRING": "weather",
+    "SEASON_SUMMER": "weather",
+    "SEASON_AUTUMN": "weather",
+    "SEASON_WINTER": "weather",
+    # Fort news whose standard text the substring list already
+    # keeps (so the type only makes the keep robust to rewording,
+    # it adds no new category of news): a megabeast, an election,
+    # a masterpiece, a conquest, a dwarf taking up a profession.
+    "MEGABEAST_ARRIVAL": "report",
+    "ELECTION_RESULTS": "report",
+    "FORT_POSITION_SUCCESSION": "report",
+    "MASTERPIECE_ARCHITECTURE": "report",
+    "MASTERPIECE_CONSTRUCTION": "report",
+    "MASTERPIECE_CRAFTED": "report",
+    "MASTERPIECE_ENGRAVING": "report",
+    "MASTERFUL_IMPROVEMENT": "report",
+    "DYED_MASTERPIECE": "report",
+    "COOKED_MASTERPIECE": "report",
+    "GAIN_SITE_CONTROL": "report",
+    "PROFESSION_CHANGES": "report",
+    "CITIZEN_BECOMES_SOLDIER": "report",
+    "CITIZEN_BECOMES_NONSOLDIER": "report",
+    "UNABLE_TO_COMPLETE_BUILDING": "report",
+}
+
+# Report-text substrings that mark a fort announcement, in the
+# kind they mark (first match wins). Built from the actual year-125
+# report texts in the daemon's events.jsonl (26 distinct texts,
+# 2026-11-27): caravan/liaison/migrants, a dwarf becoming
+# something, a build the dwarves could not complete, births,
+# deaths, moods, sieges. A text matching none of these is dropped
+# — combat chatter between wildlife and truncated fragments
+# ("ashen item.") never reach the feed. Weather is kept apart
+# under its own bucket. This is the FALLBACK: it runs only when
+# the announcement carries no recognised type (old collects,
+# malformed rows), so an old row classifies exactly as before.
+# Order matters: "caravan" before "has arrived" (a caravan's
+# arrival text contains both), "siege"/"ambush" before the
+# generic "report" bucket.
+_KIND_SUBSTRINGS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("strange mood", "has claimed", "artifact", "has created"),
+     "mood"),
+    (("siege",), "siege"),
+    (("ambush",), "ambush"),
+    (("has given birth",), "birth"),
+    (("has been struck down", "has died", "has gone missing",
+      "has been found dead"), "death"),
+    (("mandate", "demand"), "mandate"),
+    (("caravan", "liaison", "merchant", "trader", "depot"),
+     "caravan"),
+    (("migrant", "has arrived", "have arrived"), "migrant"),
+    (("is on fire", "has drowned", "elected", "were abducted",
+      "has become a", "were unable to complete",
+      "has been spotted", "thief", "has been wounded",
+      "nothing to catch",
+      # LP-17: a world-event announcement popup ("The hamlet of
+      # Metfevries ... has been conquered ...") is captured into the
+      # bus as a report event by announcement_popup.resolve_popup.
+      # Without this the feed drops it as unrecognised noise and the
+      # diary never sees the conquest — the exact loss LP-17 exists
+      # to prevent.
+      "conquered"), "report"),
 )
 _WEATHER_SUBSTRINGS = (
     "has started raining", "weather has cleared", "has started snowing",
@@ -211,14 +328,57 @@ _WEATHER_SUBSTRINGS = (
 )
 
 
-def _is_report(text: str) -> bool:
-    lowered = text.lower()
-    return any(s in lowered for s in _KEEP_SUBSTRINGS)
+def _coerce_announcement_type(value: Any) -> str | None:
+    """A report's ``announcement_type`` name, or None. The Lua side
+    resolves df.announcement_type to a name string; anything else
+    — a number (the raw ``type`` field), a non-string, an empty or
+    whitespace-only string — is not a type and falls back to
+    substring matching, never a raise. An unknown-but-well-formed
+    name also falls back (the map lookup misses): a future
+    DFHack enum addition must not change what the feed keeps."""
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    return name or None
 
 
-def _is_weather(text: str) -> bool:
+def report_kind(text: Any, announcement_type: Any = None
+                ) -> str | None:
+    """The feed kind of one announcement, type-first.
+
+    Returns "mood" | "siege" | "ambush" | "death" | "birth" |
+    "mandate" | "caravan" | "migrant" | "weather" | "report", or
+    None when the feed drops it (combat chatter and fragments).
+    A recognised type decides the kind even when the text says
+    otherwise — an ambush report mentioning an artifact is an
+    ambush, not a mood — and a reworded mood ("possessed by an
+    idea", no "strange mood" in the text) is still a mood. A
+    missing, malformed or unrecognised type falls back to the
+    substring match, so old collects and malformed rows classify
+    exactly as before. A non-string text has no kind.
+    """
+    if not isinstance(text, str):
+        return None
+    name = _coerce_announcement_type(announcement_type)
+    if name is not None:
+        kind = _ANNOUNCEMENT_KIND_BY_TYPE.get(name)
+        if kind is not None:
+            return kind
     lowered = text.lower()
-    return any(s in lowered for s in _WEATHER_SUBSTRINGS)
+    if any(s in lowered for s in _WEATHER_SUBSTRINGS):
+        return "weather"
+    for substrings, kind in _KIND_SUBSTRINGS:
+        if any(s in lowered for s in substrings):
+            return kind
+    return None
+
+
+def _is_report(text: str, announcement_type: Any = None) -> bool:
+    return report_kind(text, announcement_type) not in (None, "weather")
+
+
+def _is_weather(text: str, announcement_type: Any = None) -> bool:
+    return report_kind(text, announcement_type) == "weather"
 
 
 def _normalize_journal_refuted(
@@ -383,8 +543,16 @@ def _read_watch_log(path: str | Path, year: int
                 else ""
             if not text:
                 continue
+            # The type rides along when the watcher emitted it
+            # (watch.lua, same resolution as reports.lua); a
+            # missing or malformed one is dropped here, and the
+            # classifier falls back to the text.
+            atype = e.get("announcement_type")
+            atype = atype if isinstance(atype, str) and atype.strip() \
+                else None
             reports.append({"index": e.get("index"), "text": text,
-                            "tick": tick})
+                            "tick": tick,
+                            "announcement_type": atype})
     raw_rows.sort(key=lambda r: (r["tick"], str(r["job_id"]),
                                  r["job"]))
     # Cluster by (worker, job, position), single-linkage: sort
@@ -842,10 +1010,10 @@ def read_day_events(events_path: str | Path | None,
             text = raw_text.strip() if isinstance(raw_text, str) else ""
             if not text:
                 continue
-            if _is_weather(text):
+            if _is_weather(text, data.get("announcement_type")):
                 if text not in result["weather"]:
                     result["weather"].append(text)
-            elif _is_report(text):
+            elif _is_report(text, data.get("announcement_type")):
                 if text not in seen_reports:
                     seen_reports.add(text)
                     result["reports"].append(text)
@@ -1049,10 +1217,10 @@ def read_day_events(events_path: str | Path | None,
                 in_day = attributed == day_start_tick
         if not in_day:
             continue
-        if _is_weather(text):
+        if _is_weather(text, r.get("announcement_type")):
             if text not in result["weather"]:
                 result["weather"].append(text)
-        elif _is_report(text):
+        elif _is_report(text, r.get("announcement_type")):
             if text not in seen_reports:
                 seen_reports.add(text)
                 result["reports"].append(text)

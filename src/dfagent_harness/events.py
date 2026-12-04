@@ -314,6 +314,20 @@ def _report_key(entry: dict[str, Any]) -> str:
                          entry.get("text"))
 
 
+def _announcement_type(entry: dict[str, Any]) -> str | None:
+    """A reports-section entry's (or watcher record's)
+    ``announcement_type`` name, or None. reports.lua / watch.lua
+    resolve df.announcement_type to a name string; anything else
+    (a number — the raw ``type`` field — a non-string, blank) is
+    not a type, and the classifiers fall back to the text. This is
+    pass-through only: the name-to-kind mapping lives in
+    day_events.report_kind."""
+    value = entry.get("announcement_type")
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value
+
+
 def _coerced_int(value: Any, default: Any = 0) -> Any:
     """A Lua-collect int, or ``default`` when the value is not a real
     int. Bool is not an int (``True`` is not a hunger of 1), and
@@ -1655,6 +1669,12 @@ class DiffDetector:
                     continue
                 if _report_key(e) in self._seen_reports:
                     continue
+                # A cancellation is the game's CANCEL_JOB type when
+                # the type is present — the text need not say
+                # "cancels" — and the substring when it is not
+                # (old collects, malformed rows).
+                if _announcement_type(e) == "CANCEL_JOB":
+                    return True
                 if "cancels" in str(e.get("text") or "").lower():
                     return True
         return False
@@ -1677,18 +1697,24 @@ class DiffDetector:
                     continue
                 self._seen_reports.add(rk)
                 text = str(e.get("text") or "")
-                if "cancels" in text.lower():
+                atype = _announcement_type(e)
+                data: dict[str, Any] = {
+                    "text": text, "pos": e.get("pos"),
+                    "announcement": key == "announcements"}
+                if atype is not None:
+                    data["announcement_type"] = atype
+                # A cancellation is the game's CANCEL_JOB type when
+                # the type is present — the text need not say
+                # "cancels" — and the substring when it is not
+                # (old collects, malformed rows).
+                if atype == "CANCEL_JOB" or "cancels" in text.lower():
                     events.append(make_event(
-                        "job_cancelled", "warning",
-                        {"text": text, "pos": e.get("pos"),
-                         "announcement": key == "announcements"},
+                        "job_cancelled", "warning", data,
                         tick=tick, year=year,
                         dedup_key=f"report:{rk}"))
                 else:
                     events.append(make_event(
-                        "report", "notice",
-                        {"text": text, "pos": e.get("pos"),
-                         "announcement": key == "announcements"},
+                        "report", "notice", data,
                         tick=tick, year=year,
                         dedup_key=f"report:{rk}"))
         return events
@@ -1978,12 +2004,16 @@ def watcher_record_to_event(
             dedup_key=(f"unit_death:{uid}" if uid is not None else None))
     if kind == "REPORT":
         text = record.get("text")
+        data: dict[str, Any] = {
+            "text": text, "year": record.get("year"),
+            "time": record.get("time"),
+            "announcement": record.get("announcement"),
+            "report_index": record.get("index")}
+        atype = _announcement_type(record)
+        if atype is not None:
+            data["announcement_type"] = atype
         return make_event(
-            "report", "notice",
-            {"text": text, "year": record.get("year"),
-             "time": record.get("time"),
-             "announcement": record.get("announcement"),
-             "report_index": record.get("index")},
+            "report", "notice", data,
             source="eventful", tick=tick, year=year,
             dedup_key=(f"report:{record.get('year')}|"
                        f"{record.get('time')}|{text}"

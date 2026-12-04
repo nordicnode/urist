@@ -186,6 +186,29 @@ def test_extract_malformed_reports(reports, reason):
     assert out.get("record") is None
 
 
+def test_extract_carries_announcement_type():
+    reports = {"announcements": [
+        {"text": "It has started raining.", "year": 125, "time": 1001,
+         "announcement_type": "WEATHER_BECOMES_RAIN"},
+    ], "announcement_count": 1}
+    out = extract_newest_announcement(reports)
+    assert out["ok"] is True
+    assert out["record"]["announcement_type"] == "WEATHER_BECOMES_RAIN"
+    assert out["record"]["text"] == "It has started raining."
+
+
+def test_extract_coerces_bad_announcement_type_to_none():
+    # A number (the raw ``type`` field), a blank — not a type name.
+    for bad in (292, "", "   ", True):
+        reports = {"announcements": [
+            {"text": "It has started raining.", "year": 125,
+             "time": 1001, "announcement_type": bad},
+        ], "announcement_count": 1}
+        out = extract_newest_announcement(reports)
+        assert out["ok"] is True
+        assert out["record"]["announcement_type"] is None
+
+
 def test_extract_newest_is_last_entry_verbatim():
     out = extract_newest_announcement(
         _reports("Older announcement.", METFEVRIES))

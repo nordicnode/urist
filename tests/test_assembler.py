@@ -2075,6 +2075,38 @@ class TestReportsOneLine(unittest.TestCase):
         self.assertIn("combat: [y125 t100900] The crundle bites",
                       snap["sections"]["reports"])
 
+    def test_weather_combat_entry_skipped_by_type(self):
+        # A combat-listed entry whose TYPE is weather is not
+        # combat, even when its text does not match the weather
+        # prefixes — and a combat-typed entry with weather-like
+        # text IS combat (the type wins over the text).
+        state = _state()
+        state["reports"] = {
+            "announcements": [],
+            "reports": [{"year": 125, "time": 100900,
+                         "text": "Unseasonal drizzle.",
+                         "announcement_type": "WEATHER_BECOMES_RAIN"}],
+        }
+        snap = assemble(state, detector=_Detector())
+        self.assertNotIn("combat:", snap["sections"]["reports"])
+        state["reports"] = {
+            "announcements": [],
+            "reports": [{"year": 125, "time": 100901,
+                         "text": "It has started raining.",
+                         "announcement_type": "COMBAT_DODGE"}],
+        }
+        snap = assemble(state, detector=_Detector())
+        self.assertIn("combat: [y125 t100901] It has started raining.",
+                      snap["sections"]["reports"])
+        # No type at all: the opening words are the fallback.
+        state["reports"] = {
+            "announcements": [],
+            "reports": [{"year": 125, "time": 100902,
+                         "text": "It has started raining."}],
+        }
+        snap = assemble(state, detector=_Detector())
+        self.assertNotIn("combat:", snap["sections"]["reports"])
+
 
 
 class TestBaselineWindow(unittest.TestCase):

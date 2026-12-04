@@ -682,6 +682,69 @@ class TestDiffDetectorJobsReportsStocks(unittest.TestCase):
         # Same snapshot again: no re-fire.
         self.assertEqual(self.det.detect(copy.deepcopy(s2)), [])
 
+    def test_new_report_carries_announcement_type(self):
+        # The game's type rides the bus event with the text; the
+        # text itself is unchanged.
+        self.det.detect(self.base)
+        s2 = copy.deepcopy(self.base)
+        s2["reports"]["announcements"] = list(
+            self.base["reports"]["announcements"]) + [{
+                "text": "Some migrants have arrived.",
+                "year": 306, "time": 123590, "pos": None,
+                "announcement_type": "MIGRANT_ARRIVAL"}]
+        found = self.det.detect(s2)
+        self.assertEqual(types(found), ["report"])
+        self.assertEqual(found[0]["data"]["text"],
+                         "Some migrants have arrived.")
+        self.assertEqual(found[0]["data"]["announcement_type"],
+                         "MIGRANT_ARRIVAL")
+
+    def test_malformed_announcement_type_not_carried(self):
+        # A number (the raw ``type`` field), a blank, a bool — none
+        # of these is a type name, so nothing is carried and the
+        # event still fires on the text alone.
+        for bad in (270, "", "   ", True):
+            det = ev.DiffDetector()
+            det.detect(self.base)
+            s2 = copy.deepcopy(self.base)
+            s2["reports"]["announcements"] = list(
+                self.base["reports"]["announcements"]) + [{
+                    "text": "Some migrants have arrived.",
+                    "year": 306, "time": 123590, "pos": None,
+                    "announcement_type": bad}]
+            found = det.detect(s2)
+            self.assertEqual(types(found), ["report"])
+            self.assertNotIn("announcement_type", found[0]["data"])
+
+    def test_cancel_job_type_is_job_cancelled_without_cancels_text(self):
+        # The game's CANCEL_JOB type classifies the cancellation
+        # even when the text never says "cancels" — the old code
+        # would have emitted a plain report for this row.
+        self.det.detect(self.base)
+        s2 = copy.deepcopy(self.base)
+        s2["reports"]["announcements"] = list(
+            self.base["reports"]["announcements"]) + [{
+                "text": "Udil Construct Building: Needs logs",
+                "year": 306, "time": 94000, "pos": [100, 85, 42],
+                "announcement_type": "CANCEL_JOB"}]
+        found = self.det.detect(s2)
+        self.assertEqual(types(found), ["job_cancelled"])
+        self.assertEqual(found[0]["severity"], "warning")
+        self.assertEqual(found[0]["data"]["announcement_type"],
+                         "CANCEL_JOB")
+        # Same text, no type: the substring fallback still says
+        # report — the old behaviour is the floor.
+        det2 = ev.DiffDetector()
+        det2.detect(self.base)
+        s3 = copy.deepcopy(self.base)
+        s3["reports"]["announcements"] = list(
+            self.base["reports"]["announcements"]) + [{
+                "text": "Udil Construct Building: Needs logs",
+                "year": 306, "time": 94000, "pos": [100, 85, 42]}]
+        found2 = det2.detect(s3)
+        self.assertEqual(types(found2), ["report"])
+        self.assertNotIn("announcement_type", found2[0]["data"])
+
     def test_stock_low_warning_critical_rearm(self):
         self.det.detect(self.base)  # drink 39 / food 38: ok
         s2 = copy.deepcopy(self.base)
@@ -2198,6 +2261,21 @@ class TestWatcherDrain(unittest.TestCase):
              "time": 101350})
         self.assertEqual(report["type"], "report")
         self.assertEqual(report["data"]["report_index"], 170)
+        # The watcher's REPORT record carries the game's type
+        # (watch.lua) into the bus event; a malformed one is
+        # dropped, never carried.
+        typed = ev.watcher_record_to_event(
+            {"kind": "REPORT", "tick": 1, "year": 306, "index": 171,
+             "time": 101351, "text": "It has started raining.",
+             "announcement_type": "WEATHER_BECOMES_RAIN"})
+        self.assertEqual(typed["data"]["announcement_type"],
+                         "WEATHER_BECOMES_RAIN")
+        self.assertEqual(typed["data"]["text"],
+                         "It has started raining.")
+        untyped = ev.watcher_record_to_event(
+            {"kind": "REPORT", "tick": 1, "year": 306, "index": 172,
+             "time": 101352, "text": "x", "announcement_type": 292})
+        self.assertNotIn("announcement_type", untyped["data"])
 
     def test_drain_fixture(self):
         drainer = ev.WatcherDrainer(FIXTURES / "watch-log.jsonl")

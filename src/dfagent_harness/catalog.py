@@ -905,6 +905,7 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
         "needs": ("a flood the daemon has detected (slow-cadence "
                   "water scan); an executable drain step in the "
                   "flood response plan"),
+    },
     "weave_cloth": {
         "about": ("Weave thread into cloth at a Loom: find the "
                   "loom, queue the weave job, wait for it."),

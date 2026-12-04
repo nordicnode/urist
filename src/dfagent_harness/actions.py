@@ -241,9 +241,6 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
     "dyer": {"type": "Workshop", "subtype": "Dyers",
              "width": 3, "height": 3, "material": "BOULDER",
              "materials": ["BOULDER", "WOOD"]},
-    "farmers": {"type": "Workshop", "subtype": "Farmers",
-                "width": 3, "height": 3, "material": "BOULDER",
-                "materials": ["BOULDER", "WOOD"]},
     # Quern/millstone (2026-12-04, this track, live on the
     # scratch fort): these do NOT build from raw stone/wood.
     # The construction consumes a FURNITURE item — a quern

@@ -499,11 +499,10 @@ class TestLiveCatalogScoping(unittest.TestCase):
     def test_live_catalog_size_measured(self):
         text, _omitted = compact_catalog_text(
             include_tasks=False, include_query_routes=False)
-        # 33,934 chars at the time of writing (re-measured
-        # 2026-12-04: R2-18 added designate_smooth +
-        # designate_engrave), against the 36000 pin: stripping
-        # tasks + query routes bought ~3K headroom over the
-        # driver catalog.
+        # 35,038 chars measured on the merged tree (2026-12-04
+        # gate: R2-19 + cook + flood notes), against the 36000
+        # pin: stripping tasks + query routes bought headroom
+        # over the driver catalog.
         self.assertLess(len(text), 36000)
         self.assertGreater(len(text), 20000)
 
@@ -511,7 +510,9 @@ class TestLiveCatalogScoping(unittest.TestCase):
         text, omitted = compact_catalog_text()
         payload = json.loads(text)
         self.assertIn("tasks", payload)
-        self.assertEqual(len(payload["tasks"]), 20)  # TBD: re-measured at gate
+        # 20 tasks measured on the merged tree (2026-12-04 gate:
+        # 19 clothing-base tasks + drain_flood from R2-14).
+        self.assertEqual(len(payload["tasks"]), 20)
         self.assertIn("query_routes", payload)
         self.assertEqual(len(payload["query_routes"]), 1)
         self.assertIn("task:brew",

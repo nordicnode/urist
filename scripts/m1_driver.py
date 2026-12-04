@@ -887,7 +887,7 @@ class M1Driver:
     # mirror is dead — _catalog() calls compact_catalog_text(),
     # which reads decision_llm.CATALOG_MAX_CHARS — but it is kept
     # in step so the next reader is not misled.)
-    CATALOG_MAX_CHARS = 38800
+    CATALOG_MAX_CHARS = 41000
 
     def _catalog(self) -> str:
         if self.catalog_text is None:

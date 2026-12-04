@@ -656,7 +656,9 @@ class TestAccountant(unittest.TestCase):
                          detector=_Detector(),
                          accountant=TokenAccountant(target=100000))
         self.assertLess(snap["tokens"], uncut["tokens"])
-        self.assertEqual(uncut["tokens"], 1034)  # TBD: re-measured at gate
+        # 1098 measured on the merged tree (2026-12-04 gate:
+        # 1034 flood-only + 64 from the Clothing section).
+        self.assertEqual(uncut["tokens"], 1098)
 
     def test_fit_no_cuts_under_target(self):
         acct = TokenAccountant()

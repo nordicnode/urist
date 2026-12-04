@@ -905,6 +905,66 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
         "needs": ("a flood the daemon has detected (slow-cadence "
                   "water scan); an executable drain step in the "
                   "flood response plan"),
+    "weave_cloth": {
+        "about": ("Weave thread into cloth at a Loom: find the "
+                  "loom, queue the weave job, wait for it."),
+        "needs": "a Loom workshop; 1 thread in the fort",
+    },
+    "make_shoes": {
+        "about": ("Make shoes at a Clothier's shop: find the "
+                  "clothier, queue the job, wait for it. One "
+                  "cloth makes one pair."),
+        "needs": "a Clothiers workshop; 1 cloth",
+    },
+    "make_shirt": {
+        "about": ("Make a shirt at a Clothier's shop: find the "
+                  "clothier, queue the job, wait for it."),
+        "needs": "a Clothiers workshop; 1 cloth",
+    },
+    "make_trousers": {
+        "about": ("Make trousers at a Clothier's shop: find the "
+                  "clothier, queue the job, wait for it."),
+        "needs": "a Clothiers workshop; 1 cloth",
+    },
+    "make_gloves": {
+        "about": ("Make gloves at a Clothier's shop: find the "
+                  "clothier, queue the job, wait for it. One "
+                  "cloth makes one pair."),
+        "needs": "a Clothiers workshop; 1 cloth",
+    },
+    "make_helm": {
+        "about": ("Make a cap at a Clothier's shop: find the "
+                  "clothier, queue the job, wait for it."),
+        "needs": "a Clothiers workshop; 1 cloth",
+    },
+    "make_shoes_from_thread": {
+        "about": ("Make shoes from raw thread, two steps: weave "
+                  "cloth at the Loom, then cut shoes at the "
+                  "Clothier's. Each step is verified; a failed "
+                  "step stops the recipe."),
+        "needs": ("a Loom workshop; 1 thread; a Clothiers "
+                  "workshop; 1 cloth"),
+    },
+    "construct_quern": {
+        "about": ("Make a quern at a Carpenter's workshop: find "
+                  "the carpenter, queue the job, wait for it. "
+                  "The quern is what a quern workshop build "
+                  "consumes."),
+        "needs": "a Carpenters workshop; 1 wood",
+    },
+    "construct_millstone": {
+        "about": ("Make a millstone at a Carpenter's workshop: "
+                  "find the carpenter, queue the job, wait for "
+                  "it. The millstone is what a millstone "
+                  "workshop build consumes."),
+        "needs": "a Carpenters workshop; 1 wood",
+    },
+    "construct_mechanisms": {
+        "about": ("Make a mechanism at a Mechanic's workshop: "
+                  "find the mechanic, queue the job, wait for "
+                  "it. A millstone workshop build also needs "
+                  "one in stock."),
+        "needs": "a Mechanics workshop; 1 wood",
     },
 }
 

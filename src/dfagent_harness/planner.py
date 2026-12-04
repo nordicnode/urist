@@ -1300,6 +1300,12 @@ def decide(state: dict[str, Any],
     # into trend_survival_actions (which re-parses) is safe.
     from .survival import parse_trends
     _trends = parse_trends(trends)
+    # R2-19 clothing (CLOTHING.md §7/§8): the coverage/counts/
+    # floor summary for the production rules in section 4.
+    # Unavailable (a missing stocks or units section) reads as
+    # no clothing rules this tick, never as an empty fort.
+    from .clothing import compute_clothing as _compute_clothing
+    _clothing = _compute_clothing(state)
     # R3-P2-2: the death diagnoses, parsed once for rule 2d.
     # The clock is the state's absolute tick (the now_tick
     # param is the fallback when the state clock is
@@ -3047,6 +3053,171 @@ def decide(state: dict[str, Any],
                 {"kind": "kitchen",
                  "pos": list(workshop_sites[2])},
                 goal_key="production:kitchen"))
+
+    # -- 4c. Clothing (R2-19, CLOTHING.md §7/§8) ----------------------
+    # Footwear first (§5.5), then upper, then lower body. Each
+    # rule fires only on the fresh clothing summary — a missing
+    # section abstains everywhere — and only one job per rule
+    # per tick: the _count_jobs gates keep a queued job from
+    # being duplicated while it is still waiting, and the
+    # healthcare reserves (10 thread, 5 cloth, §13) are never
+    # woven or cut. The loom comes before the clothier because
+    # thread without a loom is the stuck chain the clean base
+    # already shows (275 thread, 0 cloth, no loom). Labor:
+    # no toggle here — the chain's labors (WEAVER,
+    # CLOTHESMAKER) are enabled by the 1b-style want below
+    # only when their workshop stands and work waits; a
+    # toggle with no workshop to work at is a wasted hand.
+    # (The tanner has no rule yet: a raw hide is a CORPSEPIECE
+    # body component, not a stock item, so no stocks count can
+    # gate it — the hide census is future work, recorded in
+    # CLOTHING.md §18.)
+    if _clothing.get("available"):
+        _cloth_shops = _clothing.get("workshops") or {}
+        _loom = _workshop(s, "Loom")
+        _clothier = _workshop(s, "Clothiers")
+        _thread = _clothing.get("thread") or 0
+        _cloth_n = _clothing.get("cloth") or 0
+        _need = _clothing.get("need") or {}
+        # One workshop build per tick from this section: the
+        # other budget is 1 slot, so a second build only joins
+        # a rotating queue of fresh P4s that age in lockstep
+        # with a deferred P5 dig and beat it on the domain
+        # tiebreak forever (the P5 dig starved behind the
+        # carpenter + loom + clothier builds on the athelunol
+        # fixture). An earlier rule already claimed the tick's
+        # build — the loom waits one tick, and the clothier
+        # waits behind the loom (it comes second in this
+        # section, so the same gate sequences them).
+        _build_pending = any(
+            d.action == "build_workshop" for d in decisions)
+        if has_b and has_s and not _build_pending \
+                and _loom is None and _thread >= 1 \
+                and (s["stone"] or 0) + (s["wood"] or 0) >= 1:
+            _site = _first_free_site(workshop_sites, decisions)
+            if _site is not None:
+                decisions.append(Decision(
+                    4, "production", "build a loom",
+                    f"no loom; {_thread} thread un-woven, "
+                    f"{_cloth_n} cloth — the chain is stuck at "
+                    f"step one",
+                    "build_workshop",
+                    {"kind": "loom", "pos": list(_site)},
+                    goal_key="production:loom"))
+        # Re-read the list live: the loom rule just above may
+        # have appended this tick's build, and the clothier
+        # waits behind it (the _build_pending snapshot above
+        # predates the loom append).
+        if has_b and has_s and not any(
+                d.action == "build_workshop" for d in decisions) \
+                and _clothier is None and _cloth_n >= 1 \
+                and (s["stone"] or 0) + (s["wood"] or 0) >= 1:
+            _site = _first_free_site(workshop_sites, decisions)
+            if _site is not None:
+                decisions.append(Decision(
+                    4, "production", "build a clothier's shop",
+                    f"no clothier; {_cloth_n} cloth on hand, "
+                    f"{len(_clothing.get('barefoot') or [])} "
+                    f"dwarf(s) barefoot",
+                    "build_workshop",
+                    {"kind": "clothier", "pos": list(_site)},
+                    goal_key="production:clothier"))
+        if has_b and has_s and has_j and _loom is not None \
+                and _clothing.get("weaveable", 0) >= 1 \
+                and _count_jobs(s, "WeaveCloth") == 0:
+            decisions.append(Decision(
+                4, "production", "weave cloth at the loom",
+                f"{_thread} thread on hand "
+                f"({_clothing.get('thread_reserve')} held back "
+                f"for sutures), {_cloth_n} cloth — weave one",
+                "queue_job",
+                {"building_id": _loom["id"], "job": "weave_cloth",
+                 "count": 1},
+                goal_key="production:weave_cloth"))
+        if has_b and has_s and has_j and _clothier is not None \
+                and _clothing.get("makeable", 0) >= 1:
+            _barefoot = _clothing.get("barefoot") or []
+            _uncovered = _clothing.get("uncovered") or []
+            if (_need.get("footwear") or 0) >= 1 \
+                    and _count_jobs(s, "MakeShoes") == 0:
+                _who = _barefoot[0] if _barefoot else "a dwarf"
+                decisions.append(Decision(
+                    4, "production", "make shoes at the clothier",
+                    f"{_who} is barefoot; {_cloth_n} cloth on "
+                    f"hand ({_clothing.get('cloth_reserve')} held "
+                    f"back for bandages) — footwear first",
+                    "queue_job",
+                    {"building_id": _clothier["id"],
+                     "job": "make_shoes", "count": 1},
+                    goal_key="production:make_shoes"))
+            elif (_need.get("upper") or 0) >= 1 \
+                    and _count_jobs(s, "MakeArmor") == 0:
+                decisions.append(Decision(
+                    4, "production", "make a shirt at the clothier",
+                    f"{len(_uncovered)} dwarf(s) uncovered; "
+                    f"{_cloth_n} cloth on hand — upper body "
+                    f"second",
+                    "queue_job",
+                    {"building_id": _clothier["id"],
+                     "job": "make_shirt", "count": 1},
+                    goal_key="production:make_shirt"))
+            elif (_need.get("lower") or 0) >= 1 \
+                    and _count_jobs(s, "MakePants") == 0:
+                decisions.append(Decision(
+                    4, "production",
+                    "make trousers at the clothier",
+                    f"{len(_uncovered)} dwarf(s) uncovered; "
+                    f"{_cloth_n} cloth on hand — lower body third",
+                    "queue_job",
+                    {"building_id": _clothier["id"],
+                     "job": "make_trousers", "count": 1},
+                    goal_key="production:make_trousers"))
+        # Labor wants (§11): a weaver when the loom stands and
+        # thread waits, a clothesmaker when the clothier stands
+        # and cloth waits. One toggle per tick, the same
+        # candidate order as rule 1b (stress-aware ranking,
+        # never children, never strip a labor); the goal_key
+        # carries the unit id so a failed toggle backs off only
+        # that dwarf.
+        if has_u and has_b and has_s:
+            for _labor, _shop, _stock in (
+                    ("WEAVER", "Loom", _thread),
+                    ("CLOTHESMAKER", "Clothiers", _cloth_n)):
+                if _workshop(s, _shop) is None or _stock < 1:
+                    continue
+                _holders = [c for c in s["citizen_list"]
+                            if isinstance(c, dict)
+                            and isinstance(c.get("labors"), list)
+                            and _labor in c["labors"]]
+                if _holders:
+                    continue
+                _candidates = [c for c in s["citizen_list"]
+                               if isinstance(c, dict)
+                               and isinstance(c.get("id"), int)
+                               and not isinstance(c.get("id"), bool)
+                               and isinstance(c.get("labors"), list)
+                               and _labor not in c["labors"]
+                               and c.get("profession")
+                               not in _NONWORKING_PROFESSIONS]
+                if not _candidates:
+                    continue
+                from .stress import rank_candidates
+                _candidates = rank_candidates(_candidates)
+                if not _candidates:
+                    continue
+                _chosen = _candidates[0]
+                _name = _chosen.get("name") or f"#{_chosen['id']}"
+                decisions.append(Decision(
+                    4, "production",
+                    f"enable {_labor} on {_name}",
+                    f"a {_shop} stands with {_stock} "
+                    f"{'thread' if _labor == 'WEAVER' else 'cloth'} "
+                    f"waiting and no citizen holds {_labor}",
+                    "labor_toggle",
+                    {"unit": _chosen["id"], "labor": _labor,
+                     "on": True},
+                    goal_key=f"labor:{_labor}:{_chosen['id']}"))
+                break  # one toggle per tick
 
     # -- 4a. Memorial slab (LP-13) --------------------------------------
     # One step at a time (build mason -> make slab -> engrave ->

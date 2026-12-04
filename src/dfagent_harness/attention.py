@@ -848,6 +848,85 @@ def build_attention(state: dict[str, Any],
                 "at_baseline": False,
                 "briefing": _briefing_for(f"low_{label.lower()}"),
             })
+    # Clothing (R2-19, CLOTHING.md §14.4): naked is P1, barefoot
+    # and tattered are P2, all carrying the one `clothing`
+    # briefing. An empty cloth stock (no cloth AND no thread)
+    # is P2 — the chain has nothing to make clothes from. The
+    # summary is computed from the same fresh collect the
+    # snapshot reads, so attention and the Clothing section
+    # cannot disagree. A failure here degrades to no clothing
+    # items, never a dead attention section.
+    try:
+        from .clothing import compute_clothing
+        _cloth = compute_clothing(state)
+    except Exception:  # noqa: BLE001 - attention must not die
+        _cloth = {"available": False}
+    if _cloth.get("available"):
+        _naked = _cloth.get("naked") or []
+        if _naked:
+            _shown = ", ".join(str(n) for n in _naked[:3])
+            _more = (f" (+{len(_naked) - 3} more)"
+                     if len(_naked) > 3 else "")
+            items.append({
+                "priority": 1, "kind": "naked_dwarf",
+                "text": (f"NAKED: {_shown}{_more} — missing upper "
+                         f"body, lower body, and footwear. Unhappy "
+                         f"thoughts from nudity stack toward a "
+                         f"tantrum."),
+                "unit_id": None, "pos": None,
+                "at_baseline": False,
+                "briefing": _briefing_for("clothing"),
+            })
+        _barefoot = [n for n in (_cloth.get("barefoot") or [])
+                     if n not in _naked]
+        if _barefoot:
+            _shown = ", ".join(str(n) for n in _barefoot[:3])
+            _more = (f" (+{len(_barefoot) - 3} more)"
+                     if len(_barefoot) > 3 else "")
+            items.append({
+                "priority": 2, "kind": "barefoot_dwarf",
+                "text": (f"BAREFOOT: {_shown}{_more} — no footwear. "
+                         f"Bare feet step in contaminants, and "
+                         f"missing footwear is an unhappy thought. "
+                         f"Make shoes first (CLOTHING.md §5.5)."),
+                "unit_id": None, "pos": None,
+                "at_baseline": False,
+                "briefing": _briefing_for("clothing"),
+            })
+        _tattered = _cloth.get("tattered") or []
+        if _tattered:
+            _shown = ", ".join(
+                f"{t.get('name')} ({t.get('item')} "
+                f"{'X' if t.get('wear') == 2 else 'XX'})"
+                for t in _tattered[:3])
+            _more = (f" (+{len(_tattered) - 3} more)"
+                     if len(_tattered) > 3 else "")
+            items.append({
+                "priority": 2, "kind": "tattered_clothing",
+                "text": (f"TATTERED: {_shown}{_more} — worn at X or "
+                         f"XX wear. Replace now; a tattered garment "
+                         f"is an unhappy thought even when the dwarf "
+                         f"is covered."),
+                "unit_id": None, "pos": None,
+                "at_baseline": False,
+                "briefing": _briefing_for("clothing"),
+            })
+        # Empty only on a KNOWN zero: a state with no cloth read
+        # (no headlines, no by_material, no items section) must
+        # not fire — it would put a P2 + a never-cut briefing on
+        # every minimal or old state.
+        if _cloth.get("cloth_known") and _cloth.get("thread_known") \
+                and _cloth.get("cloth") == 0 \
+                and _cloth.get("thread") == 0:
+            items.append({
+                "priority": 2, "kind": "empty_cloth_stock",
+                "text": ("No cloth and no thread — the clothing "
+                         "chain has nothing to make clothes from. "
+                         "Gather webs, shear, or grow fiber."),
+                "unit_id": None, "pos": None,
+                "at_baseline": False,
+                "briefing": _briefing_for("clothing"),
+            })
     # Recent deaths (priority 1): a dwarf died, and the model
     # must learn WHY — the Store's diagnosis, in the item, with
     # the unit_death briefing (which names the /v1/memory/why

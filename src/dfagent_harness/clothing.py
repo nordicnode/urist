@@ -1,0 +1,472 @@
+"""Clothing chain state (docs/CLOTHING.md).
+
+Pure functions over one observation collect: per-dwarf coverage
+from the units.lua worn-clothing read, cloth/thread/leather/dye
+and garment counts from the stocks.lua headlines, the §7 floor
+and per-slot need, and the chain bottleneck in one line.
+
+Nothing here touches the game or the network. Every input is
+defensive: a missing section reads as unknown (``available`` is
+False), a malformed value reads as absent, never as zero — a
+failed collect must not make the planner build a second loom or
+queue a garment against stock it cannot see.
+
+Live grounding (2026-12-04, region2 clean base, scratch):
+``it.wear`` reads 0 on every embark garment; inventory mode 2 is
+Worn; ARMOR subtype splits by ``armorlevel`` (breastplate 3,
+mail shirt 2, leather armor 1, the nine soft items 0); the fort
+holds cloth 5, thread 275 (163 cave spider silk + 107 giant
+cave spider silk + 5 pig tail), garments ARMOR 14 / PANTS 7 /
+SHOES 28 / GLOVES 14 / HELM 7.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+__all__ = [
+    "SLOT_BY_TYPE",
+    "WEAR_TATTERED",
+    "THREAD_RESERVE",
+    "CLOTH_RESERVE",
+    "citizen_coverage",
+    "compute_clothing",
+    "clothing_snapshot_lines",
+]
+
+#: Worn-item type -> coverage slot (CLOTHING.md §5.1/§8.1).
+#: Headwear and handwear are warmth/protection, not coverage,
+#: but they ride the same read so the snapshot can count them.
+SLOT_BY_TYPE: dict[str, str] = {
+    "ARMOR": "upper",
+    "PANTS": "lower",
+    "SHOES": "footwear",
+    "GLOVES": "hand",
+    "HELM": "head",
+}
+
+#: Wear level at which a garment is tattered (X). Wear reads
+#: 0 new, 1 x, 2 X, 3 XX (CLOTHING.md §5.2).
+WEAR_TATTERED = 2
+
+#: Healthcare reserves (CLOTHING.md §13): thread held back from
+#: weaving for sutures, cloth held back from the clothier for
+#: bandages. Starting values, to be tuned live from hospital use.
+THREAD_RESERVE = 10
+CLOTH_RESERVE = 5
+
+#: Clothing-workshop subtypes (df.workshop_type names) the chain
+#: status reports on.
+CHAIN_WORKSHOPS = (
+    "Loom",
+    "Clothiers",
+    "Tanners",
+    "Dyers",
+    "Leatherworks",
+    "Farmers",
+    "Quern",
+    "Millstone",
+)
+
+#: Coverage slots the floor covers (CLOTHING.md §7.1). Handwear
+#: and headwear have a floor of 1 per citizen with no spare, and
+#: only after the three coverings are met — the planner does not
+#: queue them, so they are counted, not floored, here.
+FLOOR_SLOTS = ("upper", "lower", "footwear")
+
+
+def _int(value: Any) -> int | None:
+    """An int that is not a bool, else None (never a silent 0)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _as_list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _is_baby(citizen: dict[str, Any]) -> bool:
+    """Babies wear nothing and that is correct (CLOTHING.md §5.1).
+
+    Children claim and wear clothing like adults, so only babies
+    are excluded — by profession, which units.lua already emits.
+    """
+    prof = citizen.get("profession")
+    return isinstance(prof, str) and "Baby" in prof
+
+
+def citizen_coverage(citizen: Any) -> dict[str, Any] | None:
+    """Coverage for one citizen, from their worn-clothing read.
+
+    Returns None for a malformed record (never a guessed dwarf)
+    — and for a citizen with NO clothing key at all. A missing
+    key is unknown, not naked: units.lua has emitted the key
+    since R2-19, but older collects and fixtures predate it, and
+    reading them as naked would fire naked/barefoot attention
+    and garment jobs on forts whose coverage was never read
+    (a 1-citizen ghost fixture did exactly that). A present but
+    empty list IS naked: the read ran and found nothing worn.
+    ``tattered`` names each worn item at X or XX wear with its
+    wear level. Armor (ARMOR level 1+) counts as upper-body
+    cover — it prevents the unhappy thoughts (CLOTHING.md §5.1)
+    — but it is not a garment the clothier makes, so the
+    garments-on-hand arithmetic keeps it separate.
+    """
+    if not isinstance(citizen, dict):
+        return None
+    cid = _int(citizen.get("id"))
+    name = citizen.get("name")
+    if cid is None or not isinstance(name, str) or not name:
+        return None
+    if "clothing" not in citizen:
+        return None
+    worn = _as_list(citizen.get("clothing"))
+    slots: dict[str, bool] = {s: False for s in SLOT_BY_TYPE.values()}
+    worn_items: dict[str, int] = {s: 0 for s in SLOT_BY_TYPE.values()}
+    tattered: list[dict[str, Any]] = []
+    max_wear = 0
+    for entry in worn:
+        if not isinstance(entry, dict):
+            continue
+        slot = SLOT_BY_TYPE.get(entry.get("type"))
+        if slot is None:
+            continue
+        wear = _int(entry.get("wear"))
+        if wear is None:
+            wear = 0
+        slots[slot] = True
+        worn_items[slot] += 1
+        if wear > max_wear:
+            max_wear = wear
+        if wear >= WEAR_TATTERED:
+            tattered.append({
+                "type": entry.get("type"),
+                "subtype": _int(entry.get("subtype")),
+                "wear": wear,
+            })
+    upper = slots["upper"]
+    lower = slots["lower"]
+    footwear = slots["footwear"]
+    return {
+        "id": cid,
+        "name": name,
+        "upper": upper,
+        "lower": lower,
+        "footwear": footwear,
+        "hand": slots["hand"],
+        "head": slots["head"],
+        "worn_items": worn_items,
+        "tattered": tattered,
+        "max_wear": max_wear,
+        "barefoot": not footwear,
+        "uncovered": not upper or not lower,
+        "naked": not upper and not lower and not footwear,
+        "covered": upper and lower and footwear
+                   and not tattered,
+    }
+
+
+def _items_by_type(state: dict[str, Any]) -> dict[str, int]:
+    items = _as_dict(state.get("items"))
+    out: dict[str, int] = {}
+    for entry in _as_list(items.get("by_type")):
+        if not isinstance(entry, dict):
+            continue
+        units = _int(entry.get("units"))
+        if isinstance(entry.get("type"), str) and units is not None:
+            out[entry["type"]] = units
+    return out
+
+
+def _workshops_present(state: dict[str, Any]) -> dict[str, int]:
+    buildings = _as_dict(state.get("buildings"))
+    present: dict[str, int] = {s: 0 for s in CHAIN_WORKSHOPS}
+    for entry in _as_list(buildings.get("list")):
+        if not isinstance(entry, dict):
+            continue
+        subtype = entry.get("subtype")
+        if isinstance(subtype, str) and subtype in present:
+            present[subtype] += 1
+    return present
+
+
+def compute_clothing(state: Any) -> dict[str, Any]:
+    """The clothing summary for one collect.
+
+    ``available`` is False when the stocks or units section is
+    missing — the caller renders "unavailable", never zeros.
+    Garments on hand are IN_PLAY totals minus worn items (the
+    stocks.lua garment counts include what dwarves are wearing);
+    a fort with 20 shirts in the stockpile and 5 naked dwarves
+    is a distribution problem, and this arithmetic is what says
+    which (CLOTHING.md §5.4).
+    """
+    if not isinstance(state, dict):
+        return {"available": False}
+    stocks = state.get("stocks")
+    units = state.get("units")
+    if not isinstance(stocks, dict) or not isinstance(units, dict):
+        return {"available": False}
+    # A present-but-malformed headline (a bool where a count
+    # belongs — JSON bools are ints in Python) reads as
+    # unknown, never as zero: a false 0 would fire the
+    # empty-cloth-stock attention item on a fort that has
+    # cloth. An absent headline falls back to the by_material
+    # table (old collects carry CLOTH/THREAD rows there even
+    # without the headlines), then to items by_type; a count
+    # with no source at all is unknown (0, known False), never
+    # a claimed zero — the empty-stock rule and the bottleneck
+    # line both refuse to assert on it.
+    for _key in ("cloth_units", "thread_units",
+                 "leather_units", "dye_units"):
+        _v = stocks.get(_key)
+        if _v is not None and _int(_v) is None:
+            return {"available": False}
+    by_type = _items_by_type(state)
+    by_type_present = (
+        isinstance(state.get("items"), dict)
+        and isinstance(state["items"].get("by_type"), list))
+
+    def _stock_total(headline: str, mat_type: str
+                     ) -> tuple[int, bool]:
+        value = _int(stocks.get(headline))
+        if value is not None:
+            return value, True
+        # Fallback: a by_material (or by_type) table that never
+        # mentions this material cannot prove a zero — it may be
+        # a stub or a pre-clothing collect, so absence reads as
+        # unknown, never as a claimed empty stock. A row of this
+        # type proves the table covers it, and the sum is real.
+        by_mat = stocks.get("by_material")
+        if isinstance(by_mat, list):
+            total = 0
+            seen = False
+            for entry in by_mat:
+                if isinstance(entry, dict) \
+                        and entry.get("type") == mat_type:
+                    units = _int(entry.get("units"))
+                    if units is not None:
+                        total += units
+                        seen = True
+            if seen:
+                return total, True
+        if by_type_present and mat_type in by_type:
+            return by_type[mat_type], True
+        return 0, False
+
+    cloth, cloth_known = _stock_total("cloth_units", "CLOTH")
+    thread, thread_known = _stock_total("thread_units", "THREAD")
+    leather, leather_known = _stock_total("leather_units",
+                                         "SKIN_TANNED")
+    dye, dye_known = _stock_total("dye_units", "POWDER_MISC")
+    # Thread by material, top 2 (CLOTHING.md §14.1): the snapshot
+    # names the top 2, the route carries the rest.
+    thread_top: list[dict[str, Any]] = []
+    for entry in _as_list(stocks.get("by_material")):
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("type") != "THREAD":
+            continue
+        entry_units = _int(entry.get("units"))
+        if isinstance(entry.get("material"), str) \
+                and entry_units is not None:
+            thread_top.append({"material": entry["material"],
+                               "units": entry_units})
+    thread_top.sort(key=lambda e: e["units"], reverse=True)
+    thread_top = thread_top[:2]
+    # Garment totals by slot. stocks.lua emits the split
+    # garments table; an older collect falls back to by_type,
+    # which cannot split ARMOR into clothes vs armor — the
+    # fallback counts all ARMOR as upper clothes (documented
+    # overcount, old collects only).
+    garments = _as_dict(stocks.get("garments"))
+    totals = {
+        "upper": _int(garments.get("upper_clothes")),
+        "lower": _int(garments.get("lower")),
+        "footwear": _int(garments.get("footwear")),
+        "hand": _int(garments.get("hand")),
+        "head": _int(garments.get("head")),
+    }
+    if totals["upper"] is None:
+        totals["upper"] = by_type.get("ARMOR", 0)
+    if totals["lower"] is None:
+        totals["lower"] = by_type.get("PANTS", 0)
+    if totals["footwear"] is None:
+        totals["footwear"] = by_type.get("SHOES", 0)
+    if totals["hand"] is None:
+        totals["hand"] = by_type.get("GLOVES", 0)
+    if totals["head"] is None:
+        totals["head"] = by_type.get("HELM", 0)
+    upper_armor = _int(garments.get("upper_armor"))
+    if upper_armor is None:
+        upper_armor = 0
+    coverage: list[dict[str, Any]] = []
+    for citizen in _as_list(units.get("citizens")):
+        if not isinstance(citizen, dict) or _is_baby(citizen):
+            continue
+        row = citizen_coverage(citizen)
+        if row is not None:
+            coverage.append(row)
+    population = len(coverage)
+    worn_items = {s: 0 for s in SLOT_BY_TYPE.values()}
+    for row in coverage:
+        for slot, count in row["worn_items"].items():
+            worn_items[slot] += count
+    on_hand = {slot: max(0, (totals[slot] or 0) - worn_items[slot])
+               for slot in SLOT_BY_TYPE.values()}
+    covered_count = sum(1 for r in coverage if r["covered"])
+    slot_covered = {slot: sum(1 for r in coverage if r[slot])
+                    for slot in FLOOR_SLOTS}
+    # Floor (CLOTHING.md §7.1): 1 per citizen per slot, plus 1
+    # spare per 5 citizens. A spare is a whole garment, so the
+    # spare count is floor division.
+    spare = population // 5
+    floor = {slot: population + spare for slot in FLOOR_SLOTS}
+    # Replacement need: one garment per worn item at X or XX,
+    # by slot. Shortfall: the floor minus garments on hand and
+    # garments in use (covered dwarves). Need is the sum — the
+    # fort makes what is missing plus what is falling apart.
+    replacement: dict[str, int] = {s: 0 for s in FLOOR_SLOTS}
+    for row in coverage:
+        for item in row["tattered"]:
+            slot = SLOT_BY_TYPE.get(item.get("type"))
+            if slot in replacement:
+                replacement[slot] += 1
+    need = {}
+    for slot in FLOOR_SLOTS:
+        shortfall = max(0, floor[slot] - on_hand[slot]
+                        - slot_covered[slot])
+        need[slot] = shortfall + replacement[slot]
+    workshops = _workshops_present(state)
+    # Chain bottleneck, in one line (CLOTHING.md §8.3): the
+    # first stuck step names the fix. An unread stock is never
+    # a claimed empty chain.
+    if not cloth_known or not thread_known:
+        bottleneck = "cloth/thread stock unknown (no cloth read)"
+    elif cloth == 0 and thread == 0:
+        bottleneck = "no cloth, no thread — nothing to make clothes from"
+    elif workshops["Loom"] == 0 and thread > 0:
+        bottleneck = (f"{thread} thread un-woven, {cloth} cloth, "
+                      f"no loom")
+    elif workshops["Clothiers"] == 0 and cloth > 0:
+        bottleneck = f"{cloth} cloth, no clothier"
+    elif cloth == 0 and thread > 0:
+        bottleneck = f"{thread} thread, 0 cloth — weave first"
+    else:
+        bottleneck = "chain clear"
+    barefoot = [r["name"] for r in coverage if r["barefoot"]]
+    uncovered = [r["name"] for r in coverage if r["uncovered"]]
+    naked = [r["name"] for r in coverage if r["naked"]]
+    tattered = [{"name": r["name"], "item": t["type"],
+                 "wear": t["wear"]}
+                for r in coverage for t in r["tattered"]]
+    return {
+        "available": True,
+        "cloth": cloth,
+        "thread": thread,
+        "cloth_known": cloth_known,
+        "thread_known": thread_known,
+        "thread_top": thread_top,
+        "leather": leather,
+        "dye": dye,
+        "leather_known": leather_known,
+        "dye_known": dye_known,
+        "citizens": population,
+        "covered": covered_count,
+        "barefoot": barefoot,
+        "uncovered": uncovered,
+        "naked": naked,
+        "tattered": tattered,
+        "coverage": coverage,
+        "on_hand": on_hand,
+        "upper_armor": upper_armor,
+        "floor": floor,
+        "replacement": replacement,
+        "need": need,
+        "workshops": workshops,
+        "bottleneck": bottleneck,
+        "thread_reserve": THREAD_RESERVE,
+        "cloth_reserve": CLOTH_RESERVE,
+        # What the chain can make right now without touching
+        # the healthcare reserves (CLOTHING.md §13).
+        "weaveable": max(0, thread - THREAD_RESERVE),
+        "makeable": max(0, cloth - CLOTH_RESERVE),
+    }
+
+
+def clothing_snapshot_lines(summary: dict[str, Any]) -> list[str]:
+    """The snapshot's Clothing section (CLOTHING.md §14.1).
+
+    Four lines at full render, capped by construction: at most
+    3 named exceptions, thread by material top 2, garments by
+    slot as counts. The per-dwarf table lives behind
+    GET /v1/clothing, never here.
+    """
+    if not summary.get("available"):
+        return ["Clothing: unavailable (stocks or units failed "
+                "to collect)."]
+    cloth = (summary["cloth"] if summary.get("cloth_known", True)
+             else "?")
+    thread = (summary["thread"]
+              if summary.get("thread_known", True) else "?")
+    thread_txt = f"thread {thread}"
+    top = summary.get("thread_top") or []
+    if top:
+        def _mat_label(token: str) -> str:
+            # CREATURE:SPIDER_CAVE:SILK -> "spider cave";
+            # PLANT:GRASS_TAIL_PIG:THREAD -> "grass tail pig".
+            parts = token.split(":")
+            if len(parts) >= 2:
+                return parts[1].lower().replace("_", " ")
+            return token.lower()
+        thread_txt += " (" + ", ".join(
+            f"{_mat_label(e['material'])} {e['units']}"
+            for e in top) + ")"
+    leather = (summary["leather"]
+               if summary.get("leather_known", True) else "?")
+    dye = (summary["dye"] if summary.get("dye_known", True)
+           else "?")
+    lines = [f"Clothing: cloth {cloth}, {thread_txt}, "
+             f"leather {leather}, dye {dye}."]
+    citizens = summary["citizens"]
+    covered = summary["covered"]
+    exceptions: list[str] = []
+    for name in summary["naked"][:3]:
+        exceptions.append(f"{name} naked")
+    for name in summary["barefoot"][:3]:
+        if name not in summary["naked"]:
+            exceptions.append(f"{name} barefoot")
+    for entry in summary["tattered"][:3]:
+        exceptions.append(
+            f"{entry['name']} tattered {entry['item']} "
+            f"({'X' if entry['wear'] == 2 else 'XX'})")
+    cover_txt = (f"Cover: {citizens} citizens, {covered} covered")
+    if exceptions:
+        cover_txt += ", " + ", ".join(exceptions[:3])
+        if len(summary["naked"]) + len(summary["barefoot"]) \
+                + len(summary["tattered"]) > 3:
+            cover_txt += " (+more)"
+    cover_txt += "."
+    lines.append(f"  {cover_txt}")
+    need = summary["need"]
+    need_parts = []
+    if need["footwear"]:
+        need_parts.append(f"{need['footwear']} shoes")
+    if need["upper"]:
+        need_parts.append(f"{need['upper']} upper")
+    if need["lower"]:
+        need_parts.append(f"{need['lower']} lower")
+    need_txt = ("Need: " + ", ".join(need_parts)
+                if need_parts else "Need: none")
+    lines.append(f"  {need_txt}. Chain: {summary['bottleneck']}.")
+    shops = summary["workshops"]
+    lines.append("  Shops: " + ", ".join(
+        f"{label} {shops[key]}" for key, label in
+        (("Loom", "loom"), ("Clothiers", "clothier"),
+         ("Tanners", "tanner"), ("Dyers", "dyer"))) + ".")
+    return lines

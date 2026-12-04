@@ -189,6 +189,32 @@ local ok, err = pcall(function()
         }
       end
       local mood = u.mood
+      -- R2-19 clothing (docs/CLOTHING.md §8.1): the worn
+      -- clothing read — every inventory entry in Worn mode
+      -- (df.unit_inventory_item.T_mode.Worn, live value 2,
+      -- probed 2026-12-04), with its item type, subtype, and
+      -- wear level (it.wear: 0 new, 1 x, 2 X, 3 XX — all
+      -- embark clothes on the clean base read 0). Carried
+      -- (Hauled/Weapon) items are not clothing worn, so they
+      -- are excluded. The Python side maps type -> slot
+      -- (ARMOR upper, PANTS lower, SHOES footwear, GLOVES
+      -- hand, HELM head) and derives barefoot / uncovered /
+      -- naked / tattered from this list; babies wear nothing
+      -- and are excluded there by profession, not here.
+      local clothing = dfh_arr()
+      local worn_mode = dfh_try(function()
+        return df.unit_inventory_item.T_mode.Worn
+      end, 2)
+      for _, inv in ipairs(u.inventory) do
+        if inv.mode == worn_mode then
+          local it = inv.item
+          clothing[#clothing+1] = {
+            type = tostring(df.item_type[it:getType()]),
+            subtype = it:getSubtype(),
+            wear = dfh_try(function() return it.wear end, 0),
+          }
+        end
+      end
       citizens[#citizens+1] = {
         id = u.id,
         name = dfhack.TranslateName(dfhack.units.getVisibleName(u)),
@@ -218,6 +244,7 @@ local ok, err = pcall(function()
         wounds = wounds,
         wound_count = #wounds,
         goal = goal,
+        clothing = clothing,
       }
     end
     -- Neither ghost, citizen, nor hostile: wildlife, visitor,

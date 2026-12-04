@@ -508,6 +508,25 @@ that could unblock it.
   `make_bed` (max 3) if wood ≥1 and no CustomReaction is queued.
 - **Barrels:** queued at the carpenter when drink is critical and
   barrels are 0 (see drink rule).
+- **Clothing (4c, R2-19, verified live 2026-12-04 on the scratch
+  fort):** build the loom (thread ≥1, no Loom), build the
+  clothier (cloth ≥1, no Clothiers), weave at the loom
+  (weaveable = thread − reserve 10, no WeaveCloth queued),
+  make shoes/shirt/trousers at the clothier (makeable = cloth −
+  reserve 5, need ≥1, footwear first), with WEAVER /
+  CLOTHESMAKER labor wants when a workshop stands and stock ≥1.
+  One build per tick across all build rules (a fresh P4 build
+  otherwise starves a deferred P5 dig forever on the domain
+  tiebreak). The floor is population + population//5 per slot;
+  need = shortfall + X/XX replacements; on-hand = IN_PLAY
+  totals minus worn. Live: make-shoes / make-shirt /
+  make-trousers decisions executed ok, and the loop built the
+  loom and clothier itself. Caveat: the thread count includes
+  unreachable cavern thread, so the weave rule queues jobs the
+  game cancels with "Needs 1 unused thread" once reachable
+  thread is spent — reachability-aware counting does not exist
+  yet. No planner rules exist for quern/millstone/mechanisms,
+  dyeing, milling, processing, shearing, or tanning.
 
 ### Expansion
 - **Dig:** stone 0 → dig the daemon-derived dig site: the
@@ -569,7 +588,7 @@ partial state.
 | Fishing / hunting | Not implemented. Gathering covers the same need (raw plants) with a verified path. |
 | Bookkeeper / broker appointment | Not implemented. Manager first (it gates all manager orders); the other two use the same `n`-screen path and are a small follow-up. |
 | Manager orders | The planner never creates them (only `run_task`/TASK_DEFS does). Manager-order-worked verification is still open. |
-| Clothing | Not implemented. No loom/clothier chain yet; no dwarf has died of exposure. |
+| Clothing | Implemented (R2-19, rule 4c — see Production above): loom/clothier builds, weave, make shoes/shirt/trousers, WEAVER/CLOTHESMAKER labor wants. Dyeing, milling, processing, shearing, tanning, and quern/millstone/mechanisms have no planner rules yet. |
 | Burrows / civilian alerts | Implemented (R2-15, verified live 2026-12-04): `create_burrow` (direct struct construction) + `set_civilian_alert` (raise/lower); no suspend state in 0.47.05 — assignment / alert is the switch. No planner rule emits shelter steps yet; the model calls the actions directly. |
 
 ## Verified live on Athelunol (2026-11-25/26)

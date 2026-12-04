@@ -31,7 +31,8 @@ and owns the live proof on S2.
   QUERN/MILLSTONE, not raw stone/wood); JOB_SPECS + weave_cloth,
   make_shoes/shirt/trousers/gloves/helm, construct_quern,
   construct_millstone, construct_mechanisms (LIVE job-type ids
-  — the runtime-enums fixture is +1 vs live); build_workshop
+  — the runtime-enums fixture agrees since its 2026-12-04
+  re-derivation; it used to be +1 vs live); build_workshop
   skips the mat-NONE fail-fast for quern/millstone (their mat
   reads −1 until the furniture item is installed).
 - `src/dfagent_harness/materials.py` — WORKSHOP_MATERIALS +

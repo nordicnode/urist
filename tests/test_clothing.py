@@ -615,8 +615,8 @@ class TestPlannerClothing(unittest.TestCase):
 class TestMillingFurniture(unittest.TestCase):
     """ConstructQuern / ConstructMillstone / ConstructMechanisms
     (R2-19): live job-type ids from df.job_type on the scratch
-    fort 2026-12-04 (the runtime-enums fixture says 204/205/142;
-    it is +1 vs live). The quern job was claimed by the
+    fort 2026-12-04 (the runtime-enums fixture now agrees since
+    its 2026-12-04 re-derivation: 203/204/141). The quern job was claimed by the
     carpenter and produced 1 QUERN item in ~160 s."""
 
     def test_job_specs(self):

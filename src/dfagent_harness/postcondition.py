@@ -138,8 +138,9 @@ _JOB_SPECS: dict[str, tuple[int, str | None]] = {
     # EngraveSlab 213 (LIVE values, probed 2026-12-01; the
     # fixture said 209/210 and that drift queued BringCrutch
     # jobs instead of slabs). LP-26: a stone craft is
-    # the plain job MakeCrafts, fixture 83. The numbers are
-    # fixture-derived and drift (PrepareMeal fixture 114 vs
+    # the plain job MakeCrafts, fixture 83 == live 83. The
+    # numbers were fixture-derived and drifted before the
+    # 2026-12-04 re-derivation (PrepareMeal fixture 114 vs
     # live 115; PullLever fixture 147 vs live 149), so
     # _check_queue_job matches plain jobs by NAME (below), not
     # by these numbers — the numbers only gate the unknown-job
@@ -152,11 +153,12 @@ _JOB_SPECS: dict[str, tuple[int, str | None]] = {
 #: Job-type name for a plain (non-reaction) job, by numeric job_type.
 #: Used to name the expected manager order — and by
 #: :func:`_check_queue_job`, which matches plain jobs by this NAME
-#: (not by these numbers) because the numbers drift from live
+#: (not by these numbers): the numbers used to drift from live
 #: (PrepareMeal fixture 114 vs live 115; PullLever fixture 147
-#: vs live 149).
-#: (the jobs list carries the live name; the numeric id is
-#: fixture-derived and drifts — the 114/115 and 147/149 gaps).
+#: vs live 149) before the fixture's 2026-12-04 re-derivation,
+#: and matching by name is the guard if they ever drift again.
+#: (the jobs list carries the live name; the numeric id was
+#: fixture-derived and drifted — the 114/115 and 147/149 gaps).
 _PLAIN_JOB_TYPE_NAMES: dict[int, str] = {
     115: "PrepareMeal",
     212: "ConstructSlab",
@@ -1903,9 +1905,10 @@ def _check_queue_job(kwargs: dict[str, Any],
     job_type, reaction = spec
     if reaction is None:
         # Plain job (cook, slab, craft): match by NAME, not by
-        # the fixture-derived number — the number drifts
+        # the fixture-derived number — the number used to drift
         # (PrepareMeal fixture 114 vs live 115; PullLever
-        # fixture 147 vs live 149), while jobs.lua emits the
+        # fixture 147 vs live 149 before the 2026-12-04
+        # re-derivation), while jobs.lua emits the
         # live name. A queue that landed under the wrong number
         # (a drifted MakeCrafts index queuing MintCoins, say)
         # FAILS here instead of passing on a number match — the

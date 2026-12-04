@@ -483,6 +483,94 @@ class TestAssemble(unittest.TestCase):
         self.assertIn("ConstructBuilding", text)
 
 
+class TestSurveyAge(unittest.TestCase):
+    """Gap R3-P2-4: the survey section carries its age in game
+    time, computed at assemble time against the snapshot's
+    current tick — never stored at survey time, never made up."""
+
+    def _area(self):
+        return {"id": "area_0001", "name": "Surface",
+                "kind": "surface", "blocks": 586,
+                "bbox": {"x0": 0, "y0": 0, "z0": 175,
+                         "x1": 191, "y1": 191, "z1": 175}}
+
+    def _survey(self, **over):
+        s = {"summary": ["Nearest water: none found on the map."],
+             "derived_at_tick": 72000}
+        s.update(over)
+        return s
+
+    def _areas_text(self, survey):
+        # _state() carries year_tick 72000: the snapshot's
+        # current tick. No store: diffing would collapse a
+        # repeat section to "unchanged" and hide the line.
+        snap = assemble(_state(), detector=_Detector(),
+                        areas=[self._area()], survey=survey)
+        return snap["sections"]["areas"]
+
+    def test_survey_derived_now_renders_age_zero(self):
+        text = self._areas_text(self._survey())
+        self.assertIn("Survey (surveyed 0 ticks ago):", text)
+
+    def test_survey_derived_earlier_renders_age(self):
+        text = self._areas_text(
+            self._survey(derived_at_tick=71000))
+        self.assertIn("Survey (surveyed 1000 ticks ago):", text)
+
+    def test_survey_without_derived_tick_renders_no_age_claim(self):
+        survey = self._survey()
+        del survey["derived_at_tick"]
+        text = self._areas_text(survey)
+        self.assertIn("Survey: Nearest water", text)
+        self.assertNotIn("ticks ago", text)
+
+    def test_survey_from_the_future_renders_no_age_claim(self):
+        # A survey derived after the current tick (stale clock
+        # after a reload to an older save) is not a negative age.
+        text = self._areas_text(
+            self._survey(derived_at_tick=73000))
+        self.assertIn("Survey: Nearest water", text)
+        self.assertNotIn("ticks ago", text)
+
+    def test_malformed_derived_tick_renders_no_age_claim(self):
+        for bad in ("72000", 72000.5, True, None, {"tick": 72000}):
+            text = self._areas_text(
+                self._survey(derived_at_tick=bad))
+            self.assertIn("Survey: Nearest water", text)
+            self.assertNotIn("ticks ago", text)
+
+    def test_survey_older_than_a_season_is_marked_stale(self):
+        # The codebase's own staleness bar (survey.SEASON_TICKS,
+        # the same bar get_survey uses): age > SEASON_TICKS.
+        text = self._areas_text(
+            self._survey(derived_at_tick=72000 - 33601))
+        self.assertIn("Survey (surveyed 33601 ticks ago, stale):",
+                      text)
+        # Exactly one season old is not stale yet (strict >).
+        text = self._areas_text(
+            self._survey(derived_at_tick=72000 - 33600))
+        self.assertIn("Survey (surveyed 33600 ticks ago):", text)
+        self.assertNotIn("stale", text)
+
+    def test_missing_survey_renders_missing_state(self):
+        text = self._areas_text(None)
+        self.assertIn("Survey: not surveyed yet.", text)
+        self.assertNotIn("ticks ago", text)
+
+    def test_malformed_survey_renders_missing_state(self):
+        text = self._areas_text("not-a-dict")
+        self.assertIn("Survey: not surveyed yet.", text)
+
+    def test_compact_form_carries_age(self):
+        out = assembler._areas_compact(
+            [self._area()],
+            self._survey(derived_at_tick=71000), tick=72000)
+        self.assertIn("Survey (surveyed 1000 ticks ago):", out)
+        out = assembler._areas_compact([self._area()], None,
+                                       tick=72000)
+        self.assertIn("Survey: not surveyed yet.", out)
+
+
 class TestAccountant(unittest.TestCase):
     def test_count_is_conservative(self):
         # The accountant over-counts vs the 4-char wire estimate.

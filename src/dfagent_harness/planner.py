@@ -126,6 +126,17 @@ HERBALIST_WANT_BACKLOG = 4
 #: must use this tuple, not a bare "Dwarven Child" check.
 _NONWORKING_PROFESSIONS = ("Dwarven Child", "Dwarven Baby")
 
+#: The forge construction labors (METALWORKING.md §6.2, wiki
+#: Metalsmith's forge infobox): a forge's ConstructBuilding job
+#: is claimed only by a dwarf holding one of these — MASON does
+#: not claim it (live 2026-12-04: sat unclaimed 15+ min with
+#: MASON only, claimed 20 s after FORGE_WEAPON was enabled).
+#: FORGE_WEAPON is the labor the planner enables first: it is
+#: the one proven live to unstick the job.
+_FORGE_LABORS = ("FORGE_WEAPON", "FORGE_ARMOR", "FORGE_FURNITURE",
+                 "METAL_CRAFT")
+_FORGE_ENABLE_LABOR = "FORGE_WEAPON"
+
 #: The insane moods (LP-21): df.mood_type 5 Melancholy, 6 Raving,
 #: 7 Berserk. The collect (units.lua, units_lite.lua) labels the
 #: citizen record with both the int and the name, so the planner
@@ -3536,10 +3547,18 @@ def decide(state: dict[str, Any],
     # 3. One chain at a time at bootstrap: wood furnace, then
     #    smelter, then forge — one build per tick (the
     #    _build_pending gate below enforces it across the whole
-    #    production section). The forge waits: FORGE_ANVIL_STEP
-    #    is UNPROVEN (forge #16 placed stage 0, construction
-    #    never finished on the degraded scratch fort), so no
-    #    forge build fires here.
+    #    production section). The forge fires only behind a
+    #    forge-labor precondition (FORGE_ANVIL_STEP is PROVEN
+    #    live 2026-12-04, forge #8 stage 3): the build fires
+    #    only when a dwarf holds a forge labor (FORGE_WEAPON /
+    #    FORGE_ARMOR / FORGE_FURNITURE / METAL_CRAFT); with
+    #    none held, the planner enables FORGE_WEAPON first via
+    #    labor_toggle and the build waits a tick; if no dwarf
+    #    can take the labor, the build is held with a logged
+    #    reason, never queued doomed. FORGE_WEAPON is the
+    #    enabled labor because it is the proven one (the
+    #    ConstructBuilding job was claimed 20 s after it was
+    #    enabled on Rakust).
     # 4. Alloy choice is owed to the model (attention
     #    alloy_choice): the planner never picks an alloy by
     #    default and never queues an ALLOY smelt without a named
@@ -3650,6 +3669,103 @@ def decide(state: dict[str, Any],
                         "build_workshop",
                         {"kind": "smelter", "pos": list(_site)},
                         goal_key="production:smelter"))
+            # Rule 3 (forge, behind the forge-labor
+            # precondition): the forge is the metal chain's
+            # third step — wood furnace and smelter stand, a
+            # stone boulder and an anvil are on hand, and a
+            # free site exists. The build fires ONLY when a
+            # dwarf already holds a forge labor: the
+            # ConstructBuilding job sits unclaimed without one
+            # (live 2026-12-04, 15+ min with MASON only). With
+            # no holder, the planner enables FORGE_WEAPON
+            # first (the proven labor) on the best candidate
+            # — same stress-aware ranking as rules 1b/1c, one
+            # toggle per tick — and the build waits for the
+            # next tick, when the labor reads back held. If
+            # the toggle fails, the labor still reads unheld,
+            # so the build still does not fire. If no dwarf
+            # can take the labor at all (no labors list, all
+            # children, or all breaking), the build is held
+            # with a logged reason — fail loud, never queue a
+            # doomed build.
+            _forge = _workshop_or_furnace(s, "MetalsmithsForge")
+            _anvil = _ind_stocks.get("anvil_units")
+            if (has_b and has_s and has_u and not any(
+                    d.action == "build_workshop" for d in decisions)
+                    and _woodfurnace is not None
+                    and _smelter is not None and _forge is None
+                    and (s["stone"] or 0) >= 1
+                    and isinstance(_anvil, int) and _anvil >= 1):
+                _site = _first_free_site(workshop_sites, decisions)
+                if _site is not None:
+                    _forge_holders = [
+                        c for c in s["citizen_list"]
+                        if isinstance(c, dict)
+                        and isinstance(c.get("labors"), list)
+                        and any(_lab in c["labors"]
+                                for _lab in _FORGE_LABORS)]
+                    if _forge_holders:
+                        decisions.append(Decision(
+                            4, "production", "build a forge",
+                            f"wood furnace and smelter stand, "
+                            f"{_anvil} anvil(s) and stone on hand, "
+                            f"and {len(_forge_holders)} citizen(s) "
+                            f"hold a forge labor — the forge is "
+                            f"the metal chain's third step",
+                            "build_workshop",
+                            {"kind": "forge", "pos": list(_site)},
+                            goal_key="production:forge"))
+                    else:
+                        _forge_cands = [
+                            c for c in s["citizen_list"]
+                            if isinstance(c, dict)
+                            and isinstance(c.get("id"), int)
+                            and not isinstance(c.get("id"), bool)
+                            and isinstance(c.get("labors"), list)
+                            and not any(_lab in c["labors"]
+                                        for _lab in _FORGE_LABORS)
+                            and c.get("profession") not in
+                            _NONWORKING_PROFESSIONS]
+                        if _forge_cands:
+                            from .stress import rank_candidates
+                            _forge_cands = rank_candidates(
+                                _forge_cands)
+                        if _forge_cands:
+                            _chosen = _forge_cands[0]
+                            _name = (_chosen.get("name")
+                                     or f"#{_chosen['id']}")
+                            decisions.append(Decision(
+                                2, "needs",
+                                f"enable {_FORGE_ENABLE_LABOR} "
+                                f"on {_name}",
+                                f"forge build is ready (furnace "
+                                f"and smelter stand, {_anvil} "
+                                f"anvil(s), stone on hand) but no "
+                                f"citizen holds a forge labor — "
+                                f"the build would sit unclaimed, "
+                                f"so {_name} takes "
+                                f"{_FORGE_ENABLE_LABOR} first",
+                                "labor_toggle",
+                                {"unit": _chosen["id"],
+                                 "labor": _FORGE_ENABLE_LABOR,
+                                 "on": True},
+                                goal_key="labor:"
+                                f"{_FORGE_ENABLE_LABOR}:"
+                                f"{_chosen['id']}"))
+                        else:
+                            _held = (
+                                "forge build is ready (furnace "
+                                "and smelter stand, anvil and "
+                                "stone on hand) but no citizen "
+                                "holds a forge labor and no dwarf "
+                                "can take one — the build is held, "
+                                "not queued doomed")
+                            decisions.append(Decision(
+                                4, "production",
+                                "forge build held: no dwarf can "
+                                "take a forge labor",
+                                _held, "log", {"message": _held},
+                                goal_key="production:forge:held"))
             # Rule 9: smelt — a MATERIAL-SPECIFIC SmeltOre manager
             # order for the most plentiful smeltable ore, one order
             # per tick, capped at fuel on hand (each boulder burns

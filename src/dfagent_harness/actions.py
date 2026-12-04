@@ -362,8 +362,7 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
 #: (the MATERIAL labors). The forge's ConstructBuilding job sat
 #: unclaimed 15+ min with MASON only and was claimed 20 s after
 #: FORGE_WEAPON was enabled, so a workshop's OWN construction
-#: labor (the forge's forge labor, the craftsdwarf's craft labor)
-#: DOES gate the build. The material-labor part of VG-55 stands;
+#: labor (the forge's forge labor) DOES gate the build. The material-labor part of VG-55 stands;
 #: the blanket "no labor gate" does not.
 CONSTRUCTION_LABOR_BY_ITEM_TYPE: dict[str, str] = {
     "BOULDER": "MASON",

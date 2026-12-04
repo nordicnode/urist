@@ -5876,5 +5876,144 @@ class DecideDeathDiagnosisTests(unittest.TestCase):
                          1)
 
 
+class DecideIdleHandsAndMeetingAreaTests(unittest.TestCase):
+    """Rules 1h/1i (idle-and-breaking-dwarf): mass idleness
+    assigns idle dwarves to waiting work; a breaking dwarf
+    with a deeply unmet Socialize need gets a meeting area."""
+
+    def _citizen(self, cid, idle=True, category=3, labors=(),
+                 needs=None):
+        c = {"id": cid, "name": f"Dwarf {cid}",
+             "profession": "Peasant", "idle": idle,
+             "pos": [90 + cid, 90, 175],
+             "stress": {"level": 0, "category": category},
+             "labors": list(labors),
+             "mood_name": "none"}
+        if needs is not None:
+            c["needs"] = needs
+        return c
+
+    def _state(self, citizens, jobs=(), buildings=()):
+        return {
+            "status": {"year_tick": 200000, "year": 334,
+                       "paused": True,
+                       "population": {"animals": 0}},
+            "stocks": {"drink_units": 100, "food_units": 100,
+                       "edible_raw_units": 100, "wood_units": 50,
+                       "stone_units": 10, "seeds_units": 10,
+                       "food_stacks": 10},
+            "units": {"citizens": citizens, "hostiles": []},
+            "buildings": {"list": list(buildings), "summary": [],
+                          "count": len(buildings)},
+            "jobs": {"list": list(jobs), "manager_orders": []},
+            "items": {"by_type": [], "picks": {}},
+        }
+
+    def _idle_citizens(self):
+        citizens = [self._citizen(i, idle=True)
+                    for i in range(6)]
+        citizens.append(self._citizen(100, idle=False))
+        return citizens
+
+    def test_idle_hands_toggles_herbalist(self):
+        state = self._state(
+            self._idle_citizens(),
+            jobs=[{"type": "GatherPlants", "id": i}
+                  for i in range(3)])
+        decisions = decide(state, sites=_sites())
+        toggles = [d for d in decisions
+                   if d.goal_key.startswith("idle:labor:")]
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].action, "labor_toggle")
+        self.assertEqual(toggles[0].kwargs["labor"], "HERBALIST")
+        self.assertEqual(toggles[0].kwargs["unit"], 0)
+        self.assertIn("6 of 7 adult dwarves are idle",
+                      toggles[0].reason)
+
+    def test_idle_hands_silent_without_mass_idleness(self):
+        citizens = [self._citizen(i, idle=True)
+                    for i in range(2)]
+        citizens += [self._citizen(100 + i, idle=False)
+                     for i in range(5)]
+        state = self._state(
+            citizens,
+            jobs=[{"type": "GatherPlants", "id": 1}])
+        decisions = decide(state, sites=_sites())
+        self.assertFalse([d for d in decisions
+                          if d.goal_key.startswith("idle:")])
+
+    def test_idle_hands_silent_when_no_waiting_work(self):
+        state = self._state(self._idle_citizens())
+        decisions = decide(state, sites=_sites())
+        self.assertFalse([d for d in decisions
+                          if d.goal_key.startswith("idle:")])
+
+    def test_meeting_area_for_breaking_dwarf(self):
+        needs = [{"need": "Socialize", "level": 1,
+                  "focus": -30000}]
+        breaking = self._citizen(5073, idle=True, category=0,
+                                 needs=needs)
+        citizens = [breaking] + \
+            [self._citizen(i, idle=False) for i in range(1, 7)]
+        state = self._state(citizens)
+        decisions = decide(state, sites=_sites())
+        zones = [d for d in decisions
+                 if d.goal_key == "needs:meeting-area"]
+        self.assertEqual(len(zones), 1)
+        self.assertEqual(zones[0].action, "create_zone")
+        self.assertEqual(zones[0].kwargs["zone_type"],
+                         "meeting_area")
+        self.assertEqual(zones[0].kwargs["pos"], [97, 96, 175])
+        self.assertIn("Dwarf 5073", zones[0].reason)
+
+    def test_meeting_area_silent_when_area_exists(self):
+        needs = [{"need": "Socialize", "level": 1,
+                  "focus": -30000}]
+        breaking = self._citizen(5073, idle=True, category=0,
+                                 needs=needs)
+        citizens = [breaking] + \
+            [self._citizen(i, idle=False) for i in range(1, 7)]
+        zone = {"id": 9, "type": "Civzone",
+                "zone_kind": "meeting_area",
+                "x1": 90, "y1": 90, "x2": 92, "y2": 92, "z": 175,
+                "center": [91, 91, 175], "construction_stage": 3,
+                "jobs": 0, "contained_items": 0}
+        state = self._state(citizens, buildings=[zone])
+        decisions = decide(state, sites=_sites())
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "needs:meeting-area"])
+
+    def test_zone_claim_excludes_workshop_site(self):
+        # A meeting-area zone claimed this tick is not offered
+        # to a later build rule: the slab mason's build (rule
+        # 4a, re-pinned through _first_free_site) takes a
+        # different site. The ghost name drives 4a; the breaking
+        # dwarf drives 1h; a MASON holder makes 4a's step the
+        # build itself (without one the step is the labor
+        # toggle, not a build). Both fire on one tick and their
+        # sites differ.
+        needs = [{"need": "Socialize", "level": 1,
+                  "focus": -30000}]
+        breaking = self._citizen(5073, idle=True, category=0,
+                                 needs=needs)
+        citizens = [breaking,
+                    self._citizen(1, idle=False,
+                                  labors=["MASON"])] + \
+            [self._citizen(i, idle=False) for i in range(2, 7)]
+        state = self._state(citizens)
+        decisions = decide(state, sites=_sites(),
+                           ghost_name="Litast")
+        zone = [d for d in decisions
+                if d.goal_key == "needs:meeting-area"]
+        self.assertEqual(len(zone), 1)
+        self.assertEqual(zone[0].kwargs["pos"], [97, 96, 175])
+        builds = [d for d in decisions
+                  if d.action == "build_workshop"]
+        self.assertTrue(builds, "no build fired to compare")
+        for b in builds:
+            self.assertNotEqual(b.kwargs["pos"],
+                                zone[0].kwargs["pos"])
+
+
 if __name__ == "__main__":
     unittest.main()

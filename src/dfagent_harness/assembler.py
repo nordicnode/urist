@@ -913,9 +913,17 @@ def _buildings(state: dict[str, Any]) -> tuple[str, str]:
     other_parts: list[str] = []
     for b in others[:MAX_OTHER_BUILDINGS]:
         bid = b.get("id")
-        label = (f"{b.get('type') or '?'} {format_id('bldg', bid)}"
+        btype = b.get("type") or "?"
+        # A Civzone names its kind when the collect carries it
+        # (buildings.lua zone_kind): the model must be able to
+        # tell a meeting area from a pen without guessing.
+        zone_kind = b.get("zone_kind")
+        if btype == "Civzone" and isinstance(zone_kind, str) \
+                and zone_kind:
+            btype = f"Civzone ({zone_kind})"
+        label = (f"{btype} {format_id('bldg', bid)}"
                  if isinstance(bid, int)
-                 else f"{b.get('type') or '?'}")
+                 else f"{btype}")
         # A locked door is marked (buildings.lua's forbidden
         # field): the model must be able to tell a locked door
         # from an open one when it plans a siege defence.

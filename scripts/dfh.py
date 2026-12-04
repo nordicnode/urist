@@ -10,7 +10,9 @@
 ``dfh start`` launches the daemon in the background (logs to
 ``<state-dir>/daemon.log``), writes a PID file, and waits for
 ``/v1/health`` to answer. ``dfh stop`` sends SIGTERM; the
-daemon shuts down gracefully (drain + flush journal first). The
+daemon shuts down gracefully (drain + flush journal first)
+and pauses the game before exiting, so a stopped daemon
+never leaves the fort running unsupervised. The
 daemon binds 127.0.0.1 only and requires the bearer token from
 ``<state-dir>/token`` (or ``DFH_AGENT_TOKEN``) unless
 ``--no-auth`` was given at start.

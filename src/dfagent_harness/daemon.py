@@ -1522,6 +1522,50 @@ class Daemon:
             self.server.shutdown()
             self.server.server_close()
         if self.client is not None:
+            # A stopped daemon must leave the fort PAUSED, not
+            # running (dfh-stop-pauses-game): the stall-retry
+            # track watched a scratch fort run free for ~2 min
+            # after a clean stop (tick 106289 -> 110544).
+            #
+            # Why here, and not a pause POST from `dfh stop`
+            # before SIGTERM: a pre-stop pause is racy — the
+            # planner loop is still alive, and the next (or an
+            # in-flight) tick's tail unpauses the game
+            # (_unpause_at_tick_end). And only this path covers
+            # the supervisor, which SIGTERMs the daemon directly
+            # and never goes through `dfh stop`. So the pause
+            # lands in the shutdown path, last, after the
+            # stop-time quicksave (which needs the game running
+            # to process the save) and after the HTTP server is
+            # closed (no action request can unpause after it).
+            #
+            # Two details that make it stick: (1) _loop_paused
+            # is set in memory FIRST, so an in-flight tick's
+            # tail sees it and skips its unpause
+            # (_unpause_at_tick_end returns early on it) — the
+            # same race that undoes the quicksave's own
+            # re-pause when the save is skipped (same-date
+            # backup already exists) or when a tick blocked on
+            # the lock during the save runs its tail after the
+            # re-pause. It is set on the attribute directly,
+            # NOT via set_loop_paused: that persists
+            # loop_paused to config.json, and the next start
+            # would resume loop-paused instead of playing.
+            # (2) Best-effort: a failed pause is journaled and
+            # shutdown continues — a dead game must never wedge
+            # the stop.
+            self._loop_paused = True
+            try:
+                with self.lock:
+                    set_paused(self.client, True)
+            except Exception as exc:  # noqa: BLE001 - shutdown continues
+                self.journal.log_event("daemon_error", f"shutdown pause failed: {exc}")
+            else:
+                self.journal.log_event(
+                    "daemon_paused",
+                    "game paused on shutdown — a stopped daemon "
+                    "never leaves the fort running unsupervised",
+                )
             try:
                 self.client.close()
             except Exception:  # noqa: BLE001 - shutdown is best-effort

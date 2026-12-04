@@ -7648,6 +7648,43 @@ class TestUnpauseAtTickEndVg46SpaceRetry(unittest.TestCase):
             self._close(daemon)
 
 
+class _StopPauseClient:
+    """Fake DFHack client with a pause flag, for the
+    stop-pauses-game tests: SetPauseState sticks on the first
+    try, so no Space fallback fires; every RPC call is
+    recorded for assertions."""
+
+    class _State:
+        def __init__(self, value):
+            self.Value = value
+
+    def __init__(self, paused=False, focus="dwarfmode/Default",
+                 fail_pause=False):
+        self.paused = paused
+        self.focus = focus
+        self.fail_pause = fail_pause
+        self.calls = []
+
+    def call(self, method, request, response_type=None):
+        self.calls.append(method)
+        if method == "GetPauseState":
+            return self._State(self.paused), ""
+        if method == "SetPauseState":
+            if self.fail_pause:
+                raise TransportError("DF dead")
+            self.paused = bool(request.Value)
+            return None
+        if method == "PassKeyboardEvent":
+            return None
+        raise AssertionError(f"unexpected RPC call {method!r}")
+
+    def run_lua_json(self, code, timeout=None):
+        return {"ok": True, "focus": self.focus}
+
+    def close(self):
+        pass
+
+
 class TestFortEnded(unittest.TestCase):
     """VG-43 (capture) + LP-16 (handling): the kill-switch path
     captures a held textviewer's text, and any fort-ended signal
@@ -8052,6 +8089,88 @@ class TestFortEnded(unittest.TestCase):
                 r"after stop entry\)")
             self.assertIn("daemon_stopped",
                           [k for k, _d in rows])
+
+    def test_stop_pauses_game(self):
+        # dfh-stop-pauses-game: a stopped daemon must leave the
+        # fort paused. The stop-time quicksave's own re-pause
+        # does not cover this — it is skipped when the dated
+        # backup already exists, and an in-flight tick's tail
+        # can unpause after it (see the tick-tail test below).
+        # stop() pauses the game itself, last, and journals
+        # the pause. The quicksave is mocked here so the pause
+        # is pinned independent of the save running.
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+            client = _StopPauseClient(paused=False)
+            daemon.client = client
+            daemon.planner = object()
+            daemon._quicksave_if_due = mock.Mock()
+            daemon.stop()
+            self.assertTrue(client.paused)
+            self.assertEqual(client.calls.count("SetPauseState"), 1)
+            self.assertNotIn("PassKeyboardEvent", client.calls)
+            kinds = [
+                row[0]
+                for row in sqlite3.connect(str(Path(tmp) / "journal.db")).execute(
+                    "SELECT kind FROM daemon_events"
+                )
+            ]
+            self.assertIn("daemon_paused", kinds)
+            self.assertIn("daemon_stopped", kinds)
+            # The loop-pause is in memory only: the next start
+            # must resume playing, not resume loop-paused.
+            self.assertTrue(daemon._loop_paused)
+            self.assertFalse(daemon.config.loop_paused)
+
+    def test_stop_pause_failure_does_not_abort_shutdown(self):
+        # Best-effort: a dead game must never wedge the stop.
+        # The pause failure is journaled and daemon_stopped
+        # still lands; the game is simply not paused.
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+            daemon.client = _StopPauseClient(paused=False, fail_pause=True)
+            daemon.planner = object()
+            daemon._quicksave_if_due = mock.Mock()
+            daemon.stop()  # must not raise
+            rows = list(
+                sqlite3.connect(str(Path(tmp) / "journal.db")).execute(
+                    "SELECT kind, detail FROM daemon_events"
+                )
+            )
+            kinds = [k for k, _d in rows]
+            self.assertIn("daemon_stopped", kinds)
+            self.assertNotIn("daemon_paused", kinds)
+            self.assertTrue(
+                any(
+                    k == "daemon_error" and "shutdown pause failed" in d
+                    for k, d in rows
+                )
+            )
+
+    def test_tick_end_unpause_skipped_while_loop_paused(self):
+        # The shutdown pause sticks only because an in-flight
+        # tick's tail checks _loop_paused first: with the loop
+        # paused the tail must not touch the pause flag at all.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+            client = _StopPauseClient(paused=True)
+            daemon.client = client
+            daemon._loop_paused = True
+            daemon._unpause_at_tick_end()
+            self.assertTrue(client.paused)
+            self.assertNotIn("SetPauseState", client.calls)
+            # Contrast: with the loop running, the same tail
+            # unpauses the game — this is the hole the shutdown
+            # pause closes by setting _loop_paused first.
+            daemon._loop_paused = False
+            daemon._unpause_at_tick_end()
+            self.assertFalse(client.paused)
+            self.assertIn("SetPauseState", client.calls)
+            self._close(daemon)
 
     def test_format_fort_ended_detail_malformed_inputs(self):
         # Malformed-input table for the fort_ended detail

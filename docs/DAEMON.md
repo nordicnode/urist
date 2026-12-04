@@ -21,7 +21,8 @@ cd ~/workspace/df-agent-harness
   (`bash scripts/recover.sh` after a VM reboot, or
   `DISPLAY=:99 ./dfhack` from `third_party/df_47_05/`).
 - `dfh stop` is graceful: it quicksaves, stops the poller, publishes
-  `daemon_stopped`, and shuts down the HTTP server. (A SIGTERM handler
+  `daemon_stopped`, pauses the game (a stopped daemon never leaves
+  the fort running unsupervised), and shuts down the HTTP server. (A SIGTERM handler
   that called `stop()` synchronously deadlocked against
   `serve_forever()` on the same thread — fixed 2026-11-26: the handler
   only sets a flag and kicks shutdown from a helper thread.)

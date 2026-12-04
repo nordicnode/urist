@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dfagent_harness import assembler  # noqa: E402
 from dfagent_harness.assembler import (TokenAccountant, _attention_items,  # noqa: E402
@@ -21,6 +22,7 @@ from dfagent_harness.assembler import (TokenAccountant, _attention_items,  # noq
 from dfagent_harness.clock import absolute_tick  # noqa: E402
 from dfagent_harness.store import Store, TICKS_PER_DAY  # noqa: E402
 from dfagent_harness.survey import SEASON_TICKS  # noqa: E402
+from wiki_fixture import WikiFixtureMixin  # noqa: E402
 
 
 def _citizen(i, **over):
@@ -612,7 +614,13 @@ class TestSurveyAge(unittest.TestCase):
         self.assertIn("Survey: not surveyed yet.", out)
 
 
-class TestAccountant(unittest.TestCase):
+class TestAccountant(WikiFixtureMixin, unittest.TestCase):
+    # The wiki path runs against the repo-local fixture (see
+    # wiki_fixture.py), not the external DF wiki export: the
+    # attention section carries the low-drink briefing's wiki
+    # refs, so the uncut total below depends on the wiki backend.
+    # CI has no export — without the fixture the refs vanish and
+    # the total comes out 32 lower (1066), failing only in CI.
     def test_count_is_conservative(self):
         # The accountant over-counts vs the 4-char wire estimate.
         text = "x" * 120
@@ -644,14 +652,21 @@ class TestAccountant(unittest.TestCase):
         # still build when no still exists) cannot go below the
         # measured floor for this state. The floor grew since the
         # test was written: the attention now carries the low-drink
-        # briefing (+wiki refs, ~200 tokens, never cut — the model
-        # needs the teaching on the item it is facing), the
-        # materials section exists at all, the Flood section is a
-        # single line (R2-14) whose cut form is the line itself
-        # (~21 tokens), and the Clothing section's first line
-        # (15 tokens, cut from 63) is now part of the floor too.
-        # The bound is the measured uncut total, not a pinned
-        # number — every new section moves it.
+        # briefing (~200 tokens of briefing text, never cut — the
+        # model needs the teaching on the item it is facing) plus
+        # its wiki-refs line (32 tokens, measured: attention is
+        # 300 with refs, 268 without), the materials section
+        # exists at all, the Flood section is a single line
+        # (R2-14) whose cut form is the line itself (~21 tokens),
+        # and the Clothing section's first line (15 tokens, cut
+        # from 63) is now part of the floor too.
+        # The bound is the measured uncut total for this fixture
+        # state — every new section moves it, and the pin below
+        # is the tripwire for silent catalog drift (R2-18/R2-19
+        # precedent). It is measured against the repo-local
+        # fixture wiki (this class uses WikiFixtureMixin), so the
+        # same total holds with and without the external wiki
+        # export present.
         uncut = assemble(_state(), store=None,
                          detector=_Detector(),
                          accountant=TokenAccountant(target=100000))

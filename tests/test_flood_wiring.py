@@ -47,6 +47,7 @@ from dfagent_harness.observe import (  # noqa: E402
 from dfagent_harness.store import Store  # noqa: E402
 from dfagent_harness.wiki import prefetch_for_event  # noqa: E402
 from test_assembler import _state as _assembler_state  # noqa: E402
+from wiki_fixture import WikiFixtureMixin  # noqa: E402
 
 # -- shared synthetic fixtures --------------------------------------
 # A workshop rect at z=1, and a 3x3 flood of depth-7 water inside it.
@@ -185,7 +186,11 @@ class TestRunFortWaterScan(unittest.TestCase):
 
 
 # -- events / briefing / wiki / catalog ------------------------------
-class TestFloodKindWiring(unittest.TestCase):
+class TestFloodKindWiring(WikiFixtureMixin, unittest.TestCase):
+    # The wiki path runs against the repo-local fixture (see
+    # wiki_fixture.py), not the external DF wiki export — CI has
+    # no export, so an unpatched prefetch_for_event("flood")
+    # returns [] there and this test fails only in CI.
     def test_flood_is_an_event_kind(self):
         self.assertIn("flood", EVENT_TYPES)
 

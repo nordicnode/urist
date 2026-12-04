@@ -1297,15 +1297,41 @@ def _flood_cluster_signature(cluster: dict[str, Any]
     return (cluster.get("liquid"),) + lowest[1]
 
 
+def _flood_map_size(state: dict[str, Any]
+                    ) -> Optional[tuple[int, int, int]]:
+    """(max_x, max_y, z_levels) from the observe state, or None
+    when the map size is unreadable — the flood plan then owes
+    the drain decision with "no safe outlet supplied"."""
+    map_s = state.get("map") or {}
+    if not isinstance(map_s, dict):
+        return None
+    size = map_s.get("size_tiles")
+    z_levels = _flood_int(map_s.get("z_levels"))
+    if not isinstance(size, (list, tuple)) or len(size) != 2 \
+            or z_levels is None:
+        return None
+    mx = _flood_int(size[0])
+    my = _flood_int(size[1])
+    if mx is None or my is None:
+        return None
+    return (mx, my, z_levels)
+
+
 def _flood_outlets(state: dict[str, Any],
                    detection: dict[str, Any]
                    ) -> list[list[int]]:
     """Safe-outlet candidates for the drain: the map-edge midpoints
-    at each cluster's z (the map edge is the doc's outlet — water
-    leaves the map). plan_drain_channel picks the nearest at the
-    same or a lower z; drain_check enforces the clearance from
-    the fort. [] when the map size is unreadable — the plan then
-    owes the drain decision with "no safe outlet supplied"."""
+    at each cluster's z. They are INTENDED outlets, not diggable
+    ones: map-edge tiles are undiggable by game rule (proven live
+    2026-12-04 on all four edges at reachable fort-level sites,
+    Dig and stair — no Dig job is ever created at x=0, and at
+    y=0, y=max-1 and x=max-1 the job is claimed then cancelled
+    as "Inappropriate dig square"), so ``plan_drain_channel``
+    truncates the path to a sump one tile inside the edge and
+    says so (``"sump": True``).
+    ``drain_check`` enforces the clearance from the fort. []
+    when the map size is unreadable — the plan then owes the
+    drain decision with "no safe outlet supplied"."""
     map_s = state.get("map") or {}
     if not isinstance(map_s, dict):
         return []
@@ -8629,20 +8655,13 @@ class Daemon:
             self._flood_plan = None
             return
         # A flood: plan the response (outlets = map-edge
-        # midpoints at each cluster's z; map_size for the source
-        # heuristics) and put the steps in the journal.
+        # midpoints at each cluster's z — intended outlets, which
+        # plan_drain_channel truncates to a sump because the edge
+        # tiles themselves are undiggable; map_size for the source
+        # heuristics and the edge rule) and put the steps in the
+        # journal.
         outlets = _flood_outlets(state, detection)
-        map_size = None
-        map_s = state.get("map") or {}
-        if isinstance(map_s, dict):
-            size = map_s.get("size_tiles")
-            z_levels = _flood_int(map_s.get("z_levels"))
-            if isinstance(size, (list, tuple)) and len(size) == 2 \
-                    and z_levels is not None:
-                mx = _flood_int(size[0])
-                my = _flood_int(size[1])
-                if mx is not None and my is not None:
-                    map_size = (mx, my, z_levels)
+        map_size = _flood_map_size(state)
         try:
             plan = plan_response(
                 detection, state=state, outlets=outlets or None,
@@ -8845,8 +8864,13 @@ class Daemon:
                 "cached plan refuses, never digs.")
         areas, surface_z = self._spatial_areas()
         rects = _fort_area_rects(state, areas)
+        # map_size: the edge rule — a path ending on a map-edge
+        # tile is refused (undiggable by game rule), so a drain
+        # planned to a sump end passes and an edge-ending one
+        # fails here with the rule named, never dug anyway.
         check = drain_check(path, fort_areas=rects,
-                            outlets=[outlet])
+                            outlets=[outlet],
+                            map_size=_flood_map_size(state))
         if not check.get("ok", False):
             return _fail(
                 f"drain refused: {check.get('reason')}",
@@ -9170,11 +9194,25 @@ class Daemon:
         reason = (f"drain_flood: tunnel dug ({len(boxes)} boxes, "
                   f"{len(path)} path tiles) and the flooded area "
                   f"dropped {before} -> {after} water tiles")
+        sump = False
+        try:
+            sump = bool((drain_step.get("action") or {}).get("sump"))
+        except AttributeError:
+            sump = False
+        if sump:
+            # The drain ends in a sump, not off the map — say so
+            # in the outcome, never claim it empties.
+            reason += (" — the drain ends in a sump one tile "
+                       "inside the map edge (the edge outlet is "
+                       "undiggable by game rule); it holds water "
+                       "out of the rooms but cannot empty off the "
+                       "map")
         return {"ok": True, "action": "task:drain_flood",
                 "reason": reason, "detail": reason,
                 "evidence": {"boxes": [list(b) for b in boxes],
                              "water_before": before,
-                             "water_after": after},
+                             "water_after": after,
+                             "sump": sump},
                 "took_ms": took_ms}
 
     def _verify_task_postcondition(self, name: str,

@@ -84,6 +84,28 @@ Rules the module enforces (the doc's, not mine):
   from the fort, toward a safe outlet), not ``check_dig_box``
   as-is. A drain path that fails ``drain_check`` is refused
   with the fix named, never dug anyway.
+* Map-edge outlets are undiggable by game rule — PROVEN live
+  2026-12-04 on scratch (region5 flooded save), all four edges
+  at reachable fort-level sites, Dig and stair: the west edge
+  (x=0) never creates a Dig job for a tile with a dry, open,
+  reachable neighbour (the designation sits for 120 s, no job,
+  no gamelog cancel), and a stair job there is created then
+  cancelled as "Inappropriate dig square"; the north (y=0),
+  south (y=max-1) and east (x=max-1) edges, each reached by a
+  dug tunnel at z=49, have their Dig jobs claimed then cancelled
+  as "Inappropriate dig square" (at south/east the job is
+  created and cancelled between ~2.5 s polls, the gamelog
+  proving it existed) and their stair jobs likewise. No edge
+  is diggable anywhere. The drain therefore NEVER ends on a
+  map-edge tile: ``plan_drain_channel`` truncates the path to a
+  sump one tile inside the edge (the last diggable tile) and
+  says so (``"sump": True``), and ``drain_check`` refuses any
+  path that still ends on the edge. A sump is a real
+  mitigation, not a silent redefinition: the west tunnel proved
+  live that water flows out of the rooms into a dead-end tunnel
+  (8 wet tiles along it) — it holds water out of the rooms but
+  cannot empty off the map while the source stays open, and
+  the response plan's drain step says exactly that.
 * Floodgates, hatches and grates are built by the harness
   (``act_furniture.lua``, 1×1 Construct job, needs the item to
   exist). Operating one needs a linked lever, and there is NO
@@ -137,9 +159,12 @@ trusted as fact):
   design and must never be run full-map.)
 * Floodgate open/closed state (``gate_flags``) is not read by
   the harness; the read-back fields do not exist yet.
-* The drain channel has never been dug live: whether a
-  ``Channel`` designation toward a safe outlet drains a flooded
-  area, and how fast, is unproven.
+* The drain channel has been dug live as a Default tunnel
+  (R2-14 wiring, 2026-12-04: 84 tiles to the west edge, water
+  flowed into it) — but how fast a sump drains a flooded area,
+  and whether it ever empties the rooms while the source stays
+  open, is unproven: the rooms stayed flooded with the source
+  open, so the sump is a holding mitigation, not a cure.
 * No flood has ever been observed live on the fort, so the
   severity tiers, the rise-rate thresholds and the source
   heuristics are reasoned, not measured.
@@ -894,8 +919,39 @@ def identify_source(cluster: Any, *,
 # Drain (the doc's tension: its own check, not check_dig_box)
 # ---------------------------------------------------------------------------
 
+#: A drain path that ends on a map-edge tile is refused by
+#: ``drain_check`` (see below) — the game will not let a miner
+#: dig it. The exact phrase is the gamelog's ("Inappropriate
+#: dig square"); the harness cannot read the gamelog per tile,
+#: so the refusal names the rule and the live proof instead.
+EDGE_OUTLET_REASON = (
+    "outlet is a map-edge tile — the game will not let a miner "
+    "dig it (proven live 2026-12-04 on all four edges at "
+    "reachable fort-level sites, Dig and stair: no Dig job is "
+    "ever created at x=0, and at y=0, y=max-1 and x=max-1 the "
+    "job is claimed then cancelled as 'Inappropriate dig "
+    "square')")
+
+
+def _is_map_edge(pos: tuple[int, int, int],
+                 map_size: Optional[tuple[int, int, int]]) -> bool:
+    """True when ``pos`` sits on the map border.
+
+    x==0 / y==0 are edges on every map, so they need no size;
+    the far edges need ``map_size`` (``(max_x, max_y, z)``) and
+    are not tested when it is None. A tile with x==0 or y==0 is
+    an edge tile by definition, never a false positive.
+    """
+    if pos[0] == 0 or pos[1] == 0:
+        return True
+    if map_size is None:
+        return False
+    return pos[0] == map_size[0] - 1 or pos[1] == map_size[1] - 1
+
+
 def drain_check(path: Any, *, fort_areas: Any, outlets: Any,
-                aquifer_tiles: Any = None) -> dict[str, Any]:
+                aquifer_tiles: Any = None,
+                map_size: Any = None) -> dict[str, Any]:
     """The flood-drain safety check — NOT ``check_dig_box``.
 
     ``digging.py`` ``HAZARD_CLASSES`` refuses digs into/through
@@ -907,6 +963,13 @@ def drain_check(path: Any, *, fort_areas: Any, outlets: Any,
     (in dig order); ``outlets`` is the list of safe outlet tiles
     (map edge, cistern, dry lower ground); ``aquifer_tiles`` is
     the list of aquifer-rock tile positions when known.
+    ``map_size`` is ``(max_x, max_y, z_levels)`` when known: a
+    path ending on a map-edge tile is refused — the game will
+    not let a miner dig it (see ``EDGE_OUTLET_REASON``) — so
+    the drain must end one tile inside the edge, as a sump.
+    Without ``map_size`` only the x==0 / y==0 edges can be
+    tested; the far edges then pass unchecked, so callers that
+    know the map size must pass it (the daemon always does).
 
     Returns ``{"ok": True}`` or ``{"ok": False, "reason": ...,
     "fix": ...}``. A failed drain is refused with the fix named,
@@ -918,6 +981,9 @@ def drain_check(path: Any, *, fort_areas: Any, outlets: Any,
              _require_list(fort_areas, "fort areas")]
     outlet_list = [_pos3(o, "outlet") for o in
                    _require_list(outlets, "outlets")]
+    size: Optional[tuple[int, int, int]] = None
+    if map_size is not None:
+        size = _pos3(map_size, "map_size")
     if not steps:
         return {"ok": False,
                 "reason": "drain path is empty",
@@ -933,6 +999,15 @@ def drain_check(path: Any, *, fort_areas: Any, outlets: Any,
                 "reason": "drain path does not end at a safe outlet",
                 "fix": "extend the channel to a named safe outlet "
                        "or pick a different outlet"}
+    if _is_map_edge(steps[-1], size):
+        return {"ok": False,
+                "reason": f"{EDGE_OUTLET_REASON} — outlet "
+                          f"{list(steps[-1])}",
+                "fix": "truncate the drain to a sump one tile "
+                       "inside the edge (the last diggable tile) "
+                       "and plan it as a dry-ground outlet — the "
+                       "sump holds water out of the rooms but "
+                       "cannot empty off the map"}
     # The channel starts in the flooded area, so the start tile is
     # inside a fort area by definition. The rule is: once the path
     # leaves the rect the flood started in, it must never enter
@@ -990,7 +1065,8 @@ def drain_check(path: Any, *, fort_areas: Any, outlets: Any,
 
 def plan_drain_channel(cluster: Any, *, outlets: Any,
                        fort_areas: Any,
-                       aquifer_tiles: Any = None) -> dict[str, Any]:
+                       aquifer_tiles: Any = None,
+                       map_size: Any = None) -> dict[str, Any]:
     """Propose a drain channel from a flood cluster to an outlet.
 
     The channel starts at the cluster's lowest tile and runs as
@@ -1006,6 +1082,21 @@ def plan_drain_channel(cluster: Any, *, outlets: Any,
     boulders), which would plug the drain. Returns ``{"ok":
     True, "path": [...], "outlet": [...], "tiles": n}`` or a
     refusal.
+
+    Map-edge outlets are undiggable by game rule (see the module
+    docstring — proven live 2026-12-04), so the plan NEVER ends
+    on one: when the nearest outlet is a map-edge tile, the path
+    is truncated to a sump — the last diggable tile one step
+    inside the edge — and the plan says so (``"sump": True``,
+    ``"intended_outlet"`` names the edge tile the drain aimed
+    at). The sump end is the effective outlet (a dry-ground
+    outlet, which ``drain_check`` validates as such). The sump
+    holds water out of the rooms but cannot empty off the map;
+    the response plan's drain step must say that, never claim
+    the drain empties. ``map_size`` is ``(max_x, max_y,
+    z_levels)`` when known (the daemon always passes it); without
+    it only the x==0 / y==0 edges can be tested, so a far-edge
+    outlet then truncates only when the size is known.
     """
     cluster = _require_mapping(cluster, "cluster")
     tiles = [_water_tile(t, "cluster tile")
@@ -1022,6 +1113,9 @@ def plan_drain_channel(cluster: Any, *, outlets: Any,
                 "reason": "no safe outlet supplied",
                 "fix": "name a safe outlet (map edge, cistern, dry "
                        "lower ground) before planning a drain"}
+    size: Optional[tuple[int, int, int]] = None
+    if map_size is not None:
+        size = _pos3(map_size, "map_size")
     start_tile = min(tiles, key=lambda t: (t["z"], t["y"], t["x"]))
     start = (start_tile["x"], start_tile["y"], start_tile["z"])
     outlet = min(outlet_list,
@@ -1050,15 +1144,46 @@ def plan_drain_channel(cluster: Any, *, outlets: Any,
     while cur[2] > outlet[2]:
         cur = (cur[0], cur[1], cur[2] - 1)
         path.append(cur)
+    # A map-edge outlet is undiggable by game rule: truncate the
+    # path to a sump (drop every trailing edge tile) instead of
+    # ending on a tile no miner can dig. The sump end becomes
+    # the effective outlet. A path that is ALL edge tiles has no
+    # diggable tile to end on, so it is refused, not truncated
+    # to nothing.
+    sump = False
+    intended_outlet: Optional[list[int]] = None
+    if _is_map_edge(outlet, size):
+        intended_outlet = list(outlet)
+        while path and _is_map_edge(path[-1], size):
+            path.pop()
+        if not path:
+            return {"ok": False,
+                    "reason": f"nearest outlet {list(outlet)} is a "
+                              "map-edge tile and the flood sits on "
+                              "the edge too — no diggable tile lies "
+                              "between them",
+                    "fix": "the drain cannot be dug: pick a "
+                           "cistern or dry lower ground inside the "
+                           "map as the outlet, or close the source "
+                           "and let the water settle",
+                    "path": []}
+        sump = True
+        outlet = path[-1]
     check = drain_check([list(p) for p in path],
-                        fort_areas=fort_areas, outlets=outlets,
-                        aquifer_tiles=aquifer_tiles)
+                        fort_areas=fort_areas, outlets=[list(outlet)],
+                        aquifer_tiles=aquifer_tiles,
+                        map_size=map_size)
     if not check["ok"]:
         return {"ok": False, "reason": check["reason"],
                 "fix": check["fix"],
                 "path": [list(p) for p in path]}
-    return {"ok": True, "path": [list(p) for p in path],
-            "outlet": list(outlet), "tiles": len(path)}
+    result: dict[str, Any] = {
+        "ok": True, "path": [list(p) for p in path],
+        "outlet": list(outlet), "tiles": len(path),
+        "sump": sump}
+    if sump:
+        result["intended_outlet"] = intended_outlet
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1213,16 +1338,36 @@ def plan_response(detection: Any, *,
                 drain = plan_drain_channel(
                     cluster, outlets=outlets,
                     fort_areas=areas,
-                    aquifer_tiles=aquifer_tiles)
+                    aquifer_tiles=aquifer_tiles,
+                    map_size=map_size)
                 if drain.get("ok"):
+                    action: dict[str, Any] = {
+                        "kind": "channel",
+                        "cluster_id": cluster["id"],
+                        "path": drain["path"],
+                        "outlet": drain["outlet"]}
+                    verify = ("water tiles decrease on the next "
+                              "scan; no new water in fort areas")
+                    if drain.get("sump"):
+                        # The drain ends in a sump, not off the
+                        # map: the edge outlet is undiggable by
+                        # game rule (proven live 2026-12-04), so
+                        # the step must say the drain holds water
+                        # out of the rooms instead of emptying it.
+                        action["sump"] = True
+                        action["intended_outlet"] = drain.get(
+                            "intended_outlet")
+                        verify = ("water flows into the sump at the "
+                                  "end of the channel; the sump holds "
+                                  "water out of the rooms but cannot "
+                                  "empty off the map — the map-edge "
+                                  "outlet is undiggable by game rule, "
+                                  "so the source must be closed for "
+                                  "the rooms to dry")
                     steps.append({
                         "task": "drain the flood",
-                        "action": {"kind": "channel",
-                                   "cluster_id": cluster["id"],
-                                   "path": drain["path"],
-                                   "outlet": drain["outlet"]},
-                        "verify": "water tiles decrease on the next "
-                                  "scan; no new water in fort areas",
+                        "action": action,
+                        "verify": verify,
                         "executable": True,
                     })
                 else:

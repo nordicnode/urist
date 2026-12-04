@@ -93,12 +93,17 @@ class TestFarmTaskOffline(unittest.TestCase):
         return daemon
 
     def _run(self, state, site=None, seeds=None, crops=None,
-             jobs_present=True, jobs_sequence=None):
+             jobs_present=True, jobs_sequence=None,
+             year_tick=100800, task_kwargs=None):
         """Run _run_farm_task with stubbed helpers. ``jobs_present``
         True: PlantSeeds jobs appear, then leave (the planting was
         worked). False: no job ever appears (the diagnosis path).
         ``jobs_sequence`` overrides: the per-collect job lists
-        (appear wait reads [0], finish wait reads [1], clamped)."""
+        (appear wait reads [0], finish wait reads [1], clamped).
+        ``year_tick`` is the live clock the plan reads (100800 =
+        summer day 1, 84 days left). Unlisted crops get live-shaped
+        default facts (seasons/growdur/depth from the 2026-12-04
+        scratch probe); ``crops`` overrides individual raws."""
         site = site if site is not None else {
             "ok": True,
             "farm": {"soil_tiles": 9, "stone_tiles": 0,
@@ -111,14 +116,55 @@ class TestFarmTaskOffline(unittest.TestCase):
                 "units": 5, "in_wagon_units": 5, "stacks": 1}},
             "total_stacks": 6}
         crops = crops if crops is not None else {}
+        state = dict(state)
+        state.setdefault("status", {"year": 125, "year_tick": year_tick,
+                                    "date": "125-04-01"})
         calls = {"act": []}
+
+        def _default_crop(raw):
+            underground = raw in (
+                "MUSHROOM_HELMET_PLUMP", "GRASS_TAIL_PIG",
+                "GRASS_WHEAT_CAVE", "POD_SWEET", "BUSH_QUARRY",
+                "MUSHROOM_CUP_DIMPLE")
+            seasons = {
+                "GRASS_TAIL_PIG": ["SUMMER", "AUTUMN"],
+                "GRASS_WHEAT_CAVE": ["SUMMER", "AUTUMN"],
+                "POD_SWEET": ["SPRING", "SUMMER"],
+                "BUSH_QUARRY": ["SPRING", "SUMMER", "AUTUMN"],
+            }.get(raw, ["SPRING", "SUMMER", "AUTUMN", "WINTER"])
+            growdur = 500 if raw in (
+                "GRASS_WHEAT_CAVE", "POD_SWEET", "BUSH_QUARRY",
+                "MUSHROOM_CUP_DIMPLE") else 300
+            return {"ok": True, "crop": raw, "index": 172,
+                    "depth_min": 1 if underground else 0,
+                    "depth_max": 3 if underground else 0,
+                    "growdur": growdur, "seasons": seasons,
+                    "biome_flags": [
+                        "BIOME_SWAMP_TEMPERATE_SALTWATER",
+                        "BIOME_FOREST_TEMPERATE_DECIDUOUS",
+                        "BIOME_GRASSLAND_TEMPERATE",
+                        "BIOME_SUBTERRANEAN_WATER"],
+                    "cur_season": 1, "cur_season_name": "summer"}
+
         def fake_run_helper(client, name, params, timeout=30.0):
             if name == "probe_site.lua":
                 return site
             if name == "probe_seeds.lua":
                 return seeds
             if name == "probe_crop.lua":
-                return crops[params["crop"]]
+                raw = params["crop"]
+                if raw in crops:
+                    return crops[raw]
+                known = (
+                    "MUSHROOM_HELMET_PLUMP", "GRASS_TAIL_PIG",
+                    "GRASS_WHEAT_CAVE", "POD_SWEET", "BUSH_QUARRY",
+                    "MUSHROOM_CUP_DIMPLE", "REED_ROPE",
+                    "GRASS_LONGLAND", "BILBERRY", "RASPBERRY",
+                    "TURNIP", "FINGER_MILLET", "KANIWA")
+                if raw in known:
+                    return _default_crop(raw)
+                return {"ok": False, "crop": raw,
+                        "error": f"no plant raw {raw}"}
             raise AssertionError(f"unexpected helper {name}")
 
         def fake_act(client, action_name, **kwargs):
@@ -156,7 +202,9 @@ class TestFarmTaskOffline(unittest.TestCase):
                               side_effect=fake_collect), \
             mock.patch.object(actions, "_wait_for_paused",
                               side_effect=fake_wait):
-            return daemon._run_farm_task(state, 0.0, 120.0, {}), calls
+            return daemon._run_farm_task(
+                state, 0.0, 120.0,
+                task_kwargs if task_kwargs is not None else {}), calls
 
     def _plot_state(self, stage=3):
         return {"buildings": {"list": [
@@ -194,6 +242,120 @@ class TestFarmTaskOffline(unittest.TestCase):
         self.assertEqual(calls["act"][0][1]["plant"],
                          "MUSHROOM_HELMET_PLUMP")
         self.assertIn("5 of 9 tiles", res["reason"])
+        self.assertIn("staple", res["reason"])
+
+    # The season plan (FARMING_PLAN.md Phase 1): the farm task
+    # takes the plan's crop instead of its hardcoded choice. Dark
+    # plots still default to plump helmets; light plots choose
+    # from the full surface list, ranked by need, not by seed
+    # count alone.
+
+    def _light_site(self):
+        return {"ok": True,
+                "farm": {"soil_tiles": 9, "stone_tiles": 0,
+                         "other_tiles": 0, "light_tiles": 9,
+                         "total_tiles": 9, "light": "all",
+                         "biomes": ["SWAMP_TEMPERATE_SALTWATER"]}}
+
+    def _surface_seeds(self, **units):
+        return {"ok": True,
+                "by_plant": {raw: {"units": n, "in_wagon_units": 0,
+                                   "stacks": 1}
+                             for raw, n in units.items()},
+                "total_stacks": len(units)}
+
+    def _light_state(self):
+        return {"buildings": {"list": [
+            {"id": 1, "type": "FarmPlot", "x1": 90, "y1": 90,
+             "x2": 92, "y2": 92, "z": 50, "construction_stage": 3},
+            {"id": 7, "type": "Workshop", "subtype": "Farmers",
+             "x1": 94, "y1": 94, "x2": 96, "y2": 96, "z": 50,
+             "construction_stage": 3}]}}
+
+    def test_light_plot_prefers_industrial_over_most_seeds(self):
+        # Rope reed (thread, Farmers present) beats bilberry
+        # (drink variety) with fewer seeds — need first, seed
+        # count second. The old choice picked the most seeds.
+        res, calls = self._run(
+            self._light_state(), site=self._light_site(),
+            seeds=self._surface_seeds(REED_ROPE=2, BILBERRY=9))
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(calls["act"][0][1]["plant"], "REED_ROPE")
+        self.assertIn("industrial", res["reason"])
+
+    def test_light_plot_falls_back_to_variety_without_workshop(self):
+        state = {"buildings": {"list": [
+            {"id": 1, "type": "FarmPlot", "x1": 90, "y1": 90,
+             "x2": 92, "y2": 92, "z": 50,
+             "construction_stage": 3}]}}
+        res, calls = self._run(
+            state, site=self._light_site(),
+            seeds=self._surface_seeds(REED_ROPE=5, BILBERRY=5))
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(calls["act"][0][1]["plant"], "BILBERRY")
+
+    def test_second_dark_plot_takes_the_industrial_crop(self):
+        state = {"buildings": {"list": [
+            {"id": 1, "type": "FarmPlot", "x1": 82, "y1": 82,
+             "x2": 84, "y2": 84, "z": 49, "construction_stage": 3},
+            {"id": 2, "type": "FarmPlot", "x1": 86, "y1": 82,
+             "x2": 88, "y2": 84, "z": 49, "construction_stage": 3},
+            {"id": 7, "type": "Workshop", "subtype": "Farmers",
+             "x1": 94, "y1": 94, "x2": 96, "y2": 96, "z": 49,
+             "construction_stage": 3}]}}
+        seeds = {"ok": True,
+                 "by_plant": {
+                     "MUSHROOM_HELMET_PLUMP": {
+                         "units": 9, "in_wagon_units": 0, "stacks": 1},
+                     "GRASS_TAIL_PIG": {
+                         "units": 5, "in_wagon_units": 0, "stacks": 1}},
+                 "total_stacks": 2}
+        res, calls = self._run(state, seeds=seeds,
+                               task_kwargs={"building_id": 2})
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(calls["act"][0][1]["building_id"], 2)
+        self.assertEqual(calls["act"][0][1]["plant"],
+                         "GRASS_TAIL_PIG")
+
+    def test_late_season_plan_skips_the_42_day_crop(self):
+        # Summer day 44: 41 days left. Cave wheat (42 days) is
+        # out of the plan; pig tail (25 days) is the second
+        # plot's crop. The action would refuse it too — the plan
+        # just never offers it.
+        state = {"buildings": {"list": [
+            {"id": 1, "type": "FarmPlot", "x1": 82, "y1": 82,
+             "x2": 84, "y2": 84, "z": 49, "construction_stage": 3},
+            {"id": 2, "type": "FarmPlot", "x1": 86, "y1": 82,
+             "x2": 88, "y2": 84, "z": 49, "construction_stage": 3},
+            {"id": 7, "type": "Workshop", "subtype": "Farmers",
+             "x1": 94, "y1": 94, "x2": 96, "y2": 96, "z": 49,
+             "construction_stage": 3},
+            {"id": 8, "type": "Workshop", "subtype": "Quern",
+             "x1": 97, "y1": 94, "x2": 99, "y2": 96, "z": 49,
+             "construction_stage": 3}]}}
+        seeds = {"ok": True,
+                 "by_plant": {
+                     "MUSHROOM_HELMET_PLUMP": {
+                         "units": 9, "in_wagon_units": 0, "stacks": 1},
+                     "GRASS_TAIL_PIG": {
+                         "units": 5, "in_wagon_units": 0, "stacks": 1},
+                     "GRASS_WHEAT_CAVE": {
+                         "units": 5, "in_wagon_units": 0, "stacks": 1}},
+                 "total_stacks": 3}
+        res, calls = self._run(
+            state, seeds=seeds, year_tick=100800 + 43 * 1200,
+            task_kwargs={"building_id": 2})
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(calls["act"][0][1]["plant"],
+                         "GRASS_TAIL_PIG")
+
+    def test_plan_fallow_when_no_crop_fits(self):
+        res, calls = self._run(
+            self._plot_state(),
+            seeds={"ok": True, "by_plant": {}, "total_stacks": 0})
+        self.assertFalse(res["ok"])
+        self.assertIn("no crop can be planted", res["reason"])
+        self.assertEqual(calls["act"], [])
 
     def test_other_plot_jobs_do_not_satisfy_appear(self):
         # Scoping (2026-11-27): a PlantSeeds job on another plot's
@@ -246,68 +408,23 @@ class TestFarmTaskOffline(unittest.TestCase):
                 []])
         self.assertTrue(res["ok"], res)
 
-    def test_light_plot_picks_most_seeds(self):
-        site = {"ok": True, "farm": {
-            "soil_tiles": 9, "stone_tiles": 0, "other_tiles": 0,
-            "light_tiles": 9, "total_tiles": 9, "light": "all",
-            "biomes": ["SWAMP_TEMPERATE_SALTWATER"]}}
-        crops = {
-            "REED_ROPE": {"ok": True, "crop": "REED_ROPE",
-                          "index": 185, "depth_min": 0, "depth_max": 0,
-                          "seasons": ["SPRING", "SUMMER", "AUTUMN",
-                                      "WINTER"],
-                          "biome_flags": ["BIOME_SWAMP_TEMPERATE_SALTWATER"],
-                          "cur_season": 0},
-            "GRASS_LONGLAND": {"ok": True, "crop": "GRASS_LONGLAND",
-                               "index": 181, "depth_min": 0,
-                               "depth_max": 0,
-                               "seasons": ["SPRING", "SUMMER",
-                                           "AUTUMN", "WINTER"],
-                               "biome_flags": ["BIOME_SWAMP_TEMPERATE_SALTWATER"],
-                               "cur_season": 0},
-            # LP-2 (2026-11-29): the task also knows the seeded
-            # surface brewables. They carry the same probe shape;
-            # their biome flags exclude this plot's swamp biome, so
-            # they lose to REED_ROPE here.
-            "BILBERRY": {"ok": True, "crop": "BILBERRY",
-                         "index": 100, "depth_min": 0, "depth_max": 0,
-                         "seasons": ["SPRING", "SUMMER", "AUTUMN",
-                                     "WINTER"],
-                         "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                         "cur_season": 0},
-            "RASPBERRY": {"ok": True, "crop": "RASPBERRY",
-                          "index": 101, "depth_min": 0, "depth_max": 0,
-                          "seasons": ["SPRING", "SUMMER", "AUTUMN",
-                                      "WINTER"],
-                          "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                          "cur_season": 0},
-            "TURNIP": {"ok": True, "crop": "TURNIP",
-                       "index": 102, "depth_min": 0, "depth_max": 0,
-                       "seasons": ["SPRING", "SUMMER", "AUTUMN",
-                                   "WINTER"],
-                       "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                       "cur_season": 0},
-            "FINGER_MILLET": {"ok": True, "crop": "FINGER_MILLET",
-                              "index": 103, "depth_min": 0,
-                              "depth_max": 0,
-                              "seasons": ["SPRING", "SUMMER",
-                                          "AUTUMN", "WINTER"],
-                              "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                              "cur_season": 0},
-            "KANIWA": {"ok": True, "crop": "KANIWA",
-                       "index": 104, "depth_min": 0, "depth_max": 0,
-                       "seasons": ["SPRING", "SUMMER", "AUTUMN",
-                                   "WINTER"],
-                       "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                       "cur_season": 0},
-        }
-        seeds = {"ok": True, "by_plant": {
-            "REED_ROPE": {"units": 9, "in_wagon_units": 0, "stacks": 1},
-            "GRASS_LONGLAND": {"units": 2, "in_wagon_units": 0,
-                               "stacks": 1}},
-            "total_stacks": 2}
-        res, calls = self._run(self._plot_state(), site=site,
-                               seeds=seeds, crops=crops)
+    def test_light_plot_picks_industrial_with_workshop(self):
+        # Phase 1 (FARMING_PLAN.md): the light plot's crop is the
+        # plan's, not the most seeds. Rope reed (thread, Farmers
+        # present) beats longland grass in-tier on seeds; without
+        # the workshop neither industrial crop is offered at all.
+        # (The old most-seeds test is superseded: seed count is
+        # the tiebreak inside a tier, never the ranking.)
+        state = {"buildings": {"list": [
+            {"id": 1, "type": "FarmPlot", "x1": 90, "y1": 90,
+             "x2": 92, "y2": 92, "z": 50, "construction_stage": 3},
+            {"id": 7, "type": "Workshop", "subtype": "Farmers",
+             "x1": 94, "y1": 94, "x2": 96, "y2": 96, "z": 50,
+             "construction_stage": 3}]}}
+        res, calls = self._run(
+            state, site=self._light_site(),
+            seeds=self._surface_seeds(REED_ROPE=9,
+                                      GRASS_LONGLAND=2))
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["evidence"]["plant"], "REED_ROPE")
         self.assertEqual(calls["act"][0][1]["plant"], "REED_ROPE")
@@ -317,124 +434,27 @@ class TestFarmTaskOffline(unittest.TestCase):
         # longland grass seeds — only bilberry (8), raspberry (5),
         # turnip (4), finger millet (3), kaniwa (2). The task must
         # plant the most-seeded brewable it knows, not fail for
-        # want of the original two.
+        # want of the original two. Under the plan these are all
+        # the variety tier, so most seeds still decides.
         site = {"ok": True, "farm": {
             "soil_tiles": 9, "stone_tiles": 0, "other_tiles": 0,
             "light_tiles": 9, "total_tiles": 9, "light": "all",
-            "biomes": ["ANY_TEMPERATE"]}}
-        crops = {
-            "REED_ROPE": {"ok": True, "crop": "REED_ROPE",
-                          "index": 185, "depth_min": 0, "depth_max": 0,
-                          "seasons": ["SPRING", "SUMMER", "AUTUMN",
-                                      "WINTER"],
-                          "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                          "cur_season": 0},
-            "GRASS_LONGLAND": {"ok": True, "crop": "GRASS_LONGLAND",
-                               "index": 181, "depth_min": 0,
-                               "depth_max": 0,
-                               "seasons": ["SPRING", "SUMMER",
-                                           "AUTUMN", "WINTER"],
-                               "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                               "cur_season": 0},
-            "BILBERRY": {"ok": True, "crop": "BILBERRY",
-                         "index": 100, "depth_min": 0, "depth_max": 0,
-                         "seasons": ["SPRING", "SUMMER", "AUTUMN",
-                                     "WINTER"],
-                         "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                         "cur_season": 0},
-            "RASPBERRY": {"ok": True, "crop": "RASPBERRY",
-                          "index": 101, "depth_min": 0, "depth_max": 0,
-                          "seasons": ["SPRING", "SUMMER", "AUTUMN",
-                                      "WINTER"],
-                          "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                          "cur_season": 0},
-            "TURNIP": {"ok": True, "crop": "TURNIP",
-                       "index": 102, "depth_min": 0, "depth_max": 0,
-                       "seasons": ["SPRING", "SUMMER", "AUTUMN",
-                                   "WINTER"],
-                       "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                       "cur_season": 0},
-            "FINGER_MILLET": {"ok": True, "crop": "FINGER_MILLET",
-                              "index": 103, "depth_min": 0,
-                              "depth_max": 0,
-                              "seasons": ["SPRING", "SUMMER",
-                                          "AUTUMN", "WINTER"],
-                              "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                              "cur_season": 0},
-            "KANIWA": {"ok": True, "crop": "KANIWA",
-                       "index": 104, "depth_min": 0, "depth_max": 0,
-                       "seasons": ["SPRING", "SUMMER", "AUTUMN",
-                                   "WINTER"],
-                       "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                       "cur_season": 0},
-        }
-        seeds = {"ok": True, "by_plant": {
-            "BILBERRY": {"units": 8, "in_wagon_units": 0, "stacks": 1},
-            "RASPBERRY": {"units": 5, "in_wagon_units": 0, "stacks": 1},
-            "TURNIP": {"units": 4, "in_wagon_units": 0, "stacks": 1}},
-            "total_stacks": 3}
-        res, calls = self._run(self._plot_state(), site=site,
-                               seeds=seeds, crops=crops)
+            "biomes": ["FOREST_TEMPERATE_DECIDUOUS"]}}
+        res, calls = self._run(
+            self._plot_state(), site=site,
+            seeds=self._surface_seeds(
+                BILBERRY=8, RASPBERRY=5, TURNIP=4, FINGER_MILLET=3,
+                KANIWA=2))
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["evidence"]["plant"], "BILBERRY")
         self.assertEqual(calls["act"][0][1]["plant"], "BILBERRY")
 
     def test_light_plot_no_plantable_crop_fails(self):
-        site = {"ok": True, "farm": {
-            "soil_tiles": 9, "stone_tiles": 0, "other_tiles": 0,
-            "light_tiles": 9, "total_tiles": 9, "light": "all",
-            "biomes": ["SWAMP_TEMPERATE_SALTWATER"]}}
-        crops = {
-            "REED_ROPE": {"ok": True, "crop": "REED_ROPE",
-                          "index": 185, "depth_min": 0, "depth_max": 0,
-                          "seasons": ["SPRING", "SUMMER", "AUTUMN",
-                                      "WINTER"],
-                          "biome_flags": ["BIOME_SWAMP_TEMPERATE_SALTWATER"],
-                          "cur_season": 0},
-            "GRASS_LONGLAND": {"ok": True, "crop": "GRASS_LONGLAND",
-                               "index": 181, "depth_min": 0,
-                               "depth_max": 0,
-                               "seasons": ["SPRING", "SUMMER",
-                                           "AUTUMN", "WINTER"],
-                               "biome_flags": ["BIOME_SWAMP_TEMPERATE_SALTWATER"],
-                               "cur_season": 0},
-            "BILBERRY": {"ok": True, "crop": "BILBERRY",
-                         "index": 100, "depth_min": 0, "depth_max": 0,
-                         "seasons": ["SPRING", "SUMMER", "AUTUMN",
-                                     "WINTER"],
-                         "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                         "cur_season": 0},
-            "RASPBERRY": {"ok": True, "crop": "RASPBERRY",
-                          "index": 101, "depth_min": 0, "depth_max": 0,
-                          "seasons": ["SPRING", "SUMMER", "AUTUMN",
-                                      "WINTER"],
-                          "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                          "cur_season": 0},
-            "TURNIP": {"ok": True, "crop": "TURNIP",
-                       "index": 102, "depth_min": 0, "depth_max": 0,
-                       "seasons": ["SPRING", "SUMMER", "AUTUMN",
-                                   "WINTER"],
-                       "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                       "cur_season": 0},
-            "FINGER_MILLET": {"ok": True, "crop": "FINGER_MILLET",
-                              "index": 103, "depth_min": 0,
-                              "depth_max": 0,
-                              "seasons": ["SPRING", "SUMMER",
-                                          "AUTUMN", "WINTER"],
-                              "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                              "cur_season": 0},
-            "KANIWA": {"ok": True, "crop": "KANIWA",
-                       "index": 104, "depth_min": 0, "depth_max": 0,
-                       "seasons": ["SPRING", "SUMMER", "AUTUMN",
-                                   "WINTER"],
-                       "biome_flags": ["BIOME_ANY_TEMPERATE"],
-                       "cur_season": 0},
-        }
-        seeds = {"ok": True, "by_plant": {}, "total_stacks": 0}
-        res, calls = self._run(self._plot_state(), site=site,
-                               seeds=seeds, crops=crops)
+        res, calls = self._run(
+            self._plot_state(), site=self._light_site(),
+            seeds={"ok": True, "by_plant": {}, "total_stacks": 0})
         self.assertFalse(res["ok"])
-        self.assertIn("no surface crop can be planted", res["reason"])
+        self.assertIn("no crop can be planted", res["reason"])
         self.assertEqual(calls["act"], [])
 
     def test_no_jobs_appearing_fails_with_diagnosis(self):

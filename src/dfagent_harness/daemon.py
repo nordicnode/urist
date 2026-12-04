@@ -42,7 +42,7 @@ from typing import Any, Optional
 
 from dfhack_rpc import DFHackClient
 
-from . import observe
+from . import farm_plan, observe
 from .actions import act, get_paused, set_paused, space_fallback_count
 from .blocked_sites import BlockedSites, PickedOutAreas
 from .death_backfill import (RefutedDeath, journal_refuted_death,
@@ -760,17 +760,13 @@ RECIPE_DEFS: dict[str, dict[str, Any]] = {
 # the catalog, the /v1/tasks routes and run_task see one registry.
 TASK_DEFS.update(RECIPE_DEFS)
 
-#: Surface crops the farm task knows, verified live 2026-11-27
-#: (depth 0-0, biome flags + seasons from the plant raws) and
-#: 2026-11-29 (brewability from the DF wiki Crop table's [Drink]
-#: column: bilberry, raspberry, turnip, finger millet and kaniwa
-#: all brew; muskmelon, chicory and garden cress do not, so they
-#: are not here). Underground plots always plant plump helmets.
-#: Twin of the planner's _FARM_CROPS (same surface set) — the two
-#: lists must agree; test_planner pins it.
-_FARM_SURFACE_CROPS = ("REED_ROPE", "GRASS_LONGLAND", "BILBERRY",
-                       "RASPBERRY", "TURNIP", "FINGER_MILLET",
-                       "KANIWA")
+#: Surface crops the farm task knows live in farm_plan
+#: (SURFACE_CANDIDATES — verified live 2026-11-27: depth 0-0,
+#: biome flags + seasons from the plant raws; 2026-11-29:
+#: brewability from the DF wiki Crop table's [Drink] column).
+#: farm_plan.SURFACE_CANDIDATES is the twin of the planner's
+#: _FARM_CROPS (same surface set) — the two lists must agree;
+#: test_planner pins it.
 
 
 #: Maximum recipe nesting: a recipe step may run another recipe,
@@ -7174,19 +7170,90 @@ class Daemon:
                 "are off; check AUTOBACKUP in data/init/d_init.txt")
 
     # -- composed tasks --------------------------------------------------
+    def _season_plan(self, state: dict[str, Any],
+                     plots: list[dict[str, Any]]
+                     ) -> dict[Any, dict[str, Any]]:
+        """The season plan (FARMING_PLAN.md Phase 1) for built plots.
+
+        Fresh collects, no cache: each plot's light/biome from a
+        fresh site probe, seeds from probe_seeds, crop facts from
+        probe_crop per candidate, the season and days left from
+        the state's live clock, workshops from the state's
+        buildings. A plot whose probe fails reads light None and
+        is skipped by the plan with the reason named. When the
+        clock is unreadable the season falls back to the first
+        crop probe's cur_season and days_left is None — the plan
+        then skips the ripeness check and set_farm_crop enforces
+        it live instead.
+        """
+        from .actions import _run_helper
+        plan_plots: list[dict[str, Any]] = []
+        plot_biomes: dict[Any, Any] = {}
+        for plot in plots:
+            pid = plot.get("id")
+            if pid is None:
+                continue
+            x1, y1, z = plot["x1"], plot["y1"], plot["z"]
+            width = plot["x2"] - x1 + 1
+            height = plot["y2"] - y1 + 1
+            site = _run_helper(
+                self.client, "probe_site.lua",
+                {"x": x1, "y": y1, "z": z, "width": width,
+                 "height": height, "farm": True})
+            farm = (site.get("farm") or {}) if site.get("ok") else {}
+            plan_plots.append({"id": pid, "light": farm.get("light"),
+                               "tiles": width * height})
+            plot_biomes[pid] = farm.get("biomes") or []
+        seeds = _run_helper(self.client, "probe_seeds.lua", {})
+        by_plant = (seeds.get("by_plant") or {}) \
+            if seeds.get("ok") else {}
+        crops: dict[str, Any] = {}
+        cur_season: Optional[int] = None
+        for cand in (farm_plan.UNDERGROUND_CANDIDATES
+                     + farm_plan.SURFACE_CANDIDATES):
+            crop = _run_helper(self.client, "probe_crop.lua",
+                               {"crop": cand})
+            if not crop.get("ok"):
+                continue
+            crops[cand] = crop
+            if cur_season is None:
+                cur = crop.get("cur_season")
+                if isinstance(cur, int) and not isinstance(cur, bool):
+                    cur_season = cur
+        year_tick = (state.get("status") or {}).get("year_tick")
+        season = farm_plan.season_of_year_tick(year_tick)
+        if season is None:
+            season = cur_season
+        if season is None:
+            return {p["id"]: {"plant": None,
+                              "why": "cannot read the current season "
+                                     "from the live clock or any crop "
+                                     "probe"}
+                    for p in plan_plots}
+        days_left = farm_plan.days_left_for_season(year_tick, season)
+        workshops = {b.get("subtype")
+                     for b in (state.get("buildings") or {}).get("list")
+                     or []
+                     if b.get("type") == "Workshop"
+                     and isinstance(b.get("subtype"), str)}
+        return farm_plan.compute_season_plan(
+            plan_plots, crops, by_plant, season, days_left, workshops,
+            plot_biomes=plot_biomes)
+
     def _run_farm_task(self, state: dict[str, Any], started: float,
                        wait: float, kwargs: dict[str, Any]
                        ) -> dict[str, Any]:
         """The farm task (PROTOCOL.md §4.3): plant a crop on a built
         farm plot and verify PlantSeeds jobs appear and finish.
 
-        Self-contained: it finds the plot, picks the crop for the
-        plot's light/biome/season (dark -> plump helmets; light ->
-        the surface crop with the most seeds on hand that grows in
-        this biome and season), and lets set_farm_crop enforce every
-        precondition before anything is written. A caller may pass
-        building_id / plant / season to override the choice; a wrong
-        override is refused by the action, not planted.
+        Self-contained: it finds the plot, takes the season plan's
+        crop for it (FARMING_PLAN.md Phase 1 — staple first,
+        industrial second when the workshop exists, variety third,
+        dye last; never without seeds or days left to ripen), and
+        lets set_farm_crop enforce every precondition before
+        anything is written. A caller may pass building_id /
+        plant / season to override the choice; a wrong override
+        is refused by the action, not planted.
         """
         def _fail(msg: str, fix: Optional[str] = None
                   ) -> dict[str, Any]:
@@ -7198,24 +7265,30 @@ class Daemon:
                 out["fix"] = fix
             return out
 
-        from .actions import _SEASON_NAMES, _run_helper, _wait_for_paused
+        from .actions import _run_helper, _wait_for_paused
         plots = [b for b in (state.get("buildings") or {}).get("list")
                  or [] if b.get("type") == "FarmPlot"]
+        # The plan is computed over EVERY built plot (the
+        # staple-first rule needs the whole plot list); the
+        # building_id override only picks which plot this run
+        # plants, never narrows the plan — narrowing it would make
+        # every single-plot plan name the staple.
+        targets = plots
         if kwargs.get("building_id") is not None:
-            plots = [b for b in plots
-                     if b.get("id") == kwargs["building_id"]]
-            if not plots:
+            targets = [b for b in plots
+                       if b.get("id") == kwargs["building_id"]]
+            if not targets:
                 return _fail(
                     f"no farm plot #{kwargs['building_id']}",
                     "Fix: build a farm plot first (action "
                     "build_farm_plot).")
-        if not plots:
+        if not targets:
             return _fail(
                 "no farm plot exists",
                 "Fix: build a farm plot first (action "
                 "build_farm_plot) — the farm task plants a crop, it "
                 "does not build the plot.")
-        plot = next((b for b in plots
+        plot = next((b for b in targets
                      if b.get("construction_stage") in (None, 3)), None)
         if plot is None:
             return _fail(
@@ -7239,53 +7312,29 @@ class Daemon:
                 "Fix: deconstruct it and rebuild the plot wholly "
                 "above ground or wholly underground.")
         plant = kwargs.get("plant")
+        plan_why = None
         if plant is None:
-            if light == "dark":
-                plant = "MUSHROOM_HELMET_PLUMP"
-            elif light == "all":
-                # The surface crop with the most seeds on hand whose
-                # biome flags include the plot's biome and whose
-                # season flag includes the current season.
-                seeds = _run_helper(self.client, "probe_seeds.lua", {})
-                by_plant = (seeds.get("by_plant") or {}) \
-                    if seeds.get("ok") else {}
-                best: Optional[tuple[str, int]] = None
-                for cand in _FARM_SURFACE_CROPS:
-                    crop = _run_helper(self.client, "probe_crop.lua",
-                                       {"crop": cand})
-                    if not crop.get("ok"):
-                        continue
-                    seasons = [str(s) for s in crop.get("seasons")
-                               or []]
-                    cur = _SEASON_NAMES[crop["cur_season"]].upper()
-                    if cur not in seasons:
-                        continue
-                    if any(f"BIOME_{b}" not in
-                           (crop.get("biome_flags") or [])
-                           for b in farm.get("biomes") or []):
-                        continue
-                    have = int(((by_plant.get(cand) or {})
-                                .get("units") or 0))
-                    if have < 1:
-                        continue
-                    if best is None or have > best[1]:
-                        best = (cand, have)
-                if best is None:
-                    return _fail(
-                        "no surface crop can be planted on farm plot "
-                        f"#{plot['id']} right now (no seeds on hand "
-                        "for a crop that grows in this biome and "
-                        "season)",
-                        "Fix: gather surface plants (task gather) to "
-                        "get seeds, or plant plump helmets in an "
-                        "underground plot instead.")
-                plant = best[0]
-            else:
+            # The season plan (FARMING_PLAN.md Phase 1), computed
+            # over every built plot so the staple-first rule lands
+            # on the first plot of each light and the rest take the
+            # next-ranked crop. The old choice (dark -> plump
+            # helmets; light -> the surface crop with the most
+            # seeds) ranked by seed count alone; the plan ranks by
+            # need. set_farm_crop still enforces every rule, so a
+            # wrong plan entry is refused, never planted.
+            built = [b for b in plots
+                     if b.get("construction_stage") in (None, 3)]
+            plan = self._season_plan(state, built)
+            entry = plan.get(plot["id"]) or {}
+            plant = entry.get("plant")
+            plan_why = entry.get("why")
+            if plant is None:
                 return _fail(
-                    f"farm plot #{plot['id']} light is {light!r} — "
-                    f"cannot tell whether it is above or below ground",
-                    "Fix: check the plot's site (the probe may have "
-                    "failed) and rebuild it if it is mixed.")
+                    f"no crop can be planted on farm plot "
+                    f"#{plot['id']} this season: {plan_why}",
+                    "Fix: gather plants to get seeds, build the "
+                    "workshop the industrial crop needs, or wait "
+                    "for next season.")
         result = act(self.client, "set_farm_crop",
                      building_id=plot["id"], plant=plant,
                      season=kwargs.get("season"))
@@ -7356,9 +7405,12 @@ class Daemon:
         msg = (f"farm plot #{plot['id']} planted with {plant} "
                f"({result.detail.get('tiles_plantable')} of "
                f"{result.detail.get('tiles')} tiles)")
+        if plan_why:
+            msg += f" — {plan_why}"
         return {"ok": True, "action": "task:farm", "reason": msg,
                 "detail": msg,
                 "evidence": {"building_id": plot["id"], "plant": plant,
+                             "plan_why": plan_why,
                              "tiles_plantable": result.detail.get(
                                  "tiles_plantable"),
                              "tiles": result.detail.get("tiles")},

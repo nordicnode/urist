@@ -28,9 +28,9 @@ def _plot(plot_id=1, x1=90, y1=90, x2=92, y2=92, z=50, stage=3,
 
 def _crop(name="MUSHROOM_HELMET_PLUMP", index=172, dmin=1, dmax=3,
           seasons=("SPRING", "SUMMER", "AUTUMN", "WINTER"),
-          biomes=("BIOME_SUBTERRANEAN_WATER",), cur=0):
+          biomes=("BIOME_SUBTERRANEAN_WATER",), cur=0, growdur=300):
     return {"ok": True, "crop": name, "index": index,
-            "depth_min": dmin, "depth_max": dmax, "growdur": 300,
+            "depth_min": dmin, "depth_max": dmax, "growdur": growdur,
             "seasons": list(seasons), "biome_flags": list(biomes),
             "cur_season": cur, "cur_season_name": "spring"}
 
@@ -53,9 +53,11 @@ def _seeds(units=5, wagon=5):
 
 class TestSetFarmCrop(unittest.TestCase):
     def _run(self, plot=None, crop=None, site=None, seeds=None,
-             plant="MUSHROOM_HELMET_PLUMP"):
+             plant="MUSHROOM_HELMET_PLUMP", year_tick=0, season=None):
         """Run set_farm_crop with stubbed helpers; returns the result
-        or the _Fail raised."""
+        or the _Fail raised. ``year_tick`` is the live clock the
+        days-left check reads (0 = spring day 1, 84 days left);
+        ``season`` is the explicit season override, if any."""
         plot = plot if plot is not None else _plot()
         crop = crop if crop is not None else _crop()
         site = site if site is not None else _site()
@@ -73,8 +75,17 @@ class TestSetFarmCrop(unittest.TestCase):
             raise AssertionError(f"unexpected helper {name}")
 
         def fake_read_section(client, section, timeout=30.0):
-            assert section == "buildings"
-            return {"list": [plot]}
+            if section == "buildings":
+                return {"list": [plot]}
+            if section == "status":
+                # Live shape (verified 2026-12-04): _read_section
+                # returns the section FLAT — year_tick at top level,
+                # not nested under "status". The old fixture nested
+                # it, which masked a bug where the days-left check
+                # read None and refused every crop live.
+                return {"year": 125, "year_tick": year_tick,
+                        "date": "125-04-01"}
+            raise AssertionError(f"unexpected section {section}")
 
         def fake_helper_or_fail(client, name, params, timeout=30.0):
             calls["act"] = params
@@ -89,9 +100,110 @@ class TestSetFarmCrop(unittest.TestCase):
                               side_effect=fake_helper_or_fail):
             try:
                 return actions.set_farm_crop(
-                    mock.Mock(), 1, plant), calls
+                    mock.Mock(), 1, plant, season=season), calls
             except actions._Fail as exc:
                 return exc, calls
+
+    # Days-left check (FARMING_PLAN.md section 2.1): a 42-day crop
+    # with fewer than 42 days left in the season is refused, with
+    # the days named. Summer starts at year_tick 100800; day N of
+    # summer (0-indexed N-1) is 100800 + (N-1) * 1200.
+
+    def _cave_wheat(self, cur=1):
+        # Live facts (2026-12-04 scratch probe): index 174,
+        # growdur 500 (42 days), summer/autumn only.
+        return _crop(name="GRASS_WHEAT_CAVE", index=174, growdur=500,
+                     seasons=("SUMMER", "AUTUMN"), cur=cur)
+
+    def test_forty_two_day_crop_allowed_with_42_days_left(self):
+        # Summer day 43: 42 days left, cave wheat needs 42.
+        res, _ = self._run(
+            crop=self._cave_wheat(),
+            seeds={"ok": True,
+                   "by_plant": {"GRASS_WHEAT_CAVE": {
+                       "units": 9, "in_wagon_units": 0, "stacks": 1}},
+                   "total_stacks": 1},
+            plant="GRASS_WHEAT_CAVE",
+            year_tick=100800 + 42 * 1200)
+        self.assertTrue(res.ok, res.reason)
+
+    def test_forty_two_day_crop_refused_with_41_days_left(self):
+        # Summer day 44: 41 days left — the refusal names them.
+        exc, calls = self._run(
+            crop=self._cave_wheat(),
+            seeds={"ok": True,
+                   "by_plant": {"GRASS_WHEAT_CAVE": {
+                       "units": 9, "in_wagon_units": 0, "stacks": 1}},
+                   "total_stacks": 1},
+            plant="GRASS_WHEAT_CAVE",
+            year_tick=100800 + 43 * 1200)
+        self.assertIsInstance(exc, actions._Fail)
+        self.assertEqual(exc.kind, "precondition")
+        self.assertIn("needs 42 days", exc.reason)
+        self.assertIn("only 41 days are left in summer", exc.reason)
+        # Nothing was written: the act helper never ran.
+        self.assertNotIn("act", calls)
+
+    def test_twenty_five_day_crop_refused_on_last_days(self):
+        # Plump helmets need 25 days; summer day 61 leaves 24.
+        exc, _ = self._run(
+            crop=_crop(cur=1),
+            year_tick=100800 + 60 * 1200)
+        self.assertIsInstance(exc, actions._Fail)
+        self.assertIn("needs 25 days", exc.reason)
+        self.assertIn("only 24 days are left in summer", exc.reason)
+
+    def test_twenty_five_day_crop_allowed_with_25_days_left(self):
+        res, _ = self._run(
+            crop=_crop(cur=1),
+            year_tick=100800 + 59 * 1200)
+        self.assertTrue(res.ok, res.reason)
+
+    def test_future_season_has_the_whole_season_ahead(self):
+        # Autumn crop set in late summer: 84 days ahead of it,
+        # so cave wheat is allowed even with 41 days left in
+        # summer.
+        res, _ = self._run(
+            crop=self._cave_wheat(),
+            seeds={"ok": True,
+                   "by_plant": {"GRASS_WHEAT_CAVE": {
+                       "units": 9, "in_wagon_units": 0, "stacks": 1}},
+                   "total_stacks": 1},
+            plant="GRASS_WHEAT_CAVE",
+            year_tick=100800 + 43 * 1200, season=2)
+        self.assertTrue(res.ok, res.reason)
+
+    def test_unreadable_clock_refuses_without_guessing(self):
+        # The days-left check cannot run, so nothing is planted.
+        # Flat live shape for the status section (see _run above).
+        def fake_read_section(client, section, timeout=30.0):
+            if section == "buildings":
+                return {"list": [_plot()]}
+            if section == "status":
+                return {"year_tick": "soon"}
+            raise AssertionError(section)
+
+        with mock.patch.object(actions, "_run_helper",
+                               side_effect=lambda c, n, p, timeout=30.0:  # noqa: E501
+                               _crop() if n == "probe_crop.lua"
+                               else _site() if n == "probe_site.lua"
+                               else _seeds()), \
+            mock.patch.object(actions, "_read_section",
+                              side_effect=fake_read_section):
+            with self.assertRaises(actions._Fail) as ctx:
+                actions.set_farm_crop(mock.Mock(), 1,
+                                      "MUSHROOM_HELMET_PLUMP")
+        self.assertEqual(ctx.exception.kind, "transport")
+        self.assertIn("cannot read the game clock",
+                      ctx.exception.reason)
+
+    def test_missing_growdur_refuses_without_guessing(self):
+        crop = _crop()
+        del crop["growdur"]
+        exc, _ = self._run(crop=crop)
+        self.assertIsInstance(exc, actions._Fail)
+        self.assertEqual(exc.kind, "transport")
+        self.assertIn("no readable growdur", exc.reason)
 
     def test_happy_path_partial_seeds(self):
         res, calls = self._run()
@@ -197,6 +309,22 @@ class TestSetFarmCrop(unittest.TestCase):
         self.assertTrue(res.ok, res.reason)
         self.assertTrue(res.detail["poor_soil"])
         self.assertIn("poor soil", res.reason)
+
+
+class TestFarmersWorkshopCatalog(unittest.TestCase):
+    # r2-21: the farmer's workshop is the industrial-crop gate
+    # (pig tail, sweet pod, quarry bush) — the season plan only
+    # plants those crops when this workshop exists, so the build
+    # route must know the kind. Subtype "Farmers" is the
+    # df.workshop_type name; stone or wood like the still.
+    def test_farmers_kind_exists(self):
+        from dfagent_harness.actions import WORKSHOP_CATALOG
+        spec = WORKSHOP_CATALOG["farmers"]
+        self.assertEqual(spec["subtype"], "Farmers")
+        self.assertEqual(spec["width"], 3)
+        self.assertEqual(spec["height"], 3)
+        self.assertIn("BOULDER", spec["materials"])
+        self.assertIn("WOOD", spec["materials"])
 
 
 class TestProbeCropIndex(unittest.TestCase):

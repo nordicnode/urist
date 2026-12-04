@@ -163,9 +163,9 @@ THREAT_CRITICAL_TILES = 5
 #: set_farm_crop action re-verifies seasons, light, biome and
 #: seeds against the live plant raws before anything is written,
 #: so a wrong row here is refused with a named cause, never
-#: planted. Twin of the farm task's _FARM_SURFACE_CROPS in
-#: daemon.py (same surface set, plus the underground staple) —
-#: the two lists must agree; test_planner pins it.
+#: planted. Twin of farm_plan.SURFACE_CANDIDATES (same surface
+#: set, plus the underground staple) — the two lists must agree;
+#: test_planner pins it.
 _FARM_CROPS: dict[str, tuple[frozenset, bool]] = {
     # Underground staple: drink + food, every season.
     "MUSHROOM_HELMET_PLUMP": (frozenset((0, 1, 2, 3)), True),

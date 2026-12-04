@@ -986,6 +986,137 @@ def _check_create_zone(kwargs: dict[str, Any],
         f"no activity zone in state_after at all")
 
 
+def _burrows(state: dict[str, Any]) -> dict[str, Any] | None:
+    return _section(state, "burrows")
+
+
+def _burrow_list(state: dict[str, Any]) -> list[dict[str, Any]] | None:
+    section = _burrows(state)
+    if section is None:
+        return None
+    entries = section.get("burrows")
+    if not isinstance(entries, list):
+        return None
+    return [e for e in entries if isinstance(e, dict)]
+
+
+def _check_create_burrow(kwargs: dict[str, Any],
+                         before: dict[str, Any],
+                         after: dict[str, Any]) -> Verdict:
+    # The kwarg is burrow_name, not name: act(client, name, ...)
+    # would collide with an action parameter literally called
+    # "name" (caught by the offline action tests, 2026-12-04).
+    name = _require_str(kwargs, "burrow_name")
+    rect = kwargs.get("rect")
+    if (not isinstance(rect, (list, tuple)) or len(rect) != 6
+            or any(isinstance(v, bool) or not isinstance(v, int)
+                    for v in rect)):
+        raise ValueError(f"rect must be 6 ints, got {rect!r}")
+    x0, y0, z0, x1, y1, z1 = rect
+    if not (x0 <= x1 and y0 <= y1 and z0 == z1):
+        raise ValueError(
+            f"rect must be one z-level with x0<=x1, y0<=y1, "
+            f"got {rect!r}")
+    expected_tiles = (x1 - x0 + 1) * (y1 - y0 + 1)
+    after_list = _burrow_list(after)
+    if after_list is None:
+        return _cannot("state_after has no burrows section")
+    before_list = _burrow_list(before)
+
+    def predicate(b: dict[str, Any]) -> bool:
+        return b.get("name") == name
+
+    matched, is_new = _appeared(before_list, after_list, predicate)
+    if not matched:
+        return _fail(f"expected a new burrow {name!r} in "
+                     f"state_after; the burrows there are "
+                     f"{[b.get('name') for b in after_list[:3]]}")
+    if not is_new:
+        return _fail(f"burrow {name!r} exists in state_after "
+                     f"but was already there in state_before — "
+                     f"not a new burrow")
+    burrow = matched[0]
+    if burrow.get("tiles") != expected_tiles:
+        return _fail(f"burrow {name!r} has "
+                     f"{burrow.get('tiles')} tiles in state_after, "
+                     f"want {expected_tiles}")
+    want_units: list[int] | None = None
+    if isinstance(kwargs.get("citizen_ids"), list):
+        want_units = sorted(
+            u for u in kwargs["citizen_ids"]
+            if isinstance(u, int) and not isinstance(u, bool))
+    elif kwargs.get("assign_all_citizens"):
+        units = _units(after)
+        citizens = (units or {}).get("citizens")
+        if isinstance(citizens, list):
+            want_units = sorted(
+                c["id"] for c in citizens
+                if isinstance(c, dict) and isinstance(c.get("id"),
+                                                     int))
+    got_units = sorted(burrow.get("units") or [])
+    if want_units is not None and got_units != want_units:
+        return _fail(f"burrow {name!r} has units {got_units} in "
+                     f"state_after, want {want_units}")
+    return _pass(f"burrow {name!r} (id {burrow.get('id')}) exists "
+                 f"with {expected_tiles} tiles and "
+                 f"{len(got_units)} assigned citizen(s)"
+                 f"{_new_note(before_list)}")
+
+
+def _check_set_civilian_alert(kwargs: dict[str, Any],
+                              before: dict[str, Any],
+                              after: dict[str, Any]) -> Verdict:
+    burrow_name = kwargs.get("burrow_name")
+    if burrow_name is not None and not isinstance(burrow_name, str):
+        raise ValueError(
+            f"burrow_name must be a string or None, "
+            f"got {burrow_name!r}")
+    alert_name = kwargs.get("alert_name") or "Shelter Alert"
+    if not isinstance(alert_name, str):
+        raise ValueError(f"alert_name must be a string, "
+                         f"got {alert_name!r}")
+    section = _burrows(after)
+    if section is None:
+        return _cannot("state_after has no burrows section")
+    alerts = section.get("alerts")
+    if not isinstance(alerts, list):
+        return _cannot("state_after burrows section has no "
+                       "alerts list")
+    idx = section.get("civ_alert_idx")
+    if not isinstance(idx, int) or not 0 <= idx < len(alerts):
+        return _fail(f"civ_alert_idx {idx!r} in state_after is "
+                     f"not a valid alert entry")
+    entry = alerts[idx]
+    if not isinstance(entry, dict):
+        return _fail(f"alert entry at index {idx} in state_after "
+                     f"is not an object")
+    if burrow_name is None:
+        if idx == 0 and entry.get("name") == "Inactive":
+            return _pass("civilian alert is lowered (Inactive)")
+        return _fail(f"expected the alert lowered (Inactive, "
+                     f"index 0); state_after has index {idx}, "
+                     f"entry {entry.get('name')!r}")
+    if entry.get("name") != alert_name:
+        return _fail(f"expected the alert raised on "
+                     f"{alert_name!r}; state_after has index "
+                     f"{idx}, entry {entry.get('name')!r}")
+    after_list = _burrow_list(after)
+    burrow = next((b for b in after_list or []
+                   if b.get("name") == burrow_name), None)
+    if burrow is None:
+        return _fail(f"alert {alert_name!r} is raised but "
+                     f"burrow {burrow_name!r} is not in "
+                     f"state_after at all")
+    if list(entry.get("burrows") or []) != [burrow.get("id")]:
+        return _fail(f"alert {alert_name!r} covers burrows "
+                     f"{entry.get('burrows')} in state_after, "
+                     f"want [{burrow.get('id')}] "
+                     f"({burrow_name!r})")
+    return _pass(f"civilian alert {alert_name!r} raised on "
+                 f"burrow {burrow_name!r} (id {burrow.get('id')}) "
+                 f"— all civilians restricted to it")
+
+
 def _check_deconstruct_building(kwargs: dict[str, Any],
                                 before: dict[str, Any],
                                 after: dict[str, Any]) -> Verdict:
@@ -1986,6 +2117,8 @@ _CHECKS: dict[str, Any] = {
     "deconstruct_building": _check_deconstruct_building,
     "create_stockpile": _check_create_stockpile,
     "create_zone": _check_create_zone,
+    "create_burrow": _check_create_burrow,
+    "set_civilian_alert": _check_set_civilian_alert,
     "task:brew": _check_task_brew,
     "task:cook": _check_task_cook,
     "task:make_bed": _check_task_make_bed,

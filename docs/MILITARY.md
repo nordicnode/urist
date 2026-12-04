@@ -516,68 +516,69 @@ materials for a job. Burrows do not restrict movement: an idle dwarf
 can stroll out of a burrow, and a dwarf can walk between two parts
 of a burrow across ground that is not in it. (Burrow page.)
 
-The pattern the harness uses is the suspended panic burrow: define a
+The pattern the harness uses is the unassigned panic burrow: define a
 safe burrow (inside the fort, with food, drink, beds, and a well if
-one exists), keep it suspended by default so it does nothing, and
-activate it when a threat shows up to pull civilians back inside.
-The wiki recommends exactly this as the replacement for the old
-civilian alert (Burrow page). A burrow must contain everything the
-dwarves assigned to it need, or they will cancel jobs in a loop: food,
-drink, beds, and the workshops they work at, or they starve inside
-their own shelter.
+one exists), assign NOBODY to it by default so it restricts nobody,
+and on a threat either assign the civilians to it or raise the
+civilian alert on it. There is NO suspended state in 0.47.05 — the
+struct has no such flag and the `w` screen has no suspend control,
+so the wiki's "define suspended, activate on threat" pattern does
+not apply here; unassigned IS the off switch. A burrow must contain
+everything the dwarves assigned to it need, or they will cancel jobs
+in a loop: food, drink, beds, and the workshops they work at, or
+they starve inside their own shelter.
 
 In 0.47.05 a civilian alert is a military alert that confines all
 civilians and animals to a set of burrows (Civilian alert page). The
 underlying state is `df.global.ui.alerts`: a list of entries with id,
 name, and a vector of burrow ids, plus `next_id` and `civ_alert_idx`
-(the active alert, -1 for none). Each squad also carries
-`cur_alert_idx`. No DFHack API creates an alert, no script creates
-one, and the alert entry type is an anonymous compound with no
-discoverable Lua constructor name. The live investigation must
-determine whether the entry can be constructed, or whether the only
-viable path is cloning an existing entry or using whatever default
-alert the game creates. It must also read whether a fresh fort
-already has a default alert entry.
+(the INDEX of the active alert into the list — 0 is "Inactive").
+Each squad also carries `cur_alert_idx`. A fresh fort already has
+two entries: id 0 "Inactive" and id 1 "Active/Training". No DFHack
+API creates an alert, and the entry type is an anonymous compound
+with no discoverable Lua constructor name — but `df.new()` on an
+existing entry copies it, so a fresh entry is a copy with id/name/
+burrows overwritten (clear the inherited burrows vector first).
+Raising an alert on a burrow restricts ALL civilians to it,
+regardless of individual assignments — proven live 2026-12-04 (an
+outside dig went unworked for 1009 ticks with the alert raised,
+then was dug within 999 ticks once lowered). See
+`ADVANCED_MECHANICS.md` §7 and `actions.set_civilian_alert`.
 
-### 6.3 Burrow creation: the investigation
+### 6.3 Burrow creation: verified live 2026-12-04
 
 There is no DFHack create for burrows. The route, from
-`ADVANCED_MECHANICS.md` section 7, is direct struct construction,
-and it is unproven. The investigation, in order:
+`ADVANCED_MECHANICS.md` section 7, is direct struct construction —
+verified live on the scratch fort (region2 clean base), and wired
+as `actions.create_burrow` / `act_burrow.lua`:
 
-1. Create a burrow by hand in the UI on the scratch fort. Read every
-   field off it: id, name, the `tile` uint8 field (semantics not
-   documented anywhere; do not guess), fg_color, bg_color,
-   limit_workshops, and the block_x/block_y/block_z vectors.
+1. A burrow created by hand in the UI reads: id 0, fg_color=11,
+   bg_color=3, tile=43 ('+'), limit_workshops=0, name="" (displays
+   "Burrow 1"). Those are the defaults the action copies.
 2. Construct one in Lua: `df.burrow:new()`, id from
    `df.global.ui.burrows.next_id` (increment it), name, colors copied
    from the UI-created burrow, insert into
    `df.global.ui.burrows.list`.
-3. Tiles: do NOT hand-build `BlockBurrow` entries first. Test whether
-   `dfhack.burrows.setAssignedTile(burrow, {x, y, z}, true)` per tile
-   works on the hand-inserted burrow (it should maintain the
-   burrow's block vectors and the block's tile bitmask). Tile
+3. Tiles: `dfhack.burrows.setAssignedTile(burrow, {x, y, z}, true)`
+   per tile — verified over a 121-tile rect (spot checks correct,
+   `listBlocks` = 4, tiles highlight in the `w` screen). Tile
    membership lives per map block (`MapBlock.block_burrows`, a linked
-   list of `BlockBurrow` with id and a 16x16 tile bitmask), not in
-   the burrow itself, so the setAssignedTile route is the only safe
-   first try. If it errors or silently drops tiles, fall back to
-   constructing `BlockBurrow` entries in each block's list. That path
-   has no precedent and is the riskiest step.
+   list of `BlockBurrow` with id and a 16x16 tile bitmask, sentinel
+   head node), not in the burrow itself, and `setAssignedTile`
+   maintains both sides — never hand-build `BlockBurrow` entries.
+   The raw `tile_bitmask` is not `[0]`-indexable from Lua; read
+   membership through `isAssignedTile` / `isAssignedBlockTile`.
 4. Units: `dfhack.burrows.setAssignedUnit(burrow, unit, true)` per
-   citizen; it should populate `unit.burrows`.
-5. Verify live: the burrow appears in the burrow UI list, its tiles
+   citizen; it populates `unit.burrows` (verified: all 7 citizens).
+5. Verified live: the burrow appears in the burrow UI list, its tiles
    highlight, `unit.burrows` is populated, civilians actually
    restrict to it under an alert, and it survives save and load.
 
-If no route exists after that investigation, the plan's fallback is
-explicit: report exactly what was tried and what blocked it, as a
-finding, not a punt. The harness then cannot create burrows, cannot
-use the suspended panic-burrow pattern, and must say so in the
-snapshot and the briefing. Shelter then means sealing entrances and
-stationing the squad at the choke point, and the agent is told the
-burrow option is unavailable and why. The burrow investigation is
-phase 4; nothing in the invasion response depends on it succeeding
-silently.
+There is no burrow delete API: a created burrow stays, empty or not,
+so the harness never creates one speculatively. Shelter without a
+burrow still means sealing entrances and stationing the squad at the
+choke point. The burrow investigation is closed; what remains
+unproven in the invasion response is squads and barracks.
 
 ## 7. Invasion response as a composed sequence
 

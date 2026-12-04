@@ -23,17 +23,73 @@ exposes only operations on an EXISTING burrow: ``findByName``,
 ``setAssignedTile``, ``isAssignedBlockTile``,
 ``setAssignedBlockTile``. The ``burrows`` plugin adds
 ``renameBurrow``, ``findByName``, ``copyUnits``, ``copyTiles``
-and ``setTilesByKeyword`` — still no create or delete. So the
-planner docstring's "burrow-based shelter (no working creation
-API)" is accurate, and the gap is real. The remaining candidate
-route is raw struct manipulation — ``df.burrow:new()`` inserted
-into ``df.global.world.burrows.all`` — which is UNVERIFIED until
-the live probe (``BURROW_DUMP_LUA`` below) tests the
-constructor in a pcall. Do not claim a burrow can be created
-until that probe passes. A probe burrow, if created, is left
-SUSPENDED and named ``URIST-PROBE`` (a suspended burrow behaves
-as deleted, per the wiki), and its deletion is a named
-follow-up, not something this module does.
+and ``setTilesByKeyword`` — still no create or delete. The
+creation route is raw struct manipulation, VERIFIED live
+2026-12-04 on a scratch fort (region2 clean base, 7 citizens):
+``df.burrow:new()``, id from ``ui.burrows.next_id`` (incremented),
+UI-copied defaults fg_color=11, bg_color=3, tile=43 ('+'),
+limit_workshops=0 (an INTEGER field — assigning a bool raises
+"integer expected"), insert into ``df.global.ui.burrows.list``;
+tiles via ``dfhack.burrows.setAssignedTile`` (which maintains
+both sides: the burrow's block_x/y/z vectors AND each map
+block's ``block_burrows`` list); units via
+``dfhack.burrows.setAssignedUnit`` (which populates
+``unit.burrows``). The created burrow appears in the ``w`` list,
+its tiles highlight in the burrow colour, and it survives
+save/load (quicksave + reload, same scratch fort). The container
+is ``df.global.ui.burrows.list`` — ``df.global.world.burrows``
+does NOT exist (the earlier draft of this module and
+INTEGRATION-R2-15.md named it; both are corrected here).
+
+Burrow struct notes from the same live probe:
+
+* ``df.burrow`` has exactly ten fields (id, name, tile,
+  fg_color, bg_color, block_x, block_y, block_z, units,
+  limit_workshops). There is NO active/suspended flag on the
+  struct, and none in ``df.global.ui.burrows`` either — the
+  0.47.05 ``w`` screen has no suspend control. In 0.47.05 a
+  burrow restricts its assigned citizens from the moment they
+  are assigned. The wiki's "define suspended, activate on
+  threat" pattern does not apply here; the 0.47.05 equivalent
+  is assignment itself: a burrow with no citizens assigned
+  restricts nobody, and the civilian alert (below) is the
+  other switch. This module's ``active`` flag therefore means
+  "restriction in effect (citizens assigned)", and a "safe"
+  burrow defaults to defined-but-unassigned.
+* ``tile`` is the burrow's symbol: 43 is '+' (the UI default).
+* The burrow's block_x/y/z vectors are NOT map-block
+  coordinates: for the rect (90-100, 88-98, z=175) they read
+  (2489/2490, 2330/2331, 146) — an offset frame the game owns.
+  Do not construct or interpret them; ``setAssignedTile``
+  maintains them, and the read-back is verification only.
+* A map block's ``block_burrows`` list starts with a sentinel
+  head node (``item`` nil); the real entries follow via
+  ``.next``, each with ``item.id`` = the burrow id.
+  ``BlockBurrow.tile_bitmask`` is not ``[0]``-indexable from
+  Lua ("Cannot read field tile_bitmask.0") — read tile
+  membership through ``dfhack.burrows.isAssignedTile`` /
+  ``isAssignedBlockTile`` instead.
+
+Civilian alerts — VERIFIED live 2026-12-04 on the same fort.
+A fresh fort already has two alert entries: id 0 "Inactive"
+and id 1 "Active/Training"; ``civ_alert_idx`` is the INDEX
+into the list (0 = Inactive). The entry type is anonymous
+(``ui.T_alerts.T_list``) with no constructor name, but
+``df.new()`` on an EXISTING entry copies it — a fresh entry is
+a copy with id/name/burrows overwritten (the copy inherits the
+template's burrows vector, so it must be cleared first).
+Raising an alert on a burrow restricts ALL civilians to it,
+regardless of individual assignments — proven behaviourally:
+with the alert raised on the shelter burrow, an outside dig
+went unworked for 1009 ticks while an inside dig completed
+and all 7 citizens sat idle inside the rect; with the alert
+lowered, the same outside tile was dug within 999 ticks and
+the citizens dispersed (the fisher went back to work outside,
+and the gamelog shows "cancels Fish: Forbidden area" /
+"cancels Dig: Inappropriate dig square" while the alert was
+up). The alert survives save/load with its burrows and with
+``civ_alert_idx`` intact. See :func:`design_alert` and
+``act_alert.lua``.
 
 Burrow semantics (wiki "Burrow" page, read 2026-11-28):
 
@@ -50,11 +106,13 @@ Burrow semantics (wiki "Burrow" page, read 2026-11-28):
   assignment says so instead of silently including them.
 * A burrow need not be contiguous, can span z-levels, and can
   overlap other burrows.
-* A SUSPENDED burrow behaves as deleted until reactivated.
-  The safe-burrow pattern is: define it with food and drink,
-  keep it suspended, activate it only when a threat shows up.
-  This module's ``"safe"`` purpose is suspended by default
-  for exactly that reason.
+* There is NO suspended state in 0.47.05 (see above): a burrow
+  restricts its assigned citizens from the moment they are
+  assigned. The safe-burrow pattern here is: define it with
+  food and drink, assign NOBODY yet (``active=False``), and on
+  a threat either assign the civilians or raise the civilian
+  alert on it. This module's ``"safe"`` purpose is unassigned
+  by default for exactly that reason.
 * When designating a burrow, consider ALL the needs of the
   dwarves assigned to it: jobs and workshops, stockpiles,
   eating, drinking, socialising, worship and sleeping.
@@ -94,13 +152,11 @@ Zones:
   ``zone_flags`` + active). The 11 live kinds are mirrored
   here as :data:`ZONE_KINDS`; the drift-guard test asserts
   they agree with ``actions.ZONE_KINDS``.
-* The buildings read-back carries NO zone kind today
-  (``buildings.lua`` emits type/subtype only) — the hospital
-  track's finding #1, repeated here because zone management
-  hits the same wall: without a ``zones`` list from the
-  caller, :func:`zone_inventory` reports kinds as unknown,
-  never guessed. The ``zone_kind`` + rect field for Civzone
-  entries is a named Lua extension for the coordinator.
+* The buildings read-back carries `zone_kind` since R2-11
+  (`buildings.lua` emits it when the civzone carries a
+  kind); :func:`zone_inventory` still accepts a
+  caller-supplied `zones` list for kinds the read-back
+  cannot name, and reports those as unknown, never guessed.
 
 Honesty rules enforced in code, not by convention:
 
@@ -124,8 +180,11 @@ the rest is the most reasonable version of it):
   ``rects`` (a list of ``{x1, y1, z, x2, y2}`` — rects may
   be on different z-levels and may overlap, per the wiki),
   ``inside_only`` (workshops source materials from inside
-  only) and ``active``. "safe" burrows default to suspended
-  (``active=False``); "work" burrows default to active.
+  only) and ``active``. "safe" burrows default to
+  defined-but-unassigned (``active=False`` — in 0.47.05
+  there is no suspended state, so "inactive" means nobody
+  is assigned and nothing is restricted); "work" burrows
+  default to active.
 * A citizen dict is the observe shape (``id``, ``name``,
   ``pos``). Squad membership is caller-supplied as a set of
   ids; when it is ``None`` the module cannot exclude soldiers
@@ -154,6 +213,7 @@ __all__ = [
     "burrow_needs_check",
     "assign_dwarves",
     "assignment_risk",
+    "design_alert",
     "room_rank",
     "assign_rooms",
     "room_needs",
@@ -163,6 +223,7 @@ __all__ = [
     "parse_burrow_dump",
     "parse_room_dump",
     "summarize",
+    "burrow_snapshot_lines",
 ]
 
 #: Live zone kinds (0.47.05-r8 ``zone_flags`` names). Mirrors
@@ -175,9 +236,11 @@ ZONE_KINDS: frozenset[str] = frozenset({
     "clay", "sand", "water_source",
 })
 
-#: Burrow purposes. "safe" is the shelter pattern (suspended
-#: until a threat shows up); "work" limits a group to one area's
-#: jobs; "custom" is anything else the model names.
+#: Burrow purposes. "safe" is the shelter pattern (defined
+#: but unassigned until a threat shows up — in 0.47.05 there
+#: is no suspended state, so unassigned IS the off switch);
+#: "work" limits a group to one area's jobs; "custom" is
+#: anything else the model names.
 BURROW_PURPOSES: frozenset[str] = frozenset({
     "safe", "work", "custom",
 })
@@ -218,19 +281,44 @@ BURROW_NEEDS: tuple[str, ...] = (
 # a probe reports what exists, it never assumes it.
 # ---------------------------------------------------------------------------
 
-#: Dump every burrow (name, id, tile/unit counts) and probe the
-#: create route: whether ``df.burrow:new()`` exists as a
-#: constructor. Does NOT create a burrow — the create probe only
-#: reports whether the constructor exists. The coordinator's
-#: live probe (see INTEGRATION-R2-15.md) decides whether to
-#: attempt the insert, in a clearly-named suspended burrow.
-BURROW_DUMP_LUA = """-- burrow_dump.lua — dump burrows + probe the create route.
--- Prints JSON. Every step is pcall-guarded.
-local out = {ok = true, burrows = {}, create_probe = {}}
+#: Dump every burrow (name, id, tile/unit counts) and every
+#: civilian alert, and probe the create route: whether
+#: ``df.burrow:new()`` exists as a constructor. This is the
+#: observe-section reader (see probe_burrows.lua — the file
+#: and this constant must stay byte-identical; the
+#: drift-guard test enforces it). It never creates a burrow.
+BURROW_DUMP_LUA = """-- probe_burrows.lua — observe reader: burrows + civilian alerts.
+-- Prints JSON {ok, section, burrows={burrows=[...], alerts=[...],
+-- civ_alert_idx, next_burrow_id, next_alert_id, create_probe}}.
+-- The nested "burrows" value is the :func:`parse_burrow_dump`
+-- input shape, and observe.collect exposes it as state["burrows"].
+-- Every step is pcall-guarded; a failed read reports ok=false,
+-- never a partial list presented as complete.
+-- Route facts (verified live 2026-12-04, scratch fort): burrows
+-- live in df.global.ui.burrows.list (df.global.world.burrows
+-- does NOT exist); df.burrow fields are id/name/tile/fg_color/
+-- bg_color/block_x/block_y/block_z/units/limit_workshops — no
+-- suspend flag; alerts live in df.global.ui.alerts.list with
+-- civ_alert_idx the INDEX of the active one (0 = "Inactive");
+-- a fresh fort already has "Inactive" (id 0) and
+-- "Active/Training" (id 1).
+local out = {ok = true, section = 'burrows',
+               burrows = {civ_alert_idx = nil,
+                          next_burrow_id = nil,
+                          next_alert_id = nil,
+                          create_probe = {}}}
+-- Lists must be dfh_arr() (json.lua: anything else encodes as
+-- a JSON object with "1"/"2" keys, not an array).
+out.burrows.burrows = dfh_arr()
+out.burrows.alerts = dfh_arr()
 local ok, err = pcall(function()
-  local all = df.global.world.burrows.all
-  for i = 0, #all - 1 do
-    local b = all[i]
+  local ub = df.global.ui.burrows
+  local al = df.global.ui.alerts
+  out.burrows.next_burrow_id = ub.next_id
+  out.burrows.next_alert_id = al.next_id
+  out.burrows.civ_alert_idx = al.civ_alert_idx
+  for i = 0, #ub.list - 1 do
+    local b = ub.list[i]
     local tiles = 0
     local ok2 = pcall(function()
       for _, blk in ipairs(dfhack.burrows.listBlocks(b)) do
@@ -241,28 +329,40 @@ local ok, err = pcall(function()
         end end
       end
     end)
-    local units = 0
+    local units = dfh_arr()
     pcall(function()
-      for _, u in ipairs(df.global.world.units.active) do
-        if dfhack.burrows.isAssignedUnit(b, u) then units = units + 1 end
-      end
+      for j = 0, #b.units - 1 do units[#units + 1] = b.units[j] end
     end)
-    out.burrows[#out.burrows + 1] = {
+    out.burrows.burrows[#out.burrows.burrows + 1] = {
       id = b.id, name = tostring(b.name),
+      fg_color = b.fg_color, bg_color = b.bg_color,
+      tile = b.tile, limit_workshops = b.limit_workshops,
       tiles = (ok2 and tiles or nil), units = units,
+    }
+  end
+  for i = 0, #al.list - 1 do
+    local a = al.list[i]
+    local bids = dfh_arr()
+    pcall(function()
+      for j = 0, #a.burrows - 1 do bids[#bids + 1] = a.burrows[j] end
+    end)
+    out.burrows.alerts[#out.burrows.alerts + 1] = {
+      id = a.id, name = tostring(a.name), burrows = bids,
     }
   end
   -- Create-route probe: does df.burrow:new() exist? Do not insert.
   local ctor = pcall(function()
     local probe = df.burrow:new()
-    out.create_probe.constructor_exists = true
-    out.create_probe.has_name_field = (probe.name ~= nil)
+    out.burrows.create_probe.constructor_exists = true
+    out.burrows.create_probe.has_name_field = (probe.name ~= nil)
   end)
   if not ctor then
-    out.create_probe.constructor_exists = false
+    out.burrows.create_probe.constructor_exists = false
   end
 end)
-if not ok then out = {ok = false, error = tostring(err)} end
+if not ok then
+  out = {ok = false, section = 'burrows', error = tostring(err)}
+end
 dfh_print(out)
 """
 
@@ -274,7 +374,8 @@ ROOM_DUMP_LUA = """-- room_dump.lua — dump furniture rooms + probe room storag
 -- Prints JSON. Every step is pcall-guarded.
 local out = {ok = true, rooms = {}, probe = {}}
 local ok, err = pcall(function()
-  out.probe.world_rooms = (df.global.world.rooms ~= nil)
+  local okw, wr = pcall(function() return df.global.world.rooms end)
+  out.probe.world_rooms = okw and (wr ~= nil)
   for _, b in ipairs(df.global.world.buildings.all) do
     local t = df.building_type[b:getType()]
     if t == 'Bed' or t == 'Table' or t == 'Chair' then
@@ -365,12 +466,14 @@ def design_burrow(name: Any, rects: Any, purpose: Any,
     """Design a burrow: a name, one or more rects, a purpose.
 
     Rects may be on different z-levels and may overlap (the wiki
-    attests both). A "safe" burrow defaults to SUSPENDED
-    (``active=False``) — the safe pattern is to define it and
-    activate it only when a threat shows up; a "work" burrow
-    defaults to active. ``inside_only`` means workshops inside
-    the burrow source materials from inside only. Returns the
-    plan dict; it creates nothing in the game.
+    attests both). A "safe" burrow defaults to defined-but-
+    unassigned (``active=False``): in 0.47.05 there is no
+    suspended state, so a burrow with nobody assigned restricts
+    nobody — assignment (or the civilian alert) is the switch
+    that turns restriction on. A "work" burrow defaults to
+    active. ``inside_only`` means workshops inside the burrow
+    source materials from inside only. Returns the plan dict;
+    it creates nothing in the game.
     """
     name = _require_str(name, "name")
     if not name.strip():
@@ -543,12 +646,13 @@ def assignment_risk(assignment: Any, plan: Any,
     plan. An active burrow missing food or drink, or with
     soldiers not excluded, is a decision owed to the model:
     the result is ``{"safe": False, "decision_owed": ...}``
-    naming exactly what is missing. A suspended burrow is
-    safe to define (it behaves as deleted until activated).
-    Unknown needs (``ok`` None) make the verdict ``None``
-    with the unknowns listed — the model must supply the data
-    before activating, it must not guess. The harness never
-    auto-activates on this verdict; the model decides.
+    naming exactly what is missing. An unassigned burrow is
+    safe to define (in 0.47.05 there is no suspended state —
+    nobody assigned means nobody restricted). Unknown needs
+    (``ok`` None) make the verdict ``None`` with the unknowns
+    listed — the model must supply the data before activating,
+    it must not guess. The harness never auto-activates on this
+    verdict; the model decides.
     """
     assignment = _require_dict(assignment, "assignment")
     plan = _require_dict(plan, "plan")
@@ -567,8 +671,9 @@ def assignment_risk(assignment: Any, plan: Any,
                 if isinstance(a, dict) and a.get("assigned")]
     if not active:
         return {"safe": True, "decision_owed": None,
-                "reason": "burrow is suspended: defining it "
-                "changes nothing until activated",
+                "reason": "burrow is defined but unassigned: "
+                "defining it restricts nobody until citizens "
+                "are assigned or the civilian alert is raised",
                 "assigned_count": len(assigned)}
     problems: list[str] = []
     if assignment.get("soldiers_excluded") is None:
@@ -595,6 +700,30 @@ def assignment_risk(assignment: Any, plan: Any,
             "reason": "burrow covers food, drink and the "
             "assigned dwarves' needs",
             "assigned_count": len(assigned)}
+
+
+def design_alert(burrow_name: Any, *,
+                 alert_name: Any = "Shelter Alert") -> dict[str, Any]:
+    """Design a civilian alert: the alert entry that restricts
+    ALL civilians to ``burrow_name`` while it is raised.
+
+    Raising an alert is the 0.47.05 shelter switch (there is no
+    suspended state): the entry is created on first raise by
+    copying the "Inactive" template, its burrows are exactly
+    this burrow, and ``civ_alert_idx`` points at it. Lowering
+    returns to "Inactive" (index 0). The alert name defaults
+    to "Shelter Alert" — the same default the ``set_civilian_
+    alert`` action uses, so one alert entry is reused across
+    raises instead of a fresh entry per raise. Returns the
+    plan dict; it raises nothing in the game.
+    """
+    burrow_name = _require_str(burrow_name, "burrow_name")
+    if not burrow_name.strip():
+        raise ValueError("burrow_name: must not be blank")
+    alert_name = _require_str(alert_name, "alert_name")
+    if not alert_name.strip():
+        raise ValueError("alert_name: must not be blank")
+    return {"alert_name": alert_name, "burrow_name": burrow_name}
 
 
 # ---------------------------------------------------------------------------
@@ -931,13 +1060,26 @@ def zone_needs(state: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def parse_burrow_dump(dump: Any) -> dict[str, Any]:
-    """Parse the ``BURROW_DUMP_LUA`` output. Returns
-    ``{"ok", "burrows", "create_probe", "error"}``; a failed
-    dump returns ``ok=False`` with the error, never a partial
-    burrow list presented as complete."""
+    """Parse the ``BURROW_DUMP_LUA`` / ``probe_burrows.lua``
+    output. Returns ``{"ok", "burrows", "alerts",
+    "civ_alert_idx", "next_burrow_id", "next_alert_id",
+    "create_probe", "error"}``; a failed dump returns
+    ``ok=False`` with the error, never a partial burrow list
+    presented as complete. Each burrow carries its id, name,
+    UI colours/symbol (``fg_color`` / ``bg_color`` / ``tile``),
+    ``limit_workshops``, tile count and assigned unit ids;
+    each alert carries its id, name and burrow ids. The
+    ``units`` field is a list of unit ids (the live probe's
+    shape); an int count (the old draft's shape) is accepted
+    and reported as ``units_count`` with ``units`` None. The
+    input may be the raw probe output (top-level ``ok``) or
+    the nested observe-section value (no ``ok`` key — treated
+    as ok when the burrows list is present)."""
     dump = _require_dict(dump, "dump")
-    if not dump.get("ok", False):
-        return {"ok": False, "burrows": [], "create_probe": {},
+    if "ok" in dump and not dump["ok"]:
+        return {"ok": False, "burrows": [], "alerts": [],
+                "civ_alert_idx": None, "next_burrow_id": None,
+                "next_alert_id": None, "create_probe": {},
                 "error": dump.get("error")}
     burrows = _require_list(dump.get("burrows"), "dump.burrows")
     clean: list[dict[str, Any]] = []
@@ -947,23 +1089,77 @@ def parse_burrow_dump(dump: Any) -> dict[str, Any]:
             raise ValueError(f"dump.burrows[{i}]: want 'id' "
                              f"and 'name'")
         tiles = burrow.get("tiles")
+        if tiles is not None:
+            _require_int(tiles, f"dump.burrows[{i}].tiles")
         units = burrow.get("units")
-        for key, value in (("tiles", tiles), ("units", units)):
+        units_list: Optional[list[int]] = None
+        units_count: Optional[int] = None
+        if units is not None:
+            if isinstance(units, list):
+                units_list = [
+                    _require_int(u, f"dump.burrows[{i}].units[]")
+                    for u in units]
+                units_count = len(units_list)
+            else:
+                units_count = _require_int(
+                    units, f"dump.burrows[{i}].units")
+        extra: dict[str, Any] = {}
+        for key in ("fg_color", "bg_color", "tile",
+                    "limit_workshops"):
+            value = burrow.get(key)
             if value is not None:
-                _require_int(value, f"dump.burrows[{i}].{key}")
+                extra[key] = _require_int(
+                    value, f"dump.burrows[{i}].{key}")
         clean.append({"id": _require_int(burrow["id"],
                                          f"dump.burrows[{i}].id"),
                       "name": _require_str(burrow["name"],
                                            f"dump.burrows[{i}].name"),
                       "tiles": tiles,
-                      "units": units})
+                      "units": units_list,
+                      "units_count": units_count,
+                      **extra})
+    alerts = dump.get("alerts")
+    clean_alerts: list[dict[str, Any]] = []
+    if alerts is not None:
+        alerts = _require_list(alerts, "dump.alerts")
+        for i, alert in enumerate(alerts):
+            alert = _require_dict(alert, f"dump.alerts[{i}]")
+            if "id" not in alert or "name" not in alert:
+                raise ValueError(f"dump.alerts[{i}]: want 'id' "
+                                 f"and 'name'")
+            burrow_ids = alert.get("burrows")
+            ids: list[int] = []
+            if burrow_ids is not None:
+                ids = [_require_int(
+                    raw, f"dump.alerts[{i}].burrows[]")
+                    for raw in _require_list(
+                        burrow_ids, f"dump.alerts[{i}].burrows")]
+            clean_alerts.append({
+                "id": _require_int(alert["id"],
+                                   f"dump.alerts[{i}].id"),
+                "name": _require_str(alert["name"],
+                                     f"dump.alerts[{i}].name"),
+                "burrows": ids})
+    civ_alert_idx = dump.get("civ_alert_idx")
+    if civ_alert_idx is not None:
+        _require_int(civ_alert_idx, "dump.civ_alert_idx")
+    next_burrow_id = dump.get("next_burrow_id")
+    if next_burrow_id is not None:
+        _require_int(next_burrow_id, "dump.next_burrow_id")
+    next_alert_id = dump.get("next_alert_id")
+    if next_alert_id is not None:
+        _require_int(next_alert_id, "dump.next_alert_id")
     probe = dump.get("create_probe")
     if probe is None:
         probe = {}
     else:
         probe = _require_dict(probe, "dump.create_probe")
-    return {"ok": True, "burrows": clean, "create_probe": probe,
-            "error": None}
+    return {"ok": True, "burrows": clean,
+            "alerts": clean_alerts,
+            "civ_alert_idx": civ_alert_idx,
+            "next_burrow_id": next_burrow_id,
+            "next_alert_id": next_alert_id,
+            "create_probe": probe, "error": None}
 
 
 def parse_room_dump(dump: Any) -> dict[str, Any]:
@@ -1062,3 +1258,64 @@ def summarize(state: Any) -> dict[str, Any]:
                               is not None else "unknown"))
     out["brief"] = "; ".join(parts)
     return out
+
+
+def burrow_snapshot_lines(state: Any) -> list[str]:
+    """Snapshot lines for the assembler: burrows + civilian
+    alert, from the observe state.
+
+    ``state`` is the observe-shaped dict; ``state["burrows"]``
+    is the :func:`parse_burrow_dump` result. No section means
+    a ValueError (the assembler renders it unavailable); no
+    burrows means "none defined yet". One line per burrow
+    (capped at 3, then "and N more"), plus one line for the
+    civilian alert: "none (Inactive)" when the index is 0 or
+    the entry is named Inactive, otherwise RAISED with the
+    burrow names it covers. Never more than 4 lines.
+    """
+    state = _require_dict(state, "state")
+    parsed = state.get("burrows")
+    if parsed is None:
+        raise ValueError("no burrows section in the observe "
+                         "state")
+    parsed = _require_dict(parsed, "state.burrows")
+    burrows = _require_list(parsed.get("burrows"),
+                            "state.burrows.burrows")
+    lines: list[str] = []
+    if not burrows:
+        lines.append("Burrows: none defined yet.")
+    else:
+        for burrow in burrows[:3]:
+            burrow = _require_dict(burrow, "burrow")
+            name = _require_str(burrow.get("name"), "burrow.name")
+            count = burrow.get("units_count")
+            if count is None:
+                units = burrow.get("units")
+                count = (len(units) if isinstance(units, list)
+                         else None)
+            tiles = burrow.get("tiles")
+            lines.append(
+                f"{name}: {count if count is not None else '?'} "
+                f"citizen(s), {tiles if tiles is not None else '?'} "
+                f"tile(s)")
+        if len(burrows) > 3:
+            lines.append(f"... and {len(burrows) - 3} more burrow(s)")
+    alerts = parsed.get("alerts")
+    idx = parsed.get("civ_alert_idx")
+    if isinstance(alerts, list) and isinstance(idx, int):
+        entry = alerts[idx] if 0 <= idx < len(alerts) else None
+        if entry is None:
+            lines.append("Civilian alert: unknown index "
+                         f"{idx} — state not understood")
+        elif idx == 0 or str(entry.get("name")) == "Inactive":
+            lines.append("Civilian alert: none (Inactive).")
+        else:
+            by_id = {b.get("id"): b.get("name") for b in burrows
+                     if isinstance(b, dict)}
+            names = [str(by_id.get(bid, f"burrow #{bid}"))
+                     for bid in entry.get("burrows") or []]
+            lines.append(
+                f"Civilian alert: RAISED on "
+                f"{', '.join(names) if names else 'no burrow'} "
+                f"— all civilians restricted to it.")
+    return lines

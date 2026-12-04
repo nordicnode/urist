@@ -21,7 +21,9 @@ already-tried tracking) and executes through ``act()``.
 
 What the planner does NOT do (documented in docs/PLANNER.md):
 military squads (UI-only, unimplemented), burrow-based shelter
-(no working creation API), temple/tavern zones (UI-only,
+(creation proven live 2026-12-04 — create_burrow +
+set_civilian_alert exist, but no planner rule emits shelter
+steps yet), temple/tavern zones (UI-only,
 deferred), trade (no caravan on this fort yet), metal industry
 (no ore/forge inputs on this fort yet). Hospital zones ARE built
 by the planner (rule 2e, R2-11: create_zone with zone_type

@@ -59,6 +59,7 @@ SECTIONS = (
     "designations",
     "wealth",
     "caravans",
+    "burrows",
 )
 
 #: Sections collected by default (``all`` minus the slow block scan and
@@ -81,6 +82,7 @@ _SECTION_LUA: dict[str, str] = {
     "map": "map.lua",
     "designations": "designations.lua",
     "wealth": "wealth.lua",
+    "burrows": "probe_burrows.lua",
 }
 
 #: Which top-level keys each Lua file's JSON provides.
@@ -96,6 +98,7 @@ _LUA_PROVIDES: dict[str, tuple[str, ...]] = {
     "map.lua": ("map",),
     "designations.lua": ("designations",),
     "wealth.lua": ("wealth",),
+    "probe_burrows.lua": ("burrows",),
 }
 
 _LUA_DIR = Path(__file__).resolve().parent / "lua"

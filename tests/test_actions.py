@@ -216,11 +216,31 @@ class FakeGame:
         # census-unavailable path.
         self.picks = []
         self.picks_fail = False
+        # R2-15: burrows + civilian alerts — the fake fort starts
+        # like a fresh fort: no burrows, the two default alerts,
+        # Inactive active.
+        self.burrows = []
+        self.alerts = [{"id": 0, "name": "Inactive", "burrows": []},
+                       {"id": 1, "name": "Active/Training",
+                        "burrows": []}]
+        self.civ_alert_idx = 0
+        self.next_burrow_id = 0
+        self.next_alert_id = 2
 
     # -- shape of the observe sections the actions read --------------------
     def section(self, name):
         if name == "map":
             return {"size_tiles": [192, 192], "z_levels": 58}
+        if name == "burrows":
+            return {"burrows": [dict(b, units=list(b["units"]))
+                                for b in self.burrows],
+                    "alerts": [dict(a, burrows=list(a["burrows"]))
+                               for a in self.alerts],
+                    "civ_alert_idx": self.civ_alert_idx,
+                    "next_burrow_id": self.next_burrow_id,
+                    "next_alert_id": self.next_alert_id,
+                    "create_probe": {"constructor_exists": True,
+                                     "has_name_field": True}}
         if name == "jobs":
             return {"list": list(self.jobs), "count": len(self.jobs),
                     "counts_by_type": [],
@@ -684,6 +704,71 @@ class FakeGame:
             return {"ok": True, "action": "labor", "id": target["id"],
                     "name": target["name"], "labor": params["labor"],
                     "before": before, "after": params["on"]}
+        if name == "act_burrow.lua":
+            # Mirrors the real helper's validation (duplicate
+            # name, non-citizen id) at the level the action
+            # layer needs; the rect itself is validated
+            # Python-side before the helper runs.
+            if any(b["name"] == params["name"]
+                   for b in self.burrows):
+                return {"ok": False, "kind": "precondition",
+                        "error": "a burrow named "
+                        + params["name"] + " already exists"}
+            for uid in params.get("citizen_ids") or []:
+                if not any(c["id"] == uid for c in self.citizens):
+                    return {"ok": False, "kind": "precondition",
+                            "error": "citizen_ids: unit "
+                            f"{uid} is not a citizen of this fort"}
+            tiles = ((params["x1"] - params["x0"] + 1)
+                     * (params["y1"] - params["y0"] + 1))
+            burrow_id = self.next_burrow_id
+            self.next_burrow_id += 1
+            burrow = {"id": burrow_id, "name": params["name"],
+                      "fg_color": 11, "bg_color": 3, "tile": 43,
+                      "limit_workshops":
+                      1 if params.get("limit_workshops") else 0,
+                      "tiles": tiles,
+                      "units": list(params.get("citizen_ids")
+                                    or [])}
+            self.burrows.append(burrow)
+            return {"ok": True, "burrow_id": burrow_id,
+                    "name": params["name"],
+                    "rect": [params["x0"], params["y0"],
+                             params["z0"], params["x1"],
+                             params["y1"], params["z1"]],
+                    "tiles": tiles, "units": list(burrow["units"]),
+                    "limit_workshops": burrow["limit_workshops"]}
+        if name == "act_alert.lua":
+            if params.get("mode") == "lower":
+                self.civ_alert_idx = 0
+                return {"ok": True, "mode": "lower",
+                        "civ_alert_idx": 0, "alert": "Inactive"}
+            burrow = next((b for b in self.burrows
+                           if b["name"]
+                           == params.get("burrow_name")), None)
+            if burrow is None:
+                return {"ok": False, "kind": "precondition",
+                        "error": "no burrow named "
+                        + str(params.get("burrow_name"))}
+            aname = params.get("alert_name") or "Shelter Alert"
+            alert = next((a for a in self.alerts
+                          if a["name"] == aname), None)
+            created = False
+            if alert is None:
+                alert = {"id": self.next_alert_id, "name": aname,
+                         "burrows": []}
+                self.next_alert_id += 1
+                self.alerts.append(alert)
+                created = True
+            alert["burrows"] = [burrow["id"]]
+            self.civ_alert_idx = self.alerts.index(alert)
+            return {"ok": True, "mode": "raise",
+                    "created": created, "alert_id": alert["id"],
+                    "alert_name": aname,
+                    "alert_idx": self.civ_alert_idx,
+                    "civ_alert_idx": self.civ_alert_idx,
+                    "burrow_id": burrow["id"],
+                    "burrow_name": params["burrow_name"]}
         raise AssertionError(f"unexpected helper {name!r}")
 
 
@@ -729,7 +814,8 @@ class FakeClient:
                      "act_order.lua", "act_build.lua", "act_labor.lua",
                      "act_furniture.lua", "act_job.lua",
                      "act_job_suspend.lua", "act_link_lever.lua",
-                     "act_item_forbid.lua"):
+                     "act_item_forbid.lua", "act_burrow.lua",
+                     "act_alert.lua"):
             if header.startswith(f"-- {name}"):
                 return self.game.run_helper(name, params)
         raise AssertionError("no helper marker found in Lua code")
@@ -3385,6 +3471,139 @@ class TestSetItemForbidden(unittest.TestCase):
 
     def test_action_is_registered(self):
         self.assertIn("set_item_forbidden", actions.ACTIONS)
+
+
+class TestCreateBurrow(unittest.TestCase):
+    """R2-15: create_burrow creates a burrow over one rect with
+    the UI-copied defaults, assigns the named citizens, and
+    verifies by re-reading the burrows section. The fake game
+    mirrors the real helper's duplicate-name and non-citizen
+    refusals; the rect itself is validated Python-side."""
+
+    def setUp(self):
+        self.game = FakeGame()
+        self.client = _run_with_fake(self, self.game)
+
+    def test_create_assigns_tiles_and_units(self):
+        r = actions.act(self.client, "create_burrow",
+                        burrow_name="Shelter",
+                        rect=(90, 88, 42, 92, 90, 42),
+                        citizen_ids=[1])
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.detail["tiles"], 9)
+        self.assertEqual(r.detail["burrow_id"], 0)
+        self.assertEqual(r.after["burrow"]["units"], [1])
+        self.assertEqual(r.after["burrow"]["tiles"], 9)
+        self.assertEqual(r.after["burrow"]["fg_color"], 11)
+        self.assertEqual(r.after["burrow"]["tile"], 43)
+        self.assertIn(("act_burrow.lua",
+                       {"name": "Shelter", "x0": 90, "y0": 88,
+                        "z0": 42, "x1": 92, "y1": 90, "z1": 42,
+                        "limit_workshops": False,
+                        "citizen_ids": [1]}),
+                      self.game.calls)
+
+    def test_create_assign_all_citizens(self):
+        r = actions.act(self.client, "create_burrow",
+                        burrow_name="Shelter",
+                        rect=(90, 88, 42, 91, 89, 42),
+                        assign_all_citizens=True)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.detail["citizen_ids"], [1, 2])
+        self.assertEqual(r.after["burrow"]["units"], [1, 2])
+
+    def test_create_duplicate_name_refuses(self):
+        r = actions.act(self.client, "create_burrow",
+                        burrow_name="Shelter",
+                        rect=(90, 88, 42, 91, 89, 42))
+        self.assertTrue(r.ok, r.reason)
+        r2 = actions.act(self.client, "create_burrow",
+                         burrow_name="Shelter",
+                         rect=(90, 88, 42, 91, 89, 42))
+        self.assertFalse(r2.ok)
+        self.assertEqual(r2.error_kind, "precondition")
+        self.assertEqual(len(self.game.burrows), 1)
+
+    def test_create_non_citizen_refuses(self):
+        r = actions.act(self.client, "create_burrow",
+                        burrow_name="Shelter",
+                        rect=(90, 88, 42, 91, 89, 42),
+                        citizen_ids=[999])
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertEqual(self.game.burrows, [])
+
+    def test_create_bad_rect_refuses_before_any_call(self):
+        for bad in ((92, 88, 42, 90, 90, 42),
+                    (90, 88, 42, 92, 90, 43),
+                    (90, 88, 42, 92, 90)):
+            with self.subTest(bad=bad):
+                r = actions.act(self.client, "create_burrow",
+                                burrow_name="Shelter", rect=bad)
+                self.assertFalse(r.ok)
+                self.assertEqual(r.error_kind, "precondition")
+        self.assertEqual(self.game.burrows, [])
+        self.assertNotIn("act_burrow.lua",
+                         [c[0] for c in self.game.calls])
+
+    def test_create_both_assignment_modes_refuses(self):
+        r = actions.act(self.client, "create_burrow",
+                        burrow_name="Shelter",
+                        rect=(90, 88, 42, 91, 89, 42),
+                        citizen_ids=[1], assign_all_citizens=True)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertEqual(self.game.burrows, [])
+
+    def test_action_is_registered(self):
+        self.assertIn("create_burrow", actions.ACTIONS)
+
+
+class TestSetCivilianAlert(unittest.TestCase):
+    """R2-15: set_civilian_alert raises the alert on a burrow
+    (all civilians restricted to it) and lowers it back to
+    Inactive, verified by re-reading the burrows section."""
+
+    def setUp(self):
+        self.game = FakeGame()
+        self.client = _run_with_fake(self, self.game)
+        r = actions.act(self.client, "create_burrow",
+                        burrow_name="Shelter",
+                        rect=(90, 88, 42, 91, 89, 42))
+        self.assertTrue(r.ok, r.reason)
+
+    def test_raise_and_lower_roundtrip(self):
+        r = actions.act(self.client, "set_civilian_alert",
+                        burrow_name="Shelter")
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.detail["mode"], "raise")
+        self.assertEqual(r.after["civ_alert_idx"], 2)
+        self.assertEqual(r.after["alert"], "Shelter Alert")
+        r2 = actions.act(self.client, "set_civilian_alert",
+                         burrow_name=None)
+        self.assertTrue(r2.ok, r2.reason)
+        self.assertEqual(r2.after["civ_alert_idx"], 0)
+        self.assertEqual(r2.after["alert"], "Inactive")
+
+    def test_raise_reuses_the_alert_entry(self):
+        actions.act(self.client, "set_civilian_alert",
+                    burrow_name="Shelter")
+        actions.act(self.client, "set_civilian_alert",
+                    burrow_name=None)
+        actions.act(self.client, "set_civilian_alert",
+                    burrow_name="Shelter")
+        self.assertEqual(len(self.game.alerts), 3)
+        self.assertEqual(self.game.next_alert_id, 3)
+
+    def test_raise_unknown_burrow_refuses(self):
+        r = actions.act(self.client, "set_civilian_alert",
+                        burrow_name="NO-SUCH-BURROW")
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertEqual(self.game.civ_alert_idx, 0)
+
+    def test_action_is_registered(self):
+        self.assertIn("set_civilian_alert", actions.ACTIONS)
 
 
 class TestSetPausedSpaceFallback(unittest.TestCase):

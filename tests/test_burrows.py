@@ -26,6 +26,8 @@ from dfagent_harness.burrows import (
     assignment_risk,
     burrow_covers,
     burrow_needs_check,
+    burrow_snapshot_lines,
+    design_alert,
     design_burrow,
     parse_burrow_dump,
     parse_room_dump,
@@ -54,7 +56,7 @@ def _rect(x1=90, y1=90, z=42, x2=99, y2=99):
 
 # -- burrow design ----------------------------------------------------------
 
-def test_design_safe_burrow_defaults_suspended():
+def test_design_safe_burrow_defaults_unassigned():
     plan = design_burrow("Safe Room", [_rect()], "safe")
     assert plan["active"] is False
     assert plan["inside_only"] is False
@@ -225,13 +227,17 @@ def test_assign_malformed(bad):
 
 # -- assignment risk ------------------------------------------------------------
 
-def test_risk_suspended_is_safe_to_define():
+def test_risk_unassigned_is_safe_to_define():
     plan = design_burrow("Safe", [_rect()], "safe")
     assignment = assign_dwarves(plan, [_citizen(1)])
     needs = burrow_needs_check(plan, {"food": False})
     result = assignment_risk(assignment, plan, needs)
     assert result["safe"] is True
     assert result["decision_owed"] is None
+    # 0.47.05 has no suspended state: the reason must say
+    # "unassigned", never "suspended".
+    assert "unassigned" in result["reason"]
+    assert "suspended" not in result["reason"]
 
 
 def test_risk_active_missing_food_is_decision_owed():
@@ -600,3 +606,141 @@ def test_lua_constants_present():
 def test_zone_kinds_agree_with_actions():
     from dfagent_harness.actions import ZONE_KINDS as LIVE_KINDS
     assert ZONE_KINDS == set(LIVE_KINDS)
+
+
+def test_burrow_dump_uses_ui_container_not_world():
+    # The world container does not exist (proven live
+    # 2026-12-04: "Cannot read field world.burrows"). The
+    # dump must read df.global.ui.burrows.list, never the
+    # old df.global.world.burrows.all container.
+    assert "local ub = df.global.ui.burrows" in BURROW_DUMP_LUA
+    assert "df.global.world.burrows.all" not in BURROW_DUMP_LUA
+
+
+def test_room_dump_guards_world_rooms():
+    # world.rooms does not exist either; a bare read throws
+    # and kills the whole dump. The probe must pcall it.
+    assert "pcall" in ROOM_DUMP_LUA
+    assert "df.global.world.rooms" in ROOM_DUMP_LUA
+
+
+def test_burrow_dump_matches_probe_file():
+    # BURROW_DUMP_LUA and probe_burrows.lua are the same
+    # reader in two places; drift means the observe section
+    # and the constant disagree about the game.
+    lua_path = (Path(__file__).resolve().parent.parent / "src"
+                / "dfagent_harness" / "lua" / "probe_burrows.lua")
+    assert BURROW_DUMP_LUA == lua_path.read_text()
+
+
+def test_parse_burrow_dump_with_alerts():
+    # The nested observe shape (no top-level "ok") plus the
+    # raw probe shape both parse; alerts and the active index
+    # come through, and units arrive as ids.
+    nested = {
+        "burrows": [{"id": 1, "name": "Shelter", "fg_color": 11,
+                     "bg_color": 3, "tile": 43,
+                     "limit_workshops": 0, "tiles": 121,
+                     "units": [5407, 5408]}],
+        "alerts": [{"id": 0, "name": "Inactive", "burrows": []},
+                   {"id": 2, "name": "Shelter Alert",
+                    "burrows": [1]}],
+        "civ_alert_idx": 2,
+        "next_burrow_id": 2,
+        "next_alert_id": 3,
+        "create_probe": {"constructor_exists": True,
+                         "has_name_field": True},
+    }
+    result = parse_burrow_dump(nested)
+    assert result["ok"] is True
+    burrow = result["burrows"][0]
+    assert burrow["units"] == [5407, 5408]
+    assert burrow["units_count"] == 2
+    assert burrow["fg_color"] == 11
+    assert result["alerts"][1]["name"] == "Shelter Alert"
+    assert result["civ_alert_idx"] == 2
+    assert result["next_alert_id"] == 3
+    # The raw probe shape (top-level ok) parses the same way.
+    raw = {"ok": True, **nested}
+    assert parse_burrow_dump(raw)["civ_alert_idx"] == 2
+
+
+@pytest.mark.parametrize("bad", [
+    None, "x", {"ok": True},
+    {"ok": True, "burrows": [{}]},
+    {"burrows": [{"id": "x", "name": "Safe"}]},
+    {"burrows": [], "alerts": [{}]},
+    {"burrows": [], "alerts": [{"id": 0, "name": "Inactive",
+                                "burrows": ["x"]}]},
+    {"burrows": [], "civ_alert_idx": "2"},
+])
+def test_parse_burrow_dump_with_alerts_malformed(bad):
+    with pytest.raises((TypeError, ValueError)):
+        parse_burrow_dump(bad)
+
+
+# -- civilian alerts ----------------------------------------------------------
+
+def test_design_alert_defaults():
+    plan = design_alert("Shelter")
+    assert plan == {"alert_name": "Shelter Alert",
+                    "burrow_name": "Shelter"}
+
+
+def test_design_alert_custom_name():
+    plan = design_alert("Shelter", alert_name="Seige!")
+    assert plan["alert_name"] == "Seige!"
+
+
+@pytest.mark.parametrize("bad", [
+    (None, {}), ("", {}), (123, {}),
+    ("Shelter", {"alert_name": ""}),
+    ("Shelter", {"alert_name": None}),
+])
+def test_design_alert_malformed(bad):
+    with pytest.raises((TypeError, ValueError)):
+        design_alert(bad[0], **bad[1])
+
+
+# -- snapshot lines -----------------------------------------------------------
+
+def _burrow_state(burrows, alerts, idx):
+    return {"burrows": {"burrows": burrows, "alerts": alerts,
+                        "civ_alert_idx": idx,
+                        "next_burrow_id": 2,
+                        "next_alert_id": 3}}
+
+
+def test_snapshot_lines_no_burrows():
+    lines = burrow_snapshot_lines(_burrow_state(
+        [], [{"id": 0, "name": "Inactive", "burrows": []}], 0))
+    assert lines[0] == "Burrows: none defined yet."
+    assert "none (Inactive)" in lines[1]
+
+
+def test_snapshot_lines_burrow_and_raised_alert():
+    lines = burrow_snapshot_lines(_burrow_state(
+        [{"id": 1, "name": "Shelter", "tiles": 121,
+          "units": [5407, 5408], "units_count": 2}],
+        [{"id": 0, "name": "Inactive", "burrows": []},
+         {"id": 2, "name": "Shelter Alert", "burrows": [1]}],
+        1))
+    assert lines[0] == "Shelter: 2 citizen(s), 121 tile(s)"
+    assert "RAISED on Shelter" in lines[1]
+    assert "restricted" in lines[1]
+
+
+def test_snapshot_lines_caps_at_three_burrows():
+    burrows = [{"id": i, "name": f"B{i}", "tiles": 10,
+                "units": [], "units_count": 0} for i in range(5)]
+    lines = burrow_snapshot_lines(_burrow_state(
+        burrows, [{"id": 0, "name": "Inactive", "burrows": []}], 0))
+    assert len(lines) == 5  # 3 burrows + "and 2 more" + alert
+    assert lines[3] == "... and 2 more burrow(s)"
+
+
+def test_snapshot_lines_missing_section():
+    with pytest.raises(ValueError):
+        burrow_snapshot_lines({})
+    with pytest.raises((TypeError, ValueError)):
+        burrow_snapshot_lines({"burrows": None})

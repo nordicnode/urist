@@ -594,6 +594,41 @@ NOTES: dict[str, dict[str, Any]] = {
         "example": {"zone_type": "meeting_area",
                     "pos": [112, 101, 175], "width": 5, "height": 5},
     },
+    "create_burrow": {
+        "params": {
+            "burrow_name": "New burrow name, e.g. 'Shelter'. "
+                           "Must not exist yet — no delete API.",
+            "rect": "6 ints (x0, y0, z0, x1, y1, z1), one "
+                    "z-level. Use a VERIFIED site from the "
+                    "snapshot; never guess.",
+            "assign_all_citizens": "Assign every citizen at once.",
+            "citizen_ids": "Unit ids to assign; or "
+                           "assign_all_citizens, not both.",
+            "limit_workshops": "Workshops inside use inside "
+                               "materials only.",
+        },
+        "constraints": [
+            "No suspended state in 0.47.05: assigned citizens "
+            "are restricted at once; a burrow with no citizens "
+            "restricts nobody until assignment or the civilian "
+            "alert.",
+        ],
+        "example": {"burrow_name": "Shelter",
+                    "rect": [90, 88, 175, 100, 98, 175]},
+    },
+    "set_civilian_alert": {
+        "params": {
+            "burrow_name": "Burrow to confine all civilians to; "
+                           "null lowers to Inactive.",
+            "alert_name": "Alert name (default 'Shelter Alert').",
+        },
+        "constraints": [
+            "Raising confines ALL civilians to the burrow. Lower "
+            "(null) when the threat ends — while raised, nobody "
+            "works outside.",
+        ],
+        "example": {"burrow_name": "Shelter"},
+    },
 }
 
 

@@ -653,5 +653,68 @@ class TestMassIdlenessItem(unittest.TestCase):
                 self.assertIsInstance(items, list)
 
 
+class TestDyingDwarfItem(unittest.TestCase):
+    """The P0 dying-dwarf items (survival-escalation, 2026-12-04):
+    a citizen past a distress line is named individually, first
+    in the list, with the exact counter — the P2 distress line
+    was skimmable while Fikod died of thirst at 65190."""
+
+    def _dying_state(self, thirst=1000, hunger=1000, mood=0,
+                     mood_name="none"):
+        return {
+            "status": {"year_tick": 200000, "year": 334},
+            "units": {
+                "citizens": [
+                    {"id": 1, "name": "Fikod", "pos": [97, 97, 175],
+                     "counters": {"thirst": thirst,
+                                  "hunger": hunger},
+                     "mood": mood, "mood_name": mood_name},
+                    {"id": 2, "name": "Catten", "pos": [96, 96, 175],
+                     "counters": {"thirst": 1000, "hunger": 1000}},
+                ],
+                "hostiles": [],
+            },
+        }
+
+    def _dying_items(self, state):
+        return [i for i in at.build_attention(state, None)
+                if i["kind"] == "dying_dwarf"]
+
+    def test_thirst_is_priority_0_and_first(self):
+        items = at.build_attention(
+            self._dying_state(thirst=40000), None)
+        self.assertEqual(items[0]["priority"], 0)
+        self.assertEqual(items[0]["kind"], "dying_dwarf")
+        self.assertIn("Fikod is dying of thirst (thirst 40000)",
+                      items[0]["text"])
+
+    def test_insane_dwarf_is_named_insane(self):
+        items = self._dying_items(
+            self._dying_state(thirst=65190, mood=6,
+                              mood_name="Raving"))
+        self.assertEqual(len(items), 1)
+        self.assertIn("insane", items[0]["text"])
+        self.assertIn("will not save him", items[0]["text"])
+
+    def test_starving_item(self):
+        items = self._dying_items(
+            self._dying_state(hunger=50000))
+        self.assertEqual(len(items), 1)
+        self.assertIn("Fikod is starving (hunger 50000)",
+                      items[0]["text"])
+
+    def test_below_the_lines_is_no_item(self):
+        items = self._dying_items(
+            self._dying_state(thirst=29999, hunger=49999))
+        self.assertEqual(items, [])
+
+    def test_one_item_per_need(self):
+        # Thirst + hunger on one dwarf is two items: the
+        # suggestion maps each to its own supply step.
+        items = self._dying_items(
+            self._dying_state(thirst=40000, hunger=60000))
+        self.assertEqual(len(items), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3934,6 +3934,17 @@ class Daemon:
             # site at build time anyway. live=True makes the
             # suggestion name catalog actions (queue_job) instead
             # of the composed tasks the live loop cannot run (G6).
+            # R3-P2-2: the Journal's durable death refutations
+            # for the SURVIVAL block's recent-death line (the
+            # same reader the planner tick uses below) — a
+            # failure degrades to no refutations, never a dead
+            # snapshot.
+            _refuted = None
+            try:
+                from .death_backfill import journal_refuted_deaths
+                _refuted = journal_refuted_deaths(self.journal)
+            except Exception:  # noqa: BLE001 - no refutations
+                _refuted = None
             snap = assemble(state, store=self.store,
                             detector=detector, areas=areas,
                             survey=survey_data,
@@ -3969,7 +3980,8 @@ class Daemon:
                             suppressed=self
                             .suppressed_jobs_snapshot(),
                             live=True,
-                            fort_save_dir=self._vg36c_save_dir or "")
+                            fort_save_dir=self._vg36c_save_dir or "",
+                            refuted_deaths=_refuted)
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
                                    f"assemble failed: {exc}")

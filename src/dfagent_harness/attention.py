@@ -493,6 +493,63 @@ def build_attention(state: dict[str, Any],
             "unit_id": None, "pos": pos,
             "at_baseline": False, "tick": None,
         })
+    # Dying dwarves (priority 0, survival-escalation): a
+    # citizen past a distress line (thirst >= 30000, hunger >=
+    # 50000 — the planner._distressed lines) is named
+    # individually, with the exact counter, so the model cannot
+    # skim past a death in progress the way it skimmed the P2
+    # distress line while Fikod died of thirst at 65190 (live
+    # S2, 2026-12-04). The insane clause is the Fikod
+    # correction: a raving/melancholy dwarf does not drink
+    # reliably even with drink in stock, so the item never
+    # claims brewing will save HIM — it keeps the other dwarves
+    # alive. A failure degrades to no item, never a dead
+    # attention section.
+    try:
+        from .survival import dying_citizens
+        for _dying in dying_citizens(citizen_list):
+            _name = _dying.get("name") or (
+                f"unit {_dying['id']}"
+                if _dying.get("id") is not None else "a dwarf")
+            # One item per need (not one per dwarf): the
+            # suggestion maps a thirst item to brew and a hunger
+            # item to cook, and a dwarf dying of thirst with
+            # drink in stock must not mask a hunger item whose
+            # food IS low (or vice versa).
+            _thirst = _dying.get("thirst")
+            if (isinstance(_thirst, int)
+                    and _thirst >= 30000):
+                items.append({
+                    "priority": 0, "kind": "dying_dwarf",
+                    "text": (
+                        f"SURVIVAL: {_name} is dying of thirst "
+                        f"(thirst {_thirst})"
+                        + (" — insane: he will not drink reliably "
+                           "even with drink in stock, so brewing "
+                           "will not save him."
+                           if _dying.get("insane") else
+                           " — he will drink if drink is in "
+                           "stock.")),
+                    "unit_id": _dying.get("id"), "pos": None,
+                    "at_baseline": False, "tick": None,
+                })
+            _hunger = _dying.get("hunger")
+            if (isinstance(_hunger, int)
+                    and _hunger >= 50000):
+                items.append({
+                    "priority": 0, "kind": "dying_dwarf",
+                    "text": (
+                        f"SURVIVAL: {_name} is starving "
+                        f"(hunger {_hunger})"
+                        + (" — insane: he will not eat, so "
+                           "cooking will not save him."
+                           if _dying.get("insane") else
+                           " — he will eat if food is in stock.")),
+                    "unit_id": _dying.get("id"), "pos": None,
+                    "at_baseline": False, "tick": None,
+                })
+    except Exception:  # noqa: BLE001 - attention must not die
+        pass
     # Breaking dwarves (priority 1, LP-stress): a dwarf at
     # breaking point gets no production proposed — the model
     # must see WHY, not a silent fort. A citizen classify()

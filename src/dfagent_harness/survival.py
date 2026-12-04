@@ -1507,9 +1507,9 @@ def wounded_citizens(citizen_list: Any) -> list[dict[str, Any]]:
 
 def hospital_next_step(wounded: Any,
                        hospital: Any) -> Optional[dict[str, Any]]:
-    """The wounded-dwarf need mapped onto R2-11 (root cause F —
-    design only, R2-11 is UNMERGED: do not implement the hospital
-    here, do not import hospital.py, which is not on this branch).
+    """The wounded-dwarf need mapped onto R2-11 (wired: the
+    daemon calls hospital.hospital_summary(state) once per tick
+    and passes this step to the planner, rule 2e).
 
     ``hospital`` is the shape hospital.hospital_summary(state)
     returns on the R2-11 branch: {"triage": {"needs_hospital":

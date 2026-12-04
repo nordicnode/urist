@@ -21,9 +21,11 @@ already-tried tracking) and executes through ``act()``.
 
 What the planner does NOT do (documented in docs/PLANNER.md):
 military squads (UI-only, unimplemented), burrow-based shelter
-(no working creation API), hospital/temple/tavern zones (UI-only,
+(no working creation API), temple/tavern zones (UI-only,
 deferred), trade (no caravan on this fort yet), metal industry
-(no ore/forge inputs on this fort yet).
+(no ore/forge inputs on this fort yet). Hospital zones ARE built
+by the planner (rule 2e, R2-11: create_zone with zone_type
+"hospital" on a verified site, then staffing, then supplies).
 """
 
 from __future__ import annotations
@@ -1127,6 +1129,8 @@ def decide(state: dict[str, Any],
            now_tick: Optional[int] = None,
            deaths: Optional[list[dict[str, Any]]] = None,
            refuted_deaths: Any = None,
+           hospital_step: Optional[dict[str, Any]] = None,
+           hospital_zone_site: Optional[tuple[int, ...]] = None,
            fort_save_dir: str = ""
            ) -> list[Decision]:
     """Decide what to do next from one snapshot (+ recent events).
@@ -1195,6 +1199,17 @@ def decide(state: dict[str, Any],
     loaded save-dir name the deaths are filtered against (the
     daemon's resolved save dir); '' means unknown — the year
     filter alone applies, as before.
+    ``hospital_step`` is the daemon's one next hospital step
+    (survival.hospital_next_step over hospital.hospital_summary)
+    and ``hospital_zone_site`` the verified zone site for it —
+    (x, y, z) for a 5x5 zone, or (x, y, z, width, height) when
+    the daemon's underground search fell back to 3x3 — both read
+    only by rule 2e (R2-11). The step is
+    validated here, never trusted: a create_zone step without
+    a verified site and a labor_toggle step without a unit
+    degrade to a held log naming the missing piece, never a
+    blind build or a toggle on nobody. A missing step means
+    no hospital rule this tick, never a raise.
     Returns decisions sorted by (effective priority, domain
     rank), threat first at equal priority.
     """
@@ -2679,11 +2694,106 @@ def decide(state: dict[str, Any],
                    f"stocks first (the usual cause)")
         if _clause:
             _reason += f". {_clause}"
-        _reason += "; no hospital zone exists yet (see PLANNER.md)"
         decisions.append(Decision(
             1, "needs", "a dwarf is in distress", _reason,
             "log", {"message": f"distress: {names}"},
             goal_key="needs:distress"))
+
+    # -- 2e. Hospital (R2-11) -------------------------------------------
+    # The daemon threads the one next hospital step
+    # (survival.hospital_next_step over hospital.hospital_summary):
+    # zone first, then staffing, then supplies. Surgery is never
+    # auto-queued upstream — the step never carries it. The step
+    # is validated here, never trusted: a malformed step is
+    # dropped silently (decide() is pure, it cannot journal),
+    # a create_zone step without a verified site and a
+    # labor_toggle step without a unit + on degrade to a held log
+    # naming the missing piece, never a blind build or a toggle
+    # on nobody. A blocked goal_key is dropped like any other
+    # rule's, so a failed zone build backs off instead of
+    # re-firing every tick.
+    if isinstance(hospital_step, dict):
+        _h = hospital_step
+        _h_priority = _h.get("priority")
+        _h_domain = _h.get("domain")
+        _h_decision = _h.get("decision")
+        _h_reason = _h.get("reason")
+        _h_action = _h.get("action")
+        _h_kwargs = _h.get("kwargs")
+        _h_goal = _h.get("goal_key")
+        _h_valid = (
+            type(_h_priority) is int
+            and isinstance(_h_domain, str) and _h_domain
+            and isinstance(_h_decision, str) and _h_decision
+            and isinstance(_h_reason, str) and _h_reason
+            and isinstance(_h_action, str) and _h_action
+            and isinstance(_h_kwargs, dict)
+            and isinstance(_h_goal, str) and _h_goal)
+        if _h_valid and not _blocked(_h_goal):
+            if _h_action == "create_zone":
+                # A site is (x, y, z) for a 5x5 zone, or
+                # (x, y, z, width, height) — the daemon's
+                # underground search falls back to 3x3 when no
+                # 5x5 fits the dug rooms. Width/height are
+                # validated against create_zone's 1..31 bounds.
+                _site = hospital_zone_site
+                _w, _h = 5, 5
+                _site_ok = (isinstance(_site, tuple)
+                            and all(type(v) is int for v in _site)
+                            and (len(_site) == 3
+                                 or (len(_site) == 5
+                                     and 1 <= _site[3] <= 31
+                                     and 1 <= _site[4] <= 31)))
+                if _site_ok:
+                    if len(_site) == 5:
+                        _w, _h = _site[3], _site[4]
+                    decisions.append(Decision(
+                        _h_priority, _h_domain, _h_decision,
+                        _h_reason, "create_zone",
+                        {"zone_type": "hospital",
+                         "pos": list(_site[:3]),
+                         "width": _w, "height": _h},
+                        goal_key=_h_goal))
+                else:
+                    _held = (f"{_h_reason} — but no verified "
+                             f"zone site is available, so the zone "
+                             f"is held, not built blind")
+                    decisions.append(Decision(
+                        _h_priority, _h_domain,
+                        "hospital zone held: no verified site",
+                        _held, "log", {"message": _held},
+                        goal_key=_h_goal + ":held"))
+            elif _h_action == "labor_toggle":
+                _unit = _h_kwargs.get("unit")
+                _labor = _h_kwargs.get("labor")
+                _on = _h_kwargs.get("on")
+                if ((type(_unit) is int or
+                     (isinstance(_unit, str) and _unit))
+                        and isinstance(_labor, str) and _labor
+                        and _on is True):
+                    decisions.append(Decision(
+                        _h_priority, _h_domain, _h_decision,
+                        _h_reason, "labor_toggle",
+                        {"unit": _unit, "labor": _labor,
+                         "on": True},
+                        goal_key=_h_goal))
+                else:
+                    _held = (f"{_h_reason} — but no dwarf could "
+                             f"be resolved for the labor, so the "
+                             f"staffing step is held")
+                    decisions.append(Decision(
+                        _h_priority, _h_domain,
+                        "hospital staffing held: no dwarf resolved",
+                        _held, "log", {"message": _held},
+                        goal_key=_h_goal + ":held"))
+            elif _h_action == "log":
+                decisions.append(Decision(
+                    _h_priority, _h_domain, _h_decision,
+                    _h_reason, "log", dict(_h_kwargs),
+                    goal_key=_h_goal))
+            # Any other action is dropped: the hospital step's
+            # contract is create_zone / labor_toggle / log, and
+            # an unknown action must never reach the executor.
 
     # -- 3. Nobles (manager gates all manager orders) -------------------
     if manager is False:
@@ -4305,6 +4415,8 @@ class Planner:
             jobs: Any = None,
             deaths: Optional[list[dict[str, Any]]] = None,
             refuted_deaths: Any = None,
+            hospital_step: Optional[dict[str, Any]] = None,
+            hospital_zone_site: Optional[tuple[int, ...]] = None,
             fort_save_dir: str = ""
             ) -> tuple[list[Decision], str, Optional[str]]:
         """Decide one tick: the model when a decider is attached
@@ -4387,6 +4499,8 @@ class Planner:
             deferred_first_seen=self._deferred_first_seen,
             now_tick=now_tick,
             deaths=deaths, refuted_deaths=refuted_deaths,
+            hospital_step=hospital_step,
+            hospital_zone_site=hospital_zone_site,
             fort_save_dir=fort_save_dir)
         if self._model_decider is not None:
             # A decider that returns a fallback with no reason is
@@ -4500,7 +4614,9 @@ class Planner:
              refuted_deaths: Any = None,
              fort_save_dir: str = "",
              blocked: Optional[Any] = None,
-             picked_out: Optional[Any] = None
+             picked_out: Optional[Any] = None,
+             hospital_step: Optional[dict[str, Any]] = None,
+             hospital_zone_site: Optional[tuple[int, ...]] = None
              ) -> list[dict[str, Any]]:
         """Decide + execute. Returns one journal-ready record per
         decision considered (executed, logged, or skipped).
@@ -4536,6 +4652,14 @@ class Planner:
         ``refuted_deaths`` the Journal's durable refutations —
         both forwarded to decide() for rule 2d (R3-P2-2); None
         means no death rule this tick.
+        ``hospital_step`` is the daemon's one next hospital step
+        (survival.hospital_next_step over hospital.
+        hospital_summary: zone first, then staffing, then
+        supplies; surgery is never auto-queued) and
+        ``hospital_zone_site`` the verified zone site for it
+        ((x, y, z) for 5x5, or (x, y, z, width, height)) — both
+        forwarded to decide() for rule 2e (R2-11);
+        None means no hospital step this tick.
         ``snapshot_text`` is the tick's already-assembled
         snapshot text (LLM live play, step 2): the model decider
         builds its prompt from it and never re-assembles. None
@@ -4657,6 +4781,8 @@ class Planner:
                 buildings=s.get("buildings"),
                 jobs=s.get("jobs"),
                 deaths=deaths, refuted_deaths=refuted_deaths,
+                hospital_step=hospital_step,
+                hospital_zone_site=hospital_zone_site,
                 fort_save_dir=fort_save_dir)
             # The decider for THIS tick, for every journal row
             # the execute loop writes below.

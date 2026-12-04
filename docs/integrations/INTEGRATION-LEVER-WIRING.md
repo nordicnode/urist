@@ -58,7 +58,8 @@ Cost: exactly 1 mechanism in stock (`trap_inputs[Lever]`).
 
 `JOB_SPECS["pull_lever"] = {"job_type": 149, "reaction_name": None,
 "skill": None}` — 149 is the LIVE-verified PullLever id (the fixture
-says 147, gap VG-19); `skill` is None because PullLever has no
+agrees since its 2026-12-04 re-derivation; it used to say 147,
+gap VG-19's fixture half); `skill` is None because PullLever has no
 `df.job_skill` (the fixture's `job_skills` has no LEVER/PULL entry);
 `PULL_LEVER` is a real fixture `unit_labor`. `queue_job` already
 supports the holder ref: `act_job.lua` adds a
@@ -199,9 +200,11 @@ audited — that is gap VG-19, which stays open. Other code paths
 touched that emit a fixture-derived job_type id:
 
 - `actions.py` `JOB_SPECS["pull_lever"]` emits **149** (live-verified
-  PullLever; fixture says 147 — same VG-19 drift, flagged not
-  silently fixed: the fixture's `job_types[147]` is "PullLever"
-  and `job_types[149]` is "ExtractFromPlants").
+  PullLever; the fixture agrees since its 2026-12-04 re-derivation
+  — it used to say 147, same VG-19 drift: the fixture's
+  `job_types[147]` was "PullLever" and `job_types[149]` was
+  "ExtractFromPlants"; now [147] is "CastSpell", [149] is
+  "PullLever", [151] is "ExtractFromPlants").
 - `postcondition.py` lever-job checks deliberately match by TYPE NAME
   ("PullLever"/"LinkBuildingToTrigger"), not by numeric id, so they
   do not depend on the drifted fixture.

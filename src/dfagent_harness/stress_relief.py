@@ -135,11 +135,12 @@ CONSTRUCTION_LABOR_BY_MATERIAL: dict[str, str] = {
 CRAFT_WORKSHOP_SUBTYPE = "Craftsdwarfs"
 
 #: JOB_SPECS key for a stone craft (plain job MakeCrafts,
-#: fixture job_types[83] — fixture-derived, drifts: PrepareMeal
-#: is fixture 114 but live 115, PullLever fixture 147 but live
-#: 149, so live-proof must read the queued job's TYPE NAME back
-#: from the jobs list; postcondition matches plain jobs by name
-#: for exactly this reason).
+#: fixture job_types[83] == live 83 — the fixture is indexed by
+#: live value since its 2026-12-04 re-derivation; before that it
+#: drifted (PrepareMeal fixture 114 vs live 115, PullLever
+#: fixture 147 vs live 149), so live-proof must read the queued
+#: job's TYPE NAME back from the jobs list; postcondition matches
+#: plain jobs by name for exactly this reason).
 CRAFT_JOB = "make_craft"
 
 

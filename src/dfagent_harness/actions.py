@@ -231,7 +231,23 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     "brew_fruit": {"job_type": 211,
                    "reaction_name": "BREW_DRINK_FROM_PLANT_GROWTH",
                    "skill": "BREWING"},
-    # Kitchen.
+    # Kitchen. Plain job PrepareMeal (115). NO job_items on
+    # purpose — direct PrepareMeal jobs do NOT cook, whatever
+    # job_items they carry (live 2026-12-04, this track, scratch
+    # fort): bare, 1 placeholder, 2 placeholders, specific
+    # ingredients, +by_manager, +order_id all ran their timer and
+    # vanished with zero item-level change, while manager-order
+    # jobs cooked in the same windows (a raw stack became a FOOD
+    # stack each time). The manager job's shape — one placeholder
+    # job_item, item_type -1, mat -1/-1, quantity 1 — is NOT the
+    # working direct-job shape: the structs are identical except
+    # order_id/by_manager, and copying those onto a direct job
+    # does not make it cook. Do NOT re-add a placeholder here;
+    # it would pass the postcondition's items check while the
+    # game produces nothing. The follow-up is to route cook
+    # through manager orders (needs an appointed manager) or to
+    # find the q-menu job's shape. The material fail-fast still
+    # wants 2 food stacks (the wiki easy-meal recipe).
     "cook": {"job_type": 115, "reaction_name": None, "skill": "COOK"},
     # Carpenter (one log per job).
     "make_bed": {"job_type": 211, "reaction_name": "MAKE WOODEN BED",
@@ -264,8 +280,19 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                   "job_items": [{"item_type": "BOULDER",
                                  "quantity": 1,
                                  "mat_type": -1, "mat_index": -1}]},
+    # EngraveSlab 213: the same bare-plain defect as make_slab
+    # (2026-12-04, this track, live on the scratch fort): a bare
+    # job vanishes in under 20 s and the slab stays blank
+    # (engraving_type -1, description empty). The game's own job
+    # — caught from a manager order, before any worker claimed
+    # it — carries exactly ONE job_item, item_type SLAB (86), mat
+    # -1/-1, quantity 1, and that job engraved the slab
+    # (engraving_type -1 -> 0, description 'In memory of...').
     "engrave_slab": {"job_type": 213, "reaction_name": None,
-                     "skill": "DETAILSTONE"},
+                     "skill": "DETAILSTONE",
+                     "job_items": [{"item_type": "SLAB",
+                                    "quantity": 1,
+                                    "mat_type": -1, "mat_index": -1}]},
     # LP-26: a stone craft at the craftsdwarf's workshop (plain
     # job MakeCrafts, fixture job_types[83] — fixture-derived and
     # DRIFT-PRONE: PrepareMeal is fixture 114 but live 115,
@@ -274,10 +301,33 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # (jobs.lua emits the live name); postcondition matches plain
     # jobs by name for exactly this reason. Skill STONECRAFT
     # (enums job_skills); labor STONE_CRAFT. A bare MakeCrafts
-    # job carries no material — whether the game lets a dwarf
-    # claim it is UNVERIFIED (see stress_relief.craft_step).
+    # job carries no material and never produces a craft
+    # (2026-12-04, this track, live on the scratch fort: the
+    # harness-bare job vanished in ~40 s with 0 crafts, and the
+    # game's own manager-created job — which is ALSO bare, the
+    # order carrying no material — sat "working" 5000+ ticks with
+    # 0 crafts). The material is one item, chosen at queue time
+    # from what is actually on hand: job_items_alternatives, in
+    # preference order, resolved by queue_job against the same
+    # stocks the fail-fast just read (stone first, else wood —
+    # the same order as materials.JOB_MATERIAL_ALTERNATIVES, and
+    # the drift test in test_actions.py keeps the two in step).
+    # Live-proved 2026-12-04: a WOOD job_item makes 2 oak crafts
+    # per job (SCEPTER + BRACELET from one clean job, CROWN +
+    # RING from the first); a BOULDER job_item makes 3 stone
+    # crafts per job (RING x2 + AMULET, stone 8 -> 7).
     "make_craft": {"job_type": 83, "reaction_name": None,
-                   "skill": "STONECRAFT"},
+                   "skill": "STONECRAFT",
+                   "job_items_alternatives": [
+                       {"stock": "stone_units", "per_job": 1,
+                        "items": [{"item_type": "BOULDER",
+                                   "quantity": 1,
+                                   "mat_type": -1, "mat_index": -1}]},
+                       {"stock": "wood_units", "per_job": 1,
+                        "items": [{"item_type": "WOOD",
+                                   "quantity": 1,
+                                   "mat_type": -1, "mat_index": -1}]},
+                   ]},
     "make_bin": {"job_type": 211, "reaction_name": "MAKE WOODEN BIN",
                  "skill": "CARPENTRY"},
     "make_chest": {"job_type": 211, "reaction_name": "MAKE WOODEN CHEST",
@@ -2259,6 +2309,37 @@ def _cancel_reason(client: DFHackClient, timeout: float = 30.0) -> str:
         return ""
 
 
+def _resolve_job_items(spec: dict[str, Any], stocks: dict[str, Any],
+                       count: int, already_queued: int
+                       ) -> list[dict[str, Any]] | None:
+    """job_items for a queue_job call: the spec's fixed list, or —
+    for a spec with ``job_items_alternatives`` (make_craft) — the
+    first alternative whose stock covers ``count`` copies plus the
+    copies already queued. The preference order is the spec's
+    (stone first, else wood), the same order as
+    materials.JOB_MATERIAL_ALTERNATIVES. An alternative whose stock
+    key is unknown never covers. When nothing covers — reachable
+    only when the covering stock key is unknown, since the
+    fail-fast already refused a real shortage — the first
+    alternative is the honest attempt (the fail-fast passed on
+    unknown, so queueing with the primary material is the best
+    effort, never an invented shortage)."""
+    fixed = spec.get("job_items")
+    if fixed is not None:
+        return fixed
+    alternatives = spec.get("job_items_alternatives")
+    if not alternatives:
+        return None
+    from . import materials as _materials
+    for alt in alternatives:
+        have = _materials.stock_count(stocks, alt["stock"])
+        need = int(alt["per_job"]) * (max(1, count)
+                                      + max(0, already_queued))
+        if have is not None and have >= need:
+            return alt["items"]
+    return alternatives[0]["items"]
+
+
 def queue_job(client: DFHackClient, building_id: int, job: str,
               count: int = 1, timeout: float = 30.0,
               do_now: bool = False) -> ActionResult:
@@ -2320,8 +2401,14 @@ def queue_job(client: DFHackClient, building_id: int, job: str,
                            # (make_slab: 1 stone) carry their
                            # job_items here; without them the game
                            # runs the bare job's timer and it
-                           # vanishes producing nothing.
-                           "job_items": spec.get("job_items")},
+                           # vanishes producing nothing. A spec
+                           # with job_items_alternatives (make_craft:
+                           # stone or wood) resolves the material
+                           # at queue time from the stocks just
+                           # read — the same stocks the fail-fast
+                           # used, so the choice and the gate agree.
+                           "job_items": _resolve_job_items(
+                               spec, stocks, count, already_queued)},
                           timeout=timeout)
     after = _read_section(client, "jobs", timeout=timeout)
     took_ms = round((time.monotonic() - started) * 1000)

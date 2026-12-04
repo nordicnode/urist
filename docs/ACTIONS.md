@@ -236,19 +236,40 @@ already-queued copies against the same stock.
   (EngraveSlab 213) are the LP-13 memorial specs (GLM T2f); the
   memorial placement itself verifies via `build_furniture`
   kind `Slab`.
-* **`make_craft` (LP-26): UNVERIFIED claim.** A craft is the
-  plain job MakeCrafts (fixture 83) at the craftsdwarf's workshop,
-  1 stone OR 1 wood (LP-26 stress fix: `JOB_MATERIAL_ALTERNATIVES`
-  — the fail-fast passes on either, and the diagnosis names both
-  when neither is on hand), labor STONE_CRAFT. A bare MakeCrafts
-  job carries no material — "Make rock crafts" vs "Make wood
-  crafts" are material-specific UI entries sharing the job type —
-  so whether the game lets a dwarf claim it is unproven (the cook
-  precedent does not transfer: PrepareMeal self-selects
-  ingredients). Live proof must show the job claimed and a craft
-  in stock — on wood, while stone is 0, if that is the route
-  taken; if it sits unclaimed, the follow-up is explicit material
-  job_items in `act_job.lua`.
+* **`make_craft` (LP-26): VERIFIED live 2026-12-04.** A craft is
+  the plain job MakeCrafts (fixture 83) at the craftsdwarf's
+  workshop, 1 stone OR 1 wood (LP-26 stress fix:
+  `JOB_MATERIAL_ALTERNATIVES` — the fail-fast passes on either,
+  and the diagnosis names both when neither is on hand), labor
+  STONE_CRAFT. A bare MakeCrafts job is claimed and "worked" and
+  vanishes producing nothing (same defect as the bare slab). The
+  spec carries explicit material job_items, chosen at queue time
+  from what is on hand, stone first: 1 BOULDER → 3 stone crafts
+  (stone 8 → 7), 1 WOOD → 2 oak crafts per job (live, scratch
+  fort). One job produces several crafts, so the count is jobs,
+  not crafts.
+* **`cook`: direct jobs do NOT cook — manager orders only
+  (live 2026-12-04).** A bare PrepareMeal (115) is claimed and
+  "worked" and vanishes with no food transformed, and the same
+  holds for 1 placeholder, 2 placeholders, specific ingredients,
+  +by_manager, and +order_id job_items — the job structs are
+  identical to the manager-created job except order_id /
+  by_manager, and copying those does not make a direct job cook.
+  Only manager-order jobs cooked (one raw stack → one FOOD stack
+  each time). The spec therefore deliberately carries no
+  job_items, and the postcondition FAILS a queued bare cook
+  instead of passing "job queued". Follow-up: route cook through
+  manager orders (needs an appointed manager) or find the q-menu
+  job's shape.
+* **`make_slab` / `engrave_slab`: material job_items, VERIFIED
+  live 2026-12-04.** A bare ConstructSlab (212) runs its timer
+  and vanishes producing nothing (8 queued, 0 slabs); with 1
+  BOULDER it makes a slab (stone −1). A bare EngraveSlab (213)
+  likewise vanishes with the slab blank; with 1 SLAB item
+  (item_type 86) it engraves (engraving_type −1 → 0, description
+  becomes "In memory of..."). The jobs section carries
+  `job_item_count` per job so the postcondition can fail a bare
+  queued job instead of passing "job queued".
 * **Postcondition:** the returned job ids appear in the world
   jobs list on re-read (an id < 0 is corrupt, never a pass —
   see the holder-ref note in `act_job.lua`).

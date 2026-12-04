@@ -117,8 +117,14 @@ NOTES: dict[str, dict[str, Any]] = {
             "brewing is CustomReaction 211 "
             "(BREW_DRINK_FROM_PLANT), cooking is PrepareMeal 115, "
             "bed-making is CustomReaction 211 (MAKE WOODEN BED). "
-            "Order those through queue_job with the JOB_SPECS key "
-            "(brew, cook, make_bed), not through a manager order.",
+            "Order brew / make_bed through queue_job with the "
+            "JOB_SPECS key, not through a manager order. Cooking "
+            "is the exception (live 2026-12-04): a direct "
+            "queue_job cook produces nothing — only a "
+            "manager-order PrepareMeal job cooks — so cook has "
+            "no working queue_job route until it is routed "
+            "through manager orders (which need an appointed "
+            "manager noble).",
             "An order consumes the same materials as the queue_job "
             "of the same job (1 wood per carpenter item; 1 brewable "
             "plant + 1 empty barrel per brew; 2 distinct food "

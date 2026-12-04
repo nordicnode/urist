@@ -101,6 +101,17 @@ class TestCatalogOffline(unittest.TestCase):
                          desc["params"]["job_type"]["about"])
         self.assertEqual(desc["example"]["job_type"], "MakeBarrel")
 
+    def test_manager_order_notes_direct_cook_produces_nothing(self):
+        # 2026-12-04 (bare-plain-jobs): a direct queue_job cook
+        # produces nothing — only a manager-order PrepareMeal job
+        # cooks. The catalog must not route cooking through
+        # queue_job as if it worked.
+        desc = catalog.describe("manager_order_create")
+        text = str(desc["constraints"])
+        self.assertIn("only a manager-order PrepareMeal job cooks",
+                      text)
+        self.assertIn("no working queue_job route", text)
+
     def test_trap_catalog_names_trapparts_not_trapcomp(self):
         # VG-25: a mechanism is TRAPPARTS, not TRAPCOMP — the
         # catalog must not tell the model the wrong item type.

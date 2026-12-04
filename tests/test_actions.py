@@ -2489,6 +2489,122 @@ class TestQueueJobMaterials(unittest.TestCase):
             [{"item_type": "BOULDER", "quantity": 1,
               "mat_type": -1, "mat_index": -1}])
 
+    def test_cook_carries_no_job_items(self):
+        # 2026-12-04 (bare-plain-jobs): the placeholder was
+        # live-DISPROVED — direct PrepareMeal jobs with 1
+        # placeholder, 2 placeholders, specific ingredients,
+        # +by_manager, or +order_id all produced nothing, while
+        # manager-order jobs cooked. So the spec deliberately
+        # carries no job_items (do not re-add a placeholder: it
+        # would pass the postcondition's items check while the
+        # game produces nothing). queue_job passes None through.
+        self.game.buildings += [
+            {"id": 10, "type": "Workshop", "subtype": "Kitchen",
+             "jobs": 0}]
+        r = actions.act(self.client, "queue_job", building_id=10,
+                        job="cook")
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(len(self._queued("act_job.lua")), 1)
+        self.assertIsNone(
+            self._queued("act_job.lua")[0][1]["job_items"])
+
+    def test_engrave_slab_passes_job_items(self):
+        # 2026-12-04 (bare-plain-jobs): the game's own EngraveSlab
+        # job carries one SLAB job_item (item_type 86) and
+        # engraves; the bare job vanishes with the slab blank.
+        r = actions.act(self.client, "queue_job", building_id=9,
+                        job="engrave_slab")
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(len(self._queued("act_job.lua")), 1)
+        self.assertEqual(
+            self._queued("act_job.lua")[0][1]["job_items"],
+            [{"item_type": "SLAB", "quantity": 1,
+              "mat_type": -1, "mat_index": -1}])
+
+    def test_make_craft_prefers_stone(self):
+        # 2026-12-04 (bare-plain-jobs): the material is chosen at
+        # queue time from what is on hand, stone first.
+        self.game.stocks["stone_units"] = 5
+        r = actions.act(self.client, "queue_job", building_id=9,
+                        job="make_craft")
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(
+            self._queued("act_job.lua")[0][1]["job_items"],
+            [{"item_type": "BOULDER", "quantity": 1,
+              "mat_type": -1, "mat_index": -1}])
+
+    def test_make_craft_falls_back_to_wood(self):
+        # Stone 0 (the fake default) with wood on hand: the wood
+        # alternative is chosen, and the job is a wood craft.
+        r = actions.act(self.client, "queue_job", building_id=9,
+                        job="make_craft")
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(
+            self._queued("act_job.lua")[0][1]["job_items"],
+            [{"item_type": "WOOD", "quantity": 1,
+              "mat_type": -1, "mat_index": -1}])
+
+    def test_make_craft_stone_short_for_count_falls_back(self):
+        # 1 stone with count 2: the stone alternative cannot cover
+        # both copies (need 2), so the wood alternative is chosen
+        # even though stone is present.
+        self.game.stocks["stone_units"] = 1
+        r = actions.act(self.client, "queue_job", building_id=9,
+                        job="make_craft", count=2)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(
+            self._queued("act_job.lua")[0][1]["job_items"],
+            [{"item_type": "WOOD", "quantity": 1,
+              "mat_type": -1, "mat_index": -1}])
+
+    def test_make_craft_alternatives_agree_with_materials(self):
+        # Drift: the spec's job_items_alternatives track
+        # materials.JOB_MATERIAL_ALTERNATIVES set by set — the
+        # queue-time choice and the fail-fast must agree on what
+        # "stone or wood" means, or the choice names a material
+        # the gate never checked.
+        from dfagent_harness.materials import (
+            JOB_MATERIAL_ALTERNATIVES)
+        spec = actions.JOB_SPECS["make_craft"]
+        alts = spec["job_items_alternatives"]
+        want = [[row["stock"] for row in s]
+                for s in JOB_MATERIAL_ALTERNATIVES["make_craft"]]
+        got = [[a["stock"]] for a in alts]
+        self.assertEqual(got, want)
+        self.assertEqual([a["per_job"] for a in alts],
+                         [row["per_job"]
+                          for s in JOB_MATERIAL_ALTERNATIVES[
+                              "make_craft"] for row in s])
+
+    def test_resolve_job_items_unknown_stock_uses_primary(self):
+        # Unknown stocks (no keys at all): no alternative covers,
+        # so the primary (stone) is the honest attempt — the
+        # fail-fast passed on unknown, and queueing must not
+        # invent a shortage or pick the fallback on no evidence.
+        spec = actions.JOB_SPECS["make_craft"]
+        self.assertEqual(
+            actions._resolve_job_items(spec, {}, 1, 0),
+            [{"item_type": "BOULDER", "quantity": 1,
+              "mat_type": -1, "mat_index": -1}])
+        # Already-queued copies hold the same stock: 1 stone with
+        # 1 already queued means the stone alternative cannot
+        # cover another copy.
+        self.assertEqual(
+            actions._resolve_job_items(
+                spec, {"stone_units": 1, "wood_units": 5}, 1, 1),
+            [{"item_type": "WOOD", "quantity": 1,
+              "mat_type": -1, "mat_index": -1}])
+        # A fixed job_items spec passes through untouched, and a
+        # spec with neither returns None (reaction jobs).
+        self.assertEqual(
+            actions._resolve_job_items(
+                actions.JOB_SPECS["make_slab"],
+                {"stone_units": 5}, 1, 0),
+            [{"item_type": "BOULDER", "quantity": 1,
+              "mat_type": -1, "mat_index": -1}])
+        self.assertIsNone(actions._resolve_job_items(
+            actions.JOB_SPECS["brew"], {}, 1, 0))
+
     def test_reaction_job_passes_no_job_items(self):
         # Reaction jobs build their job_items from the reaction's
         # reagents in Lua; the Python side passes nothing.

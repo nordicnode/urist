@@ -95,11 +95,18 @@ local ok, err = pcall(function()
         if type(spec) ~= 'table' then
           error('job_items entries must be objects')
         end
+        -- item_type is a df.item_type NAME ("BOULDER"); anything
+        -- else is a precondition failure, never a corrupt job.
+        -- (A null item_type used to mean "any item" for a
+        -- PrepareMeal placeholder — live-disproved 2026-12-04,
+        -- so the null form was removed rather than kept as a
+        -- trap for the next reader.)
         if type(spec.item_type) ~= 'string'
             or df.item_type[spec.item_type] == nil then
           error('unknown job item_type: '
                 .. tostring(spec.item_type))
         end
+        local item_type = df.item_type[spec.item_type]
         if type(spec.quantity) ~= 'number' or spec.quantity < 1 then
           error('job item quantity must be >= 1')
         end
@@ -112,7 +119,7 @@ local ok, err = pcall(function()
           error('job item mat_index must be a number')
         end
         local ji = df.job_item:new()
-        ji.item_type = df.item_type[spec.item_type]
+        ji.item_type = item_type
         ji.item_subtype = -1
         ji.mat_type = spec.mat_type or -1
         ji.mat_index = spec.mat_index or -1

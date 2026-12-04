@@ -61,7 +61,7 @@ from dfagent_harness.stress_relief import (  # noqa: E402
 #: default_state_dir) — the watch is the read side of that
 #: setup, and a drifted default here would poll the wrong
 #: daemon or read the wrong token file.
-DEFAULT_URL = "http://127.0.0.1:8766"
+DEFAULT_URL = "http://127.0.0.1:8770"
 DEFAULT_STATE_DIR = Path.home() / ".config" / "df-agent-harness-scratch"
 
 DEFAULT_NEED = "CraftObject"

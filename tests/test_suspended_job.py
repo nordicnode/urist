@@ -913,7 +913,8 @@ class TestTablesGrounded(unittest.TestCase):
                           "STONECRAFT": "STONE_CRAFT",
                           "WEAVING": "WEAVER",
                           "CLOTHESMAKING": "CLOTHESMAKER",
-                          "MECHANICS": "MECHANIC"}
+                          "MECHANICS": "MECHANIC",
+                          "WOOD_BURNING": "BURN_WOOD"}
         for _name, spec in JOB_SPECS.items():
             reaction = spec.get("reaction_name")
             skill = spec.get("skill")
@@ -940,7 +941,9 @@ class TestTablesGrounded(unittest.TestCase):
                             102: "MakeHelm",
                             203: "ConstructQuern",
                             204: "ConstructMillstone",
-                            141: "ConstructMechanisms"}.get(
+                            141: "ConstructMechanisms",
+                            186: "MakeCharcoal",
+                            187: "MakeAsh"}.get(
                                 spec["job_type"])
                 got = suspended_job._JOB_LABOR.get((job_type, None))
             else:
@@ -967,7 +970,9 @@ class TestTablesGrounded(unittest.TestCase):
                             102: "MakeHelm",
                             203: "ConstructQuern",
                             204: "ConstructMillstone",
-                            141: "ConstructMechanisms"}.get(
+                            141: "ConstructMechanisms",
+                            186: "MakeCharcoal",
+                            187: "MakeAsh"}.get(
                                 spec["job_type"])
                 mine = suspended_job._JOB_MATERIALS.get((job_type, None))
             else:

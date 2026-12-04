@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Launch the r2-20 scratch stack (UNCOMMITTED probe tooling).
 
-Own DF copy ~/workspace/scratch-df-r220, Xvfb :93, DFHack RPC 5006,
+Own DF copy /home/mikey/urist/scratch/r2-20-industries/df, Xvfb :93, DFHack RPC 5006,
 daemon port 8774, state dir ~/.config/df-agent-harness-scratch-r220.
 Mirrors scripts/reload_fort.py (title wait, Space skip, load-save,
 GUARD 1 pause + GUARD 2 drink floor) but parameterized for the
@@ -24,11 +24,11 @@ import time
 from pathlib import Path
 
 WORKTREE = Path(__file__).resolve().parent.parent
-MAIN = Path("/home/hatch/workspace/df-agent-harness")
+MAIN = Path("/home/mikey/urist")
 sys.path.insert(0, str(WORKTREE / "src"))
 sys.path.insert(0, str(WORKTREE / "scripts"))
 
-DF_DIR = Path("/home/hatch/workspace/scratch-df-r220")
+DF_DIR = Path("/home/mikey/urist/scratch/r2-20-industries/df")
 SAVE = "region2-00125-04-01"
 DISPLAY = ":93"
 RPC_PORT = 5006

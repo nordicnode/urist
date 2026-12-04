@@ -2083,6 +2083,8 @@ class TestCoverage(unittest.TestCase):
         "task:construct_quern": {},
         "task:construct_millstone": {},
         "task:construct_mechanisms": {},
+        "task:make_charcoal": {},
+        "task:make_ash": {},
     }
 
     def test_every_action_has_a_check(self):

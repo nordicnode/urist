@@ -18,11 +18,26 @@ local ok, err = pcall(function()
     -- needs it to find the still/carpenter by id (phase 4). FarmPlot
     -- and furniture structs have no `.type` field at all, so the
     -- subtype read is best-effort and omitted when unavailable.
+    -- R2-20 industries: the same read for Furnaces, via
+    -- df.furnace_type (WoodFurnace/Smelter/GlassFurnace/Kiln/
+    -- MagmaSmelter/MagmaGlassFurnace/MagmaKiln/Custom) — without
+    -- it the harness cannot tell a smelter from a kiln in the
+    -- observe state. A Custom-subtype furnace (soap maker's
+    -- workshop, screw press) reads back as "Custom" here; its
+    -- def code (SOAP_MAKER / SCREW_PRESS) is a separate read
+    -- (CUSTOM_WORKSHOP_ROUTE, UNVERIFIED). Furnace subtype ids
+    -- are live df.furnace_type values (design doc, probed
+    -- 2026-12-04).
     local subtype = dfh_try(function()
       if tname == 'Workshop' then
         local st = b:getSubtype()
         if st ~= nil and st ~= -1 then
           return tostring(df.workshop_type[st])
+        end
+      elseif tname == 'Furnace' then
+        local st = b:getSubtype()
+        if st ~= nil and st ~= -1 then
+          return tostring(df.furnace_type[st])
         end
       end
       return nil

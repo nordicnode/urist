@@ -231,9 +231,11 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
 
     def test_compact_catalog_size_measured(self):
         text, _omitted = compact_catalog_text()
-        # 30 actions / 19 tasks at the time of writing; the cap
+        # 30 actions / 22 tasks at the time of writing; the cap
         # is 41000 (re-measured 2026-12-04: R2-19 added 7
-        # clothing tasks + 3 milling-furniture tasks). If the
+        # clothing tasks + 3 milling-furniture tasks; R2-20
+        # added make_charcoal + make_ash and trimmed the catalog
+        # prose + task notes to stay under it). If the
         # catalog grows past the cap this fails and the cap
         # choice must be re-measured, not silently kept.
         self.assertLess(len(text), 41000)
@@ -510,9 +512,10 @@ class TestLiveCatalogScoping(unittest.TestCase):
         text, omitted = compact_catalog_text()
         payload = json.loads(text)
         self.assertIn("tasks", payload)
-        # 20 tasks measured on the merged tree (2026-12-04 gate:
-        # 19 clothing-base tasks + drain_flood from R2-14).
-        self.assertEqual(len(payload["tasks"]), 20)
+        # 22 tasks measured on the merged tree (2026-12-04 gate:
+        # 19 clothing-base tasks + drain_flood from R2-14 +
+        # make_charcoal + make_ash from R2-20).
+        self.assertEqual(len(payload["tasks"]), 22)
         self.assertIn("query_routes", payload)
         self.assertEqual(len(payload["query_routes"]), 1)
         self.assertIn("task:brew",

@@ -762,6 +762,10 @@ class DiffDetector:
         # unit_id -> activation counter, so a second mood (a new
         # dwarf, after the first ends) gets a fresh dedup key.
         self._mood_activations: dict[int, int] = {}
+        # Industry-shortage activation counter (chain:input -> n),
+        # so a chain that goes short, recovers, and goes short
+        # again gets a fresh dedup key (R2-20).
+        self._industry_activations: dict[str, int] = {}
         # Stock level state: "ok" | "warning" | "critical" per kind.
         # "unknown" is transient: a malformed reading at baseline
         # (see _stock_levels) — the next good reading diffs against
@@ -1159,6 +1163,7 @@ class DiffDetector:
         events.extend(self._diff_status(prev, state, tick, year))
         events.extend(self._diff_citizens(prev, state, tick, year))
         events.extend(self._diff_moods(prev, state, tick, year))
+        events.extend(self._diff_industry_shortage(prev, state, tick, year))
         events.extend(self._diff_hostiles(prev, state, tick, year))
         events.extend(self._diff_arrivals(prev, state, tick, year))
         events.extend(self._diff_jobs(prev, state, tick, year))
@@ -1407,6 +1412,37 @@ class DiffDetector:
             "strange_mood", "warning", data,
             tick=tick, year=year,
             dedup_key=f"strange_mood:{uid}:{act_n}")]
+
+    def _diff_industry_shortage(self, prev, state, tick, year):
+        """R2-20: a running chain's input hitting zero fires an
+        ``industry_shortage`` event (warning). Edge-triggered via
+        industries.industry_event (prev vs curr chain_status): a
+        chain that was already short fires nothing, and a chain
+        that recovers and goes short again re-fires with a fresh
+        dedup key (the activation counter). The baseline at fort
+        load fires nothing — this diff only runs when a previous
+        snapshot exists.
+        """
+        from . import industries as _industries
+        try:
+            prev_status = _industries.chain_status(prev)
+            curr_status = _industries.chain_status(state)
+        except Exception:
+            return []
+        event = _industries.industry_event(
+            prev_status, curr_status, tick=tick)
+        if event is None:
+            return []
+        chain = event.get("chain")
+        input_name = event.get("input")
+        key = f"{chain}:{input_name}"
+        act_n = self._industry_activations.get(key, 0) + 1
+        self._industry_activations[key] = act_n
+        data = {"chain": chain, "input": input_name}
+        return [make_event(
+            "industry_shortage", "warning", data,
+            tick=tick, year=year,
+            dedup_key=f"industry_shortage:{key}:{act_n}")]
 
     # -- arrivals (wildlife / visitors / livestock) ---------------------
     # The gap that hid the troll (2026-11-26): the watcher drops

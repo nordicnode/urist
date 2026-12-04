@@ -814,24 +814,19 @@ def catalog() -> dict[str, Any]:
                          for name in sorted(QUERY_ROUTES)],
         "how_to_call": (
             "POST /v1/actions/<name> with a JSON body of the "
-            "parameters (the 'client' parameter is not yours — "
-            "the harness supplies it). Every action returns "
+            "parameters (the 'client' parameter is not yours). "
+            "Every action returns "
             "{ok, reason, error_kind, fix, before, after, "
-            "took_ms}. A failed action carries 'fix': the "
-            "corrective action + what it needs. A composed task "
-            "is called the same way, with the action name "
-            "'task:<name>' and no parameters: the harness runs "
-            "the whole chain (find the workshop, queue the job, "
-            "wait for it) and reports the outcome."),
+            "took_ms}. A failed action carries 'fix'. A composed "
+            "task is called the same way as 'task:<name>' with no "
+            "parameters."),
         "note": (
-            "This catalog is built from the harness code itself "
-            "(parameter names, types and defaults are the real "
-            "ones). If a parameter's legal values are listed in "
+            "This catalog is built from the harness code itself. "
+            "If a parameter's legal values are listed in "
             "'constraints', use exactly those. Prefer a composed "
-            "task over the raw action when one exists for the "
-            "goal: 'task:brew' does the whole brew (find the "
-            "still, queue the job, wait) where 'queue_job brew' "
-            "only queues it."),
+            "task over the raw action when one exists: "
+            "'task:brew' does the whole brew where 'queue_job "
+            "brew' only queues it."),
     }
 
 
@@ -937,6 +932,16 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
         "about": ("Make a cap at a Clothier's shop: find the "
                   "clothier, queue the job, wait for it."),
         "needs": "a Clothiers workshop; 1 cloth",
+    },
+    "make_charcoal": {
+        "about": ("Make charcoal at a wood furnace: 1 log makes "
+                  "1 charcoal bar (smelter/forge fuel)."),
+        "needs": "a WoodFurnace furnace; 1 wood",
+    },
+    "make_ash": {
+        "about": ("Make ash at a wood furnace: 1 log makes 1 "
+                  "ash bar (soap chain)."),
+        "needs": "a WoodFurnace furnace; 1 wood",
     },
     "make_shoes_from_thread": {
         "about": ("Make shoes from raw thread, two steps: weave "

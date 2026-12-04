@@ -1937,3 +1937,69 @@ class TestDecisionsRoute(_HttpCase):
         status, raw = self._req("GET", "/v1/spectator.html")
         self.assertEqual(status, 404, raw)
         self.assertEqual(json.loads(raw)["error"]["code"], "NOT_FOUND")
+
+
+class TestIndustriesRoute(_HttpCase):
+    """GET /v1/industries (R2-20): the chain_status output plus
+    the headline numbers. Offline: 503 with no game; 200 with a
+    mocked collect (the fixture is the live scratch fort,
+    125-08-10)."""
+
+    def _scratch_state(self):
+        return {
+            "status": {"date": "125-08-10", "year": 125},
+            "stocks": {
+                "wood_units": 118, "stone_units": 26,
+                "fuel_units": 0,
+                "fuel_by_kind": {"charcoal": 0, "coke": 0},
+                "ash_units": 1, "anvil_units": 1, "blocks_units": 0,
+                "metal_bar_units": 1, "leather_units": 0,
+                "quern_units": 0, "millstone_units": 0,
+                "by_material": [
+                    {"type": "BOULDER", "material": "LIMESTONE",
+                     "units": 6},
+                    {"type": "BOULDER", "material": "MARBLE",
+                     "units": 6},
+                    {"type": "BAR", "material": "ASH", "units": 1},
+                    {"type": "ROUGH", "material": "HONEY YELLOW BERYL",
+                     "units": 10},
+                ],
+            },
+            "buildings": {"list": [
+                {"id": 13, "type": "Furnace", "subtype": "WoodFurnace",
+                 "construction_stage": 3},
+                {"id": 14, "type": "Furnace", "subtype": "Smelter",
+                 "construction_stage": 3},
+                {"id": 15, "type": "Workshop", "subtype": "Jewelers",
+                 "construction_stage": 3},
+            ]},
+            "jobs": {"list": []},
+        }
+
+    def test_without_game_is_503(self):
+        self._start()
+        status, raw = self._req("GET", "/v1/industries")
+        self.assertEqual(status, 503, raw)
+        self.assertEqual(json.loads(raw)["error"]["code"],
+                         "GAME_NOT_RUNNING")
+
+    def test_with_mocked_collect_returns_chains(self):
+        from dfagent_harness import read_safety
+        state = self._scratch_state()
+        self._start(client=object())
+        with mock.patch.object(
+                read_safety, "paused_read",
+                return_value=state):
+            status, raw = self._req("GET", "/v1/industries")
+        self.assertEqual(status, 200, raw)
+        body = json.loads(raw)
+        self.assertTrue(body["available"])
+        chains = body["chains"]
+        self.assertTrue(chains["fuel"]["can_run"])
+        self.assertTrue(chains["gems"]["can_run"])
+        self.assertFalse(chains["metal"]["can_run"])
+        headlines = body["headlines"]
+        self.assertEqual(headlines["fuel_units"], 0)
+        self.assertEqual(headlines["ash_units"], 1)
+        self.assertEqual(headlines["anvil_units"], 1)
+        self.assertEqual(headlines["wood_units"], 118)

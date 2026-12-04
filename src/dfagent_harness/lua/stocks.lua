@@ -174,6 +174,10 @@ local ok, err = pcall(function()
   local stone_units, stone_stacks = 0, 0
   local wood_units, wood_stacks = 0, 0
   local bed_units, bed_stacks = 0, 0
+  -- R2-20 industries: blocks are the ashery's build material —
+  -- the same usable-stock rule as stone/wood (in_building never
+  -- counts: a block built into a building is not stock).
+  local blocks_units, blocks_stacks = 0, 0
   -- R2-19 clothing garment accumulators (see the ARMOR split
   -- in the loop below).
   local garments_upper_clothes, garments_upper_armor = 0, 0
@@ -190,7 +194,14 @@ local ok, err = pcall(function()
         or t == df.item_type.BLOCKS then
         stone_units = stone_units + qty
         stone_stacks = stone_stacks + 1
-      elseif t == df.item_type.WOOD then
+      end
+      -- R2-20 industries: blocks separately (the ashery's build
+      -- material) — same usable rule as stone above.
+      if t == df.item_type.BLOCKS then
+        blocks_units = blocks_units + qty
+        blocks_stacks = blocks_stacks + 1
+      end
+      if t == df.item_type.WOOD then
         wood_units = wood_units + qty
         wood_stacks = wood_stacks + 1
       elseif t == df.item_type.BED and not it.flags.in_job then
@@ -326,6 +337,24 @@ local ok, err = pcall(function()
     mats[#mats+1] = entry
   end
   table.sort(mats, function(a, b) return a.units > b.units end)
+  -- R2-20 industries: fuel + ash + anvil headlines. Fuel is
+  -- charcoal + coke BARS, split out of the BAR total by material
+  -- token (the undifferentiated BAR total also holds metal bars,
+  -- ash, soap and pearlash — it is never fuel on its own).
+  -- Tokens read live 2026-12-04 on the scratch fort: charcoal
+  -- COAL:CHARCOAL (1 bar from make_charcoal in wood furnace
+  -- #13), ash ASH (1 bar from make_ash). Coke COAL:COKE is the
+  -- same COAL:<name> pattern but UNVERIFIED live — no coke
+  -- exists on any fort yet; confirm it when the first
+  -- LIGNITE_TO_COKE / BITUMINOUS_COAL_TO_COKE job completes.
+  -- Pearlash is NOT furnace fuel and is not counted here.
+  local function bar_mat_units(token)
+    local e = mat_breakdown['BAR|' .. token]
+    return e and e.units or 0
+  end
+  local charcoal_units = bar_mat_units('COAL:CHARCOAL')
+  local coke_units = bar_mat_units('COAL:COKE')
+  local ash_units = bar_mat_units('ASH')
   -- Raw `other` category counts for the headline categories DF players use.
   local cats = {}
   for _, name in ipairs({'ANY_GOOD_FOOD', 'ANY_COOKABLE', 'ANY_EDIBLE_RAW',
@@ -372,10 +401,27 @@ local ok, err = pcall(function()
       },
       metal_bar_units = get(df.item_type.BAR).units,
       metal_bar_stacks = get(df.item_type.BAR).stacks,
+      -- R2-20 industries (see the fuel comment above):
+      -- charcoal + coke on hand against smelt/forge/glass/kiln
+      -- jobs (1 fuel per job), split by kind; ash bars (soap
+      -- input, also the lye chain's start); the anvil count (the
+      -- trading never-sell list's "last anvil" read).
+      fuel_units = charcoal_units + coke_units,
+      fuel_by_kind = {charcoal = charcoal_units, coke = coke_units},
+      ash_units = ash_units,
+      anvil_units = get(df.item_type.ANVIL).units,
       barrels = get(df.item_type.BARREL).stacks,
       empty_barrels = empty_barrels,
       bins = get(df.item_type.BIN).stacks,
       buckets = get(df.item_type.BUCKET).stacks,
+      -- R2-20 industries: blocks are the ashery's build
+      -- material (not logs/boulders) — the count the ashery
+      -- fail-fast reads. (stone_units above counts BOULDER +
+      -- ROUGH + BLOCKS together, so it cannot answer "how many
+      -- blocks" on its own.) Usable-stock accumulator, like
+      -- stone/wood/beds — never the raw by_type sum.
+      blocks_units = blocks_units,
+      blocks_stacks = blocks_stacks,
       category_stacks = cats,
       by_material = mats,
     },

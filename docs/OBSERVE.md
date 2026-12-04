@@ -147,6 +147,10 @@ Headline fortress stocks, counted over `world.items.other.IN_PLAY`
 | `quern_units`, `millstone_units` | Quern / millstone furniture items in play — what a quern/millstone workshop build consumes (R2-19). |
 | `garments` | `{upper_clothes, upper_armor, lower, footwear, hand, head}` — IN_PLAY garment totals by slot, worn included. ARMOR splits by `armorlevel` (0 = clothes, ≥1 = armor). R2-19. |
 | `metal_bar_stacks`, `metal_bar_units` | Metal bars (`BAR`) |
+| `fuel_units`, `fuel_by_kind` | Fuel bars: charcoal + coke (`BAR|COAL:CHARCOAL` + `BAR|COAL:COKE`), and the split `{charcoal, coke}`. R2-20. Charcoal token read live; coke is a pattern guess (UNVERIFIED — charcoal/coke are hardcoded in the binary, absent from `raw/objects/inorganic*.txt`). Pearlash is NOT fuel. |
+| `ash_units` | Ash bars (`BAR|ASH`) — the soap chain's first step (make_ash). R2-20. |
+| `anvil_units` | Anvils in play — the forge build's requirement (FORGE_ANVIL_STEP is UNVERIFIED: the forge was placed but construction never finished). R2-20. |
+| `blocks_units` | BLOCKS items — what the ashery build consumes (1 boulder makes 4 blocks at the mason's). R2-20. `stone_units` counts BOULDER + ROUGH + BLOCKS together and cannot answer "how many blocks". |
 | `barrels`, `bins`, `buckets` | Container counts |
 | `category_stacks` | Raw `items.other` category counts for the headline categories DF players use: `ANY_GOOD_FOOD`, `ANY_COOKABLE`, `ANY_EDIBLE_RAW`, `ANY_DRINK`, `WOOD`, `BAR`, `CLOTH`, `SEEDS`. Note `ANY_GOOD_FOOD` (50 stacks at embark) counts more than the `food_*` sum — it is DFHack's own category, not a subset of the food types above. |
 | `by_material` | `[{type, material, units}]`, sorted by units desc. `material` is the `dfhack.matinfo` token, e.g. `PLANT:GRASS_WHEAT_CAVE:DRINK`, `CREATURE:SPIDER_CAVE_GIANT:SILK`. Items whose material cannot be decoded (e.g. fish) are omitted here, not guessed. |

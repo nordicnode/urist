@@ -626,6 +626,104 @@ attention item.
   The alert survives save/load with its burrows and with
   `civ_alert_idx` intact.
 
+## 9. Industries — production chains (R2-20)
+
+The metal / fuel / glass / ceramics / soap / wood / bone /
+leather / gems / milling chains, as pure logic in
+`src/dfagent_harness/industries.py` (zero harness imports),
+surfaced by `GET /v1/industries`, the `industry_shortage`
+event, five attention items, and planner §4d rules 1–8.
+
+### VERIFIED (live on the region2 scratch fort, 2026-12-04)
+
+- **FIRESAFE_RULE** — every furnace-type workshop must be built
+  from fire-safe materials. A wood furnace from pecan wood
+  cancels in ~2s ("Needs pecan wood item"); the same furnace
+  from a limestone boulder builds (stage 3, 56.5s). The design
+  doc's "WOOD (log)" build material for the wood furnace was
+  wrong, and its R2-17 comment blaming glass-furnace cancels on
+  "no reachable log left" was wrong. Furnace/forge catalog rows
+  are stone-only (`BOULDER`); ordinary wood never builds a
+  furnace. Limestone (a flux stone) IS accepted — the infobox
+  "(non-economic)" qualifier is not enforced by the construction
+  lookup; fire-safety is the gate.
+- **Wood furnace builds through `build_workshop`** — furnace #13
+  at (93,100,175), stage 3, 56.5s, from a limestone boulder.
+- **Smelter builds** — smelter #14 at (93,102,174), stage 3, in
+  an underground z=174 room. **Jeweler's workshop builds** —
+  #15 at (96,102,174), stage 3.
+- **make_charcoal + make_ash complete** — jobs 145/146 on furnace
+  #13, ~37s, wood 122 → 120, bars 0 → 2. Fuel tokens read live:
+  charcoal `COAL:CHARCOAL`, ash `ASH`. The `fuel_units` /
+  `fuel_by_kind` / `ash_units` / `anvil_units` headlines read
+  them back (fuel 1, ash 1, anvil 1 after the run).
+- **Mining yields a boulder only 25% of the time** (DF wiki
+  Mining page; observed 28 limestone tiles → 2 boulders).
+  Dig ~4x the boulders needed when planning stone.
+- **Furnace subtype read-back** — buildings.lua reads the
+  Furnace subtype via `df.furnace_type` (WoodFurnace / Smelter
+  / GlassFurnace / Kiln / Magma* / Custom).
+
+### BLOCKED live (do not ship the spec)
+
+- **smelt_ore** — four direct-job shapes (ore+fuel, reversed
+  order, `metal_ore=1`, ore-only) all consume the galena +
+  fuel and produce NO lead bar. The labor hypothesis is dead
+  (the worker held SMELT + BURN_WOOD). Plain jobs with
+  MATERIAL-DERIVED products fail via the direct job path;
+  plain jobs with FIXED products (make_charcoal, make_ash)
+  work. The smelter catalog row stays (the build is proven);
+  the smelt_ore JOB_SPEC must NOT ship until a live smelt
+  produces a bar. Next step: manager-order ground truth (dump
+  a real SmeltOre job's job_items).
+- **cut_gems** — two shapes (rough -1/-1, rough white jade
+  0:81) both consume the rough gem and produce NO cut gem.
+  Same material-derived-product failure. The jeweler catalog
+  row stays; the cut_gems JOB_SPEC must NOT ship.
+- **FORGE_ANVIL_STEP** — forge #16 placed at (92,105,174),
+  stage 0; construction never finished (the fort's workforce
+  was degraded: drink 0, food 0, 21 citizens, a strange mood
+  active; the mason never claimed job 406 despite MASON labor
+  and an available marble boulder). The anvil was NOT consumed
+  at placement. Unproven, not a material or reachability
+  problem.
+
+### UNVERIFIED (recorded, not claimed)
+
+- **FUEL_TOKENS** — charcoal + ash read live; coke `COAL:COKE`
+  is a pattern guess (charcoal/coke are hardcoded in the
+  binary, absent from `raw/objects/inorganic*.txt`).
+- **ORE_TOKENS, SAND_READ, CLAY_READ, SAND_BAG_COUNT,
+  LYE_COUNT, CUSTOM_WORKSHOP_ROUTE, PLAIN_JOB_ITEMS** (beyond
+  make_charcoal/make_ash), **GLASS_GRADE_PROBE,
+  MILL_PLANT_CHOICE, MELT_DESIGNATION_PROBE, MAGMA_PROBE,
+  BONE_FIGURINE_ROUTE, CARPENTER_FOURTEEN, GEM_WINDOW_PROBE**
+  — each lands with its live bar or stays marked UNVERIFIED.
+  Clay may not exist on the region2 map (prospect shows no
+  clay layer: SANDY_LOAM, LIMESTONE, SILT, MARBLE only).
+  Soap likely stays unverified without tallow (no
+  slaughter/butchering harness route, and no tallow on the
+  fort). The soap maker + screw press need the Custom
+  workshop route (build + read back the def code), unverified.
+- **Tanning (`TAN_A_HIDE` 22) + hide counting** — no hide on
+  the fort (CORPSEPIECE 0), so the reaction cannot be proven
+  live. Not shipped.
+
+### Planner rules (§4d)
+
+1. Fuel first — never queue a fuel-needing job with 0 fuel;
+   make_charcoal is the proven fuel job. 2. Ore before
+   smelter — the smelter build fires only when an ore boulder
+   is on hand. 3. One chain at a time at bootstrap (wood
+   furnace → smelter → forge, one build per tick); the forge
+   waits for FORGE_ANVIL_STEP. 4. Alloy choice is owed to the
+   model, never a default. 5. Steel is gated on flux + iron
+   bars. 6. Soap is P2, never P1 — lye to soap before potash;
+   no potash job fires. 7. Bone/gem mood reserves are never
+   consumed (the planner queues no bone or gem job). 8. Never
+   queue a job for a workshop that does not read back; never
+   re-queue a material-cancelled job.
+
 ## Build order
 
 1. **Framework generalization (§0)** — the foundation. Verify with
@@ -646,6 +744,10 @@ attention item.
    2026-12-04, squads/barracks still unproven). Squad
    creation, training, equipping, invasion-response task; burrow
    creation + civilian-alert assignment; fix the briefing drift.
+7. **Industries (§9)** — the production chains. Wood furnace +
+   make_charcoal / make_ash proven live 2026-12-04 (furnace #13,
+   smelter #14, jeweler's #15 built; smelt_ore + cut_gems BLOCKED
+   live — do not ship those specs; forge construction unproven).
 
 ## Standing rules for this library
 

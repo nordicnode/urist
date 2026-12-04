@@ -745,6 +745,101 @@ def build_attention(state: dict[str, Any],
                     "at_baseline": False,
                     "briefing": _briefing_for("strange_mood"),
                 })
+    # Industries (R2-20): production chains that cannot run.
+    # fuel_out is P1 (a running chain with 0 fuel); ore_out is P2
+    # (smelter idle for ore); industry_blocked is P2 (a standing
+    # chain whose input hit zero); soap_out is P3; alloy_choice is
+    # P2 (bars + fuel + smelter on hand, the choice owed to the
+    # model). The lines come from industries.chain_status (the
+    # module's verdicts, not re-derived here). Without the
+    # industries module (or without stocks) this section is
+    # skipped, never a crash; a malformed stocks section degrades
+    # to no items, never a false alarm.
+    try:
+        from .industries import (chain_status, fuel_have_need)
+        _ind_ok = True
+    except Exception:  # noqa: BLE001 - no module, no items
+        _ind_ok = False
+    if _ind_ok:
+        try:
+            ind_status = chain_status(state)
+        except Exception:  # noqa: BLE001 - malformed state
+            ind_status = {"available": False}
+        if ind_status.get("available"):
+            chains = ind_status.get("chains") or {}
+            stocks = state.get("stocks") or {}
+            jobs_list = (state.get("jobs") or {}).get("list") or []
+            # fuel_out (P1): a fuel-needing job queued with 0 fuel.
+            fuel_res = fuel_have_need(stocks, jobs_list)
+            if fuel_res.get("refusal"):
+                items.append({
+                    "priority": 1, "kind": "fuel_out",
+                    "text": fuel_res["refusal"],
+                    "unit_id": None, "pos": None,
+                    "at_baseline": False,
+                    "briefing": _briefing_for("fuel_out"),
+                })
+            # ore_out (P2): smelter standing, ore the missing piece.
+            metal = chains.get("metal") or {}
+            if (metal.get("present") and not metal.get("can_run")
+                    and isinstance(metal.get("reason"), str)
+                    and "ore" in metal["reason"]):
+                items.append({
+                    "priority": 2, "kind": "ore_out",
+                    "text": f"Smelter idle for ore: {metal['reason']}.",
+                    "unit_id": None, "pos": None,
+                    "at_baseline": False,
+                    "briefing": _briefing_for("ore_out"),
+                })
+            # soap_out (P3): ashery standing, ash at zero.
+            soap = chains.get("soap") or {}
+            if (soap.get("present") and not soap.get("can_run")
+                    and (soap.get("inputs") or {}).get("ash") == 0):
+                items.append({
+                    "priority": 3, "kind": "soap_out",
+                    "text": "Soap chain out: the ashery has no ash "
+                            "to make lye with.",
+                    "unit_id": None, "pos": None,
+                    "at_baseline": False,
+                    "briefing": _briefing_for("soap_out"),
+                })
+            # industry_blocked (P2): any other standing chain whose
+            # input is at zero (wood, rough gems, ...). Metal,
+            # fuel, and soap have their own items above.
+            for name in ("glass", "ceramics", "wood", "bone",
+                         "leather", "gems", "milling"):
+                chain = chains.get(name) or {}
+                if not chain.get("present") or chain.get("can_run"):
+                    continue
+                inputs = chain.get("inputs") or {}
+                zero = [k for k, v in inputs.items() if v == 0]
+                if not zero:
+                    continue
+                items.append({
+                    "priority": 2, "kind": "industry_blocked",
+                    "text": f"Industry blocked: {name} cannot run "
+                            f"({', '.join(zero)} at zero).",
+                    "unit_id": None, "pos": None,
+                    "at_baseline": False,
+                    "briefing": _briefing_for("industry_blocked"),
+                })
+            # alloy_choice (P2): smelter + bars + fuel on hand, so
+            # an alloy can be made — the choice is owed to the
+            # model, never a default.
+            bars = stocks.get("metal_bar_units")
+            fuel = fuel_res.get("have")
+            if (metal.get("present") and isinstance(bars, int)
+                    and bars > 0 and isinstance(fuel, int)
+                    and fuel > 0):
+                items.append({
+                    "priority": 2, "kind": "alloy_choice",
+                    "text": f"Alloy choice owed: smelter, {bars} "
+                            f"bar(s) and {fuel} fuel on hand — name "
+                            "the alloy reaction to queue.",
+                    "unit_id": None, "pos": None,
+                    "at_baseline": False,
+                    "briefing": _briefing_for("alloy_choice"),
+                })
     # Flood (R2-14): water in fort areas where it should not be,
     # from the daemon's slow-cadence water scan (state["flood"],
     # the detect_flood result — never derived here). Critical and

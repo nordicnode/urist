@@ -904,5 +904,81 @@ class TestBuildAttentionMoods(unittest.TestCase):
                       moods[0]["text"])
 
 
+class TestAttentionIndustries(WikiFixtureMixin, unittest.TestCase):
+    """R2-20: industry attention items (fuel_out P1, ore_out P2,
+    industry_blocked P2, soap_out P3, alloy_choice P2)."""
+
+    def setUp(self):
+        super().setUp()
+
+    def _ind_state(self, **over):
+        state = {
+            "status": {"year_tick": 200000, "year": 125},
+            "units": {"citizens": [
+                {"id": 1, "pos": [97, 97, 175]},
+                {"id": 2, "pos": [96, 96, 175]}],
+                      "hostiles": []},
+            "buildings": {"list": [
+                {"id": 13, "type": "Furnace",
+                 "subtype": "WoodFurnace", "construction_stage": 3},
+                {"id": 14, "type": "Furnace",
+                 "subtype": "Smelter", "construction_stage": 3}]},
+            "stocks": {"wood_units": 118, "fuel_units": 2,
+                       "fuel_by_kind": {"charcoal": 2, "coke": 0},
+                       "ash_units": 1, "anvil_units": 1,
+                       "blocks_units": 0, "metal_bar_units": 0,
+                       "by_material": [
+                           {"type": "BOULDER",
+                            "material": "GALENA", "units": 0}]},
+            "jobs": {"list": []},
+        }
+        state.update(over)
+        return state
+
+    def _kinds(self, items):
+        return [(i["kind"], i["priority"]) for i in items]
+
+    def test_fuel_out_is_p1_with_queued_fuel_job(self):
+        state = self._ind_state()
+        state["stocks"]["fuel_units"] = 0
+        state["stocks"]["fuel_by_kind"] = {"charcoal": 0, "coke": 0}
+        state["jobs"] = {"list": [
+            {"id": 241, "type": "SmeltOre", "status": "Active"}]}
+        items = at.build_attention(state, StubDetector([]))
+        found = [i for i in items if i["kind"] == "fuel_out"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["priority"], 1)
+        self.assertIn("fuel", found[0]["text"])
+        self.assertIsNotNone(found[0]["briefing"])
+        self.assertIn("make_charcoal", found[0]["briefing"]["options"])
+
+    def test_no_fuel_job_no_fuel_out(self):
+        state = self._ind_state()
+        state["stocks"]["fuel_units"] = 0
+        state["stocks"]["fuel_by_kind"] = {"charcoal": 0, "coke": 0}
+        items = at.build_attention(state, StubDetector([]))
+        self.assertNotIn(
+            "fuel_out", [i["kind"] for i in items])
+
+    def test_alloy_choice_with_bars_and_fuel(self):
+        state = self._ind_state()
+        state["stocks"]["metal_bar_units"] = 3
+        items = at.build_attention(state, StubDetector([]))
+        found = [i for i in items if i["kind"] == "alloy_choice"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["priority"], 2)
+        self.assertIsNotNone(found[0]["briefing"])
+
+    def test_ore_out_for_idle_smelter(self):
+        # Smelter present, ore unknown (no ore headline and no
+        # ore row with units): the metal reason names ore.
+        state = self._ind_state()
+        items = at.build_attention(state, StubDetector([]))
+        found = [i for i in items if i["kind"] == "ore_out"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["priority"], 2)
+        self.assertIn("ore", found[0]["text"])
+
+
 if __name__ == "__main__":
     unittest.main()

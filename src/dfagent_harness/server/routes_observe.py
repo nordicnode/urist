@@ -473,6 +473,49 @@ def clothing(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
     _json(handler, 200, summary)
 
 
+def industries(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
+    # GET /v1/industries (INTEGRATION-R2-20.md): the module's
+    # chain_status output plus the headline numbers (fuel, ash,
+    # anvil, blocks, wood, bars). Reads from a FRESH collect, not
+    # from a cache. 503 when the game is not reachable or the
+    # collect fails.
+    from .. import observe
+    from ..industries import chain_status
+    from ..read_safety import ReadRefused, paused_read
+    if ctx.client is None:
+        _error(handler, 503, "GAME_NOT_RUNNING",
+               "no DFHack client")
+        return
+    try:
+        with ctx.rpc_lock:
+            state = paused_read(
+                ctx.client, lambda: observe.collect(ctx.client))
+    except ReadRefused as exc:
+        _error(handler, 503, "READ_REFUSED", str(exc),
+               {"error": str(exc)})
+        return
+    except Exception as exc:  # noqa: BLE001
+        _error(handler, 503, "GAME_NOT_RUNNING",
+               "industries collect failed", {"error": str(exc)})
+        return
+    summary = chain_status(state)
+    if not summary.get("available"):
+        _error(handler, 503, "INDUSTRIES_UNAVAILABLE",
+               "stocks failed to collect")
+        return
+    stocks = state.get("stocks") or {}
+    summary["headlines"] = {
+        "fuel_units": stocks.get("fuel_units"),
+        "fuel_by_kind": stocks.get("fuel_by_kind"),
+        "ash_units": stocks.get("ash_units"),
+        "anvil_units": stocks.get("anvil_units"),
+        "blocks_units": stocks.get("blocks_units"),
+        "wood_units": stocks.get("wood_units"),
+        "metal_bar_units": stocks.get("metal_bar_units"),
+    }
+    _json(handler, 200, summary)
+
+
 def trading(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
     # Trading state (TRADING.md §13.2): the full buy list, the
     # sell list, depot state, caravan state, broker state, and

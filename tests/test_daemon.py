@@ -3608,6 +3608,135 @@ class DigSiteTests(unittest.TestCase):
             self.assertEqual(site["surface_z"], 50)
             self._close(daemon)
 
+    def test_overshoot_level_falls_through_to_true_surface(self):
+        # dig-ok1 (2026-12-04, live scratch, clean base region2):
+        # beds + stockpile on a hill terrace at z176 corroborate
+        # 176 (ground_building_z takes the highest corroborated
+        # level), so _ground_levels returns 176 first — but the
+        # stair tile at the fort centre (96, 96, 176) is open air
+        # and the dig failed every tick forever ("tile at z176 is
+        # air", stone 0, zero designations). The derivation must
+        # fall through to 175, where the stair tile is the dug
+        # down-stair ("passage") with the landing open below.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(175)
+            buildings = ([{"center": [97, 97, 175]},
+                          {"center": [98, 98, 175]},
+                          {"center": [96, 96, 175]}]
+                         + [{"center": [97, 91, 176]},
+                            {"center": [97, 89, 176]},
+                            {"center": [106, 78, 176]}])
+            state = {"buildings": {"list": buildings},
+                     "units": {"citizens": [{"pos": [97, 97, 175]}]}}
+
+            def _classes(client, x, y, zs):
+                if (x, y) == (96, 96):
+                    return {176: "air", 175: "passage",
+                            174: "passage"}
+                return {174: "soil"}
+
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=_classes), \
+                    mock.patch(
+                        "dfagent_harness.digging.derive_room_box",
+                        return_value=(94, 96, 174, 98, 98, 174)):
+                site = daemon._derive_dig_site(state)
+            self.assertIsNotNone(site)
+            self.assertEqual(site["stairs"], (96, 96, 175))
+            self.assertEqual(site["surface_z"], 175)
+            self.assertEqual(site["stage"], "room")
+            self._close(daemon)
+
+    def test_column_fallback_when_all_candidates_converge(self):
+        # dig-ok1 follow-up (live scratch): once most buildings
+        # sit on the hill terrace, anchor, areas, modal and max
+        # ALL read 176, so the level loop has no true candidate
+        # left — the centre column itself must recover 175 (the
+        # highest ground-class level in the Surface range).
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = {
+                "surface_z": 176,
+                "areas": [{"kind": "surface",
+                           "bbox": {"x0": 0, "y0": 0, "x1": 192,
+                                    "y1": 192, "z0": 170,
+                                    "z1": 181}}]}
+            buildings = [{"center": [97, 91, 176]},
+                         {"center": [97, 89, 176]},
+                         {"center": [106, 78, 176]},
+                         {"center": [94, 89, 176]}]
+            state = {"buildings": {"list": buildings},
+                     "units": {"citizens": [{"pos": [97, 97, 176]}]}}
+
+            def _classes(client, x, y, zs):
+                if (x, y) == (96, 96) and zs == [176, 175]:
+                    return {176: "air", 175: "passage"}
+                if (x, y) == (96, 96) and len(zs) > 2:
+                    # The column fallback read across the Surface
+                    # range: open air above 175, dug stair at
+                    # 175, stone below.
+                    return {z: ("air" if z >= 176 else "passage"
+                                if z == 175 else "stone")
+                            for z in zs}
+                if (x, y) == (96, 96):
+                    return {175: "passage", 174: "passage"}
+                return {174: "soil"}
+
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=_classes), \
+                    mock.patch(
+                        "dfagent_harness.digging.derive_room_box",
+                        return_value=(94, 96, 174, 98, 98, 174)):
+                site = daemon._derive_dig_site(state)
+            self.assertIsNotNone(site)
+            self.assertEqual(site["stairs"], (96, 96, 175))
+            self.assertEqual(site["surface_z"], 175)
+            self.assertEqual(site["stage"], "room")
+            self._close(daemon)
+
+    def test_no_diggable_level_returns_none(self):
+        # Every candidate level reads open air at the stair tile:
+        # there is no dig site, and the derivation must say so
+        # (None) instead of emitting a doomed dig every tick.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(175)
+
+            def _classes(client, x, y, zs):
+                return {z: "air" for z in zs}
+
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=_classes):
+                site = daemon._derive_dig_site(self._state())
+            self.assertIsNone(site)
+            self.assertIsNone(daemon._dig_site)
+            self._close(daemon)
+
+    def test_unreadable_column_falls_back_to_first_level(self):
+        # An unreadable column must not kill the dig: the old
+        # first level stands and the site check is the backstop
+        # (the pre-fix behaviour — the gate refuses a wrong guess
+        # as a precondition, never a crash).
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas(170)
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=RuntimeError("no game")):
+                site = daemon._derive_dig_site(self._state())
+            self.assertIsNotNone(site)
+            self.assertEqual(site["stairs"][2], 175)
+            self.assertEqual(site["stage"], "stairs")
+            self._close(daemon)
+
     def test_falls_back_to_areas_when_no_anchor(self):
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)

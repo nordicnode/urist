@@ -470,7 +470,21 @@ loop resumes — no live dismiss of this exact screen exists yet;
 screen. Until that runs, VG-57 stays OPEN and this section stays
 marked UNVERIFIED for the nobles list.
 
-## The in-dwarfmode announcement popup (LP-17 — implemented, NOT yet proven live)
+## The in-dwarfmode announcement popup (LP-17 — implemented, proven live 2026-12-04; capture-text identity still open)
+
+Proven live 2026-12-04 08:45 PT (S2): a mood-claim announcement
+blocked the VG-46 Space retry as fresh, the LP-17 path captured
+it from reports and dismissed it with 1 Enter
+(`dialog_dismissed` "announcement popup -> dwarfmode/Default
+(attempts=1)"). What is still open is the section's question
+below — whether the captured reports text IS the popup's text —
+and, since probe6 (see the box section), whether that
+dismissal's Enter did anything at all: a non-BOX announcement
+fired through the game's own announcement path creates no
+popups-vector entry and does not refuse unpause, so the 08:45
+refusal's cause is unexplained (a no-op Enter on a merely
+paused game is possible; the game's own event path may also
+differ from `showAutoAnnouncement`).
 
 Found live 2026-11-29: a world-event announcement popup froze
 the fort for ~1.5 h. The popup text was "The hamlet of
@@ -488,8 +502,11 @@ and the game resumed at ~3000 ticks/min.
 
 **This popup is not a viewscreen, so none of the machinery above
 applies to it.** `dfhack.screen.dismiss` has no screen to
-dismiss, and no DFHack API exposes the in-dwarfmode announcement
-window. It is handled by its own module,
+dismiss. (The "no DFHack API exposes the in-dwarfmode
+announcement window" claim below is superseded for BOX
+announcements — see the box section: `world.status.popups` IS
+the window data for them. Whether the force-pause popup is also
+in the vector is still open.) It is handled by its own module,
 `announcement_popup.py` (full design + daemon wiring in
 `docs/integrations/INTEGRATION-lp17-announcement-popup.md`):
 
@@ -537,6 +554,109 @@ told nothing about — see Model presentation below), a captured
 announcement DOES reach the model: it is a world event, and it
 arrives as a `report` event plus the snapshot's existing
 Announcements line, like any other announcement.
+
+## The announcement BOX (artifact box — implemented, proven on scratch 2026-12-04; live proof owed)
+
+Found live 2026-12-04 (S2 Mörulethad, year 335): an
+artifact-creation announcement box sat up ~2 h while the daemon
+ticked happily underneath it — decisions kept landing, no
+`dialog_dismissed` / `dialog_gate_decision` / `vg46_guard` row,
+nothing in the journal at all about the box. The box was Kib
+Rakustzim's artifact: "Kib Rakustzim, Carpenter has created
+Kánakir Litast Tathtat, a almond wood hatch cover! He claims it
+as an heirloom in the name of the family ancestor Mistûm
+Worshiphalls." Mikey saw the modal on his screen and pressed
+Enter himself; the daemon never saw it.
+
+**This is a third modal shape — not the dialog gate's
+viewscreen, and not the LP-17 force-pause popup.** An
+announcement whose `announcements.txt` entry carries BOX
+(`MADE_ARTIFACT`, `NAMED_ARTIFACT`) is shown in a box over
+dwarfmode with "Press Enter to close window", and it pauses the
+game — but it is NOT a force-pause: the pause is an ordinary
+pause flag, so `SetPauseState(False)` STICKS while the box is up
+and the clock runs on behind it (~100 ticks/s on scratch with
+the box up). The focus stays `dwarfmode/Default`. Both existing
+detectors are blind to it: the dialog gate only engages
+non-dwarfmode foci, and the LP-17 stuck-unpause counter only
+counts REFUSED unpauses — a box never refuses one. The game runs
+on behind the box indefinitely; only a human watching the screen
+can see it.
+
+**The signal is `df.global.world.status.popups`** — one entry
+per queued box, in display order, each carrying the FULL text in
+one entry (the reports list splits the same announcement into
+line fragments, so the popups vector — not reports — is the box
+capture source). One Enter advances the queue by one box; the
+vector drains to empty, which is the "box gone" signal. Proven
+on scratch 2026-12-04 by firing the game's own announcement
+path (`dfhack.gui.showAutoAnnouncement(MADE_ARTIFACT, ...)`):
+focus `dwarfmode/Default`, pause flag set but unpause sticks,
+clock advancing with the box up, popups vector count 1 with the
+full text, 1 Enter -> 0 popups, game running again. A screenshot
+of the scratch display confirmed the box visually; the live
+display reads black via `import`, so the fix and its
+verification rest on the DFHack reads (focus / pause-flag /
+reports / popups), not pixels.
+
+Handled in `announcement_popup.py` (`resolve_box_popup`,
+`BoxPopupDetector`, `read_popups.lua`), wired into the daemon as
+`Daemon._check_box_popup`, checked once per planner tick on a
+playable screen (focus `dwarfmode/Default`), before the full
+collect:
+
+- **Capture-then-dismiss (same standing rule):** the head's full
+  text is journalled as `world_announcement` ("world
+  announcement (box popup, tick ..., source dfhack-popups):
+  ...") and published to the event bus as a `report` event
+  (dedup `boxpopup:<text>`) BEFORE any Enter is sent. If
+  recording raises, no Enter is sent. A head that appears after
+  an Enter (the queue advanced) is recorded before ITS Enter the
+  same way.
+- **Dismissal:** Enter via RFR PassKeyboardEvent (sym 13), one
+  per box, capped at 3 attempts per call, with a per-text budget
+  of 3 failed Enters in `BoxPopupDetector` — past it the box is
+  stuck beyond Enter and a human decides, never a silent retry
+  loop. After the queue drains the module verifies the focus is
+  still `dwarfmode/Default` and the unpause sticks (re-paused
+  afterwards).
+- **A stuck box never skips the tick:** the box never blocks the
+  clock or the daemon's actions, so a failed resolve journals
+  `dialog_blocked` (deduped by popup key) and the tick CONTINUES
+  — unlike the dialog gate, which returns/skips the tick.
+- **Kill-switch (`dialog_advance=false`):** the text is captured
+  (journal `dialog_text_captured`, once per box) and the box is
+  deliberately held — no Enter is sent on that path, ever.
+- **VG-46 is untouched:** the box path sends Enter only, never
+  Space. (Note: the VG-46 fresh-announcement route into LP-17
+  may Enter a box as a side effect with fragment capture; the
+  full-text capture then happens on the next tick if the box is
+  still up.)
+
+**Non-BOX announcements do NOT land in the vector (probe6,
+2026-12-04):** `showAutoAnnouncement(MOOD_BUILDING_CLAIMED)`
+puts the text in reports only — popups empty, no box visible on
+the screenshot (just the ticker line), unpause sticks, clock
+advancing. So the box check correctly ignores non-BOX
+announcements, and the LP-17 tick-end path stays the handler for
+the force-pause shape. The two paths cannot double-fire: LP-17
+only runs when the tick-end unpause is REFUSED, and a dismissed
+box lets the unpause stick. Open question (UNVERIFIED): whether
+the force-pause popup itself is also in `status.popups`, and
+what refused the unpause at the live 08:45 mood claim (see the
+LP-17 header) — probe6 rules out the announcement path as the
+cause, so it may have been a transient or a no-op Enter.
+
+**Live proof owed:** the next real BOX announcement on S2
+dismissed by the daemon with no human keypress — journal
+`world_announcement` (box popup) BEFORE `dialog_dismissed`,
+popups empty, game running, decisions landing again. Do not
+manufacture a mood on S2. Scratch proof (this track): two forced
+MADE_ARTIFACT boxes on the scratch fort, daemon running worktree
+code — journal rows 21/22 `world_announcement` (box popup, tick
+121419, source dfhack-popups, both full texts) then row 23
+`dialog_dismissed` (attempts=2), popups empty, decisions landing
+again at tick 124457, zero `vg46_guard` rows.
 
 ## What did NOT work (recorded so it is not retried)
 

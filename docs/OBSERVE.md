@@ -149,7 +149,7 @@ Headline fortress stocks, counted over `world.items.other.IN_PLAY`
 | `metal_bar_stacks`, `metal_bar_units` | Metal bars (`BAR`) |
 | `fuel_units`, `fuel_by_kind` | Fuel bars: charcoal + coke (`BAR|COAL:CHARCOAL` + `BAR|COAL:COKE`), and the split `{charcoal, coke}`. R2-20. Charcoal token read live; coke is a pattern guess (UNVERIFIED — charcoal/coke are hardcoded in the binary, absent from `raw/objects/inorganic*.txt`). Pearlash is NOT fuel. |
 | `ash_units` | Ash bars (`BAR|ASH`) — the soap chain's first step (make_ash). R2-20. |
-| `anvil_units` | Anvils in play — the forge build's requirement (FORGE_ANVIL_STEP is UNVERIFIED: the forge was placed but construction never finished). R2-20. |
+| `anvil_units` | Anvils in play — the forge build's requirement. FORGE_ANVIL_STEP is PROVEN (live 2026-12-04, fresh scratch fort: forge #8 stage 3, anvil consumed into the building). `anvil_units` counts anvils in play INCLUDING one inside a building, so it does not by itself prove consumption — read the anvil item's `in_building` flag / position. The forge needs a forge labor to build. R2-20 + forge-anvil track. |
 | `blocks_units` | BLOCKS items — what the ashery build consumes (1 boulder makes 4 blocks at the mason's). R2-20. `stone_units` counts BOULDER + ROUGH + BLOCKS together and cannot answer "how many blocks". |
 | `barrels`, `bins`, `buckets` | Container counts |
 | `category_stacks` | Raw `items.other` category counts for the headline categories DF players use: `ANY_GOOD_FOOD`, `ANY_COOKABLE`, `ANY_EDIBLE_RAW`, `ANY_DRINK`, `WOOD`, `BAR`, `CLOTH`, `SEEDS`. Note `ANY_GOOD_FOOD` (50 stacks at embark) counts more than the `food_*` sum — it is DFHack's own category, not a subset of the food types above. |

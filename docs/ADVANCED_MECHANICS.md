@@ -919,6 +919,23 @@ event, five attention items, and planner §4d rules 1–9.
 - **Smelter builds** — smelter #14 at (93,102,174), stage 3, in
   an underground z=174 room. **Jeweler's workshop builds** —
   #15 at (96,102,174), stage 3.
+- **FORGE_ANVIL_STEP — forge builds and the anvil is consumed**
+  (forge-anvil track, live 2026-12-04, fresh region2 scratch
+  fort): forge #8 at (93,106,174), stage 3, from a limestone
+  boulder; the iron anvil (id 631) was consumed into the building
+  (`in_building`, moved from (97,95,175) to the forge centre).
+  The r2-20 stall was a missing construction labor, not
+  drink/food: the ConstructBuilding job sat unclaimed 15+ min
+  with MASON only and was claimed 20 s after FORGE_WEAPON was
+  enabled. The forge needs a forge labor (FORGE_WEAPON /
+  FORGE_ARMOR / FORGE_FURNITURE / METAL_CRAFT, per the wiki
+  Metalsmith's forge infobox) — the VG-55 "no labor gate"
+  conclusion checked only the material labors. Note
+  `anvil_units` counts anvils in play INCLUDING one inside a
+  building, so it does not by itself prove consumption; read the
+  anvil item's `in_building` flag / position. make_weapon is
+  still unproven: the ore-mining leg is blocked on this fort
+  (Dig job 309 posted but never claimed by either miner).
 - **make_charcoal + make_ash complete** — jobs 145/146 on furnace
   #13, ~37s, wood 122 → 120, bars 0 → 2. Fuel tokens read live:
   charcoal `COAL:CHARCOAL`, ash `ASH`. The `fuel_units` /
@@ -1075,13 +1092,6 @@ completed order #4, gold bars 4 → 8):
   0:81) both consume the rough gem and produce NO cut gem.
   Same material-derived-product failure. The jeweler catalog
   row stays; the cut_gems JOB_SPEC must NOT ship.
-- **FORGE_ANVIL_STEP** — forge #16 placed at (92,105,174),
-  stage 0; construction never finished (the fort's workforce
-  was degraded: drink 0, food 0, 21 citizens, a strange mood
-  active; the mason never claimed job 406 despite MASON labor
-  and an available marble boulder). The anvil was NOT consumed
-  at placement. Unproven, not a material or reachability
-  problem.
 
 ### UNVERIFIED (recorded, not claimed)
 

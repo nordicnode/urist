@@ -5,8 +5,10 @@ snapshot Materials section and the suggestion substitution all work
 from state dicts. The quantities in the table are verified live
 against the game's own reaction table (df.reaction.find, 449
 reactions): every MAKE WOODEN * job takes 1 log; brew takes 1
-brewable plant + 1 empty barrel and yields 5 drink + 1 seed; an
-easy meal needs 2 distinct food stacks (DF wiki, Cook page).
+brewable plant + 1 empty barrel and yields 5 drink + 1 seed; a
+meal needs 1 food stack (live 2026-12-04, six manager-order
+meals — the wiki recipe's "2 distinct food stacks" does not
+describe what the game accepts).
 """
 
 import sys
@@ -102,11 +104,14 @@ class TestRequirementsTable(unittest.TestCase):
         for r in reqs:
             self.assertEqual(r["per_job"], 1)
 
-    def test_cook_needs_two_food_stacks(self):
+    def test_cook_needs_one_edible_raw_stack(self):
+        # Live 2026-12-04: one meal needs 1 raw food stack —
+        # NOT food_stacks, which counts prepared meals too.
         reqs = materials.JOB_MATERIALS["cook"]
         self.assertEqual(len(reqs), 1)
-        self.assertEqual(reqs[0]["stock"], "food_stacks")
-        self.assertEqual(reqs[0]["per_job"], 2)
+        self.assertEqual(reqs[0]["stock"], "raw_food_stacks")
+        self.assertEqual(reqs[0]["per_job"], 1)
+        self.assertEqual(reqs[0]["label"], "1 raw food stack")
 
 
 class TestStockCounts(unittest.TestCase):
@@ -181,13 +186,37 @@ class TestCheckJob(unittest.TestCase):
 
     def test_cook_short_on_stacks(self):
         short = materials.check_job(
-            "cook", _stocks(food_stacks=1), count=1)
+            "cook", _stocks(raw_food_stacks=0), count=1)
         self.assertEqual(len(short), 1)
-        self.assertEqual(short[0]["need"], 2)
+        self.assertEqual(short[0]["need"], 1)
         short3 = materials.check_job(
-            "cook", _stocks(food_stacks=4), count=3)
+            "cook", _stocks(raw_food_stacks=1), count=3)
         self.assertEqual(len(short3), 1)
-        self.assertEqual(short3[0]["need"], 6)
+        self.assertEqual(short3[0]["need"], 3)
+
+    def test_cook_covered_by_one_stack(self):
+        # Live 2026-12-04: 1 raw food stack covers one meal.
+        short = materials.check_job(
+            "cook", _stocks(raw_food_stacks=1), count=1)
+        self.assertEqual(short, [])
+
+    def test_cook_meals_do_not_count(self):
+        # food_stacks counts prepared meals: 7 food stacks with
+        # 0 raw food stacks covers no meal.
+        short = materials.check_job(
+            "cook", _stocks(food_stacks=7, raw_food_stacks=0),
+            count=1)
+        self.assertEqual(len(short), 1)
+
+    def test_cook_falls_back_to_food_stacks(self):
+        # A collect predating raw_food_stacks (2026-12-04) reads
+        # the old food_stacks number instead of reading as
+        # unknown — the fail-fast still runs.
+        short = materials.check_job(
+            "cook", {"food_stacks": 0}, count=1)
+        self.assertEqual(len(short), 1)
+        self.assertEqual(materials.check_job(
+            "cook", {"food_stacks": 3}, count=1), [])
 
     def test_make_craft_covered_by_stone_or_wood(self):
         # LP-26: a craft is stone OR wood (JOB_MATERIAL_ALTERNATIVES).
@@ -535,7 +564,7 @@ class TestCatalogMaterials(unittest.TestCase):
         self.assertIn(
             "brew: 1 brewable plant + 1 brewable plant stack + "
             "1 empty barrel", constraints)
-        self.assertIn("cook: 2 distinct food stacks", constraints)
+        self.assertIn("cook: 1 raw food stack", constraints)
         self.assertIn("make_bed: 1 wood (log)", constraints)
 
     def test_build_workshop_names_per_kind_material(self):

@@ -692,7 +692,19 @@ def evaluate_goal(expression: str, state: dict[str, Any]) -> Optional[bool]:
 TASK_DEFS: dict[str, dict[str, Any]] = {
     "brew": {"action": "queue_job", "job": "brew",
              "need": "still", "wait_job": "CustomReaction"},
-    "cook": {"action": "queue_job", "job": "cook",
+    # Kitchen. Cook routes through a MANAGER ORDER (PrepareMeal),
+    # not queue_job: a direct PrepareMeal job runs its timer and
+    # vanishes producing nothing (live 2026-12-04, scratch fort:
+    # six direct variants, zero item-level change), while a
+    # manager-order PrepareMeal cooks — one raw food stack in, one
+    # FOOD stack out, per meal (six meals, live 2026-12-04). The
+    # route needs an appointed manager (the order sits
+    # unvalidated without one), a kitchen, and a dwarf with the
+    # COOK labor. "job" stays the JOB_SPECS key for the shared
+    # family/material accounting; "job_type" is the manager-order
+    # job type the branch creates.
+    "cook": {"action": "manager_order_create", "job": "cook",
+             "job_type": "PrepareMeal",
              "need": "kitchen", "wait_job": "PrepareMeal"},
     "make_bed": {"action": "queue_job", "job": "make_bed",
                  "need": "carpenter", "wait_job": "CustomReaction"},
@@ -1030,6 +1042,47 @@ def _find_workshop(state: dict[str, Any],
         if b.get("type") == "Workshop" and b.get("subtype") == subtype:
             return b
     return None
+
+
+def _food_stacks(state: dict[str, Any]) -> Optional[int]:
+    """Prepared-meal (FOOD) stacks in a collected state, or None
+    when the items section is missing. The cook task's counter:
+    a manager-order meal replaces one raw stack with one FOOD
+    stack, so this is the number that moves when cooking works
+    (live 2026-12-04)."""
+    section = state.get("items") if isinstance(state, dict) else None
+    if not isinstance(section, dict):
+        return None
+    entries = section.get("by_type")
+    if not isinstance(entries, list):
+        return None
+    for entry in entries:
+        if (isinstance(entry, dict)
+                and str(entry.get("type") or "").upper() == "FOOD"):
+            stacks = entry.get("stacks")
+            if isinstance(stacks, int) and not isinstance(stacks, bool):
+                return stacks
+    return 0
+
+
+def _pending_prepare_meal_orders(state: dict[str, Any]) -> int:
+    """amount_left on pending PrepareMeal manager orders (0 when
+    the jobs section is missing — the caller treats a missing
+    section as no hold, never as a shortage)."""
+    jobs = state.get("jobs") if isinstance(state, dict) else None
+    if not isinstance(jobs, dict):
+        return 0
+    total = 0
+    for order in jobs.get("manager_orders") or []:
+        if not isinstance(order, dict):
+            continue
+        name = order.get("job_type_name")
+        if not isinstance(name, str) or name.lower() != "preparemeal":
+            continue
+        left = order.get("amount_left")
+        if isinstance(left, int) and not isinstance(left, bool):
+            total += left
+    return total
 
 
 def _fort_centre(areas: dict[str, Any]) -> Optional[tuple[int, int]]:
@@ -9276,6 +9329,158 @@ class Daemon:
             out["fix"] = fix
         return out
 
+    def _run_cook_task(self, name: str, state: dict[str, Any],
+                       started: float, wait: float, count: int,
+                       kwargs: dict[str, Any]) -> dict[str, Any]:
+        """The manager-order cook path for task:cook.
+
+        Creates a PrepareMeal manager order (amount ``count``) and
+        waits — bounded, burst pattern — for the meals to land.
+        A manager-order meal consumes ONE raw food stack (live
+        2026-12-04, scratch fort: six meals, one raw stack each,
+        meal stack size = the consumed stack's size), so the
+        material check is 1 raw food stack per meal, counting
+        stacks already held by queued PrepareMeal jobs and
+        pending PrepareMeal orders. It reads raw_food_stacks,
+        NOT food_stacks — food_stacks counts prepared meals too,
+        so a fort on 6 meals and 1 raw stack would read as 7
+        cookable and over-order (a collect predating the key
+        falls back to food_stacks, the old number). Verification
+        is FOOD stacks in stock (postcondition task:cook), not
+        food_units — the unit total is flat across real cooking.
+
+        The wait ends when the meals are in stock or the order is
+        done (gone, or amount_left 0). A meal cooked and then
+        eaten before the final read still counts: the wait records
+        the peak FOOD stacks it observed, and the peak overrides
+        a postcondition fail that only says the meals are gone
+        now. A cancellation (reports naming Prepare Meal after
+        the task started) fails, like the generic path.
+        """
+        from . import materials as _materials_mod
+        from .actions import _wait_for_paused
+
+        stocks = state.get("stocks") or {}
+        stacks = stocks.get("raw_food_stacks")
+        if not isinstance(stacks, int) or isinstance(stacks, bool):
+            stacks = stocks.get("food_stacks")
+        if not isinstance(stacks, int) or isinstance(stacks, bool):
+            msg = ("cannot cook: food stocks unreadable "
+                   "(no raw_food_stacks or food_stacks in state)")
+            return {"ok": False, "action": f"task:{name}",
+                    "reason": msg, "detail": msg, "evidence": None,
+                    "took_ms": round((time.monotonic() - started)
+                                     * 1000)}
+        held = (_materials_mod.queued_count(
+                    state.get("jobs"), 115, None)
+                + _pending_prepare_meal_orders(state))
+        available = stacks - held
+        if available < count:
+            msg = (f"cannot cook: need {count} raw food "
+                   f"stack(s), have {available} free of {stacks} "
+                   f"({held} held by queued meals)")
+            return {"ok": False, "action": f"task:{name}",
+                    "reason": msg, "detail": msg,
+                    "fix": ("Fix: gather plants for raw food "
+                            "first, then retry the cook."),
+                    "evidence": None,
+                    "took_ms": round((time.monotonic() - started)
+                                     * 1000)}
+        before_food = _food_stacks(state)
+        if before_food is None:
+            before_food = 0
+        result = act(self.client, "manager_order_create",
+                     job_type="PrepareMeal", amount=count)
+        if not result.ok:
+            return {**result.to_dict(), "action": f"task:{name}"}
+        order_id = (result.detail or {}).get("order_id")
+        peak = [before_food]
+
+        def _order_done() -> bool:
+            cur = observe.collect(self.client,
+                                  sections=("jobs", "items"))
+            food = _food_stacks(cur)
+            if food is not None:
+                peak[0] = max(peak[0], food)
+                if food >= before_food + count:
+                    return True
+            orders = (cur.get("jobs") or {}).get("manager_orders") or []
+            mine = [o for o in orders
+                    if isinstance(o, dict)
+                    and o.get("id") == order_id]
+            if not mine:
+                return True
+            return all((o.get("amount_left") or 0) == 0 for o in mine)
+
+        finished = _wait_for_paused(self.client, _order_done, wait)
+        took_ms = round((time.monotonic() - started) * 1000)
+        if not finished:
+            msg = (f"manager order #{order_id} for PrepareMeal "
+                   f"x{count} did not finish within {wait}s "
+                   f"(FOOD stacks {before_food} -> {peak[0]}, "
+                   f"order still pending)")
+            return {"ok": False, "action": f"task:{name}",
+                    "reason": msg, "detail": msg,
+                    "evidence": {"order_id": order_id},
+                    "took_ms": took_ms}
+        try:
+            cur = observe.collect(self.client, sections=("reports",))
+            reports = (cur.get("reports") or {}).get("reports") or []
+            start_tick = (state.get("status") or {}).get("year_tick")
+            for rep in reports:
+                text = str(rep.get("text") or "")
+                lowered = text.lower()
+                if "cancel" not in lowered:
+                    continue
+                if "prepare" not in lowered and "meal" not in lowered:
+                    continue
+                if start_tick is not None and rep.get("time") is not None \
+                        and rep["time"] <= start_tick:
+                    continue
+                msg = (f"the PrepareMeal order was cancelled: {text}")
+                return {"ok": False, "action": f"task:{name}",
+                        "reason": msg, "detail": msg,
+                        "evidence": {"order_id": order_id},
+                        "took_ms": took_ms}
+        except Exception:  # noqa: BLE001 - a failed report read must
+            # not turn completed meals into a failure; the order
+            # finished, so report it as completed.
+            pass
+        verdict = self._verify_task_postcondition(
+            f"task:{name}", {"count": count, **kwargs}, state)
+        if verdict is not None and verdict.outcome == "fail":
+            if peak[0] >= before_food + count:
+                # The meals landed (the wait saw them) and were
+                # eaten before the final read: the cook happened,
+                # the postcondition only says the meals are gone
+                # now. Pass, naming both facts.
+                return {"ok": True, "action": f"task:{name}",
+                        "reason": (
+                            f"cook x{count} completed via manager "
+                            f"order #{order_id} (FOOD stacks peaked "
+                            f"at {peak[0]} during the run, then "
+                            f"eaten before the final read)"),
+                        "detail": (
+                            f"cook x{count} completed via manager "
+                            f"order #{order_id}"),
+                        "evidence": {"order_id": order_id},
+                        "took_ms": took_ms}
+            msg = (f"task {name} reported success but the effect "
+                   f"is absent: {verdict.reason}")
+            self.journal.log_event("postcondition_failed", msg)
+            return {"ok": False, "action": f"task:{name}",
+                    "reason": msg, "detail": msg,
+                    "evidence": {"order_id": order_id},
+                    "took_ms": took_ms}
+        return {"ok": True, "action": f"task:{name}",
+                "reason": (f"cook x{count} completed via manager "
+                           f"order #{order_id} (FOOD stacks "
+                           f"{before_food} -> {peak[0]})"),
+                "detail": (f"cook x{count} completed via manager "
+                           f"order #{order_id}"),
+                "evidence": {"order_id": order_id},
+                "took_ms": took_ms}
+
     def _run_single_task(self, name: str, spec: dict[str, Any],
                          started: float, wait: float, count: int,
                          kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -9468,6 +9673,40 @@ class Daemon:
                         "evidence": None,
                         "took_ms": round((time.monotonic() - started)
                                          * 1000)}
+        if name == "cook":
+            # Manager-order cook (live 2026-12-04): create a
+            # PrepareMeal order and wait for the meals to land.
+            # The order is only worked with an appointed manager,
+            # so a missing manager fails fast here instead of
+            # creating an order that sits unvalidated forever —
+            # the planner appoints one (ui:appoint_noble) on the
+            # same tick it holds the cook.
+            manager = self._manager_present()
+            if manager is False:
+                msg = ("cannot cook: no manager appointed — "
+                       "manager orders are never worked without "
+                       "one (verified live); appoint a manager "
+                       "first (ui:appoint_noble)")
+                return {"ok": False, "action": f"task:{name}",
+                        "reason": msg, "detail": msg,
+                        "fix": "Fix: appoint a manager "
+                               "(ui:appoint_noble), then retry "
+                               "the cook.",
+                        "evidence": None,
+                        "took_ms": round((time.monotonic() - started)
+                                         * 1000)}
+            if manager is None:
+                msg = ("cannot cook: could not determine whether "
+                       "a manager is appointed (nobles probe "
+                       "failed) — refusing to create a manager "
+                       "order blind")
+                return {"ok": False, "action": f"task:{name}",
+                        "reason": msg, "detail": msg,
+                        "evidence": None,
+                        "took_ms": round((time.monotonic() - started)
+                                         * 1000)}
+            return self._run_cook_task(name, state, started,
+                                       wait, count, kwargs)
         job_name = spec["job"]
         result = act(self.client, "queue_job",
                      building_id=workshop["id"], job=job_name, count=count)

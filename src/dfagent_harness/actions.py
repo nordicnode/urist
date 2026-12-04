@@ -294,10 +294,13 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # order_id/by_manager, and copying those onto a direct job
     # does not make it cook. Do NOT re-add a placeholder here;
     # it would pass the postcondition's items check while the
-    # game produces nothing. The follow-up is to route cook
-    # through manager orders (needs an appointed manager) or to
-    # find the q-menu job's shape. The material fail-fast still
-    # wants 2 food stacks (the wiki easy-meal recipe).
+    # game produces nothing. Cook routes through manager orders
+    # instead (task:cook + the planner cook step, 2026-12-04):
+    # one raw food stack per meal, needs an appointed manager, a
+    # kitchen, and the COOK labor. The spec stays so queue_job
+    # keeps rejecting unknown jobs the same way and the disproof
+    # stays recorded — the catalog steers the model away from
+    # queue_job cook, and the task/planner never emit it.
     "cook": {"job_type": 115, "reaction_name": None, "skill": "COOK"},
     # Carpenter (one log per job).
     "make_bed": {"job_type": 211, "reaction_name": "MAKE WOODEN BED",

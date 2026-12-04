@@ -468,8 +468,8 @@ def _derive_priority_domain(name: str, kwargs: dict[str, Any]
                             ) -> tuple[str, int]:
     """The (domain, priority) for one action, from the table
     above, refined by the kwargs the model itself supplied:
-    queue_job brew/cook and a Still build are survival, the
-    rest are routine. An action with no row degrades to the
+    queue_job brew/cook, a manager-order PrepareMeal, and a
+    Still build are survival, the rest are routine. An action with no row degrades to the
     old neutral default (production, 3) instead of raising —
     a new action must not kill every model tick until its row
     lands; the test pins every ACTIONS name to a row, so the
@@ -482,6 +482,13 @@ def _derive_priority_domain(name: str, kwargs: dict[str, Any]
         return "needs", 2
     if name == "queue_job":
         return "production", 3
+    if (name == "manager_order_create"
+            and kwargs.get("job_type") == "PrepareMeal"):
+        # The cook route (live 2026-12-04): a model PrepareMeal
+        # order is survival, like a queue_job brew — not routine
+        # production. Any other manager order keeps the table's
+        # (production, 4).
+        return "needs", 2
     if (name == "build_workshop"
             and kwargs.get("kind") in _SURVIVAL_WORKSHOPS):
         return "needs", 2

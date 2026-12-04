@@ -259,10 +259,29 @@ class TestDiagnoseMaterial(unittest.TestCase):
         self.assertEqual(out["cause"], "no_material")
         self.assertIn("wood", out["detail"])
 
-    def test_cook_one_food_stack(self):
+    def test_cook_no_edible_raw_stack(self):
         state = _state(
             buildings=[_building(subtype="Kitchen")],
-            stocks={"food_stacks": 1})
+            stocks={"raw_food_stacks": 0})
+        out = diagnose_job(_job(type="PrepareMeal"), state, _old())
+        self.assertEqual(out["cause"], "no_material")
+
+    def test_cook_one_edible_raw_stack_is_covered(self):
+        # Live 2026-12-04: 1 raw food stack covers a meal, so
+        # the diagnosis is no longer "no material" — here it is
+        # no_worker (no citizen in the fixture holds COOK).
+        state = _state(
+            buildings=[_building(subtype="Kitchen")],
+            stocks={"raw_food_stacks": 1})
+        out = diagnose_job(_job(type="PrepareMeal"), state, _old())
+        self.assertNotEqual(out["cause"], "no_material")
+
+    def test_cook_meals_do_not_count(self):
+        # food_stacks counts prepared meals: 7 food stacks with
+        # 0 raw food stacks is still no material.
+        state = _state(
+            buildings=[_building(subtype="Kitchen")],
+            stocks={"food_stacks": 7, "raw_food_stacks": 0})
         out = diagnose_job(_job(type="PrepareMeal"), state, _old())
         self.assertEqual(out["cause"], "no_material")
 

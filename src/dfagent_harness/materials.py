@@ -18,11 +18,13 @@ Every quantity here is verified against the live game, never guessed:
   1 SEEDS. BREW_DRINK_FROM_PLANT_GROWTH (45) is the same shape with
   PLANT_GROWTH. Cross-checked against the game raws
   (raw/objects/reaction_other.txt:265-294).
-* Cook (PrepareMeal, job_type 115, no reaction): DF wiki (Cook page)
-  — an easy meal needs 2 distinct food stacks, fine 3, lavish 4;
-  the cook must have the proper number of distinct stacks when the
-  job starts or it is cancelled. The fail-fast floor is 2 distinct
-  food stacks per meal (``food_stacks`` in the stocks section).
+* Cook (PrepareMeal, job_type 115, no reaction): live 2026-12-04
+  (scratch fort, six manager-order meals) — one meal needs 1
+  raw food stack, not the wiki recipe's 2 distinct stacks; the
+  manager-order job carries one placeholder item and takes one
+  stack. The fail-fast floor is 1 raw food stack per meal
+  (``raw_food_stacks`` in the stocks section — NOT
+  ``food_stacks``, which counts prepared meals too).
 * Workshops: WORKSHOP_CATALOG in actions.py (materials list) — a
   build needs 1 accessible unit of one of its materials (the build
   action already probes this live via probe_material.lua).
@@ -110,13 +112,24 @@ _BARREL_1 = {
               "(queue_job job=make_barrel — 1 wood each)",
 }
 
-#: 2 distinct food stacks — one easy meal (DF wiki, Cook page).
-_FOOD_STACKS_2 = {
-    "stock": "food_stacks",
-    "per_job": 2,
-    "label": "2 distinct food stacks",
+#: 1 raw food stack — one meal (live 2026-12-04, scratch fort:
+#: six manager-order meals, one raw stack each — the wiki
+#: easy-meal recipe's "2 distinct food stacks" does not describe
+#: what the game accepts: the manager-order job carries one
+#: placeholder item and takes one stack). The stock key is
+#: raw_food_stacks, NOT food_stacks: food_stacks counts
+#: prepared meals too (stocks.lua sums FOOD in), so a fort
+#: sitting on 6 meals and 1 raw stack would read as 7 cookable
+#: and over-order — the second meal would have no raw stack.
+#: raw_food_stacks is stocks.lua's food_stacks sum minus FOOD
+#: (prepared meals) — the raw MEAT/FISH/PLANT/CHEESE/EGG stacks
+#: on hand.
+_RAW_FOOD_STACKS_1 = {
+    "stock": "raw_food_stacks",
+    "per_job": 1,
+    "label": "1 raw food stack",
     "gather": "gather plants (designate_gather), fish, or hunt — "
-              "a meal needs 2 distinct food stacks",
+              "a meal needs 1 raw food stack",
 }
 
 #: 1 stone (boulder) — one memorial slab at the mason's (LP-13).
@@ -154,7 +167,7 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     # for fruit stacks, exactly as plant units stand in for
     # fruit units).
     "brew_fruit": [_PLANT_1, _STACK_1, _BARREL_1],
-    "cook": [_FOOD_STACKS_2],
+    "cook": [_RAW_FOOD_STACKS_1],
     "make_bed": [_WOOD_1],
     "make_table": [_WOOD_1],
     "make_chair": [_WOOD_1],
@@ -350,6 +363,17 @@ def stock_count(stocks: dict[str, Any], key: str) -> Optional[int]:
         if "empty_barrels" in stocks:
             return stocks.get("empty_barrels")
         return stocks.get("barrels")
+    if key == "raw_food_stacks":
+        # stocks.lua counts these since 2026-12-04; an older collect
+        # has no key — fall back to food_stacks (the old number: it
+        # counts prepared meals too, so it over-approves on a
+        # meal-rich fort, but an old collect cannot do better).
+        val = stocks.get("raw_food_stacks")
+        if isinstance(val, int) and not isinstance(val, bool):
+            return val
+        val = stocks.get("food_stacks")
+        return val if isinstance(val, int) \
+            and not isinstance(val, bool) else None
     val = stocks.get(key)
     return val if isinstance(val, int) else None
 

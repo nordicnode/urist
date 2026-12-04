@@ -130,6 +130,16 @@ class TestStocksLua(unittest.TestCase):
         self.assertIn("edible_raw_stacks = edible_raw_stacks", LUA)
         self.assertIn("edible_raw_units = edible_raw_units", LUA)
 
+    def test_raw_food_stacks_is_food_minus_meals(self):
+        # Live 2026-12-04: a manager-order meal consumes one RAW
+        # stack, and food_stacks counts prepared meals — the cook
+        # rules read raw_food_stacks (food_stacks minus FOOD) so
+        # a fort on meals does not over-order.
+        self.assertIn("raw_food_stacks = raw_food_stacks", LUA)
+        self.assertIn(
+            "local raw_food_stacks = food_stacks - "
+            "get(df.item_type.FOOD).stacks", LUA)
+
     def test_food_never_gates_edible_raw(self):
         # The edible_raw count is gated ONLY on the game's
         # category set — no item-type check (FOOD is not in
@@ -245,7 +255,9 @@ class TestPlannerEatNow(unittest.TestCase):
         decisions = decide(state)
         cooks = [d for d in decisions if d.goal_key == "food:cook"]
         self.assertEqual(len(cooks), 1)
-        self.assertEqual(cooks[0].kwargs["job"], "cook")
+        self.assertEqual(cooks[0].action, "manager_order_create")
+        self.assertEqual(cooks[0].kwargs,
+                         {"job_type": "PrepareMeal", "amount": 2})
         self.assertIn("edible food 2u", cooks[0].reason)
 
     def test_inedible_stock_no_kitchen_gathers(self):

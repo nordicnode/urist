@@ -53,6 +53,14 @@ class TestTaskDefsOffline(unittest.TestCase):
         self.assertEqual(daemon_mod.TASK_DEFS["cook"]["wait_job"],
                          "PrepareMeal")
 
+    def test_cook_routes_through_a_manager_order(self):
+        # Live 2026-12-04: a direct queue_job cook produces
+        # nothing — task:cook creates a PrepareMeal manager
+        # order instead.
+        spec = daemon_mod.TASK_DEFS["cook"]
+        self.assertEqual(spec["action"], "manager_order_create")
+        self.assertEqual(spec["job_type"], "PrepareMeal")
+
     def test_failed_task_names_its_reason(self):
         # The mock runs of 2026-11-27 drove task:brew three times
         # and the run log recorded reason "None": run_task's returns

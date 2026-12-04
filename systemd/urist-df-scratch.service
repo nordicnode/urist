@@ -13,6 +13,10 @@ StartLimitIntervalSec=1800
 
 [Service]
 Type=notify
+# NotifyAccess=all: same as urist-df-main.service - run_df.py
+# notifies via a forked systemd-notify child, which the default
+# NotifyAccess=main rejects.
+NotifyAccess=all
 Environment=HOME=/home/hatch
 WorkingDirectory=/home/hatch/workspace/df-agent-harness
 ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/supervisor/run_df.py --df-dir /home/hatch/workspace/df-agent-harness/scratch/m2-embark/df --display :98 --reload-cmd "/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scratch/reload_scratch.py" --name scratch

@@ -55,6 +55,11 @@ StartLimitIntervalSec=1800
 
 [Service]
 Type=notify
+# NotifyAccess=all: _notify_ready() in run_df.py forks a
+# systemd-notify child, and the default NotifyAccess=main rejects a
+# child notification - observed 2026-12-04 on the user manager: the
+# unit stayed activating until TimeoutStartSec=600 killed it.
+NotifyAccess=all
 Environment=HOME=/home/hatch
 WorkingDirectory=/home/hatch/workspace/df-agent-harness
 ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/supervisor/run_df.py --df-dir /home/hatch/workspace/df-agent-harness/third_party/df_47_05 --display :99 --reload-cmd "/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/reload_fort.py gen2-region7-00332-01-15 --exact --force" --name main

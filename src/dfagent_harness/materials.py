@@ -260,6 +260,19 @@ WORKSHOP_MATERIALS: dict[str, list[dict[str, Any]]] = {
         },
         _WOOD_1,
     ],
+    # R2-17 mood workshops (WORKSHOP_CATALOG kinds): stone first,
+    # wood second, except the magma forge (stone only — magma-safe).
+    # The craftsdwarf entry above (LP-26) already covers that kind.
+    "jeweler": [_STONE_1, _WOOD_1],
+    "forge": [_STONE_1, _WOOD_1],
+    "magmaforge": [_STONE_1],
+    "loom": [_STONE_1, _WOOD_1],
+    "glassfurnace": [_STONE_1, _WOOD_1],
+    "butcher": [_STONE_1, _WOOD_1],
+    "tanner": [_STONE_1, _WOOD_1],
+    "bowyer": [_STONE_1, _WOOD_1],
+    "mechanic": [_STONE_1, _WOOD_1],
+    "clothier": [_STONE_1, _WOOD_1],
 }
 
 

@@ -18,12 +18,17 @@ from wiki_fixture import WikiFixtureMixin  # noqa: E402
 
 
 class StubDetector:
-    def __init__(self, arrivals):
+    def __init__(self, arrivals, mood_started=None):
         self._arrivals = arrivals
+        self._mood_started = mood_started or {}
 
     @property
     def arrivals(self):
         return list(self._arrivals)
+
+    @property
+    def mood_started(self):
+        return dict(self._mood_started)
 
 
 def _state(tick=200000, citizens=((97, 97, 175),), hostiles=()):
@@ -765,6 +770,138 @@ class TestDyingDwarfItem(unittest.TestCase):
         items = self._dying_items(
             self._dying_state(thirst=40000, hunger=60000))
         self.assertEqual(len(items), 2)
+
+
+def _moody_state(tick=200000, stage="announced", probe=None,
+                 stocks=None):
+    """A state with one moody citizen (id 1, Urist the mason)."""
+    job = None
+    if stage == "at_workshop":
+        job = {"type": "StrangeMoodMason", "id": 77,
+               "pos": [10, 20, 130]}
+    elif stage == "gathering":
+        job = {"type": "SeekArtifact", "id": 78,
+               "pos": [10, 20, 130]}
+    state = {
+        "status": {"year_tick": tick, "year": 125},
+        "units": {
+            "citizens": [{
+                "id": 1, "name": "Urist McTest",
+                "profession": "Mason", "pos": [97, 97, 175],
+                "mood": 0, "mood_name": "Fey", "job": job,
+                "skills": [{"skill": "MASONRY", "rating_num": 5}],
+            }],
+            "hostiles": [],
+        },
+        "stocks": stocks if stocks is not None else {},
+        "buildings": {"list": []},
+    }
+    if probe is not None:
+        state["moods"] = probe
+    return state
+
+
+def _probe_demands(demands):
+    return {"active": True, "dwarf_id": 1, "name": "Urist McTest",
+            "mood": 0, "mood_name": "Fey",
+            "job_type": "StrangeMoodMason", "job_id": 77,
+            "job_pos": [10, 20, 130],
+            "claimed_workshop": None, "demands": demands}
+
+
+class TestBuildAttentionMoods(unittest.TestCase):
+    """R2-17: an active strange mood is a P1 attention item."""
+
+    def test_no_mood_no_item(self):
+        items = at.build_attention(_state(), StubDetector([]))
+        self.assertEqual(
+            [i for i in items if i["kind"] == "strange_mood"], [])
+
+    def test_announced_mood_names_no_workshop(self):
+        items = at.build_attention(_moody_state(), StubDetector([]))
+        moods = [i for i in items if i["kind"] == "strange_mood"]
+        self.assertEqual(len(moods), 1)
+        self.assertEqual(moods[0]["priority"], 1)
+        self.assertEqual(moods[0]["unit_id"], 1)
+        self.assertIn("Fey mood", moods[0]["text"])
+        self.assertIn("no workshop claimed yet", moods[0]["text"])
+        self.assertEqual(moods[0]["briefing"]["kind"], "strange_mood")
+
+    def test_at_workshop_mood_names_claimed_workshop(self):
+        state = _moody_state(stage="at_workshop")
+        state["buildings"]["list"] = [{
+            "id": 5, "type": "Workshop", "subtype": "Masons",
+            "center": [10, 20, 130]}]
+        items = at.build_attention(state, StubDetector([]))
+        moods = [i for i in items if i["kind"] == "strange_mood"]
+        self.assertEqual(len(moods), 1)
+        self.assertIn("claimed a Masons", moods[0]["text"])
+        # No probe ran yet: demands are unknown, said so.
+        self.assertIn("Demanded materials unknown",
+                      moods[0]["text"])
+
+    def test_next_demanded_item_with_have_need(self):
+        state = _moody_state(
+            stage="at_workshop",
+            probe=_probe_demands([
+                {"item_type": "BOULDER", "item_subtype": -1,
+                 "material": None, "quantity": 3,
+                 "flags1": 0, "flags2": 0, "flags3": 0,
+                 "label": "3 boulders"},
+            ]),
+            stocks={"stone_units": 0, "wood_units": 40,
+                    "metal_bar_units": 12, "cloth_units": 8,
+                    "thread_units": 3, "by_material": []})
+        items = at.build_attention(state, StubDetector([]))
+        moods = [i for i in items if i["kind"] == "strange_mood"]
+        self.assertEqual(len(moods), 1)
+        self.assertIn("Next demanded: 3 boulders (have 0, need 3).",
+                      moods[0]["text"])
+
+    def test_all_demands_on_hand(self):
+        state = _moody_state(
+            stage="at_workshop",
+            probe=_probe_demands([
+                {"item_type": "BOULDER", "item_subtype": -1,
+                 "material": None, "quantity": 3,
+                 "flags1": 0, "flags2": 0, "flags3": 0,
+                 "label": "3 boulders"},
+            ]),
+            stocks={"stone_units": 120, "wood_units": 40,
+                    "metal_bar_units": 12, "cloth_units": 8,
+                    "thread_units": 3, "by_material": []})
+        items = at.build_attention(state, StubDetector([]))
+        moods = [i for i in items if i["kind"] == "strange_mood"]
+        self.assertIn("Every demanded material is on hand.",
+                      moods[0]["text"])
+
+    def test_start_tick_gives_the_insanity_clock_line(self):
+        state = _moody_state(tick=201000)
+        det = StubDetector([], mood_started={1: 100800})
+        items = at.build_attention(state, det)
+        moods = [i for i in items if i["kind"] == "strange_mood"]
+        self.assertIn("Mood started 125-04-01", moods[0]["text"])
+        self.assertIn("insane after 50,000 ticks",
+                      moods[0]["text"])
+
+    def test_baseline_mood_has_no_start_tick(self):
+        state = _moody_state()
+        det = StubDetector([], mood_started={1: None})
+        items = at.build_attention(state, det)
+        moods = [i for i in items if i["kind"] == "strange_mood"]
+        self.assertIn("already active when monitoring started",
+                      moods[0]["text"])
+
+    def test_fell_mood_names_the_murder(self):
+        state = _moody_state(stage="at_workshop")
+        state["units"]["citizens"][0]["mood_name"] = "Fell"
+        state["units"]["citizens"][0]["job"] = {
+            "type": "StrangeMoodFell", "id": 77,
+            "pos": [10, 20, 130]}
+        items = at.build_attention(state, StubDetector([]))
+        moods = [i for i in items if i["kind"] == "strange_mood"]
+        self.assertIn("Fell mood murders the nearest dwarf",
+                      moods[0]["text"])
 
 
 if __name__ == "__main__":

@@ -1197,6 +1197,15 @@ class Daemon:
         # _compute_trading, cached and re-probed at most once per
         # DEPOT_PLAN_REPROBE_S.
         self._trading_cache: Optional[dict[str, Any]] = None
+        # R2-17: the last mood-probe result (lua/mood.lua), from
+        # _planner_tick. The HTTP snapshot route assembles fresh
+        # (it does not read the tick snapshot), so it reuses this
+        # cache — same pattern as _trading_cache — or the route's
+        # attention would never show the demanded materials. None
+        # when no mood is active or the probe has not run yet;
+        # cleared on a failed probe so a stale demand never
+        # renders as current.
+        self._moods_cache: Optional[dict[str, Any]] = None
         # The ScoreContext _derive_sites built last tick (threats,
         # buildings, stockpiles, entrance, centre, surface_z):
         # _compute_trading runs BEFORE _derive_sites in the tick,
@@ -2734,6 +2743,39 @@ class Daemon:
         except Exception as exc:  # noqa: BLE001 - stale cache then
             print(f"dfh planner: trading compute failed: {exc}",
                   flush=True)
+        # R2-17: when a dwarf is in a strange mood, read what they
+        # claimed and demand (one Lua call, mood.lua) and attach it
+        # as state["moods"] BEFORE the snapshot is recorded and the
+        # planner decides — both the attention line and the planner
+        # rules read it from the state. The result is also cached
+        # on self._moods_cache: the HTTP snapshot route assembles
+        # fresh (it never sees this tick's state), so it reuses
+        # the cache to agree with the tick snapshot. A failed probe
+        # is journaled and the tick continues with demands unknown
+        # (never a guessed demand list, never a skipped tick); the
+        # cache is cleared then, and when no mood is active, so a
+        # stale demand never renders as current.
+        try:
+            from . import moods as _moods
+            _active = _moods.detect_moods(
+                (state.get("units") or {}).get("citizens") or [])
+            if _active:
+                _probe = observe.run_mood_probe(
+                    self.client, unit_id=_active[0].get("dwarf_id"))
+                if _probe.get("ok"):
+                    state["moods"] = _probe["moods"]
+                    self._moods_cache = _probe["moods"]
+                else:
+                    self._moods_cache = None
+                    self.journal.log_event(
+                        "mood_probe_error",
+                        f"mood probe failed: {_probe.get('error')}")
+            else:
+                self._moods_cache = None
+        except Exception as exc:  # noqa: BLE001 - probe is best-effort
+            self._moods_cache = None
+            self.journal.log_event(
+                "mood_probe_error", f"mood probe raised: {exc}")
         # Milestone 5: the per-tick assembled snapshot (design §6)
         # — built from this tick's full paused collect, diffed
         # against the Store, trends + unit history sampled once per

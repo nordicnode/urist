@@ -25,6 +25,7 @@ from dfagent_harness.observe import (  # noqa: E402
     parse_job_claim_probe,
     render_text,
     run_job_claim_probe,
+    run_mood_probe,
 )
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -451,6 +452,80 @@ class TestJobClaimProbe(unittest.TestCase):
         got = run_job_claim_probe(FailingClient())
         self.assertFalse(got["ok"])
         self.assertIn("probe failed", got["error"])
+
+
+class TestRunMoodProbe(unittest.TestCase):
+    """R2-17: observe.run_mood_probe runs lua/mood.lua and parses it."""
+
+    def _payload(self, **over):
+        rec = {
+            "ok": True, "probe": "mood", "active": True,
+            "dwarf_id": 1, "name": "Urist McTest", "mood": 0,
+            "mood_name": "Fey",
+            "job_type": "StrangeMoodMason", "job_id": 77,
+            "job_pos": [10, 20, 130],
+            "claimed_workshop": {"id": 5, "type": "Workshop",
+                                 "subtype": "Masons",
+                                 "center": [10, 20, 130]},
+            "demands": [
+                {"item_type": "BOULDER", "item_subtype": -1,
+                 "material": None, "quantity": 3,
+                 "flags1": 0, "flags2": 0, "flags3": 0},
+            ],
+        }
+        rec.update(over)
+        return rec
+
+    class MoodClient(FakeClient):
+        def __init__(self, fixture, payload=None, fail=False):
+            super().__init__(fixture)
+            self._mood_payload = payload
+            self._mood_fail = fail
+
+        def run_lua_json(self, code, timeout=None):
+            self.lua_calls.append(code)
+            if "probe = 'mood'" in code:
+                if self._mood_fail:
+                    raise RuntimeError("mood probe failed")
+                return self._mood_payload
+            return super().run_lua_json(code, timeout)
+
+    def test_active_probe_parses(self):
+        client = self.MoodClient(load_fixture(),
+                                 payload=self._payload())
+        out = run_mood_probe(client, unit_id=1)
+        self.assertTrue(out["ok"])
+        moods = out["moods"]
+        self.assertTrue(moods["active"])
+        self.assertEqual(moods["dwarf_id"], 1)
+        self.assertEqual(moods["demands"][0]["label"], "3 boulders")
+        self.assertEqual(moods["claimed_workshop"]["subtype"],
+                         "Masons")
+        # The unit id rides in PARAMS, not in the section file.
+        self.assertIn("PARAMS = {unit_id = 1}", client.lua_calls[-1])
+
+    def test_inactive_probe_is_ok(self):
+        client = self.MoodClient(
+            load_fixture(),
+            payload={"ok": True, "probe": "mood", "active": False})
+        out = run_mood_probe(client)
+        self.assertTrue(out["ok"])
+        self.assertFalse(out["moods"]["active"])
+        self.assertIn("PARAMS = {}", client.lua_calls[-1])
+
+    def test_probe_failure_is_an_error_not_an_empty_list(self):
+        client = self.MoodClient(load_fixture(), fail=True)
+        out = run_mood_probe(client)
+        self.assertFalse(out["ok"])
+        self.assertIn("mood probe failed", out["error"])
+
+    def test_malformed_payload_is_an_error(self):
+        client = self.MoodClient(
+            load_fixture(),
+            payload={"ok": True, "probe": "mood", "active": True})
+        out = run_mood_probe(client)
+        self.assertFalse(out["ok"])
+        self.assertIn("dwarf_id", out["error"])
 
 
 if __name__ == "__main__":

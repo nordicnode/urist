@@ -358,6 +358,33 @@ def run_item_values_dump(client: DFHackClient,
         return {"ok": False, "error": str(exc)}
 
 
+def run_mood_probe(client: DFHackClient, unit_id: int | None = None,
+                   timeout: float = 30.0) -> dict[str, Any]:
+    """Run the strange-mood probe (R2-17, lua/mood.lua) and parse it.
+
+    Returns ``{"ok": True, "moods": <parse_mood_probe dict>}`` or
+    ``{"ok": False, "error": ...}`` (never raises) when the probe
+    fails or its output is malformed. An inactive result
+    (``moods["active"]`` False) is a valid result — no mood is on,
+    not a probe failure. Only run when a mood is active (the daemon
+    checks detect_moods first); the probe is one Lua call, not a
+    per-tick section.
+    """
+    from .moods import parse_mood_probe
+    try:
+        # PARAMS via the shared encoder (actions._load_lua): an
+        # empty table when no unit_id is given — mood.lua reads
+        # PARAMS.unit_id, so PARAMS must always be defined.
+        from .actions import _load_lua as _actions_load_lua
+        params = {"unit_id": int(unit_id)} if unit_id is not None \
+            else {}
+        code = _actions_load_lua("mood.lua", params)
+        raw = client.run_lua_json(code, timeout=timeout)
+        return {"ok": True, "moods": parse_mood_probe(raw)}
+    except Exception as exc:  # noqa: BLE001 - surfaced as section error
+        return {"ok": False, "error": str(exc)}
+
+
 def _load_lua_text(text: str) -> str:
     """Shared JSON prelude + an embedded Lua chunk (the caravan
     dump is owned by trade_screen.py, not a file in lua/)."""

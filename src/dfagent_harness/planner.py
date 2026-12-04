@@ -51,6 +51,7 @@ from .events import same_fort_save
 from .loop_detector import LoopDetector
 from .military import (assess_threat, doors_in_state, locked_doors,
                        select_response, unlocked_doors)
+from .moods import detect_moods, plan_mood_response
 from .store import TICKS_PER_DAY, TICKS_PER_YEAR
 
 __all__ = [
@@ -2796,6 +2797,102 @@ def decide(state: dict[str, Any],
             # Any other action is dropped: the hospital step's
             # contract is create_zone / labor_toggle / log, and
             # an unknown action must never reach the executor.
+    # -- 2f. Strange mood (R2-17) ---------------------------------------
+    # A moody dwarf cannot build a workshop themselves — another
+    # dwarf must build it — and the harness never cheats items in:
+    # the planner builds the missing workshop and surfaces the next
+    # demanded item as a logged decision, so the model provides it
+    # through normal play. Demands come from state["moods"] (the
+    # daemon runs the mood probe when a mood is active); without
+    # them the plan waits for the probe instead of guessing.
+    # decide() is pure and must never raise on malformed state:
+    # detect_moods validates and raises ValueError on a malformed
+    # citizen, so a bad entry degrades to "no mood seen this
+    # tick", exactly like the distress section treats a malformed
+    # citizen.
+    if has_u:
+        try:
+            moods_now = detect_moods(s["citizen_list"])
+        except ValueError:
+            moods_now = []
+        if moods_now:
+            mood = moods_now[0]
+            buildings_section = state.get("buildings")
+            buildings_list = buildings_section.get("list") \
+                if isinstance(buildings_section, dict) else None
+            probe = state.get("moods")
+            demands = None
+            claimed_ws = None
+            if isinstance(probe, dict) and probe.get("active") \
+                    and probe.get("dwarf_id") == mood.get("dwarf_id"):
+                demands = probe.get("demands")
+                # The probe's claim (building job list) is the only
+                # claim signal the job pos cannot see — without it
+                # the plan would build a second workshop for a
+                # dwarf who already claimed one.
+                claimed_ws = probe.get("claimed_workshop")
+            stocks_section = state.get("stocks")
+            items_section = state.get("items")
+            try:
+                plan = plan_mood_response(
+                    mood, buildings=buildings_list,
+                    stocks=stocks_section
+                    if isinstance(stocks_section, dict) else None,
+                    items=items_section
+                    if isinstance(items_section, dict) else None,
+                    demands=demands,
+                    claimed_workshop=claimed_ws)
+            except ValueError:
+                plan = None
+            if plan is not None:
+                for step in plan["steps"]:
+                    if step.get("action") == "build_workshop" \
+                            and step.get("executable"):
+                        kind = step.get("kind")
+                        if kind is None or not workshop_sites:
+                            continue
+                        # First site not already claimed by an
+                        # earlier decision this tick (the still /
+                        # carpenter rules take sites[0]/[1]).
+                        taken = {tuple(d.kwargs.get("pos") or [])
+                                 for d in decisions
+                                 if isinstance(d.kwargs.get("pos"),
+                                              list)}
+                        pos = next(
+                            (list(ws) for ws in workshop_sites
+                             if tuple(ws) not in taken),
+                            None)
+                        if pos is None:
+                            continue
+                        decisions.append(Decision(
+                            2, "needs",
+                            f"build a {step.get('subtype')} for "
+                            f"{mood.get('name') or 'the moody dwarf'}"
+                            f"'s strange mood",
+                            step["detail"],
+                            "build_workshop",
+                            {"kind": kind, "pos": pos},
+                            goal_key="mood:workshop"))
+                    elif step.get("action") == "provide_material":
+                        # Surface the blocker plainly; the model
+                        # provides it through normal play. A
+                        # decision_owed step is surfaced the same
+                        # way — the log text carries the reason.
+                        detail = step["detail"]
+                        if step.get("reason"):
+                            detail += f" ({step['reason']})"
+                        blocking = plan.get("blocking_demand") or {}
+                        blabel = (blocking.get("demand") or {}).get(
+                            "label") or "the demanded material"
+                        decisions.append(Decision(
+                            2, "needs",
+                            f"provide {blabel} for "
+                            f"{mood.get('name') or 'the moody dwarf'}"
+                            f"'s strange mood",
+                            detail,
+                            "log",
+                            {"message": detail},
+                            goal_key="mood:material"))
 
     # -- 3. Nobles (manager gates all manager orders) -------------------
     if manager is False:

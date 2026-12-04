@@ -331,6 +331,18 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
                     model_events = None
             recent = getattr(ctx.daemon, "_recent_events", None)
             events = list(recent) if recent else None
+        # R2-17: the mood probe runs on the daemon's planner tick,
+        # not per snapshot read — attach the tick's cached probe
+        # result so this fresh assemble agrees with the tick
+        # snapshot the live decider gets. A missing cache means
+        # no mood is active (or the probe has not run yet):
+        # demands unknown, never guessed. The cache is cleared
+        # by the tick when the mood ends or the probe fails, so
+        # a stale demand never renders as current.
+        if ctx.daemon is not None:
+            _moods = getattr(ctx.daemon, "_moods_cache", None)
+            if isinstance(_moods, dict) and _moods.get("active"):
+                state["moods"] = _moods
         snap = assembler.assemble(
             state, store=store, detector=detector,
             areas=(ctx.spatial_cache.get("areas") or {}).get("areas"),

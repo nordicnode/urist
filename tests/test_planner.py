@@ -6526,5 +6526,139 @@ class TestSurvivalEscalationTick(unittest.TestCase):
             journal.close()
 
 
+class DecideMoodTests(unittest.TestCase):
+    """R2-17: the planner builds the missing mood workshop and
+    surfaces the next demanded item."""
+
+    def _moody_state(self, stage="announced"):
+        state = load_state()
+        citizen = state["units"]["citizens"][1]  # Stoneworker
+        citizen["mood"] = 0
+        citizen["mood_name"] = "Fey"
+        citizen["skills"] = [{"skill": "MASONRY", "experience": 0,
+                              "rating_num": 5, "rating": "Skilled"}]
+        if stage == "announced":
+            citizen["job"] = None
+        else:
+            citizen["job"] = {"type": "StrangeMoodMason", "id": 77,
+                              "pos": [10, 20, 130]}
+        return state
+
+    def test_announced_mood_builds_the_missing_workshop(self):
+        state = self._moody_state("announced")
+        decisions = decide(state, sites=_sites())
+        builds = [d for d in decisions
+                  if d.goal_key == "mood:workshop"]
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(builds[0].action, "build_workshop")
+        self.assertEqual(builds[0].kwargs["kind"], "mason")
+        self.assertEqual(builds[0].priority, 2)
+        self.assertEqual(builds[0].domain, "needs")
+
+    def test_mood_job_without_workshop_builds_it(self):
+        # Live 2026-12-04: the mood job exists but the job pos is
+        # the null sentinel — the dwarf has not claimed a workshop
+        # yet, so the planner builds the mason's; it does not wait
+        # for a claim that cannot happen without one.
+        state = self._moody_state("announced")
+        citizen = state["units"]["citizens"][1]
+        citizen["job"] = {"type": "StrangeMoodMason", "id": 77,
+                          "pos": [-30000, -30000, -30000]}
+        decisions = decide(state, sites=_sites())
+        builds = [d for d in decisions
+                  if d.goal_key == "mood:workshop"]
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(builds[0].kwargs["kind"], "mason")
+
+    def test_claimed_mood_surfaces_demand_not_a_second_workshop(self):
+        # Live 2026-12-04: claimed (probe) with job_pos still null.
+        # The planner must not build a second Masons; it surfaces
+        # the next demanded item instead.
+        state = self._moody_state("announced")
+        citizen = state["units"]["citizens"][1]
+        citizen["job"] = {"type": "StrangeMoodMason", "id": 77,
+                          "pos": [-30000, -30000, -30000]}
+        state["moods"] = {
+            "active": True, "dwarf_id": citizen["id"],
+            "name": "Urist", "mood": 0, "mood_name": "Fey",
+            "job_type": "StrangeMoodMason", "job_id": 77,
+            "job_pos": [-30000, -30000, -30000],
+            "claimed_workshop": {"id": 14, "type": "Workshop",
+                                 "subtype": "Masons",
+                                 "center": [100, 96, 175]},
+            "demands": [
+                {"item_type": "BOULDER", "item_subtype": -1,
+                 "material": None, "quantity": 2,
+                 "flags1": 0, "flags2": 0, "flags3": 0,
+                 "label": "2 boulders"},
+            ],
+        }
+        _set_stock(state, stone_units=0)
+        decisions = decide(state, sites=_sites())
+        self.assertEqual(
+            [d for d in decisions if d.goal_key == "mood:workshop"],
+            [])
+        surfacing = [d for d in decisions
+                     if d.goal_key == "mood:material"]
+        self.assertEqual(len(surfacing), 1)
+        self.assertIn("2 boulders", surfacing[0].reason)
+
+    def test_announced_mood_does_not_rebuild_an_existing_workshop(self):
+        state = self._moody_state("announced")
+        _add_building(state, "Workshop", "Masons", bid=11)
+        decisions = decide(state, sites=_sites())
+        builds = [d for d in decisions
+                  if d.goal_key == "mood:workshop"]
+        self.assertEqual(builds, [])
+
+    def test_announced_mood_builds_nothing_without_sites(self):
+        state = self._moody_state("announced")
+        decisions = decide(state)
+        builds = [d for d in decisions
+                  if d.goal_key == "mood:workshop"]
+        self.assertEqual(builds, [])
+
+    def test_at_workshop_mood_surfaces_the_next_demand(self):
+        state = self._moody_state("at_workshop")
+        state["moods"] = {
+            "active": True, "dwarf_id": state["units"]["citizens"][1]["id"],
+            "name": "Urist", "mood": 0, "mood_name": "Fey",
+            "job_type": "StrangeMoodMason", "job_id": 77,
+            "job_pos": [10, 20, 130], "claimed_workshop": None,
+            "demands": [
+                {"item_type": "BOULDER", "item_subtype": -1,
+                 "material": None, "quantity": 3,
+                 "flags1": 0, "flags2": 0, "flags3": 0,
+                 "label": "3 boulders"},
+            ],
+        }
+        _set_stock(state, stone_units=0)
+        decisions = decide(state, sites=_sites())
+        surfacing = [d for d in decisions
+                     if d.goal_key == "mood:material"]
+        self.assertEqual(len(surfacing), 1)
+        self.assertEqual(surfacing[0].action, "log")
+        self.assertIn("3 boulders", surfacing[0].reason)
+        self.assertIn("have 0, need 3", surfacing[0].reason)
+
+    def test_at_workshop_mood_without_probe_surfaces_nothing(self):
+        # Demands unknown until the probe lands: the planner waits
+        # instead of guessing a demand.
+        state = self._moody_state("at_workshop")
+        decisions = decide(state, sites=_sites())
+        self.assertEqual(
+            [d for d in decisions if d.goal_key == "mood:material"],
+            [])
+        self.assertEqual(
+            [d for d in decisions if d.goal_key == "mood:workshop"],
+            [])
+
+    def test_no_mood_no_mood_decision(self):
+        decisions = decide(load_state(), sites=_sites())
+        self.assertEqual(
+            [d for d in decisions if d.goal_key.startswith("mood:")],
+            [])
+
+
 if __name__ == "__main__":
     unittest.main()

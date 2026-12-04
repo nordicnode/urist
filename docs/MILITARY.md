@@ -6,8 +6,17 @@ local DF wiki index and from the harness's own prior research in
 `docs/ADVANCED_MECHANICS.md` section 7. Nothing is guessed. Anything not
 verified against the wiki or the live game is marked UNVERIFIED.
 
-Status: design only. No military code exists yet. The coordinator owns
-implementation; this doc is the record it builds from.
+Status: design only, except the seal. No military code exists yet,
+except the invasion seal: the planner locks the fort's doors when
+a hostile closes in (lock_door, verified by read-back) and
+re-opens the doors it locked once the map is clear (unlock_door).
+Proven live on a scratch fort 2026-12-04 (door bldg_8 locked on a
+critical threat, re-opened when clear; journal rows
+threat:seal:bldg_8 / threat:unseal:bldg_8). Everything else in
+this doc — squads, alerts, burrows, uniforms, barracks, orders,
+traps — is still design only, and the UNVERIFIED marks in §13
+still stand for those. The coordinator owns implementation; this
+doc is the record it builds from.
 
 ## 1. What the military is in DF 0.47.05
 
@@ -61,13 +70,15 @@ Detection exists. Response does not. That is the whole gap.
   paused until the threat moves away (the old early return froze
   S1 for ~1h).
 - `briefings.py` has invasion, hostile, new_arrival, and
-  cavern_creature briefings. They promise things that do not exist:
-  "muster the military", "seal the entrance (raise the drawbridge /
-  lock the door)", "let the military intercept them away from
-  civilians". `planner.py:337` says it plainly: "no military exists;
-  shelter by pausing only if it closes in". The only response today
-  is pause and wait. This briefing drift is a bug, and fixing it is
-  phase 1 of this plan.
+  cavern_creature briefings. They used to promise things that do
+  not exist: "muster the military", "seal the entrance (raise the
+  drawbridge / lock the door)", "let the military intercept them
+  away from civilians". The seal half of that promise is true
+  now: the planner locks the doors when a hostile closes in, so
+  the briefings name the real seal instead of claiming none
+  exists. "Muster the military" is still a promise nothing can
+  keep, and the briefings still do not make it. This briefing
+  drift is a bug, and fixing it is phase 1 of this plan.
 - There is no squad creation, no uniform assignment, no barracks
   assignment, no schedule, no alert, no burrow, and no stationing
   anywhere in the harness. `planner.py` notes "military squads
@@ -806,7 +817,8 @@ a unit test alone is not verification.
    new_arrival, and cavern_creature briefings so every option names
    an action the harness can actually do. Until the military lands,
    the honest options are: hold paused, watch, and seal the entrance
-   only if a sealing action exists. Verification: offline tests for
+   (the sealing action exists now — lock_door — so the seal is a
+   real option, not a conditional). Verification: offline tests for
    the new text; live attention output shows no promised action that
    does not exist.
 2. **Military observation.** Read-only probes: squads from
@@ -852,6 +864,9 @@ a unit test alone is not verification.
    as a `task:military_response` with per-step verification.
    Verification: a live ambush or a synthetic hostile on the scratch
    fort, run end to end, with the after-action record complete.
+   (The seal and stand-down steps — §7 steps 4 and 7, door half —
+   are landed and proven live on scratch 2026-12-04; the composed
+   task, muster, and after-action record are still open.)
 10. **Patrols, stations, guard animals.** Patrol routes, station
     orders, and pastured guard animals at the entrance.
     Verification: live observation of a squad following a patrol
@@ -1027,9 +1042,9 @@ in `briefings.py`: invasion, hostile, new_arrival, and
 cavern_creature briefings, served when the matching event fires.
 But the briefings as written promise things that do not exist:
 "muster the military", "seal the entrance", "let the military
-intercept them". The only response today is pause and wait
-(planner.py:337: "no military exists; shelter by pausing only if
-it closes in"). That briefing drift is a bug, and phase 1 of
+intercept them". The seal half of that is true now (the planner
+locks the doors when a hostile closes in); "muster the military"
+still is not. That briefing drift is a bug, and phase 1 of
 this plan fixes it: the briefings must say only what the harness
 can actually do, until the response machinery lands.
 

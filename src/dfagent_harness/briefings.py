@@ -32,7 +32,9 @@ BRIEFINGS: dict[str, dict[str, str]] = {
                     "threat; a visitor at the edge is usually not."),
         "options": ("Watch it (query the unit for details), or "
                     "leave it alone. If it is hostile and close, "
-                    "muster the military or seal the entrance."),
+                    "the harness locks the fort's doors when it "
+                    "closes in; there is no military to muster "
+                    "yet."),
         "cost": ("Ignoring a hostile creature near your dwarves "
                  "risks a dwarf being attacked. Ignoring a harmless "
                  "visitor costs nothing."),
@@ -52,8 +54,9 @@ BRIEFINGS: dict[str, dict[str, str]] = {
                     "threat unless your dwarves dig down to it; "
                     "one near the fort's level is."),
         "options": ("Leave it alone — it stays in the caverns. If "
-                    "it climbs toward the fort, seal the entrance "
-                    "or muster the military."),
+                    "it climbs toward the fort, the harness locks "
+                    "the fort's doors when it closes in; there is "
+                    "no military to muster yet."),
         "cost": ("Ignoring a distant cavern creature costs "
                  "nothing. Ignoring one that reaches the fort "
                  "risks dwarf deaths."),
@@ -92,8 +95,10 @@ BRIEFINGS: dict[str, dict[str, str]] = {
                     "engines or trolls. Your military strength and "
                     "whether the entrance can be sealed."),
         "options": ("Hold the game paused and keep dwarves inside. "
-                    "There is no military to muster and no entrance "
-                    "seal yet, so do not send anyone out."),
+                    "There is no military to muster yet; when a "
+                    "hostile closes in, the harness locks the "
+                    "fort's doors and waits it out, then re-opens "
+                    "them when the map is clear."),
         "cost": ("A siege left unanswered can destroy the fort. "
                  "Even a survived siege costs lives and months."),
     },

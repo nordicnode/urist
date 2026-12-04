@@ -91,8 +91,12 @@ scratch daemon explicitly instead:
 `m1_driver.py --daemon-url http://127.0.0.1:8770 --state-dir
 ~/.config/df-agent-harness-scratch` (the state dir also
 supplies the token and the world.db the driver clears/reads;
-`--token-path` overrides the token alone). Eval/score runs
-still hardcode the live target. The LP-26 proof runs are
+`--token-path` overrides the token alone). Eval and acceptance
+runs target the live S2 daemon by default too (`eval_run.py`
+`--daemon-url` / `--token-path` / `--state-dir`,
+`acceptance_run.py` `--daemon-url` / `--state-dir`);
+`score_run.py` never touches the daemon — it scores a run log
+plus the store/events files offline. The LP-26 proof runs are
 planner-loop runs and do not need a driver.
 
 ## Config (`config.json`)

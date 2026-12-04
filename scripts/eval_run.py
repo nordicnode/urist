@@ -10,6 +10,7 @@ Usage:
   .venv/bin/python scripts/eval_run.py plan --tier day
   .venv/bin/python scripts/eval_run.py replay --tier day --model deepseek-v4.1-flash --logs logs/m1-....jsonl logs/m1-....jsonl [--record] [--db PATH]
   .venv/bin/python scripts/eval_run.py run --tier day --model deepseek-v4.1-flash --allow-live
+      [--daemon-url URL] [--token-path PATH] [--state-dir DIR]
 
 Replay/run/baselines score with the Store and the daemon events
 journal (world.db + events.jsonl from the daemon state dir, or
@@ -65,8 +66,15 @@ VENV_PYTHON = HARNESS / ".venv" / "bin" / "python"
 # request the supervisor consumes once (see run_df.py).
 REQUEST_FILE = (Path.home() / ".config" / "df-agent-harness"
                 / "reload-request")
-TOKEN_FILE = Path.home() / ".config" / "df-agent-harness" / "token"
-DAEMON_URL = "http://127.0.0.1:8765"
+# The live S2 daemon (2026-12-04): HTTP 8766, token in the S2
+# state dir. The old 8765 default is dead — nothing the harness
+# runs listens there anymore. A bare invocation targets LIVE;
+# point at scratch with --daemon-url / --token-path / --state-dir
+# (see resolve_target). TOKEN_FILE keeps its name: the tests
+# patch eval_run.TOKEN_FILE.
+TOKEN_FILE = (Path.home() / ".config"
+              / "df-agent-harness-scratch-s2" / "token")
+DAEMON_URL = "http://127.0.0.1:8766"
 ANCHOR_SAVE = "region2-00125-04-01"
 CLEAN_BASE = HARNESS / "saves-clean" / "region2-00125-04-01-clean"
 ANCHOR_DIR = (HARNESS / "third_party" / "df_47_05" / "data"
@@ -89,6 +97,32 @@ TIERS: dict[str, dict[str, object]] = {
                                             "S4", "S5"], "repeats": 2,
                  "purpose": "the benchmark headline; dkta parity"},
 }
+
+
+def resolve_target(args) -> tuple[str, Path]:
+    """(daemon URL, token path) for a run: explicit flags win;
+    --state-dir derives the token (DIR/token); otherwise the live
+    defaults (8766 + the S2 state-dir token). An explicit
+    --token-path beats --state-dir when both are given. Tolerates
+    arg namespaces without the new attributes (tests build them
+    by hand).
+
+    Mirrors m1_driver.resolve_target. There is no shared home
+    for it: the only copy lives in scripts/m1_driver.py, a
+    script, not an importable module — importing it here would
+    execute its heavy top level. A second small copy in the
+    other runner that needs it is the checked, deliberate shape.
+    """
+    url = getattr(args, "daemon_url", None) or DAEMON_URL
+    token = getattr(args, "token_path", None)
+    state_dir = getattr(args, "state_dir", None)
+    if token:
+        token_path = Path(token)
+    elif state_dir:
+        token_path = Path(state_dir) / "token"
+    else:
+        token_path = TOKEN_FILE
+    return url, token_path
 
 
 def _harness_commit() -> str | None:
@@ -323,13 +357,20 @@ def _write_reload_request() -> bool:
     return True
 
 
-def _wait_daemon_healthy(timeout: float = 600.0) -> bool:
-    """Poll /v1/health until the fresh daemon answers (no auth)."""
+def _wait_daemon_healthy(url: str | None = None,
+                        timeout: float = 600.0) -> bool:
+    """Poll /v1/health until the fresh daemon answers (no auth).
+
+    ``url`` defaults to the live daemon; the ``run`` /
+    ``baselines`` subcommands pass the resolved target so a
+    scratch run polls the scratch daemon instead.
+    """
+    url = url or DAEMON_URL
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
             with urllib.request.urlopen(
-                    DAEMON_URL + "/v1/health", timeout=5) as resp:
+                    url + "/v1/health", timeout=5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             if data.get("ok") and data.get("df_reachable"):
                 return True
@@ -339,18 +380,23 @@ def _wait_daemon_healthy(timeout: float = 600.0) -> bool:
     return False
 
 
-def _anchor_loaded() -> bool:
+def _anchor_loaded(url: str | None = None,
+                   token_path: Path | None = None) -> bool:
     """Verify the reloaded fort IS the S0 anchor: paused, 7
     citizens, in-game April year 125. The live fort has 9 citizens
     at 125-07-10, so this distinguishes the two. Uses the live
     snapshot, not /v1/status (stale after a restart). One retry:
     the first snapshot after a daemon restart was observed empty.
+    ``url`` / ``token_path`` default to the live target; the
+    ``run`` / ``baselines`` subcommands pass the resolved target.
     """
+    url = url or DAEMON_URL
+    token_path = token_path or TOKEN_FILE
     for attempt in (1, 2):
         try:
-            token = TOKEN_FILE.read_text(encoding="utf-8").strip()
+            token = token_path.read_text(encoding="utf-8").strip()
             req = urllib.request.Request(
-                DAEMON_URL + "/v1/snapshot",
+                url + "/v1/snapshot",
                 headers={"Authorization": f"Bearer {token}"})
             with urllib.request.urlopen(req, timeout=60) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
@@ -386,8 +432,12 @@ def _anchor_loaded() -> bool:
     return True
 
 
-def _reload_anchor() -> bool:
+def _reload_anchor(url: str | None = None,
+                   token_path: Path | None = None) -> bool:
     """Reload the S0 clean base via the supervisor.
+
+    ``url`` / ``token_path`` default to the live target; the
+    ``run`` / ``baselines`` subcommands pass the resolved target.
 
     The supervisor owns the main DF, so the anchor reload is a
     request, not a kill: restore the clean base, write the reload
@@ -409,11 +459,11 @@ def _reload_anchor() -> bool:
         print(f"reload: systemctl restart failed: "
               f"{proc.stderr[-1000:]}", file=sys.stderr)
         return False
-    if not _wait_daemon_healthy():
+    if not _wait_daemon_healthy(url):
         print("reload: daemon did not come back healthy after "
               "the supervisor reload", file=sys.stderr)
         return False
-    if not _anchor_loaded():
+    if not _anchor_loaded(url, token_path):
         print("reload: anchor check FAILED — the reloaded fort "
               "is not the S0 anchor", file=sys.stderr)
         return False
@@ -449,6 +499,7 @@ def cmd_run(args) -> int:
         "harness_commit": commit, "runs": [],
         "discarded_reruns": [],
     }
+    url, token_path = resolve_target(args)
     lb = Leaderboard(args.db or default_scores_db_path())
     # GLM P4: the live run's manifest is scored with the Store
     # and events journal it just produced.
@@ -475,19 +526,27 @@ def cmd_run(args) -> int:
             attempt = 0
             while attempt < 3:
                 attempt += 1
-                if not _reload_anchor():
+                if not _reload_anchor(url, token_path):
                     print("reload failed; aborting suite",
                           file=sys.stderr)
                     return 1
                 log_path = (HARNESS / "logs" /
                             f"eval-{args.tier}-{scenario_id}-"
                             f"r{repeat}-{suite_ts}.jsonl")
-                rc = subprocess.run(
-                    [str(VENV_PYTHON),
-                     str(HARNESS / "scripts" / "m1_driver.py"),
-                     "--days", str(days), "--model", model,
-                     "--provider", args.provider,
-                     "--out", str(log_path)]).returncode
+                driver_cmd = [str(VENV_PYTHON),
+                              str(HARNESS / "scripts" / "m1_driver.py"),
+                              "--days", str(days), "--model", model,
+                              "--provider", args.provider,
+                              "--out", str(log_path)]
+                if (getattr(args, "daemon_url", None)
+                        or getattr(args, "token_path", None)
+                        or getattr(args, "state_dir", None)):
+                    # The reload just targeted the flagged daemon;
+                    # the driver must follow it, not fall back to
+                    # live. A bare run passes no flags (unchanged).
+                    driver_cmd += ["--daemon-url", url,
+                                   "--token-path", str(token_path)]
+                rc = subprocess.run(driver_cmd).returncode
                 if rc != 0:
                     print(f"driver exited {rc}; treating as "
                           "infrastructure failure", file=sys.stderr)
@@ -592,16 +651,24 @@ def cmd_baselines(args) -> int:
         return 2
     model = "noop" if args.kind == "noop" else "scripted"
     flag = "--noop" if args.kind == "noop" else "--scripted"
-    if not _reload_anchor():
+    url, token_path = resolve_target(args)
+    if not _reload_anchor(url, token_path):
         print("reload failed; aborting baseline", file=sys.stderr)
         return 1
     suite_ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     log_path = (HARNESS / "logs" /
                 f"eval-baseline-{args.kind}-S0-{suite_ts}.jsonl")
-    rc = subprocess.run(
-        [str(VENV_PYTHON),
-         str(HARNESS / "scripts" / "m1_driver.py"),
-         "--days", "1", flag, "--out", str(log_path)]).returncode
+    driver_cmd = [str(VENV_PYTHON),
+                  str(HARNESS / "scripts" / "m1_driver.py"),
+                  "--days", "1", flag, "--out", str(log_path)]
+    if (getattr(args, "daemon_url", None)
+            or getattr(args, "token_path", None)
+            or getattr(args, "state_dir", None)):
+        # As in cmd_run: the driver must follow the flagged
+        # daemon, not fall back to live.
+        driver_cmd += ["--daemon-url", url,
+                       "--token-path", str(token_path)]
+    rc = subprocess.run(driver_cmd).returncode
     if rc != 0:
         print(f"driver exited {rc}; baseline failed",
               file=sys.stderr)
@@ -666,6 +733,14 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--provider", default="freepi",
                        choices=["freepi", "freeinference"])
     p_run.add_argument("--allow-live", action="store_true")
+    p_run.add_argument("--daemon-url", default=None,
+                       help="daemon URL (default: live S2 daemon)")
+    p_run.add_argument("--token-path", default=None,
+                       help="daemon token file (default: S2 "
+                       "state-dir token)")
+    p_run.add_argument("--state-dir", default=None,
+                       help="daemon state dir: derives the token "
+                       "(DIR/token)")
     p_run.add_argument("--store", default=None,
                        help="world.db path (default: daemon state "
                        "dir)")
@@ -683,6 +758,14 @@ def main(argv: list[str] | None = None) -> int:
     p_base.add_argument("--kind", required=True,
                         choices=["noop", "scripted"])
     p_base.add_argument("--allow-live", action="store_true")
+    p_base.add_argument("--daemon-url", default=None,
+                        help="daemon URL (default: live S2 daemon)")
+    p_base.add_argument("--token-path", default=None,
+                        help="daemon token file (default: S2 "
+                        "state-dir token)")
+    p_base.add_argument("--state-dir", default=None,
+                        help="daemon state dir: derives the token "
+                        "(DIR/token)")
     p_base.add_argument("--store", default=None,
                         help="world.db path (default: daemon state "
                         "dir)")

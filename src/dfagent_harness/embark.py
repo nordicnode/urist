@@ -70,6 +70,7 @@ from dfhack_rpc import DFHackClient, DFHackError
 
 from . import ui
 from .actions import _run_helper
+from .deblibs import deblibs_ld_library_path
 
 __all__ = [
     "M2_PROFILE", "PROFILE_FIELDS", "EmbarkError", "EmbarkResult",
@@ -1021,17 +1022,13 @@ def generate_world(df_dir: Path, region_num: int, seed: int,
     # Wayland when WAYLAND_DISPLAY is set and ignores DISPLAY, so
     # force X11 unless the caller set a driver explicitly.
     env.setdefault("SDL_VIDEODRIVER", "x11")
-    # libSDL lives in the extracted deblibs (see scratch/deblibs-ldpath.txt).
-    # Three parents from src/dfagent_harness/embark.py: the repo root.
-    # (Was parent.parent — src/scratch/ — which does not exist, so
-    # LD_LIBRARY_PATH was never set and -gen failed with libSDL
-    # missing after VM replacement #10 wiped the system libs that
-    # had been masking it. The DF launch path in reload_fort.py uses
-    # the repo root correctly; this is the same path.)
-    ldpath = (Path(__file__).resolve().parent.parent.parent
-              / "scratch" / "deblibs-ldpath.txt")
-    if ldpath.is_file():
-        env["LD_LIBRARY_PATH"] = ldpath.read_text().strip()
+    # libSDL lives in the extracted deblibs; the path is built from
+    # the package list in dfagent_harness.deblibs (single source of
+    # truth) — never from a hand-written ldpath file, which went
+    # stale and omitted libglu1-mesa + libgl1 (2026-12-04).
+    ld = deblibs_ld_library_path()
+    if ld:
+        env["LD_LIBRARY_PATH"] = ld
     cmd = ["./dfhack", "-gen", str(region_num), str(seed), preset]
     proc = subprocess.run(cmd, cwd=df_dir, capture_output=True,
                           text=True, timeout=timeout, env=env)

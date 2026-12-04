@@ -120,13 +120,18 @@ fi
 #    extract the already-cached .debs into scratch/deblibs and launch DF
 #    with that LD_LIBRARY_PATH instead of waiting — DF only needs the
 #    six libs, and the replay installs them system-wide later anyway.
-#    The list MUST match _DEBLIB_PKGS in scripts/reload_fort.py (the
-#    LD_LIBRARY_PATH below names all six dirs); keep them in sync.
+#    The package list is the bash-side copy of DEBLIB_PACKAGES in
+#    src/dfagent_harness/deblibs.py (the canonical list — bash
+#    cannot import it, so keep the two in sync). Both the extraction
+#    loop and the LD_LIBRARY_PATH below are built from this one
+#    variable, so they cannot drift apart the way two hand-written
+#    copies did (2026-12-04: a stale ldpath file omitted libglu1-mesa
+#    + libgl1 and a relaunch died on libGLU.so.1).
 if ! ldconfig -p 2>/dev/null | grep -q libSDL-1.2.so.0; then
   DEBLIBS="$HARNESS/scratch/deblibs"
+  DEBLIB_PKGS="libsdl1.2debian libsdl-image1.2 libsdl-ttf2.0-0 libgtk2.0-0t64 libglu1-mesa libgl1"
   mkdir -p "$DEBLIBS"
-  for deb in libsdl1.2debian libsdl-image1.2 libsdl-ttf2.0-0 \
-             libgtk2.0-0t64 libglu1-mesa libgl1; do
+  for deb in $DEBLIB_PKGS; do
     f=$(ls /var/cache/apt/archives/${deb}_*.deb 2>/dev/null | head -1 || true)
     # Same as step 1a above: a missing cached deb (libgl1,
     # 2026-11-27) must not abort the recovery under set -e.
@@ -134,7 +139,16 @@ if ! ldconfig -p 2>/dev/null | grep -q libSDL-1.2.so.0; then
       dpkg-deb -x "$f" "$DEBLIBS/$deb" 2>/dev/null || true
     fi
   done
-  export LD_LIBRARY_PATH="$DEBLIBS/libsdl1.2debian/usr/lib/x86_64-linux-gnu:$DEBLIBS/libsdl-image1.2/usr/lib/x86_64-linux-gnu:$DEBLIBS/libsdl-ttf2.0-0/usr/lib/x86_64-linux-gnu:$DEBLIBS/libgtk2.0-0t64/usr/lib/x86_64-linux-gnu:$DEBLIBS/libglu1-mesa/usr/lib/x86_64-linux-gnu:$DEBLIBS/libgl1/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  _ld=""
+  for pkg in $DEBLIB_PKGS; do
+    _d="$DEBLIBS/$pkg/usr/lib/x86_64-linux-gnu"
+    if [ -d "$_d" ]; then
+      _ld="${_ld:+$_ld:}$_d"
+    fi
+  done
+  if [ -n "$_ld" ]; then
+    export LD_LIBRARY_PATH="$_ld${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  fi
   echo "libsdl missing system-wide; using extracted libs from $DEBLIBS"
 fi
 if ! _main_df_running; then

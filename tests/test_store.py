@@ -417,6 +417,44 @@ class TestJobAccounting(unittest.TestCase):
         # Consumed: the same take is empty now.
         self.assertEqual(self.store.take_job_accounting([]), {})
 
+    def test_record_job_completions_batches_one_transaction(self):
+        # The stall fix (2026-12-04 scratch retry): a watcher-log
+        # replay of 9,102 completions cost ~18,000 commits through
+        # the per-event pair. The batch writes the same tallies in
+        # one executemany + one commit.
+        self.store.record_job_completions(
+            {"Drink2": 5, "Eat": 3, "Sleep": 2})
+        self.store.record_job_completions({"Drink2": 2})
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["Drink2"],
+                         {"queued": 7, "completed": 7,
+                          "cancelled": 0, "vanished": 0})
+        self.assertEqual(deltas["Eat"],
+                         {"queued": 3, "completed": 3,
+                          "cancelled": 0, "vanished": 0})
+        self.assertEqual(deltas["Sleep"],
+                         {"queued": 2, "completed": 2,
+                          "cancelled": 0, "vanished": 0})
+
+    def test_record_job_completions_malformed_degrades(self):
+        # Malformed types degrade to "?", non-positive and non-int
+        # counts are ignored, an empty or non-mapping batch writes
+        # nothing and never raises.
+        self.store.record_job_completions(
+            {"  ": 2, None: 1, "Eat": 0, "Sleep": -1, "Drink2": 3})
+        self.store.record_job_completions({})
+        self.store.record_job_completions(None)
+        self.store.record_job_completions({"Eat": 1.5})
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["?"],
+                         {"queued": 3, "completed": 3,
+                          "cancelled": 0, "vanished": 0})
+        self.assertEqual(deltas["Drink2"],
+                         {"queued": 3, "completed": 3,
+                          "cancelled": 0, "vanished": 0})
+        self.assertNotIn("Eat", deltas)
+        self.assertNotIn("Sleep", deltas)
+
     def test_live_types_do_not_render(self):
         self.store.record_job_queued("BrewDrink", 3)
         self.store.record_job_outcome("BrewDrink", "vanished")

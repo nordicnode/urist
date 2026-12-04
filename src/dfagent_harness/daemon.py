@@ -45,6 +45,7 @@ from dfhack_rpc import DFHackClient
 from . import observe
 from .actions import act, get_paused, set_paused, space_fallback_count
 from .death_backfill import (RefutedDeath, journal_refuted_death,
+                             journal_refuted_deaths,
                              record_missing_deaths,
                              refuting_sample_tick)
 from .events import (
@@ -2669,6 +2670,20 @@ class Daemon:
         # None derivation overwrites the cache, so a box whose
         # shrubs are all marked/jobbed is never suggested again.
         self._gather_box = self._derive_gather_box(state)
+        # R3-P2-2: the deaths the planner's death rule (2d)
+        # reads — the Store's diagnosed deaths plus the
+        # Journal's durable refutations (death_backfill's
+        # tolerant reader: a journal without the rows reads as
+        # no refutations, never a raise). Best-effort: a failure
+        # degrades to no death rule this tick, never a dead tick.
+        try:
+            _deaths = self.store.deaths()
+        except Exception:  # noqa: BLE001 - no deaths is "no rule"
+            _deaths = []
+        try:
+            _refuted_deaths = journal_refuted_deaths(self.journal)
+        except Exception:  # noqa: BLE001 - no refutations is "no rule"
+            _refuted_deaths = {}
         records = self.planner.tick(
             state, list(self._recent_events),
             manager=manager, dig_site=self._derive_dig_site(state),
@@ -2680,7 +2695,8 @@ class Daemon:
             engraved_slabs=_engraved, slab_site=_slab_site,
             depot_plan=(self._trading_cache or {}).get("depot_plan"),
             suspended_reachable=suspended_reachable,
-            snapshot_text=snapshot_text)
+            snapshot_text=snapshot_text,
+            deaths=_deaths, refuted_deaths=_refuted_deaths)
         self._check_goals(state)
         self._quicksave_if_due()
         # R2-8 tick timing: the "tick done" line carries the

@@ -25,12 +25,19 @@ from dfagent_harness.planner import (  # noqa: E402
     _cook_affordable,
     _distressed,
     decide,
+    recent_death_needs,
     state_summary,
 )
 from dfagent_harness import actions, digging  # noqa: E402
 from dfagent_harness.actions import ActionResult  # noqa: E402
 from dfagent_harness.assembler import _history  # noqa: E402
 from dfagent_harness.daemon import evaluate_goal  # noqa: E402
+from dfagent_harness.death_backfill import (  # noqa: E402
+    RefutedDeath,
+    journal_refuted_deaths,
+    refuted_death_detail,
+)
+from dfagent_harness.store import Store  # noqa: E402
 from test_actions import FakeGame as _ActionsFakeGame  # noqa: E402
 from test_actions import _run_with_fake as _run_with_fake_game  # noqa: E402
 
@@ -5210,6 +5217,348 @@ class TestDistressDrinkClause(unittest.TestCase):
         self.assertNotIn("brew", found[0].reason)
         self.assertIn("check drink/food stocks first",
                       found[0].reason)
+
+
+class DecideDeathDiagnosisTests(unittest.TestCase):
+    """R3-P2-2: the planner reads death diagnoses (rule 2d).
+
+    The fixture fort is year 306, year_tick 21290 (absolute tick
+    123,400,490), 7 citizens, drink 60, food 45, no Still or
+    Kitchen — so no level rule fires at those stocks, and any
+    brew/cook decision below is the death rule's, not a level
+    rule's.
+    """
+
+    NOW = 306 * 403200 + 21290
+    BOX = (70, 87, 175, 92, 98, 175)
+
+    def _death(self, unit_id, tick, cause):
+        return {"unit_id": unit_id, "tick": tick, "cause": cause,
+                "history_ref": str(tick - 1200)}
+
+    def _thirst(self, days_ago=1, unit_id=501):
+        return self._death(
+            unit_id, self.NOW - days_ago * 1200,
+            "died of thirst (thirst counter 21000, drinks at "
+            "20,000; no drink available)")
+
+    def _hunger(self, days_ago=1, unit_id=502):
+        return self._death(
+            unit_id, self.NOW - days_ago * 1200,
+            "died of hunger (hunger counter 41000, eats at "
+            "40,000; no food available)")
+
+    def _add_still(self, state, bid=10):
+        entry = {"id": bid, "type": "Workshop", "type_id": 0,
+                 "subtype": "Still",
+                 "x1": 88, "y1": 85, "x2": 90, "y2": 87, "z": 175,
+                 "center": [89, 86, 175], "construction_stage": 3,
+                 "jobs": 0, "contained_items": 0}
+        state["buildings"]["list"].append(entry)
+        summary = state["buildings"]["summary"]
+        for e in summary:
+            if e["type"] == "Workshop":
+                e["count"] += 1
+                break
+        else:
+            summary.append({"type": "Workshop", "count": 1})
+        state["buildings"]["count"] = len(state["buildings"]["list"])
+
+    def _set_plants(self, state, units):
+        state["stocks"]["by_material"] = [
+            {"type": "PLANT", "units": units,
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL"}]
+
+    def _death_keys(self, decisions):
+        return [d.goal_key for d in decisions
+                if d.goal_key.endswith(":death")
+                or d.goal_key in ("drink:death:held",
+                                  "food:death:held")]
+
+    def test_recent_thirst_death_brews_above_warn(self):
+        # Drink 60 is above warn (20 for 7 citizens): no level
+        # rule brews, but a dwarf died of thirst yesterday.
+        state = load_state()
+        self._add_still(state)
+        self._set_plants(state, 10)
+        decisions = decide(state, deaths=[self._thirst()])
+        brews = [d for d in decisions
+                 if d.goal_key == "drink:brew:death"]
+        self.assertEqual(len(brews), 1)
+        self.assertEqual(brews[0].action, "queue_job")
+        self.assertEqual(brews[0].kwargs["job"], "brew")
+        self.assertEqual(brews[0].kwargs["building_id"], 10)
+        self.assertEqual(brews[0].kwargs["count"], 5)
+        self.assertEqual(brews[0].priority, 1)
+        self.assertIn("died of thirst", brews[0].reason)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "drink:brew"])
+
+    def test_recent_hunger_death_cooks_above_warn(self):
+        # Eat-now 50 is above warn (15): no level rule cooks.
+        state = load_state()
+        _set_stock(state, edible_raw_units=50)
+        _add_building(state, "Workshop", "Kitchen", bid=11)
+        decisions = decide(state, deaths=[self._hunger()])
+        cooks = [d for d in decisions
+                 if d.goal_key == "food:cook:death"]
+        self.assertEqual(len(cooks), 1)
+        self.assertEqual(cooks[0].action, "queue_job")
+        self.assertEqual(cooks[0].kwargs["job"], "cook")
+        self.assertEqual(cooks[0].kwargs["building_id"], 11)
+        self.assertEqual(cooks[0].kwargs["count"], 2)
+        self.assertEqual(cooks[0].priority, 1)
+        self.assertIn("died of hunger", cooks[0].reason)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "food:cook"])
+
+    def test_warn_brew_upgraded_to_death_priority(self):
+        # Drink 20 is at warn: the level rule brews at P3. The
+        # death escalates it to P1 under the :death key instead
+        # of queueing a second brew.
+        state = load_state()
+        _set_stock(state, drink_units=20)
+        self._add_still(state)
+        self._set_plants(state, 10)
+        plain = decide(state)
+        self.assertEqual(
+            [d.priority for d in plain
+             if d.goal_key == "drink:brew"], [3])
+        got = decide(state, deaths=[self._thirst()])
+        brews = [d for d in got if "brew" in d.goal_key
+                 and d.domain == "needs"]
+        self.assertEqual(len(brews), 1)
+        self.assertEqual(brews[0].goal_key, "drink:brew:death")
+        self.assertEqual(brews[0].priority, 1)
+        self.assertIn("died of thirst", brews[0].reason)
+
+    def test_critical_brew_rekeyed_not_duplicated(self):
+        # Drink 2 is critical: the level rule already brews at
+        # P1. The death re-keys it, it does not double it.
+        state = load_state()
+        _set_stock(state, drink_units=2)
+        self._add_still(state)
+        self._set_plants(state, 10)
+        got = decide(state, deaths=[self._thirst()])
+        brews = [d for d in got if "brew" in d.goal_key
+                 and d.domain == "needs"]
+        self.assertEqual(len(brews), 1)
+        self.assertEqual(brews[0].goal_key, "drink:brew:death")
+        self.assertEqual(brews[0].priority, 1)
+
+    def test_thirst_death_gathers_when_no_brewable(self):
+        state = load_state()
+        self._add_still(state)
+        self._set_plants(state, 0)
+        got = decide(state, gather_box=self.BOX,
+                     deaths=[self._thirst()])
+        gathers = [d for d in got
+                   if d.goal_key == "drink:gather:death"]
+        self.assertEqual(len(gathers), 1)
+        self.assertEqual(gathers[0].action, "designate_gather")
+        self.assertEqual(gathers[0].kwargs["box"], list(self.BOX))
+        self.assertEqual(gathers[0].priority, 1)
+
+    def test_thirst_death_no_still_builds_still(self):
+        state = load_state()
+        got = decide(state, sites=_sites(),
+                     deaths=[self._thirst()])
+        builds = [d for d in got
+                  if d.goal_key == "drink:still:death"]
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(builds[0].action, "build_workshop")
+        self.assertEqual(builds[0].kwargs["kind"], "still")
+        self.assertEqual(builds[0].priority, 1)
+
+    def test_thirst_death_no_path_names_block(self):
+        # Still standing, nothing brewable, no gather box: the
+        # death is named, not silent — a log decision.
+        state = load_state()
+        self._add_still(state)
+        self._set_plants(state, 0)
+        got = decide(state, deaths=[self._thirst()])
+        held = [d for d in got
+                if d.goal_key == "drink:death:held"]
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0].action, "log")
+        self.assertIn("died of thirst", held[0].reason)
+        self.assertIn("no brewable plants", held[0].reason)
+
+    def test_hunger_death_gathers_when_nothing_to_cook(self):
+        state = load_state()
+        _set_stock(state, edible_raw_units=50, food_stacks=0)
+        _add_building(state, "Workshop", "Kitchen", bid=11)
+        got = decide(state, gather_box=self.BOX,
+                     deaths=[self._hunger()])
+        gathers = [d for d in got
+                   if d.goal_key == "food:gather:death"]
+        self.assertEqual(len(gathers), 1)
+        self.assertEqual(gathers[0].action, "designate_gather")
+        self.assertEqual(gathers[0].priority, 1)
+
+    def test_old_and_other_year_deaths_ignored(self):
+        state = load_state()
+        self._add_still(state)
+        self._set_plants(state, 10)
+        old = [self._thirst(days_ago=20),
+               self._death(503, 305 * 403200 + 21290,
+                           "died of thirst (thirst counter 21000, "
+                           "drinks at 20,000; no drink available)"),
+               self._death(504, self.NOW + 1200,
+                           "died of thirst (thirst counter 21000, "
+                           "drinks at 20,000; no drink available)")]
+        got = decide(state, deaths=old)
+        self.assertEqual(self._death_keys(got), [])
+
+    def test_refuted_death_ignored(self):
+        state = load_state()
+        self._add_still(state)
+        self._set_plants(state, 10)
+        death = self._thirst()
+        got = decide(state, deaths=[death],
+                     refuted_deaths={(death["unit_id"],
+                                      death["tick"])})
+        self.assertEqual(self._death_keys(got), [])
+        # The same pair as a dict mapping (the Journal shape)
+        # refutes too.
+        got = decide(state, deaths=[death],
+                     refuted_deaths={(death["unit_id"],
+                                      death["tick"]): 99999999})
+        self.assertEqual(self._death_keys(got), [])
+
+    def test_non_actionable_causes_ignored(self):
+        state = load_state()
+        self._add_still(state)
+        self._set_plants(state, 10)
+        _add_building(state, "Workshop", "Kitchen", bid=11)
+        causes = [
+            "died of wounds (3 wounds in the last sample)",
+            "died while exhausted (sleepiness 51000, sleeps at "
+            "50,000)",
+            "unknown cause — no need at threshold, no wounds in "
+            "the last sample",
+            # A report-derived unknown that MENTIONS thirst is
+            # still unknown, not a diagnosis.
+            "unknown cause — last report: Urist died of thirst",
+        ]
+        for cause in causes:
+            with self.subTest(cause=cause[:30]):
+                death = self._death(505, self.NOW - 1200, cause)
+                got = decide(state, deaths=[death])
+                self.assertEqual(self._death_keys(got), [])
+
+    def test_malformed_deaths_never_raise(self):
+        state = load_state()
+        self._add_still(state)
+        self._set_plants(state, 10)
+        malformed = [
+            "junk", None, 42, {"unit_id": True, "tick": 1,
+                               "cause": "died of thirst"},
+            {"unit_id": 501, "tick": "x",
+             "cause": "died of thirst"},
+            {"unit_id": 501, "tick": self.NOW - 1200},
+            {"tick": self.NOW - 1200,
+             "cause": "died of thirst"},
+            {"unit_id": 501, "tick": self.NOW - 1200,
+             "cause": 42},
+        ]
+        for bad in (malformed, "junk", None, 42):
+            with self.subTest(deaths=repr(bad)[:40]):
+                got = decide(state, deaths=bad,
+                             refuted_deaths="junk")
+                self.assertEqual(self._death_keys(got), [])
+        # A valid death carrying an extra key still counts —
+        # the parser reads the fields it needs, nothing more.
+        extra = dict(self._thirst())
+        extra["extra"] = object()
+        got = decide(state, deaths=[extra])
+        self.assertEqual(len([d for d in got
+                              if d.goal_key == "drink:brew:death"]),
+                         1)
+        # Malformed refuted pairs never refute a real death.
+        got = decide(state, deaths=[self._thirst()],
+                     refuted_deaths=[("x", 1), (501,), "junk"])
+        self.assertEqual(len([d for d in got
+                              if d.goal_key == "drink:brew:death"]),
+                         1)
+
+    def test_recent_death_needs_counts(self):
+        # The helper itself: counts + latest tick, guards in one
+        # place.
+        self.assertEqual(
+            recent_death_needs(
+                [self._thirst(days_ago=1),
+                 self._thirst(days_ago=3, unit_id=506),
+                 self._hunger(days_ago=2)],
+                None, self.NOW, 306),
+            {"thirst": 2, "hunger": 1,
+             "thirst_tick": self.NOW - 1200,
+             "hunger_tick": self.NOW - 2400})
+        # No clock, no year: abstains.
+        self.assertEqual(
+            recent_death_needs([self._thirst()], None, None, 306),
+            {"thirst": 0, "hunger": 0,
+             "thirst_tick": None, "hunger_tick": None})
+        self.assertEqual(
+            recent_death_needs([self._thirst()], None, self.NOW,
+                               "306"),
+            {"thirst": 0, "hunger": 0,
+             "thirst_tick": None, "hunger_tick": None})
+
+    def test_decide_tick_threading_with_real_store_and_journal(self):
+        # The daemon's inputs, end to end through _decide_tick:
+        # a real Store row + a real journal death_refuted row.
+        # The refuted death stays out; the live one brews.
+        state = load_state()
+        self._add_still(state)
+        self._set_plants(state, 10)
+        live = self._thirst(days_ago=1, unit_id=501)
+        refuted = self._thirst(days_ago=1, unit_id=502)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "world.db")
+            store.record_death(live["tick"], live["unit_id"],
+                               live["cause"], live["history_ref"])
+            store.record_death(refuted["tick"],
+                               refuted["unit_id"],
+                               refuted["cause"],
+                               refuted["history_ref"])
+            journal = Journal(Path(tmp) / "j.db")
+            journal.log_event(
+                "death_refuted",
+                refuted_death_detail(RefutedDeath(
+                    refuted["unit_id"], refuted["tick"],
+                    refuted["tick"] + 5000)),
+                tick=refuted["tick"])
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=2)
+            decisions, decider, _fallback = planner._decide_tick(
+                state, deaths=store.deaths(),
+                refuted_deaths=journal_refuted_deaths(journal),
+                sites=_sites())
+            brews = [d for d in decisions
+                     if d.goal_key == "drink:brew:death"]
+            self.assertEqual(decider, "rule")
+            self.assertEqual(len(brews), 1)
+            self.assertIn("1 dwarf died of thirst",
+                          brews[0].reason)
+            journal.close()
+
+    def test_both_needs_fire_together(self):
+        # One thirst death + one hunger death: both responses,
+        # one corrective per need.
+        state = load_state()
+        _set_stock(state, edible_raw_units=50)
+        self._add_still(state)
+        self._set_plants(state, 10)
+        _add_building(state, "Workshop", "Kitchen", bid=11)
+        got = decide(state, deaths=[self._thirst(),
+                                    self._hunger()])
+        self.assertEqual(len([d for d in got
+                              if d.goal_key == "drink:brew:death"]),
+                         1)
+        self.assertEqual(len([d for d in got
+                              if d.goal_key == "food:cook:death"]),
+                         1)
 
 
 if __name__ == "__main__":

@@ -1580,25 +1580,34 @@ class DiffDetector:
                 del self._event_counted_ids[uid]
                 continue
             key = _job_type_key(j)
+            if uid in self._completed_ids:
+                # Watcher-corroborated: the eventful JOB_COMPLETED
+                # already fired for this id (its job_completed
+                # event is the authoritative signal). This check
+                # runs BEFORE the cancels heuristic below:
+                # _cancels_in is batch-wide, so an unrelated
+                # cancel report in the same batch must not
+                # mislabel a corroborated completion as
+                # cancelled (2026-12-04 PrepareMeal windows:
+                # watcher completions 99/145 vs accounting
+                # completed +63/+100, ZERO "Prepare Meal"
+                # cancel reports).
+                del self._completed_ids[uid]
+                if record_outcome is not None:
+                    try:
+                        record_outcome(key, "completed")
+                    except Exception:  # noqa: BLE001
+                        pass
+                continue
             if cancels:
                 # A "cancels" report arrived in the same batch:
                 # the disappearance was a cancellation (the
                 # job_cancelled event from _diff_reports carries
                 # the text). Same timing-only heuristic as before.
+                # Only uncorroborated vanishings reach here.
                 if record_outcome is not None:
                     try:
                         record_outcome(key, "cancelled")
-                    except Exception:  # noqa: BLE001
-                        pass
-                continue
-            if uid in self._completed_ids:
-                # Watcher-corroborated: the eventful JOB_COMPLETED
-                # already fired for this id (its job_completed
-                # event is the authoritative signal).
-                del self._completed_ids[uid]
-                if record_outcome is not None:
-                    try:
-                        record_outcome(key, "completed")
                     except Exception:  # noqa: BLE001
                         pass
                 continue

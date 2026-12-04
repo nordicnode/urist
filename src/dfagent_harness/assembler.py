@@ -2653,7 +2653,9 @@ def previous_tick_fallback(
     proves the tick fell back from the model (a "decider_rule"
     row means the rule engine is the configured decider and
     the model was never attempted — not a failure, no notice;
-    an "llm:..." row means the model decided). The detail
+    a "safety_net" row means a rule guardrail fired alongside
+    a successful model tick — not a failure either; an
+    "llm:..." row means the model decided). The detail
     comes from the tick-matched ``model_failure`` event
     ("{error_class}: {detail}", decision_llm._fail); when no
     event matches (fetch window, or a tick the journal never
@@ -2670,7 +2672,7 @@ def previous_tick_fallback(
         return None
     reason = latest.get("fallback_reason")
     if (not isinstance(reason, str) or not reason.strip()
-            or reason == "decider_rule"):
+            or reason in ("decider_rule", "safety_net")):
         return None
     tick = latest.get("tick")
     detail = ""

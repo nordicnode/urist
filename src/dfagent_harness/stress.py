@@ -384,3 +384,95 @@ def breaking_dwarf_items(citizens: list[dict[str, Any]]
         if item is not None:
             out.append(item)
     return out
+
+
+#: Insane moods (planner _INSANE_MOOD_IDS / _INSANE_MOOD_NAMES,
+#: idle._INSANE_MOOD_IDS / _INSANE_MOOD_NAMES — the same pair,
+#: restated so this module keeps zero harness imports).
+_INSANE_MOOD_IDS = frozenset({5, 6, 7})
+_INSANE_MOOD_NAMES = frozenset({"Melancholy", "Raving", "Berserk"})
+
+
+def _is_insane(citizen: dict[str, Any]) -> bool:
+    """True when the record carries an insane mood, by id or
+    name (idle._is_insane, same rule)."""
+    mood = citizen.get("mood")
+    if _is_int(mood) and mood in _INSANE_MOOD_IDS:
+        return True
+    name = citizen.get("mood_name")
+    return isinstance(name, str) and name in _INSANE_MOOD_NAMES
+
+
+def stressed_dwarf_item(citizen: dict[str, Any],
+                        interventions: Optional[str] = None
+                        ) -> Optional[dict[str, Any]]:
+    """The early-warning attention item for one sane,
+    highly stressed (category-1) citizen, or None.
+
+    The earliest reliable breaking signal while the dwarf is
+    still sane and reachable: S2 live, Fikod Mistêmseng was
+    "highly stressed since the 2nd" (category 1) and only
+    tipped into raving on the 9th of Hematite — a week of
+    in-game time with a visible signal and no item, no rule,
+    nothing done; by category 0 he was already raving and
+    unreachable, and he died of thirst 334-06-08. So this
+    item fires one cutoff step earlier than
+    breaking_dwarf_item, on the same deeply-unmet-need line
+    the relief rules fire on (focus <= NEED_FOCUS_DEEP):
+    the dwarf is named while an intervention can still land.
+    An insane dwarf never gets one (he takes no orders — the
+    breaking item owns that state), and a category-1 dwarf
+    with no deeply unmet need gets none either (nothing to
+    relieve, no item). Same shape as breaking_dwarf_item
+    (priority 1 — the P1 list is uncapped, so an early
+    warning is never pushed out by lower items). Raises
+    TypeError on a citizen classify() rejects.
+    """
+    if not isinstance(citizen, dict):
+        raise TypeError(
+            f"citizen must be a dict, got {type(citizen).__name__}")
+    _, category, _ = classify(citizen)
+    if category != HIGHLY_STRESSED:
+        return None
+    if _is_insane(citizen):
+        return None
+    from .stress_relief import NEED_FOCUS_DEEP
+    needs = citizen.get("needs")
+    worst: Optional[int] = None
+    worst_need: Optional[str] = None
+    if isinstance(needs, list):
+        for entry in needs:
+            if not isinstance(entry, dict):
+                continue
+            need = entry.get("need")
+            focus = entry.get("focus")
+            if not isinstance(need, str) or not need:
+                continue
+            if not _is_int(focus) or focus > NEED_FOCUS_DEEP:
+                continue
+            if worst is None or focus < worst:
+                worst = focus
+                worst_need = need
+    if worst is None or worst_need is None:
+        return None
+    pos = citizen.get("pos")
+    if not (isinstance(pos, (list, tuple)) and len(pos) == 3
+            and all(_is_int(v) for v in pos)):
+        pos = None
+    else:
+        pos = list(pos)
+    text = (f"{_citizen_name(citizen)} is highly stressed — one "
+            f"step from breaking point, with {worst_need} deeply "
+            f"unmet (focus {worst}). Act now, while he is still "
+            f"sane: a raving dwarf takes no orders.")
+    if isinstance(interventions, str) and interventions:
+        text += f" {interventions}"
+    return {
+        "priority": 1,
+        "kind": "stressed_dwarf",
+        "text": text,
+        "unit_id": _citizen_id(citizen),
+        "pos": pos,
+        "at_baseline": False,
+        "tick": None,
+    }

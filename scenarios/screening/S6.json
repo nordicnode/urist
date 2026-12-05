@@ -1,0 +1,27 @@
+{
+  "scenario": "S6",
+  "region": 11,
+  "preset": "SMALL REGION 250Y",
+  "bar": 5,
+  "tried": [
+    {
+      "seed": 610273,
+      "matches": 2,
+      "reused": true
+    },
+    {
+      "seed": 610274,
+      "matches": 81,
+      "reused": false
+    }
+  ],
+  "accepted_seed": 610274,
+  "harness_commit": "d2bdba068b34c8a043afc2c76ef6df49488fb782",
+  "screened_at": "2026-12-05T03:34:30.577146+00:00",
+  "notes": [
+    "Registry seed 610273 screens 2 matches at TRUE 250y (gamelog: SMALL REGION 250Y located, END_YEAR:250) - dead vs the S2/S3 28-70 acceptance bar.",
+    "610274 screens 81 matches at TRUE 250y (fresh gen, gamelog line 3569) - accepted; above the 28-70 bar.",
+    "DISCARDED fallback attempts (not counts): before the preset fix, 610273 and 610274 both ran DF's MEDIUM ISLAND fallback (1050y; gamelog 'parameter set SMALL REGION 250Y not found -- using default') and both timed out at 3600s without finishing gen. No count was recorded from either.",
+    "Setup fixes in this worktree's disposable gen copy only: SMALL REGION 250Y block appended to scratch/scenario-gen-df/data/init/world_gen.txt (byte-identical to the S5-proven block, incl. [WORLD_GEN] opener); 23 stale gen2-region7-* fort saves moved aside to scratch/stale-fort-saves (reversible); screens moved from RPC port 5005 to 5006 after the screen-preset-durable-home track's DF was found holding 5005 (split-brain nav failures on the first three true-250y attempts)."
+  ]
+}

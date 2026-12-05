@@ -255,7 +255,10 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # four param descriptions (live 37092, omitted []). If the
         # catalog grows past the cap this fails and the cap
         # choice must be re-measured, not silently kept.
-        self.assertLess(len(text), 43200)
+        # horizontal-surface-dig-vanishing re-measured 2026-12-05
+        # at 43212 (tree-trunk warning added, its prose tightened;
+        # live 37257, omitted []); the cap moved 43200 -> 43300.
+        self.assertLess(len(text), 43300)
         self.assertGreater(len(text), 20000)
 
 

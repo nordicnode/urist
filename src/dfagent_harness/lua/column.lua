@@ -4,7 +4,11 @@
 -- Walks the full column from the top z down to 0, classifies each
 -- tile, and aggregates consecutive same-class tiles into strata.
 -- Classes: soil, stone, mineral, aquifer (solid + water_table bit),
--- water, magma, floor, passage (ramp/stair), air, plant. Each run
+-- water, magma, floor, passage (ramp/stair), air, plant, tree. A
+-- tree trunk (tiletype TreeTrunk*, material TREE) has WALL shape,
+-- so without the tree class it reads as "stone" — and a dig
+-- designation on it vanishes into a FellTree job instead of a Dig
+-- job (horizontal-surface-dig-vanishing, 2026-12-05). Each run
 -- also carries ``unrevealed``: true when no dwarf has seen the
 -- tiles in it. Hazards and geology are read even on unrevealed
 -- tiles (the column is a planning probe, like the survey) — the
@@ -60,6 +64,9 @@ local ok, err = pcall(function()
       if d.water_table then return 'aquifer', 0, hidden end
       if info.mat == 'MINERAL' then return 'mineral', 0, hidden end
       if info.mat == 'SOIL' then return 'soil', 0, hidden end
+      -- A tree trunk is solid WALL shape with TREE material: it
+      -- is a tree, not stone (see the header note).
+      if info.mat == 'TREE' then return 'tree', 0, hidden end
       return 'stone', 0, hidden
     end
     if info.shape == 'FLOOR' or info.shape == 'PEBBLES'

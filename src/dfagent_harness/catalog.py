@@ -46,6 +46,9 @@ NOTES: dict[str, dict[str, Any]] = {
             "stand on it, so the game never turns it into a job. "
             "Use dig_to_completion (it checks) or "
             "digging.derive_dig_site for a valid site.",
+            "Surface 'stone outcrops' may be tree trunks: a dig "
+            "on one vanishes and the game queues a chop job, never "
+            "a Dig job. Chop it, or dig stone underground.",
         ],
         "example": {"box": [97, 97, 175, 97, 97, 175],
                     "mode": "down-stair"},

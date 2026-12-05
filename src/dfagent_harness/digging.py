@@ -450,6 +450,15 @@ def check_dig_site(client: DFHackClient, x: int, y: int, z: int,
     cancels the dig there ("Inappropriate dig square"). None
     means the check has no building data and does not refuse on
     that ground (the claim watch is then the backstop).
+
+    Tree trunk (2026-12-05, horizontal-surface-dig-vanishing):
+    a tile whose class is "tree" (a TreeTrunk* tiletype, WALL
+    shape, TREE material) is refused for every mode — the game
+    never turns a dig designation there into a Dig job (it drops
+    the designation and queues a FellTree chop job instead), so
+    the gate refuses it naming the tree. The §7.2 / §7.3 checks
+    below are untouched: a non-tree tile reaches them exactly
+    as before.
     """
     try:
         col = column_mod.read_column(client, x, y)
@@ -491,6 +500,25 @@ def check_dig_site(client: DFHackClient, x: int, y: int, z: int,
             ent = None
     hazards: list[str] = []
     detail: dict[str, Any] = {"tile_class": _class_at(col, z)}
+    # Tree trunk, not stone (horizontal-surface-dig-vanishing,
+    # 2026-12-05, live on Udibendok): a tree trunk reads as WALL
+    # shape, so the column used to call it "stone" and the gate
+    # passed a dig on it — and the game dropped the designation
+    # within a tick of unpausing, queuing a FellTree chop job at
+    # the tile instead (no Dig job, no cancel announcement; 7
+    # instances, while the underground horizontal dig at
+    # (8,87,49) carved normally). Refuse at the gate, naming the
+    # tree, before the hazards / §7.2 sections — a non-tree tile
+    # reaches them exactly as before.
+    if detail["tile_class"] == "tree":
+        reason = (f"tile (x{x}, y{y}, z{z}) is a tree trunk, not "
+                  "stone — a dig designation on it never becomes "
+                  "a Dig job (the game drops it and queues a "
+                  "FellTree chop job instead); chop it for wood "
+                  "with designate_chop, or dig stone underground")
+        return {"ok": False, "reachable": False,
+                "hazards": [reason],
+                "reason": reason, "detail": detail}
     # -- hazards: what the dig hits ----------------------------------
     if mode in ("down-stair", "channel", "up-down-stair"):
         # Digging down: the levels below the tile. A channel removes

@@ -1,0 +1,54 @@
+{
+  "scenario": "S6",
+  "region": 11,
+  "preset": "SMALL REGION 250Y",
+  "bar": 5,
+  "tried": [
+    {
+      "seed": 610273,
+      "matches": 2,
+      "reused": true
+    },
+    {
+      "seed": 610274,
+      "matches": 81,
+      "reused": false
+    },
+    {
+      "seed": 610275,
+      "matches": 0,
+      "reused": false
+    },
+    {
+      "seed": 610276,
+      "matches": 11,
+      "reused": false
+    },
+    {
+      "seed": 610277,
+      "matches": 9,
+      "reused": false
+    },
+    {
+      "seed": 610278,
+      "matches": 11,
+      "reused": false
+    },
+    {
+      "seed": 610279,
+      "matches": 33,
+      "reused": false
+    }
+  ],
+  "accepted_seed": 610279,
+  "harness_commit": "4dbceaa99c5eaf6447952003e2014b21a47de6ce",
+  "screened_at": "2026-12-05T04:20:17.193273+00:00",
+  "notes": [
+    "Registry seed 610273 screens 2 matches at TRUE 250y - dead vs the S2/S3 28-70 acceptance bar.",
+    "610274 screens 81 matches at TRUE 250y but is REJECTED: full-history gens are nondeterministic on this seed - three fresh gens from seed 610274 / SMALL REGION on the same machine gave year 100 (embark ok at (4,34), 81 matches, record S6-gen1.json) vs year 250 (embark failed, all 3 matches rejected) vs year 250 (embark failed identically), with three different world.dat md5s (984b68f4 / b7575788 / df31e46c). Logs s6-gen1.log, s6-gen2a-failed.log, s6-gen2b-failed.log (worktree, uncommitted).",
+    "610275 screens 0, 610276 screens 11, 610277 screens 9, 610278 screens 11 - all below the 28-70 bar, not accepted (the script's bar-5 auto-accept was overruled by the 28-70 precedent each time).",
+    "610279 screens 33 matches at TRUE 250y (fresh gen, gamelog SMALL REGION 250Y) - accepted; inside the 28-70 band (S3 accepted 28).",
+    "DISCARDED fallback attempts (not counts): before the preset fix, 610273 and 610274 both ran DF's MEDIUM ISLAND fallback (1050y; gamelog 'parameter set SMALL REGION 250Y not found -- using default') and both timed out at 3600s without finishing gen.",
+    "Setup fixes in this worktree's disposable gen copy only: SMALL REGION 250Y block appended to scratch/scenario-gen-df/data/init/world_gen.txt (byte-identical to the S5-proven block, incl. [WORLD_GEN] opener); 23 stale gen2-region7-* fort saves moved aside to scratch/stale-fort-saves (reversible); screens moved from RPC port 5005 to 5006 after the screen-preset-durable-home track's DF was found holding 5005 (split-brain nav failures on the first three true-250y attempts)."
+  ]
+}

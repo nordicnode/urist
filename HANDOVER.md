@@ -70,7 +70,7 @@ and 2 closed, scenarios S2–S6 verified.
 | M1 day passed | OPEN — M1 merged 7f61a7e; live proof pending a re-mark (detector verified live on the real S2 journal; if the model never re-marks, record the negative honestly) |
 | Year-tier proven | OPEN — queued (scope carefully; long serial run) |
 | GLM Tier 1 and 2 closed | OPEN — brief written, queued |
-| Scenarios S2–S6 verified | PARTIAL — S0–S3 verified; S5 verified + merged (seed 510277, 55 matches); S4 gen2 running (gen1: 30 matches at true 250y, seed 410031, region 9); S6 gen running (610279 accepted at 33) |
+| Scenarios S2–S6 verified | PARTIAL — S0–S3 verified; S5 verified + merged (seed 510277, 55 matches); **S6 verified + merged (seed 610279, 37 matches)**; S4 gen2 running (gen1: 30 matches at true 250y, seed 410031, region 9) |
 
 ## Implemented — merged items (curated, Dec 4–5 era)
 
@@ -91,6 +91,7 @@ Dec 3–5 in detail.
 | `396e4fb` | Thirst-death-diagnosis: suggestion routes to the slab step, gather when cooking is impossible | Deployed; live proof decision 1495 (llm queue_job, ok=1). Mechanism scratch-proved: thirst deaths = insanity, sane dwarves vermin-subsist |
 | `ce61569` | Screen-preset-durable-home: SMALL REGION 250Y preset gets a durable home in screen_seeds.py | Deployed; 250y preset piece (1) closed |
 | `5bdb0ed` | Scenario-S5-verify: S5 harsh-biome verified | Deployed; S5 verified (seed 510277, 55 matches, two live gens agree) |
+| `4c5e49e` | Scenario-S6-verify: S6 held-out verified | **S6 verified** (seed 610279, 37 matches, gen1 + gen2 agree on every compared field); held out of the published set, verification runs only — live proof N/A |
 | `813d2d8` | Docs-integrations-cleanup-2: move 8 INTEGRATION docs to docs/integrations/, repoint references | Deployed; docs only — N/A |
 | `d2bdba0` | Full-industry-chain: forge a weapon end to end via named MakeWeapon manager order | Scratch-proved (gold short sword end to end). S2 smelt/forged-item proof owed — S2 has no smelter, fuel, or ore |
 | `9011e3c` | Cook-task-office: cook task ensures the manager office, fails fast without one | Deployed; cook-path evidence landed (decision 1455 PrepareMeal) |
@@ -137,7 +138,7 @@ coordinator merges; scratch verification only, never the live fort.
 | Track (agent) | Branch / worktree | What it builds |
 |---|---|---|
 | scenario-s4-verify (9ab0136a) | `track/scenario-s4-verify` / `/home/mikey/urist-worktrees/scenario-s4-verify` | S4 verification. Gen1 done (30 matches at true 250y, seed 410031, region 9); gen2 launched 05:46:59 UTC with `--compare`, DF 829426. Owes full-history verification + handoff |
-| scenario-s6-verify (1e42bcc4) | `track/scenario-s6-verify` / his machine | S6 verification. Gen DF 803488 (`-gen 11 610279`); branch pushed 3570c69; gen2 staging |
+| scenario-s6-verify (1e42bcc4) | — | **DONE, merged with this change.** S6 verified (seed 610279, 37 matches, gen1 + gen2 agree on every compared field). Kept in this table until the next merge refreshes it; see Implemented |
 | farming-follow-through (49568362) | `track/farming-follow-through` / VM `~/workspace/df-agent-harness-worktrees/farming-follow-through` | VERIFY-PARTIAL. Plan → suggestion → farm task → PlantSeeds PROVEN; "crop growing in the ground" NOT proven (seeds delivered, never consumed, no plant object). Next: working-reference comparison vs the region5 fort, fix at root + re-prove, or a precise finding with the guard owed |
 | ladder-futile-proposals (643df904) | `track/ladder-futile-proposals` / `/home/mikey/urist-worktrees/ladder-futile-proposals` | Counting fix: only actions that actually changed state reset the ignored-need count (a failed brew must not reset it) |
 | display-default (0e442f4c) | `track/display-default` / `/home/mikey/urist-worktrees/display-default` | Safety: scratch UI actions must never default to the live display :99; daemon resolves its display from its own config, fails loud if unconfigured. Slot guard: code first, DF only when a slot frees |

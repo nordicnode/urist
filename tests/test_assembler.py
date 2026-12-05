@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dfagent_harness import assembler  # noqa: E402
 from dfagent_harness.assembler import (TokenAccountant, _attention_items,  # noqa: E402
-                                       _buildings,
+                                       _buildings, _gather,
                                        _opportunities_compact,
                                        _stocks, assemble,
                                        sample_daily, sample_daily_days,
@@ -1433,6 +1433,103 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
         snap = assemble(_state(), store=None, detector=_Detector())
         self.assertEqual(snap["date"], "125-06-02")
         self.assertNotIn("Population", snap["date"])
+
+
+class TestGatherSection(unittest.TestCase):
+    """Audit finding #8: the snapshot names the daemon's cached
+    derived gather box every tick it exists."""
+
+    BOX = [134, 42, 50, 144, 52, 50]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "world.db")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_gather_line_names_box_and_count(self):
+        text, short = _gather(self.BOX, 1029)
+        self.assertEqual(
+            text, "Gather: gather plants at "
+            "[134, 42, 50, 144, 52, 50] (designate_gather) — "
+            "1029 unmarked brewable shrubs there.")
+        self.assertNotIn("Gather:", short)
+        self.assertIn("[134, 42, 50, 144, 52, 50]", short)
+
+    def test_gather_line_names_box_without_count_when_unknown(self):
+        # Partial probe: the box is derived but the field count
+        # is unknown — the box is still named, never a guessed
+        # count.
+        for count in (None, True, "1029"):
+            text, _short = _gather(self.BOX, count)
+            self.assertIn("[134, 42, 50, 144, 52, 50]", text)
+            self.assertNotIn("1029", text)
+            self.assertIn("field count unknown", text)
+
+    def test_gather_line_zero_count_is_unknown_with_a_box(self):
+        # Zero with a box is the partial-probe edge (the rich
+        # level's probe failed, so its shrubs never entered the
+        # count): the box is named, the count is not claimed.
+        text, _short = _gather(self.BOX, 0)
+        self.assertIn("[134, 42, 50, 144, 52, 50]", text)
+        self.assertIn("field count unknown", text)
+
+    def test_gather_line_no_box_renders_nothing(self):
+        for box in (None, [], [1, 2, 3], "134, 42, 50",
+                    [134, 42, 50, 144, 52, True]):
+            self.assertEqual(_gather(box, 1029), ("", ""))
+
+    def test_assemble_names_box_without_stacks_key(self):
+        # The residual hole: an old collect without the
+        # brewable_stacks key silences the Stocks head's box
+        # clause entirely, while the planner still gathers
+        # from the derived box. The Gather section names it.
+        snap = assemble(_state(), store=self.store,
+                        detector=_Detector(),
+                        gather_box=self.BOX,
+                        gather_brewable_unmarked=1029)
+        self.assertIn("gather", snap["sections"])
+        self.assertIn("[134, 42, 50, 144, 52, 50]",
+                      snap["sections"]["gather"])
+        self.assertIn("[134, 42, 50, 144, 52, 50]", snap["text"])
+        self.assertNotIn("gather box", snap["sections"]["stocks"])
+
+    def test_assemble_names_box_when_count_unknown(self):
+        # Partial probe: count None, box derived. The Stocks
+        # head omits the clause; the Gather section still
+        # names the box.
+        snap = assemble(_state(), store=self.store,
+                        detector=_Detector(),
+                        gather_box=self.BOX,
+                        gather_brewable_unmarked=None)
+        self.assertIn("[134, 42, 50, 144, 52, 50]",
+                      snap["sections"]["gather"])
+        self.assertIn("field count unknown",
+                      snap["sections"]["gather"])
+
+    def test_assemble_no_box_no_gather_section(self):
+        snap = assemble(_state(), store=self.store,
+                        detector=_Detector(),
+                        gather_box=None,
+                        gather_brewable_unmarked=1029)
+        self.assertNotIn("gather", snap["sections"])
+        self.assertNotIn("Gather:", snap["text"])
+
+    def test_assemble_gather_survives_diffing(self):
+        # The box is named on the second tick too: the section
+        # is unchanged, so it renders as its one-liner — and
+        # the one-liner carries the box (the short form).
+        kwargs = dict(detector=_Detector(), gather_box=self.BOX,
+                      gather_brewable_unmarked=1029)
+        first = assemble(_state(), store=self.store, **kwargs)
+        self.assertIn("[134, 42, 50, 144, 52, 50]",
+                      first["sections"]["gather"])
+        second = assemble(_state(), store=self.store, **kwargs)
+        self.assertIn("gather: unchanged (gather plants at "
+                      "[134, 42, 50, 144, 52, 50]",
+                      second["text"])
 
 
 class TestBuildingMap(unittest.TestCase):

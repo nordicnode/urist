@@ -711,8 +711,8 @@ NOTES: dict[str, dict[str, Any]] = {
                     "z-level. Use a VERIFIED site from the "
                     "snapshot; never guess.",
             "assign_all_citizens": "Assign every citizen at once.",
-            "citizen_ids": "Unit ids to assign; or "
-                           "assign_all_citizens, not both.",
+            "citizen_ids": "Unit ids to assign, one unit_<n> "
+                           "each; or assign_all_citizens, not both.",
             "limit_workshops": "Workshops inside use inside "
                                "materials only.",
         },
@@ -723,7 +723,8 @@ NOTES: dict[str, dict[str, Any]] = {
             "alert.",
         ],
         "example": {"burrow_name": "Shelter",
-                    "rect": [90, 88, 175, 100, 98, 175]},
+                    "rect": [90, 88, 175, 100, 98, 175],
+                    "citizen_ids": ["unit_15196"]},
     },
     "set_civilian_alert": {
         "params": {

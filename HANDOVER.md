@@ -23,7 +23,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-05 ~10:20 UTC)
+## Current state (2026-12-05 ~11:15 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -31,23 +31,26 @@ numbers); this file is the internal record and may carry them.
   Xvfb :99, DF `/home/mikey/urist/third_party/df_47_05`, repo
   `/home/mikey/urist`, state dir
   `/home/mikey/.config/df-agent-harness-scratch-s2`.
-- **Daemon:** healthy, pid 1170865, NRestarts=0. Decider
+- **Daemon:** healthy, pid 1210069, NRestarts=0. Decider
   deepseek-v4-flash (GLM tried and reverted 2026-12-03 — too slow:
   median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
   writer. Thinking ON on decision calls; max_tokens cap 8192,
   budget 90/75/15.
-- **Live numbers** (tick 289270, ~10:42 UTC): drink **394**
-  (was 381), food **126 total (edible raw 66)** (was 192 — FALLING
-  FAST, 290 -> 192 -> 126 across the last three reads; SURVIVAL
-  says 5.6 days left; the model sees it — decision 1683 proposes
-  cooking — but the farm does not grow plants, so this is the
-  known farm failure biting; escalating watch), wood 261, stone 0,
-  brewable plants 16 stacks (45 plants), 3 brews already queued or
-  in progress, 946 ungathered shrubs. Latest decision 1686, rule
-  ok=1. daemon_error 46 total, all pre-move, none since the move
-  to his machine. Population 20 citizens, 0 hostiles.
-  diary_error 281 (validation rejections of AI diary entries;
-  validator doing its job, diary still writes).
+- **Live numbers** (tick 305669, ~11:15 UTC): drink **425**
+  (was 394), food **141 total (edible raw 50)** (was 126 — the
+  fall has paused, 126 -> 141, but food is still low; SURVIVAL
+  said 5.6 days left at food 126; the farm does not grow plants,
+  so this is the known farm failure biting; food-fall watch stays
+  open), wood 254, stone 0, brewable plants 25 stacks (69 plants),
+  2 more brews possible (fort-wide), 682 ungathered shrubs in
+  the gather box. Latest decisions 1700–1703 on the new code
+  (1702 llm ok=1: brew cancelled 'Needs unrotten', plants rotten;
+  1700 llm ok=1 cites 934 unmarked brewable shrubs). daemon_error
+  46 total, all pre-move, none since the move to his machine.
+  Population 21 citizens (was 20 — +1, a migrant or birth, not
+  a death), 0 hostiles. diary_error 281 (validation rejections
+  of AI diary entries; validator doing its job, diary still
+  writes).
 - **Catalog:** full 43,200 / live 37,500 pins. Headroom was 141
   compact at the audit #9 gate (43,059/43,200, omitted []) — TIGHT;
   re-measure on the rebased tree at every gate.

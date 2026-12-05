@@ -256,7 +256,8 @@ def screen_one(df_dir: Path, region: int, seed: int,
     ensure_preset_250y(df_dir)
     gen = embark.generate_world(df_dir, region, seed,
                                 preset=PRESET_250Y, timeout=timeout,
-                                reuse_world=reuse_world)
+                                reuse_world=reuse_world,
+                                display=display)
     print(f"screen_seeds: world generated: {gen}", flush=True)
     gs._set_rpc_port(df_dir, port)
     env = dict(os.environ)

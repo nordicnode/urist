@@ -31,8 +31,8 @@ _SPEC.loader.exec_module(dfh)
 
 
 def _args(**kwargs):
-    base = {"port": None, "df_port": None, "state_dir": None,
-            "no_auth": False, "allow_raw": False}
+    base = {"port": None, "df_port": None, "display": None,
+            "state_dir": None, "no_auth": False, "allow_raw": False}
     base.update(kwargs)
     return argparse.Namespace(**base)
 
@@ -164,6 +164,11 @@ class TestFlagSplit(unittest.TestCase):
         self.assertFalse(config.no_auth)
         self.assertFalse(config.allow_raw_actions)
 
+    def test_display_flag_persists(self):
+        config = dfh.DaemonConfig()
+        dfh._apply_persisted_flags(_args(display=":97"), config)
+        self.assertEqual(config.display, ":97")
+
     def test_runtime_flags_apply_in_memory_only(self):
         config = dfh.DaemonConfig()
         dfh._apply_runtime_flags(_args(no_auth=True, allow_raw=True),
@@ -241,6 +246,35 @@ class TestCmdStartOrdering(unittest.TestCase):
             self.assertFalse(saved["allow_raw_actions"])
             self.assertIn("--no-auth", spawned["cmd"])
             self.assertIn("--allow-raw", spawned["cmd"])
+
+
+    def test_start_forwards_display_to_child(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            spawned = {}
+
+            class _Proc:
+                pid = 1234
+
+            def _popen(cmd, **kwargs):
+                spawned["cmd"] = cmd
+                return _Proc()
+
+            with mock.patch.object(dfh, "_state_dir",
+                                   return_value=state_dir), \
+                 mock.patch.object(dfh.subprocess, "Popen",
+                                   side_effect=_popen), \
+                 mock.patch.object(dfh, "_wait_healthy",
+                                   return_value=True), \
+                 mock.patch.object(dfh, "load_or_create_token",
+                                   return_value="tok"):
+                rc = dfh._cmd_start(_args(display=":97"))
+            self.assertEqual(rc, 0)
+            saved = json.loads(
+                (state_dir / "config.json").read_text())
+            self.assertEqual(saved["display"], ":97")
+            self.assertIn("--display", spawned["cmd"])
+            self.assertIn(":97", spawned["cmd"])
 
 
 class TestCmdDaemonOrdering(unittest.TestCase):

@@ -457,9 +457,13 @@ def read_fileresult_file(df_dir: Path) -> Optional[int]:
 
 
 def run_fileresult(client: DFHackClient, df_dir: Path,
-                   wid: Optional[str] = None, display: str = ":98",
+                   wid: Optional[str] = None, *, display: str,
                    timeout: float = FILERESULT_TIMEOUT) -> int:
     """Screen the world with ``embark-assistant fileresult``.
+
+    ``display`` is required (no default): the display is a property
+    of the caller's DF, and a guessed display could key another
+    fort's game — see ui.dismiss_dialog.
 
     Returns the match count from the fileresult FILE (never the
     overlay display — the two can disagree; the file is the truth).
@@ -1002,7 +1006,8 @@ def world_gen_preset_defined(df_dir: Path, preset: str) -> bool:
 def generate_world(df_dir: Path, region_num: int, seed: int,
                    preset: str = "SMALL REGION",
                    timeout: float = 1800.0,
-                   reuse_world: bool = False) -> dict[str, Any]:
+                   reuse_world: bool = False,
+                   display: Optional[str] = None) -> dict[str, Any]:
     """Generate a world with ``./dfhack -gen <n> <seed> "<preset>"``.
 
     A partial ``data/save/region<N>`` left by an aborted -gen makes
@@ -1039,6 +1044,11 @@ def generate_world(df_dir: Path, region_num: int, seed: int,
     set (found live 2026-12-05: SMALL REGION 250Y screens
     generated MEDIUM ISLAND 1050y worlds). The check is skipped
     on the reuse path, where no generation happens.
+
+    ``display`` is the Xvfb display the gen runs on (the caller's
+    DF's display — the gen display :97, never the live :99). It
+    falls back to the DISPLAY environment variable; with neither
+    it fails loud (EmbarkError) instead of defaulting to :99.
     """
     df_dir = Path(df_dir)
     world_dat = df_dir / "data" / "save" / f"region{region_num}" / "world.dat"
@@ -1060,8 +1070,16 @@ def generate_world(df_dir: Path, region_num: int, seed: int,
         # A partial region dir aborts -gen; remove it first.
         import shutil
         shutil.rmtree(partial)
+    # The display is the caller's DF's Xvfb display — never a
+    # hardcoded fallback: a gen that guessed :99 would open the
+    # game on the live fort's display.
+    display = display or os.environ.get("DISPLAY")
+    if not display:
+        raise EmbarkError(
+            "generate_world: no display: pass display= or set "
+            "DISPLAY in the environment; refusing to default to :99")
     env = dict(os.environ)
-    env["DISPLAY"] = env.get("DISPLAY", ":99")
+    env["DISPLAY"] = display
     # Same as the generate_scenario.py launch env: SDL2 prefers
     # Wayland when WAYLAND_DISPLAY is set and ignores DISPLAY, so
     # force X11 unless the caller set a driver explicitly.

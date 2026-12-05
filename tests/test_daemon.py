@@ -66,6 +66,33 @@ class ConfigTests(unittest.TestCase):
         cfg = DaemonConfig.from_dict({"http_port": 1234, "nope": 1})
         self.assertEqual(cfg.http_port, 1234)
 
+    def test_display_has_no_default(self):
+        # A config that never mentions display must not resolve
+        # to :99: the display is a property of the daemon
+        # instance, and a scratch daemon guessing :99 would key
+        # the live fort's game.
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = load_config(Path(tmp))
+            self.assertIsNone(cfg.display)
+            self.assertIsNone(DaemonConfig().display)
+
+    def test_display_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            cfg = load_config(state_dir)
+            cfg.display = ":97"
+            save_config(state_dir, cfg)
+            self.assertEqual(load_config(state_dir).display, ":97")
+
+    def test_start_without_display_raises(self):
+        # Fails loud before touching the journal, the DF, or the
+        # planner loop.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = Daemon(config=DaemonConfig(),
+                            state_dir=Path(tmp))
+            with self.assertRaisesRegex(ValueError, "no display"):
+                daemon.start()
+
     def test_loop_paused_round_trip(self):
         # The loop state must survive a config save/load cycle, so a
         # daemon restart starts with the same loop state it stopped

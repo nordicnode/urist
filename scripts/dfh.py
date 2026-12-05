@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """dfh — the DF Agent Harness daemon CLI (phase 4).
 
-    dfh start [--port N] [--df-port N] [--state-dir DIR] [--no-auth] [--allow-raw]
+    dfh start [--port N] [--df-port N] [--display D] [--state-dir DIR] [--no-auth] [--allow-raw]
     dfh stop [--state-dir DIR]
     dfh status [--state-dir DIR]
-    dfh daemon [--port N] [--df-port N] [--state-dir DIR] [--no-auth] [--allow-raw]
+    dfh daemon [--port N] [--df-port N] [--display D] [--state-dir DIR] [--no-auth] [--allow-raw]
         (foreground; for debugging, tmux, or systemd --user)
 
 ``dfh start`` launches the daemon in the background (logs to
@@ -187,6 +187,8 @@ def _apply_persisted_flags(args: argparse.Namespace,
         config.http_port = args.port
     if args.df_port is not None:
         config.df_port = args.df_port
+    if args.display is not None:
+        config.display = args.display
     return config
 
 
@@ -227,6 +229,8 @@ def _cmd_start(args: argparse.Namespace) -> int:
            "--port", str(config.http_port),
            "--df-port", str(config.df_port),
            "--state-dir", str(state_dir)]
+    if config.display is not None:
+        cmd += ["--display", config.display]
     if config.no_auth:
         cmd.append("--no-auth")
     if config.allow_raw_actions:
@@ -393,6 +397,11 @@ def main(argv: list[str] | None = None) -> int:
                        help="agent HTTP port (default 8765)")
         p.add_argument("--df-port", type=int, default=None,
                        help="DFHack RPC port (default 5000)")
+        p.add_argument("--display", type=str, default=None,
+                       help="Xvfb display for UI actions (live :99, "
+                            "scratch :98/:97) — persisted to "
+                            "config.json; a daemon started without one "
+                            "fails at startup instead of guessing")
         _add_state_dir(p)
         p.add_argument("--no-auth", action="store_true",
                        help="disable the bearer token (localhost "

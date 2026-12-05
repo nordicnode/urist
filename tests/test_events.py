@@ -2458,6 +2458,82 @@ class TestPollerFortChange(unittest.TestCase):
             tmp.cleanup()
 
 
+class TestPollerFreshness(unittest.TestCase):
+    """GLM Tier 2: /v1/status must surface how old the poller's
+    state is, per section — a caller cannot tell a fresh null
+    from a 60s-stale missing stocks section otherwise."""
+
+    class _FakeDrainer:
+        def __init__(self):
+            self.offset = 0
+
+        def drain(self, resolve_unit=None):
+            return []
+
+    def _poller(self):
+        from unittest import mock
+        from dfagent_harness.events import EventBus, EventPoller
+        return EventPoller(client=mock.Mock(), bus=EventBus(),
+                           drainer=self._FakeDrainer())
+
+    def _poll(self, poller, state):
+        from unittest import mock
+        observe = mock.Mock()
+        observe.collect.return_value = state
+        with mock.patch("dfagent_harness.ui.get_focus",
+                        return_value={"ok": True,
+                                      "focus": "dwarfmode/Default"}), \
+                mock.patch("dfagent_harness.actions.get_paused",
+                           return_value=True):
+            return poller._poll_once_locked(observe=observe)
+
+    def _state(self):
+        s = copy.deepcopy(load_base())
+        s["status"]["paused"] = True
+        return s
+
+    def test_freshness_before_any_poll(self):
+        poller = self._poller()
+        fresh = poller.freshness()
+        self.assertIsNone(fresh["polled_at"])
+        self.assertIsNone(fresh["age_s"])
+        self.assertTrue(all(v is None
+                            for v in fresh["sections"].values()))
+        self.assertEqual(fresh["stocks"], "missing")
+
+    def test_poll_stamps_sections_and_slow_sections_age(self):
+        import time
+        poller = self._poller()
+        # First poll: _last_slow_at starts at 0, so the slow
+        # sections (stocks, mandates) are due and stamped too.
+        self._poll(poller, self._state())
+        fresh = poller.freshness()
+        self.assertIsNotNone(fresh["polled_at"])
+        self.assertLessEqual(fresh["age_s"], 2.0)
+        self.assertLessEqual(fresh["sections"]["status"], 2.0)
+        self.assertEqual(fresh["stocks"], "fresh")
+        # A fast-only poll does not refresh stocks: age it past
+        # one slow interval and confirm it reads stale while the
+        # fast sections stay fresh.
+        poller._section_collected_at["stocks"] = time.time() - 120.0
+        poller._last_slow_at = time.time()
+        self._poll(poller, self._state())
+        fresh = poller.freshness()
+        self.assertEqual(fresh["stocks"], "stale")
+        self.assertGreaterEqual(fresh["sections"]["stocks"], 120.0)
+        self.assertLessEqual(fresh["sections"]["status"], 2.0)
+
+    def test_stocks_fresh_at_one_slow_interval_stale_after(self):
+        import time
+        poller = self._poller()
+        poller._section_collected_at["stocks"] = (
+            time.time() - poller.slow_interval)
+        self.assertEqual(poller.freshness()["stocks"], "fresh")
+        poller._section_collected_at["stocks"] = (
+            time.time() - poller.slow_interval - 1.0)
+        self.assertEqual(poller.freshness()["stocks"], "stale")
+
+
 class TestEventBus(unittest.TestCase):
     def test_order_seq_and_subscribers(self):
         bus = ev.EventBus()

@@ -2597,6 +2597,15 @@ class EventPoller:
         self._fast_ticks = 0
         self._last_slow_at = 0.0
         self._last_error_at = 0.0
+        # GLM Tier 2 (status freshness): when each section was
+        # last collected (wall-clock epoch), and when the last
+        # successful collect ran. The fast sections refresh every
+        # poll; stocks/mandates only on the slow cadence, so a
+        # caller that only sees last_state cannot tell a fresh
+        # null from a 60s-stale missing section — freshness()
+        # makes the ages explicit.
+        self._section_collected_at: dict[str, float] = {}
+        self._last_poll_at: Optional[float] = None
         self.poll_count = 0
         self.last_poll_ms: Optional[float] = None
 
@@ -2604,6 +2613,36 @@ class EventPoller:
     def last_state(self) -> Optional[dict[str, Any]]:
         with self._last_state_lock:
             return self._last_state
+
+    def freshness(self) -> dict[str, Any]:
+        """How old the poller's last state is, per section.
+
+        ``sections`` maps each section to its age in seconds
+        (None: never collected — the section is absent from
+        last_state, not zero). ``stocks`` is the headline: the
+        slow section refreshes every ``slow_interval``, so an age
+        within one slow interval is fresh, older is stale, and
+        never-collected is missing. ``polled_at`` / ``age_s``
+        are the last successful collect (any section), or None
+        when the poller has never collected.
+        """
+        now = time.time()
+        ages: dict[str, Optional[float]] = {}
+        for sec in ("status", "units", "jobs", "reports", "justice",
+                    "stocks", "mandates"):
+            at = self._section_collected_at.get(sec)
+            ages[sec] = None if at is None else round(now - at, 1)
+        stocks_age = ages["stocks"]
+        if stocks_age is None:
+            stocks = "missing"
+        elif stocks_age <= self.slow_interval:
+            stocks = "fresh"
+        else:
+            stocks = "stale"
+        age = (None if self._last_poll_at is None
+               else round(now - self._last_poll_at, 1))
+        return {"polled_at": self._last_poll_at, "age_s": age,
+                "sections": ages, "stocks": stocks}
 
     def poll_once(self) -> list[dict[str, Any]]:
         """One poll cycle: drain the watcher log, collect the fast
@@ -2752,6 +2791,14 @@ class EventPoller:
                     pass
             self.last_poll_ms = round((time.time() - started) * 1000)
             self.poll_count += 1
+            # GLM Tier 2: stamp every section this collect
+            # actually read. A fast collect refreshes only the
+            # fast sections; stocks/mandates ride the slow one.
+            self._last_poll_at = now
+            for _sec in sections:
+                self._section_collected_at[_sec] = now
+            if slow_due:
+                self._section_collected_at["mandates"] = now
             with self._last_state_lock:
                 self._last_state = state
             # Fort-change reset: the collect's status carries the

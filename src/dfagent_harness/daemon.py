@@ -45,6 +45,7 @@ from dfhack_rpc import DFHackClient
 from . import farm_plan, observe
 from .actions import act, get_paused, set_paused, space_fallback_count
 from .blocked_sites import BlockedSites, PickedOutAreas
+from .cancel_names import _cancel_names_job, _display_name_from_code
 from .death_backfill import (RefutedDeath, journal_refuted_death,
                              journal_refuted_deaths,
                              record_missing_deaths,
@@ -1355,63 +1356,6 @@ def _pending_smelt_orders(state: dict[str, Any]) -> int:
         if isinstance(left, int) and not isinstance(left, bool):
             total += left
     return total
-
-
-_CANCEL_NAME_RE = re.compile(r"cancels\s+(.+?)\s*:", re.IGNORECASE)
-
-
-def _cancel_job_name(text: str) -> Optional[str]:
-    """The job name a cancellation report names, or None.
-
-    A cancellation reads "<Dwarf>, <Profession> cancels <JobName>:
-    <reason>" — the job name is the segment between "cancels " and
-    the next colon, lowercased for comparison. A report that does
-    not parse (no "cancels <name>:" shape) names no job.
-    """
-    m = _CANCEL_NAME_RE.search(text or "")
-    if m is None:
-        return None
-    name = m.group(1).strip().lower()
-    return name or None
-
-
-def _display_name_from_code(code: str) -> str:
-    """A job display name from its CamelCase type or UPPER code.
-
-    The game renders a job's name from its type/reaction code with
-    the first letter capped and the rest lower, words separated by
-    spaces ("MakeCharcoal" -> "make charcoal", "MAKE WOODEN BED"
-    -> "make wooden bed", "BREW_DRINK_FROM_PLANT" -> "brew drink
-    from plant") — verified live 2026-12-05: dfhack.job.getName
-    reads "Brew drink from plant" / "Make wooden bed", and the
-    cancel announcements print the same names. Lowercased here:
-    the comparison is case-insensitive.
-    """
-    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(code))
-    spaced = spaced.replace("_", " ")
-    spaced = re.sub(r"\s+", " ", spaced).strip()
-    return spaced.lower()
-
-
-def _cancel_names_job(text: str, job_names: set[str]) -> bool:
-    """Does this cancellation report name one of the task's jobs?
-
-    The job name is the "cancels <Name>:" segment (see
-    _cancel_job_name): it must EQUAL one of the task's display
-    names. Equality, not substring — "brew drink from plant" is a
-    substring of "brew drink from plant growth", and a growth
-    brew's cancellation is not this brew's failure. A report with
-    no parseable segment falls back to a substring match on the
-    whole text, so a malformed same-job cancel still fails the
-    task instead of reporting a cancelled job as success.
-    """
-    if not job_names:
-        return False
-    named = _cancel_job_name(text)
-    if named is not None:
-        return named in job_names
-    lowered = text.lower()
-    return any(nm in lowered for nm in job_names)
 
 
 def _task_cancel_names(spec: dict[str, Any]) -> set[str]:

@@ -64,6 +64,7 @@ from typing import Any, Callable, Optional
 
 from dfhack_rpc import DFHackClient
 
+from .cancel_names import _cancel_names_job, _job_cancel_names
 from .clock import absolute_tick_from_state
 from .watcher import WatcherContinuity
 
@@ -1691,7 +1692,7 @@ class DiffDetector:
     def _diff_jobs(self, prev, state, tick, year):
         events: list[dict[str, Any]] = []
         pj, cj = _jobs(prev), _jobs(state)
-        cancels = self._cancels_in(state)
+        cancels = self._new_cancels(state)
         # M7 accounting: appearances are queued (the window's
         # opening side); disappearances are outcomes. The sink is
         # optional — without it the detector behaves as before
@@ -1743,11 +1744,11 @@ class DiffDetector:
                 # Watcher-corroborated: the eventful JOB_COMPLETED
                 # already fired for this id (its job_completed
                 # event is the authoritative signal). This check
-                # runs BEFORE the cancels heuristic below:
-                # _cancels_in is batch-wide, so an unrelated
-                # cancel report in the same batch must not
-                # mislabel a corroborated completion as
-                # cancelled (2026-12-04 PrepareMeal windows:
+                # runs BEFORE the name-matched cancels check
+                # below: an unrelated cancel report in the same
+                # batch must not mislabel a corroborated
+                # completion as cancelled (2026-12-04 PrepareMeal
+                # windows:
                 # watcher completions 99/145 vs accounting
                 # completed +63/+100, ZERO "Prepare Meal"
                 # cancel reports).
@@ -1758,11 +1759,17 @@ class DiffDetector:
                     except Exception:  # noqa: BLE001
                         pass
                 continue
-            if cancels:
-                # A "cancels" report arrived in the same batch:
+            if cancels and any(
+                    _cancel_names_job(text, _job_cancel_names(j))
+                    for text in cancels):
+                # A cancellation in this batch NAMES this job:
                 # the disappearance was a cancellation (the
                 # job_cancelled event from _diff_reports carries
-                # the text). Same timing-only heuristic as before.
+                # the text). Name-matched, not timing-only — the
+                # old batch-wide heuristic counted every
+                # uncorroborated vanishing cancelled whenever ANY
+                # cancel arrived in the batch, so one dwarf's
+                # Drink cancel relabelled a whole brew window.
                 # Only uncorroborated vanishings reach here.
                 if record_outcome is not None:
                     try:
@@ -1816,18 +1823,38 @@ class DiffDetector:
                     dedup_key=f"job_completed:order:{oid}"))
         return events
 
-    def _cancels_in(self, state: dict[str, Any]) -> bool:
-        # Only cancels among reports NOT already seen count: the
-        # tail holds the last 20 reports, so a lingering 'X cancels
-        # Y' used to suppress every job_completed each poll until
-        # it scrolled out — and a cancel that scrolled out yielded
-        # a false completion (2026-11-27, external review H9).
+    def _new_cancels(self, state: dict[str, Any]) -> list[str]:
+        # The cancellation texts that arrived in this batch — the
+        # reports _diff_jobs may attribute to vanished jobs. Only
+        # cancels among reports NOT already seen count: the tail
+        # holds the last 20 reports, so a lingering 'X cancels Y'
+        # used to suppress every job_completed each poll until it
+        # scrolled out — and a cancel that scrolled out yielded a
+        # false completion (2026-11-27, external review H9).
         # _diff_reports runs after _diff_jobs, so _seen_reports
         # holds exactly the previous polls' reports: a cancel is
         # "new" here iff it arrived in this batch.
+        #
+        # The classifier is the same one _diff_reports uses, so
+        # the event feed and the accounting agree on what counts
+        # as a cancellation: the game's CANCEL_JOB type when the
+        # type is present — the text need not say "cancels" —
+        # and the substring when it is not (old collects,
+        # malformed rows). _diff_jobs then name-matches each
+        # text against the vanished job (see _job_cancel_names):
+        # timing alone never attributes a cancel to a job.
+        #
+        # No time comparison is made here, so the year-boundary
+        # wrap cannot bite: a report is ordered by its
+        # (year, time) pair only through _report_key, which keys
+        # on both, and a year-243 cancel with a high within-year
+        # time is simply a new report in a year-244 batch — it
+        # attributes only to the job it names, never by being
+        # "after" a boundary.
         reports = state.get("reports")
         if not isinstance(reports, dict):
-            return False
+            return []
+        found: list[str] = []
         for key in ("announcements", "reports"):
             entries = reports.get(key)
             if not isinstance(entries, list):
@@ -1842,10 +1869,10 @@ class DiffDetector:
                 # "cancels" — and the substring when it is not
                 # (old collects, malformed rows).
                 if _announcement_type(e) == "CANCEL_JOB":
-                    return True
-                if "cancels" in str(e.get("text") or "").lower():
-                    return True
-        return False
+                    found.append(str(e.get("text") or ""))
+                elif "cancels" in str(e.get("text") or "").lower():
+                    found.append(str(e.get("text") or ""))
+        return found
 
     # -- reports ----------------------------------------------------------
     def _diff_reports(self, prev, state, tick, year):

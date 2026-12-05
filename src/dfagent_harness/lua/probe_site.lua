@@ -130,6 +130,26 @@ local ok, err = pcall(function()
         elseif p.flags.is_shrub then
           kind = 'shrub'
         end
+        -- Sterile-shrub gather, 2026-12-05: a DEAD shrub
+        -- (tiletype ShrubDead, special=DEAD) can never be cleared
+        -- by gathering — the game never creates a GatherPlants job
+        -- for it (scratch-proved: 665/665 dead shrubs never
+        -- jobbed). Name it, so the site-fix hint can say "pick a
+        -- different site" instead of sending the model to gather
+        -- a shrub that will never yield (live: shrub 98,109,65
+        -- burned two 60s timeouts). Read by special, not shape.
+        -- An unallocated tile reads as not dead (fail open).
+        if kind == 'shrub' then
+          local b = dfhack.maps.getTileBlock(p.pos.x, p.pos.y,
+                                             p.pos.z)
+          if b ~= nil then
+            local tt = b.tiletype[p.pos.x % 16][p.pos.y % 16]
+            if df.tiletype.attrs[tt].special
+              == df.tiletype_special.DEAD then
+              kind = 'dead shrub'
+            end
+          end
+        end
         problems[#problems+1] = kind .. ' at ' .. p.pos.x .. ',' .. p.pos.y
       end
     end

@@ -3281,9 +3281,9 @@ class GatherBoxTests(unittest.TestCase):
                                     "x1": 192, "y1": 192}}]}
 
     def _shrub(self, x, y, z=175, marked=False, brewable=True,
-               species="BILBERRY"):
+               species="BILBERRY", dead=False):
         return {"pos": [x, y, z], "des": [x, y, z], "marked": marked,
-                "species": species, "brewable": brewable}
+                "species": species, "brewable": brewable, "dead": dead}
 
     def _state(self):
         # A miner at z170 must NOT drag the box down (LP-4): the
@@ -3476,6 +3476,58 @@ class GatherBoxTests(unittest.TestCase):
             self.assertIsNone(box)
             self._close(daemon)
 
+    # Sterile-shrub gather, 2026-12-05: a DEAD shrub (tiletype
+    # ShrubDead) can never yield a GatherPlants job, so it counts
+    # in no pool — a box anchored on dead shrubs would send the
+    # model to burn the job timeout. Scratch-proved on an S2
+    # backup: 665/665 dead shrubs never jobbed.
+    def test_dead_shrubs_excluded_richest_live_wins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            # Cluster A is richer but every shrub is dead; cluster
+            # B is poorer and live — B must win, not A.
+            shrubs = [self._shrub(100, 100, dead=True),
+                      self._shrub(101, 100, dead=True),
+                      self._shrub(100, 101, dead=True),
+                      self._shrub(101, 101, dead=True),
+                      self._shrub(102, 100, dead=True),
+                      self._shrub(100, 102, dead=True),
+                      self._shrub(50, 50), self._shrub(51, 50),
+                      self._shrub(50, 51)]
+            box, _ = self._box(daemon, shrubs)
+            # Cluster B wins; the (51, 50) anchor is nearest the
+            # fort centre among its tied anchors (same shape as
+            # the jobbed-exclusion test below).
+            self.assertEqual(box, (46, 45, 175, 56, 55, 175))
+            self._close(daemon)
+
+    def test_all_dead_brewables_returns_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            shrubs = [self._shrub(100, 100, dead=True),
+                      self._shrub(101, 100, dead=True)]
+            box, _ = self._box(daemon, shrubs)
+            self.assertIsNone(box)
+            self._close(daemon)
+
+    def test_dead_flag_absent_reads_as_live(self):
+        # Fail open: an entry with no `dead` flag (old probe) is
+        # live, so the derivation still gathers from it.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.server = mock.Mock()
+            daemon.server.spatial_cache.get.return_value = self._areas()
+            shrubs = [{"pos": [100, 100, 175], "des": [100, 100, 175],
+                       "marked": False, "species": "BILBERRY",
+                       "brewable": True}]
+            box, _ = self._box(daemon, shrubs)
+            self.assertEqual(box, (95, 95, 175, 105, 105, 175))
+            self._close(daemon)
+
     def test_malformed_job_entries_skipped(self):
         # Malformed-input rule: a bad job entry never excludes a
         # shrub and never crashes the derivation; a FellTree job
@@ -3649,9 +3701,9 @@ class GatherBoxDiagTests(unittest.TestCase):
                                     "x1": 192, "y1": 192}}]}
 
     def _shrub(self, x, y, z=175, marked=False, brewable=True,
-               species="BILBERRY"):
+               species="BILBERRY", dead=False):
         return {"pos": [x, y, z], "des": [x, y, z], "marked": marked,
-                "species": species, "brewable": brewable}
+                "species": species, "brewable": brewable, "dead": dead}
 
     def _state(self):
         return {"units": {"citizens": [

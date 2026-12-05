@@ -1867,6 +1867,33 @@ def _plants_action(client: DFHackClient, kind: str,
                     f"plant read-back failed: {before.get('error')}")
     if before["total"] == 0:
         raise _Fail("precondition", f"no {kind}s in area {list(box)}")
+    if mark and kind == "shrub":
+        # Sterile-shrub gather, 2026-12-05: a DEAD shrub (tiletype
+        # ShrubDead) can be designated but the game never creates a
+        # GatherPlants job for it — there is nothing to gather from
+        # a dead plant — so marking an all-dead box burns the whole
+        # job_timeout (live: shrub 98,109,65, two 60s timeouts) and
+        # leaves a stale mark behind (the live fort carries 104).
+        # Scratch-proved on an S2 backup: 665/665 dead shrubs never
+        # jobbed, 0/1387 fertile shrubs dead. Refuse BEFORE marking:
+        # a precondition, nothing written. A box with at least one
+        # live shrub proceeds (the live one spawns the job). The
+        # probe's `dead` flag is bool-or-absent; absent reads as
+        # live (fail open — an old probe never blocks a gather).
+        # Trees are not refused: no evidence a dead tree cannot be
+        # chopped.
+        dead = [q for q in before.get("plants") or []
+                if isinstance(q, dict) and q.get("dead") is True]
+        if dead and len(dead) == before["total"]:
+            species = sorted({q.get("species") for q in dead
+                              if isinstance(q.get("species"), str)})
+            names = ", ".join(species) if species else "unknown species"
+            raise _Fail(
+                "precondition",
+                f"all {len(dead)} shrub(s) in {list(box)} are dead "
+                f"({names}) — dead shrubs never yield a GatherPlants "
+                f"job; gather live shrubs instead (the snapshot's "
+                f"gather box) or pick a different site")
     # Jobs already at these tiles before the marking (e.g. a stale
     # FellTree job left by an earlier unmark — the game never removes
     # those) must not count as spawn evidence later: only a job with a
@@ -2026,6 +2053,24 @@ def _plants_action(client: DFHackClient, kind: str,
     seen = _wait_for_paused(client, _job_or_gone, job_timeout)
     took_ms = round((time.monotonic() - started) * 1000)
     if not seen:
+        # Name the dead shrubs in a timed-out gather: a mixed box
+        # (live + dead) reaches this branch when the live ones also
+        # yield nothing, and the model should know how much of the
+        # box was dead on arrival instead of re-marking it whole.
+        dead_clause = ""
+        if kind == "shrub":
+            dead_marked = [
+                q for q in after.get("plants") or []
+                if isinstance(q, dict) and q.get("marked") is True
+                and q.get("dead") is True]
+            if dead_marked:
+                species = sorted({q.get("species")
+                                  for q in dead_marked
+                                  if isinstance(q.get("species"), str)})
+                names = (", ".join(species)
+                         if species else "unknown species")
+                dead_clause = (f"; {len(dead_marked)} of them are dead "
+                               f"({names}) and can never yield a job")
         return ActionResult(
             ok=False, action="designate_chop" if kind == "tree"
             else "designate_gather",
@@ -2033,7 +2078,7 @@ def _plants_action(client: DFHackClient, kind: str,
             after={"total": after["total"], "marked": after["marked"]},
             reason=(f"designation set ({after['marked']} {kind}s marked) "
                     f"but no {job_type} job appeared at their tiles "
-                    f"within {job_timeout}s of unpausing"),
+                    f"within {job_timeout}s of unpausing{dead_clause}"),
             error_kind="timeout", took_ms=took_ms,
             detail={"box": list(box), "kind": kind, "mark": mark,
                     "changed": len(out.get("changed") or [])})
@@ -2368,6 +2413,10 @@ def _site_fix_hint(problems: list[str]) -> str:
     shrub_tiles = re.findall(r"shrub at (\d+,\d+)", lower)
     tree_tiles = re.findall(r"tree at (\d+,\d+)", lower)
     sapling_tiles = re.findall(r"sapling at (\d+,\d+)", lower)
+    # "dead shrub at" contains "shrub at", so the dead regex must
+    # be matched (and branched on) before the live-shrub branches
+    # below, or a dead shrub reads as a gatherable one.
+    dead_tiles = re.findall(r"dead shrub at (\d+,\d+)", lower)
 
     def _at(kind_tiles: list[str]) -> str:
         if kind_tiles:
@@ -2380,6 +2429,19 @@ def _site_fix_hint(problems: list[str]) -> str:
         return ("Fix: the blocking plant(s)" + _at(sapling_tiles) +
                 " include a sapling — saplings cannot be gathered "
                 "or chopped, so this site cannot be cleared. Pick a "
+                "different free 3x3 site on open ground.")
+    if dead_tiles or "dead shrub" in lower:
+        # Sterile-shrub gather, 2026-12-05: a dead shrub has
+        # nothing to gather — the game never creates a GatherPlants
+        # job for it (scratch-proved: 665/665 dead shrubs never
+        # jobbed) — so gathering cannot clear this site, whatever
+        # else blocks it alongside. The old kind-blind hint sent
+        # the model to gather shrub 98,109,65 twice, burning two
+        # 60s timeouts. Like a sapling, a dead shrub means: pick a
+        # different site.
+        return ("Fix: the blocking plant(s)" + _at(dead_tiles) +
+                " include a dead shrub — dead shrubs have nothing "
+                "to gather, so this site cannot be cleared. Pick a "
                 "different free 3x3 site on open ground.")
     if shrub_tiles and tree_tiles:
         return ("Fix: gather the blocking shrub(s) first "

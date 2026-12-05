@@ -174,9 +174,11 @@ class TestCheckJob(unittest.TestCase):
         self.assertEqual(short[0]["have"], 3)
 
     def test_in_flight_count_counts_claimed_brews_only(self):
-        # A claimed brew leaves the world job list — it lives on
-        # the citizen's current job (units.lua job_type +
-        # reaction). Bed-making and idle citizens must not count.
+        # A claimed brew lives on the citizen's current job
+        # (units.lua job_type + reaction) — and stays in the
+        # world job list until it starts, so this count alone
+        # cannot be added to the queued count (see held_count).
+        # Bed-making and idle citizens must not count.
         units = {"citizens": [
             {"id": 1, "job": {"job_type": 211,
                               "reaction": "BREW_DRINK_FROM_PLANT"}},
@@ -207,6 +209,97 @@ class TestCheckJob(unittest.TestCase):
         self.assertEqual(materials.brews_held(state), 2)
         self.assertEqual(materials.brews_held({}), 0)
         self.assertEqual(materials.brews_held(None), 0)
+
+    def test_brews_held_counts_claimed_brew_once(self):
+        # The double-count shape, live 2026-12-05: 7 brews queued
+        # and one of them claimed by a dwarf walking to the still
+        # — it is in BOTH lists (queued=7, in-flight=1) with 7
+        # real brews. The claimed brew's job id is the same on
+        # both sides, so it counts once: held=7, not 8.
+        jobs = [{"id": i, "job_type": 211,
+                 "reaction": "BREW_DRINK_FROM_PLANT"}
+                for i in range(1, 8)]
+        state = {
+            "jobs": {"list": jobs},
+            "units": {"citizens": [
+                {"id": 100, "job": {"id": 7, "job_type": 211,
+                                    "reaction":
+                                    "BREW_DRINK_FROM_PLANT"}}]},
+        }
+        self.assertEqual(
+            materials.queued_count(
+                state["jobs"], 211, "BREW_DRINK_FROM_PLANT"), 7)
+        self.assertEqual(
+            materials.in_flight_count(
+                state["units"], 211, "BREW_DRINK_FROM_PLANT"), 1)
+        self.assertEqual(materials.brews_held(state), 7)
+
+    def test_brews_held_counts_genuinely_queued_brew(self):
+        # The same shape with a genuinely queued eighth brew (a
+        # different job id, no citizen): it still counts — the
+        # fix must never under-count real brews.
+        jobs = [{"id": i, "job_type": 211,
+                 "reaction": "BREW_DRINK_FROM_PLANT"}
+                for i in range(1, 8)]
+        state = {
+            "jobs": {"list": jobs + [
+                {"id": 8, "job_type": 211,
+                 "reaction": "BREW_DRINK_FROM_PLANT"}]},
+            "units": {"citizens": [
+                {"id": 100, "job": {"id": 7, "job_type": 211,
+                                    "reaction":
+                                    "BREW_DRINK_FROM_PLANT"}}]},
+        }
+        self.assertEqual(materials.brews_held(state), 8)
+
+    def test_brews_held_counts_claimed_growth_brew_once(self):
+        # Same double-count shape for a fruit (GROWTH) brew.
+        state = {
+            "jobs": {"list": [
+                {"id": 9, "job_type": 211,
+                 "reaction": "BREW_DRINK_FROM_PLANT_GROWTH"}]},
+            "units": {"citizens": [
+                {"id": 100, "job": {"id": 9, "job_type": 211,
+                                    "reaction":
+                                    "BREW_DRINK_FROM_PLANT_GROWTH"}}]},
+        }
+        self.assertEqual(materials.brews_held(state), 1)
+
+    def test_brews_held_counts_worker_set_queued_brew(self):
+        # Why the worker field is NOT the discriminator: a queued
+        # brew with a worker set but no citizen carrying it yet
+        # (the citizen read has not landed, or the worker field
+        # is stale) is a real brew and must count. Excluding
+        # worker != None from the queued side would drop it to 0
+        # and reopen the duplicate-brew hole.
+        state = {
+            "jobs": {"list": [
+                {"id": 42, "job_type": 211, "worker": 100,
+                 "reaction": "BREW_DRINK_FROM_PLANT"}]},
+            "units": {"citizens": [{"id": 100, "job": None}]},
+        }
+        self.assertEqual(materials.brews_held(state), 1)
+
+    def test_held_count_dedupes_by_id_not_worker(self):
+        # held_count itself: the same id on both sides counts
+        # once whatever the worker field says; a job with no id
+        # (an old collect) cannot be deduped and counts on each
+        # side it appears on — never an under-count.
+        jobs = {"list": [
+            {"id": 5, "job_type": 115, "worker": 7},
+            {"job_type": 115}]}
+        units = {"citizens": [
+            {"id": 7, "job": {"id": 5, "job_type": 115,
+                             "worker": 7}},
+            {"id": 8, "job": {"job_type": 115}}]}
+        self.assertEqual(materials.held_count(jobs, units, 115), 3)
+        self.assertEqual(materials.held_count({}, None, 115), 0)
+        self.assertEqual(materials.held_count(None, {}, 115), 0)
+        # A bool is not a job id: it must not dedupe two entries.
+        jobs = {"list": [{"id": True, "job_type": 115}]}
+        units = {"citizens": [
+            {"id": 7, "job": {"id": True, "job_type": 115}}]}
+        self.assertEqual(materials.held_count(jobs, units, 115), 2)
 
     def test_brew_covered_when_stocked(self):
         self.assertEqual(

@@ -316,6 +316,22 @@ class DecideBrewShortGatherTests(unittest.TestCase):
         self.assertEqual(_brew_affordable(
             self._summary(18, 6, 0, 9, in_flight=6)), 0)
 
+    def test_affordable_counts_claimed_brew_once(self):
+        # The double-count shape through the planner: one real
+        # brew, queued (id 7) AND in flight (id 7) while walking
+        # to the still, against 2 stacks / 2 barrels. Before the
+        # fix the planner counted 2 held and said 0 affordable;
+        # after, it counts 1 held and 1 more brew is affordable.
+        s = self._summary(18, 2, 0, 2)
+        s["jobs"] = [{"id": 7, "job_type": 211,
+                      "reaction": "BREW_DRINK_FROM_PLANT"}]
+        s["citizen_list"] = [{"job": {"id": 7,
+                                      "type": "CustomReaction",
+                                      "job_type": 211,
+                                      "reaction":
+                                      "BREW_DRINK_FROM_PLANT"}}]
+        self.assertEqual(_brew_affordable(s), 1)
+
     def test_affordable_mixed_queued_and_in_flight(self):
         self.assertEqual(_brew_affordable(
             self._summary(18, 6, 3, 9, in_flight=3)), 0)
@@ -365,10 +381,13 @@ class DecideBrewShortGatherTests(unittest.TestCase):
         # 6 brews are in flight on citizens, not in the world
         # job list.
         state = self._short_state(queued=0)
-        for c in state["units"]["citizens"][:6]:
+        # Six DISTINCT brews: distinct df.job ids, as the live
+        # game issues them (one id per job — shared ids would be
+        # one job, not six).
+        for i, c in enumerate(state["units"]["citizens"][:6]):
             c["job"] = {"type": "CustomReaction", "job_type": 211,
                         "reaction": "BREW_DRINK_FROM_PLANT",
-                        "id": 1, "pos": [89, 86, 42]}
+                        "id": i + 1, "pos": [89, 86, 42]}
         decisions = decide(state, sites=_sites(),
                            gather_box=self.BOX)
         self.assertEqual(decisions[0].goal_key, "drink:gather")

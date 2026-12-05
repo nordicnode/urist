@@ -3863,12 +3863,12 @@ class TaskGatherSurfaceTests(unittest.TestCase):
 class TaskBrewGuardTests(unittest.TestCase):
     """task:brew's daemon guard counts HELD brews (queued + in
     flight), not queued brews only. The hole: a brew claimed onto
-    a citizen leaves the world job list, so the queued-only count
-    missed it — live 2026-12-05 the model queued 6 more brews
-    against 6 stacks while 6 brews were already in flight. The
-    staged fort holds exactly enough for ONE brew (1 stack, 1
-    brewable plant, 1 empty barrel), so any single held brew
-    must refuse and zero held must allow."""
+    a citizen stays in the world job list until it starts, so the
+    queued-only count missed it — live 2026-12-05 the model
+    queued 6 more brews against 6 stacks while 6 brews were
+    already in flight. The staged fort holds exactly enough for
+    ONE brew (1 stack, 1 brewable plant, 1 empty barrel), so any
+    single held brew must refuse and zero held must allow."""
 
     def _daemon(self, tmp):
         daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
@@ -3880,26 +3880,33 @@ class TaskBrewGuardTests(unittest.TestCase):
         daemon.journal.close()
         daemon.store.close()
 
-    def _state(self, queued=(), in_flight=()):
-        # Exactly enough stock for one brew: 1 stack, 1 brewable
-        # plant unit, 1 empty barrel.
-        stocks = {"brewable_stacks": 1, "empty_barrels": 1,
+    def _state(self, queued=(), in_flight=(), stock=1,
+               queued_ids=None, in_flight_ids=None):
+        # Exactly enough stock for `stock` brews: 1 stack, 1
+        # brewable plant unit, 1 empty barrel per brew. The
+        # *_ids lists (when given) put real df.job ids on the
+        # entries, so a test can stage one job on both sides.
+        stocks = {"brewable_stacks": stock, "empty_barrels": stock,
                   "by_material": [
                       {"type": "PLANT",
                        "material":
                            "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
-                       "brewable": True, "units": 1}]}
+                       "brewable": True, "units": stock}]}
         return {"stocks": stocks,
                 "buildings": {"list": [
                     {"id": 8, "type": "Workshop",
                      "subtype": "Still"}]},
                 "units": {"citizens": [
                     {"id": 100 + i,
-                     "job": {"job_type": 211, "reaction": r}}
+                     "job": {"job_type": 211, "reaction": r, **(
+                         {"id": in_flight_ids[i]}
+                         if in_flight_ids is not None else {})}}
                     for i, r in enumerate(in_flight)]},
                 "jobs": {"list": [
-                    {"job_type": 211, "reaction": r}
-                    for r in queued]},
+                    {"job_type": 211, "reaction": r, **(
+                        {"id": queued_ids[i]}
+                        if queued_ids is not None else {})}
+                    for i, r in enumerate(queued)]},
                 "status": {"year_tick": 102635}}
 
     def _run_brew(self, daemon, state, act_result=None):
@@ -3975,6 +3982,50 @@ class TaskBrewGuardTests(unittest.TestCase):
             state = self._state(
                 queued=("BREW_DRINK_FROM_PLANT",))
             self.assertEqual(materials.brews_held(state), 1)
+            result, act_mock = self._run_brew(daemon, state)
+            self.assertFalse(result["ok"])
+            self.assertIn("cannot brew: material shortage",
+                          result["reason"])
+            act_mock.assert_not_called()
+            self._close(daemon)
+
+    def test_claimed_brew_counts_once_guard_allows_second(self):
+        # The double-count shape through the real guard: ONE real
+        # brew, claimed and walking to the still — queued id 42
+        # AND in flight id 42 — with stock for exactly 2 brews.
+        # Before the fix the guard counted 2 held and refused
+        # the second brew; after, it counts 1 held and lets it
+        # through to queue_job.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state(
+                queued=("BREW_DRINK_FROM_PLANT",),
+                in_flight=("BREW_DRINK_FROM_PLANT",),
+                stock=2, queued_ids=[42], in_flight_ids=[42])
+            self.assertEqual(materials.brews_held(state), 1)
+            queued = actions.ActionResult(
+                ok=True, action="queue_job", before={}, after={},
+                reason="queued", detail={"job_ids": [43]})
+            result, act_mock = self._run_brew(daemon, state,
+                                              act_result=queued)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(
+                result["reason"], "brew x1 completed on building #8")
+            act_mock.assert_called_once()
+            self._close(daemon)
+
+    def test_two_real_brews_still_block(self):
+        # Same entries, different job ids (queued 42, in flight
+        # 43) = TWO real brews against stock for 2: held=2, so
+        # the guard still refuses — the fix must never
+        # under-count.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state(
+                queued=("BREW_DRINK_FROM_PLANT",),
+                in_flight=("BREW_DRINK_FROM_PLANT",),
+                stock=2, queued_ids=[42], in_flight_ids=[43])
+            self.assertEqual(materials.brews_held(state), 2)
             result, act_mock = self._run_brew(daemon, state)
             self.assertFalse(result["ok"])
             self.assertIn("cannot brew: material shortage",

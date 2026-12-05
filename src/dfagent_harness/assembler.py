@@ -705,9 +705,11 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
                         + " — gather fresh plants")
         from . import materials as _materials
         # Queued OR in progress (brews_held): a claimed brew
-        # leaves the world job list, so the queued count alone
-        # understated the held stock and the model over-brewed
-        # (2026-12-05: 6 more brews against 6 in flight).
+        # stays in the world job list until it starts, so the
+        # queued count alone understated the held stock and the
+        # model over-brewed (2026-12-05: 6 more brews against 6
+        # in flight) — brews_held dedupes the claimed ones by
+        # job id, so the count here is one per real brew.
         queued_brews = _materials.brews_held(state)
         barrels = stocks.get("empty_barrels")
         cap = stacks if not isinstance(barrels, int) \

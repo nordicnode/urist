@@ -22,6 +22,7 @@ from dfagent_harness.planner import (  # noqa: E402
     Journal,
     Planner,
     _bed_sites,
+    _brew_affordable,
     _brew_short_on_plants,
     _cook_affordable,
     _distressed,
@@ -227,7 +228,8 @@ class DecideBrewShortGatherTests(unittest.TestCase):
                                  for _ in range(queued)]
         return state
 
-    def _summary(self, units, stacks, queued, barrels):
+    def _summary(self, units, stacks, queued, barrels, in_flight=0,
+                 in_flight_growth=0):
         jobs = [{"job_type": 211,
                  "reaction": "BREW_DRINK_FROM_PLANT"}
                 for _ in range(queued)]
@@ -237,6 +239,20 @@ class DecideBrewShortGatherTests(unittest.TestCase):
             "jobs": jobs, "barrels": barrels}
         if stacks is not None:
             s["brewable_stacks"] = stacks
+        # In-flight brews ride on citizens in the units.lua shape
+        # (job_type 211 + reaction, nil when idle) — the shape a
+        # live collect emits since 2026-12-05.
+        if in_flight or in_flight_growth:
+            s["citizen_list"] = (
+                [{"job": {"type": "CustomReaction",
+                          "job_type": 211,
+                          "reaction": "BREW_DRINK_FROM_PLANT"}}
+                 for _ in range(in_flight)]
+                + [{"job": {"type": "CustomReaction",
+                            "job_type": 211,
+                            "reaction":
+                                "BREW_DRINK_FROM_PLANT_GROWTH"}}
+                   for _ in range(in_flight_growth)])
         return s
 
     def test_stacks_bind(self):
@@ -279,6 +295,81 @@ class DecideBrewShortGatherTests(unittest.TestCase):
 
     def test_critical_short_plants_gathers_not_brews(self):
         decisions = decide(self._short_state(), sites=_sites(),
+                           gather_box=self.BOX)
+        self.assertEqual(decisions[0].goal_key, "drink:gather")
+        self.assertEqual(decisions[0].action, "designate_gather")
+        self.assertEqual(decisions[0].kwargs["box"], list(self.BOX))
+        self.assertEqual(decisions[0].priority, 1)
+        self.assertFalse([d for d in decisions
+                          if d.action == "queue_job"
+                          and d.kwargs.get("job") == "brew"])
+
+    # HELD brews (2026-12-05): the planner's brew arithmetic
+    # counted only queued brews, so with brews already in flight
+    # it asked for brews the fail-fast refused — live, 6 more
+    # brews against 6 stacks with 6 already in progress. The
+    # bar case in each test below is that shape: 6 stacks, 6
+    # brews in flight, 0 queued — the old code said 6
+    # affordable / not short on plants.
+
+    def test_affordable_counts_in_flight_brews(self):
+        self.assertEqual(_brew_affordable(
+            self._summary(18, 6, 0, 9, in_flight=6)), 0)
+
+    def test_affordable_mixed_queued_and_in_flight(self):
+        self.assertEqual(_brew_affordable(
+            self._summary(18, 6, 3, 9, in_flight=3)), 0)
+
+    def test_affordable_partial_in_flight(self):
+        self.assertEqual(_brew_affordable(
+            self._summary(18, 6, 0, 9, in_flight=2)), 4)
+
+    def test_affordable_no_citizen_list_counts_queued_only(self):
+        # Fail-open: a summary without a citizen list (an old
+        # collect, or a hand-built summary) reads 0 in flight,
+        # exactly as the old code did.
+        self.assertEqual(_brew_affordable(
+            self._summary(18, 6, 0, 9)), 6)
+
+    def test_affordable_counts_in_flight_fruit_brews(self):
+        # brews_held parity: a fruit brew holds a barrel the
+        # same way a plant brew does.
+        self.assertEqual(_brew_affordable(
+            self._summary(18, 6, 0, 9, in_flight_growth=6)), 0)
+
+    def test_affordable_ignores_malformed_in_flight_job(self):
+        # A citizen job with no numeric job_type (an old
+        # collect) is simply not counted, never an invented
+        # shortage.
+        s = self._summary(18, 6, 0, 9)
+        s["citizen_list"] = [{"job": {"type": "CustomReaction"}}]
+        self.assertEqual(_brew_affordable(s), 6)
+
+    def test_in_flight_short_on_plants(self):
+        self.assertTrue(_brew_short_on_plants(
+            self._summary(18, 6, 0, 9, in_flight=6)))
+
+    def test_mixed_queued_and_in_flight_short_on_plants(self):
+        self.assertTrue(_brew_short_on_plants(
+            self._summary(18, 6, 3, 9, in_flight=3)))
+
+    def test_in_flight_short_needs_barrels_left(self):
+        # In flight exhausts the plants, but the barrels are
+        # gone too — the blocker is barrels, not plants, so no
+        # gather signal.
+        self.assertFalse(_brew_short_on_plants(
+            self._summary(18, 6, 0, 6, in_flight=6)))
+
+    def test_critical_in_flight_brews_gather_not_brew(self):
+        # Same staged shape as the queued test above, but the
+        # 6 brews are in flight on citizens, not in the world
+        # job list.
+        state = self._short_state(queued=0)
+        for c in state["units"]["citizens"][:6]:
+            c["job"] = {"type": "CustomReaction", "job_type": 211,
+                        "reaction": "BREW_DRINK_FROM_PLANT",
+                        "id": 1, "pos": [89, 86, 42]}
+        decisions = decide(state, sites=_sites(),
                            gather_box=self.BOX)
         self.assertEqual(decisions[0].goal_key, "drink:gather")
         self.assertEqual(decisions[0].action, "designate_gather")

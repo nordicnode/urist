@@ -36,29 +36,31 @@ numbers); this file is the internal record and may carry them.
   median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
   writer. Thinking ON on decision calls; max_tokens cap 8192,
   budget 90/75/15.
-- **Live numbers** (snapshot tick 61656 year-relative,
-  date 337-02-24, ~15:53 UTC): drink **782** (up from 768),
-  food **87 total (edible raw 27)** — DOWN from 108/45, the
-  food watch is back on. Wood 218, stone 0, brewable plants
-  7 stacks (17 plants), 555 ungathered shrubs in the gather
-  box [171, 167, 65, 181, 177, 65]. **15 citizens**, 10
-  exceptions, 10 ghosts, 7 dead. Latest decisions 1837–1840
-  on the new code (1840 llm ok=1: "Need 5 empty barrels for
-  the 5 brews (3 queued + 2 more possible), have only 3;
-  making 2 b..."; 1837 llm ok=1: "Brewing converts the last
-  available brewable plant stack into drink, addressing the
-  fallin..."). Attention carries [P1] DEATH unit 14990
-  ("unknown — no history recorded") — world-history noise
-  reaching P1 attention, the deaths-fort-attribution problem
-  (already briefed/queued) — and [P1] GHOST Goden Zonurvad
-  haunting, no mason's workshop, no stone. Jobs: 5 (Carpenters
-  make_barrel x2; Still brew x2). Daemon pid 1539046 (death-
-  cause deploy). daemon_error 46 total, all pre-move, none
-  since. diary_error 347 (+1). Deaths total 4089 (was 4030)
-  — the +59 are world-history noise rows at 424M ticks, no
-  new fort deaths; exactly 1 "last report" row remains (Cog
-  14183, not rewritten — coordinator re-diagnosis decision
-  still owed).
+- **Live numbers** (trends tick 135953361, ~16:15 UTC —
+  the snapshot endpoint failed 3x in a row at this deploy
+  check, see below): drink **774** (was 782), food **69** —
+  DOWN from 87, and the previous trend step was 112 → 69.
+  Decision 1848 (llm ok=1): "Food is critically low (12
+  edible units, 67.7 days left but falling). Cooking via
+  manager ..." — **food is in real trouble again**. Wood 211,
+  stone 0. Population trend flat at 31. Latest decisions
+  1847–1851 on the new code (1850 llm ok=1: "Brewing is stuck
+  because all brewable plants are rotten; gathering fresh
+  shrubs provides u..."; 1848 as above). Daemon pid 1571200
+  (diary-wound deploy). daemon_error 46 total, all pre-move,
+  none since. diary_error 349 (+2). Deaths total 4096 (was
+  4089) — +7 rows, units 14994–14998, 15001, 15002, all
+  "unknown — no history recorded" at fort ticks
+  135939170–135946440; population flat, so these are
+  world-history noise, same shape as 14742/14884/14885 —
+  NOT new citizen deaths. Exactly 1 "last report" row
+  remains (Cog 14183, not rewritten — coordinator
+  re-diagnosis decision still owed). Snapshot endpoint:
+  `curl -m 60 /v1/snapshot` returned http 000 three times
+  in a row at this deploy check (retry also failed) — the
+  intermittent failure is live-corroborated and stronger
+  than the proof track's 2-of-4; the snapshot-endpoint
+  track is on it.
   Population **15 citizens**, 0 hostiles. diary_error 346
   (was 339 — cumulative; the diary-brew-feed fix's effect
   shows over future days, not in the total). No new deaths
@@ -232,7 +234,7 @@ refresh — finished tracks live in Implemented, not here.
 | Track (agent) | Branch / worktree | What it builds |
 |---|---|---|
 | snapshot-endpoint-intermittent-failure (a353e1f7) | `track/snapshot-endpoint-intermittent-failure` / `/home/mikey/urist-worktrees/snapshot-endpoint-intermittent-failure` | GET `/v1/snapshot` fails client-side intermittently with no server error (proof track: 2 of 4 attempts at a 30s timeout; coordinator deploy check ~15:53 UTC hit http 000, retry ok). Leading hypothesis: the handler waits behind a long collect/tick (planner ticks 46–91s). Fix from measurement: cached answer labelled stale, 202 + poll, or a documented client timeout — and fix every in-repo caller to the same behaviour |
-| horizontal-surface-dig-vanishing (spawn next) | `track/horizontal-surface-dig-vanishing` / `/home/mikey/urist-worktrees/horizontal-surface-dig-vanishing` | Horizontal surface dig vanishing (GLM proof finding): a horizontal dig on the surface stone outcrop (3,95,50) vanishes within ~15s of unpausing — no job, no cancel, tile unchanged, 5 reproductions, identical on base; down-stairs execute fine. Game-side, cause open. Reproduce, pin the trigger, decide the harness response (refuse at the gate with a named reason, or route to down-stairs); do NOT guess the mechanism |
+| horizontal-surface-dig-vanishing (87cd30fe) | `track/horizontal-surface-dig-vanishing` / `/home/mikey/urist-worktrees/horizontal-surface-dig-vanishing` | Horizontal surface dig vanishing (GLM proof finding): a horizontal dig on the surface stone outcrop (3,95,50) vanishes within ~15s of unpausing — no job, no cancel, tile unchanged, 5 reproductions, identical on base; down-stairs execute fine. Game-side, cause open. Reproduce, pin the trigger, decide the harness response (refuse at the gate with a named reason, or route to down-stairs); do NOT guess the mechanism |
 | glm-tier1-tier2-rebase-reconcile (8a354464) | `track/glm-tier1-tier2-rebase-reconcile` / `/home/mikey/urist-worktrees/glm-tier1-tier2-rebase-reconcile` (base `36587d2`, target `ffd1aab`) | Rebase the GLM Tier 1/2 branch onto current main and reconcile the overlaps (GLM cancel attribution vs the brew-cancel merge `17cce5a` — keep the brew-cancel behavior; GLM dig gate vs the shape-based verify `d569d81`; GLM diary bound vs diary-brew-feed `bc6351a`); re-run the suite; re-verify on scratch the items that touch conflicted code (dig gate, stop() join, cancel attribution with a FORCED live cancel, diary write bound). Does NOT merge the GLM branch — the coordinator gates on this track's verdict |
 | brews-held-double-count (ebdca946) | `track/brews-held-double-count` / `/home/mikey/urist-worktrees/brews-held-double-count` | `brews_held` transiently double-counts claimed-but-not-started brews (queued=7, in-flight=1, held=8 with 7 real brews; persists ~1200 ticks, the walk to the still; guard can transiently over-refuse during the walk phase — safe direction, deliberately not fixed by the guard track) |
 | events-cancels-same-heuristic (ba35554d) | `track/events-cancels-same-heuristic` / `/home/mikey/urist-worktrees/events-cancels-same-heuristic` | `events.py` `_cancels_in`/`_diff_jobs` has the same batch-wide timing-only heuristic the brew-cancel track fixed in `_run_single_task` — a cancellation is attributed by time alone, with no job-name match. Fix it the same way (job-display-name match, segment equality, year-aware ordering, `evidence.ignored_cancels`); reuse the `daemon.py` helpers, do NOT duplicate the name-matching logic |

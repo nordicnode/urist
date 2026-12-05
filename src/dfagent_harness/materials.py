@@ -624,10 +624,13 @@ def queued_count(jobs_section: Any, job_type: int,
     section's list): same numeric job_type, and — for reaction jobs
     — the same reaction_name. A brew is CustomReaction (211) +
     BREW_DRINK_FROM_PLANT; the type name alone cannot tell it from
-    a MAKE WOODEN BED. A missing/unreadable jobs section returns 0
-    (the fail-fast then behaves as before — a missing section must
-    not invent a shortage or block queueing); a present list that
-    holds none also returns 0."""
+    a MAKE WOODEN BED. A claimed job stays in the list until it
+    starts, so this count includes claimed-but-not-started jobs —
+    see :func:`held_count` for the deduped total. A
+    missing/unreadable jobs section returns 0 (the fail-fast then
+    behaves as before — a missing section must not invent a
+    shortage or block queueing); a present list that holds none
+    also returns 0."""
     if not isinstance(jobs_section, dict):
         return 0
     lst = jobs_section.get("list")
@@ -635,30 +638,28 @@ def queued_count(jobs_section: Any, job_type: int,
         return 0
     n = 0
     for j in lst:
-        if not isinstance(j, dict):
-            continue
-        if j.get("job_type") != job_type:
-            continue
-        if reaction_name is not None and \
-                j.get("reaction") != reaction_name:
-            continue
-        n += 1
+        if _job_matches(j, job_type, reaction_name):
+            n += 1
     return n
 
 
 def in_flight_count(units_section: Any, job_type: int,
                     reaction_name: Optional[str] = None) -> int:
-    """Citizens currently WORKING a job of this kind. DF moves an
-    assigned job off the world job list and onto the unit
-    (unit.job.current_job), so ``queued_count`` alone misses
-    brews already in progress — and they hold the same stock:
-    live 2026-12-05 the model queued 6 more brews against 6
-    stacks while 6 brews were already in flight, because the
-    snapshot's remaining-brews number only ever saw the
-    unassigned list. A missing/unreadable units section returns
-    0 (same fail-open convention as queued_count); a citizen
-    whose job carries no numeric job_type (old collect) is
-    simply not counted, never an invented shortage."""
+    """Citizens currently WORKING a job of this kind. A claimed job
+    is carried on the unit (unit.job.current_job) AND stays in the
+    world job list until it starts (live 2026-12-05: a brew claimed
+    and walking to the still is in both lists for ~1200 ticks), so
+    ``queued_count`` alone misses brews already in progress — and
+    they hold the same stock: live 2026-12-05 the model queued 6
+    more brews against 6 stacks while 6 brews were already in
+    flight, because the snapshot's remaining-brews number only ever
+    saw the unassigned list. The plain sum of this and
+    ``queued_count`` double-counts the claimed ones — see
+    :func:`held_count` for the deduped total. A missing/unreadable
+    units section returns 0 (same fail-open convention as
+    queued_count); a citizen whose job carries no numeric job_type
+    (old collect) is simply not counted, never an invented
+    shortage."""
     if not isinstance(units_section, dict):
         return 0
     citizens = units_section.get("citizens")
@@ -668,15 +669,87 @@ def in_flight_count(units_section: Any, job_type: int,
     for c in citizens:
         if not isinstance(c, dict):
             continue
-        job = c.get("job")
-        if not isinstance(job, dict):
-            continue
-        if job.get("job_type") != job_type:
-            continue
-        if reaction_name is not None and \
-                job.get("reaction") != reaction_name:
-            continue
-        n += 1
+        if _job_matches(c.get("job"), job_type, reaction_name):
+            n += 1
+    return n
+
+
+def _job_matches(job: Any, job_type: int,
+                 reaction_name: Optional[str]) -> bool:
+    """One job entry (world-list entry or citizen current_job) of
+    the wanted kind: same numeric job_type, and — for reaction
+    jobs — the same reaction_name. The shared predicate behind
+    queued_count, in_flight_count and held_count, so the three
+    can never drift apart on what counts as the same job."""
+    if not isinstance(job, dict):
+        return False
+    if job.get("job_type") != job_type:
+        return False
+    if reaction_name is not None and \
+            job.get("reaction") != reaction_name:
+        return False
+    return True
+
+
+def _job_id(job: dict[str, Any]) -> Optional[int]:
+    """The job's df.job id when it carries a numeric one, else
+    None (an old collect). Bool is not an id."""
+    jid = job.get("id")
+    if isinstance(jid, int) and not isinstance(jid, bool):
+        return jid
+    return None
+
+
+def held_count(jobs_section: Any, units_section: Any, job_type: int,
+               reaction_name: Optional[str] = None) -> int:
+    """Jobs of one kind already HELD — queued in the world job list
+    OR in progress on a citizen — a job in both lists counted once,
+    by job id. A claimed job stays in the world job list until it
+    starts (live 2026-12-05: a brew claimed and walking to the
+    still is in BOTH lists for ~1200 ticks), so the plain sum of
+    queued_count + in_flight_count double-counts it — observed
+    queued=7, in-flight=1, held=8 with 7 real brews. The
+    discriminator is the job id: jobs.lua reports the world-list
+    entry's id and units.lua reports the citizen's current_job id,
+    and both are the same df.job id for the same job. The worker
+    field does NOT discriminate: jobs.lua reports worker=None even
+    for a claimed PlantSeeds job, and excluding worker != None
+    from the queued side would UNDER-count a claimed brew whose
+    citizen read has not landed yet — reopening the duplicate-brew
+    hole. The dedupe is cross-side only: within one list a job
+    appears once by construction (one list node per job, one
+    current_job per citizen and one worker per job), so an
+    in-flight job is skipped only when its id is already in the
+    queued list. A job with no id (an old collect) cannot be
+    deduped and is always counted, so the count never
+    under-counts a real brew. A missing/unreadable section reads
+    as 0, the fail-open convention of the two counters this
+    replaces."""
+    n = 0
+    queued_ids: set[int] = set()
+    lst = jobs_section.get("list") \
+        if isinstance(jobs_section, dict) else None
+    if isinstance(lst, list):
+        for j in lst:
+            if not _job_matches(j, job_type, reaction_name):
+                continue
+            jid = _job_id(j)
+            if jid is not None:
+                queued_ids.add(jid)
+            n += 1
+    citizens = units_section.get("citizens") \
+        if isinstance(units_section, dict) else None
+    if isinstance(citizens, list):
+        for c in citizens:
+            if not isinstance(c, dict):
+                continue
+            job = c.get("job")
+            if not _job_matches(job, job_type, reaction_name):
+                continue
+            jid = _job_id(job)
+            if jid is not None and jid in queued_ids:
+                continue
+            n += 1
     return n
 
 
@@ -686,16 +759,19 @@ def brews_held(state: Any) -> int:
     stack and one empty barrel each. The single count every
     brew-availability number must use, so the snapshot, the
     Materials line, the Opportunities line and the queue_job
-    fail-fast all agree."""
+    fail-fast all agree. A claimed-but-not-started brew is in
+    BOTH lists until it starts (the walk to the still, ~1200
+    ticks): it counts once, by job id — see :func:`held_count`.
+    A genuinely queued brew still counts, and a job with no id
+    (an old collect) is counted on each side it appears on, so
+    the count never under-counts a real brew."""
     if not isinstance(state, dict):
         return 0
     jobs = state.get("jobs")
     units = state.get("units")
-    return (queued_count(jobs, 211, "BREW_DRINK_FROM_PLANT")
-            + queued_count(jobs, 211, "BREW_DRINK_FROM_PLANT_GROWTH")
-            + in_flight_count(units, 211, "BREW_DRINK_FROM_PLANT")
-            + in_flight_count(units, 211,
-                              "BREW_DRINK_FROM_PLANT_GROWTH"))
+    return (held_count(jobs, units, 211, "BREW_DRINK_FROM_PLANT")
+            + held_count(jobs, units, 211,
+                         "BREW_DRINK_FROM_PLANT_GROWTH"))
 
 
 def check_requirements(

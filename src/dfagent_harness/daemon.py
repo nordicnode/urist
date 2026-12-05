@@ -11666,11 +11666,13 @@ class Daemon:
             stocks = state.get("stocks") or {}
             buildings = state.get("buildings") or {}
             # Brews already held hold a barrel + plant each —
-            # queued AND in flight (a claimed brew leaves the
-            # world job list, so the queued-only count missed
-            # it: run #12 queued 4 brews against 2 empty
-            # barrels; 2026-12-05 queued 6 more against 6
-            # stacks with 6 brews in flight). The single
+            # queued AND in flight (a claimed brew stays in the
+            # world job list until it starts, so the queued-only
+            # count missed it: run #12 queued 4 brews against 2
+            # empty barrels; 2026-12-05 queued 6 more against 6
+            # stacks with 6 brews in flight — and the plain sum
+            # double-counts a claimed-but-not-started brew, so
+            # brews_held dedupes by job id). The single
             # brews_held count every brew-availability number
             # uses — the planner, the snapshot, the fail-fast.
             already_held = _materials_mod.brews_held(state)

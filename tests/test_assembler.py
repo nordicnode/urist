@@ -1563,9 +1563,9 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
     def test_stocks_head_line_counts_brews_in_progress(self):
         # 2026-12-05 live: the model queued 6 more brews against 6
         # stacks while 6 brews were already in flight. A claimed
-        # brew leaves the world job list (DF moves it onto the
-        # unit), so the queued count alone missed it — the head
-        # must count citizens currently brewing too.
+        # brew stays in the world job list until it starts, so the
+        # queued count alone missed it — the head must count
+        # citizens currently brewing too, once per job id.
         st = _state()
         st["stocks"] = dict(st["stocks"])
         st["stocks"]["brewable_stacks"] = 9

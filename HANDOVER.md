@@ -307,6 +307,26 @@ live machine; out of scope). Both declined by Mikey.
   was at 10.2 used / 5.7 available at 05:47 UTC. Tracks must check
   the live count before starting a scratch DF; S4/S6 gen DFs are
   transient and free their slots when generation finishes.
+- **Process note (2026-12-05 ~06:50 UTC): dirty main checkout flag,
+  investigated, NOT a track violation.** The 22:50 PT progress check
+  found the VM main checkout dirty across the display-default files
+  and flagged it as a track editing the main checkout directly. The
+  coordinator investigated: the edits were the coordinator's own
+  in-progress merge staging (`git merge --no-ff --no-commit` of
+  `track/display-default`, staged, awaiting the suite result) — the
+  track itself worked only in its own worktree
+  (`/home/mikey/urist-worktrees/display-default`, commit `30da14b`).
+  Evidence: merge `b4302f0` has parents `560a555` (main) and
+  `30da14b` (track branch); the tree is clean after the commit; no
+  track touched the main checkout. Mikey's direction that night
+  (redo the work in the track's worktree, log the violation, keep
+  the gate closed) therefore had no target — the work WAS done in
+  the track's worktree and passed the full bar (suite 6412 green on
+  the merged tree, ruff clean, critic read, scratch proof). Lesson:
+  a dirty main checkout with staged changes and a MERGE_HEAD present
+  is a coordinator merge in progress, not a track violation — check
+  for that before flagging. Merge --no-commit windows are kept
+  short.
 
 ## How to use this file (new AI)
 

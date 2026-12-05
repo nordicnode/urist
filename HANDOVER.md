@@ -23,7 +23,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-05 ~13:45 UTC)
+## Current state (2026-12-05 ~14:35 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -36,22 +36,25 @@ numbers); this file is the internal record and may carry them.
   median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
   writer. Thinking ON on decision calls; max_tokens cap 8192,
   budget 90/75/15.
-- **Live numbers** (tick 384654, ~13:45 UTC): drink **529**,
-  food **129 total (edible raw 56)** — still rising. Wood 239,
-  stone 0, brewable plants 18 stacks (62 plants), 9 brews
-  already queued or in progress — 4 more brews possible
-  (fort-wide), 651 ungathered shrubs in the gather box [140,
-  123, 65, 150, 133, 65] (box re-derived). Latest decisions
-  1775–1778 on the new code (1776 llm, ok=None: "Dig stone to
-  enable building a mason's workshop for memorial slabs to lay
-  the ghosts to rest" — the model keeps proposing the audit #11
-  chain; 1778 llm ok=1: "Drink is the top survival priority; 4
-  brews are already queued but more are needed"). Daemon pid
-  1396846. daemon_error 46 total, all pre-move, none since the
-  move to his machine. Population **15 citizens** (was 19 —
-  four more died 336-12-10, see below), 0 hostiles. diary_error
-  332 (was 327 — cumulative; the diary-brew-feed fix's effect
-  shows over future days, not in the total).
+- **Live numbers** (snapshot tick 13092 year-relative,
+  ~14:35 UTC): drink **622** (up from 529), food **115 total
+  (edible raw 43)** — DOWN from 129, watch it. Wood 231, stone
+  0, brewable plants 18 stacks (55 plants), unusable brewable
+  stacks: **5 rotten** (the rotten-brewable line is live), 7
+  brews already queued or in progress — 2 more brews possible
+  (fort-wide), 589 ungathered shrubs in the gather box [161,
+  134, 65, 171, 144, 65] (box re-derived). Latest decisions
+  1801–1804 on the new code (1801 llm ok=1: "Brewable plants
+  are nearly exhausted (only 1 more brew possible) and 599
+  shrubs are available; gathering replenishes the..."; 1803
+  llm, ok=None: "Dig stone to enable a mason's workshop and
+  memorial slabs for the 9 haunting ghosts" — the model keeps
+  proposing the audit #11 chain). Daemon pid 1451501.
+  daemon_error 46 total, all pre-move, none since the move to
+  his machine. Population **15 citizens**, 0 hostiles.
+  diary_error 339 (was 332 — cumulative; the diary-brew-feed
+  fix's effect shows over future days, not in the total). No
+  new deaths since the 336-12-10 four.
 - **Four more deaths, 336-12-10** (population 19 -> 15, dead
   total 14 -> 18): **Cog Melbilatöl** (13523) — died of thirst
   (thirst 20490, drinks at 20,000; drink 529+ in stock; he
@@ -201,7 +204,7 @@ observation-layer-audit (inventory-only, 14 ranked findings — see
 Queued), clothing-chain (garment leg proved end to end on scratch;
 weave link broken — see Queued).
 
-## In progress — running tracks (2026-12-05 ~13:45 UTC)
+## In progress — running tracks (2026-12-05 ~14:35 UTC)
 
 Verified via the coordinator's child list. One worktree per track;
 coordinator merges; scratch verification only, never the live fort.
@@ -212,6 +215,7 @@ refresh — finished tracks live in Implemented, not here.
 |---|---|---|
 | glm-tier1-tier2-scratch-proof (11cefcd5) | `track/glm-tier1-tier2-scratch-proof` / `/home/mikey/urist-worktrees/glm-tier1-tier2-scratch-proof` (base `36587d2`) | Scratch proof for the GLM Tier 1/2 branch (merge HELD until this lands): dig gate against real tiles first, then stop() join, diary write bound, cheap checks (snapshot read-only, /v1/status freshness, cancel attribution). Does NOT merge the GLM branch — the coordinator gates on its per-item verdict |
 | brews-held-double-count (ebdca946) | `track/brews-held-double-count` / `/home/mikey/urist-worktrees/brews-held-double-count` | `brews_held` transiently double-counts claimed-but-not-started brews (queued=7, in-flight=1, held=8 with 7 real brews; persists ~1200 ticks, the walk to the still; guard can transiently over-refuse during the walk phase — safe direction, deliberately not fixed by the guard track) |
+| clear-other-regions-fort-saves (a5514a1d) | `track/clear-other-regions-fort-saves` / `/home/mikey/urist-worktrees/clear-other-regions-fort-saves` | `_clear_other_regions` only removes `region*` names, so dated fort-save dirs survive into gen copies and break nav the same way the missing-preset bug did (Run 1 nav failure: copy inherited 27 fort-save dirs from the live dir, so "Continue Playing" was first on the title screen). Fix must be safe by construction: only the disposable gen copy is ever touched, never the live dir or any fort-bearing world; fail loud rather than delete something ambiguous. Shared code with `generate_scenario` — verify BOTH callers |
 | farm-plantseeds-rea (1c4b9703) | `track/farm-plantseeds-rea` / `~/workspace/df-agent-harness-worktrees/farm-plantseeds-rea` (VM) | REA on the DF 0.47.05 binary: name the missing state the PlantSeeds job-completion step needs that the harness's constructBuilding + plant_id-write path does not set (route (b) from the farm root-cause hunt; food 9, the address for the food emergency) |
 | task-brew-cancel-misattribution (b21bf99a, re-dispatched; first attempt cfb63a18 BLOCKED by an execution-risk check on a plain `ls` of its own worktree — benign repo listing, coordinator confirmed proceed) | `track/task-brew-cancel-misattribution` / `/home/mikey/urist-worktrees/task-brew-cancel-misattribution` | `_run_single_task` fails on ANY "cancel" report after start_tick with no job-name match — the brew-guard ALLOW attempt failed on Minkot's unrelated go-drink cancellation while the brew itself completed. Investigation complete (bug located daemon.py ~11585-11618; cook/smelt/weapon already scoped, only the generic queue_job path is unscoped); fix + scratch proof pending on the re-dispatch |
 

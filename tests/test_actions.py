@@ -572,13 +572,17 @@ class FakeGame:
                      "amount_left": params["amount"],
                      "amount_total": params["amount"],
                      "mat_type": params.get("mat_type", -1),
-                     "mat_index": params.get("mat_index", -1)})
+                     "mat_index": params.get("mat_index", -1),
+                     "item_type": params.get("item_type", -1),
+                     "item_subtype": params.get("item_subtype", -1)})
                 return {"ok": True, "action": "order", "mode": "create",
                         "id": oid, "job_type": params["job_type"],
                         "amount_left": params["amount"],
                         "amount_total": params["amount"],
                         "mat_type": params.get("mat_type", -1),
-                        "mat_index": params.get("mat_index", -1)}
+                        "mat_index": params.get("mat_index", -1),
+                        "item_type": params.get("item_type", -1),
+                        "item_subtype": params.get("item_subtype", -1)}
             keep = [o for o in self.orders
                     if o["id"] != params["order_id"]]
             if len(keep) == len(self.orders):
@@ -2051,6 +2055,33 @@ class TestManagerOrderSmelt(unittest.TestCase):
         self.assertTrue(r.ok, r.reason)
         self.assertNotIn("mat_index", r.detail)
 
+    def test_weapon_order_with_named_subtype_carries_it(self):
+        r = actions.act(self.client, "manager_order_create",
+                        job_type="MakeWeapon", amount=1,
+                        mat_type=0, mat_index=1,
+                        item_type="WEAPON", item_subtype=3)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.detail["item_type"], "WEAPON")
+        self.assertEqual(r.detail["item_subtype"], 3)
+        self.assertEqual(r.detail["mat_index"], 1)
+        self.assertEqual(self.game.orders[0]["item_type"], "WEAPON")
+        self.assertEqual(self.game.orders[0]["item_subtype"], 3)
+        self.assertEqual(self.game.orders[0]["mat_index"], 1)
+
+    def test_bare_weapon_order_is_refused(self):
+        # A bare MakeWeapon order names no weapon (item_subtype
+        # -1), so the game cannot dispatch a specific weapon job
+        # for it — refused like the bare SmeltOre order (live
+        # 2026-12-04: two bare MakeWeapon orders were each
+        # followed by a DF abort with the order pending).
+        r = actions.act(self.client, "manager_order_create",
+                        job_type="MakeWeapon", amount=1,
+                        mat_type=0, mat_index=1)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("weapon", r.reason)
+        self.assertEqual(self.game.orders, [])
+
 
 class TestEnsureManagerOffice(unittest.TestCase):
     def setUp(self):
@@ -3205,6 +3236,19 @@ class TestQueueJobMaterials(unittest.TestCase):
               "mat_type": -1, "mat_index": -1}])
         self.assertIsNone(actions._resolve_job_items(
             actions.JOB_SPECS["brew"], {}, 1, 0))
+
+    def test_make_weapon_spec_is_manager_order_only(self):
+        # Live 2026-12-04 (job #266): a NAMED MakeWeapon manager
+        # order forged 1 gold bar + 1 charcoal into 1 gold short
+        # sword. The direct queue_job path is unproven for
+        # material-derived products (the smelt precedent), so the
+        # spec carries NO job_items — the task routes through the
+        # manager order — and the skill is the forge labor.
+        spec = actions.JOB_SPECS["make_weapon"]
+        self.assertEqual(spec["job_type"], 97)
+        self.assertIsNone(spec["reaction_name"])
+        self.assertEqual(spec["skill"], "FORGE_WEAPON")
+        self.assertNotIn("job_items", spec)
 
     def test_reaction_job_passes_no_job_items(self):
         # Reaction jobs build their job_items from the reaction's

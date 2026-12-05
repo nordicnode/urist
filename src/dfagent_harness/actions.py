@@ -433,6 +433,24 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # the model away from queue_job smelt_ore, and the task/planner
     # never emit it.
     "smelt_ore": {"job_type": 90, "reaction_name": None, "skill": "SMELT"},
+    # MakeWeapon (97) is a MATERIAL-DERIVED product like SmeltOre:
+    # the direct queue_job path is UNPROVEN (never attempted — the
+    # manager order worked first try, live 2026-12-04, and the
+    # smelt precedent says material-derived products fail direct),
+    # so the spec carries NO job_items and the task routes through
+    # a NAMED manager order (task:make_weapon). The ground truth
+    # is job #266 dumped live (docs/ADVANCED_MECHANICS.md §9):
+    # a named order (MakeWeapon, mat_type 0, mat_index 1 GOLD,
+    # item_type WEAPON, item_subtype 3 short sword) dispatched a
+    # job carrying exactly two items — [BAR GOLD 150] + [BAR COAL
+    # 1 fuel] — claimed by a FORGE_WEAPON dwarf and finished in
+    # ~25 s as a gold short sword (id 1703, quality 1). A BARE
+    # order (item_subtype -1) is refused by manager_order_create:
+    # two identical SIGABRTs (rb_bug + viewscreen_overlay) hit
+    # ~60 s after unpausing with one pending, while an idle
+    # control survived 211 s — correlation, causation unproven.
+    "make_weapon": {"job_type": 97, "reaction_name": None,
+                    "skill": "FORGE_WEAPON"},
     # Carpenter (one log per job).
     "make_bed": {"job_type": 211, "reaction_name": "MAKE WOODEN BED",
                  "skill": "CARPENTRY"},
@@ -2055,7 +2073,10 @@ def manager_order_create(client: DFHackClient, job_type: str,
                          timeout: float = 30.0,
                          mat_type: Optional[int] = None,
                          mat_index: Optional[int] = None,
-                         ore_token: Optional[str] = None) -> ActionResult:
+                         ore_token: Optional[str] = None,
+                         item_type: Optional[str] = None,
+                         item_subtype: Optional[int] = None
+                         ) -> ActionResult:
     """Create a manager order; verify it appears in the jobs section.
 
     ``mat_type`` / ``mat_index`` name the order's material (the
@@ -2073,6 +2094,24 @@ def manager_order_create(client: DFHackClient, job_type: str,
     explicit mat_type/mat_index pair wins over ore_token when both
     are given; a SmeltOre order with neither is refused (it would
     be the unknown-material trap, not an order).
+
+    ``item_type`` / ``item_subtype`` name the order's item (the
+    vanilla manager screen's per-item choice): a MakeWeapon order
+    MUST carry them — a bare MakeWeapon order (item_subtype -1)
+    names no weapon, so the game cannot dispatch a specific weapon
+    job for it. ``item_type`` is a df.item_type NAME (e.g.
+    ``"WEAPON"``), resolved by act_order.lua; ``item_subtype`` is
+    the item's 0-based index in its raws table (a short sword is
+    3 in raws.itemdefs.weapons — resolve live, never guess: the
+    same ipairs off-by-one applies, a naive scan reads 2). A
+    MakeWeapon order with neither is refused. (Live 2026-12-04,
+    scratch fort: two bare MakeWeapon orders were each followed
+    by a DF abort — SIGABRT, identical rb_bug /
+    viewscreen_overlay stack — within ~1 min of unpausing with
+    the order pending, and no MakeWeapon job ever dispatched;
+    causation is NOT proven — the abort may be DFHack-Ruby
+    flakiness — but the bare order is unactionable as written,
+    so it is refused rather than created.)
     """
     started = time.monotonic()
     if amount < 1:
@@ -2085,6 +2124,13 @@ def manager_order_create(client: DFHackClient, job_type: str,
             "(ore_token or mat_index): a bare order smelts "
             "\"unknown material\" and produces no bar "
             "(live 2026-12-04)")
+    if job_type == "MakeWeapon" and item_subtype is None:
+        raise _Fail(
+            "precondition",
+            "a MakeWeapon manager order needs its weapon named "
+            "(item_type + item_subtype): a bare order names no "
+            "weapon, so the game cannot dispatch a specific "
+            "weapon job (live 2026-12-04)")
     resolved_type = mat_type
     resolved_index = mat_index
     if ore_token is not None and resolved_index is None:
@@ -2106,6 +2152,10 @@ def manager_order_create(client: DFHackClient, job_type: str,
         params["mat_type"] = resolved_type
     if resolved_index is not None:
         params["mat_index"] = resolved_index
+    if item_type is not None:
+        params["item_type"] = item_type
+    if item_subtype is not None:
+        params["item_subtype"] = item_subtype
     out = _helper_or_fail(client, "act_order.lua", params,
                           timeout=timeout)
     after = _read_section(client, "jobs", timeout=timeout)
@@ -2117,6 +2167,10 @@ def manager_order_create(client: DFHackClient, job_type: str,
     if resolved_index is not None:
         base["mat_type"] = resolved_type
         base["mat_index"] = resolved_index
+    if item_type is not None:
+        base["item_type"] = item_type
+    if item_subtype is not None:
+        base["item_subtype"] = item_subtype
     if ore_token is not None:
         base["ore_token"] = ore_token
     if order is None:

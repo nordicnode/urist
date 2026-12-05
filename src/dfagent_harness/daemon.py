@@ -741,6 +741,23 @@ TASK_DEFS: dict[str, dict[str, Any]] = {
     "smelt_ore": {"action": "manager_order_create", "job": "smelt_ore",
                   "job_type": "SmeltOre",
                   "need": "smelter", "wait_job": "SmeltOre"},
+    # make_weapon routes through a NAMED MakeWeapon manager order
+    # (live 2026-12-04, job #266): the order names the weapon
+    # (item_type WEAPON + item_subtype, e.g. 3 = short sword) and
+    # the bar metal (mat_type 0, mat_index the metal's index — 1
+    # for GOLD). A bare order is refused by manager_order_create.
+    # "job" stays the JOB_SPECS key for the shared family/material
+    # accounting; "job_type" is the manager-order job type the
+    # branch creates. The task's kwargs carry "mat_token" (the bar
+    # metal, e.g. "GOLD"), "product" (the weapon material, for the
+    # postcondition), and "item_subtype" (the weapon — required,
+    # never guessed). Needs a forge, an appointed manager WITH an
+    # office, 1 bar + 1 fuel per weapon, and a forge labor on some
+    # dwarf before the job is claimed (the planner's forge rule
+    # owns the labor gate; this task does not change the planner).
+    "make_weapon": {"action": "manager_order_create",
+                    "job": "make_weapon", "job_type": "MakeWeapon",
+                    "need": "forge", "wait_job": "MakeWeapon"},
     "make_bed": {"action": "queue_job", "job": "make_bed",
                  "need": "carpenter", "wait_job": "CustomReaction"},
     "make_barrel": {"action": "queue_job", "job": "make_barrel",
@@ -1221,6 +1238,51 @@ def _bar_units(state: dict[str, Any], product: str) -> Optional[int]:
             if isinstance(units, int) and not isinstance(units, bool):
                 return units
     return 0
+
+
+def _weapon_units(state: dict[str, Any], product: str) -> Optional[int]:
+    """Units of WEAPON|INORGANIC:<product> in a collected state, or
+    None when the stocks section is missing. The make_weapon
+    task's counter: one forged weapon lands as one WEAPON unit of
+    its metal (live 2026-12-04: a gold short sword forged at the
+    forge reads WEAPON|INORGANIC:GOLD). The stocks.lua
+    by_material gate carries WEAPON rows for this read; a missing
+    row reads 0 (no weapon of that metal on hand), a missing
+    section reads None (unknown, not zero)."""
+    section = state.get("stocks") if isinstance(state, dict) else None
+    if not isinstance(section, dict):
+        return None
+    entries = section.get("by_material")
+    if not isinstance(entries, list):
+        return None
+    want = "INORGANIC:" + str(product or "").upper()
+    for entry in entries:
+        if (isinstance(entry, dict) and entry.get("type") == "WEAPON"
+                and entry.get("material") == want):
+            units = entry.get("units")
+            if isinstance(units, int) and not isinstance(units, bool):
+                return units
+    return 0
+
+
+def _pending_weapon_orders(state: dict[str, Any]) -> int:
+    """amount_left on pending MakeWeapon manager orders (0 when
+    the jobs section is missing — the caller treats a missing
+    section as no hold, never as a shortage)."""
+    jobs = state.get("jobs") if isinstance(state, dict) else None
+    if not isinstance(jobs, dict):
+        return 0
+    total = 0
+    for order in jobs.get("manager_orders") or []:
+        if not isinstance(order, dict):
+            continue
+        name = order.get("job_type_name")
+        if not isinstance(name, str) or name.lower() != "makeweapon":
+            continue
+        left = order.get("amount_left")
+        if isinstance(left, int) and not isinstance(left, bool):
+            total += left
+    return total
 
 
 def _pending_smelt_orders(state: dict[str, Any]) -> int:
@@ -10518,6 +10580,207 @@ class Daemon:
                 "evidence": {"order_id": order_id},
                 "took_ms": took_ms}
 
+    def _run_make_weapon_task(self, name: str, state: dict[str, Any],
+                              started: float, wait: float, count: int,
+                              kwargs: dict[str, Any]) -> dict[str, Any]:
+        """The manager-order make_weapon path for task:make_weapon.
+
+        Creates a NAMED MakeWeapon manager order (amount ``count``,
+        bar metal named by ``mat_token``, weapon named by
+        ``item_subtype``) and waits — bounded, burst pattern — for
+        the weapon(s) to land. One bar burns one fuel and yields
+        ONE weapon (live 2026-12-04, scratch fort: 1 gold bar + 1
+        charcoal -> 1 gold short sword, job #266, ~25 s), so the
+        material check is 1 bar + 1 fuel per weapon, counting bars
+        and fuel already held by queued MakeWeapon jobs and pending
+        MakeWeapon orders. The order is only worked with an
+        appointed manager WITH an office — the dispatch branch
+        fail-fasts on no manager, and this task ensures the office
+        (ensure_manager_office) before creating the order, because
+        an order with no office sits unvalidated on forts with 20+
+        dwarves (live 2026-12-04: SmeltOre + MakeCharcoal orders
+        sat 13+ game days until the office was assigned, then
+        dispatched within ~30 s). ``mat_token``, ``product`` and
+        ``item_subtype`` are all required kwargs: the bar metal
+        (e.g. "GOLD"), the weapon material (the same metal, for
+        the postcondition), and the weapon itself (e.g. 3 = short
+        sword — resolved live, never guessed). A MakeWeapon order
+        with no weapon named is refused by manager_order_create,
+        and this task fail-fasts on a missing item_subtype before
+        any bar is burned. The bar metal resolves through
+        ore_index.lua (any inorganic id: GOLD -> 1, the gold bar's
+        own mat_index, live 2026-12-04). A forge labor must be on
+        some dwarf before the job is claimed — the planner's forge
+        rule owns that gate; this task does not change the planner.
+
+        The wait ends when the weapons are in stock or the order
+        is done (gone, or amount_left 0). Weapons forged and then
+        picked up before the final read still count: the wait
+        records the peak WEAPON units it observed, and the peak
+        overrides a postcondition fail that only says the weapon
+        is gone now (the cook shape). A cancellation (reports
+        naming Make Weapon after the task started) fails, like the
+        generic path.
+        """
+        from . import materials as _materials_mod
+        from .actions import _wait_for_paused
+        from .industries import fuel_have_need as _ind_fuel
+
+        mat_token = kwargs.get("mat_token")
+        product = kwargs.get("product")
+        item_subtype = kwargs.get("item_subtype")
+        item_type = kwargs.get("item_type") or "WEAPON"
+        if not isinstance(mat_token, str) or not mat_token:
+            msg = ("cannot forge a weapon: mat_token is required — "
+                   "the bar metal (e.g. 'GOLD'); a MakeWeapon order "
+                   "with no metal named cannot name its bar")
+            return {**_task_fail(name, started, msg)}
+        if not isinstance(product, str) or not product:
+            msg = ("cannot forge a weapon: product is required — "
+                   "the weapon material (e.g. 'GOLD'); the "
+                   "postcondition needs it to verify against")
+            return {**_task_fail(name, started, msg)}
+        if (not isinstance(item_subtype, int)
+                or isinstance(item_subtype, bool)
+                or item_subtype < 0):
+            msg = ("cannot forge a weapon: item_subtype is required "
+                   "— the weapon to forge (e.g. 3 = short sword); "
+                   "a MakeWeapon order with no weapon named is "
+                   "refused (live 2026-12-04)")
+            return {**_task_fail(name, started, msg)}
+        stocks = state.get("stocks") or {}
+        bars = _bar_units(state, mat_token)
+        if bars is None:
+            msg = (f"cannot forge a weapon: {mat_token} bars "
+                   f"unreadable (no stocks section)")
+            return {**_task_fail(name, started, msg)}
+        jobs_list = (state.get("jobs") or {}).get("list") or []
+        fuel = _ind_fuel(stocks, jobs_list)
+        have_fuel = fuel.get("have")
+        if not isinstance(have_fuel, int) or isinstance(have_fuel, bool):
+            msg = ("cannot forge a weapon: fuel unreadable "
+                   f"({fuel.get('reason') or 'no fuel row'})")
+            return {**_task_fail(name, started, msg)}
+        held = (_materials_mod.queued_count(
+                    state.get("jobs"), 97, None)
+                + _pending_weapon_orders(state))
+        free_bars = bars - held
+        free_fuel = have_fuel - held
+        if free_bars < count or free_fuel < count:
+            msg = (f"cannot forge a weapon: need {count} {mat_token} "
+                   f"bar(s) + {count} fuel, have {free_bars} free "
+                   f"bar(s) of {bars} and {free_fuel} free fuel of "
+                   f"{have_fuel} ({held} held by queued weapons)")
+            return {**_task_fail(name, started, msg,
+                                 fix=("Fix: smelt more " + mat_token +
+                                      " bars or make more charcoal "
+                                      "first, then retry the forge."))}
+        office = act(self.client, "ensure_manager_office")
+        if not office.ok:
+            msg = (f"cannot forge a weapon: the manager has no "
+                   f"office — {office.reason}")
+            return {**_task_fail(name, started, msg,
+                                 fix=office.fix)}
+        before_weapons = _weapon_units(state, product)
+        if before_weapons is None:
+            before_weapons = 0
+        result = act(self.client, "manager_order_create",
+                     job_type="MakeWeapon", amount=count,
+                     ore_token=mat_token, item_type=item_type,
+                     item_subtype=item_subtype)
+        if not result.ok:
+            return {**result.to_dict(), "action": f"task:{name}"}
+        order_id = (result.detail or {}).get("order_id")
+        peak = [before_weapons]
+
+        def _order_done() -> bool:
+            cur = observe.collect(self.client,
+                                  sections=("jobs", "stocks"))
+            weapons = _weapon_units(cur, product)
+            if weapons is not None:
+                peak[0] = max(peak[0], weapons)
+                if weapons >= before_weapons + count:
+                    return True
+            orders = (cur.get("jobs") or {}).get("manager_orders") or []
+            mine = [o for o in orders
+                    if isinstance(o, dict)
+                    and o.get("id") == order_id]
+            if not mine:
+                return True
+            return all((o.get("amount_left") or 0) == 0 for o in mine)
+
+        finished = _wait_for_paused(self.client, _order_done, wait)
+        took_ms = round((time.monotonic() - started) * 1000)
+        if not finished:
+            msg = (f"manager order #{order_id} for MakeWeapon "
+                   f"x{count} ({mat_token}, subtype "
+                   f"{item_subtype}) did not finish within "
+                   f"{wait}s ({product} weapons {before_weapons} -> "
+                   f"{peak[0]}, order still pending)")
+            return {**_task_fail(name, started, msg,
+                                 evidence={"order_id": order_id},
+                                 took_ms=took_ms)}
+        try:
+            cur = observe.collect(self.client, sections=("reports",))
+            reports = (cur.get("reports") or {}).get("reports") or []
+            start_tick = (state.get("status") or {}).get("year_tick")
+            for rep in reports:
+                text = str(rep.get("text") or "")
+                lowered = text.lower()
+                if "cancel" not in lowered:
+                    continue
+                if "weapon" not in lowered:
+                    continue
+                if start_tick is not None and rep.get("time") is not None \
+                        and rep["time"] <= start_tick:
+                    continue
+                msg = (f"the MakeWeapon order was cancelled: {text}")
+                return {**_task_fail(name, started, msg,
+                                     evidence={"order_id": order_id},
+                                     took_ms=took_ms)}
+        except Exception:  # noqa: BLE001 - a failed report read must
+            # not turn completed weapons into a failure; the order
+            # finished, so report it as completed.
+            pass
+        verdict = self._verify_task_postcondition(
+            f"task:{name}",
+            {"count": count, "order_id": order_id, **kwargs}, state)
+        if verdict is not None and verdict.outcome == "fail":
+            if peak[0] >= before_weapons + count:
+                # The weapon landed (the wait saw it) and was
+                # picked up before the final read: the forge
+                # happened, the postcondition only says the weapon
+                # is gone now. Pass, naming both facts.
+                return {"ok": True, "action": f"task:{name}",
+                        "reason": (
+                            f"forge x{count} {mat_token} weapon "
+                            f"(subtype {item_subtype}) completed "
+                            f"via manager order #{order_id} "
+                            f"({product} weapons peaked at {peak[0]} "
+                            f"during the run, then picked up before "
+                            f"the final read)"),
+                        "detail": (
+                            f"forge x{count} {mat_token} weapon "
+                            f"via manager order #{order_id}"),
+                        "evidence": {"order_id": order_id},
+                        "took_ms": took_ms}
+            msg = (f"task {name} reported success but the effect "
+                   f"is absent: {verdict.reason}")
+            self.journal.log_event("postcondition_failed", msg)
+            return {**_task_fail(name, started, msg,
+                                 evidence={"order_id": order_id},
+                                 took_ms=took_ms)}
+        return {"ok": True, "action": f"task:{name}",
+                "reason": (f"forge x{count} {mat_token} weapon "
+                           f"(subtype {item_subtype}) completed via "
+                           f"manager order #{order_id} "
+                           f"({product} weapons {before_weapons} -> "
+                           f"{peak[0]})"),
+                "detail": (f"forge x{count} {mat_token} weapon "
+                           f"via manager order #{order_id}"),
+                "evidence": {"order_id": order_id},
+                "took_ms": took_ms}
+
     def _run_single_task(self, name: str, spec: dict[str, Any],
                          started: float, wait: float, count: int,
                          kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -10671,7 +10934,12 @@ class Daemon:
                    # _find_workshop matches both (R2-20), so the
                    # smelt task's need lookup finds it here and
                    # the smelt branch below runs after it.
-                   "smelter": "Smelter"}[need]
+                   "smelter": "Smelter",
+                   # Forge is a Workshop (MetalsmithsForge) — the
+                   # make_weapon task's need lookup finds it here
+                   # and the make_weapon branch below runs after
+                   # it (live 2026-12-04: forge #12, stage 3).
+                   "forge": "MetalsmithsForge"}[need]
         workshop = _find_workshop(state, subtype)
         if workshop is None:
             return {"ok": False, "action": f"task:{name}",
@@ -10783,6 +11051,37 @@ class Daemon:
                 return {**_task_fail(name, started, msg)}
             return self._run_smelt_task(name, state, started,
                                         wait, count, kwargs)
+        if name == "make_weapon":
+            # Manager-order make_weapon (live 2026-12-04): create a
+            # NAMED MakeWeapon order and wait for the weapon to
+            # land. The order is only worked with an appointed
+            # manager, so a missing manager fails fast here instead
+            # of creating an order that sits unvalidated forever —
+            # the planner appoints one (ui:appoint_noble) on the
+            # same tick it holds the forge. The office is ensured
+            # inside the task (ensure_manager_office): on forts
+            # with 20+ dwarves an order with no office sits
+            # unvalidated too. A bare order is refused by
+            # manager_order_create; the runner fail-fasts on a
+            # missing item_subtype before any bar is burned.
+            manager = self._manager_present()
+            if manager is False:
+                msg = ("cannot forge a weapon: no manager appointed "
+                       "— manager orders are never worked without "
+                       "one (verified live); appoint a manager "
+                       "first (ui:appoint_noble)")
+                return {**_task_fail(name, started, msg,
+                                     fix="Fix: appoint a manager "
+                                     "(ui:appoint_noble), then retry "
+                                     "the forge.")}
+            if manager is None:
+                msg = ("cannot forge a weapon: could not determine "
+                       "whether a manager is appointed (nobles "
+                       "probe failed) — refusing to create a "
+                       "manager order blind")
+                return {**_task_fail(name, started, msg)}
+            return self._run_make_weapon_task(name, state, started,
+                                              wait, count, kwargs)
         job_name = spec["job"]
         result = act(self.client, "queue_job",
                      building_id=workshop["id"], job=job_name, count=count)

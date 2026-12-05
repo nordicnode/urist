@@ -1923,6 +1923,136 @@ class TestTasks(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify("task:smelt_ore", {"count": 1}, before, after)
 
+    def _weapons(self, units):
+        return {"by_material": [{"type": "WEAPON",
+                                 "material": "INORGANIC:GOLD",
+                                 "units": units}]}
+
+    def test_weapon_in_stock_pass(self):
+        # Live 2026-12-04 (job #266): 1 gold bar + 1 charcoal ->
+        # 1 gold short sword. Completion is WEAPON units up by 1
+        # per weapon.
+        before = _state(stocks=self._weapons(0), jobs=[])
+        after = _state(stocks=self._weapons(1), jobs=[])
+        out = verify("task:make_weapon",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_weapon_two_weapons_pass(self):
+        before = _state(stocks=self._weapons(0), jobs=[])
+        after = _state(stocks=self._weapons(2), jobs=[])
+        out = verify("task:make_weapon",
+                     {"count": 2, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_weapon_no_change_fails(self):
+        before = _state(stocks=self._weapons(0), jobs=[])
+        after = _state(stocks=self._weapons(0), jobs=[])
+        out = verify("task:make_weapon",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_weapon_order_pending_passes(self):
+        # A pending MakeWeapon manager order is a weapon in
+        # progress: the weapon has not landed yet, but the order
+        # is being worked.
+        before = _state(stocks=self._weapons(0), jobs=[])
+        after = _state(stocks=self._weapons(0),
+                       manager_orders=[_order(
+                           "MakeWeapon", 1, 1, id=3)])
+        out = verify("task:make_weapon",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_weapon_stale_pending_order_does_not_pass(self):
+        # The cook gate fix-up, same shape: a timed-out
+        # task:make_weapon leaves its order pending, and a stale
+        # pending order from the earlier task must not pass
+        # this one when no weapon landed.
+        before = _state(stocks=self._weapons(0), jobs=[])
+        after = _state(stocks=self._weapons(0),
+                       manager_orders=[_order(
+                           "MakeWeapon", 1, 1, id=3)])
+        out = verify("task:make_weapon",
+                     {"count": 1, "product": "GOLD", "order_id": 9},
+                     before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("WEAPON went 0 -> 0", out.reason)
+
+    def test_weapon_own_pending_order_passes(self):
+        before = _state(stocks=self._weapons(0), jobs=[])
+        after = _state(stocks=self._weapons(0),
+                       manager_orders=[_order(
+                           "MakeWeapon", 1, 1, id=3)])
+        out = verify("task:make_weapon",
+                     {"count": 1, "product": "GOLD", "order_id": 3},
+                     before, after)
+        self.assertEqual(out.outcome, PASS)
+        self.assertIn("#3", out.reason)
+
+    def test_weapon_queued_with_two_items_passes(self):
+        # A queued weapon job carrying two items is work in
+        # progress: the manager-created job carries [BAR metal] +
+        # [BAR fuel] (job #266, live 2026-12-04).
+        before = _state(stocks=self._weapons(0), jobs=[])
+        after = _state(stocks=self._weapons(0),
+                       jobs=[_job(266, type="MakeWeapon",
+                                  job_type=97, job_item_count=2)])
+        out = verify("task:make_weapon",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, PASS)
+
+    def test_weapon_queued_with_one_item_fails(self):
+        # One item is not the working shape: the live job
+        # carries a metal bar AND a fuel bar.
+        before = _state(stocks=self._weapons(0), jobs=[])
+        after = _state(stocks=self._weapons(0),
+                       jobs=[_job(266, type="MakeWeapon",
+                                  job_type=97, job_item_count=1)])
+        out = verify("task:make_weapon",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("fewer than 2", out.reason)
+
+    def test_weapon_bare_queued_fails(self):
+        # A bare MakeWeapon (0 job_items) produces nothing — a
+        # failure, not a pass.
+        before = _state(stocks=self._weapons(0), jobs=[])
+        after = _state(stocks=self._weapons(0),
+                       jobs=[_job(266, type="MakeWeapon",
+                                  job_type=97, job_item_count=0)])
+        out = verify("task:make_weapon",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_weapon_queued_without_count_is_unverifiable(self):
+        # A collect predating job_item_count cannot tell a bare
+        # weapon job from a real one: unverifiable, never a pass.
+        before = _state(stocks=self._weapons(0), jobs=[])
+        after = _state(stocks=self._weapons(0),
+                       jobs=[_job(266, type="MakeWeapon",
+                                  job_type=97)])
+        out = verify("task:make_weapon",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_weapon_no_stocks_section_is_unverifiable(self):
+        # Without the stocks section there is no weapon count to
+        # compare: unverifiable, never a pass or a fail.
+        before = _state(jobs=[])
+        after = _state(jobs=[])
+        out = verify("task:make_weapon",
+                     {"count": 1, "product": "GOLD"}, before, after)
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+    def test_weapon_missing_product_raises(self):
+        # Without the metal named no weapon row can be read, and
+        # this module never guesses a product from the bar.
+        before = _state(stocks=self._weapons(0), jobs=[])
+        after = _state(stocks=self._weapons(1), jobs=[])
+        with self.assertRaises(ValueError):
+            verify("task:make_weapon", {"count": 1}, before, after)
+
     def test_ensure_manager_office_is_unverifiable(self):
         # Deliberate: the office lives in the rooms read, not in
         # any observe section, so no observe state can show it.
@@ -2217,6 +2347,8 @@ class TestCoverage(unittest.TestCase):
         "task:cook": {},
         "task:smelt_ore": {"ore_token": "NATIVE_GOLD",
                            "product": "GOLD"},
+        "task:make_weapon": {"mat_token": "GOLD", "product": "GOLD",
+                             "item_subtype": 3},
         "task:make_bed": {},
         "task:make_barrel": {},
         "task:make_slab": {},

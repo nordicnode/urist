@@ -76,6 +76,25 @@ class TestTaskDefsOffline(unittest.TestCase):
         self.assertEqual(spec["action"], "manager_order_create")
         self.assertEqual(spec["job_type"], "SmeltOre")
 
+    def test_make_weapon_needs_a_forge(self):
+        self.assertEqual(daemon_mod.TASK_DEFS["make_weapon"]["need"],
+                         "forge")
+        self.assertEqual(
+            daemon_mod.TASK_DEFS["make_weapon"]["wait_job"],
+            "MakeWeapon")
+
+    def test_weapon_routes_through_a_manager_order(self):
+        # Live 2026-12-04 (job #266): a NAMED MakeWeapon manager
+        # order (GOLD bar, short sword subtype 3) forged 1 gold
+        # bar + 1 charcoal into 1 gold short sword in ~25 s. The
+        # direct queue_job path is unproven for material-derived
+        # products (the smelt precedent), so the task never emits
+        # it.
+        spec = daemon_mod.TASK_DEFS["make_weapon"]
+        self.assertEqual(spec["action"], "manager_order_create")
+        self.assertEqual(spec["job_type"], "MakeWeapon")
+
+
     def test_failed_task_names_its_reason(self):
         # The mock runs of 2026-11-27 drove task:brew three times
         # and the run log recorded reason "None": run_task's returns
@@ -438,6 +457,224 @@ class TestCookTaskOffline(unittest.TestCase):
         res, _ = self._run(self._state(), reports=reports)
         self.assertFalse(res["ok"])
         self.assertIn("cancelled", res["reason"])
+
+
+class TestMakeWeaponTaskOffline(unittest.TestCase):
+    """The manager-order make_weapon task, offline (the action's
+    own preconditions are tested in test_actions.py; the live path
+    is the scratch-fort proof, job #266). Helpers are stubbed
+    with canned replies shaped like the live probes (the smelt
+    task's pattern above). The postcondition is stubbed — it is
+    tested on its own in test_postcondition.py."""
+
+    def _daemon(self):
+        daemon = daemon_mod.Daemon()
+        daemon.client = mock.Mock()
+        return daemon
+
+    def _state(self, bars=3, fuel=2, weapons=0, held=0):
+        return {
+            "status": {"year": 125, "year_tick": 100800,
+                       "date": "125-05-19"},
+            "stocks": {
+                "fuel_units": fuel,
+                "fuel_by_kind": {"charcoal": fuel, "coke": 0},
+                "by_material": [
+                    {"type": "BAR", "material": "INORGANIC:GOLD",
+                     "units": bars},
+                    {"type": "WEAPON", "material": "INORGANIC:GOLD",
+                     "units": weapons},
+                ]},
+            "jobs": {"list": ([{"id": 500, "type": "MakeWeapon",
+                                 "job_type": 97}]
+                              if held else []),
+                     "manager_orders": []},
+        }
+
+    def _run(self, state, count=1, weapons_after=None,
+             verdict=None, office_ok=True, reports=None,
+             order_pending=False, kwargs=None):
+        if kwargs is None:
+            kwargs = {"mat_token": "GOLD", "product": "GOLD",
+                      "item_subtype": 3}
+        if weapons_after is None:
+            weapons_after = (state["stocks"]["by_material"][1]["units"]
+                             + count)
+        if verdict is None:
+            verdict = Verdict("pass", "weapon forged")
+        calls = {"act": []}
+
+        def fake_act(client, action_name, **kw):
+            calls["act"].append((action_name, kw))
+            if action_name == "ensure_manager_office":
+                if not office_ok:
+                    return actions.ActionResult(
+                        ok=False, action=action_name, before={},
+                        after={}, reason="no chair on the fort",
+                        error_kind="precondition",
+                        detail={"manager_id": 1})
+                return actions.ActionResult(
+                    ok=True, action=action_name, before={},
+                    after={"description": "Meager Office"},
+                    reason="manager already has an office",
+                    detail={"manager_id": 1})
+            return actions.ActionResult(
+                ok=True, action=action_name, before={}, after={},
+                reason="manager order #3: MakeWeapon x1",
+                detail={"order_id": 3})
+
+        def fake_collect(client, sections=None):
+            if sections == ("reports",):
+                return {"reports": {"reports": reports or []}}
+            orders = ([{"id": 3, "job_type": "MakeWeapon",
+                        "job_type_name": "MakeWeapon",
+                        "amount_left": 1, "amount_total": 1}]
+                      if order_pending else [])
+            by_material = [
+                {"type": "BAR", "material": "INORGANIC:GOLD",
+                 "units": state["stocks"]["by_material"][0]["units"]},
+                {"type": "WEAPON", "material": "INORGANIC:GOLD",
+                 "units": weapons_after},
+            ]
+            return {"jobs": {"list": [], "manager_orders": orders},
+                    "stocks": {"by_material": by_material}}
+
+        def fake_wait(client, fn, timeout):
+            return fn()
+
+        daemon = self._daemon()
+        with mock.patch.object(daemon_mod, "act",
+                               side_effect=fake_act), \
+            mock.patch.object(daemon_mod.observe, "collect",
+                              side_effect=fake_collect), \
+            mock.patch.object(actions, "_wait_for_paused",
+                              side_effect=fake_wait), \
+            mock.patch.object(
+                daemon_mod.Daemon, "_verify_task_postcondition",
+                return_value=verdict):
+            return daemon._run_make_weapon_task(
+                "make_weapon", state, 0.0, 120.0, count, kwargs), calls
+
+    def test_weapon_completes_via_manager_order(self):
+        res, calls = self._run(self._state())
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(calls["act"][0][0], "ensure_manager_office")
+        self.assertEqual(calls["act"][1][0], "manager_order_create")
+        self.assertEqual(calls["act"][1][1]["job_type"], "MakeWeapon")
+        self.assertEqual(calls["act"][1][1]["amount"], 1)
+        self.assertEqual(calls["act"][1][1]["ore_token"], "GOLD")
+        self.assertEqual(calls["act"][1][1]["item_type"], "WEAPON")
+        self.assertEqual(calls["act"][1][1]["item_subtype"], 3)
+        self.assertIn("1", res["reason"])
+        self.assertEqual(res["evidence"]["order_id"], 3)
+
+    def test_weapon_short_on_bars_fails_fast(self):
+        # No bars on hand: the shortage names the free count, and
+        # nothing is ordered.
+        res, calls = self._run(self._state(bars=0), count=1)
+        self.assertFalse(res["ok"])
+        self.assertIn("need 1 GOLD bar", res["reason"])
+        self.assertIn("have 0 free bar", res["reason"])
+        self.assertEqual(calls["act"], [])
+
+    def test_weapon_short_on_fuel_fails_fast(self):
+        res, calls = self._run(self._state(fuel=0))
+        self.assertFalse(res["ok"])
+        self.assertIn("need 1 GOLD bar", res["reason"])
+        self.assertEqual(calls["act"], [])
+
+    def test_weapon_held_bars_do_not_double_spend(self):
+        # One bar on hand, one already held by a queued
+        # MakeWeapon job: nothing free to forge.
+        res, calls = self._run(self._state(bars=1, held=1))
+        self.assertFalse(res["ok"])
+        self.assertIn("have 0 free bar", res["reason"])
+        self.assertEqual(calls["act"], [])
+
+    def test_weapon_missing_mat_token_fails(self):
+        res, _ = self._run(
+            self._state(),
+            kwargs={"product": "GOLD", "item_subtype": 3})
+        self.assertFalse(res["ok"])
+        self.assertIn("mat_token is required", res["reason"])
+
+    def test_weapon_missing_product_fails(self):
+        res, _ = self._run(
+            self._state(),
+            kwargs={"mat_token": "GOLD", "item_subtype": 3})
+        self.assertFalse(res["ok"])
+        self.assertIn("product is required", res["reason"])
+
+    def test_weapon_missing_subtype_fails(self):
+        # No weapon named: the order would be bare, and the bare
+        # order is refused — fail before any bar is burned.
+        res, _ = self._run(
+            self._state(),
+            kwargs={"mat_token": "GOLD", "product": "GOLD"})
+        self.assertFalse(res["ok"])
+        self.assertIn("item_subtype is required", res["reason"])
+
+    def test_weapon_no_office_fails_before_ordering(self):
+        res, calls = self._run(self._state(), office_ok=False)
+        self.assertFalse(res["ok"])
+        self.assertIn("no office", res["reason"])
+        self.assertEqual([c[0] for c in calls["act"]],
+                         ["ensure_manager_office"])
+
+    def test_weapon_timeout_fails(self):
+        # No weapon lands and the order stays pending: the wait
+        # returns False and the task fails, naming the order.
+        res, _ = self._run(self._state(), weapons_after=0,
+                           order_pending=True)
+        self.assertFalse(res["ok"])
+        self.assertIn("did not finish", res["reason"])
+        self.assertEqual(res["evidence"]["order_id"], 3)
+
+    def test_weapon_cancellation_fails(self):
+        reports = [{"time": 100900,
+                    "text": "Dîshmab, Metalsmith cancels Make "
+                            "Weapon: Needs anvil"}]
+        res, _ = self._run(self._state(), reports=reports)
+        self.assertFalse(res["ok"])
+        self.assertIn("cancelled", res["reason"])
+
+    def test_dispatch_fails_fast_without_manager(self):
+        # The _run_single_task branch: no manager appointed, so
+        # the task fails before any action runs — the order would
+        # sit unvalidated forever.
+        from dfagent_harness import read_safety
+        daemon = self._daemon()
+        state = self._state()
+        # The need lookup runs before the make_weapon branch: a
+        # forge must stand, or the failure is "no forge workshop
+        # exists", not the manager fail-fast under test.
+        state["buildings"] = {"list": [
+            {"id": 12, "type": "Workshop",
+             "subtype": "MetalsmithsForge",
+             "construction_stage": 3}]}
+        calls = {"act": []}
+
+        def fake_act(client, action_name, **kw):
+            calls["act"].append((action_name, kw))
+            raise AssertionError("no action may run without a manager")
+
+        with mock.patch.object(daemon_mod, "act",
+                               side_effect=fake_act), \
+            mock.patch.object(daemon_mod.observe, "collect",
+                              return_value=state), \
+            mock.patch.object(read_safety, "paused_read",
+                              side_effect=lambda c, fn: fn()), \
+            mock.patch.object(daemon_mod.Daemon, "_manager_present",
+                              return_value=False):
+            res = daemon._run_single_task(
+                "make_weapon", daemon_mod.TASK_DEFS["make_weapon"],
+                0.0, 120.0, 1,
+                {"mat_token": "GOLD", "product": "GOLD",
+                 "item_subtype": 3})
+        self.assertFalse(res["ok"])
+        self.assertIn("no manager appointed", res["reason"])
+        self.assertEqual(calls["act"], [])
+
 
 
 class TestFarmTaskOffline(unittest.TestCase):

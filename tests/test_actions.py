@@ -3046,6 +3046,31 @@ class TestQueueJobMaterials(unittest.TestCase):
         self.assertIn("have 3", r.reason)
         self.assertEqual(self._queued("act_job.lua"), [])
 
+    def test_brew_fail_fast_counts_brews_in_progress(self):
+        # 2026-12-05 live: 6 brews queued against 6 stacks while 6
+        # brews were already in flight — a claimed brew leaves
+        # the world job list, so the fail-fast only ever saw the
+        # fresh stock. 2 stacks, 2 plants, 2 barrels, 1 citizen
+        # already brewing: one more brew fits, two do not.
+        self.game.stocks["brewable_stacks"] = 2
+        self.game.stocks["empty_barrels"] = 2
+        self.game.stocks["by_material"] = [
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 2}]
+        self.game.citizens[0]["job"] = {
+            "type": "CustomReaction", "id": 99, "pos": [0, 0, 0],
+            "job_type": 211, "reaction": "BREW_DRINK_FROM_PLANT"}
+        r = actions.act(self.client, "queue_job", building_id=8,
+                        job="brew", count=2)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertEqual(self._queued("act_job.lua"), [])
+        r = actions.act(self.client, "queue_job", building_id=8,
+                        job="brew", count=1)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(len(self._queued("act_job.lua")), 1)
+
     def test_make_bed_short_on_wood_fails_fast(self):
         self.game.stocks["wood_units"] = 0
         r = actions.act(self.client, "queue_job", building_id=7,

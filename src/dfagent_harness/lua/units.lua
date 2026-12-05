@@ -178,6 +178,15 @@ local ok, err = pcall(function()
           type = tostring(df.job_type[cur.job_type]),
           id = cur.id,
           pos = dfh_arr({cur.pos.x, cur.pos.y, cur.pos.z}),
+          -- Numeric job_type + reaction, so the fail-fast and the
+          -- snapshot can count jobs already in progress: a
+          -- claimed job leaves the world job list (jobs.lua
+          -- only ever sees the unassigned), and without these
+          -- the model over-queued brews against stacks already
+          -- held by dwarves brewing (2026-12-05).
+          job_type = cur.job_type,
+          reaction = dfh_try(function() return cur.reaction_name end,
+                             nil),
         }
       end
       local goal = nil

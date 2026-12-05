@@ -1246,9 +1246,15 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
         # Only the flagged PLANT entry counts; brewed drink does
         # not (the old rule had this exactly backwards: it counted
         # the 12 drink and ignored the 5 plants — 2026-11-27 C3).
-        # The stacks print with the units: 5 units in 2 stacks
-        # brew 2 drinks, not 5.
-        self.assertIn("brewable plants 5 (2 stacks)",
+        # The stacks LEAD: 5 units in 2 stacks brew 2 drinks,
+        # not 5 — the old units-first form ("brewable plants 5
+        # (2 stacks)") made the model read 5 plants as 5 brews.
+        self.assertIn("brewable plants 2 stacks "
+                      "(5 plants; 1 stack = 1 brew)",
+                      text.split("\n")[0])
+        # No barrels key in this fixture, no brews queued: both
+        # stacks are still brewable, fort-wide.
+        self.assertIn("2 more brews possible (fort-wide)",
                       text.split("\n")[0])
 
     def test_stocks_head_line_old_collect_without_stacks(self):
@@ -1263,6 +1269,102 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
         head = text.split("\n")[0]
         self.assertIn("brewable plants 5", head)
         self.assertNotIn("brewable plants 5 (", head)
+
+    def test_stocks_head_line_names_queued_brews_and_remaining(self):
+        # Scratch decision 15 (tick 14966): 11 plants in 9 stacks
+        # with 6 brews already queued — the model asked for 6 more
+        # at the second still. The head must say how many brews
+        # are already holding stock and how many are still
+        # possible, fort-wide, so that ask reads as wrong.
+        st = _state()
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["brewable_stacks"] = 9
+        st["stocks"]["empty_barrels"] = 12
+        st["stocks"]["by_material"] = [
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 11}]
+        st["jobs"] = {"list": [
+            {"job_type": 211, "reaction": "BREW_DRINK_FROM_PLANT",
+             "id": 100 + i} for i in range(6)]}
+        text, _short = _stocks(st, None, 0)
+        head = text.split("\n")[0]
+        self.assertIn("brewable plants 9 stacks "
+                      "(11 plants; 1 stack = 1 brew)", head)
+        self.assertIn("6 brews already queued or in progress — "
+                      "3 more brews possible (fort-wide)", head)
+
+    def test_stocks_head_line_counts_brews_in_progress(self):
+        # 2026-12-05 live: the model queued 6 more brews against 6
+        # stacks while 6 brews were already in flight. A claimed
+        # brew leaves the world job list (DF moves it onto the
+        # unit), so the queued count alone missed it — the head
+        # must count citizens currently brewing too.
+        st = _state()
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["brewable_stacks"] = 9
+        st["stocks"]["empty_barrels"] = 12
+        st["stocks"]["by_material"] = [
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 11}]
+        st["jobs"] = {"list": [
+            {"job_type": 211, "reaction": "BREW_DRINK_FROM_PLANT",
+             "id": 100}]}
+        st["units"] = {"citizens": [
+            {"id": 1, "name": "Udil Testdwarf", "idle": False,
+             "job": {"type": "CustomReaction", "id": 101,
+                     "pos": [0, 0, 0], "job_type": 211,
+                     "reaction": "BREW_DRINK_FROM_PLANT"}},
+            {"id": 2, "name": "Deduk Stakudunib", "idle": True,
+             "job": None}]}
+        text, _short = _stocks(st, None, 0)
+        head = text.split("\n")[0]
+        self.assertIn("2 brews already queued or in progress — "
+                      "7 more brews possible (fort-wide)", head)
+
+    def test_stocks_head_line_names_ungathered_field_count(self):
+        # The ~1,029 brewable shrubs in the field lived only in
+        # the daemon's gather_box_diag rows — the model never saw
+        # them. The head prints the live probe count beside the
+        # in-stock stacks, with the gather box to act on.
+        st = _state()
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["brewable_stacks"] = 9
+        st["stocks"]["by_material"] = [
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 11}]
+        text, _short = _stocks(
+            st, None, 0, gather_brewable_unmarked=1029,
+            gather_box=[134, 42, 50, 144, 52, 50])
+        head = text.split("\n")[0]
+        self.assertIn("brewable ungathered in the field: "
+                      "1029 shrubs (gather box "
+                      "[134, 42, 50, 144, 52, 50])", head)
+
+    def test_stocks_head_line_ungathered_zero_and_unknown(self):
+        # 0 is a real probe read (nothing left to gather); None
+        # (no probe yet) omits the clause, never a guessed count.
+        st = _state()
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["brewable_stacks"] = 9
+        st["stocks"]["by_material"] = [
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 11}]
+        text, _short = _stocks(
+            st, None, 0, gather_brewable_unmarked=0,
+            gather_box=[134, 42, 50, 144, 52, 50])
+        self.assertIn("brewable ungathered in the field: 0 shrubs "
+                      "— nothing left to gather",
+                      text.split("\n")[0])
+        text, _short = _stocks(st, None, 0)
+        self.assertNotIn("ungathered", text.split("\n")[0])
+        # A malformed count (a bool, a string) is unknown too.
+        text, _short = _stocks(
+            st, None, 0, gather_brewable_unmarked=True)
+        self.assertNotIn("ungathered", text.split("\n")[0])
 
     def test_stocks_head_line_has_empty_barrels_and_food_stacks(self):
         # Reinforced 2026-11-27: the barrel count is the brew
@@ -4367,7 +4469,11 @@ class TestOpportunities(unittest.TestCase):
         # The numbers the line cites are printed by the same
         # snapshot's own sections: Stocks (plants + stacks +
         # barrels), Buildings (the Still), Jobs (no brew queued).
-        self.assertIn("brewable plants 57 (3 stacks)",
+        self.assertIn("brewable plants 3 stacks "
+                      "(57 plants; 1 stack = 1 brew)",
+                      snap["sections"]["stocks"])
+        # 3 stacks, 2 empty barrels, none queued: 2 more brews.
+        self.assertIn("2 more brews possible (fort-wide)",
                       snap["sections"]["stocks"])
         self.assertIn("empty barrels 2",
                       snap["sections"]["stocks"])

@@ -1197,6 +1197,164 @@ class SuspendedConstructionReachableTests(unittest.TestCase):
             self._close(daemon)
 
 
+class ColdCacheGatherTests(unittest.TestCase):
+    """Cold-cache warm-up (audit #8 finding 1): after a daemon
+    restart the gather cache starts None, so tick 1's snapshot
+    -- recorded before planner.tick runs -- had no Gather line
+    and the model guessed a box (live decision 11: wrong z,
+    picked-out). _planner_tick now derives once before the
+    snapshot while the cache is cold, so tick 1 carries the
+    line; later ticks keep the previous-tick convention, and
+    the derivation still runs exactly once per tick (the
+    warm-up IS the derivation, not an extra probe set)."""
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(),
+                        state_dir=Path(tmp))
+        daemon.client = object()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _state(self, tick=100000):
+        return {
+            "status": {"year_tick": tick},
+            "units": {
+                "citizens": [{"id": 5073, "pos": [90, 100, 175]}],
+                "hostiles": [],
+            },
+            "jobs": {"list": []},
+            "buildings": {"list": []},
+        }
+
+    def _drive_tick(self, daemon, state, box):
+        """One full _planner_tick, capturing the gather box the
+        snapshot saw (a stub _record_snapshot reading the cache
+        at call time) and counting _derive_gather_box calls.
+        Returns (seen, calls, planner_kwargs)."""
+        import dfagent_harness.daemon as daemon_mod
+
+        seen = {}
+        calls = []
+        captured = {}
+
+        class _FakePlanner:
+            ticks = 3
+
+            def tick(self, *args, **kwargs):
+                captured.update(kwargs)
+                return [{"ok": True}]
+
+        def _snapshot(state):
+            seen["gather_box"] = daemon._gather_box
+            return None
+
+        def _derive(state):
+            calls.append(1)
+            return box
+
+        daemon.planner = _FakePlanner()
+        daemon.poller = mock.Mock()
+        daemon._compute_trading = lambda state: {}
+        daemon._record_snapshot = _snapshot
+        daemon._manager_present = lambda: True
+        daemon._derive_sites = lambda state: []
+        daemon._derive_dig_site = lambda state: None
+        daemon._derive_gather_box = _derive
+        daemon._diagnose_suspended_jobs = \
+            lambda state, recent_events=None: None
+        daemon._sweep_traps = lambda state: None
+        daemon._check_goals = lambda state: None
+        daemon._quicksave_if_due = lambda: None
+
+        def fake_paused_read(client, fn, restore=False):
+            return state
+
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True,
+                              "focus": "dwarfmode/Default"}), \
+                mock.patch("dfagent_harness.ui.fort_loaded",
+                           return_value=True), \
+                mock.patch(
+                    "dfagent_harness.read_safety.paused_read",
+                    side_effect=fake_paused_read), \
+                mock.patch.object(daemon_mod, "get_paused",
+                                  return_value=False), \
+                mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value={"ok": True, "reachable": True}):
+            daemon._planner_tick()
+        return seen, calls, captured
+
+    def test_cold_tick_snapshot_carries_derived_box(self):
+        # A fresh daemon (cache None, as after a restart): the
+        # snapshot recorded on tick 1 sees the derived box, the
+        # rule engine gets the same box, and the derivation ran
+        # exactly once -- the warm-up, not warm-up plus a
+        # post-snapshot re-derivation.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            box = (171, 127, 65, 181, 137, 65)
+            seen, calls, captured = self._drive_tick(
+                daemon, self._state(), box)
+            self.assertEqual(seen.get("gather_box"), box)
+            self.assertEqual(captured.get("gather_box"), box)
+            self.assertEqual(daemon._gather_box, box)
+            self.assertEqual(len(calls), 1)
+            self._close(daemon)
+
+    def test_cold_tick_none_derivation_renders_no_box(self):
+        # Fail-closed: a None derivation on a cold tick leaves
+        # the snapshot with no box (no guessed box) and the
+        # cache cold for the next tick; still one derivation.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            seen, calls, captured = self._drive_tick(
+                daemon, self._state(), None)
+            self.assertIsNone(seen.get("gather_box"))
+            self.assertIsNone(captured.get("gather_box"))
+            self.assertIsNone(daemon._gather_box)
+            self.assertEqual(len(calls), 1)
+            self._close(daemon)
+
+    def test_warm_tick_snapshot_keeps_previous_box(self):
+        # The previous-tick convention is unchanged: with a warm
+        # cache the snapshot sees the previous tick's box while
+        # the rule engine gets this tick's fresh one, and the
+        # derivation still runs exactly once (post-snapshot).
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            old = (171, 127, 65, 181, 137, 65)
+            new = (100, 100, 65, 110, 110, 65)
+            daemon._gather_box = old
+            seen, calls, captured = self._drive_tick(
+                daemon, self._state(), new)
+            self.assertEqual(seen.get("gather_box"), old)
+            self.assertEqual(captured.get("gather_box"), new)
+            self.assertEqual(daemon._gather_box, new)
+            self.assertEqual(len(calls), 1)
+            self._close(daemon)
+
+    def test_warm_tick_none_derivation_clears_cache(self):
+        # A None derivation on a warm tick still overwrites the
+        # cache (the snapshot keeps the one-tick lag and shows
+        # the previous box); the tick still derives exactly once.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            old = (171, 127, 65, 181, 137, 65)
+            daemon._gather_box = old
+            seen, calls, captured = self._drive_tick(
+                daemon, self._state(), None)
+            self.assertEqual(seen.get("gather_box"), old)
+            self.assertIsNone(captured.get("gather_box"))
+            self.assertIsNone(daemon._gather_box)
+            self.assertEqual(len(calls), 1)
+            self._close(daemon)
+
+
 class ThreatHoldTests(unittest.TestCase):
     """Threat hold (2026-12-02 S1 freeze): a hostile within 5
     tiles journals threat_hold and the tick stays paused through

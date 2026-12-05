@@ -38,7 +38,7 @@ from dfagent_harness.death_backfill import (  # noqa: E402
     journal_refuted_deaths,
     refuted_death_detail,
 )
-from dfagent_harness.store import Store  # noqa: E402
+from dfagent_harness.store import Store, diagnose_death  # noqa: E402
 from test_actions import FakeGame as _ActionsFakeGame  # noqa: E402
 from test_actions import _run_with_fake as _run_with_fake_game  # noqa: E402
 
@@ -5794,6 +5794,25 @@ class DecideDeathDiagnosisTests(unittest.TestCase):
             "40,000; no food available)",
             fort=fort)
 
+    def _insane_thirst(self, days_ago=1, unit_id=501, fort=None):
+        # Stukos, at the fixture level: melancholy, thirst 74184.
+        cause, _ = diagnose_death(
+            unit_id, [{"tick": self.NOW - days_ago * 1200 - 1200,
+                       "thirst": 74184, "hunger": 1000,
+                       "sleepiness": 1000, "wounds": [],
+                       "mood": 5, "mood_name": "Melancholy"}])
+        return self._death(unit_id, self.NOW - days_ago * 1200,
+                           cause, fort=fort)
+
+    def _insane_hunger(self, days_ago=1, unit_id=502, fort=None):
+        cause, _ = diagnose_death(
+            unit_id, [{"tick": self.NOW - days_ago * 1200 - 1200,
+                       "thirst": 1000, "hunger": 45000,
+                       "sleepiness": 1000, "wounds": [],
+                       "mood": 6, "mood_name": "Raving"}])
+        return self._death(unit_id, self.NOW - days_ago * 1200,
+                           cause, fort=fort)
+
     def _add_still(self, state, bid=10):
         entry = {"id": bid, "type": "Workshop", "type_id": 0,
                  "subtype": "Still",
@@ -6108,6 +6127,52 @@ class DecideDeathDiagnosisTests(unittest.TestCase):
                                "306"),
             {"thirst": 0, "hunger": 0,
              "thirst_tick": None, "hunger_tick": None})
+
+    def test_insane_thirst_death_brews_nothing(self):
+        # Stukos, at the fixture level: drink 60, still idle,
+        # plants in stock — the death rule would brew on a sane
+        # death, and brews nothing on the insane one.
+        state = load_state()
+        self._add_still(state)
+        self._set_plants(state, 10)
+        decisions = decide(state, deaths=[self._insane_thirst()])
+        self.assertEqual(self._death_keys(decisions), [])
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "drink:brew:death"])
+
+    def test_insane_hunger_death_cooks_nothing(self):
+        state = load_state()
+        _set_stock(state, edible_raw_units=50)
+        _add_building(state, "Workshop", "Kitchen", bid=11)
+        decisions = decide(state, deaths=[self._insane_hunger()])
+        self.assertEqual(self._death_keys(decisions), [])
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "food:cook:death"])
+
+    def test_recent_death_needs_excludes_insane(self):
+        # One sane thirst death + one insane: only the sane one
+        # counts; an insane death alone counts as nothing.
+        self.assertEqual(
+            recent_death_needs(
+                [self._thirst(days_ago=1),
+                 self._insane_thirst(days_ago=2, unit_id=506)],
+                None, self.NOW, 306),
+            {"thirst": 1, "hunger": 0,
+             "thirst_tick": self.NOW - 1200,
+             "hunger_tick": None})
+        self.assertEqual(
+            recent_death_needs([self._insane_thirst()], None,
+                               self.NOW, 306),
+            {"thirst": 0, "hunger": 0,
+             "thirst_tick": None, "hunger_tick": None})
+        self.assertEqual(
+            recent_death_needs(
+                [self._hunger(days_ago=1),
+                 self._insane_hunger(days_ago=2, unit_id=507)],
+                None, self.NOW, 306),
+            {"thirst": 0, "hunger": 1,
+             "thirst_tick": None,
+             "hunger_tick": self.NOW - 1200})
 
     def test_decide_tick_threading_with_real_store_and_journal(self):
         # The daemon's inputs, end to end through _decide_tick:

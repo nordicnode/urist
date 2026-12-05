@@ -73,6 +73,24 @@ class TestBriefingsOffline(WikiFixtureMixin, unittest.TestCase):
                      "unit_death", "low_drink", "low_food"):
             self.assertIsNotNone(briefings.brief_for(kind), kind)
 
+    def test_unit_death_briefing_qualifies_supply_failure(self):
+        # The unqualified claim ("One death from thirst means the
+        # drink supply is failing") mislabels an insanity death
+        # as a supply failure — the briefing must carry the
+        # exception and point at the diagnosis/slab instead.
+        b = briefings.brief_for("unit_death")
+        self.assertNotIn(
+            "One death from thirst means the drink supply is "
+            "failing", b["matters"])
+        self.assertIn("usually means the drink supply is failing",
+                      b["matters"])
+        self.assertIn("unless the dwarf was insane", b["matters"])
+        self.assertIn("melancholy, raving, berserk", b["matters"])
+        self.assertIn("check the diagnosis before brewing",
+                      b["matters"])
+        self.assertIn("lay a slab for a dwarf who died insane",
+                      b["options"])
+
     def test_low_drink_briefing_has_wiki_refs(self):
         # The low-drink briefing is the one the model faces every
         # run (drink is the fort's most common killer) — its wiki

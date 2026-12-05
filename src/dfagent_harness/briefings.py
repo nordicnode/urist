@@ -242,13 +242,17 @@ BRIEFINGS: dict[str, dict[str, str]] = {
         "what": ("A dwarf has died. The cause is in the death "
                  "record (see /v1/memory/why/<unit_id>)."),
         "matters": ("WHY they died — thirst, hunger, a fight, a "
-                 "fall. One death from thirst means the drink "
-                 "supply is failing; fix the cause or more will "
-                 "follow."),
-        "options": ("Read the death diagnosis, fix the cause "
-                    "(brew more drink, cook more food, deal with "
-                    "the threat), and check the other dwarves' "
-                    "counters."),
+                 "fall. One death from thirst usually means the "
+                 "drink supply is failing — unless the dwarf was "
+                 "insane (melancholy, raving, berserk): an insane "
+                 "dwarf will not drink however much is in stock, "
+                 "so check the diagnosis before brewing. Fix the "
+                 "cause or more will follow."),
+        "options": ("Read the death diagnosis first: brew more "
+                    "drink or cook more food for a supply death, "
+                    "lay a slab for a dwarf who died insane, deal "
+                    "with the threat for a fight — and check the "
+                    "other dwarves' counters."),
         "cost": ("An unaddressed cause kills again. Deaths also "
                  "hurt the mood of every dwarf who knew them."),
     },

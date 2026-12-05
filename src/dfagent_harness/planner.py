@@ -973,6 +973,15 @@ def recent_death_needs(deaths: Any, refuted: Any,
       stay silent here — a report-derived "unknown cause — last
       report: ... died of thirst" is still unknown, not a
       diagnosis, and does not count.
+    - a need-death on an insane dwarf never counts:
+      diagnose_death marks it "while insane" (the dwarf would
+      not eat/drink, however much was in stock — Stukos
+      Unollorbam, thirst 74184, drink 29 in stock), so it is an
+      insanity death, not a supply failure. Rule 2d, the survival
+      escalation's immediacy check, and the SURVIVAL block's
+      death line all read these counts, so all three stop
+      brewing/cooking for a dwarf who will never eat or drink.
+      The diagnosis itself names the slab route instead.
     """
     out: dict[str, Any] = {"thirst": 0, "hunger": 0,
                            "thirst_tick": None, "hunger_tick": None}
@@ -1014,6 +1023,14 @@ def recent_death_needs(deaths: Any, refuted: Any,
         if _tick > now_tick or now_tick - _tick > DEATH_RECENT_TICKS:
             continue
         _low = _cause.strip().lower()
+        # Insanity, not supply: a need-death diagnose_death marked
+        # "while insane" is a dwarf who would not eat/drink, not a
+        # chain that failed — it never counts here (see the
+        # docstring). The cause string is the only channel: the
+        # deaths rows carry no mood field.
+        if "insane" in _low and (_low.startswith("died of thirst")
+                                 or _low.startswith("died of hunger")):
+            continue
         if _low.startswith("died of thirst"):
             out["thirst"] += 1
             if out["thirst_tick"] is None or _tick > out["thirst_tick"]:
@@ -2678,8 +2695,9 @@ def decide(state: dict[str, Any],
     # stock level alone would not fire a rule (drink above warn,
     # or a warn-level brew sitting at priority 3). Same for a
     # hunger death -> cook/gather. Only the diagnosed need-deaths
-    # count (recent_death_needs): wounds, exhaustion and unknown
-    # causes have no brew/cook response and stay silent here;
+    # count (recent_death_needs): wounds, exhaustion, unknown
+    # causes — and insanity deaths, which are not supply failures
+    # — have no brew/cook response and stay silent here;
     # refuted deaths and deaths from other forts/years never
     # reach this section. Follow-ups, not built here: wounds
     # deaths -> a hospital/military response, exhaustion ->

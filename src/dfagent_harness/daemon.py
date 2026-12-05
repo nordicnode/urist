@@ -1913,7 +1913,12 @@ class Daemon:
         # the LOOP line renders without an alternative, never
         # a stale one. (Initialized here, not only on first
         # assignment in _planner_tick: _record_snapshot reads
-        # it before _derive_gather_box runs on tick 1.)
+        # it before _derive_gather_box runs. Cold-cache
+        # warm-up, audit #8 finding 1: on the first tick after
+        # a daemon restart _planner_tick derives once before
+        # _record_snapshot while the cache is cold, so tick 1
+        # carries the box; later ticks keep the previous-tick
+        # convention.)
         self._gather_box: Optional[tuple[int, ...]] = None
         # The same derivation's field count: total unmarked
         # brewable shrubs across every probed level (see
@@ -3829,6 +3834,25 @@ class Daemon:
                 state["mandates"] = _mandates
         except Exception:  # noqa: BLE001 - best-effort attach
             pass
+        # Cold-cache warm-up (audit #8 finding 1): after a
+        # daemon restart the gather cache starts None, so tick
+        # 1's snapshot — recorded before planner.tick runs —
+        # had no Gather line and the model guessed a box (live
+        # decision 11: wrong z, picked-out). Derive once here,
+        # only while the cache is cold, so tick 1 carries the
+        # line like every other tick. Later ticks keep the
+        # previous-tick convention: the post-snapshot derivation
+        # below refreshes the cache for the next tick's
+        # snapshot. _gather_warmed_this_tick keeps the
+        # derivation to one probe set per tick — the warm-up IS
+        # this tick's derivation, not an extra one. A None
+        # derivation (no unmarked brewable shrubs, or a failed
+        # probe) leaves the cache cold and the snapshot renders
+        # no Gather line, never a guessed box.
+        _gather_warmed_this_tick = False
+        if self._gather_box is None:
+            self._gather_box = self._derive_gather_box(state)
+            _gather_warmed_this_tick = True
         # Milestone 5: the per-tick assembled snapshot (design §6)
         # — built from this tick's full paused collect, diffed
         # against the Store, trends + unit history sampled once per
@@ -3973,7 +3997,10 @@ class Daemon:
         # the rule engine — one derivation, both consumers. A
         # None derivation overwrites the cache, so a box whose
         # shrubs are all marked/jobbed is never suggested again.
-        self._gather_box = self._derive_gather_box(state)
+        # Skipped when the cold-cache warm-up above already
+        # derived this tick: the warm-up IS the derivation.
+        if not _gather_warmed_this_tick:
+            self._gather_box = self._derive_gather_box(state)
         # The same derivation's field count, stamped on this
         # tick's state so a brew failing later in the tick names
         # the real ungathered number in its fix (diagnose_failure

@@ -396,6 +396,16 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             # see is a gather it re-marks.
             gather_box=getattr(ctx.daemon, "_gather_box", None)
             if ctx.daemon is not None else None,
+            # The same derivation's unmarked-brewable count, so
+            # the route's Gather line names the count the live
+            # decider gets — without it the line always reads
+            # "(field count unknown)" (audit finding #8: the
+            # route passed the box but not the count; proven on
+            # scratch 2026-12-05, box [92, 17, 50, 102, 27, 50]
+            # with 1199 shrubs known).
+            gather_brewable_unmarked=getattr(
+                ctx.daemon, "_gather_brewable_unmarked", None)
+            if ctx.daemon is not None else None,
             # Blocked sites + picked-out gather areas
             # (verified-sites-and-gather): the memories' live
             # records, so the HTTP snapshot lists what not to

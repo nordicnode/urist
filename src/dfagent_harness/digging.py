@@ -75,9 +75,78 @@ from dfhack_rpc import DFHackClient
 from . import column as column_mod
 from .actions import _run_helper
 from .spatial import surface_area
+from .stone_dig import DEEP_STAGES
 
 #: How far below a down-stair / channel to look for hazards (levels).
 HAZARD_LOOKAHEAD = 3
+
+
+def _ints(value: Any, length: int) -> Optional[tuple[int, ...]]:
+    """A tuple of exactly ``length`` ints, or None (bool is not
+    an int here). Malformed site data never raises."""
+    if not isinstance(value, (list, tuple)) or len(value) != length:
+        return None
+    out: list[int] = []
+    for entry in value:
+        if not isinstance(entry, int) or isinstance(entry, bool):
+            return None
+        out.append(entry)
+    return tuple(out)
+
+
+def designation_for_site(dig_site: Any
+                         ) -> tuple[Optional[list[int]], Optional[str],
+                                    str]:
+    """The designation (box, mode) the daemon's derived dig site
+    calls for, or (None, None, why) when the site cannot produce
+    one.
+
+    One mapping shared by the live decider's rewrite and the HTTP
+    action route: the snapshot tells the model "propose
+    designate_dig with no box or mode — the harness digs this
+    site", so every model-facing path that honours that sentence
+    must map the SAME derived site to the SAME designation. Deep
+    sites mirror stone_dig.deep_dig_plan's boxes; the stage
+    machine still owns the stage.
+    """
+    if not isinstance(dig_site, dict):
+        return None, None, "no derived dig site"
+    stairs = _ints(dig_site.get("stairs"), 3)
+    if stairs is None:
+        return None, None, "derived dig site has no stairs"
+    if dig_site.get("deep") is True:
+        deep_stage = dig_site.get("deep_stage")
+        if deep_stage not in DEEP_STAGES:
+            return None, None, "deep dig site has no known deep_stage"
+        deep_xy = _ints(dig_site.get("deep_xy"), 2)
+        if deep_xy is None:
+            return None, None, "deep dig site has no deep_xy"
+        dx, dy = deep_xy
+        if deep_stage == "deep_room":
+            room = _ints(dig_site.get("deep_room"), 6)
+            if room is None:
+                return None, None, "deep dig site has no deep_room"
+            return list(room), "dig", ""
+        room = _ints(dig_site.get("room"), 6)
+        if room is None:
+            return None, None, "deep dig site has no room"
+        room_z = room[2]
+        if deep_stage == "deep_stairs":
+            return [dx, dy, room_z, dx, dy, room_z], "down-stair", ""
+        return [dx, dy, room_z - 1, dx, dy, room_z - 1], "up-stair", ""
+    stage = dig_site.get("stage")
+    if stage == "upstairs":
+        return ([stairs[0], stairs[1], stairs[2] - 1,
+                 stairs[0], stairs[1], stairs[2] - 1],
+                "up-stair", "")
+    if stage == "room":
+        room = _ints(dig_site.get("room"), 6)
+        if room is None:
+            return None, None, "derived dig site has no room"
+        return list(room), "dig", ""
+    return ([stairs[0], stairs[1], stairs[2],
+             stairs[0], stairs[1], stairs[2]],
+            "down-stair", "")
 
 #: WEAPON subtype of a pick (df.item_type.WEAPON subtype: the index
 #: into the weapon raws). Verified live 2026-12-02 on Udibendok:

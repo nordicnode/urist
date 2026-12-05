@@ -8,7 +8,7 @@ from .context import ServerContext
 from .helpers import KEYSYMS, _action_envelope, _error, _json, _req_int, _req_seq
 from ..actions import ActionResult, act
 from ..actions import set_paused
-from ..digging import check_dig_box
+from ..digging import check_dig_box, designation_for_site
 from dfhack_rpc.proto import CoreProtocol_pb2 as core
 from dfhack_rpc.proto import RemoteFortressReader_pb2 as rfr
 
@@ -371,6 +371,30 @@ def _dispatch_action(ctx: ServerContext, handler: BaseHTTPRequestHandler, name: 
         kwargs.setdefault("blocked", _blocked_sites(ctx, handler))
         kwargs.setdefault("picked_out", _picked_out(ctx, handler))
         if name == "designate_dig":
+            # The snapshot's documented no-box form: "propose
+            # designate_dig with no box or mode — the harness
+            # digs this site." The live decider rewrites that
+            # sentence through ModelDecider._rewrite_dig; this
+            # route is the other model-facing path (the M1
+            # driver, MCP), and it used to hand the missing box
+            # straight to act(), which died as a transport
+            # TypeError — the model followed the snapshot and
+            # the harness called it a transport failure. Map the
+            # same derived site through the same shared function
+            # before the gate, so both paths designate one site.
+            if kwargs.get("box") is None:
+                site = (getattr(ctx.daemon, "_dig_site", None)
+                        if ctx.daemon is not None else None)
+                box, mode, why = designation_for_site(site)
+                if box is None:
+                    return _action_envelope(ActionResult(
+                        ok=False, action="designate_dig",
+                        reason=(f"no derived dig site — {why}; "
+                                "wait for the daemon's derivation "
+                                "or use dig_to_completion"),
+                        error_kind="precondition"))
+                kwargs["box"] = box
+                kwargs["mode"] = mode
             # Dig gates, daemon-owned (GLM Tier 1): designate_dig
             # takes only box + mode, so model-supplied gate values
             # are stripped (passing them would TypeError-fail

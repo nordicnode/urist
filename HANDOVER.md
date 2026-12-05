@@ -36,16 +36,15 @@ numbers); this file is the internal record and may carry them.
   median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
   writer. Thinking ON on decision calls; max_tokens cap 8192,
   budget 90/75/15.
-- **Live numbers** (tick 237952, 336-08-03, ~08:52 UTC): drink **205**
-  (was 218), food **73** (holding), wood 280, stone 0, brewable
-  plants 11 stacks (33 plants), 10 more brews possible, 1009
-  ungathered shrubs in the gather box, empty barrels 10. Drink
-  falling 1.4/day, food rising 5.6/day. Latest decisions 1603/1604,
-  both llm suspend_job ok=1 (hungry dwarves stuck mid-GatherPlants;
-  suspending lets Eat preempt). daemon_error 46 total, all pre-move,
-  none since the move to his machine. diary_error 281 (validation
-  rejections of AI diary entries; validator doing its job, diary
-  still writes).
+- **Live numbers** (tick 250061, 336-08-13, ~09:17 UTC): drink **257**
+  (was 205), food **178** (was 73 — surging), wood 277, stone 0,
+  brewable plants 34 stacks (90 plants), 9 brews already queued or in
+  progress — 0 more possible, 979 ungathered shrubs in the gather box,
+  empty barrels 9, food stacks 79. Latest decision 1629, llm ok=1
+  (drink the survival priority, 8 brews queued/in progress). daemon_error
+  46 total, all pre-move, none since the move to his machine.
+  diary_error 281 (validation rejections of AI diary entries;
+  validator doing its job, diary still writes).
 - **Catalog:** full 43,200 / live 37,500 pins. Headroom was 141
   compact at the audit #9 gate (43,059/43,200, omitted []) — TIGHT;
   re-measure on the rebased tree at every gate.
@@ -183,7 +182,8 @@ the reason logged).
 | #2-general | diagnose.py brew/cook branches unreachable — route `queue_job` failures by `kwargs["job"]` | **DONE** — merged as `fcc9883` (see Implemented) |
 | #4 | Loop detector keys on free-text rationale | **DONE** — merged as `2b522dd` (see Implemented) |
 | #7 | Site hint: probe_site must name shrub/tree/sapling | **DONE** — merged as `dd251ae` (see Implemented) |
-| Scoring-classify-death insanity order (from audit #1+#10 follow-up) | Unbriefed candidate. `scoring.classify_death` checks "thirst" before "insane", so an insane thirst death still scores as "preventable" in evals. Fixing it means reordering the classifier's checks — a deliberate eval-semantics change, needs its own small track |
+| Scoring-classify-death insanity order (from audit #1+#10 follow-up) | **RUNNING** — `scoring-classify-death` (agent 2f902608), brief `scoring-classify-death-brief.md`. `scoring.classify_death` checks "thirst" before "insane", so an insane thirst death still scores as "preventable" in evals. Fixing it means reordering the classifier's checks — a deliberate eval-semantics change, needs its own small track |
+| Sterile-shrub gather timeout (from audit #7 finding 1) | Unbriefed candidate. Some shrubs never produce a GatherPlants job even freshly marked (shrub 98,109,65 failed twice, 60s timeout) while a brewable shrub worked first try — likely species/season with no gatherable growths; the hint still says "gather", so the model burns a 60s timeout. Follow-ups: surface in the gather failure (name the species / note when no job spawns for a marked shrub), or prefer brewable shrubs in site-clearing |
 | #9 | Live snapshot carries forbidden query-route pointers | **DONE** — merged as `5e82788` (track `6ef3137`, see Implemented) |
 | #6 | resume_job/suspend_job invite a dwarf NAME (smallest) | **DONE** — merged as `91bcad1` (see Implemented) |
 | #13 | Stocks "food N" gloss (smallest) | **RUNNING** — `audit-stocks-gloss` (agent b7333fa3, re-dispatched; first attempt c22e5606 died on a system execution-risk notice before any work — worktree found at edcb537, clean, branch never created; see log 2026-12-05 ~09:05 UTC), brief `audit-stocks-gloss-brief.md` |
@@ -279,15 +279,13 @@ live machine; out of scope). Both declined by Mikey.
   died melancholy with drink in stock); sane dwarves vermin-subsist.
 - **Live child hunger deaths (Kib 54214, Kadol 57924) NOT
   reproduced** by sane starvation — open question.
-- **Food 49 falling (66 → 49); drink 160 rising (112 → 160).**
-  The 33 → 67 gather bump did not hold; watch the next trend
-  sample. (Latest: decision 1535 says food 31 units, 11.3 days
-  left — still falling; the model is acting on it with PrepareMeal
-  x5.)
+- **Food/drink recovered and surging (2026-12-05 ~09:17 UTC):**
+  drink 257, food 178 (was 205/73 at 08:52 UTC, 160/31 at the
+  trough). Watch whether the recovery holds.
 - **Farm feature broken end to end (VERIFY-FAILED 2026-12-05):**
   42 controlled PlantSeeds jobs, 0 plants ever grown; season,
   freshness, and slot-0 all ruled out. The planner's farm rule
-  fires on a feature that grows no food. Guard track running
+  fires on a feature that grows no food. Guard merged
   (farm-plant-guard: task fails honestly when no plant object
   appears); root-cause hunt queued behind it.
 - **"Pause flag did not stick" flake** on the designate_gather
@@ -297,6 +295,15 @@ live machine; out of scope). Both declined by Mikey.
   validator is doing its job, diary still writes — diary-quality
   watch, not a crisis).
 - **Catalog headroom TIGHT** — re-measure at every gate.
+- **Scratch traps (audit #7):** loading an S2 backup immediately
+  presents the outpost liaison meeting — force-pauses the game,
+  clock frozen, TOTAL-JOBS 0 (looks like broken job creation).
+  Clear with three rounds of `dialogs.advance()`; check
+  `probe_focus` + tick movement before trusting any job-wait
+  result. A tree's own tile reads shape WALL, not TREE — never
+  match `"is TREE"` for trunk tiles; trunk footprints span tiles
+  and centred 3x3 rects fail reachability (trunk tile unwalkable),
+  so site search must try off-centre placements.
 - **Gap register open items** (register lags the log — re-check
   each against the log before acting): R3-P1-1 (no building
   history in Store), R3-P1-2 (live wiki shells out to an external

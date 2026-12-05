@@ -5756,7 +5756,7 @@ class Daemon:
                             farm_plan=getattr(
                                 self, "_farm_plan", None),
                             manager_present=_manager_present)
-                            
+
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
                                    f"assemble failed: {exc}")

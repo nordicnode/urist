@@ -113,6 +113,39 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
         _error(handler, 503, "GAME_NOT_RUNNING",
                "no DFHack client")
         return
+    # Cached snapshot (snapshot-endpoint-intermittent-failure,
+    # 2026-12-05): the daemon assembles the tick's snapshot in
+    # the live=False wording on every tick (_record_snapshot's
+    # peek) and stashes it on _last_http_snapshot, so this route
+    # answers from the tick instead of a fresh collect. The
+    # fresh collect takes 30-40 s on a mature fort (scratch
+    # 2026-12-05: items 15 s, stocks 10 s, units 8 s,
+    # buildings 8 s), so a 30 s client timed out on 18 of 20
+    # attempts (4 of 5 with the loop paused, 14 of 15 in ticks
+    # 1-3) while the server was still working, with no server
+    # error — and the quicksave poll holds this lock for up to
+    # 150 s+, so even a 120 s client would fail in that window.
+    # The cached answer is labelled, never presented as fresh:
+    # fresh=false plus the snapshot's tick and its age in
+    # seconds, so a caller that needs current state can ask for
+    # it. ?fresh=1 forces the old fresh-collect path below (the
+    # same live=False wording); before the first tick there is
+    # no cache and the route falls through to fresh.
+    if (query.get("fresh") or [""])[0] != "1" \
+            and ctx.daemon is not None:
+        cached = getattr(ctx.daemon, "_last_http_snapshot", None)
+        if isinstance(cached, dict) \
+                and isinstance(cached.get("snap"), dict):
+            snap = dict(cached["snap"])
+            snap["cost"] = {"tokens": snap["tokens"], "ms": 0}
+            snap["fresh"] = False
+            snap["snapshot_tick"] = cached.get("tick")
+            _at = cached.get("assembled_at")
+            _age = (time.monotonic() - _at
+                    if isinstance(_at, (int, float)) else 0.0)
+            snap["snapshot_age_s"] = round(max(0.0, _age), 1)
+            _json(handler, 200, snap)
+            return
     t0 = time.monotonic()
     try:
         with ctx.rpc_lock:
@@ -459,6 +492,7 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
         return
     snap["cost"] = {"tokens": snap["tokens"],
                     "ms": int((time.monotonic() - t0) * 1000)}
+    snap["fresh"] = True
     _json(handler, 200, snap)
 
 def cursor(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:

@@ -428,12 +428,23 @@ capped or cut, not the budget raised.
 
 ### Query route: GET /v1/snapshot (live)
 
-GET /v1/snapshot returns the assembled snapshot text, read from
-the fresh collect. The full state document behind it is behind
-GET /v1/state. The agent asks for the snapshot once per decision
-tick and queries the detail routes when it needs to choose, never
-as a matter of routine. The schema (`schema_version: 1`) is
-versioned so the model can tell when the shape changes.
+GET /v1/snapshot returns the assembled snapshot text. By
+default it answers from the tick's cached snapshot: the daemon
+assembles the tick state a second time in the live=False wording
+on every tick (the peek in `_record_snapshot`), so the route
+needs no fresh collect and answers in milliseconds even while
+a tick, a site derivation, or a quicksave holds the RPC lock.
+The response is labelled, never presented as fresh:
+`fresh: false` plus the snapshot's tick (`snapshot_tick`) and
+its age in seconds (`snapshot_age_s`). `?fresh=1` forces the
+old fresh-collect path (same live=False wording) — that collect
+takes 30-40 s on a mature fort, so a fresh request can still
+time out on a short client timeout. The full state document
+behind it is behind GET /v1/state. The agent asks for the
+snapshot once per decision tick and queries the detail routes
+when it needs to choose, never as a matter of routine. The
+schema (`schema_version: 1`) is versioned so the model can tell
+when the shape changes.
 
 ### Query route: GET /v1/clothing (live, R2-19)
 
@@ -472,8 +483,12 @@ suggested an action would be the layer choosing for the model.
 - **Raw JSON.** The snapshot is plain words, never raw JSON.
   Numbers carry units and floors. A number without its unit and
   its floor is a number the agent cannot act on.
-- **Stale state.** The snapshot is built from the fresh collect,
-  never from the daemon's cached status (which shows stale
-  zeros). When a collect fails, the section says so ("Stocks:
-  unavailable (section failed to collect)"), never a stale
-  number presented as fresh.
+- **Stale state.** The snapshot is the tick's cached snapshot,
+  labelled with its tick and age — never a stale number
+  presented as fresh. (Before 2026-12-05 it was built from a
+  fresh collect every call; that collect takes 30-40 s on a
+  mature fort, so a 30 s client timed out on most attempts
+  while the server was still working. `?fresh=1` still buys a
+  fresh collect.) When a collect fails, the section says so
+  ("Stocks: unavailable (section failed to collect)"), never a
+  stale number presented as fresh.

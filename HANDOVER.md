@@ -23,7 +23,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-05 ~13:25 UTC)
+## Current state (2026-12-05 ~13:45 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -36,24 +36,36 @@ numbers); this file is the internal record and may carry them.
   median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
   writer. Thinking ON on decision calls; max_tokens cap 8192,
   budget 90/75/15.
-- **Live numbers** (tick 373630, ~13:25 UTC): drink **490**,
-  food **110 total (edible raw 46)** — RECOVERED from 9 (the
-  gather push worked: diary 336-12-02 "food rose by
-  twenty-nine"; food rising 10.3/day). Wood 240, stone 0,
-  brewable plants 15 stacks (53 plants), 2 brews already queued
-  or in progress — 13 more brews possible (fort-wide), 662
-  ungathered shrubs in the gather box [111, 38, 65, 121, 48,
-  65] (box re-derived). Latest decisions 1754–1757 on the new
-  code (1755 llm ok=1 "Gather the 673 unmarked brewable shrubs
-  to keep brewable stock up for future brews, using idle
-  herbalists"; 1756 llm ok=1 "Queue one brew at the idle
-  still"; 1757 rule ok=1 "make a wood craft (craft relief)").
-  Daemon pid 1369344. daemon_error 46 total, all pre-move, none
-  since the move to his machine. Population **19 citizens**
-  (was 21 — two more died ~336-11-28/29, see below), 0
-  hostiles. diary_error 327 (was 324 — cumulative; the
-  diary-brew-feed fix's effect shows over future days, not in
-  the total).
+- **Live numbers** (tick 384654, ~13:45 UTC): drink **529**,
+  food **129 total (edible raw 56)** — still rising. Wood 239,
+  stone 0, brewable plants 18 stacks (62 plants), 9 brews
+  already queued or in progress — 4 more brews possible
+  (fort-wide), 651 ungathered shrubs in the gather box [140,
+  123, 65, 150, 133, 65] (box re-derived). Latest decisions
+  1775–1778 on the new code (1776 llm, ok=None: "Dig stone to
+  enable building a mason's workshop for memorial slabs to lay
+  the ghosts to rest" — the model keeps proposing the audit #11
+  chain; 1778 llm ok=1: "Drink is the top survival priority; 4
+  brews are already queued but more are needed"). Daemon pid
+  1396846. daemon_error 46 total, all pre-move, none since the
+  move to his machine. Population **15 citizens** (was 19 —
+  four more died 336-12-10, see below), 0 hostiles. diary_error
+  332 (was 327 — cumulative; the diary-brew-feed fix's effect
+  shows over future days, not in the total).
+- **Four more deaths, 336-12-10** (population 19 -> 15, dead
+  total 14 -> 18): **Cog Melbilatöl** (13523) — died of thirst
+  (thirst 20490, drinks at 20,000; drink 529+ in stock; he
+  cancelled his drink without a recorded reason; felt terror
+  and vengefulness in a conflict, then went idle). **Iden
+  Lisatkikrost** (13526) — died of wounds (1 wound); at
+  breaking point since 4th Obsidian, wound since 24th
+  Moonstone. **Kikrost ôsustasob**, child (14266) — died of
+  thirst (thirst 21876, drinks at 20,000); highly stressed
+  since 2nd Obsidian. **Limul Momuzrabed** (6043) — unknown
+  cause (no need at threshold, no wounds). Supplies were FINE
+  — these are NOT supply deaths. The breaking-dwarf
+  intervention did not save Iden or Kikrost: surfacing is not
+  saving; the intervention path needs outcome review.
 - **Two more deaths, 2026-12-05** (population 21 -> 19, dead
   total 12 -> 14): **Bëmbul Libashuzol**, Hunter, unit 10358 —
   'died of wounds (3 wounds in the last sample)', tick
@@ -188,7 +200,7 @@ observation-layer-audit (inventory-only, 14 ranked findings — see
 Queued), clothing-chain (garment leg proved end to end on scratch;
 weave link broken — see Queued).
 
-## In progress — running tracks (2026-12-05 ~13:20 UTC)
+## In progress — running tracks (2026-12-05 ~13:45 UTC)
 
 Verified via the coordinator's child list. One worktree per track;
 coordinator merges; scratch verification only, never the live fort.
@@ -198,6 +210,7 @@ refresh — finished tracks live in Implemented, not here.
 | Track (agent) | Branch / worktree | What it builds |
 |---|---|---|
 | glm-tier1-tier2-scratch-proof (11cefcd5) | `track/glm-tier1-tier2-scratch-proof` / `/home/mikey/urist-worktrees/glm-tier1-tier2-scratch-proof` (base `36587d2`) | Scratch proof for the GLM Tier 1/2 branch (merge HELD until this lands): dig gate against real tiles first, then stop() join, diary write bound, cheap checks (snapshot read-only, /v1/status freshness, cancel attribution). Does NOT merge the GLM branch — the coordinator gates on its per-item verdict |
+| brews-held-double-count (ebdca946) | `track/brews-held-double-count` / `/home/mikey/urist-worktrees/brews-held-double-count` | `brews_held` transiently double-counts claimed-but-not-started brews (queued=7, in-flight=1, held=8 with 7 real brews; persists ~1200 ticks, the walk to the still; guard can transiently over-refuse during the walk phase — safe direction, deliberately not fixed by the guard track) |
 | farm-plantseeds-rea (1c4b9703) | `track/farm-plantseeds-rea` / `~/workspace/df-agent-harness-worktrees/farm-plantseeds-rea` (VM) | REA on the DF 0.47.05 binary: name the missing state the PlantSeeds job-completion step needs that the harness's constructBuilding + plant_id-write path does not set (route (b) from the farm root-cause hunt; food 9, the address for the food emergency) |
 | verify-dig-down-stair (d23c0cd4, second re-dispatch; first re-dispatch 884c1bba errored at startup on a runtime "restart drain" rejection — transient, retry accepted; first attempt 19f3ff57 BLOCKED by an execution-risk check on a plain `ls` of its own worktree — benign repo listing, coordinator confirmed proceed) | `track/verify-dig-down-stair` / `/home/mikey/urist-worktrees/verify-dig-down-stair` | `verify_dig` false-positive for down-stair on an existing stair tile (tile already reads "passage" -> verify passes before the carve) — from the clothing-weave finding. Investigation complete (false positive real, all dig shapes, fix designed: optional `before` param); implementation + scratch proof pending on the re-dispatch |
 | task-brew-cancel-misattribution (b21bf99a, re-dispatched; first attempt cfb63a18 BLOCKED by an execution-risk check on a plain `ls` of its own worktree — benign repo listing, coordinator confirmed proceed) | `track/task-brew-cancel-misattribution` / `/home/mikey/urist-worktrees/task-brew-cancel-misattribution` | `_run_single_task` fails on ANY "cancel" report after start_tick with no job-name match — the brew-guard ALLOW attempt failed on Minkot's unrelated go-drink cancellation while the brew itself completed. Investigation complete (bug located daemon.py ~11585-11618; cook/smelt/weapon already scoped, only the generic queue_job path is unscoped); fix + scratch proof pending on the re-dispatch |

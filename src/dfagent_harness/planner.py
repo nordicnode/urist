@@ -6872,6 +6872,19 @@ class Planner:
                 kwargs if isinstance(kwargs, dict) else {},
                 fail_reason=fail_reason)
             self._loop_detector.note_intervention(goal_key)
+            # The dedup above ("logs once per episode") is keyed
+            # (kind, goal_key) with a >= comparison, which only
+            # works while severity rises monotonically across
+            # episodes. Within-episode escalation breaks that: an
+            # episode blocked at severity 2 restarts the next
+            # episode at severity 2, which the old entry would
+            # suppress for three more verdicts. The intervention
+            # ends this episode, so clear the entry — the next
+            # episode logs and blocks again on its own first
+            # severity-2 verdict. The backoff gates the re-fire
+            # rate live (the goal cannot re-execute for 180s), so
+            # this cannot spam the journal.
+            self._loop_logged.pop(key, None)
             if ok is False:
                 self._block(str(verdict.get("action", "")),
                             goal_key, kwargs or {}, fail_reason, tick,

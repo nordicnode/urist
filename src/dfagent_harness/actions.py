@@ -48,6 +48,11 @@ Error model
 * ``"timeout"`` — an async effect (workshop construction, job spawn) did
   not appear within its bounded wait. The mutation itself may have taken
   effect; the caller must re-read state.
+* ``"mark_consumed"`` — the game consumed a plant designation (the mark
+  is gone) without creating a job and without gathering/felling
+  anything: the plants are still standing unmarked, or dead shrubs
+  rotted away. The work is undone; re-marking the same box would
+  repeat it.
 
 The daemon (phase 4) will call :func:`act`; see ``docs/ACTIONS.md``.
 """
@@ -1828,9 +1833,12 @@ def _summarize_seen(seen: Any, job_type: str) -> str:
     drowns the model's failure memory. The full payload stays
     in detail["job_evidence"], which the planner persists to
     the journal's detail column and /v1/journal serves — this
-    only shapes the human/model-facing reason. Handles all
-    three shapes _job_or_gone returns; anything unrecognised
-    gets a generic clause, never a dump of the payload."""
+    only shapes the human/model-facing reason. Handles the success
+    shapes _job_or_gone returns (jobs, harvested). The mark_consumed
+    shape is a failure and never reaches the success reason — a plant
+    that merely lost its mark while still standing was NOT gathered
+    or felled, so it must never render as such here. Anything
+    unrecognised gets a generic clause, never a dump of the payload."""
     if not isinstance(seen, dict):
         return "game saw the designation"
     jobs = seen.get("jobs")
@@ -1843,11 +1851,16 @@ def _summarize_seen(seen: Any, job_type: str) -> str:
         if isinstance(total_now, int) and not isinstance(total_now, bool):
             return f"plants harvested (total now {total_now})"
         return "plants harvested"
-    unmarked = seen.get("unmarked_plants")
-    if isinstance(unmarked, list):
-        return (f"{len(unmarked)} plant(s) already "
-                "gathered/felled")
     return "game saw the designation"
+
+
+def _short_plant_list(plants: list[dict[str, Any]],
+                       limit: int = 25) -> list[dict[str, Any]]:
+    """Pos/species only, capped — the reason carries the count, and
+    the full plant dicts would bloat the journal detail on a big box."""
+    return [{"pos": list(p["pos"]), "species": p.get("species")}
+            for p in plants[:limit]
+            if isinstance(p, dict) and isinstance(p.get("pos"), list)]
 
 
 def _plants_action(client: DFHackClient, kind: str,
@@ -2022,10 +2035,27 @@ def _plants_action(client: DFHackClient, kind: str,
     # paused) for a FellTree/GatherPlants job at one of the designation
     # tiles — or for a marked plant to disappear (gathered / felled
     # faster than the poll interval). Either proves the game saw it.
+    # A plant that merely loses its mark while still standing proves
+    # the opposite — the designation was consumed with no job and
+    # nothing gathered — and reports as a mark_consumed failure, never
+    # as "already gathered/felled" (see _job_or_gone below).
     # First flag the designation for processing: without process_dig the
     # game may not scan the new designation at all (see _flag_process_dig).
     _flag_process_dig(client)
     tiles = [p["des"] for p in after["plants"]]
+
+    # Tiles this action newly marked: only their fate is this
+    # action's evidence. A plant marked by an earlier action (a stale
+    # mark the live fort carries) must not hold the wait open or stand
+    # in for this marking's outcome.
+    changed_pos = {tuple(c["pos"]) for c in out.get("changed") or []
+                   if isinstance(c, dict)
+                   and isinstance(c.get("pos"), list)}
+    if not changed_pos:
+        # Shape surprise (changed entries without a pos list): fall
+        # back to every plant in the rect, so the wait never settles
+        # early on missing data.
+        changed_pos = {tuple(q["pos"]) for q in after["plants"]}
 
     def _job_or_gone() -> Any:
         jobs = _run_helper(client, "probe_jobs_at.lua",
@@ -2037,17 +2067,68 @@ def _plants_action(client: DFHackClient, kind: str,
             return {"jobs": fresh}
         now = _run_helper(client, "probe_plants.lua", params,
                           timeout=timeout)
-        gone = [p for p in now.get("plants") or []
-                if tuple(p["pos"]) in {tuple(q["pos"])
-                                       for q in after["plants"]}
+        now_plants = now.get("plants") or []
+        now_pos = {tuple(p["pos"]) for p in now_plants}
+        after_pos = {tuple(q["pos"]) for q in after["plants"]}
+        # A plant still standing at its tile but no longer marked had
+        # its designation consumed without a job: the game cleared the
+        # mark (live: dead STRING_BEAN (41,44,65) had its mark
+        # consumed at ~59s with no job, 2026-12-05) or a job spawned
+        # and was cancelled before the poll saw it. Either way the
+        # plant was NOT gathered or felled — it is still there.
+        gone = [p for p in now_plants
+                if tuple(p["pos"]) in after_pos
                 and not p["marked"]]
-        # A marked plant that is no longer marked and no longer exists in
-        # the rect at all means it was harvested; detect via total drop.
+        # Plants that vanished from the rect since the marking.
+        vanished = [q for q in after["plants"]
+                    if tuple(q["pos"]) not in now_pos]
+        # A vanished LIVE plant was gathered/felled. A vanished DEAD
+        # shrub rotted away instead (dead shrubs never yield a job,
+        # and the same (41,44) shrub despawned after its mark was
+        # consumed) — rot is not a harvest, so an all-dead vanishing
+        # proves nothing was gathered. Trees keep the old reading:
+        # no evidence a dead tree cannot be felled, so a vanished
+        # tree counts as felled either way.
+        rotted: list[dict[str, Any]] = []
+        harvested = False
         if now.get("total", after["total"]) < after["total"]:
+            if kind == "shrub":
+                rotted = [q for q in vanished
+                         if isinstance(q, dict)
+                         and q.get("dead") is True]
+                harvested = len(vanished) > len(rotted)
+            else:
+                harvested = True
+        if harvested:
             return {"harvested": True,
                     "total_now": now.get("total")}
-        if gone:
-            return {"unmarked_plants": gone}
+        if gone or rotted:
+            # Marks were consumed / plants rotted, but plants this
+            # action marked are still marked: the game may still act
+            # on them (a job may yet spawn), so keep waiting — unless
+            # every plant still marked is a dead shrub, which can
+            # never yield a job (shrubs only; no evidence a dead tree
+            # cannot be felled, so trees keep the strict rule). Only
+            # when the outcome is settled — nothing marked remains,
+            # or only never-jobbing dead shrubs — report it: the
+            # designation was consumed and nothing was gathered or
+            # felled. A missing `dead` flag reads as live (fail open),
+            # so an old probe never settles the wait early.
+            still_marked = [p for p in now_plants
+                            if p.get("marked")
+                            and tuple(p["pos"]) in changed_pos]
+            dead_left = [p for p in still_marked
+                         if p.get("dead") is True]
+            settled = (not still_marked
+                       or (kind == "shrub"
+                           and len(dead_left) == len(still_marked)))
+            if settled:
+                return {"mark_consumed": True,
+                        "unmarked": _short_plant_list(gone),
+                        "unmarked_count": len(gone),
+                        "rotted": _short_plant_list(rotted),
+                        "rotted_count": len(rotted),
+                        "dead_still_marked": len(dead_left)}
         return None
 
     seen = _wait_for_paused(client, _job_or_gone, job_timeout)
@@ -2082,6 +2163,39 @@ def _plants_action(client: DFHackClient, kind: str,
             error_kind="timeout", took_ms=took_ms,
             detail={"box": list(box), "kind": kind, "mark": mark,
                     "changed": len(out.get("changed") or [])})
+    if seen.get("mark_consumed") is True:
+        # The game consumed the designation without creating a job and
+        # without gathering/felling anything. This used to report
+        # ok=True "already gathered/felled" — a lie the planner and the
+        # model then acted on (the work reads done when the plants are
+        # still standing). Report the failure honestly: the plants are
+        # still there (or rotted, for dead shrubs), and re-marking the
+        # same box would repeat it.
+        unmarked_n = seen.get("unmarked_count") or 0
+        rotted_n = seen.get("rotted_count") or 0
+        dead_left_n = seen.get("dead_still_marked") or 0
+        parts = []
+        if unmarked_n:
+            parts.append(f"{unmarked_n} {kind}(s) still standing "
+                         f"but unmarked")
+        if rotted_n:
+            parts.append(f"{rotted_n} dead shrub(s) rotted away")
+        if dead_left_n:
+            parts.append(f"{dead_left_n} dead shrub(s) still marked "
+                         f"(never yield a job)")
+        detail_bits = "; ".join(parts) if parts else "no plant left"
+        return ActionResult(
+            ok=False, action="designate_chop" if kind == "tree"
+            else "designate_gather",
+            before={"total": before["total"], "marked": before["marked"]},
+            after={"total": after["total"], "marked": after["marked"]},
+            reason=(f"designation consumed without a {job_type} job "
+                    f"appearing in {list(box)}: {detail_bits} — "
+                    f"nothing was gathered/felled"),
+            error_kind="mark_consumed", took_ms=took_ms,
+            detail={"box": list(box), "kind": kind, "mark": mark,
+                    "changed": len(out.get("changed") or []),
+                    "job_evidence": seen})
     return ActionResult(
         ok=True, action="designate_chop" if kind == "tree"
         else "designate_gather",

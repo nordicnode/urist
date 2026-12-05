@@ -638,16 +638,20 @@ class DiffDetector:
     # short-lived autonomous class (Drink2/Eat/Sleep, a few
     # hundred ticks, usually created and completed entirely
     # between planner ticks) plus any model-queued job the
-    # post-tick sample missed. Bounded by count, not by age:
-    # a completed job must never be re-counted if it is still
-    # listed when a later sample walks it, and job ids are
-    # assigned monotonically within a fort, so eviction only
-    # ever drops the oldest entries (10,000 completions is
-    # weeks of live play). The type rides with the id because
-    # ids alone are not unique across forts (finding: id 540
-    # was an Eat job on S1 and a PrepareMeal job on S3) — a
-    # completion for the same id under a different type is a
-    # different job and counts separately.
+    # post-tick sample missed. Bounded by count (10,000
+    # completions is weeks of live play) AND by age, on the
+    # same _COMPLETED_MAX_AGE bound as the corroboration
+    # memory: a completed job leaves the list within a poll or
+    # two of its completion, so an entry older than 20 polls
+    # whose id is still listed can only be a REUSED id — a
+    # later, different job (a save reload re-bases the id
+    # counter, so ids are NOT monotonic across reloads) — and
+    # must not suppress its queued count or swallow its
+    # outcome (2026-12-05: id 13529). The type rides with the
+    # id because ids alone are not unique across forts
+    # (finding: id 540 was an Eat job on S1 and a PrepareMeal
+    # job on S3) — a completion for the same id under a
+    # different type is a different job and counts separately.
     _EVENT_COUNTED_MAX = 10_000
 
     def __init__(self,
@@ -1089,11 +1093,23 @@ class DiffDetector:
     def _age_completed_ids(self) -> None:
         """Drop corroborations older than _COMPLETED_MAX_AGE polls:
         a completion whose job never vanishes is stale (a job id
-        reused by a later, different job must not inherit it)."""
+        reused by a later, different job must not inherit it). The
+        event-counted memory ages on the same bound: a completed
+        job leaves the list within a poll or two of its completion
+        (the drain runs before the collect in the same poll), so an
+        entry older than 20 polls whose id is still listed can only
+        be a REUSED id — a later, different job — and must not
+        suppress its queued count or swallow its outcome
+        (2026-12-05: id 13529 completed as PlantSeeds, then reused
+        by a CustomReaction barrel)."""
         cutoff = self._poll_index - self._COMPLETED_MAX_AGE
         for jid in [k for k, v in self._completed_ids.items()
                     if v <= cutoff]:
             del self._completed_ids[jid]
+        for jid in [k for k, (_, p)
+                    in self._event_counted_ids.items()
+                    if p <= cutoff]:
+            del self._event_counted_ids[jid]
 
     def _record_live_job_ids(self, state: dict[str, Any]) -> None:
         """Record this sample's live job ids in the accounting
@@ -2227,13 +2243,23 @@ def watcher_record_to_event(
     year = record.get("year")
     if kind == "JOB_COMPLETED":
         job_id = record.get("job_id")
+        # The dedup key distinguishes two different jobs that reuse
+        # one id (a save reload re-bases the id counter): id alone
+        # dropped the second job's completion from the feed while
+        # the first was still in the bus ring (2026-12-05: id
+        # 13529, PlantSeeds tick 10354 then the CustomReaction
+        # barrel tick 24995 — the barrel's completion never
+        # published, although the drain offset passed its row).
+        # The same record replayed still dedups: same id, type,
+        # year and tick.
         return make_event(
             "job_completed", "info",
             {"job_id": job_id, "job_type": record.get("job_type"),
              "worker_id": record.get("worker_id"),
              "pos": record.get("pos")},
             source="eventful", tick=tick, year=year,
-            dedup_key=(f"job_completed:{job_id}"
+            dedup_key=(f"job_completed:{job_id}:"
+                       f"{record.get('job_type')}:{year}:{tick}"
                        if job_id is not None else None))
     if kind == "UNIT_DEATH":
         uid = record.get("unit_id")

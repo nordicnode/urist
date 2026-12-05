@@ -552,12 +552,25 @@ def check_dig_site(client: DFHackClient, x: int, y: int, z: int,
                                 f"or passage — "
                                 f"no dwarf can stand on it to dig down")
     elif mode == "up-stair":
-        # The dwarf stands below (z-1, open) and digs up.
+        # The dwarf stands below (z-1, open) and digs up — OR
+        # stands on the stair above (z+1, passage) and carves
+        # down into the rock below it. The second path is the
+        # stairwell-extension case (clothing-weave-reachability,
+        # proved live 2026-12-05: an up-stair at (96,99,49) was
+        # carved while the only standable adjacent tile was the
+        # down-stair at (96,99,50) directly above it — the rock
+        # at z=48 below was solid, so no dwarf could have stood
+        # below to dig up). Without it the check refuses every
+        # up-stair in a stairwell column and the extension rule
+        # can never fire through dig_to_completion.
         cls_below = _class_at(col, z - 1)
         if cls_below in ("air", "floor", "passage", "open space",
                          "cavern space", "open sky"):
             reachable = True
             detail["access"] = "open space below"
+        elif _class_at(col, z + 1) == "passage":
+            reachable = True
+            detail["access"] = "stair above (carve down from it)"
         elif areas is not None:
             reachable = _in_reachable_area(areas, x, y, z - 1)
             detail["access"] = ("open space below, in a reachable "

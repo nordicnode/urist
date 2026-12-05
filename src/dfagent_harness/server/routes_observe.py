@@ -343,6 +343,32 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             _moods = getattr(ctx.daemon, "_moods_cache", None)
             if isinstance(_moods, dict) and _moods.get("active"):
                 state["moods"] = _moods
+        # Thread reachability (clothing-weave-reachability):
+        # the daemon's latest probe_thread_reach result rides
+        # the snapshot the same way the moods cache does — the
+        # tick state carries it (the daemon hook fills
+        # state["stocks"]), but this route assembles fresh from
+        # a new collect (which never runs the probe), so without
+        # the injection GET /v1/snapshot always rendered the
+        # stocks headline thread count as weaveable and the
+        # chain line said "chain clear" while the weaver's input
+        # sat in the caverns. The cache is at most one tick
+        # stale — the same convention as placement/sites — and
+        # the tick hook refreshes it every tick, including the
+        # cleared (unknown) state, so a stale reach never
+        # renders as current. A daemon with no probe yet (before
+        # the first tick) leaves the reach unknown, never a
+        # guessed count.
+        if ctx.daemon is not None:
+            _reach = getattr(ctx.daemon, "_thread_reach_cache", None)
+            if isinstance(_reach, dict):
+                _stocks = state.get("stocks")
+                if isinstance(_stocks, dict):
+                    _stocks["thread_reachable_units"] = \
+                        _reach.get("reachable_units")
+                    _stocks["thread_reachable_known"] = True
+                    _stocks["thread_reach_levels"] = \
+                        _reach.get("levels") or []
         # Flood (R2-14): the daemon's latest flood detection +
         # response plan ride the snapshot the same way the
         # trading cache does — the daemon's _record_snapshot
@@ -475,6 +501,22 @@ def clothing(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
         _error(handler, 503, "GAME_NOT_RUNNING",
                "clothing collect failed", {"error": str(exc)})
         return
+    # Thread reachability (clothing-weave-reachability): the same
+    # fresh-assembly gap as the snapshot route — this route
+    # collects fresh (it never runs the probe), so without the
+    # daemon's cached reach it would always render the reach
+    # unknown and the bottleneck would name the unknown instead
+    # of the stranded thread. Same pattern as the snapshot route.
+    if ctx.daemon is not None:
+        _reach = getattr(ctx.daemon, "_thread_reach_cache", None)
+        if isinstance(_reach, dict):
+            _stocks = state.get("stocks")
+            if isinstance(_stocks, dict):
+                _stocks["thread_reachable_units"] = \
+                    _reach.get("reachable_units")
+                _stocks["thread_reachable_known"] = True
+                _stocks["thread_reach_levels"] = \
+                    _reach.get("levels") or []
     summary = compute_clothing(state)
     if not summary.get("available"):
         _error(handler, 503, "CLOTHING_UNAVAILABLE",

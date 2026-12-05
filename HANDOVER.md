@@ -181,6 +181,7 @@ refresh — finished tracks live in Implemented, not here.
 | rotten-brewable (b32d3703) | `track/rotten-brewable` / `/home/mikey/urist-worktrees/rotten-brewable` | `stocks.lua` `brewable_stacks` has no rotten/forbidden filter (all 6 initial stacks on the scratch fort were rotten; live decision 1702 shows the same shape: brew cancelled "Needs unrotten") |
 | noble-appointment-insane (02d937d3) | `track/noble-appointment-insane` / `/home/mikey/urist-worktrees/noble-appointment-insane` | Noble appointment targets insane dwarves too (same sanity mismatch as the craft toggle): scratch "appoint a manager" ok=0 after 21 advances, and the open Appoint screen blocked the whole planner loop |
 | farm-plantseeds-rea (1c4b9703) | `track/farm-plantseeds-rea` / `~/workspace/df-agent-harness-worktrees/farm-plantseeds-rea` (VM) | REA on the DF 0.47.05 binary: name the missing state the PlantSeeds job-completion step needs that the harness's constructBuilding + plant_id-write path does not set (route (b) from the farm root-cause hunt; food 9, the address for the food emergency) |
+| verify-dig-down-stair (19f3ff57) | `track/verify-dig-down-stair` / `/home/mikey/urist-worktrees/verify-dig-down-stair` | `verify_dig` false-positive for down-stair on an existing stair tile (tile already reads "passage" -> verify passes before the carve) — from the clothing-weave finding |
 
 ## Queued — every owed item, in priority order
 

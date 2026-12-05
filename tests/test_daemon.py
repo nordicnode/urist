@@ -3017,7 +3017,7 @@ class HistoryWiringTests(unittest.TestCase):
                 {"kind": "unit_death", "tick": 59000,
                  "data": {"unit_id": 5}},
             ]
-            daemon._record_recent_deaths(60000, [])
+            daemon._record_recent_deaths(60000)
             self.assertEqual(daemon.store.deaths(), [])
             daemon._recent_events = [
                 {"type": "unit_death", "tick": 60000,
@@ -3025,12 +3025,12 @@ class HistoryWiringTests(unittest.TestCase):
                 {"type": "new_arrival", "tick": 60001,
                  "data": {"unit_id": 42}},
             ]
-            daemon._record_recent_deaths(60000, [])
+            daemon._record_recent_deaths(60000)
             deaths = daemon.store.deaths()
             self.assertEqual(len(deaths), 1)
             self.assertEqual(deaths[0]["unit_id"], 7)
             self.assertEqual(deaths[0]["tick"], 60000)
-            daemon._record_recent_deaths(60000, [])
+            daemon._record_recent_deaths(60000)
             self.assertEqual(len(daemon.store.deaths()), 1)
             self._close(daemon)
 
@@ -3047,7 +3047,7 @@ class HistoryWiringTests(unittest.TestCase):
                  "data": {"unit_id": 7}},
             ]
             daemon._record_recent_deaths(
-                60000, [], fort="region5-00245-04-20-00245-06-05")
+                60000, fort="region5-00245-04-20-00245-06-05")
             deaths = daemon.store.deaths()
             self.assertEqual(len(deaths), 1)
             self.assertEqual(
@@ -3057,36 +3057,58 @@ class HistoryWiringTests(unittest.TestCase):
                 {"type": "unit_death", "tick": 60000,
                  "data": {"unit_id": 8}},
             ]
-            daemon._record_recent_deaths(60000, [])
+            daemon._record_recent_deaths(60000)
             got = {d["unit_id"]: d for d in daemon.store.deaths()}
             self.assertEqual(got[8]["fort"], "")
             self._close(daemon)
 
-    def test_record_recent_deaths_with_dict_announcements(self):
-        # Death-diagnosis tick-kill (2026-12-02): the reports
-        # passed to _record_recent_deaths are the collect's
-        # announcements — dicts ({"text", "year", "time", ...}),
-        # not strings. A dict announcement must not raise, and
-        # the death records with its text as the cause line. The
-        # unit needs a Store history sample: with no history
-        # diagnose_death returns before it ever reads the
-        # reports, so the dict path would go untested.
+    def test_second_death_63_ticks_later_does_not_carry_first_announcement(self):
+        # Death-cause misattribution (2026-12-05, live S2): Cog
+        # (unit 14183) died 63 ticks after Bëmbul (unit 10358)
+        # with no own evidence, and the old reports fallback
+        # recorded Bëmbul's announcement as Cog's cause. The
+        # sweep records each death from its own unit's history
+        # only: the first death keeps its wounds cause, the
+        # second gets the plain unknown — no "last report", no
+        # other dwarf's name. Histories are the live pair's last
+        # samples (Bëmbul: 3 wounds; Cog: thirst 5910, hunger
+        # 6587, sleepiness 45308, no wounds), unit ids 7/8
+        # standing in for 10358/14183.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             daemon.store.record_unit_history(
-                59000, 7, pos=[90, 100, 175])
+                59000, 7, pos=[90, 100, 175],
+                thirst=17198, hunger=36975,
+                wounds=[{"id": 52, "parts": 1},
+                        {"id": 53, "parts": 1},
+                        {"id": 54, "parts": 1}],
+                name="Bëmbul Libashuzol", profession="Hunter")
+            daemon.store.record_unit_history(
+                59000, 8, pos=[90, 100, 175],
+                thirst=5910, hunger=6587, sleepiness=45308,
+                name="Cog Kêshshakkilrud",
+                profession="Dwarven Child")
             daemon._recent_events = [
                 {"type": "unit_death", "tick": 60000,
                  "data": {"unit_id": 7}},
+                {"type": "unit_death", "tick": 60063,
+                 "data": {"unit_id": 8}},
             ]
-            daemon._record_recent_deaths(60000, [
-                {"text": "Rîsen Erithkûbuk has died",
-                 "year": 1052, "time": 342554}])
-            deaths = daemon.store.deaths()
-            self.assertEqual(len(deaths), 1)
-            self.assertEqual(deaths[0]["unit_id"], 7)
-            self.assertIn("Rîsen Erithkûbuk has died",
-                          deaths[0]["cause"])
+            daemon._record_recent_deaths(60000)
+            deaths = {d["unit_id"]: d
+                      for d in daemon.store.deaths()}
+            self.assertEqual(len(deaths), 2)
+            self.assertEqual(
+                deaths[7]["cause"],
+                "died of wounds (3 wounds in the last sample)")
+            self.assertEqual(deaths[7]["tick"], 60000)
+            self.assertEqual(
+                deaths[8]["cause"],
+                "unknown cause — no need at threshold, no wounds "
+                "in the last sample")
+            self.assertEqual(deaths[8]["tick"], 60063)
+            self.assertNotIn("Bëmbul", deaths[8]["cause"])
+            self.assertNotIn("last report", deaths[8]["cause"])
             self._close(daemon)
 
     def _snapshot_state(self):
@@ -3105,11 +3127,14 @@ class HistoryWiringTests(unittest.TestCase):
                 "suggestion": "", "cost": {}}
 
     def test_record_snapshot_with_dict_announcements(self):
-        # The live call chain: _record_snapshot builds the
+        # The live call chain: _record_snapshot used to build the
         # reports list from state["reports"]["announcements"]
-        # (dicts) and passes it to _record_recent_deaths. A dict
-        # announcement must not raise and the death must record
-        # — this is the chain that killed 8 ticks.
+        # (dicts) and pass it to _record_recent_deaths — the
+        # chain that killed 8 ticks (2026-12-02). A dict
+        # announcement must still not raise and the death must
+        # still record; since the 2026-12-05 cross-unit fix the
+        # cause is the plain unknown from the unit's own history,
+        # never the announcement's text.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             daemon.server = None
@@ -3132,8 +3157,11 @@ class HistoryWiringTests(unittest.TestCase):
             self.assertEqual(text, "SNAP")
             deaths = daemon.store.deaths()
             self.assertEqual(len(deaths), 1)
-            self.assertIn("Rîsen Erithkûbuk has died",
-                          deaths[0]["cause"])
+            self.assertEqual(
+                deaths[0]["cause"],
+                "unknown cause — no need at threshold, no wounds "
+                "in the last sample")
+            self.assertNotIn("Rîsen", deaths[0]["cause"])
             self._close(daemon)
 
     def test_record_snapshot_death_failure_journaled(self):

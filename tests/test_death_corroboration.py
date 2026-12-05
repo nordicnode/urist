@@ -277,7 +277,7 @@ class TestSweepGate(unittest.TestCase):
                 self._logem_event(164456),
                 self._logem_event(230287),
             ]
-            daemon._record_recent_deaths(230287, [], year=129)
+            daemon._record_recent_deaths(230287, year=129)
             self.assertEqual(daemon.store.deaths(), [])
             refuted = [e for e in daemon.journal.recent_events(100)
                        if e["kind"] == "death_refuted"]
@@ -294,7 +294,7 @@ class TestSweepGate(unittest.TestCase):
                 {"type": "unit_death", "tick": 369706, "year": 129,
                  "data": {"unit_id": 5064}},
             ]
-            daemon._record_recent_deaths(369706, [], year=129)
+            daemon._record_recent_deaths(369706, year=129)
             deaths = daemon.store.deaths()
             self.assertEqual(len(deaths), 1)
             self.assertEqual(deaths[0]["unit_id"], 5064)
@@ -309,7 +309,7 @@ class TestSweepGate(unittest.TestCase):
                 {"type": "unit_death", "tick": 369706, "year": 129,
                  "data": {"unit_id": 5064}},
             ]
-            daemon._record_recent_deaths(369706, [], year=129)
+            daemon._record_recent_deaths(369706, year=129)
             self.assertEqual(len(daemon.store.deaths()), 1)
             self._close(daemon)
 
@@ -324,8 +324,8 @@ class TestSweepGate(unittest.TestCase):
                 profession="Miner", job="Mine", needs=[],
                 relations=[])
             daemon._recent_events = [self._logem_event(230287)]
-            daemon._record_recent_deaths(230287, [], year=129)
-            daemon._record_recent_deaths(230287, [], year=129)
+            daemon._record_recent_deaths(230287, year=129)
+            daemon._record_recent_deaths(230287, year=129)
             refuted = [e for e in daemon.journal.recent_events(100)
                        if e["kind"] == "death_refuted"]
             self.assertEqual(len(refuted), 1)
@@ -343,7 +343,7 @@ class TestSweepGate(unittest.TestCase):
                 profession="Miner", job="Mine", needs=[],
                 relations=[])
             daemon._recent_events = [self._logem_event(230287)]
-            daemon._record_recent_deaths(230287, [], year=129)
+            daemon._record_recent_deaths(230287, year=129)
             self.assertEqual(daemon.store.deaths(), [])
             # A fresh sample AFTER the refuted death but BEFORE
             # the genuine one (abs 52302800): the unit was seen
@@ -357,7 +357,7 @@ class TestSweepGate(unittest.TestCase):
                 {"type": "unit_death", "tick": 290000, "year": 129,
                  "data": {"unit_id": LOGEM}},
             ]
-            daemon._record_recent_deaths(290000, [], year=129)
+            daemon._record_recent_deaths(290000, year=129)
             deaths = daemon.store.deaths()
             self.assertEqual(len(deaths), 1)
             self.assertEqual(

@@ -446,51 +446,63 @@ class TestDiagnoseDeath(unittest.TestCase):
                   "sleepiness": 1000, "wounds": []}])
         self.assertIn("unknown cause", cause)
 
-    # Death-diagnosis tick-kill (2026-12-02): the reports are the
-    # collect's announcements — structured dicts from reports.lua
-    # ({"text", "year", "time", ...}), not plain strings. The
-    # entries below are shaped on a live announcement (Rîsen
-    # Erithkûbuk died at tick 342554, year 1052, in the 8-dwarf
-    # massacre); the "has died" phrasing is the one day_events
-    # keeps for death reports.
+    # Death-cause misattribution (2026-12-05, live S2): the old
+    # reports fallback scanned the collect's announcements —
+    # structured dicts from reports.lua ({"text", "year", "time",
+    # ...}) — for any "died"/"dead" line and attached it as the
+    # cause. Cog Kêshshakkilrud (unit 14183, no need at
+    # threshold, no wounds) died 63 ticks after Bëmbul
+    # Libashuzol (unit 10358, 3 wounds) and was recorded as
+    # "unknown cause — last report: Bëmbul Libashuzol, Hunter
+    # has been found dead." — another dwarf's announcement as
+    # Cog's cause. diagnose_death no longer takes reports at
+    # all: the cause comes from the unit's own history only,
+    # and a unit with no own evidence gets the plain unknown
+    # below. (The 2026-12-02 tick-kill the old tests guarded —
+    # .lower() on a dict announcement — died with the
+    # fallback: there is no reports path left to crash on.)
     def _healthy_history(self):
         return [{"tick": 1200, "thirst": 1000, "hunger": 1000,
                  "sleepiness": 1000, "wounds": []}]
 
-    def test_dict_announcement_does_not_raise(self):
-        cause, ref = diagnose_death(42, self._healthy_history(), [
-            {"text": "Rîsen Erithkûbuk has died",
-             "year": 1052, "time": 342554}])
-        self.assertIn("unknown cause — last report:", cause)
-        self.assertIn("Rîsen Erithkûbuk has died", cause)
-        self.assertEqual(ref, "1200")
+    def test_live_cog_second_death_carries_no_announcement(self):
+        # Cog's exact last sample (live S2, tick 135838024):
+        # thirst 5910, hunger 6587, sleepiness 45308, no wounds,
+        # sane. The corrected text is the plain unknown — never
+        # Bëmbul's announcement, never a "last report" line.
+        cause, ref = diagnose_death(
+            14183, [{"tick": 135838024, "thirst": 5910,
+                     "hunger": 6587, "sleepiness": 45308,
+                     "wounds": [], "mood": -1,
+                     "mood_name": "none"}])
+        self.assertEqual(
+            cause, "unknown cause — no need at threshold, no "
+            "wounds in the last sample")
+        self.assertNotIn("Bëmbul", cause)
+        self.assertNotIn("last report", cause)
+        self.assertEqual(ref, "135838024")
 
-    def test_dict_announcement_without_usable_text_skipped(self):
-        cause, _ = diagnose_death(42, self._healthy_history(), [
-            {"year": 1052, "time": 342554},
-            {"text": ""}, {"text": None}, {"text": 123}])
-        self.assertIn("unknown cause — no need at threshold", cause)
+    def test_live_bembul_first_death_keeps_wounds_cause(self):
+        # The other half of the live pair: Bëmbul's last sample
+        # carries 3 wounds, so his own cause is the wounds
+        # diagnosis — the announcement was never needed for it.
+        cause, ref = diagnose_death(
+            10358, [{"tick": 135838024, "thirst": 17198,
+                     "hunger": 36975, "sleepiness": 1000,
+                     "wounds": [{"id": 52, "parts": 1},
+                                {"id": 53, "parts": 1},
+                                {"id": 54, "parts": 1}]}])
+        self.assertEqual(
+            cause, "died of wounds (3 wounds in the last sample)")
+        self.assertEqual(ref, "135838024")
 
-    def test_malformed_report_entries_skipped(self):
-        cause, _ = diagnose_death(42, self._healthy_history(), [
-            None, 42, 3.5, ["nested"], {"text": ["not", "text"]}])
-        self.assertIn("unknown cause — no need at threshold", cause)
-
-    def test_string_reports_still_match(self):
-        cause, _ = diagnose_death(42, self._healthy_history(), [
-            "It is now summer.",
-            "Rîsen Erithkûbuk has died."])
-        self.assertIn("unknown cause — last report:", cause)
-        self.assertIn("Rîsen Erithkûbuk has died.", cause)
-
-    def test_mixed_entries_first_death_signal_wins(self):
-        cause, _ = diagnose_death(42, self._healthy_history(), [
-            {"text": "It has started raining.", "year": 1052,
-             "time": 342500},
-            "A caravan has arrived.",
-            {"text": "Zon Thobvutok has died", "year": 1052,
-             "time": 342614}])
-        self.assertIn("Zon Thobvutok has died", cause)
+    def test_healthy_history_is_plain_unknown(self):
+        # The general case behind the Cog fix: a healthy last
+        # sample diagnoses to the plain unknown, exact text.
+        cause, _ = diagnose_death(42, self._healthy_history())
+        self.assertEqual(
+            cause, "unknown cause — no need at threshold, no "
+            "wounds in the last sample")
 
 
 class TestJobAccounting(unittest.TestCase):

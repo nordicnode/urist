@@ -31,12 +31,12 @@ left exactly as recorded:
   re-diagnoses to "unknown — ..." — HELD, never rewritten, so a
   good cause is never clobbered with an unknown.
 
-``reports`` is None: the need branches (thirst / hunger / wounds
-/ sleepiness) are all decided before the reports branch in
-``diagnose_death``, so no announcements are consulted for any
-candidate — and a re-diagnosis that WOULD need reports cannot
-contain "while insane", so it is held, never rewritten. Passing
-no reports can therefore never cause a wrong rewrite.
+No announcements are consulted: since the 2026-12-05
+cross-unit fix (Cog/Bëmbul, live S2) ``diagnose_death`` reads
+only the unit's own stored history — the old reports fallback
+that could attach another dwarf's death announcement to a
+death row is gone, so a re-diagnosis can never import another
+dwarf's announcement.
 
 Dry-run by default (``apply=False``): the before/after is
 computed and reported, nothing is written. Idempotent: a
@@ -116,7 +116,7 @@ def rediag_stale_deaths(store: "Store",
         tick = row["tick"]
         fort = row.get("fort", "") or ""
         history = store.unit_history(unit_id)
-        new_cause, ref = diagnose_death(unit_id, history, None)
+        new_cause, ref = diagnose_death(unit_id, history)
         if new_cause == old_cause:
             status = "unchanged"
         elif "while insane" in new_cause:

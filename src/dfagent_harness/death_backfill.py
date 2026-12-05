@@ -442,7 +442,6 @@ def missing_deaths(
 
 def record_missing_deaths(
         store: "Store", journal_path: Path | str,
-        reports: Optional[list[Any]] = None,
         journal: object = None,
         refuted: Optional[list[RefutedDeath]] = None,
         fort: str = "",
@@ -459,9 +458,7 @@ def record_missing_deaths(
     ``record_death`` upserts on ``(unit_id, tick)``, so a death
     recorded between the read and the write is still harmless.
     Returns the deaths actually recorded (empty when the Store is
-    already complete). ``reports`` is the snapshot's announcements
-    list, passed through to ``diagnose_death``; ``None`` at daemon
-    start, when no snapshot has run yet, is fine. ``fort`` is the
+    already complete). ``fort`` is the
     loaded save-dir name the deaths are recorded under (the
     daemon's resolved save dir at start); '' leaves them
     unattributed and the diary falls back to the year filter.
@@ -525,7 +522,7 @@ def record_missing_deaths(
                     death.unit_id, death.tick, "no-history"))
             continue
         history = store.unit_history(death.unit_id)
-        cause, ref = diagnose_death(death.unit_id, history, reports)
+        cause, ref = diagnose_death(death.unit_id, history)
         store.record_death(death.tick, death.unit_id, cause, ref,
                            fort=fort)
         actually_recorded.append(death)

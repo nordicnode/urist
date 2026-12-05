@@ -1,0 +1,67 @@
+{
+ "tag": "glm",
+ "repo": "/home/mikey/urist-worktrees/glm-tier1-tier2-scratch-proof",
+ "box": [
+  16,
+  168,
+  35,
+  16,
+  168,
+  35
+ ],
+ "gate_closed": {
+  "ok": false,
+  "reachable": false,
+  "hazards": [
+   "digging down from (x16, y168, z35): cavern space at z34 \u2014 digging here breaks into a cavern; forgotten beasts and worse come through an open cavern",
+   "digging down from (x16, y168, z35): cavern space at z33 \u2014 digging here breaks into a cavern; forgotten beasts and worse come through an open cavern",
+   "digging down from (x16, y168, z35): cavern space at z32 \u2014 digging here breaks into a cavern; forgotten beasts and worse come through an open cavern"
+  ],
+  "reason": "digging down from (x16, y168, z35): cavern space at z34 \u2014 digging here breaks into a cavern; forgotten beasts and worse come through an open cavern; digging down from (x16, y168, z35): cavern space at z33 \u2014 digging here breaks into a cavern; forgotten beasts and worse come through an open cavern; digging down from (x16, y168, z35): cavern space at z32 \u2014 digging here breaks into a cavern; forgotten beasts and worse come through an open cavern",
+  "detail": {
+   "tile": [
+    16,
+    168,
+    35
+   ],
+   "tile_class": "stone",
+   "access": "tile at z35 is stone, not a floor or passage \u2014 no dwarf can stand on it to dig down"
+  }
+ },
+ "gate_open_allow_cavern": {
+  "ok": false,
+  "reachable": false,
+  "hazards": [],
+  "reason": "no dwarf can reach (x16, y168, z35) to dig a down-stair \u2014 tile at z35 is stone, not a floor or passage \u2014 no dwarf can stand on it to dig down",
+  "detail": {
+   "tile": [
+    16,
+    168,
+    35
+   ],
+   "tile_class": "stone",
+   "access": "tile at z35 is stone, not a floor or passage \u2014 no dwarf can stand on it to dig down"
+  }
+ },
+ "http_smuggled": {
+  "http": 200,
+  "body": {
+   "ok": false,
+   "action": "designate_dig",
+   "before": null,
+   "after": null,
+   "reason": "dig site refused: digging down from (x16, y168, z35): cavern space at z34 \u2014 digging here breaks into a cavern; forgotten beasts and worse come through an open cavern; digging down from (x16, y168, z35): cavern space at z33 \u2014 digging here breaks into a cavern; forgotten beasts and worse come through an open cavern; digging down from (x16, y168, z35): cavern space at z32 \u2014 digging here breaks into a cavern; forgotten beasts and worse come through an open cavern",
+   "error_kind": "precondition",
+   "detail": {},
+   "took_ms": 0,
+   "mechanism": "lua",
+   "fix": null
+  }
+ },
+ "designations_after": 0,
+ "stop": {
+  "rc": 0,
+  "seconds": 1.1,
+  "stdout": "dfh: daemon (pid 1475704) stopped\n"
+ }
+}

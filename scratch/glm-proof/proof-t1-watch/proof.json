@@ -1,0 +1,247 @@
+{
+  "tag": "glm",
+  "box": "3,95,50",
+  "miners": [
+    {
+      "name": "Mafol Romektirist",
+      "labors": [
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "BUTCHER",
+        "CLEAN",
+        "CLEAN_FISH",
+        "CLOTHESMAKER",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "LEATHER",
+        "MINE",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION",
+        "STONE_CRAFT",
+        "TANNER",
+        "WEAVER"
+      ]
+    },
+    {
+      "name": "Kogan Zimdoren",
+      "labors": [
+        "BONE_CARVE",
+        "BONE_SETTING",
+        "BREWER",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "COOK",
+        "DIAGNOSE",
+        "DISSECT_VERMIN",
+        "DRESSING_WOUNDS",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION",
+        "SURGERY",
+        "SUTURING"
+      ]
+    },
+    {
+      "name": "Udib Ukerlorbam",
+      "labors": [
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "FORGE_WEAPON",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "MINE",
+        "PLANT",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    }
+  ],
+  "citizen_count": 6,
+  "designate": {
+    "http": 200,
+    "body": {
+      "ok": true,
+      "action": "designate_dig",
+      "before": {
+        "dig_total": 0
+      },
+      "after": {
+        "dig_total": 1,
+        "dig_by_type": [
+          {
+            "type": "Default",
+            "count": 1
+          }
+        ]
+      },
+      "reason": "1 tiles designated Default in rect [3, 95, 50, 3, 95, 50]",
+      "error_kind": null,
+      "detail": {
+        "box": [
+          3,
+          95,
+          50,
+          3,
+          95,
+          50
+        ],
+        "mode": "dig",
+        "set": 1,
+        "cleared": 0,
+        "unallocated": 0,
+        "skipped_unallocated": 0
+      },
+      "took_ms": 143,
+      "mechanism": "lua",
+      "fix": null
+    },
+    "designations": 1,
+    "tile_before": "stone"
+  },
+  "polls": [
+    {
+      "t": 15,
+      "paused": true,
+      "status_tick": 10489,
+      "designations": 1,
+      "dig_jobs": []
+    },
+    {
+      "t": 32,
+      "paused": true,
+      "status_tick": 10489,
+      "designations": 1,
+      "dig_jobs": []
+    },
+    {
+      "t": 48,
+      "paused": true,
+      "status_tick": 10491,
+      "designations": 0,
+      "dig_jobs": []
+    },
+    {
+      "t": 64,
+      "paused": true,
+      "status_tick": 10491,
+      "designations": 0,
+      "dig_jobs": []
+    },
+    {
+      "t": 79,
+      "paused": true,
+      "status_tick": 10491,
+      "designations": 0,
+      "dig_jobs": []
+    },
+    {
+      "t": 99,
+      "paused": true,
+      "status_tick": 10491,
+      "designations": 0,
+      "dig_jobs": []
+    },
+    {
+      "t": 123,
+      "paused": true,
+      "status_tick": 10491,
+      "designations": 0,
+      "dig_jobs": []
+    },
+    {
+      "t": 143,
+      "paused": true,
+      "status_tick": 10493,
+      "designations": 0,
+      "dig_jobs": []
+    },
+    {
+      "t": 160,
+      "paused": true,
+      "status_tick": 10493,
+      "designations": 0,
+      "dig_jobs": []
+    },
+    {
+      "t": 176,
+      "paused": true,
+      "status_tick": 10494,
+      "designations": 0,
+      "dig_jobs": []
+    },
+    {
+      "t": 191,
+      "paused": true,
+      "status_tick": 10494,
+      "designations": 0,
+      "dig_jobs": []
+    },
+    {
+      "t": 207,
+      "paused": true,
+      "status_tick": 10494,
+      "designations": 0,
+      "dig_jobs": []
+    },
+    {
+      "t": 226,
+      "paused": true,
+      "status_tick": 10494,
+      "designations": 0,
+      "dig_jobs": []
+    },
+    {
+      "t": 250,
+      "paused": true,
+      "status_tick": 10496,
+      "designations": 0,
+      "dig_jobs": []
+    }
+  ],
+  "verify": {
+    "complete": false,
+    "designations_left": 0,
+    "terrain_ok": false,
+    "reason": "box [3, 95, 50, 3, 95, 50] dig: designation gone but terrain unchanged \u2014 (x3, y95, z50) still stone, want floor"
+  },
+  "tile_after": "stone",
+  "game_repaused": true,
+  "stop_rc": 0
+}

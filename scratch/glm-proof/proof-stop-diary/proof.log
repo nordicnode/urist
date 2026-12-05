@@ -1,0 +1,23 @@
+stop-diary: RPC connected to scratch DF
+daemon started pid 1478280 diary_enabled=False
+D1 pre-tick status: http=200 freshness={"polled_at": 1796482806.6991863, "age_s": 17.8, "sections": {"status": 17.8, "units": 17.8, "jobs": 17.8, "reports": 17.8, "justice": 17.8, "stocks": 17.8, "mandates": 17.8}, "stocks": "fresh"}
+resume -> 200 {'ok': True, 'loop_paused': False}
+first snapshot tick after resume: 19547
+pause loop -> 200 {'ok': True, 'loop_paused': True}
+D2 snapshot read-only: http=200,None rows_unchanged=True
+D3 t0 freshness: {"polled_at": 1796482937.9701807, "age_s": 30.1, "sections": {"status": 30.1, "units": 30.1, "jobs": 30.1, "reports": 30.1, "justice": 30.1, "stocks": 30.1, "mandates": 30.1}, "stocks": "fresh"}
+D3 t65 freshness: {"polled_at": 1796483028.2043219, "age_s": 4.8, "sections": {"status": 4.8, "units": 4.8, "jobs": 4.8, "reports": 4.8, "justice": 4.8, "stocks": 26.3, "mandates": 26.3}, "stocks": "fresh"}
+D3 t125 freshness: {"polled_at": 1796483072.4072242, "age_s": 20.6, "sections": {"status": 20.6, "units": 20.6, "jobs": 20.6, "reports": 20.6, "justice": 20.6, "stocks": 20.6, "mandates": 20.6}, "stocks": "fresh"}
+Phase A resume -> 200 {'ok': True, 'loop_paused': False}
+Phase A stop: rc=0 in 4.1s new_saves=[] paused_after=True
+Phase A journal: [{"id": 129, "at": 1796483098.575709, "tick": null, "kind": "quicksave_skipped", "detail": "dated backup region5-00243-12-18-00244-01-17 already exists; quicksave skipped \u2014 the existing backup is left untouched"}, {"id": 128, "at": 1796483098.567577, "tick": null, "kind": "daemon_stopping", "detail": "stop-time quicksave starting (3.0s after stop entry)"}, {"id": 126, "at": 1796483095.5615282, "tick": null, "kind": "daemon_stopping", "detail": "graceful stop started"}]
+daemon started pid 1483643 diary_enabled=True
+Phase C resume -> 200 {'ok': True, 'loop_paused': False}
+Phase C start date in status section: None
+Phase C drive: tick 19547, 853 ticks to the next day (target 20400)
+Phase C drive: boundary crossed at tick 20553 (target 20400)
+Phase C: diary.md changed (+460 chars)
+Phase C: diary_changed=True wait_s=None errors=[{"id": 149, "at": 1796483215.994459, "tick": null, "kind": "diary_error", "detail": "diary write failed: diary AI entry claims 2 wounds but the feed says 8\nTraceback (most recent call last):\n  File \"/home/mikey/urist-worktrees/glm-tier1-tier2-scratch-proof/src/dfagent_harness/daemon.py\", line 5890, in _record_snapshot\n    self._write_diary_entry(feed)\n    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^\n  Fi
+Phase C final stop: rc=0 in 45.1s
+Phase E: journal cancel rows=0 bus cancel lines=0
+stop-diary: done

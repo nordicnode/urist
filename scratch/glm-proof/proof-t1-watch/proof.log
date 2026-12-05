@@ -1,0 +1,26 @@
+t1-watch: config written (tag=glm decider=rule)
+t1-watch: daemon pid 1425613
+t1-watch: units keys: ['citizen_count', 'citizens', 'dead', 'dead_count', 'ghost_count', 'ghosts', 'hostile_count', 'hostiles', 'livestock', 'livestock_by_race', 'livestock_count', 'reconciled']
+t1-watch: citizens=6 miners=[{'name': 'Mafol Romektirist', 'labors': ['BUILD_CONSTRUCTION', 'BUILD_ROAD', 'BUTCHER', 'CLEAN', 'CLEAN_FISH', 'CLOTHESMAKER', 'FEED_WATER_CIVILIANS', 'HANDLE_VEHICLES', 'HAUL_ANIMALS', 'HAUL_BODY', 'HAUL_FOOD', 'HAUL_FURNITURE', 'HAUL_ITEM', 'HAUL_REFUSE', 'HAUL_STONE', 'HAUL_TRADE', 'HAUL_WATER', 'HAUL_WOOD', 'LEATHER', 'MINE', 'PULL_LEVER', 'RECOVER_WOUNDED', 'REMOVE_CONSTRUCTION', 'STONE_CRAFT', 'TANNER', 'WEAVER']}, {'name': 'Kogan Zimdoren', 'labors': ['BONE_CARVE', 'BONE_SETTING', 'BREWER', 'BUILD_CONSTRUCTION', 'BUILD_ROAD', 'CLEAN', 'COOK', 'DIAGNOSE', 'DISSECT_VERMIN', 'DRESSING_WOUNDS', 'FEED_WATER_CIVILIANS', 'HANDLE_VEHICLES', 'HAUL_ANIMALS', 'HAUL_BODY', 'HAUL_FOOD', 'HAUL_FURNITURE', 'HAUL_ITEM', 'HAUL_REFUSE', 'HAUL_STONE', 'HAUL_TRADE', 'HAUL_WATER', 'HAUL_WOOD', 'HERBALIST', 'PULL_LEVER', 'RECOVER_WOUNDED', 'REMOVE_CONSTRUCTION', 'SURGERY', 'SUTURING']}, {'name': 'Udib Ukerlorbam', 'labors': ['BUILD_CONSTRUCTION', 'BUILD_ROAD', 'CLEAN', 'FEED_WATER_CIVILIANS', 'FORGE_WEAPON', 'HANDLE_VEHICLES', 'HAUL_ANIMALS', 'HAUL_BODY', 'HAUL_FOOD', 'HAUL_FURNITURE', 'HAUL_ITEM', 'HAUL_REFUSE', 'HAUL_STONE', 'HAUL_TRADE', 'HAUL_WATER', 'HAUL_WOOD', 'MINE', 'PLANT', 'PULL_LEVER', 'RECOVER_WOUNDED', 'REMOVE_CONSTRUCTION']}]
+t1-watch: resume -> 200
+t1-watch: loop paused, game paused=True
+t1-watch: POST dig -> 200 ok=True
+t1-watch: designations after POST: 1 tile_before=stone
+t1-watch: resume loop for execution -> 200
+t1-watch poll t+15s paused=True tick=10489 desig=1 jobs=[]
+t1-watch poll t+32s paused=True tick=10489 desig=1 jobs=[]
+t1-watch poll t+48s paused=True tick=10491 desig=0 jobs=[]
+t1-watch poll t+64s paused=True tick=10491 desig=0 jobs=[]
+t1-watch poll t+79s paused=True tick=10491 desig=0 jobs=[]
+t1-watch poll t+99s paused=True tick=10491 desig=0 jobs=[]
+t1-watch poll t+123s paused=True tick=10491 desig=0 jobs=[]
+t1-watch poll t+143s paused=True tick=10493 desig=0 jobs=[]
+t1-watch poll t+160s paused=True tick=10493 desig=0 jobs=[]
+t1-watch poll t+176s paused=True tick=10494 desig=0 jobs=[]
+t1-watch poll t+191s paused=True tick=10494 desig=0 jobs=[]
+t1-watch poll t+207s paused=True tick=10494 desig=0 jobs=[]
+t1-watch poll t+226s paused=True tick=10494 desig=0 jobs=[]
+t1-watch poll t+250s paused=True tick=10496 desig=0 jobs=[]
+t1-watch: final verify: {'complete': False, 'designations_left': 0, 'terrain_ok': False, 'reason': 'box [3, 95, 50, 3, 95, 50] dig: designation gone but terrain unchanged — (x3, y95, z50) still stone, want floor'}
+t1-watch: tile_after=stone repaused=True
+t1-watch: stop rc=0

@@ -1,0 +1,14 @@
+{
+ "tick_start": 21155,
+ "ticks_to_boundary": 445,
+ "boundary_wall": 1796483564.2454743,
+ "diary_changed": true,
+ "seconds_boundary_to_diary_change": 100.0,
+ "added_chars": 272,
+ "added_tail": "## 244-01-18 \u2014 18th of Granite, 244\n\nGAP \u2014 no diary entry for this day: the diary writer failed: diary AI entry claims 2 wounds but the feed says 7. The entry could not be written, so nothing was invented to fill the day. A later entry for this date replaces this marker.\n",
+ "is_gap_marker": false,
+ "final_stop": {
+  "rc": 0,
+  "seconds": 42.1
+ }
+}

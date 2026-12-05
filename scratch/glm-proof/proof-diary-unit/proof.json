@@ -1,0 +1,33 @@
+{
+  "production_timeout_s": 120.0,
+  "B1_slow": {
+    "raised": "TimeoutError",
+    "message": "diary write did not finish within 5s",
+    "elapsed_s": 5.0
+  },
+  "B1_fast": {
+    "raised": null,
+    "elapsed_s": 0.0
+  },
+  "B2_lock": {
+    "errors": [],
+    "dates_missing": [],
+    "bodies_intact": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "same_date_heading_count": 1,
+    "same_date_has_A_or_B": true
+  },
+  "B3_late_write": {
+    "day25_has_real": true,
+    "day25_marker_replaced": true,
+    "day26_intact": true
+  }
+}

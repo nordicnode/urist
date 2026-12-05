@@ -1,0 +1,185 @@
+{
+  "tag": "glm",
+  "repo": "/home/mikey/urist-worktrees/glm-tier1-tier2-scratch-proof",
+  "D1_status_pre_tick": {
+    "http": 200,
+    "body": {
+      "paused": true,
+      "year": 244,
+      "tick": 19547,
+      "population": 6,
+      "animals": 90,
+      "threats": 0,
+      "threat_list": [],
+      "food": 292,
+      "drink": 15,
+      "wood": 431,
+      "stone": 0,
+      "seeds": 43,
+      "barrels": 12,
+      "jobs": 158,
+      "wounded": 3,
+      "buildings": {},
+      "freshness": {
+        "polled_at": 1796482806.6991863,
+        "age_s": 17.8,
+        "sections": {
+          "status": 17.8,
+          "units": 17.8,
+          "jobs": 17.8,
+          "reports": 17.8,
+          "justice": 17.8,
+          "stocks": 17.8,
+          "mandates": 17.8
+        },
+        "stocks": "fresh"
+      },
+      "meta": {
+        "tick": 19547
+      }
+    }
+  },
+  "first_tick": 19547,
+  "D2_snapshot_readonly": {
+    "http": [
+      200,
+      null
+    ],
+    "rows_before": {
+      "dig": 19547,
+      "gather": 19547,
+      "stocks": 19547,
+      "status": 19547
+    },
+    "rows_after": {
+      "dig": 19547,
+      "gather": 19547,
+      "stocks": 19547,
+      "status": 19547
+    },
+    "json_unchanged": true,
+    "snap1_keys": [
+      "cost",
+      "cuts",
+      "date",
+      "section_errors",
+      "sections",
+      "suggestion",
+      "text",
+      "tick",
+      "tokens",
+      "wire_tokens"
+    ]
+  },
+  "D3_freshness_series": {
+    "t0_post_tick": {
+      "polled_at": 1796482937.9701807,
+      "age_s": 30.1,
+      "sections": {
+        "status": 30.1,
+        "units": 30.1,
+        "jobs": 30.1,
+        "reports": 30.1,
+        "justice": 30.1,
+        "stocks": 30.1,
+        "mandates": 30.1
+      },
+      "stocks": "fresh"
+    },
+    "t65s": {
+      "polled_at": 1796483028.2043219,
+      "age_s": 4.8,
+      "sections": {
+        "status": 4.8,
+        "units": 4.8,
+        "jobs": 4.8,
+        "reports": 4.8,
+        "justice": 4.8,
+        "stocks": 26.3,
+        "mandates": 26.3
+      },
+      "stocks": "fresh"
+    },
+    "t125s": {
+      "polled_at": 1796483072.4072242,
+      "age_s": 20.6,
+      "sections": {
+        "status": 20.6,
+        "units": 20.6,
+        "jobs": 20.6,
+        "reports": 20.6,
+        "justice": 20.6,
+        "stocks": 20.6,
+        "mandates": 20.6
+      },
+      "stocks": "fresh"
+    }
+  },
+  "A_stop_join": {
+    "stop": {
+      "rc": 0,
+      "seconds": 4.1,
+      "stdout": "dfh: daemon (pid 1478280) stopped\n",
+      "stderr": ""
+    },
+    "new_saves": [],
+    "game_paused_after_stop": true,
+    "journal_tail": [
+      {
+        "id": 129,
+        "at": 1796483098.575709,
+        "tick": null,
+        "kind": "quicksave_skipped",
+        "detail": "dated backup region5-00243-12-18-00244-01-17 already exists; quicksave skipped \u2014 the existing backup is left untouched"
+      },
+      {
+        "id": 128,
+        "at": 1796483098.567577,
+        "tick": null,
+        "kind": "daemon_stopping",
+        "detail": "stop-time quicksave starting (3.0s after stop entry)"
+      },
+      {
+        "id": 126,
+        "at": 1796483095.5615282,
+        "tick": null,
+        "kind": "daemon_stopping",
+        "detail": "graceful stop started"
+      }
+    ],
+    "daemon_pid_gone": true
+  },
+  "C_diary_live_drive": {
+    "tick_start": 19547,
+    "ticks_to_boundary": 853,
+    "tick_crossed": 20553
+  },
+  "C_diary_live": {
+    "start_date": null,
+    "boundary_wall_offset_s": null,
+    "boundary_tick": null,
+    "diary_changed": true,
+    "seconds_boundary_to_diary_change": null,
+    "diary_tail": "# Diary of Udibendok\n\nOne entry per in-game day, written by the fort's overseer. Every claim traces to a recorded event, decision, or observation in the harness journal and state store.\n\n\n## 244-01-17 \u2014 17th of Granite, 244\n\nGAP \u2014 no diary entry for this day: the diary writer failed: diary AI entry claims 2 wounds but the feed says 8. The entry could not be written, so nothing was invented to fill the day. A later entry for this date replaces this marker.\n",
+    "ticks_after_boundary": [],
+    "diary_errors": [
+      {
+        "id": 149,
+        "at": 1796483215.994459,
+        "tick": null,
+        "kind": "diary_error",
+        "detail": "diary write failed: diary AI entry claims 2 wounds but the feed says 8\nTraceback (most recent call last):\n  File \"/home/mikey/urist-worktrees/glm-tier1-tier2-scratch-proof/src/dfagent_harness/daemon.py\", line 5890, in _record_snapshot\n    self._write_diary_entry(feed)\n    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^\n  File \"/home/mikey/urist-worktrees/glm-tier1-tier2-scratch-proof/src/dfagent_harness/daemon.py\", line 5485, in _write_diary_entry\n    raise result[\"error\"]\n  File \"/home/mikey/urist-worktrees/glm-tier1-tier2-scratch-proof/src/dfagent_harness/daemon.py\", line 5470, in _run\n    result[\"path\"] = write_ai_entry(\n                     ~~~~~~~~~~~~~~^\n        FreeInferenceClient(\"deepseek-v4-flash\"),\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        feed, self.state_dir)\n        ^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/mikey/urist-worktrees/glm-tier1-tier2-scratch-proof/src/dfagent_harness/diary.py\", line 4833, in write_ai_entry\n    raise last_exc  # type: ignore[misc]\n    ^^^^^^^^^^^^^^\n  File \"/home/mikey/urist-worktrees/glm-tier1-tier2-scratch-proof/src/dfagent_harness/diary.py\", line 4817, in write_ai_entry\n    body = _validate_ai_entry(text, feed)\n  File \"/home/mikey/urist-worktrees/glm-tier1-tier2-scratch-proof/src/dfagent_harness/diary.py\", line 4781, in _validate_ai_entry\n    _check_group_claims(body, feed)\n    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^\n  File \"/home/mikey/urist-worktrees/glm-tier1-tier2-scratch-proof/src/dfagent_harness/diary.py\", line 3938, in _check_group_claims\n    raise ValueError(\n        f\"diary AI entry claims {value} \"\n        f\"wounds but the feed says {total}\")\nValueError: diary AI entry claims 2 wounds but the feed says 8\n"
+      }
+    ],
+    "final_stop": {
+      "rc": 0,
+      "seconds": 45.1,
+      "stdout": "dfh: daemon (pid 1483643) stopped\n",
+      "stderr": ""
+    }
+  },
+  "E_cancel_attribution": {
+    "journal_cancel_rows": [],
+    "bus_cancel_lines": []
+  }
+}

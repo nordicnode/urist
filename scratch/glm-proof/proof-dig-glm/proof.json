@@ -1,0 +1,398 @@
+{
+  "tag": "glm",
+  "repo": "/home/mikey/urist-worktrees/glm-tier1-tier2-scratch-proof",
+  "daemon_pid": 1453806,
+  "tests": {
+    "T0_malformed": {
+      "http": 400,
+      "body": {
+        "error": {
+          "code": "BAD_REQUEST",
+          "message": "bad box: want 6 items, got 5",
+          "detail": {}
+        },
+        "request_id": "6a790ace02d7"
+      }
+    },
+    "T1b_horizontal_designated": {
+      "http": 200,
+      "body": {
+        "ok": true,
+        "action": "designate_dig",
+        "before": {
+          "dig_total": 0
+        },
+        "after": {
+          "dig_total": 1,
+          "dig_by_type": [
+            {
+              "count": 1,
+              "type": "Default"
+            }
+          ]
+        },
+        "reason": "1 tiles designated Default in rect [3, 95, 50, 3, 95, 50]",
+        "error_kind": null,
+        "detail": {
+          "box": [
+            3,
+            95,
+            50,
+            3,
+            95,
+            50
+          ],
+          "mode": "dig",
+          "set": 1,
+          "cleared": 0,
+          "unallocated": 0,
+          "skipped_unallocated": 0
+        },
+        "took_ms": 22,
+        "mechanism": "lua",
+        "fix": null
+      },
+      "designations_after": 0,
+      "tile_before": "column strata=[{'z1': 65, 'z0': 52, 'class': 'air', 'unrevealed': False, 'max_depth': 0}, {'z1': 51, 'z0': 50, 'class': 'stone', 'unrevealed': False, 'max_depth': 0}, {'z1': 49, 'z0': 49, 'class': 'st"
+    },
+    "T1_valid_dig": {
+      "http": 200,
+      "body": {
+        "ok": true,
+        "action": "designate_dig",
+        "before": {
+          "dig_total": 1
+        },
+        "after": {
+          "dig_total": 1,
+          "dig_by_type": [
+            {
+              "count": 1,
+              "type": "DownStair"
+            }
+          ]
+        },
+        "reason": "1 tiles designated DownStair in rect [2, 76, 50, 2, 76, 50]",
+        "error_kind": null,
+        "detail": {
+          "box": [
+            2,
+            76,
+            50,
+            2,
+            76,
+            50
+          ],
+          "mode": "down-stair",
+          "set": 1,
+          "cleared": 0,
+          "unallocated": 0,
+          "skipped_unallocated": 0
+        },
+        "took_ms": 36,
+        "mechanism": "lua",
+        "fix": null
+      },
+      "ok": true,
+      "tile_before": "column strata=[{'z1': 65, 'z0': 52, 'class': 'air', 'unrevealed': False, 'max_depth': 0}, {'z1': 51, 'z0': 51, 'class': 'stone', 'unrevealed': False, 'max_depth': 0}, {'z1': 50, 'z0': 50, 'class': 'fl",
+      "designations_after": 1,
+      "jobs_after": [],
+      "verify_after_unpause": {
+        "complete": true,
+        "designations_left": 0,
+        "terrain_ok": true,
+        "reason": "box [2, 76, 50, 2, 76, 50] down-stair: dug (designation gone, terrain changed)"
+      },
+      "tile_after": "column strata=[{'z1': 65, 'z0': 52, 'class': 'air', 'unrevealed': False, 'max_depth': 0}, {'z1': 51, 'z0': 51, 'class': 'stone', 'unrevealed': False, 'max_depth': 0}, {'z1': 50, 'z0': 50, 'class': 'pa",
+      "game_repaused": true,
+      "repauses": 1,
+      "t1b_after_window": {
+        "designations": 0,
+        "tile_after": "column strata=[{'z1': 65, 'z0': 52, 'class': 'air', 'unrevealed': False, 'max_depth': 0}, {'z1': 51, 'z0': 50, 'class': 'stone', 'unrevealed': False, 'max_depth': 0}, {'z1': 49, 'z0': 49, 'class': 'st",
+        "verify": {
+          "complete": false,
+          "designations_left": 0,
+          "terrain_ok": false,
+          "reason": "box [3, 95, 50, 3, 95, 50] dig: designation gone but terrain unchanged \u2014 (x3, y95, z50) still stone, want floor"
+        }
+      }
+    },
+    "T2_surface_refused": {
+      "http": 200,
+      "body": {
+        "ok": false,
+        "action": "designate_dig",
+        "before": null,
+        "after": null,
+        "reason": "dig site refused: this would open a new entrance to the surface \u2014 the fort has an entrance already at (x7, y87)",
+        "error_kind": "precondition",
+        "detail": {},
+        "took_ms": 0,
+        "mechanism": "lua",
+        "fix": null
+      },
+      "ok": false,
+      "tile_before": "column strata=[{'z1': 65, 'z0': 51, 'class': 'air', 'unrevealed': False, 'max_depth': 0}, {'z1': 50, 'z0': 50, 'class': 'plant', 'unrevealed': False, 'max_depth': 0}, {'z1': 49, 'z0': 47, 'class': 'so",
+      "designations_after": 0,
+      "jobs_after": [],
+      "tile_after": "column strata=[{'z1': 65, 'z0': 51, 'class': 'air', 'unrevealed': False, 'max_depth': 0}, {'z1': 50, 'z0': 50, 'class': 'plant', 'unrevealed': False, 'max_depth': 0}, {'z1': 49, 'z0': 47, 'class': 'so"
+    },
+    "T3_cavern_smuggled_refused": {
+      "skipped": "no CAVERN box found in scan"
+    },
+    "T4a_clear_designated": {
+      "designate": {
+        "http": 200,
+        "body": {
+          "ok": true,
+          "action": "designate_dig",
+          "before": {
+            "dig_total": 0
+          },
+          "after": {
+            "dig_total": 1,
+            "dig_by_type": [
+              {
+                "count": 1,
+                "type": "Default"
+              }
+            ]
+          },
+          "reason": "1 tiles designated Default in rect [5, 101, 50, 5, 101, 50]",
+          "error_kind": null,
+          "detail": {
+            "box": [
+              5,
+              101,
+              50,
+              5,
+              101,
+              50
+            ],
+            "mode": "dig",
+            "set": 1,
+            "cleared": 0,
+            "unallocated": 0,
+            "skipped_unallocated": 0
+          },
+          "took_ms": 25,
+          "mechanism": "lua",
+          "fix": null
+        }
+      },
+      "designations_before_clear": 1,
+      "clear": {
+        "http": 200,
+        "body": {
+          "ok": true,
+          "action": "designate_dig",
+          "before": {
+            "dig_total": 1
+          },
+          "after": {
+            "dig_total": 0,
+            "dig_by_type": []
+          },
+          "reason": "designations cleared in rect [5, 101, 50, 5, 101, 50]",
+          "error_kind": null,
+          "detail": {
+            "box": [
+              5,
+              101,
+              50,
+              5,
+              101,
+              50
+            ],
+            "mode": "clear",
+            "set": 0,
+            "cleared": 1,
+            "unallocated": 0,
+            "skipped_unallocated": 0
+          },
+          "took_ms": 23,
+          "mechanism": "lua",
+          "fix": null
+        }
+      },
+      "designations_after_clear": 0
+    },
+    "T4b_clear_surface_never_gates": {
+      "http": 200,
+      "body": {
+        "ok": true,
+        "action": "designate_dig",
+        "before": {
+          "dig_total": 0
+        },
+        "after": {
+          "dig_total": 0,
+          "dig_by_type": []
+        },
+        "reason": "designations cleared in rect [0, 0, 50, 0, 0, 50]",
+        "error_kind": null,
+        "detail": {
+          "box": [
+            0,
+            0,
+            50,
+            0,
+            0,
+            50
+          ],
+          "mode": "clear",
+          "set": 0,
+          "cleared": 0,
+          "unallocated": 0,
+          "skipped_unallocated": 0
+        },
+        "took_ms": 27,
+        "mechanism": "lua",
+        "fix": null
+      }
+    },
+    "T5_smuggled_valid_ok": {
+      "http": 200,
+      "body": {
+        "ok": true,
+        "action": "designate_dig",
+        "before": {
+          "dig_total": 0
+        },
+        "after": {
+          "dig_total": 1,
+          "dig_by_type": [
+            {
+              "count": 1,
+              "type": "Default"
+            }
+          ]
+        },
+        "reason": "1 tiles designated Default in rect [5, 101, 50, 5, 101, 50]",
+        "error_kind": null,
+        "detail": {
+          "box": [
+            5,
+            101,
+            50,
+            5,
+            101,
+            50
+          ],
+          "mode": "dig",
+          "set": 1,
+          "cleared": 0,
+          "unallocated": 0,
+          "skipped_unallocated": 0
+        },
+        "took_ms": 26,
+        "mechanism": "lua",
+        "fix": null
+      },
+      "ok": true,
+      "designations_after": 1,
+      "clear_after": {
+        "http": 200,
+        "body": {
+          "ok": true,
+          "action": "designate_dig",
+          "before": {
+            "dig_total": 1
+          },
+          "after": {
+            "dig_total": 0,
+            "dig_by_type": []
+          },
+          "reason": "designations cleared in rect [5, 101, 50, 5, 101, 50]",
+          "error_kind": null,
+          "detail": {
+            "box": [
+              5,
+              101,
+              50,
+              5,
+              101,
+              50
+            ],
+            "mode": "clear",
+            "set": 0,
+            "cleared": 1,
+            "unallocated": 0,
+            "skipped_unallocated": 0
+          },
+          "took_ms": 23,
+          "mechanism": "lua",
+          "fix": null
+        }
+      },
+      "designations_after_clear": 0
+    }
+  },
+  "dig_section_tick1": "Dig: down-stair at (7,87,50) \u2014 the derived dig site. To dig, propose designate_dig with no box or mode \u2014 the harness digs this site. (down-stair at (x7, y87, z50) on the Surface near the fort centre (x7, y87), room 7x7 one level below)",
+  "derived_site": [
+    7,
+    87,
+    50
+  ],
+  "surface_z": 50,
+  "survey": {
+    "valid_scan": 455,
+    "surface_scan": 1,
+    "cavern_scan": 576,
+    "down_scan": 177
+  },
+  "boxes": {
+    "valid": [
+      3,
+      95,
+      50,
+      3,
+      95,
+      50
+    ],
+    "valid2": [
+      5,
+      101,
+      50,
+      5,
+      101,
+      50
+    ],
+    "valid_down": [
+      2,
+      76,
+      50,
+      2,
+      76,
+      50
+    ],
+    "surface": [
+      0,
+      0,
+      50,
+      0,
+      0,
+      50
+    ],
+    "cavern": null
+  },
+  "stop": {
+    "rc": 0,
+    "seconds": 12.1,
+    "stdout": "dfh: daemon (pid 1453806) stopped\n",
+    "new_saves": [
+      "/home/mikey/urist-worktrees/glm-tier1-tier2-scratch-proof/scratch/glm-proof/df/data/save/region5-00243-12-18-00244-01-17"
+    ],
+    "game_paused_after_stop": true,
+    "journal_tail": [
+      {
+        "kind": "daemon_stopping",
+        "detail": "stop-time quicksave starting (0.2s after stop entry)"
+      },
+      {
+        "kind": "daemon_stopping",
+        "detail": "graceful stop started"
+      }
+    ]
+  }
+}

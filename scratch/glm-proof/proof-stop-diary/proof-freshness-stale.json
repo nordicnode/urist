@@ -1,0 +1,133 @@
+{
+ "series": [
+  {
+   "http": 200,
+   "freshness": {
+    "polled_at": 1796483383.527824,
+    "age_s": 17.8,
+    "sections": {
+     "status": 17.8,
+     "units": 17.8,
+     "jobs": 17.8,
+     "reports": 17.8,
+     "justice": 17.8,
+     "stocks": 17.8,
+     "mandates": 17.8
+    },
+    "stocks": "fresh"
+   }
+  },
+  {
+   "http": 200,
+   "freshness": {
+    "polled_at": 1796483405.5385213,
+    "age_s": 5.8,
+    "sections": {
+     "status": 5.8,
+     "units": 5.8,
+     "jobs": 5.8,
+     "reports": 5.8,
+     "justice": 5.8,
+     "stocks": 27.8,
+     "mandates": 27.8
+    },
+    "stocks": "fresh"
+   }
+  },
+  {
+   "http": 200,
+   "freshness": {
+    "polled_at": 1796483405.5385213,
+    "age_s": 15.8,
+    "sections": {
+     "status": 15.8,
+     "units": 15.8,
+     "jobs": 15.8,
+     "reports": 15.8,
+     "justice": 15.8,
+     "stocks": 37.8,
+     "mandates": 37.8
+    },
+    "stocks": "fresh"
+   }
+  },
+  {
+   "http": 200,
+   "freshness": {
+    "polled_at": 1796483420.2579486,
+    "age_s": 11.0,
+    "sections": {
+     "status": 11.0,
+     "units": 11.0,
+     "jobs": 11.0,
+     "reports": 11.0,
+     "justice": 11.0,
+     "stocks": 47.8,
+     "mandates": 47.8
+    },
+    "stocks": "fresh"
+   }
+  },
+  {
+   "http": 200,
+   "freshness": {
+    "polled_at": 1796483435.0615103,
+    "age_s": 6.2,
+    "sections": {
+     "status": 6.2,
+     "units": 6.2,
+     "jobs": 6.2,
+     "reports": 6.2,
+     "justice": 6.2,
+     "stocks": 57.8,
+     "mandates": 57.8
+    },
+    "stocks": "fresh"
+   }
+  },
+  {
+   "http": 200,
+   "freshness": {
+    "polled_at": 1796483435.0615103,
+    "age_s": 16.2,
+    "sections": {
+     "status": 16.2,
+     "units": 16.2,
+     "jobs": 16.2,
+     "reports": 16.2,
+     "justice": 16.2,
+     "stocks": 67.8,
+     "mandates": 67.8
+    },
+    "stocks": "stale"
+   }
+  }
+ ],
+ "stale_seen": true,
+ "snapshot_reprobe": {
+  "http": [
+   null,
+   200
+  ],
+  "rows_before": {
+   "dig": null,
+   "gather": null,
+   "stocks": null,
+   "status": null
+  },
+  "rows_after": {
+   "dig": null,
+   "gather": null,
+   "stocks": null,
+   "status": null
+  },
+  "rows_unchanged": true,
+  "bodies_equal": false,
+  "body1_keys": null,
+  "body2_error": null
+ },
+ "stop": {
+  "rc": 0,
+  "seconds": 5.1
+ }
+}

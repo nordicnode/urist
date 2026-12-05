@@ -644,19 +644,26 @@ class TestVerifyDig(unittest.TestCase):
         self.client = mock.Mock()
 
     def _verify(self, dig_total, col, mode="down-stair",
-                accept_water=False):
+                accept_water=False, before=None, after_shape=None):
         def _helper(client, name, params, timeout=30.0):
             if name == "probe_dig.lua":
                 return {"ok": True, "dig_total": dig_total}
             raise AssertionError(name)
 
+        def _shapes(client, tiles):
+            if after_shape is None:
+                return {}
+            return {(97, 97, 175): (after_shape, 0)}
+
         with mock.patch.object(digging, "_run_helper",
                                side_effect=_helper), \
                 mock.patch.object(digging.column_mod, "read_column",
-                                  return_value=col):
+                                  return_value=col), \
+                mock.patch.object(digging, "tile_shapes",
+                                  side_effect=_shapes):
             return digging.verify_dig(
                 self.client, (97, 97, 175, 97, 97, 175), mode,
-                accept_water=accept_water)
+                accept_water=accept_water, before=before)
 
     def test_complete_when_designation_gone_and_terrain_changed(self):
         # The floor at z175 is now a stair (not a solid floor).
@@ -792,6 +799,130 @@ class TestVerifyDig(unittest.TestCase):
         out = self._verify(0, col, mode="dig")
         self.assertFalse(out["complete"])
         self.assertIn("still soil", out["reason"])
+
+    def test_already_stair_down_before_is_not_a_carve(self):
+        # 2026-12-05 false positive: a down-stair designated on an
+        # existing stair tile verified complete with no carve — the
+        # tile already read 'passage' and zero designations were
+        # left. With the before-state supplied, a tile already in
+        # its post-dig shape fails: nothing was carved there. The
+        # SHAPE is the before-state, not the column class: STAIR_UP
+        # and STAIR_DOWN both read "passage".
+        col = _col(97, 97, [
+            {"z0": 175, "z1": 175, "class": "passage"},
+            {"z0": 174, "z1": 174, "class": "soil"},
+            {"z0": 0, "z1": 173, "class": "stone"},
+        ])
+        out = self._verify(0, col,
+                           before={(97, 97, 175): "STAIR_DOWN"},
+                           after_shape="STAIR_DOWN")
+        self.assertFalse(out["complete"])
+        self.assertIn("already STAIR_DOWN before the dig", out["reason"])
+        self.assertIn("no carve observed", out["reason"])
+
+    def test_fresh_tile_with_before_is_complete(self):
+        # The same shape with a genuine carve: before the dig the
+        # tile was a floor, now it is a down-stair.
+        col = _col(97, 97, [
+            {"z0": 175, "z1": 175, "class": "passage"},
+            {"z0": 174, "z1": 174, "class": "soil"},
+            {"z0": 0, "z1": 173, "class": "stone"},
+        ])
+        out = self._verify(0, col, before={(97, 97, 175): "FLOOR"},
+                           after_shape="STAIR_DOWN")
+        self.assertTrue(out["complete"], out["reason"])
+
+    def test_extension_carve_verifies_and_cancel_does_not(self):
+        # The stairwell extension: DownStair on a STAIR_UP tile is
+        # a legitimate carve (LP-13) — its shape becomes
+        # STAIR_UPDOWN, which the column class never shows (both
+        # read "passage"). A cancelled extension leaves the tile
+        # STAIR_UP: the class still reads "passage", so only the
+        # after-shape tells the two apart.
+        col = _col(97, 97, [
+            {"z0": 175, "z1": 175, "class": "passage"},
+            {"z0": 174, "z1": 174, "class": "soil"},
+            {"z0": 0, "z1": 173, "class": "stone"},
+        ])
+        out = self._verify(0, col, before={(97, 97, 175): "STAIR_UP"},
+                           after_shape="STAIR_UPDOWN")
+        self.assertTrue(out["complete"], out["reason"])
+        out = self._verify(0, col, before={(97, 97, 175): "STAIR_UP"},
+                           after_shape="STAIR_UP")
+        self.assertFalse(out["complete"])
+        self.assertIn("still STAIR_UP", out["reason"])
+        # The mirror: UpStair on a STAIR_DOWN tile extends upward.
+        out = self._verify(0, col, mode="up-stair",
+                           before={(97, 97, 175): "STAIR_DOWN"},
+                           after_shape="STAIR_UPDOWN")
+        self.assertTrue(out["complete"], out["reason"])
+
+    def test_before_rule_covers_every_shape(self):
+        # The flaw is in the shared path, not the mode: a tile
+        # already in its post-dig shape before the designation
+        # verifies complete with no carve. Each now fails with the
+        # tile named.
+        cases = [
+            ("dig", "floor", "FLOOR", "FLOOR"),
+            ("channel", "air", "RAMP_TOP", "RAMP_TOP"),
+            ("up-stair", "passage", "STAIR_UP", "STAIR_UP"),
+            ("up-down-stair", "passage", "STAIR_UPDOWN", "STAIR_UPDOWN"),
+            ("ramp", "passage", "RAMP", "RAMP"),
+        ]
+        for mode, cls, prev, after in cases:
+            col = _col(97, 97, [
+                {"z0": 175, "z1": 175, "class": cls},
+                {"z0": 0, "z1": 174, "class": "stone"},
+            ])
+            out = self._verify(0, col, mode=mode,
+                               before={(97, 97, 175): prev},
+                               after_shape=after)
+            self.assertFalse(out["complete"], mode)
+            self.assertIn(f"already {prev} before the dig",
+                          out["reason"], mode)
+
+    def test_before_unknown_is_not_a_failure(self):
+        # A before-shape of None (the tile could not be read
+        # before designation) is unknown, never a failure: the
+        # check falls back to current shape.
+        col = _col(97, 97, [
+            {"z0": 175, "z1": 175, "class": "passage"},
+            {"z0": 174, "z1": 174, "class": "soil"},
+            {"z0": 0, "z1": 173, "class": "stone"},
+        ])
+        out = self._verify(0, col, before={(97, 97, 175): None},
+                           after_shape="STAIR_DOWN")
+        self.assertTrue(out["complete"], out["reason"])
+
+    def test_unreadable_after_shape_fails_closed(self):
+        # The shape probe failed (no shapes read): a stair carve
+        # cannot be confirmed, so the check fails rather than
+        # assuming the carve.
+        col = _col(97, 97, [
+            {"z0": 175, "z1": 175, "class": "passage"},
+            {"z0": 174, "z1": 174, "class": "soil"},
+            {"z0": 0, "z1": 173, "class": "stone"},
+        ])
+        out = self._verify(0, col, before={(97, 97, 175): "FLOOR"})
+        self.assertFalse(out["complete"])
+        self.assertIn("shape unreadable", out["reason"])
+
+    def test_before_water_accepted_only_after_the_carve(self):
+        # Drain case: a tile already open (a floor under water)
+        # before the designation was already dug, so it fails even
+        # with accept_water; a genuinely dug tunnel tile was a
+        # wall before the carve, so it still verifies.
+        col = _col(97, 97, [
+            {"z0": 175, "z1": 175, "class": "water"},
+            {"z0": 0, "z1": 174, "class": "stone"},
+        ])
+        out = self._verify(0, col, mode="dig", accept_water=True,
+                           before={(97, 97, 175): "FLOOR"})
+        self.assertFalse(out["complete"])
+        self.assertIn("already FLOOR before the dig", out["reason"])
+        out = self._verify(0, col, mode="dig", accept_water=True,
+                           before={(97, 97, 175): "WALL"})
+        self.assertTrue(out["complete"], out["reason"])
 
 
 class TestDeriveDigSite(unittest.TestCase):

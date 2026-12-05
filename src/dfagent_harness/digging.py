@@ -190,6 +190,32 @@ EXPECTED_DIG_CLASS: dict[str, frozenset[str]] = {
     "ramp": frozenset({"passage"}),
 }
 
+#: Post-dig tiletype shapes per mode (see verify_dig): the shape a
+#: tile reads AFTER the carve. The column class cannot tell the
+#: stair shapes apart (STAIR_UP / STAIR_DOWN / STAIR_UPDOWN all
+#: read "passage"), so the carve is confirmed by shape, not class
+#: — a down-stair on STAIR_UP is the stairwell extension, whose
+#: carve turns the tile into STAIR_UPDOWN. The channel shape
+#: RAMP_TOP is empirical (live 2026-12-05: a channelled surface
+#: floor tile read RAMP_TOP / air); the class check (air) stays
+#: the guard for channel, the shape only names an already-open
+#: tile. A mode with several post shapes needs all of them: a
+#: down-stair on STAIR_DOWN is already dug, and so is one on
+#: STAIR_UPDOWN — but STAIR_UP is not (it still needs the carve).
+EXPECTED_DIG_SHAPE: dict[str, frozenset[str]] = {
+    "dig": frozenset({"FLOOR"}),
+    "down-stair": frozenset({"STAIR_DOWN", "STAIR_UPDOWN"}),
+    "up-stair": frozenset({"STAIR_UP", "STAIR_UPDOWN"}),
+    "up-down-stair": frozenset({"STAIR_UPDOWN"}),
+    "channel": frozenset({"RAMP_TOP"}),
+    "ramp": frozenset({"RAMP"}),
+}
+
+#: Modes whose carve the column class cannot see: every stair
+#: shape reads "passage", so only the shape confirms the carve.
+_STAIR_MODES: frozenset[str] = frozenset({
+    "down-stair", "up-stair", "up-down-stair"})
+
 #: Strata classes that are a hazard to dig into / under. "cavern
 #: space" is a MERGED class (column.merge_strata), not a raw one —
 #: the raw column never contains it (see the module docstring).
@@ -839,7 +865,9 @@ def _box_has_standable_neighbour(
 
 
 def verify_dig(client: DFHackClient, box: tuple[int, ...],
-               mode: str, accept_water: bool = False
+               mode: str, accept_water: bool = False,
+               before: Optional[dict[tuple[int, int, int],
+                                     Optional[str]]] = None
                ) -> dict[str, Any]:
     """Verify a dig completed: the designation must be gone AND
     every tile in the box must read the mode's expected post-dig
@@ -862,6 +890,35 @@ def verify_dig(client: DFHackClient, box: tuple[int, ...],
     tunnel). Every other dig keeps the strict rule — a dug tile
     that hit water is a flood, not a completed dig. Magma is
     never accepted: water only, never magma.
+
+    ``before`` (optional) maps each tile (x, y, z) to the tiletype
+    SHAPE observed before the designation was laid (from
+    ``tile_shapes`` — "FLOOR", "WALL", "STAIR_UP", ...). When
+    supplied, a tile whose before-shape is already one of the
+    mode's post-dig shapes (see EXPECTED_DIG_SHAPE) fails: nothing
+    was carved there — the tile was already dug before this dig
+    started, so a designation that merely vanished (a cancelled
+    job, a re-emitted plan on a stale tile) must not verify as a
+    completed dig (2026-12-05 false positive: a down-stair
+    designated on an existing stair tile verified complete with
+    no carve, and masked a G3 cancel as a completed dig). The
+    shape, not the column class, is the before-state: the class
+    cannot tell STAIR_UP from STAIR_DOWN (both read "passage"),
+    and DownStair on STAIR_UP is the legitimate stairwell
+    extension — its carve turns the tile into STAIR_UPDOWN, which
+    the class never shows. A before-shape of None (the tile could
+    not be read) is unknown, never a failure. For the stair modes
+    the AFTER-shape is checked too: the tile must read a post-dig
+    shape now, not merely the expected class — a cancelled
+    extension leaves the tile STAIR_UP, which reads "passage" and
+    would otherwise still verify. The stair flip lags the job
+    disappearing (proven live 2026-12-05, twice: the extension
+    returned ok in 1.5 s with the shape still STAIR_UP, and the
+    flip to STAIR_UPDOWN landed within 10 s of unpaused time), so
+    callers that poll must not treat a not-yet-flipped stair as a
+    cancel — see dig_to_completion's flip grace. Without
+    ``before`` the check reads current shape only, as before — a
+    bare call can confirm the shape, not the carve.
     """
     x0, y0, z0, x1, y1, z1 = box
     expected = EXPECTED_DIG_CLASS.get(mode)
@@ -891,6 +948,16 @@ def verify_dig(client: DFHackClient, box: tuple[int, ...],
     # region5 fort, 2026-11-27, "failed" after 600 s with its
     # designations gone and its tiles reading 'floor').
     want = " or ".join(sorted(expected))
+    # The after-shapes (stair modes only): the column class cannot
+    # see a stair carve, so the tile's shape now is the evidence.
+    # One batch probe for the box; a tile the probe could not read
+    # is absent — fail closed, never assume the carve.
+    after_shapes: dict[tuple[int, int, int], Optional[str]] = {}
+    if before is not None and mode in _STAIR_MODES:
+        for _t, (_sh, _d) in tile_shapes(
+                client, [(x, y, z0) for x in range(x0, x1 + 1)
+                         for y in range(y0, y1 + 1)]).items():
+            after_shapes[_t] = _sh
     terrain_ok = True
     bad: list[str] = []
     for x in range(x0, x1 + 1):
@@ -907,6 +974,46 @@ def verify_dig(client: DFHackClient, box: tuple[int, ...],
                     terrain_ok = False
                     bad.append(f"(x{x}, y{y}, z{z}) still "
                                f"{cls or 'no column'}, want {want}")
+                elif before is not None:
+                    # The carve must be observed, not assumed: a
+                    # tile whose shape before the designation was
+                    # already one of the mode's post-dig shapes was
+                    # already dug — a designation that merely
+                    # vanished (a cancelled job, a re-emitted plan
+                    # on a stale tile) must not verify as a
+                    # completed dig (2026-12-05 false positive: a
+                    # down-stair on an existing stair tile verified
+                    # complete with no carve, masking a G3 cancel).
+                    # The SHAPE is the before-state, not the column
+                    # class: STAIR_UP and STAIR_DOWN both read
+                    # "passage", and DownStair on STAIR_UP is the
+                    # legitimate stairwell extension, not an
+                    # already-dug tile. A before-shape of None
+                    # (unreadable tile) is unknown, never a
+                    # failure. For the stair modes the shape NOW
+                    # must also be a post-dig shape: a cancelled
+                    # extension leaves the tile STAIR_UP, which
+                    # reads "passage" and would otherwise still
+                    # verify.
+                    prev = before.get((x, y, z))
+                    post = EXPECTED_DIG_SHAPE[mode]
+                    if prev is not None and prev in post:
+                        terrain_ok = False
+                        bad.append(f"(x{x}, y{y}, z{z}) already "
+                                   f"{prev} before the dig — no "
+                                   f"carve observed")
+                    elif mode in _STAIR_MODES:
+                        now = after_shapes.get((x, y, z))
+                        want_shapes = " or ".join(sorted(post))
+                        if now is None:
+                            terrain_ok = False
+                            bad.append(f"(x{x}, y{y}, z{z}) shape "
+                                       f"unreadable, want "
+                                       f"{want_shapes}")
+                        elif now not in post:
+                            terrain_ok = False
+                            bad.append(f"(x{x}, y{y}, z{z}) still "
+                                       f"{now}, want {want_shapes}")
     complete = (left == 0 and terrain_ok)
     if complete:
         reason = f"box {list(box)} {mode}: dug (designation gone, " \
@@ -917,8 +1024,15 @@ def verify_dig(client: DFHackClient, box: tuple[int, ...],
     else:
         reason = (f"box {list(box)} {mode}: designation gone but "
                   f"terrain unchanged — {'; '.join(bad[:3])}")
-    return {"complete": complete, "designations_left": left,
-            "terrain_ok": terrain_ok, "reason": reason}
+    result: dict[str, Any] = {
+        "complete": complete, "designations_left": left,
+        "terrain_ok": terrain_ok, "reason": reason}
+    if before is not None and mode in _STAIR_MODES:
+        result["shapes"] = {
+            (x, y, z0): after_shapes.get((x, y, z0))
+            for x in range(x0, x1 + 1)
+            for y in range(y0, y1 + 1)}
+    return result
 
 
 def derive_room_box(client: DFHackClient,

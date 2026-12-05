@@ -1549,7 +1549,14 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
     duplicate CarveDownwardStaircase jobs at one tile, one per timed
     out tick). Completion is verified by digging.verify_dig, not by
     the job disappearing (Dig jobs can linger in the list after the
-    terrain changes). ``accept_water`` (default False) is passed
+    terrain changes). verify_dig also gets each tile's tiletype
+    SHAPE as observed before designation, so a tile already in its
+    post-dig shape cannot verify — a designation that merely
+    vanished on an already-dug tile is not a completed dig
+    (2026-12-05 false positive). The shape, not the column class,
+    is the before-state: the class cannot tell STAIR_UP from
+    STAIR_DOWN, and DownStair on STAIR_UP is the legitimate
+    stairwell extension. ``accept_water`` (default False) is passed
     through to that check: only the flood drain's tunnel passes
     it, because a drain tunnel fills with water as it is dug and
     a dug tile reading "water" is the drain working, not a breach.
@@ -1613,6 +1620,23 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                          timeout=timeout)
     before_jobs = before.get("jobs") or []
     before_ids = {j["id"] for j in before_jobs}
+    # 2a. Capture each tile's tiletype SHAPE before designation:
+    # the verify_dig false positive (2026-12-05) — a tile that
+    # already reads the mode's expected post-dig class verifies
+    # "complete" with no carve ever happening, so a cancelled job
+    # on an already-dug tile looked like a completed dig. verify_dig
+    # gets this before-state and refuses a tile already in its
+    # post-dig shape. One batch probe for the box; a tile the probe
+    # could not read is absent (unknown, never a failure). In the
+    # dedupe branch this is still pre-carve: a live job means its
+    # tile is not yet dug. The shape, not the column class, is
+    # captured: the class cannot tell STAIR_UP from STAIR_DOWN,
+    # and DownStair on STAIR_UP is the legitimate stairwell
+    # extension.
+    before_shapes: dict[tuple[int, int, int], Optional[str]] = {}
+    for _tile, (_shape, _depth) in digging.tile_shapes(
+            client, [tuple(t) for t in tiles]).items():
+        before_shapes[_tile] = _shape
     # 2b. Dedupe (LP-13, 2026-11-29, live): four CarveDownwardStaircase
     # jobs (5430/5459/5476/5505) piled up at the deep down-stair
     # tile [95, 96] (room level) because every timed-out
@@ -1678,6 +1702,29 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
     _dig_before = des.before.get("dig_total") if des else None
     _dig_after = des.after.get("dig_total") if des else None
 
+    def _dig_flip_pending(verify: dict[str, Any]) -> bool:
+        """True when a stair tile verified not-complete may still
+        flip: its current shape is a stair shape the mode's carve
+        turns into its post-dig shape. The stair flip lags the job
+        disappearing (proven live 2026-12-05, twice: an extension
+        returned ok in 1.5 s with the shape still STAIR_UP, and the
+        flip to STAIR_UPDOWN landed within 10 s of unpaused time)
+        — so a job-gone + designation-gone + not-yet-flipped stair
+        is a carve in flight, not a cancel. A verify without shapes
+        (offline mocks, or a mode that never probes them) never
+        pends: the old immediate cancel verdict stands."""
+        shapes = verify.get("shapes")
+        if not isinstance(shapes, dict):
+            return False
+        post = digging.EXPECTED_DIG_SHAPE.get(mode)
+        if post is None:
+            return False
+        for shape in shapes.values():
+            if (isinstance(shape, str) and shape.startswith("STAIR_")
+                    and shape not in post):
+                return True
+        return False
+
     def _claimed() -> Any:
         cur = _run_helper(client, "probe_jobs_at.lua",
                           {"tiles": tiles, "types": job_types},
@@ -1704,8 +1751,16 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                         and not isinstance(v, bool) for v in pos):
             tile_box = (pos[0], pos[1], pos[2],
                         pos[0], pos[1], pos[2])
-            tv = digging.verify_dig(client, tile_box, mode, accept_water=accept_water)
+            tv = digging.verify_dig(client, tile_box, mode,
+                                    accept_water=accept_water,
+                                    before=before_shapes)
             if tv["designations_left"] == 0 and not tv["complete"]:
+                if _dig_flip_pending(tv):
+                    # The carve may still be in flight: keep
+                    # polling instead of declaring a cancel (the
+                    # claim timeout bounds the grace, and the
+                    # completion wait below is the backstop).
+                    return None
                 return {"cancelled": tv}
             if tv["complete"]:
                 # The job's tile is dug, so the job WAS claimed
@@ -1714,19 +1769,51 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                 # the claim is proven and the completion wait below
                 # is the backstop — return the job so the watch
                 # succeeds instead of timing out on a dead id.
-                v = digging.verify_dig(client, box, mode, accept_water=accept_water)
+                v = digging.verify_dig(client, box, mode,
+                                       accept_water=accept_water,
+                                       before=before_shapes)
                 if v["complete"]:
                     return {"completed": v}
                 return job
-        v = digging.verify_dig(client, box, mode, accept_water=accept_water)
+        v = digging.verify_dig(client, box, mode,
+                               accept_water=accept_water,
+                               before=before_shapes)
         if v["complete"]:
             return {"completed": v}
         if v["designations_left"] == 0:
+            if _dig_flip_pending(v):
+                return None
             return {"cancelled": v}
         return None
 
     claimed = _wait_for_paused(client, _claimed, claim_timeout)
     took_ms = round((time.monotonic() - started) * 1000)
+    if claimed is None:
+        # The watch timed out. If the job vanished while the tile
+        # never flipped, that is the G3 cancel (delayed by the
+        # stair-flip grace in _claimed), not a slow claim — say so,
+        # with the same verdict the watch itself returns. A job
+        # still listed is a slow claim, as before; a failed probe
+        # leaves the verdict unknown (also as before).
+        _vanished = False
+        _cur0: Optional[dict[str, Any]] = None
+        try:
+            _gone = _run_helper(client, "probe_jobs_at.lua",
+                                {"tiles": tiles, "types": job_types},
+                                timeout=timeout)
+            _cur0 = digging.verify_dig(
+                client, box, mode, accept_water=accept_water,
+                before=before_shapes)
+            _vanished = not any(
+                j.get("id") == job.get("id")
+                for j in _gone.get("jobs") or [])
+        except Exception:  # noqa: BLE001 - unknown stays unclaimed
+            _vanished = False
+            _cur0 = None
+        if (_vanished and _cur0 is not None
+                and _cur0["designations_left"] == 0
+                and not _cur0["complete"]):
+            claimed = {"cancelled": _cur0}
     if isinstance(claimed, dict) and claimed.get("cancelled") is not None:
         # G3 (S1, 2026-12-02): the game cancelled the claimed dig
         # — this is NOT a slow claim, so the reason must not carry
@@ -1755,7 +1842,9 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
         # must not claim "picks in play: 0" when the probe errored.
         census = _pick_census(client, timeout)
         census_txt = _census_text(census)
-        cur = digging.verify_dig(client, box, mode, accept_water=accept_water)
+        cur = digging.verify_dig(client, box, mode,
+                                 accept_water=accept_water,
+                                 before=before_shapes)
         # Which reason the failure carries depends on the census:
         # "no miner holds a pick" is only true when no citizen
         # holds one. When a citizen DOES hold a pick, the job is
@@ -1796,13 +1885,17 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                     "verify": done})
     # 5. Wait for completion (designation gone + terrain changed).
     def _done() -> Any:
-        v = digging.verify_dig(client, box, mode, accept_water=accept_water)
+        v = digging.verify_dig(client, box, mode,
+                               accept_water=accept_water,
+                               before=before_shapes)
         return v if v["complete"] else None
 
     done = _wait_for_paused(client, _done, complete_timeout)
     took_ms = round((time.monotonic() - started) * 1000)
     if not done:
-        cur = digging.verify_dig(client, box, mode, accept_water=accept_water)
+        cur = digging.verify_dig(client, box, mode,
+                                 accept_water=accept_water,
+                                 before=before_shapes)
         return ActionResult(
             ok=False, action="dig_to_completion",
             before={"dig_total": _dig_before},

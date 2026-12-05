@@ -56,7 +56,6 @@ from .catalog import catalog
 from .freeinference import API_KEY_PATH, FREEINFERENCE_BASE, USER_AGENT
 from .freepi import FREEPI_BASE, JWT_PATH, MAX_COMPLETION_TOKENS
 from .planner import Decision
-from .stone_dig import DEEP_STAGES
 from .typed_ids import validate_kwargs
 
 __all__ = [
@@ -1358,53 +1357,16 @@ class ModelDecider:
         deep_room -> dig the deep_room box. An unknown or missing
         deep_stage holds (like the stage machine's unreadable-
         column hold), never a blind advance."""
-        if not isinstance(dig_site, dict):
-            return None, "no derived dig site"
+        # One mapping, shared with the HTTP action route, so the
+        # snapshot's "propose designate_dig with no box" sentence
+        # resolves to the same designation everywhere.
+        from .digging import designation_for_site
+        box, mode, why = designation_for_site(dig_site)
+        if box is None:
+            return None, why
         stairs = _ints(dig_site.get("stairs"), 3)
         if stairs is None:
             return None, "derived dig site has no stairs"
-        if dig_site.get("deep") is True:
-            deep_stage = dig_site.get("deep_stage")
-            if deep_stage not in DEEP_STAGES:
-                return None, ("deep dig site has no known "
-                              "deep_stage")
-            deep_xy = _ints(dig_site.get("deep_xy"), 2)
-            if deep_xy is None:
-                return None, "deep dig site has no deep_xy"
-            dx, dy = deep_xy
-            if deep_stage == "deep_room":
-                room = _ints(dig_site.get("deep_room"), 6)
-                if room is None:
-                    return None, "deep dig site has no deep_room"
-                box = list(room)
-                mode = "dig"
-            else:
-                room = _ints(dig_site.get("room"), 6)
-                if room is None:
-                    return None, "deep dig site has no room"
-                room_z = room[2]
-                if deep_stage == "deep_stairs":
-                    box = [dx, dy, room_z, dx, dy, room_z]
-                    mode = "down-stair"
-                else:  # deep_upstairs
-                    box = [dx, dy, room_z - 1, dx, dy, room_z - 1]
-                    mode = "up-stair"
-        else:
-            stage = dig_site.get("stage")
-            if stage == "upstairs":
-                box = [stairs[0], stairs[1], stairs[2] - 1,
-                       stairs[0], stairs[1], stairs[2] - 1]
-                mode = "up-stair"
-            elif stage == "room":
-                room = _ints(dig_site.get("room"), 6)
-                if room is None:
-                    return None, "derived dig site has no room"
-                box = list(room)
-                mode = "dig"
-            else:
-                box = [stairs[0], stairs[1], stairs[2],
-                       stairs[0], stairs[1], stairs[2]]
-                mode = "down-stair"
         out = dict(kwargs)
         out["box"] = box
         out["mode"] = mode

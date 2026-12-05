@@ -1484,5 +1484,85 @@ class TestPickCensus(unittest.TestCase):
                     "held_by_citizen": 0, "forbidden": 0})
 
 
+class TestDesignationForSite(unittest.TestCase):
+    """The one derived-site -> designation mapping shared by the
+    live decider's rewrite and the HTTP action route. The route
+    used to hand a no-box call to act(), which died as a
+    transport TypeError while the snapshot told the model the
+    harness would dig the site (live Arm A/B, 2026-12-05)."""
+
+    def test_shallow_down_stair(self):
+        box, mode, why = digging.designation_for_site({
+            "stairs": [95, 96, 175]})
+        self.assertEqual(box, [95, 96, 175, 95, 96, 175])
+        self.assertEqual(mode, "down-stair")
+        self.assertEqual(why, "")
+
+    def test_shallow_upstairs(self):
+        box, mode, _why = digging.designation_for_site({
+            "stairs": [95, 96, 175], "stage": "upstairs"})
+        self.assertEqual(box, [95, 96, 174, 95, 96, 174])
+        self.assertEqual(mode, "up-stair")
+
+    def test_shallow_room(self):
+        room = [90, 90, 174, 92, 92, 174]
+        box, mode, _why = digging.designation_for_site({
+            "stairs": [95, 96, 175], "stage": "room",
+            "room": room})
+        self.assertEqual(box, room)
+        self.assertEqual(mode, "dig")
+
+    def test_deep_stairs(self):
+        box, mode, _why = digging.designation_for_site({
+            "stairs": [95, 96, 175], "deep": True,
+            "deep_stage": "deep_stairs", "deep_xy": [96, 96],
+            "room": [90, 90, 174, 92, 92, 174]})
+        self.assertEqual(box, [96, 96, 174, 96, 96, 174])
+        self.assertEqual(mode, "down-stair")
+
+    def test_deep_upstairs(self):
+        box, mode, _why = digging.designation_for_site({
+            "stairs": [95, 96, 175], "deep": True,
+            "deep_stage": "deep_upstairs", "deep_xy": [96, 96],
+            "room": [90, 90, 174, 92, 92, 174]})
+        self.assertEqual(box, [96, 96, 173, 96, 96, 173])
+        self.assertEqual(mode, "up-stair")
+
+    def test_deep_room(self):
+        deep_room = [89, 89, 173, 91, 91, 173]
+        box, mode, _why = digging.designation_for_site({
+            "stairs": [95, 96, 175], "deep": True,
+            "deep_stage": "deep_room", "deep_xy": [96, 96],
+            "room": [90, 90, 174, 92, 92, 174],
+            "deep_room": deep_room})
+        self.assertEqual(box, deep_room)
+        self.assertEqual(mode, "dig")
+
+    def test_malformed_site_returns_the_named_why(self):
+        cases = (
+            (None, "no derived dig site"),
+            ({}, "derived dig site has no stairs"),
+            ({"stairs": [1, 2]}, "derived dig site has no stairs"),
+            ({"stairs": [1, 2, True]},
+             "derived dig site has no stairs"),
+            ({"stairs": [1, 2, 3], "deep": True},
+             "deep dig site has no known deep_stage"),
+            ({"stairs": [1, 2, 3], "deep": True,
+              "deep_stage": "deep_stairs"},
+             "deep dig site has no deep_xy"),
+            ({"stairs": [1, 2, 3], "deep": True,
+              "deep_stage": "deep_stairs", "deep_xy": [1, 2]},
+             "deep dig site has no room"),
+            ({"stairs": [1, 2, 3], "stage": "room"},
+             "derived dig site has no room"),
+        )
+        for site, why in cases:
+            with self.subTest(site=site):
+                box, mode, got = digging.designation_for_site(site)
+                self.assertIsNone(box)
+                self.assertIsNone(mode)
+                self.assertEqual(got, why)
+
+
 if __name__ == "__main__":
     unittest.main()

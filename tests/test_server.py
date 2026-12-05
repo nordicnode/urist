@@ -346,6 +346,41 @@ class TestDigGateRoute(unittest.TestCase):
         self.assertIn("dig site refused", out["reason"])
         self.assertIn("new entrance", out["reason"])
 
+    def test_registry_designate_dig_no_box_uses_derived_site(self):
+        # The snapshot's documented no-box form: the route maps
+        # the daemon's derived site instead of handing a missing
+        # box to act() (which TypeErrored as a transport failure
+        # in both affordance Arms, 2026-12-05).
+        ctx = self._ctx({"stairs": [95, 96, 175], "surface_z": 55})
+        calls, chk, out = self._dispatch(ctx, "designate_dig", {})
+        chk.assert_called_once()
+        _args, _kwargs = chk.call_args
+        self.assertEqual(_kwargs["entrance"], (95, 96))
+        self.assertEqual(len(calls), 1)
+        name, kw = calls[0]
+        self.assertEqual(name, "designate_dig")
+        self.assertEqual(kw["box"], [95, 96, 175, 95, 96, 175])
+        self.assertEqual(kw["mode"], "down-stair")
+        self.assertTrue(out["ok"])
+
+    def test_registry_designate_dig_no_box_no_site_refuses(self):
+        ctx = self._ctx(None)
+        calls, chk, out = self._dispatch(ctx, "designate_dig", {})
+        self.assertEqual(calls, [])
+        chk.assert_not_called()
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "precondition")
+        self.assertIn("no derived dig site", out["reason"])
+
+    def test_registry_designate_dig_no_box_malformed_site_refuses(self):
+        ctx = self._ctx({"stairs": [95, 96]})
+        calls, chk, out = self._dispatch(ctx, "designate_dig", {})
+        self.assertEqual(calls, [])
+        chk.assert_not_called()
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "precondition")
+        self.assertIn("derived dig site has no stairs", out["reason"])
+
     def test_registry_designate_dig_is_gated_and_stripped(self):
         ctx = self._ctx({"stairs": [95, 96, 175], "surface_z": 55})
         calls, chk, _out = self._dispatch(ctx, "designate_dig", {

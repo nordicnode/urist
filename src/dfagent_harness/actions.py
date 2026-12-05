@@ -3221,7 +3221,7 @@ def _verify_unit_still_on_job(client: DFHackClient, job_id: int,
 
 def _set_job_suspended(client: DFHackClient, job_id: int,
                        suspend: bool,
-                       unit: Optional[int] = None,
+                       unit: Optional[int | str] = None,
                        timeout: float = 30.0) -> ActionResult:
     """Set a job's suspend flag (``job.flags.suspend``) and verify
     it on re-read — the shared body of :func:`suspend_job` and
@@ -3256,15 +3256,40 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
     bookkeeping — the resume map keys on it); it is validated and
     carried in the result detail, and on suspend it is also the
     re-verification subject. Without a unit there is no dwarf to
-    check, so only the job's existence is verified.
+    check, so only the job's existence is verified. A name is
+    resolved to its int id here, from a fresh units read via
+    :func:`_find_citizen` (the catalog and the validator invite a
+    name, and the model passes one — decisions 1005/1368/1369
+    failed on the bare "unit must be an int" refusal before this
+    resolution existed). An unknown name fails closed as a
+    precondition naming the unit_<id> form, and writes nothing.
     """
     started = time.monotonic()
     if not isinstance(job_id, int) or isinstance(job_id, bool) \
             or job_id < 0:
         raise _Fail("precondition",
                     f"job_id must be a non-negative int, got {job_id!r}")
-    if unit is not None and (not isinstance(unit, int)
-                             or isinstance(unit, bool)):
+    unit_name: Optional[str] = None
+    if isinstance(unit, str):
+        # A dwarf NAME (the catalog invites one, and the model
+        # passes one): resolve it to its int id from a fresh
+        # units read, like labor_toggle does — the VG-26 check
+        # below still re-verifies from its own fresh read, so
+        # the resolution read and the check read never share
+        # stale state.
+        units = _read_section(client, "units", timeout=timeout)
+        citizen = _find_citizen(units, unit)
+        if citizen is None or not isinstance(citizen.get("id"), int) \
+                or isinstance(citizen.get("id"), bool):
+            raise _Fail(
+                "precondition",
+                f"no citizen matching {unit!r} — use the "
+                f"citizen's unit_<id> from the snapshot's "
+                f"Citizens section")
+        unit_name = unit
+        unit = citizen["id"]
+    elif unit is not None and (not isinstance(unit, int)
+                               or isinstance(unit, bool)):
         raise _Fail("precondition",
                     f"unit must be an int or None, got {unit!r}")
     verb = "suspend" if suspend else "resume"
@@ -3295,6 +3320,8 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
             "job_type": out.get("job_type")
             or target_before.get("type"),
             "suspend": suspend, "unit": unit}
+    if unit_name is not None:
+        base["unit_name"] = unit_name
     if target_after is None:
         return ActionResult(
             ok=False, action=("suspend_job" if suspend
@@ -3314,19 +3341,28 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
                     f"{'set' if suspend else 'clear'}, observed "
                     f"{'set' if after_flag else 'clear'}"),
             error_kind="verification", took_ms=took_ms, detail=base)
+    unit_txt = ""
+    if unit is not None:
+        unit_txt = f" for unit #{unit}"
+        if unit_name is not None:
+            unit_txt += f" ({unit_name})"
     return ActionResult(
         ok=True, action=("suspend_job" if suspend else "resume_job"),
         before={"suspend": before}, after={"suspend": after_flag},
         reason=(f"job #{job_id} ({base['job_type']}) "
                 f"{'suspended' if suspend else 'resumed'}"
-                + (f" for unit #{unit}" if unit is not None else "")),
+                + unit_txt),
         took_ms=took_ms, detail=base)
 
 
 def suspend_job(client: DFHackClient, job_id: int,
-                unit: Optional[int] = None,
+                unit: Optional[int | str] = None,
                 timeout: float = 30.0) -> ActionResult:
     """Suspend a job by id (set ``job.flags.suspend``).
+
+    ``unit`` is the citizen's int id or a name (a name resolves
+    to its id from a fresh units read; an unknown name fails
+    closed).
 
     Verification: the flag reads set on the jobs-section re-read.
     The dwarf working the job abandons it and goes idle; the job
@@ -3342,9 +3378,13 @@ def suspend_job(client: DFHackClient, job_id: int,
 
 
 def resume_job(client: DFHackClient, job_id: int,
-               unit: Optional[int] = None,
+               unit: Optional[int | str] = None,
                timeout: float = 30.0) -> ActionResult:
     """Resume a suspended job by id (clear ``job.flags.suspend``).
+
+    ``unit`` is the citizen's int id or a name (a name resolves
+    to its id from a fresh units read; an unknown name fails
+    closed).
 
     Verification: the flag reads clear on the jobs-section
     re-read. The game re-dispatches the job at the next boundary.

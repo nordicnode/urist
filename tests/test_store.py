@@ -381,6 +381,52 @@ class TestDiagnoseDeath(unittest.TestCase):
                   "sleepiness": 1000, "wounds": []}])
         self.assertIn("died of hunger", cause)
 
+    def test_thirst_while_insane_names_insanity_not_supply(self):
+        # Stukos Unollorbam (live S2): died melancholy with thirst
+        # 74184 and drink 29 in stock — an insanity death, never a
+        # supply failure.
+        cause, ref = diagnose_death(
+            42, [{"tick": 1200, "thirst": 74184, "hunger": 1000,
+                  "sleepiness": 1000, "wounds": [],
+                  "mood": 5, "mood_name": "Melancholy"}])
+        self.assertIn("died of thirst while insane", cause)
+        self.assertIn("melancholy", cause)
+        self.assertIn("74184", cause)
+        self.assertIn("would not drink", cause)
+        self.assertIn("not a supply failure", cause)
+        self.assertIn("slab", cause)
+        self.assertNotIn("no drink available", cause)
+        self.assertEqual(ref, "1200")
+
+    def test_hunger_while_insane_raving(self):
+        cause, _ = diagnose_death(
+            42, [{"tick": 1200, "thirst": 1000, "hunger": 45000,
+                  "sleepiness": 1000, "wounds": [],
+                  "mood": 6, "mood_name": "Raving"}])
+        self.assertIn("died of hunger while insane", cause)
+        self.assertIn("raving", cause)
+        self.assertIn("would not eat", cause)
+        self.assertNotIn("no food available", cause)
+
+    def test_insane_by_mood_name_only(self):
+        # No mood int (an old row, or an unreadable one) but the
+        # name says Berserk — still an insanity death; the name is
+        # matched case-insensitively.
+        cause, _ = diagnose_death(
+            42, [{"tick": 1200, "thirst": 25000, "hunger": 1000,
+                  "sleepiness": 1000, "wounds": [],
+                  "mood_name": "Berserk"}])
+        self.assertIn("while insane (berserk", cause)
+
+    def test_malformed_mood_reads_sane(self):
+        # A mood that is not a strict int never invents insanity.
+        cause, _ = diagnose_death(
+            42, [{"tick": 1200, "thirst": 25000, "hunger": 1000,
+                  "sleepiness": 1000, "wounds": [],
+                  "mood": "5", "mood_name": "none"}])
+        self.assertIn("no drink available", cause)
+        self.assertNotIn("insane", cause)
+
     def test_wounds(self):
         cause, _ = diagnose_death(
             42, [{"tick": 1200, "thirst": 1000, "hunger": 1000,

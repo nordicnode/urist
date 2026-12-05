@@ -199,6 +199,42 @@ def _report_text(entry: Any) -> Optional[str]:
     return None
 
 
+#: The failed-mood ids/names (planner._INSANE_MOOD_IDS, same
+#: values; moods._INSANE_MOOD_IDS / _INSANE_MOOD_NAMES): a dwarf
+#: in one of these is insane, not moody — he will not eat or
+#: drink, however much is in stock. diagnose_death reads the last
+#: sample's mood so an insanity death is never diagnosed as a
+#: supply failure (Stukos Unollorbam, live S2: died melancholy
+#: with thirst 74184 and drink 29 in stock, a verified walkable
+#: path to the still).
+_INSANE_MOOD_IDS = frozenset({5, 6, 7})
+_INSANE_MOOD_NAMES = frozenset({"melancholy", "raving", "berserk"})
+_INSANE_MOOD_ID_NAMES = {5: "melancholy", 6: "raving", 7: "berserk"}
+
+
+def _insane_mood_name(last: dict[str, Any]) -> Optional[str]:
+    """The insane mood name of a last sample, or None when sane.
+
+    Either labelling counts (the collect carries both ``mood``
+    int and ``mood_name`` str); a missing or malformed mood reads
+    as sane — the same fail-open direction as
+    planner._is_mood_insane, so an unreadable record never invents
+    insanity. The name is lowercased: the collect's spelling
+    varies in case.
+    """
+    mood = last.get("mood")
+    if type(mood) is int and mood in _INSANE_MOOD_IDS:
+        name = last.get("mood_name")
+        if isinstance(name, str) and name.strip():
+            return name.strip().lower()
+        return _INSANE_MOOD_ID_NAMES[mood]
+    name = last.get("mood_name")
+    if (isinstance(name, str) and name.strip().lower()
+            in _INSANE_MOOD_NAMES):
+        return name.strip().lower()
+    return None
+
+
 def diagnose_death(unit_id: int,
                    history: list[dict[str, Any]],
                    reports: Optional[list[Any]] = None
@@ -210,6 +246,14 @@ def diagnose_death(unit_id: int,
     the drink threshold died of thirst; one with untreated wounds
     died of its wounds. Returns (cause, history_ref) where
     history_ref is the tick of the last sample used.
+
+    An insane dwarf (Melancholy/Raving/Berserk, mood ids 5/6/7)
+    will not eat or drink, however much is in stock — a need
+    counter at threshold on such a dwarf is an insanity death,
+    never a supply failure, so the diagnosis names the insanity
+    and drops the "no drink/food available" claim (and points at
+    the slab route instead). recent_death_needs reads the "while
+    insane" marker and never counts it toward a supply failure.
 
     ``reports`` is the collect's announcements list: structured
     dicts (``{"text", "year", "time", ...}``), not plain strings.
@@ -233,10 +277,21 @@ def diagnose_death(unit_id: int,
     # at ~20,000, hunger eats at ~40,000, sleepiness sleeps at
     # ~50,000. A dwarf that died with a counter at or above its
     # threshold died of that need.
+    insane = _insane_mood_name(last)
     if thirst >= 20000:
+        if insane is not None:
+            return (f"died of thirst while insane ({insane}; "
+                    f"thirst {thirst}, drinks at 20,000 — would "
+                    f"not drink; not a supply failure; lay a "
+                    f"slab)", ref)
         return (f"died of thirst (thirst counter {thirst}, "
                 f"drinks at 20,000; no drink available)", ref)
     if hunger >= 40000:
+        if insane is not None:
+            return (f"died of hunger while insane ({insane}; "
+                    f"hunger {hunger}, eats at 40,000 — would "
+                    f"not eat; not a supply failure; lay a "
+                    f"slab)", ref)
         return (f"died of hunger (hunger counter {hunger}, "
                 f"eats at 40,000; no food available)", ref)
     if wounds:

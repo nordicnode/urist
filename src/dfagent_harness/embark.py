@@ -967,6 +967,38 @@ def verify_fort_loaded(client: DFHackClient,
 # World generation
 # ----------------------------------------------------------------------
 
+def world_gen_preset_defined(df_dir: Path, preset: str) -> bool:
+    """True when ``[TITLE:<preset>]`` is defined in the target
+    ``world_gen.txt``.
+
+    Raises EmbarkError when the file is missing, unreadable, or
+    not a world_gen file at all (no ``[WORLD_GEN]`` block). A named
+    preset that is not defined makes DF silently fall back to the
+    default parameter set (found live 2026-12-05: screens asked
+    for SMALL REGION 250Y, which no world_gen.txt defined, and DF
+    generated MEDIUM ISLAND 1050y worlds instead), so a missing
+    definition must fail loud here, never pass silently. The match
+    is the exact bracketed title, so ``SMALL REGION`` never
+    matches ``SMALL REGION 250Y``.
+    """
+    path = Path(df_dir) / "data" / "init" / "world_gen.txt"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise EmbarkError(
+            "world_gen_preset_defined: no world_gen.txt in "
+            f"{path}") from None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise EmbarkError(
+            f"world_gen_preset_defined: cannot read {path}: "
+            f"{exc}") from exc
+    if "[WORLD_GEN]" not in text:
+        raise EmbarkError(
+            f"world_gen_preset_defined: {path} has no [WORLD_GEN] "
+            "block (not a world_gen.txt?)")
+    return f"[TITLE:{preset}]" in text
+
+
 def generate_world(df_dir: Path, region_num: int, seed: int,
                    preset: str = "SMALL REGION",
                    timeout: float = 1800.0,
@@ -1000,6 +1032,13 @@ def generate_world(df_dir: Path, region_num: int, seed: int,
     pass ``reuse_world`` for a generation whose purpose is to prove
     determinism (a gen-2 comparison run must regenerate from the
     same seed, or the agreement is vacuous).
+
+    A named preset that is not defined in the target
+    ``world_gen.txt`` fails loud (EmbarkError) before -gen runs:
+    DF would otherwise silently fall back to the default parameter
+    set (found live 2026-12-05: SMALL REGION 250Y screens
+    generated MEDIUM ISLAND 1050y worlds). The check is skipped
+    on the reuse path, where no generation happens.
     """
     df_dir = Path(df_dir)
     world_dat = df_dir / "data" / "save" / f"region{region_num}" / "world.dat"
@@ -1011,6 +1050,11 @@ def generate_world(df_dir: Path, region_num: int, seed: int,
                         "preset": preset, "world_dat": str(world_dat),
                         "world_file": str(candidate),
                         "reused": True}
+    if not world_gen_preset_defined(df_dir, preset):
+        raise EmbarkError(
+            f"generate_world: preset {preset!r} is not defined in "
+            f"{df_dir}/data/init/world_gen.txt -- DF would silently "
+            "fall back to the default parameter set")
     partial = df_dir / "data" / "save" / f"region{region_num}"
     if partial.is_dir():
         # A partial region dir aborts -gen; remove it first.

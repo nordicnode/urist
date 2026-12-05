@@ -2027,6 +2027,16 @@ class Daemon:
         # cleared on a failed probe so a stale demand never
         # renders as current.
         self._moods_cache: Optional[dict[str, Any]] = None
+        # Thread reachability (clothing-weave-reachability): the
+        # last probe_thread_reach result from _planner_tick
+        # (reachable thread units + per-level evidence). The HTTP
+        # snapshot route assembles fresh (it never sees the tick's
+        # state), so it reuses this cache — the same pattern as
+        # _moods_cache — or the snapshot's chain line would never
+        # see the reach the tick measured. None until the first
+        # probe; cleared on a failed probe so a stale reach never
+        # renders as current.
+        self._thread_reach_cache: Optional[dict[str, Any]] = None
         # The ScoreContext _derive_sites built last tick (threats,
         # buildings, stockpiles, entrance, centre, surface_z):
         # _compute_trading runs BEFORE _derive_sites in the tick,
@@ -3823,6 +3833,94 @@ class Daemon:
             self._moods_cache = None
             self.journal.log_event(
                 "mood_probe_error", f"mood probe raised: {exc}")
+        # Thread reachability (clothing-weave-reachability):
+        # how much of the stocks thread headline the weaver can
+        # actually walk to, from the loom (probe_thread_reach.lua,
+        # ~0.45 s live, so every planner tick). Runs BEFORE the
+        # snapshot so the Clothing section and the planner both
+        # read this tick's reach, and the result rides on
+        # state["stocks"] (the same dict compute_clothing reads)
+        # + self._thread_reach_cache (the snapshot route merges
+        # it into its fresh collect, the moods-cache pattern).
+        # A failed probe leaves the stocks keys absent (unknown,
+        # never a guessed count) and clears the cache; the tick
+        # never dies on it.
+        try:
+            from . import thread_reach as _thread_reach
+            _loom = _thread_reach.loom_position(state)
+            _probe = (_thread_reach.measure_thread_reach(
+                self.client, _loom) if _loom is not None else None)
+            if _probe is not None:
+                _stocks = state.get("stocks")
+                if isinstance(_stocks, dict):
+                    _stocks["thread_reachable_units"] = \
+                        _probe["reachable_units"]
+                    _stocks["thread_reachable_known"] = True
+                    _stocks["thread_reach_levels"] = \
+                        _probe.get("levels") or []
+                self._thread_reach_cache = _probe
+            else:
+                _stocks = state.get("stocks")
+                if isinstance(_stocks, dict):
+                    _stocks["thread_reachable_known"] = False
+                self._thread_reach_cache = None
+        except Exception as exc:  # noqa: BLE001 - never kill the tick
+            _stocks = state.get("stocks")
+            if isinstance(_stocks, dict):
+                _stocks["thread_reachable_known"] = False
+            self._thread_reach_cache = None
+            self.journal.log_event(
+                "thread_reach_error", f"thread reach probe raised: {exc}")
+        # Stairwell extension (clothing-weave-reachability):
+        # when the thread is stranded (reachable 0, total > 0),
+        # read the entrance stairwell column and name the next
+        # single-tile carve (probe_stairwell.lua), so the planner
+        # rule can extend the stairwell one level per tick toward
+        # the cavern floor. Runs only on the strand (no thread
+        # problem, no probe) and only when the reach probe ran
+        # (its levels give the read depth). Best-effort: a failed
+        # probe or a missing dig site leaves state["stairwell"]
+        # absent and the rule abstains, never a dead tick.
+        try:
+            from .actions import _run_helper as _stair_helper
+            _stocks2 = state.get("stocks")
+            _reach_ok = (isinstance(_stocks2, dict)
+                         and _stocks2.get("thread_reachable_known") is True)
+            _reach_n = (_stocks2.get("thread_reachable_units")
+                        if isinstance(_stocks2, dict) else None)
+            _thread_n = (_stocks2.get("thread_units")
+                         if isinstance(_stocks2, dict) else None)
+            _levels = (_stocks2.get("thread_reach_levels")
+                       if isinstance(_stocks2, dict) else None)
+            if (_reach_ok and isinstance(_reach_n, int)
+                    and _reach_n == 0 and isinstance(_thread_n, int)
+                    and _thread_n > 0 and isinstance(_levels, list)
+                    and _levels):
+                _site = self._derive_dig_site(state)
+                if _site is not None and _site.get("stairs"):
+                    _sx, _sy = _site["stairs"][0], _site["stairs"][1]
+                    _sz = _site.get("surface_z")
+                    _zs = [e.get("z") for e in _levels
+                           if isinstance(e, dict)
+                           and isinstance(e.get("z"), int)]
+                    _zbottom = min(_zs) if _zs else _sz - 15
+                    _sprobe = _stair_helper(
+                        self.client, "probe_stairwell.lua",
+                        {"x": _sx, "y": _sy, "z_top": _sz,
+                         "z_bottom": _zbottom}, timeout=60)
+                    if isinstance(_sprobe, dict) and _sprobe.get("ok"):
+                        state["stairwell"] = {
+                            "column": [_sx, _sy],
+                            "surface_z": _sz,
+                            "bottom_z": _sprobe.get("bottom_z"),
+                            "bottom_shape": _sprobe.get("bottom_shape"),
+                            "next": _sprobe.get("next"),
+                            "pending": bool(_sprobe.get("pending")),
+                            "reason": _sprobe.get("reason"),
+                        }
+        except Exception as exc:  # noqa: BLE001 - never kill the tick
+            self.journal.log_event(
+                "stairwell_error", f"stairwell probe raised: {exc}")
         # R2-16: mandates ride the planner tick state from the
         # poller's latest slow-cadence read (the tick's own
         # collect has no mandates section — collect_mandates runs

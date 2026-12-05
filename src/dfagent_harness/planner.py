@@ -3480,14 +3480,24 @@ def decide(state: dict[str, Any],
         # section, so the same gate sequences them).
         _build_pending = any(
             d.action == "build_workshop" for d in decisions)
+        # Reachable thread (clothing-weave-reachability): the
+        # loom build and the weaver want gate on thread the
+        # weaver can walk to, never on the stocks headline —
+        # building a loom for cavern thread is a workshop with
+        # no input. Unknown reach (no loom yet to measure from)
+        # falls back to the total: the build is genuinely the
+        # next step then, and the probe measures once it stands.
+        _reach_known = bool(_clothing.get("thread_reachable_known"))
+        _thread_reach = (_clothing.get("thread_reachable") or 0
+                         if _reach_known else _thread)
         if has_b and has_s and not _build_pending \
-                and _loom is None and _thread >= 1 \
+                and _loom is None and _thread_reach >= 1 \
                 and (s["stone"] or 0) + (s["wood"] or 0) >= 1:
             _site = _first_free_site(workshop_sites, decisions)
             if _site is not None:
                 decisions.append(Decision(
                     4, "production", "build a loom",
-                    f"no loom; {_thread} thread un-woven, "
+                    f"no loom; {_thread_reach} thread un-woven, "
                     f"{_cloth_n} cloth — the chain is stuck at "
                     f"step one",
                     "build_workshop",
@@ -3516,7 +3526,7 @@ def decide(state: dict[str, Any],
                 and _count_jobs(s, "WeaveCloth") == 0:
             decisions.append(Decision(
                 4, "production", "weave cloth at the loom",
-                f"{_thread} thread on hand "
+                f"{_thread_reach} thread reachable "
                 f"({_clothing.get('thread_reserve')} held back "
                 f"for sutures), {_cloth_n} cloth — weave one",
                 "queue_job",
@@ -3570,7 +3580,7 @@ def decide(state: dict[str, Any],
         # that dwarf.
         if has_u and has_b and has_s:
             for _labor, _shop, _stock in (
-                    ("WEAVER", "Loom", _thread),
+                    ("WEAVER", "Loom", _thread_reach),
                     ("CLOTHESMAKER", "Clothiers", _cloth_n)):
                 if _workshop(s, _shop) is None or _stock < 1:
                     continue
@@ -4087,6 +4097,55 @@ def decide(state: dict[str, Any],
             _pick_hold_reason,
             "log", {"message": _pick_hold_reason},
             goal_key="expansion:dig:held"))
+    # Stairwell extension (clothing-weave-reachability): when
+    # the thread is stranded (reachable 0, total > 0) and the
+    # fort still needs clothes, extend the entrance stairwell
+    # one level per tick toward the cavern floor
+    # (state["stairwell"] from the daemon's column probe).
+    # Placed before the shallow dig so the strand wins the
+    # expansion slot while it holds — the stone dig waits
+    # behind it (one carve per tick); a fort with no strand
+    # never sees this rule. The step is state-driven (the probe
+    # reads the live column each tick), so a premature ok from
+    # dig_to_completion cannot advance the stairwell past the
+    # terrain: the probe re-names the same step until it carves.
+    # The pick + able-miner guards are the shallow dig's (a
+    # stairwell without a miner or a pick is a posted job nobody
+    # claims). No pending abstention: dig_to_completion's LP-13
+    # dedupe waits on an in-flight job, and a stuck designation
+    # with no job is re-designated (which re-flags process_dig).
+    # state, not s: s is the derived _summary (it carries the
+    # stocks/units/buildings the rules read), and the daemon's
+    # stairwell probe rides on the raw tick state.
+    _stairwell = state.get("stairwell") \
+        if isinstance(state, dict) else None
+    if (has_s and isinstance(_stairwell, dict)
+            and isinstance(_stairwell.get("next"), dict)
+            and _dig_allowed and not _no_pick_at_all
+            and _clothing.get("available")
+            and _clothing.get("thread_reachable_known")
+            and (_clothing.get("thread_reachable") or 0) == 0
+            and (_clothing.get("thread") or 0) > 0
+            and sum((_clothing.get("need") or {}).values()) > 0):
+        _step = _stairwell["next"]
+        _sx, _sy, _sz = _step["x"], _step["y"], _step["z"]
+        decisions.append(Decision(
+            5, "expansion",
+            f"extend the stairwell: carve {_step['mode']} "
+            f"at ({_sx},{_sy},{_sz})",
+            f"thread stranded — {(_clothing.get('thread') or 0)} "
+            f"thread, 0 reachable from the loom, "
+            f"{sum((_clothing.get('need') or {}).values())} "
+            f"garments needed — extend the entrance stairwell "
+            f"one level toward the cavern floor",
+            "dig_to_completion",
+            {"box": [_sx, _sy, _sz, _sx, _sy, _sz],
+             "mode": _step["mode"],
+             "surface_z": (dig_site.get("surface_z")
+                           if isinstance(dig_site, dict) else None),
+             "buildings": s["buildings"],
+             "entrance": [_sx, _sy]},
+            goal_key="expansion:stairwell"))
     if has_s and s["stone"] == 0 and dig_site is not None \
             and _dig_allowed and not _no_pick_at_all \
             and dig_site.get("deep") is not True and not any(

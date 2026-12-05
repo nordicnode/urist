@@ -273,6 +273,43 @@ class TestCheckDigSite(unittest.TestCase):
         out = self._check(col, z=175, mode="up-stair")
         self.assertFalse(out["ok"])
         self.assertIn("water", out["reason"])
+    def test_up_stair_from_stair_above_is_ok(self):
+        # Stairwell extension (clothing-weave-reachability, proved
+        # live 2026-12-05): an up-stair at (85,85,48) whose tile
+        # below is solid stone and whose tile above is the
+        # down-stair at (85,85,49) -- the miner carves it standing
+        # on the stair above, not from below. The old stands-below
+        # model refused this and the extension rule could never
+        # fire through dig_to_completion.
+        col = _col(85, 85, [
+            {"z0": 51, "z1": 196, "class": "air"},
+            {"z0": 50, "z1": 50, "class": "floor"},
+            {"z0": 49, "z1": 49, "class": "passage"},
+            {"z0": 0, "z1": 48, "class": "stone"},
+        ])
+        out = self._check(col, x=85, y=85, z=48,
+                          mode="up-stair", surface_z=50,
+                          entrance=(85, 85))
+        self.assertTrue(out["ok"], out["reason"])
+        self.assertIn("stair above", out["reason"])
+
+    def test_up_stair_without_access_is_refused(self):
+        # Same column with no stair above and solid rock below:
+        # no dwarf can stand anywhere to carve the up-stair.
+        # Areas are passed so the check can determine (not merely
+        # guess) the below-tile is unreachable -- without areas
+        # the check returns unknown, never a refusal.
+        col = _col(85, 85, [
+            {"z0": 51, "z1": 196, "class": "air"},
+            {"z0": 50, "z1": 50, "class": "floor"},
+            {"z0": 0, "z1": 49, "class": "stone"},
+        ])
+        out = self._check(col, x=85, y=85, z=48,
+                          mode="up-stair", surface_z=50,
+                          entrance=(85, 85), areas=_areas())
+        self.assertFalse(out["ok"])
+        self.assertIn("no dwarf can reach", out["reason"])
+
 
     def test_column_failure_is_not_ok(self):
         with mock.patch.object(digging.column_mod, "read_column",

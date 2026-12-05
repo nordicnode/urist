@@ -367,6 +367,104 @@ class TestComputeClothing(unittest.TestCase):
         self.assertEqual(s["on_hand"]["upper"], 0)
 
 
+class TestThreadReachability(unittest.TestCase):
+    """The reachability-aware chain (clothing-weave-reachability).
+
+    Grounded in the live Udibendok probe (2026-12-05): thread
+    2,320, all at z=27-43, 0 reachable from the loom at
+    (77, 97, 50); the old code said "chain clear" on that fort
+    while WeaveCloth cancelled for lack of reachable material.
+    """
+
+    def _stranded(self, **over):
+        state = _clean_base_state()
+        state["buildings"]["list"].append(
+            {"id": 23, "type": "Workshop", "subtype": "Loom",
+             "center": [77, 97, 50]})
+        state["buildings"]["list"].append(
+            {"id": 25, "type": "Workshop", "subtype": "Clothiers",
+             "center": [89, 77, 50]})
+        state["stocks"]["cloth_units"] = 7
+        state["stocks"]["thread_units"] = 2320
+        state["stocks"]["thread_reachable_units"] = 0
+        state["stocks"]["thread_reachable_known"] = True
+        state["stocks"]["thread_reach_levels"] = [
+            {"z": 27, "units": 5, "tested": 4, "reachable": False},
+            {"z": 28, "units": 7, "tested": 4, "reachable": False},
+            {"z": 29, "units": 8, "tested": 4, "reachable": False},
+            {"z": 30, "units": 99, "tested": 4, "reachable": False},
+            {"z": 31, "units": 184, "tested": 4, "reachable": False},
+            {"z": 32, "units": 409, "tested": 4, "reachable": False},
+            {"z": 33, "units": 326, "tested": 4, "reachable": False},
+            {"z": 34, "units": 190, "tested": 4, "reachable": False},
+            {"z": 38, "units": 66, "tested": 4, "reachable": False},
+            {"z": 39, "units": 112, "tested": 4, "reachable": False},
+            {"z": 40, "units": 165, "tested": 4, "reachable": False},
+            {"z": 41, "units": 483, "tested": 4, "reachable": False},
+            {"z": 42, "units": 199, "tested": 4, "reachable": False},
+            {"z": 43, "units": 67, "tested": 4, "reachable": False},
+        ]
+        state["stocks"].update(over)
+        return state
+
+    def test_stranded_thread_bottleneck_names_stairwell(self):
+        s = cl.compute_clothing(self._stranded())
+        self.assertEqual(s["thread_reachable"], 0)
+        self.assertTrue(s["thread_reachable_known"])
+        self.assertEqual(s["weaveable"], 0)
+        self.assertEqual(
+            s["bottleneck"],
+            "2320 thread stranded below the fort (z=27-43), "
+            "0 reachable from the loom — dig stairs down to "
+            "the thread")
+
+    def test_reachable_thread_weave_first(self):
+        state = self._stranded(
+            cloth_units=0, thread_units=100,
+            thread_reachable_units=90)
+        s = cl.compute_clothing(state)
+        self.assertEqual(s["weaveable"], 80)
+        self.assertEqual(
+            s["bottleneck"],
+            "90 thread reachable, 0 cloth — weave first")
+
+    def test_unknown_reach_falls_back_to_headline(self):
+        state = self._stranded(cloth_units=0, thread_units=100)
+        del state["stocks"]["thread_reachable_units"]
+        del state["stocks"]["thread_reachable_known"]
+        del state["stocks"]["thread_reach_levels"]
+        s = cl.compute_clothing(state)
+        # Unknown is transient (the probe runs every planner
+        # tick when a loom stands), so the weave falls back to
+        # the headline — but the bottleneck never claims the
+        # chain is clear on an unknown reach.
+        self.assertEqual(s["weaveable"], 90)
+        self.assertEqual(
+            s["bottleneck"],
+            "thread reachability unknown (loom read failed)")
+
+    def test_chain_clear_when_cloth_covers_need(self):
+        state = self._stranded(
+            cloth_units=20, thread_units=100,
+            thread_reachable_units=90)
+        s = cl.compute_clothing(state)
+        self.assertEqual(s["bottleneck"], "chain clear")
+
+    def test_cloth_short_and_no_thread_names_it(self):
+        state = self._stranded(cloth_units=7, thread_units=0,
+                               thread_reachable_units=0)
+        s = cl.compute_clothing(state)
+        self.assertEqual(
+            s["bottleneck"],
+            "cloth 7 covers 2 of 3 needed, no thread to weave more")
+
+    def test_snapshot_line_names_reachable(self):
+        lines = cl.clothing_snapshot_lines(
+            cl.compute_clothing(self._stranded()))
+        self.assertIn("0 reachable", lines[0])
+        self.assertIn("stranded below the fort", lines[2])
+
+
 class TestSnapshotLines(unittest.TestCase):
     def test_clean_base_lines(self):
         lines = cl.clothing_snapshot_lines(
@@ -610,6 +708,76 @@ class TestPlannerClothing(unittest.TestCase):
         self.assertEqual(len(tog), 1)
         self.assertEqual(tog[0].kwargs["unit"], 5407)
         self.assertEqual(tog[0].kwargs["on"], True)
+
+    def _stranded_planner(self):
+        """Planner state with the live Udibendok strand: a loom
+        stands, thread 2,320 is all in the caverns (reachable 0,
+        known), cloth 7, garments still needed."""
+        from test_planner import _add_building
+        state = _planner_state()
+        _add_building(state, "Workshop", subtype="Loom")
+        state["stocks"]["cloth_units"] = 7
+        state["stocks"]["thread_units"] = 2320
+        state["stocks"]["thread_reachable_units"] = 0
+        state["stocks"]["thread_reachable_known"] = True
+        state["stocks"]["thread_reach_levels"] = [
+            {"z": 39, "units": 112, "tested": 4,
+             "reachable": False}]
+        return state
+
+    def test_no_weave_when_thread_stranded(self):
+        ds = self._decisions(self._stranded_planner())
+        self.assertEqual(
+            self._of(ds, "queue_job", job="weave_cloth"), [])
+
+    def test_no_weaver_labor_when_thread_stranded(self):
+        ds = self._decisions(self._stranded_planner())
+        self.assertEqual(
+            self._of(ds, "labor_toggle", labor="WEAVER"), [])
+
+    def test_no_loom_when_thread_stranded(self):
+        state = _planner_state()
+        state["stocks"]["thread_units"] = 2320
+        state["stocks"]["thread_reachable_units"] = 0
+        state["stocks"]["thread_reachable_known"] = True
+        ds = self._decisions(state)
+        self.assertEqual(
+            self._of(ds, "build_workshop", kind="loom"), [])
+
+    def test_stairwell_rule_fires_when_stranded(self):
+        from dfagent_harness.planner import decide
+        state = self._stranded_planner()
+        state["stairwell"] = {
+            "column": [85, 85], "surface_z": 50,
+            "bottom_z": 49, "bottom_shape": "STAIR_DOWN",
+            "next": {"mode": "up-stair", "x": 85, "y": 85,
+                     "z": 48},
+            "pending": False, "reason": None}
+        ds = decide(state, sites=_sites(),
+                    dig_site={"stairs": [85, 85, 50],
+                              "surface_z": 50, "stage": "stairs"})
+        digs = self._of(ds, "dig_to_completion", mode="up-stair")
+        self.assertEqual(len(digs), 1)
+        self.assertEqual(digs[0].goal_key, "expansion:stairwell")
+        self.assertEqual(digs[0].kwargs["box"],
+                         [85, 85, 48, 85, 85, 48])
+        self.assertEqual(digs[0].kwargs["entrance"], [85, 85])
+
+    def test_stairwell_rule_silent_without_strand(self):
+        from dfagent_harness.planner import decide
+        state = _planner_state()
+        state["stairwell"] = {
+            "column": [85, 85], "surface_z": 50,
+            "bottom_z": 49, "bottom_shape": "STAIR_DOWN",
+            "next": {"mode": "up-stair", "x": 85, "y": 85,
+                     "z": 48},
+            "pending": False, "reason": None}
+        ds = decide(state, sites=_sites(),
+                    dig_site={"stairs": [85, 85, 50],
+                              "surface_z": 50, "stage": "stairs"})
+        self.assertEqual(
+            [d for d in ds if d.goal_key == "expansion:stairwell"],
+            [])
 
 
 class TestMillingFurniture(unittest.TestCase):

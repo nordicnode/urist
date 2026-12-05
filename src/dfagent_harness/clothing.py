@@ -261,6 +261,42 @@ def compute_clothing(state: Any) -> dict[str, Any]:
 
     cloth, cloth_known = _stock_total("cloth_units", "CLOTH")
     thread, thread_known = _stock_total("thread_units", "THREAD")
+    # Reachable thread (clothing-weave-reachability): the
+    # thread_reach probe's count, from the loom — never the
+    # stocks headline (which counts cavern thread the weaver
+    # cannot walk to). Unknown (no loom, probe failed, old
+    # collect) reads as unknown, never as zero: a false 0
+    # would strand the weave rule on a fort whose thread is
+    # fine. The per-level evidence rides along so the
+    # bottleneck can name where the thread actually sits.
+    _reach = _int(stocks.get("thread_reachable_units"))
+    reach_known = (stocks.get("thread_reachable_known") is True
+                   and _reach is not None)
+    reach = _reach if reach_known else 0
+    reach_levels = stocks.get("thread_reach_levels")
+    if not isinstance(reach_levels, list):
+        reach_levels = []
+    _reach_zs = [e.get("z") for e in reach_levels
+                 if isinstance(e, dict) and isinstance(e.get("z"), int)]
+    reach_z_range = ((min(_reach_zs), max(_reach_zs))
+                     if _reach_zs else None)
+    _loom_z = None
+    _bldgs = state.get("buildings")
+    _entries = _bldgs.get("list") if isinstance(_bldgs, dict) else None
+    if isinstance(_entries, list):
+        for _entry in _entries:
+            if not isinstance(_entry, dict):
+                continue
+            if _entry.get("type") != "Workshop":
+                continue
+            if _entry.get("subtype") != "Loom":
+                continue
+            _centre = _entry.get("center")
+            if (isinstance(_centre, list) and len(_centre) >= 3
+                    and isinstance(_centre[2], int)
+                    and not isinstance(_centre[2], bool)):
+                _loom_z = _centre[2]
+            break
     leather, leather_known = _stock_total("leather_units",
                                          "SKIN_TANNED")
     dye, dye_known = _stock_total("dye_units", "POWDER_MISC")
@@ -346,17 +382,47 @@ def compute_clothing(state: Any) -> dict[str, Any]:
     # Chain bottleneck, in one line (CLOTHING.md §8.3): the
     # first stuck step names the fix. An unread stock is never
     # a claimed empty chain.
+    # Reachability-aware bottleneck (clothing-weave-reachability):
+    # the old fall-through said "chain clear" on a fort whose
+    # thread sat in the caverns and whose weave cancelled for
+    # lack of reachable material — the stocks headline cannot
+    # see reachability, so the bottleneck must not trust it.
+    # Order: a stranded thread is the first stuck step even
+    # when cloth on hand covers today's need (the weave that
+    # replenishes it is impossible); an unknown reach with a
+    # loom standing is unknown, never a claimed clear chain.
+    _total_need = sum(need.values())
+    _makeable = max(0, cloth - CLOTH_RESERVE)
     if not cloth_known or not thread_known:
         bottleneck = "cloth/thread stock unknown (no cloth read)"
     elif cloth == 0 and thread == 0:
         bottleneck = "no cloth, no thread — nothing to make clothes from"
+    elif thread > 0 and reach_known and reach == 0:
+        if (reach_z_range is not None and _loom_z is not None
+                and reach_z_range[1] < _loom_z):
+            bottleneck = (
+                f"{thread} thread stranded below the fort "
+                f"(z={reach_z_range[0]}-{reach_z_range[1]}), "
+                f"0 reachable from the loom — dig stairs down "
+                f"to the thread")
+        else:
+            bottleneck = (
+                f"{thread} thread, 0 reachable from the loom — "
+                f"the weaver cannot reach the thread")
     elif workshops["Loom"] == 0 and thread > 0:
-        bottleneck = (f"{thread} thread un-woven, {cloth} cloth, "
+        _unwoven = reach if reach_known else thread
+        bottleneck = (f"{_unwoven} thread un-woven, {cloth} cloth, "
                       f"no loom")
     elif workshops["Clothiers"] == 0 and cloth > 0:
         bottleneck = f"{cloth} cloth, no clothier"
-    elif cloth == 0 and thread > 0:
-        bottleneck = f"{thread} thread, 0 cloth — weave first"
+    elif cloth == 0 and thread > 0 and reach_known:
+        bottleneck = (f"{reach} thread reachable, 0 cloth — "
+                      f"weave first")
+    elif cloth > 0 and _makeable < _total_need and thread == 0:
+        bottleneck = (f"cloth {cloth} covers {_makeable} of "
+                      f"{_total_need} needed, no thread to weave more")
+    elif workshops["Loom"] > 0 and not reach_known:
+        bottleneck = "thread reachability unknown (loom read failed)"
     else:
         bottleneck = "chain clear"
     barefoot = [r["name"] for r in coverage if r["barefoot"]]
@@ -390,11 +456,29 @@ def compute_clothing(state: Any) -> dict[str, Any]:
         "need": need,
         "workshops": workshops,
         "bottleneck": bottleneck,
+        # Reachable thread (clothing-weave-reachability): the
+        # probe's count from the loom, and whether it is known.
+        # The planner gates the weave rule and the loom build
+        # on these, never on the stocks headline.
+        "thread_reachable": reach,
+        "thread_reachable_known": reach_known,
+        "thread_reach_z_range": reach_z_range,
         "thread_reserve": THREAD_RESERVE,
         "cloth_reserve": CLOTH_RESERVE,
         # What the chain can make right now without touching
         # the healthcare reserves (CLOTHING.md §13).
-        "weaveable": max(0, thread - THREAD_RESERVE),
+        # weaveable counts REACHABLE thread only when the
+        # reach is known: a weave gated on the stocks headline
+        # cancels with "Needs 1 unused thread" when the thread
+        # sits in the caverns, and a KNOWN zero never falls back
+        # to the headline. Unknown reach (no probe yet, old
+        # collect) falls back to the headline — the pre-probe
+        # behaviour — because the probe runs every planner tick
+        # when a loom stands, so unknown is transient, never the
+        # steady state the stranded fort sits in.
+        "weaveable": (max(0, reach - THREAD_RESERVE)
+                      if reach_known
+                      else max(0, thread - THREAD_RESERVE)),
         "makeable": max(0, cloth - CLOTH_RESERVE),
     }
 
@@ -415,6 +499,9 @@ def clothing_snapshot_lines(summary: dict[str, Any]) -> list[str]:
     thread = (summary["thread"]
               if summary.get("thread_known", True) else "?")
     thread_txt = f"thread {thread}"
+    if summary.get("thread_reachable_known"):
+        thread_txt += (f", {summary.get('thread_reachable')} "
+                       f"reachable")
     top = summary.get("thread_top") or []
     if top:
         def _mat_label(token: str) -> str:

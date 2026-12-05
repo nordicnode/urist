@@ -262,6 +262,7 @@ _SECTION_DISPLAY = {
     "goals": "Goals",
     "status": "Status",
     "stocks": "Stocks",
+    "gather": "Gather",
     "kitchen": "Kitchen",
     "materials": "Materials",
     "units": "Units",
@@ -753,6 +754,46 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
         + ".")
     short = ", ".join(head) if head else "no stocks"
     return "\n".join(lines), short
+
+
+def _gather(gather_box: Any,
+            gather_brewable_unmarked: Optional[int] = None
+            ) -> tuple[str, str]:
+    """The Gather line: the daemon's cached derived gather box,
+    named every tick it exists — the box the model is supposed
+    to gather from (audit finding #8).
+
+    The Stocks head already names the box, but only inside the
+    stacks-led clause: an old collect without the brewable_stacks
+    key, or a partial shrub probe (count unknown), silences the
+    whole clause including the box — while the planner still
+    gathers from the derived box. This line is gated on the box
+    itself, never on the stacks key or the count, so the box is
+    named whenever the derivation says unmarked brewable shrubs
+    exist. A missing or malformed box renders nothing (no line,
+    no tokens), never a guessed box; an unknown or zero count
+    names the box without a count claim (zero with a box is the
+    partial-probe edge — the count is unknown, not zero).
+    The short form is the line without its label, so a diffed
+    (unchanged) section still names the box in its one-liner.
+    """
+    if (not isinstance(gather_box, (list, tuple))
+            or len(gather_box) != 6
+            or not all(isinstance(v, int)
+                       and not isinstance(v, bool)
+                       for v in gather_box)):
+        return "", ""
+    box_txt = "[" + ", ".join(str(v) for v in gather_box) + "]"
+    body = f"gather plants at {box_txt} (designate_gather)"
+    if (isinstance(gather_brewable_unmarked, int)
+            and not isinstance(gather_brewable_unmarked, bool)
+            and gather_brewable_unmarked > 0):
+        body += (f" — {gather_brewable_unmarked} unmarked "
+                 "brewable shrubs there.")
+    else:
+        body += (" — unmarked brewable shrubs there (field "
+                 "count unknown).")
+    return f"Gather: {body}", body
 
 
 def _ghost_line(ghosts: Any) -> str:
@@ -4144,7 +4185,11 @@ def assemble(state: dict[str, Any],
     LOOP line for a designate_gather pattern names it as the
     concrete alternative area. None (no derivation yet, or no
     unmarked brewable shrubs) renders the line without an
-    alternative, never a guessed box.
+    alternative, never a guessed box. The Gather section names
+    the box every tick it exists, with the unmarked count when
+    the probe knows it (audit finding #8: the Stocks head
+    alone names it only when the stacks key and a full probe
+    are present).
     ``gather_brewable_unmarked`` is the same derivation's count
     of unmarked brewable shrubs in the field (daemon.
     _gather_brewable_unmarked, the previous tick's probe — the
@@ -4349,6 +4394,10 @@ def assemble(state: dict[str, Any],
             state, store, abs_tick,
             gather_brewable_unmarked=gather_brewable_unmarked,
             gather_box=gather_box))
+    gather_text, gather_short = _guard(
+        "gather", lambda: _gather(
+            gather_box,
+            gather_brewable_unmarked=gather_brewable_unmarked))
     kitchen_text, kitchen_short = _guard("kitchen",
                                          lambda: _kitchen(state))
     clothing_text, clothing_short = _guard(
@@ -4558,6 +4607,8 @@ def assemble(state: dict[str, Any],
                              gather_brewable_unmarked),
                          gather_box=gather_box)[0].split("\n")[0],
                      stocks_text)),
+        _section("gather", gather_text, gather_short, 65,
+                 cut=lambda: gather_text.split("\n")[0]),
         _section("kitchen", kitchen_text, kitchen_short, 65,
                  cut=lambda: kitchen_text.split("\n")[0]),
         _section("clothing", clothing_text, clothing_short, 65,

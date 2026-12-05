@@ -23,7 +23,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-05 ~12:25 UTC)
+## Current state (2026-12-05 ~12:30 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -31,27 +31,28 @@ numbers); this file is the internal record and may carry them.
   Xvfb :99, DF `/home/mikey/urist/third_party/df_47_05`, repo
   `/home/mikey/urist`, state dir
   `/home/mikey/.config/df-agent-harness-scratch-s2`.
-- **Daemon:** healthy, pid 1271472, NRestarts=0. Decider
+- **Daemon:** healthy, pid 1299565, NRestarts=0. Decider
   deepseek-v4-flash (GLM tried and reverted 2026-12-03 — too slow:
   median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
   writer. Thinking ON on decision calls; max_tokens cap 8192,
   budget 90/75/15.
-- **Live numbers** (tick 336068, ~12:10 UTC): drink **505**
-  (was 461), food **91 total (edible raw 43)** (was 130 — FALLING
-  FAST again, 141 -> 130 -> 91; SURVIVAL said 5.6 days left at
-  food 126; the farm does not grow plants, so this is the known
-  farm failure biting; farm-root-cause-hunt is RUNNING, brief
-  `farm-root-cause-hunt-brief.md`), wood 247, stone 0, brewable
-  plants 13 stacks (36 plants), 2 more brews possible
-  (fort-wide), 681 ungathered shrubs in the gather box. Latest
-  decisions 1722–1725 on the new code (1725 llm ok=1: need 1
-  more empty barrel for the 2 brews queued; 1724 rule "enable
-  WOOD_CRAFT on Udib Kinrigòth (craft relief)" ok=0 — see the
-  audit #12 live-proof note below). daemon_error 46 total, all
-  pre-move, none since the move to his machine. Population 22
-  citizens (was 21 — +1, a migrant or birth, not a death),
-  0 hostiles. diary_error 281 (validation rejections of AI
-  diary entries; validator doing its job, diary still writes).
+- **Live numbers** (tick 348919, ~12:30 UTC): drink **504**
+  (was 505), food **53 total (edible raw 14)** (was 91 —
+  FALLING FAST, 141 -> 130 -> 91 -> 53; decision 1733 (llm
+  ok=1) says 4.7 days left and knows cooking needs a manager
+  order (PrepareMeal), not queue_job; the farm does not grow
+  plants, so this is the known farm failure biting;
+  farm-root-cause-hunt is RUNNING), wood 243, stone 0,
+  brewable plants 5 stacks (15 plants), 5 more brews possible
+  (fort-wide), 683 ungathered shrubs in the gather box. Latest
+  decisions 1731–1734 on the new code (1734 rule "enable
+  WOOD_CRAFT on Catten Titthalnil (craft relief)" ok=1 — the
+  toggle LANDED on Catten; 1731 rule on Udib ok=0 — see the
+  audit #12 note below). daemon_error 46 total, all pre-move,
+  none since the move to his machine. Population 21 citizens
+  (was 22 — Udib Kinrigòth died, see below), 0 hostiles.
+  diary_error 323 (was 281 — cumulative; the diary-brew-feed
+  fix's effect shows over future days, not in the total).
 - **Catalog:** full 43,200 / live 37,500 pins. Headroom was 141
   compact at the audit #9 gate (43,059/43,200, omitted []) — TIGHT;
   re-measure on the rebased tree at every gate.
@@ -98,7 +99,7 @@ Dec 3–5 in detail.
 |--------|--------------|-------------------|
 | `bc6351a` (track `d99d0e7`) | Diary brew-completion feed: day-attribution mismatch — the ledger's end is the last sample at or before the NEXT day's end, while completions are windowed day-exact, so a move the ledger reports for this day can be produced by a completion on the next day. `build_diary_feed` now attaches the next day's events as `feed["events"]["completions_next_day"]` (year-boundary handled); `_check_stock_intervals` counts completions + completions_next_day; the prompt still renders only `events["completions"]`, so the model narrates this day only. Validator NOT weakened — it still demands a real recorded completion moving the stock in that direction | Live case re-read from the live DBs: drink 93 -> 103 on day 124's (336-05-13) ledger; the only brew (CustomReaction job 11645 by Aban Godensat) completed tick 150511 on day 125 — validator demanded a `customreaction` in the day's completions, found none -> diary_error 5532/5533. **90 of 317 live diary_errors are this class** (drink-rose 9, drink-fell 24, food-fell 39, food-rose 18); 301 GAP markers in diary.md. Scratch-proved: day 129 ledger drink 87 -> 105 with the brew completing day 130 — claim PASSES with the fix, REJECTS with the pre-fix feed shape (exact 5532/5533 wording); day 130 passes either way; live-data repro agrees (day 124 passes, day 123 still correctly rejects). Deployed; live proof owed: the stock-interval diary_error rate falling on future days (the fix does NOT rewrite history — the 336-05-12/05-13 GAP markers stay) |
 | `4fc5dc9` (track `ad14cfd`) | Daemon task:brew guard in-flight gap: `_run_single_task` task:brew guard counted queued PLANT + queued GROWTH only; now uses `materials.brews_held(state)` (queued AND in flight) passed as `already_queued=` to `check_job` — the same number the planner and the `queue_job` fail-fast already use, no third counting convention. `materials.py` `check_job`/`check_requirements` docstrings corrected (held count, not "world job list" count) | Scratch-proved: ALLOW proven live (Udibendok, job 13529 completed — drink 9->24, stacks 4->3, barrels 13->12); BLOCK not achieved live (fort ran out of brewable plants entirely — last stack 1 rotten plump helmet, farm dead, zero seed stacks) so BLOCK rests on the deterministic replay through the real guard code: 4 new TaskBrewGuardTests, both in-flight tests FAILED pre-fix (guard let the duplicate through) and pass post-fix with `cannot brew: material shortage`, `act` never called. Deployed; live proof owed: next live task:brew call with in-flight brews held, where the guard refuses the duplicate |
-| `44200c8` (track `c8c59b5`) | Audit #12 — neediest-based craft-labor toggle + futile-craft backoff: `craft_step` toggles the labor for the material the queue will pick (stone -> STONE_CRAFT, wood -> WOOD_CRAFT) on the NEEDIEST dwarf whenever he lacks it, even with an incumbent holder; `_craft_futility_observe` counts executed-ok needs:craft queues against the neediest dwarf's worst focus and at CRAFT_FUTILE_MAX=3 (4th queue) blocks the queue in the failure memory (cause-gated, not a timer) + `_record_failure` so the Blocked section names it; the toggle step is never blocked (it is the fix path). Docs: PLANNER.md rule 1f, STRESS.md §2.5 | Audit corrected its own premise: the jobs do NOT vanish (live S2 job_accounting: MakeCrafts 244 queued, 236 completed, 5 cancelled, 4 vanished) — the loop was per-dwarf need: Cog made every craft (focus ~+350) while Udib's fell -69,585 -> -130,735 because the old gate only toggled when NOBODY held STONE_CRAFT. Scratch-proved end to end (S2 09-07 backup): WOOD_CRAFT toggle on Udib executed (decision 144), 4 executed queues, block engaged (event 154) and held; after a reload the block re-engaged (event 196), then Udib claimed the 4th craft — focus -135,275 -> +385 (a craft RESETS focus to ~+380) — block cleared on the lift (event 200); Catten next neediest got the toggle (decision 291). Deployed; **LIVE FAILURE, 2026-12-05 ~12:10 UTC: the toggle fires on S2 and fails every time — decisions 1713/1715/1719/1724 ok=0 "no such citizen", 1717/1722 ok=None deferred on the budget cap. Udib Kinrigòth is ALIVE (snapshot: dying of thirst 67536, starving 84869, raving/melancholy; no deaths-table row), so the id the toggle carries does not resolve. Fix track RUNNING: `craft-toggle-no-citizen` (brief `craft-toggle-no-citizen-brief.md`). Live proof owed: next live toggle executing ok=1 with the labor verified on the dwarf** |
+| `44200c8` (track `c8c59b5`) | Audit #12 — neediest-based craft-labor toggle + futile-craft backoff: `craft_step` toggles the labor for the material the queue will pick (stone -> STONE_CRAFT, wood -> WOOD_CRAFT) on the NEEDIEST dwarf whenever he lacks it, even with an incumbent holder; `_craft_futility_observe` counts executed-ok needs:craft queues against the neediest dwarf's worst focus and at CRAFT_FUTILE_MAX=3 (4th queue) blocks the queue in the failure memory (cause-gated, not a timer) + `_record_failure` so the Blocked section names it; the toggle step is never blocked (it is the fix path). Docs: PLANNER.md rule 1f, STRESS.md §2.5 | Audit corrected its own premise: the jobs do NOT vanish (live S2 job_accounting: MakeCrafts 244 queued, 236 completed, 5 cancelled, 4 vanished) — the loop was per-dwarf need: Cog made every craft (focus ~+350) while Udib's fell -69,585 -> -130,735 because the old gate only toggled when NOBODY held STONE_CRAFT. Scratch-proved end to end (S2 09-07 backup): WOOD_CRAFT toggle on Udib executed (decision 144), 4 executed queues, block engaged (event 154) and held; after a reload the block re-engaged (event 196), then Udib claimed the 4th craft — focus -135,275 -> +385 (a craft RESETS focus to ~+380) — block cleared on the lift (event 200); Catten next neediest got the toggle (decision 291). Deployed; **LIVE, 2026-12-05 ~12:30 UTC: the toggle LANDED on Catten Titthalnil — decision 1734 rule ok=1 (partial live proof: the mechanism works). It still fails on Udib Kinrigòth — decisions 1713/1715/1719/1724/1731 ok=0 "no such citizen" — and Udib is now DEAD: died of thirst while insane (melancholy; thirst 73558, drinks at 20,000 — would not drink; not a supply failure; lay a slab), the 7th diagnosed thirst/hunger death, 12th dead total (population 22 -> 21). The death line is the NEW re-diagnosed form, surfacing live with the /v1/memory/why/13521 route named. Prime suspect for the Udib failure is now Udib-specific (insane dwarves missing from the resolution list?) — the craft-toggle-no-citizen track has been told. Live proof owed: Catten claiming a craft and his focus lifting (or the next live toggle on a living neediest dwarf executing ok=1)** |
 | `61f55a2` (track `91a9595`) | Dig-site tick-1 hole (cold-cache follow-up): `_planner_tick` derives `_dig_site` once before `_record_snapshot` while the cache is cold, so tick 1 after a restart carries the Dig section; the post-snapshot derivation is skipped when warmed (the warm-up IS the tick's derivation, not an extra one). Assembler `_dig` docstring + `__init__` comment note the tick-1 exception, mirroring the gather edit | Scratch-proved on a true daemon restart (region5-00243-12-18): BEFORE tick 1 Dig fail-closed ("no derived dig site — Do not propose a dig"), snapshot #2 Dig "down-stair at (7,87,50)"; AFTER tick 1 Dig "down-stair at (7,87,50) — the derived dig site" on the same game tick (10492). Deployed; live proof owed: tick-1 snapshot after the next daemon restart carries the Dig section (checkable at the deploy restart itself) |
 | `ef5dcb6` (track `a1f4413`) | Sterile-shrub gather timeout: dead shrubs are ShrubDead (special=DEAD) and never yield a GatherPlants job — `probe_plants.lua` / `probe_site.lua` report `dead` per plant (read by special, not shape); `_plants_action` refuses an all-dead gather box as a precondition BEFORE marking, naming the species; mixed boxes proceed; timeout message names the dead count; `_site_fix_hint` says pick a different site for dead shrubs (dead branch before live-shrub branches); `_derive_gather_box` skips dead shrubs from all pools, per-level outcome includes `dead=N`; docs/ACTIONS.md documents it | Root cause live-grounded: 665/665 dead shrubs never spawned a job in ~4 min / ~83k ticks; live shrubs spawn one in ~1.3s; species/season hypothesis disproved. Scratch proof (20 checks, ALL PASS): brief's shrub (98,109,65) dead STRING_BEAN, `designate_gather` refuses in 62ms (not 60s) naming the species, shrub left unmarked; live shrub gathers; mixed box spawns exactly 1 job at the live tile; `_derive_gather_box` returns brewable_unmarked=171, exactly matching an independent recount. Deployed; live proof owed: next live all-dead gather refusal (or the model gathering from the corrected box instead of burning a timeout) |
 | `fc19146` (track `7e05ff1`) | Cold-cache tick-1 Gather gap: `_planner_tick` derives the gather box once BEFORE `_record_snapshot` while the cache is cold after a restart, so tick 1 carries the Gather line; the post-snapshot derivation is skipped that tick (`_gather_warmed_this_tick`), so the derivation still runs exactly once per tick; a None derivation renders no line, never a guessed box | Scratch-proved on region5 Udibendok across two true restarts: BEFORE tick 1 Gather empty (0 chars, the hole live); AFTER tick 1 carries the box (1220 shrubs, then 1222/1224); restart #2 tick 1 same box, 1226. One derivation per tick (gather_box_diag rows). Rule gathered from the tick-1 box: decision 55 (drink:gather, box = tick-1 box, ok=1); 21 GatherPlants live jobs after. **Live-proved on S2** — evidence chain: exactly one gather_box_diag row with tick=0 after this restart (id 6410, 10:38:11 UTC, box (100, 30, 65, 110, 40, 65), 946 unmarked shrubs) — the warm-up derivation ran once on the first tick; the live snapshot carries the Gather section with that exact box and count; code path verified in the diff. Honest gap: tick 0's snapshot TEXT itself was not captured (tick-0 curl timed out mid-tick; the Store keeps only the latest snapshot per section) |
@@ -159,7 +160,7 @@ observation-layer-audit (inventory-only, 14 ranked findings — see
 Queued), clothing-chain (garment leg proved end to end on scratch;
 weave link broken — see Queued).
 
-## In progress — running tracks (2026-12-05 ~12:25 UTC)
+## In progress — running tracks (2026-12-05 ~12:30 UTC)
 
 Verified via the coordinator's child list. One worktree per track;
 coordinator merges; scratch verification only, never the live fort.
@@ -172,6 +173,7 @@ refresh — finished tracks live in Implemented, not here.
 | plants-action-mislabel (9c184b08) | `track/plants-action-mislabel` / `/home/mikey/urist-worktrees/plants-action-mislabel` | `_plants_action` mislabels mark-consumed-without-job as "already gathered/felled" (ok=True); fix must distinguish "plants are gone because they were gathered/felled" from "mark consumed, nothing happened" |
 | craft-toggle-no-citizen (6f5fd509) | `track/craft-toggle-no-citizen` / `/home/mikey/urist-worktrees/craft-toggle-no-citizen` | Audit #12 toggle fires live and fails "no such citizen" on Udib Kinrigòth (alive, no deaths row) — find what id `craft_step` puts in the kwargs vs what labor_toggle resolves, fix, scratch-prove the toggle landing on the neediest dwarf |
 | farm-root-cause-hunt (dba031f3) | `track/farm-root-cause-hunt` / `/home/mikey/urist-worktrees/farm-root-cause-hunt` | Why no plant is created downstream of a completed PlantSeeds job (42 jobs, 0 plants ever grew) — the address for the food fall (food 91 and falling) |
+| screen-method-rebaseline (0c8b4920) | `track/screen-method-rebaseline` / `/home/mikey/urist-worktrees/screen-method-rebaseline` | Rebaseline the screen method (gate open: S4/S6 verified and merged). FLAG 1 stands: screen stays a dead-seed filter, 28–70 stays the FULL-HISTORY bar |
 
 ## Queued — every owed item, in priority order
 

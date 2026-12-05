@@ -64,6 +64,13 @@ from .events import (
     same_fort_save,
     watcher_status,
 )
+# Re-exports (2026-12-05): the parser/reader moved to
+# announcement_popup so the Space guard shares them; the names stay
+# here because the VG-44 tests and the guard's patch point reference
+# daemon._parse_game_date / daemon._read_game_date.
+from .announcement_popup import parse_game_date as _parse_game_date  # noqa: F401
+from .announcement_popup import read_game_date as _read_game_date
+from .announcement_popup import space_recovery_guard
 from .history import SeasonTracker
 from .planner import Journal, Planner, state_summary
 from .server import create_server
@@ -180,56 +187,6 @@ def _parse_autosave_request(text: Any) -> Optional[bool]:
     if token == "false":
         return False
     return None
-
-
-def _parse_game_date(text: Any) -> Optional[tuple[int, int]]:
-    """Parse the ``print(df.global.cur_year, df.global.cur_year_tick)``
-    output (VG-44 quicksave collision guard).
-
-    The parser for untrusted input (a Lua print): Lua prints the
-    two numbers whitespace-separated (``"129\\t223327"``).
-    Anything else — a non-string, the wrong token count, a
-    non-integer token, a year < 1, a year_tick outside
-    0..403199 — returns None (unknown), never a guessed date: a
-    guessed date could skip a save that should run, or run a
-    save that should skip.
-    """
-    if not isinstance(text, str):
-        return None
-    parts = text.strip().split()
-    if len(parts) != 2:
-        return None
-    try:
-        year = int(parts[0])
-        year_tick = int(parts[1])
-    except ValueError:
-        return None
-    if year < 1 or year_tick < 0 or year_tick >= TICKS_PER_YEAR:
-        return None
-    return year, year_tick
-
-
-def _read_game_date(client: Any) -> Optional[tuple[int, int]]:
-    """Fresh ``(year, year_tick)`` via one Lua read, or None.
-
-    VG-46 follow-up: the tick-end Space guard compares the newest
-    announcement's age against the CURRENT game clock, so it needs
-    a read taken at guard time — not the poller's last_state, which
-    may predate a reload to an older save (a stale clock could
-    overstate the age). One Lua read of ``df.global.cur_year`` /
-    ``df.global.cur_year_tick`` plus :func:`_parse_game_date`;
-    :meth:`Daemon._expected_backup_name` (VG-44) shares this
-    helper. Never raises: an unreachable DF or an unparseable read
-    is "unknown" and the caller fails safe (no Space).
-    """
-    if client is None:
-        return None
-    try:
-        out = client.run_lua(
-            "print(df.global.cur_year, df.global.cur_year_tick)")
-    except Exception:  # noqa: BLE001 - unknown, fail safe
-        return None
-    return _parse_game_date(out)
 
 
 #: DF truncates the autobackup stem to this many characters: a
@@ -3261,56 +3218,22 @@ class Daemon:
         if self._vg46_space_retries >= VG46_MAX_SPACE_RETRIES:
             outcome["blocked"] = "budget-spent"
             return outcome
-        from . import dialogs
-        from .announcement_popup import (
-            newest_announcement_age,
-            newest_announcement_is_stale,
-            read_reports,
-            reports_have_no_announcement,
-        )
-        try:
-            focus = dialogs.current_focus(self.client)
-        except Exception:  # noqa: BLE001 - a failed guard read is
-            # "do not send Space", never a crash: the caller fails
-            # loudly on the original refusal instead.
-            outcome["blocked"] = "focus-read-failed"
+        # The decision itself is ONE guard shared with the action
+        # wait's burst unpause (announcement_popup.space_recovery_guard,
+        # 2026-12-05): focus, the reports log and the clock in one
+        # place, so the two callers cannot drift apart. The budget
+        # and the logging stay here, where the per-episode record
+        # lives. ``read_clock`` is passed so this module's patch
+        # point (_read_game_date) still governs the read.
+        guard = space_recovery_guard(self.client,
+                                     read_clock=_read_game_date)
+        outcome["focus"] = guard.get("focus")
+        outcome["reports_empty"] = guard.get("reports_empty")
+        outcome["newest_age"] = guard.get("newest_age")
+        outcome["now"] = guard.get("now")
+        if not guard.get("allowed"):
+            outcome["blocked"] = guard.get("blocked") or "blocked"
             return outcome
-        outcome["focus"] = focus
-        if focus != "dwarfmode/Default":
-            outcome["blocked"] = "focus"
-            return outcome
-        try:
-            reports = read_reports(self.client)
-        except Exception:  # noqa: BLE001 - see above.
-            outcome["blocked"] = "reports-read-failed"
-            return outcome
-        if reports_have_no_announcement(reports):
-            # Empty log: no popup can be up. The clock is read
-            # best-effort for the decision record only — the
-            # decision does not depend on it.
-            outcome["reports_empty"] = True
-            outcome["now"] = _read_game_date(self.client)
-        else:
-            # Non-empty log: only a provably stale newest
-            # announcement clears the retry. A fresh newest
-            # announcement, an unreadable newest, or an
-            # unreadable clock blocks it — a popup may be up
-            # for the fresh entry.
-            outcome["reports_empty"] = False
-            now = _read_game_date(self.client)
-            outcome["now"] = now
-            if now is None:
-                outcome["blocked"] = "clock-unreadable"
-                return outcome
-            age = newest_announcement_age(reports, now[0], now[1])
-            outcome["newest_age"] = age
-            if age is None:
-                outcome["blocked"] = "newest-unreadable"
-                return outcome
-            if not newest_announcement_is_stale(reports, now[0],
-                                                now[1]):
-                outcome["blocked"] = "fresh-announcement"
-                return outcome
         try:
             set_paused(self.client, False, send_space=True)
         except Exception:  # noqa: BLE001 - the retry did not stick:
@@ -11843,7 +11766,7 @@ class Daemon:
         # (actions._wait_for_paused) — unpause briefly, pause
         # (verified), read while paused — never a 5s sleep + a read
         # while the game ticks.
-        from .actions import _wait_for_paused
+        from .actions import _Fail, _wait_for_paused
 
         def _jobs_done() -> bool:
             cur = observe.collect(self.client, sections=("jobs",))
@@ -11851,7 +11774,25 @@ class Daemon:
                     (cur.get("jobs") or {}).get("list") or []}
             return not (job_ids & live)
 
-        finished = _wait_for_paused(self.client, _jobs_done, wait)
+        try:
+            finished = _wait_for_paused(self.client, _jobs_done, wait)
+        except _Fail as exc:
+            # The wait's own pause control failed (a modal held the
+            # pause and the no-keypress rule refused to press Space).
+            # That is a task-step failure with a reason the caller can
+            # act on — NOT a transport error: unhandled, it reached
+            # the HTTP net and read "502 handler failed at the
+            # transport" while the game and RPC were healthy (affordance
+            # Arm B tick 1, 2026-12-05, a pristine PAUSE_ON_LOAD game).
+            msg = (f"queued {job_name} x{count} on building "
+                   f"#{workshop['id']} but the completion wait failed: "
+                   f"{exc}")
+            return _task_fail(
+                name, started, msg, evidence={"job_ids": sorted(job_ids)},
+                fix=("the game is held paused by a dialog or a stuck "
+                     "pause flag; the planner's dialog advance clears a "
+                     "modal on the next tick — re-read the state and "
+                     "retry the task then"))
         took_ms = round((time.monotonic() - started) * 1000)
         if not finished:
             msg = (f"queued {job_name} x{count} on "

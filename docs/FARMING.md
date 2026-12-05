@@ -78,11 +78,15 @@ cause and the fix:
 The write itself is verified by read-back (`act_farm_crop.lua`
 writes `plant_id[season]` — 0-based, -1 = fallow — and reads it
 back; the write is only trusted when the read-back matches).
-Planting is verified by the caller: PlantSeeds jobs appear once the
-crop is set and seeds are reachable. If no job appears, the crop
-cannot grow here (seeds locked away, no planter, crop invalid
-despite the checks) — the farm task reports that as a failure with
-a diagnosis, it does not claim success.
+Planting is verified by the task, and only by a plant OBJECT:
+after the PlantSeeds jobs finish, the task reads the plot rect
+back (`probe_farm_plants.lua`, `world.plants.all`) and reports
+success only when a plant of the crop species exists on a plot
+tile that was not there before the crop was set (farm-plant-
+guard, 2026-12-05). Jobs appearing proves the crop is plantable
+here (seeds reachable, a planter exists); jobs finishing proves
+only that the dwarves worked them — it is not proof a plant
+grew, and the task fails honestly when none did.
 
 ## What the harness cannot verify
 
@@ -127,12 +131,14 @@ summary; `find_sites` takes `z_levels` to search a dug level
   (farm_plan.py — staple first, industrial second when the
   workshop exists, variety third, dye last; never without seeds
   or days left to ripen), sets it, waits (bounded) for PlantSeeds
-  jobs to appear and finish, reports the planted count or a
-  diagnosis. Dark plots still default to plump helmets; light
-  plots choose from the full surface crop list the fort has seeds
-  for (seven crops, not just rope reed and longland grass — the
-  two-crop list ended 2026-11-29), ranked by need, not by seed
-  count alone. Accepts `building_id` / `plant` / `season`
+  jobs to appear and finish, then verifies a plant OBJECT of the
+  crop species grew on a plot tile before reporting success — and
+  fails honestly when none did (farm-plant-guard, 2026-12-05).
+  The finish wait also has stall detection: a PlantSeeds job set
+  unchanged for 240 s is stuck (F2 — its seed is off its tile),
+  so the stuck jobs are suspended (never removed) and the task
+  fails with the diagnosis instead of burning the whole wait.
+  Accepts `building_id` / `plant` / `season`
   overrides; the action still enforces the rules, so a wrong
   override is refused.
 - Suggestion (assembler.py) — when no farm plot exists and seeds
@@ -161,18 +167,49 @@ summary; `find_sites` takes `z_levels` to search a dug level
   spring — read back as plant_id [171,-1,-1,-1], which is the
   buggy index (171 = WALNUT; see the root-cause note below — the
   spring crop that actually grew was set by a path that wrote the
-  correct 172). **Planting is partially verified — see the
-  investigation below.** Do not claim planting works end to end
-  until a seed is consumed and a plant grows on a plot tile in a
-  controlled test.
+  correct 172). **Planting is NOT verified — see the Correction
+  below (2026-12-05 VERIFY-FAILED).** Do not claim planting works
+  end to end until a seed is consumed and a plant grows on a plot
+  tile in a controlled test. The farm task now enforces that bar
+  itself: it fails honestly when no plant object appears
+  (farm-plant-guard, 2026-12-05).
+
+## Correction (2026-12-05): the spring success does not reproduce
+
+The "Proven end to end (spring)" claim below is WITHDRAWN. A
+controlled replay on the SAME plot/season/planter as the recorded
+11-27 spring success (region5 save `region5-00239-01-08`, plot #5
+(82,85,49), Melbil 8173) completed 12 PlantSeeds jobs with
+`plants=[]` in all 159 samples over 48,881 ticks, and a fresh-plot
+discriminator in summer completed 8 more jobs with no plants on
+either plot — 42 controlled PlantSeeds jobs across 2 forts, 2
+seasons, 3 crops, 6 plots, zero plants ever grew. The 11-27
+spring harvest (9 plump helmet PLANT items on the plot tiles)
+happened, but the fixed action does not reproduce it: the break
+is downstream of the completed jobs, in the game's
+plant-creation step (job 166's `job_items` fetched the right
+seed, index 172 = MUSHROOM_HELMET_PLUMP — the write is correct).
+The earlier "verified live" claims rest on jobs-completed, not
+plants; do not re-cite them as plant proof. A second failure mode
+was found in the same replay (F2): a PlantSeeds job's work phase
+requires its seed to be ON the job tile — job 179 stuck 500+ s
+with the seed on the adjacent tile, and completed ~15 s after the
+seed was teleported onto the tile (diagnostic surgery, scratch
+only). The farm task's finish wait now detects that stall and
+suspends the stuck job instead of hanging. The root-cause hunt
+(why no plant is created downstream of a completed PlantSeeds
+job) is a separate queued investigation.
 
 ## Live investigation: why PlantSeeds jobs often do nothing (2026-11-27)
 
-**Proven end to end (spring):** plot #2's spring plump helmet crop
+**Claimed proven end to end (spring) — withdrawn 2026-12-05,
+see the Correction above:** plot #2's spring plump helmet crop
 grew and was harvested — 9 plump helmet PLANT items (type PLANT,
-token STRUCTURAL) sat on the plot tiles afterwards. So the
-mechanism (set crop -> PlantSeeds job -> dwarf plants -> shrub
-grows -> harvest) DOES work.
+token STRUCTURAL) sat on the plot tiles afterwards. That harvest
+happened, but the controlled replay does not reproduce it (42
+jobs, 0 plants), so the mechanism below is the 11-27 reading,
+not a standing proof — the game step that creates the plant
+after a completed job is the open root-cause question.
 
 **ROOT CAUSE (found 2026-11-27, fixed): the crop index was off by
 one.** `probe_crop.lua` computed `index = i - 1` on the `ipairs`
@@ -233,13 +270,13 @@ Both planters (Melbil 8173, Etur 4981) are idle with PLANT labor.
   bits + `checkBuildingsNow()`) DOES get the seed bags hauled in
   (5/6 bags within minutes).
 
-**Verification of the fix (in progress 2026-11-27):** plot #5's
-winter crop, plot #2's autumn crop and plot #3's autumn crop were
-re-set through the fixed action (plant_index 172, 172, 174 — read
-back and correct). A 300 s unpaused watch on the scratch fort is
-running to confirm PlantSeeds jobs appear on plot #5. Until a seed
-is consumed and a plant grows on a plot tile in that controlled
-test, do not claim planting works end to end for the fixed action.
+**Verification of the fix (closed 2026-12-05 — VERIFY-FAILED):**
+plot #5's winter crop, plot #2's autumn crop and plot #3's
+autumn crop were re-set through the fixed action (plant_index
+172, 172, 174 — read back and correct). The controlled test the
+paragraph above was waiting on ran 2026-12-05 and failed: 42
+PlantSeeds jobs, zero plants (see the Correction above). Do not
+claim planting works end to end for the fixed action.
 - Embark seeds: 30 seed items, 5 each of dimple cup, pig tail,
   quarry bush, plump helmet, sweet pod, cave wheat — all in seed
   bags inside the wagon (holder building type 32 = Wagon). Four

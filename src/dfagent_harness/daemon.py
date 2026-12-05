@@ -473,6 +473,24 @@ def format_dialog_advance_failure(
     return detail
 
 
+class _StuckFarmJobs(Exception):
+    """Raised out of the farm task's finish-wait predicate when the
+    in-rect PlantSeeds job set has not changed for
+    FARM_JOB_STALL_S: the remaining jobs are stuck (F2 — a job
+    whose seed is off its tile never completes), not merely slow.
+    Carries the stuck job dicts so the caller can suspend them by
+    id and name them in the failure. Raised through
+    _wait_for_paused, whose finally still restores the entry pause
+    state — only TransportError is tolerated there, anything else
+    propagates."""
+
+    def __init__(self, jobs: list[dict[str, Any]]) -> None:
+        super().__init__(
+            f"{len(jobs)} PlantSeeds job(s) stuck: "
+            f"{[j.get('id') for j in jobs]}")
+        self.jobs = jobs
+
+
 @dataclass
 class DaemonConfig:
     """Daemon configuration (JSON file + CLI overrides)."""
@@ -921,6 +939,31 @@ DEPOT_PLAN_REPROBE_S = 600.0
 #: covers exactly the current built plots (see
 #: _derive_farm_plan).
 FARM_PLAN_REPROBE_S = 120.0
+
+#: Farm finish-wait stall window (farm-plant-guard, 2026-12-05):
+#: the wall seconds with NO change in the in-rect PlantSeeds job
+#: set after which the remaining jobs are declared stuck. A
+#: healthy job takes ~50 s of continuous game time (spring-239
+#: replay watch: one job per ~45-50 s with one planter); the
+#: finish wait's 1 s bursts advance the game slower than wall
+#: time, so a healthy job can take ~100 s wall — 240 s is ~2x
+#: that with margin, and a job whose seed is off its tile (F2:
+#: job 179 stuck 500+ s, dwarf standing on the tile, seed on the
+#: adjacent tile) never completes at all. The window only bites
+#: when the caller's wait exceeds it; with the driver's 120 s
+#: default the plain finish timeout still bounds the task.
+#: jobs.lua reports worker=None even for a CLAIMED PlantSeeds job
+#: (FARMING.md), so the stall signal is the job-id set alone —
+#: never the worker.
+FARM_JOB_STALL_S = 240.0
+
+#: Farm plant-verification window (farm-plant-guard, 2026-12-05):
+#: after the PlantSeeds jobs finish, the task polls the plot rect
+#: for plant objects of the crop species for up to this long. A
+#: plant object exists the moment its job completes, so 60 s is
+#: slack for a tick-boundary lag, not growing time — a crop that
+#: needs the full window and still shows nothing has not grown.
+FARM_PLANT_VERIFY_S = 60.0
 
 #: Water-scan cadence (R2-14 flood wiring): the fort-bbox water
 #: scan runs at most once per this many planner ticks (plus a
@@ -7895,7 +7938,7 @@ class Daemon:
                        wait: float, kwargs: dict[str, Any]
                        ) -> dict[str, Any]:
         """The farm task (PROTOCOL.md §4.3): plant a crop on a built
-        farm plot and verify PlantSeeds jobs appear and finish.
+        farm plot and prove a plant grew.
 
         Self-contained: it finds the plot, takes the season plan's
         crop for it (FARMING_PLAN.md Phase 1 — staple first,
@@ -7905,6 +7948,19 @@ class Daemon:
         anything is written. A caller may pass building_id /
         plant / season to override the choice; a wrong override
         is refused by the action, not planted.
+
+        Success is plant-verified, never jobs-only (farm-plant-
+        guard, 2026-12-05): after the PlantSeeds jobs finish, the
+        task reads the plot rect back (probe_farm_plants.lua) and
+        reports success only when a plant OBJECT of the crop
+        species exists on a plot tile that was not there before
+        the crop was set. Jobs completing with no plant is an
+        honest failure, not a planting. The finish wait also has
+        stall detection: a PlantSeeds job set unchanged for
+        FARM_JOB_STALL_S is stuck (F2 — its seed is off its
+        tile), so the stuck jobs are suspended (never removed)
+        and the task fails with the diagnosis instead of burning
+        the whole wait.
         """
         def _fail(msg: str, fix: Optional[str] = None
                   ) -> dict[str, Any]:
@@ -7986,6 +8042,38 @@ class Daemon:
                     "Fix: gather plants to get seeds, build the "
                     "workshop the industrial crop needs, or wait "
                     "for next season.")
+        def _crop_plants() -> list[dict[str, Any]]:
+            """Crop-species plant objects on the plot rect, from
+            world.plants.all via probe_farm_plants.lua. A failed
+            probe raises — the caller decides what that means
+            (baseline tolerates it, the verify wait retries it,
+            the final read reports it). Species-matched, so wild
+            shrubs/trees/grass on the same tiles never count."""
+            out = _run_helper(
+                self.client, "probe_farm_plants.lua",
+                {"x": x1, "y": y1, "z": z, "width": width,
+                 "height": height})
+            if not out.get("ok", False):
+                raise ValueError(
+                    f"farm-plants probe failed: {out.get('error')}")
+            return [p for p in (out.get("plants") or [])
+                    if isinstance(p, dict)
+                    and p.get("species") == plant]
+
+        # Baseline: the crop-species plants already on the plot
+        # before anything is set, so a wild plant of the same
+        # species sitting in the rect can never satisfy the guard
+        # — only NEW plants count. Best effort: a failed baseline
+        # leaves the count unknown (None) and the guard falls back
+        # to requiring at least one plant after.
+        baseline: Optional[int] = None
+        try:
+            baseline = len(_crop_plants())
+        except Exception as exc:  # noqa: BLE001 - baseline is advisory
+            self.journal.log_event(
+                "farm_guard_probe_error",
+                f"baseline plant probe failed on plot "
+                f"#{plot['id']}: {exc}")
         result = act(self.client, "set_farm_crop",
                      building_id=plot["id"], plant=plant,
                      season=kwargs.get("season"))
@@ -7995,7 +8083,9 @@ class Daemon:
         # Appearance is the proof the crop is plantable here (seeds
         # reachable, a planter exists); disappearance is the proof
         # the planting was worked (or cancelled — the newest reports
-        # name the cause, same check as the generic path).
+        # name the cause, same check as the generic path). It is
+        # NOT proof a plant grew — the guard below reads the plant
+        # objects back before reporting success.
         def _seeds_jobs() -> list[dict[str, Any]]:
             cur = observe.collect(self.client, sections=("jobs",))
             # NOTE: jobs.lua puts the NAME in "type" and the numeric
@@ -8010,9 +8100,16 @@ class Daemon:
             # plot #5 had any job at all. A job with no pos cannot
             # be placed, so it counts — fail toward waiting, never
             # toward a false appear or finish.
+            # Suspended jobs do not count: the game will not work
+            # them (the convention actions.py uses for dig/designate
+            # waits), so a job this task suspended as stuck — or one
+            # a previous run left suspended — must neither satisfy
+            # the appear wait nor block the finish wait.
             out = []
             for j in (cur.get("jobs") or {}).get("list") or []:
                 if j.get("type") != "PlantSeeds":
+                    continue
+                if j.get("suspend") is True:
                     continue
                 # Only a well-formed numeric 3-pos outside the rect
                 # excludes a job: anything else (no pos, wrong shape,
@@ -8041,10 +8138,73 @@ class Daemon:
                 "Farming labor, or the crop may be invalid for this "
                 "plot despite the checks. Check the newest reports "
                 "for a cancellation.")
-        finished = _wait_for_paused(
-            self.client, lambda: not _seeds_jobs(), wait)
+        # Finish wait with stall detection (F2): the predicate
+        # tracks the in-rect job set, and a set unchanged for
+        # FARM_JOB_STALL_S raises _StuckFarmJobs — the remaining
+        # jobs are stuck, not slow. The signal is the job-id set
+        # alone: jobs.lua reports worker=None even for a CLAIMED
+        # PlantSeeds job, so a worker never appears in it, and a
+        # job completing (or a new one appearing) resets the
+        # clock. The raise propagates through _wait_for_paused,
+        # whose finally still restores the entry pause state.
+        stall: dict[str, Any] = {"sig": None, "since": None}
+
+        def _finish_predicate() -> Optional[bool]:
+            jobs = _seeds_jobs()
+            if not jobs:
+                return True
+            sig = frozenset(
+                (j.get("id"),
+                 tuple(j["pos"]) if isinstance(j.get("pos"), list)
+                 else None)
+                for j in jobs)
+            now = time.monotonic()
+            if sig != stall["sig"]:
+                stall["sig"] = sig
+                stall["since"] = now
+                return None
+            if now - stall["since"] >= FARM_JOB_STALL_S:
+                raise _StuckFarmJobs(jobs)
+            return None
+
+        stuck: list[dict[str, Any]] = []
+        try:
+            finished = _wait_for_paused(
+                self.client, _finish_predicate, wait)
+        except _StuckFarmJobs as exc:
+            stuck = exc.jobs
+            finished = False
         took_ms = round((time.monotonic() - started) * 1000)
-        if not finished:
+        suspended: list[int] = []
+        suspend_failed: list[int] = []
+        if stuck:
+            # Recovery: suspend each stuck job — the established
+            # way to stop a job (the dwarf abandons it, the job
+            # stays listed and resumable). NEVER removeJob: it
+            # leaves a zombie listing that poisons dispatch
+            # (VG-21). act() never raises for a failed action, so
+            # a job that finished in the gap just lands in
+            # suspend_failed. The task then proceeds to the plant
+            # check for whatever did grow, and fails below with
+            # the stuck diagnosis even when some tiles grew — the
+            # run did not complete cleanly, and the planner's
+            # retry plants the remaining tiles with fresh jobs.
+            for job in stuck:
+                jid = job.get("id")
+                if not isinstance(jid, int) or isinstance(jid, bool):
+                    continue
+                res = act(self.client, "suspend_job", job_id=jid)
+                if res.ok:
+                    suspended.append(jid)
+                else:
+                    suspend_failed.append(jid)
+            self.journal.log_event(
+                "farm_stuck_job",
+                f"plot #{plot['id']} {plant}: PlantSeeds jobs "
+                f"{[j.get('id') for j in stuck]} unchanged for "
+                f"{FARM_JOB_STALL_S:g}s; suspended {suspended}, "
+                f"failed {suspend_failed}")
+        if not finished and not stuck:
             msg = (f"crop {plant} set on farm plot #{plot['id']} and "
                    f"PlantSeeds jobs started, but they did not finish "
                    f"within {wait:g}s")
@@ -8053,18 +8213,97 @@ class Daemon:
                     "evidence": {"building_id": plot["id"],
                                  "plant": plant},
                     "took_ms": took_ms}
+        # The guard: a plant OBJECT of the crop species on a plot
+        # tile, new since the baseline — jobs finishing is not
+        # proof (42 controlled jobs, 0 plants, 2026-12-05). The
+        # poll gives a just-completed planting a tick-boundary of
+        # slack; a final direct read tells a broken probe from no
+        # growth, so the two failures report differently.
+        def _plants_predicate() -> Optional[list[dict[str, Any]]]:
+            try:
+                found = _crop_plants()
+            except Exception:  # noqa: BLE001 - probe retries in-wait
+                return None
+            new = len(found) - (baseline or 0)
+            return found if new >= 1 else None
+
+        plants = _wait_for_paused(
+            self.client, _plants_predicate, FARM_PLANT_VERIFY_S)
+        if plants is None:
+            try:
+                plants = _crop_plants()
+            except Exception as exc:  # noqa: BLE001 - reported, not raised
+                msg = (f"crop {plant} set on farm plot "
+                       f"#{plot['id']} and PlantSeeds jobs finished, "
+                       f"but the plant verification probe failed: "
+                       f"{exc} — growth is unknown, not verified")
+                return {"ok": False, "action": "task:farm",
+                        "reason": msg, "detail": msg,
+                        "evidence": {"building_id": plot["id"],
+                                     "plant": plant,
+                                     "probe_error": str(exc)},
+                        "took_ms": took_ms}
+        plants_found = max(0, len(plants or []) - (baseline or 0))
+        # Recompute: the verify window above (up to 60 s) is part
+        # of the task, so the took_ms the returns carry must cover
+        # it, not just the finish wait.
+        took_ms = round((time.monotonic() - started) * 1000)
+        evidence: dict[str, Any] = {
+            "building_id": plot["id"], "plant": plant,
+            "plan_why": plan_why,
+            "tiles_plantable": result.detail.get("tiles_plantable"),
+            "tiles": result.detail.get("tiles"),
+            "plants_found": plants_found,
+            "plants_baseline": baseline,
+            "stuck_job_ids": [j.get("id") for j in stuck],
+            "suspended_job_ids": suspended,
+            "suspend_failed_job_ids": suspend_failed}
+        if stuck:
+            msg = (f"crop {plant} set on farm plot #{plot['id']}; "
+                   f"PlantSeeds job(s) "
+                   f"{[j.get('id') for j in stuck]} stalled — no job "
+                   f"finished for {FARM_JOB_STALL_S:g}s — and were "
+                   f"suspended {suspended} (failed {suspend_failed}); "
+                   f"{plants_found} {plant} plant(s) growing on the "
+                   f"plot")
+            return {"ok": False, "action": "task:farm", "reason": msg,
+                    "detail": msg, "evidence": evidence,
+                    "took_ms": took_ms,
+                    "fix": ("Re-run task:farm to plant the "
+                            "remaining tiles — a fresh job fetches a "
+                            "new seed. The stuck job's seed was off "
+                            "its tile (F2); suspending it unblocked "
+                            "the task, it did not fix the seed.")}
+        if plants_found < 1:
+            baseline_s = (str(baseline) if baseline is not None
+                          else "unknown")
+            msg = (f"crop {plant} set on farm plot #{plot['id']} and "
+                   f"PlantSeeds jobs finished, but no {plant} plant "
+                   f"object appeared on the plot within "
+                   f"{FARM_PLANT_VERIFY_S:g}s "
+                   f"({plants_found} new plants; {baseline_s} already "
+                   f"there) — nothing grew")
+            self.journal.log_event(
+                "farm_no_plant",
+                f"plot #{plot['id']} {plant}: PlantSeeds jobs "
+                f"finished, {plants_found} new plants "
+                f"(baseline {baseline_s}) — task failed honestly")
+            return {"ok": False, "action": "task:farm", "reason": msg,
+                    "detail": msg, "evidence": evidence,
+                    "took_ms": took_ms,
+                    "fix": ("Do not re-run task:farm expecting food "
+                            "from this plot — PlantSeeds jobs complete "
+                            "but grow no plant, so the planting is "
+                            "broken downstream of the jobs. Leave the "
+                            "plot fallow until the planting defect is "
+                            "fixed.")}
         msg = (f"farm plot #{plot['id']} planted with {plant} "
-               f"({result.detail.get('tiles_plantable')} of "
-               f"{result.detail.get('tiles')} tiles)")
+               f"({plants_found} of {result.detail.get('tiles')} tiles "
+               f"growing)")
         if plan_why:
             msg += f" — {plan_why}"
         return {"ok": True, "action": "task:farm", "reason": msg,
-                "detail": msg,
-                "evidence": {"building_id": plot["id"], "plant": plant,
-                             "plan_why": plan_why,
-                             "tiles_plantable": result.detail.get(
-                                 "tiles_plantable"),
-                             "tiles": result.detail.get("tiles")},
+                "detail": msg, "evidence": evidence,
                 "took_ms": took_ms}
 
     def _at_depot_caravan(self) -> Optional[dict[str, Any]]:

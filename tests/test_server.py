@@ -267,6 +267,97 @@ if __name__ == "__main__":
 # percent-decoding, auth, health, SSE, cache stampede -------------
 
 
+class _FakeDigDaemon:
+    """Daemon stub carrying a derived dig site (stairs + surface_z)."""
+
+    def __init__(self, dig_site=None):
+        self._dig_site = dig_site
+        self._placement_cache = None
+        self._blocked_sites = None
+        self._picked_out_areas = None
+
+
+class TestDigGateRoute(unittest.TestCase):
+    # GLM Tier 1: the HTTP route is the model-facing chokepoint —
+    # gate inputs come from the daemon, never from the body.
+    # act() is patched out, so no game is touched; the test pins
+    # exactly what the route forwards.
+
+    def _ctx(self, dig_site):
+        from dfagent_harness.server.context import ServerContext
+        import threading
+        return ServerContext(
+            bus=EventBus(), client=object(), poller=None,
+            daemon=_FakeDigDaemon(dig_site), token="t",
+            rpc_lock=threading.RLock(), started=0.0,
+            allow_raw_actions=False)
+
+    def _dispatch(self, ctx, name, body):
+        from dfagent_harness.server import routes_actions
+        calls = []
+        with mock.patch.object(
+                routes_actions, "act",
+                side_effect=lambda c, n, **kw: calls.append(
+                    (n, kw)) or {"ok": True, "action": n}):
+            out = routes_actions._dispatch_action(ctx, None, name, body)
+        self.assertEqual(len(calls), 1)
+        return calls[0], out
+
+    def test_dig_alias_is_gated_with_daemon_values(self):
+        ctx = self._ctx({"stairs": [95, 96, 175], "surface_z": 55})
+        (name, kw), _out = self._dispatch(ctx, "dig", {
+            "box": [90, 90, 41, 92, 92, 41], "mode": "dig",
+            "surface_z": 999, "allow_cavern": True,
+            "allow_new_entrance": True, "entrance": [1, 1]})
+        self.assertEqual(name, "designate_dig")
+        self.assertEqual(kw["surface_z"], 55)
+        self.assertEqual(kw["entrance"], (95, 96))
+        self.assertFalse(kw["allow_cavern"])
+        self.assertFalse(kw["allow_new_entrance"])
+        self.assertTrue(kw["enforce_gates"])
+
+    def test_registry_designate_dig_is_gated(self):
+        ctx = self._ctx({"stairs": [95, 96, 175], "surface_z": 55})
+        (name, kw), _out = self._dispatch(ctx, "designate_dig", {
+            "box": [90, 90, 41, 92, 92, 41], "mode": "dig",
+            "surface_z": 999, "allow_cavern": True,
+            "entrance": [1, 1]})
+        self.assertEqual(name, "designate_dig")
+        self.assertEqual(kw["surface_z"], 55)
+        self.assertEqual(kw["entrance"], (95, 96))
+        self.assertFalse(kw["allow_cavern"])
+        self.assertFalse(kw["allow_new_entrance"])
+        self.assertTrue(kw["enforce_gates"])
+
+    def test_registry_dig_to_completion_strips_model_flags(self):
+        ctx = self._ctx({"stairs": [95, 96, 175], "surface_z": 55})
+        (name, kw), _out = self._dispatch(ctx, "dig_to_completion", {
+            "box": [90, 90, 41, 92, 92, 41], "mode": "dig",
+            "surface_z": 999, "allow_cavern": True,
+            "allow_new_entrance": True, "entrance": [1, 1]})
+        self.assertEqual(name, "dig_to_completion")
+        self.assertEqual(kw["surface_z"], 55)
+        self.assertEqual(kw["entrance"], (95, 96))
+        self.assertFalse(kw["allow_cavern"])
+        self.assertFalse(kw["allow_new_entrance"])
+        self.assertNotIn("enforce_gates", kw)
+
+    def test_surface_z_falls_back_to_areas_cache(self):
+        ctx = self._ctx(None)
+        ctx.spatial_cache["areas"] = {"surface_z": 61}
+        (name, kw), _out = self._dispatch(ctx, "dig", {
+            "box": [90, 90, 41, 92, 92, 41], "mode": "dig"})
+        self.assertEqual(kw["surface_z"], 61)
+        self.assertIsNone(kw["entrance"])
+
+    def test_surface_z_none_when_daemon_derived_nothing(self):
+        ctx = self._ctx(None)
+        (name, kw), _out = self._dispatch(ctx, "dig", {
+            "box": [90, 90, 41, 92, 92, 41], "mode": "dig"})
+        self.assertIsNone(kw["surface_z"])
+        self.assertIsNone(kw["entrance"])
+
+
 class TestCursorArray(unittest.TestCase):
     def test_object_shape_normalizes(self):
         self.assertEqual(_cursor_array({"1": 10, "2": 20, "3": 30}),

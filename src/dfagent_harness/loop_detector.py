@@ -39,7 +39,7 @@ What counts as a loop — three shapes, checked in this order:
     means each action's failure (or success) hands off to the next
     without progress.
 
-Normalisation: the planner's ``reason`` strings embed numbers
+Normalisation: the planner feeds a failed action's FAILURE reason (the cause) and a succeeding action's rationale — a failure keys on what went wrong, never on the model's prose about it. Reasons embed numbers
 ("drink 0, no still", "drink 2, no still"), so reasons are compared
 with digit runs replaced by ``#`` — the same complaint at a different
 count is the same reason. Transient occupancy is stripped too: a
@@ -49,7 +49,16 @@ walk past, so the same blocked site would otherwise hash to a
 different key per unit count and never reach the recurring
 threshold. Which units stand on a tile says nothing about the
 failure — the site being occupied is the cause — so the clauses
-are removed before comparing. The advice tail is stripped for the
+are removed before comparing. Plants on the tile are stripped
+the same way ("plant at 97,96"): a blocking plant gets
+gathered, so which plants are listed varies tick to tick while
+the site stays the same blocked site. A quoted multi-word
+value is stripped too ("got 'Aban Godensat'"): in practice a
+dwarf's name, and which dwarf a failure names says nothing
+about the failure. A quoted single word is kept — it is a
+category, not a name ("read-back section 'units'") — so two
+failures naming different categories still key apart. The
+advice tail is stripped for the
 same reason: everything from "Fix:" on is advice derived from
 the problems (which hint, which verified alternative site), so it
 varies with the same transient state and is not part of the
@@ -92,6 +101,20 @@ _DIGITS = re.compile(r"\d+")
 # between ticks, so the clause's presence — and how many times it
 # appears — varies while the failure stays the same.
 _UNIT_AT = re.compile(r"unit at \d+\s*,\s*\d+")
+# A plant standing on the tile, as probe_site.lua reports it
+# ("plant at 97,96"). Transient like "unit at": the blocking
+# plant gets gathered (the failure's own Fix advice says so),
+# so its presence — and how many are listed — varies tick to
+# tick while the failure stays the same site-not-free failure.
+_PLANT_AT = re.compile(r"plant at \d+\s*,\s*\d+")
+# A quoted multi-word value — in practice a dwarf's name
+# ("unit must be an int or None, got 'Aban Godensat'"). Which
+# dwarf a failure names says nothing about the failure: the same
+# malformed-unit refusal names whoever the decision passed.
+# A quoted single word is a category, not a name ("read-back
+# section 'units'"), so only a quoted run containing a space
+# collapses, to "'?'".
+_QUOTED_NAME = re.compile(r"'[^']*\s[^']*'")
 # The advice tail of a failure message ("Fix: wait for the unit
 # to move ..." / "Fix: gather the blocking plant(s) first ...").
 # It is derived from the problems, not part of the failure's
@@ -114,15 +137,24 @@ def _normalise_reason(reason: str | None) -> str:
     many units happen to stand on the tile that tick, and the
     "Fix:" advice tail varies with it (a unit present flips the
     hint to "wait for the unit to move"). Neither is the cause —
-    the site being occupied is — so both go, and the separators
-    they leave behind are tidied, before the digits collapse.
-    A reason that was only advice normalises to "".
+    the site being occupied is — so both go. "plant at 97,96"
+    goes the same way: a blocking plant gets gathered, so which
+    plants are listed varies tick to tick while the site stays
+    the same blocked site. A quoted multi-word value goes too
+    ("got 'Aban Godensat'") — a dwarf's name, not a failure
+    category; a quoted single word is kept ("read-back section
+    'units'"), so failures naming different categories still key
+    apart. The separators the stripped clauses leave behind are
+    tidied, before the digits collapse. A reason that was only
+    advice normalises to "".
     """
     if reason is None:
         return ""
     s = " ".join(reason.lower().split())
     s = _FIX_TAIL.sub("", s)
     s = _UNIT_AT.sub("", s)
+    s = _PLANT_AT.sub("", s)
+    s = _QUOTED_NAME.sub("'?'", s)
     s = _SEPARATOR_RUN.sub("; ", s)
     s = re.sub(r":\s*;", ":", s)
     s = re.sub(r";\s*\.", ".", s)
@@ -222,8 +254,10 @@ class LoopDetector:
         completes a loop, else None.
 
         ``action`` is the act() name (e.g. "queue_job"); ``kwargs``
-        its arguments; ``reason`` the planner's reason string;
-        ``ok`` whether the action succeeded (None when unknown);
+        its arguments; ``reason`` the failure reason when the action
+        failed (why it failed — the loop key), the decision's
+        rationale otherwise; ``ok`` whether the action succeeded
+        (None when unknown);
         ``tick`` the game tick; ``goal_key`` the planner's backoff
         identity (e.g. "drink:brew").
         """

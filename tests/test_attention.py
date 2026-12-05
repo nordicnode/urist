@@ -276,6 +276,33 @@ class TestBuildAttention(WikiFixtureMixin, unittest.TestCase):
         slugs = [w["slug"] for w in briefing["wiki"]]
         self.assertIn("still", slugs)
 
+    def test_death_item_live_drops_diagnosis_pointer(self):
+        # Audit finding #9: the death item's /v1/memory/why
+        # pointer is a query route the live loop rejects — live
+        # drops it, and the diagnosed cause stays (it IS the full
+        # diagnosis: counters, insanity, slab).
+        from dfagent_harness.clock import absolute_tick
+        deaths = [{"unit_id": 5,
+                   "tick": absolute_tick(125, 199900),
+                   "cause": ("died of thirst (thirst counter 21000, "
+                             "drinks at 20,000; no drink available)"),
+                   "fort": ""}]
+        items = at.build_attention(
+            _state(citizens=_TWO_CITIZENS), StubDetector([]),
+            deaths=deaths, live=True)
+        kinds = [it["kind"] for it in items]
+        self.assertIn("unit_death", kinds)
+        item = items[kinds.index("unit_death")]
+        self.assertIn("died of thirst (thirst counter 21000",
+                      item["text"])
+        self.assertNotIn("/v1/memory/why", item["text"])
+        items = at.build_attention(
+            _state(citizens=_TWO_CITIZENS), StubDetector([]),
+            deaths=deaths)
+        item = items[[it["kind"] for it in items]
+                     .index("unit_death")]
+        self.assertIn("/v1/memory/why/5", item["text"])
+
     def test_threat_before_arrival(self):
         det = StubDetector([
             _arrival(5490, "visitor", "TROLL", (148, 65, 123),

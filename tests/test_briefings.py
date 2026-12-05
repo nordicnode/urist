@@ -86,10 +86,21 @@ class TestBriefingsOffline(WikiFixtureMixin, unittest.TestCase):
                       b["matters"])
         self.assertIn("unless the dwarf was insane", b["matters"])
         self.assertIn("melancholy, raving, berserk", b["matters"])
-        self.assertIn("check the diagnosis before brewing",
-                      b["matters"])
+        self.assertIn("read the cause in the death line before "
+                      "brewing", b["matters"])
         self.assertIn("lay a slab for a dwarf who died insane",
                       b["options"])
+
+    def test_no_briefing_names_a_query_route(self):
+        # Audit finding #9: briefings render into the live
+        # snapshot, where query actions are rejected — no
+        # briefing may name a /v1/ route or tell the model to
+        # query. The facts live in the prose itself.
+        for kind, b in briefings.BRIEFINGS.items():
+            for field in ("what", "matters", "options", "cost"):
+                text = b.get(field) or ""
+                self.assertNotIn("/v1/", text, kind)
+                self.assertNotIn("query", text, kind)
 
     def test_low_drink_briefing_has_wiki_refs(self):
         # The low-drink briefing is the one the model faces every

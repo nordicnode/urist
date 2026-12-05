@@ -106,7 +106,12 @@ MAX_HISTORY = 3
 # surfacing: decision 640's 7,978-char designate result was
 # ~2,687 accountant tokens in a single history line). The
 # journal keeps the full text behind /v1/journal — this cap
-# is render-time only.
+# is render-time only. A verified-alternative clause is
+# promoted to the front before capping
+# (_promote_verified_alternative): placement failures name
+# the alternative last, so a long problems list pushed it
+# past the cap (decision 771: 555-char result, alternative
+# at char 463) and the model never saw it.
 MAX_HISTORY_OUTCOME_CHARS = 300
 # The Buildings section lists every building with its id; a
 # large fort has dozens, so the non-workshop / non-plot tail
@@ -1521,7 +1526,9 @@ def _blocked_entry_text(entry: dict[str, Any],
     itself with its kwargs compacted. The reason is capped at
     MAX_BLOCKED_REASON_CHARS (a verdict reason with its
     limiting-factor clause fits whole; longer reasons cut with
-    an ellipsis). A malformed entry returns None (skipped),
+    an ellipsis; a verified alternative is promoted to the
+    front before capping (finding #3)). A malformed entry
+    returns None (skipped),
     never a raise; an entry with no reason renders exactly as
     before, with no empty parens."""
     action = entry.get("action")
@@ -1570,7 +1577,10 @@ def _blocked_entry_text(entry: dict[str, Any],
             text = f"{action}{retry_txt}"
     reason = entry.get("reason")
     if isinstance(reason, str) and reason.strip():
-        reason_txt = reason.strip()
+        # Same cut as History (finding #3): promote a verified
+        # alternative to the front before capping, or a blocked
+        # placement entry hides the site the model should use.
+        reason_txt = _promote_verified_alternative(reason.strip())
         if len(reason_txt) > MAX_BLOCKED_REASON_CHARS:
             reason_txt = (reason_txt[:MAX_BLOCKED_REASON_CHARS - 3]
                           .rstrip() + "...")
@@ -2502,6 +2512,37 @@ def _decision_summary(decision: dict[str, Any]) -> str:
     return "?"
 
 
+def _promote_verified_alternative(text: str) -> str:
+    """Move a verified-alternative clause to the front of text
+    before a length cap is applied.
+
+    Placement failures name their verified alternative LAST
+    (actions.py: "site not free: <problems>. <fix hint>.
+    Verified alternative site: ..."), so a long problems list
+    pushes it past the cap and the model never sees the site
+    it is supposed to use (live decision 771: 555-char result,
+    alternative at char 463). Promoting the clause first keeps
+    the coords visible while the cap still bounds the line —
+    one long result still cannot drown the section. Only the
+    positive "Verified alternative site: (x,y,z)" clause is
+    promoted: the "No verified alternative ..." text is a
+    pointer to /v1/sites, not a site to use. Text without the
+    clause, or with it already first, passes through
+    unchanged. The clause is the tail of every producer, so
+    everything from the marker to the end of the text is the
+    clause.
+    """
+    marker = "Verified alternative site: ("
+    idx = text.find(marker)
+    if idx <= 0:
+        return text
+    alt = text[idx:].strip()
+    rest = text[:idx].strip()
+    if not rest:
+        return alt
+    return alt + " " + rest
+
+
 def _decision_outcome(decision: dict[str, Any]) -> str:
     """One-line outcome for one decision row: the display shape
     carries ``outcome``; a journal row carries ``result`` (or
@@ -2511,8 +2552,13 @@ def _decision_outcome(decision: dict[str, Any]) -> str:
         # Render-time backstop (M2): cap each outcome at the
         # reason-field bound so one long result cannot drown
         # the history section. The journal row keeps the full
-        # text; only the snapshot line is cut.
-        return outcome.strip()[:MAX_HISTORY_OUTCOME_CHARS]
+        # text; only the snapshot line is cut. A verified
+        # alternative is promoted to the front before capping
+        # (finding #3): it is the actionable part of a
+        # placement failure, and capping the raw text cut it
+        # off (decision 771).
+        return _promote_verified_alternative(
+            outcome.strip())[:MAX_HISTORY_OUTCOME_CHARS]
     ok = decision.get("ok")
     # The journal stores ok as INTEGER 1/0 (log_decision writes
     # `1 if ok else 0`; sqlite3 returns int, never bool), so the
@@ -3101,7 +3147,9 @@ def _history_short_form(
     track depends on. The short form keeps the ok/failed
     counts over the same last MAX_HISTORY rows the full
     section shows, plus the most recent failure's outcome
-    (the cause the model needs to not repeat it). One line,
+    (the cause the model needs to not repeat it — leading
+    with a verified alternative site when the failure names
+    one, since that is the move to make next). One line,
     capped: the outcome parenthetical is at most 100 chars.
     No rows renders "none recorded"; a row with no ok flag
     counts in neither column. Malformed rows are skipped,

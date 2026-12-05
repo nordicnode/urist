@@ -86,6 +86,32 @@ def _state(n_citizens=10, **over):
     return s
 
 
+def _decision_771_result():
+    """Decision 771's failure text, rebuilt to its live shape:
+    555 chars, "Verified alternative site: (99,105,65)" at
+    char 463 (finding #3, observation-layer audit). Producer
+    order (actions.py): site problems, fix hint, verified
+    alternative. The problems clauses are live-grounded shapes
+    (stale tile occupancy / unit / building overlap, cf.
+    test_loop_detector); the why-clause wording is the only
+    invented part, and the coords are the live ones."""
+    problems = ("tile 99,105 has stale building occupancy; "
+                "tile 100,105 has stale building occupancy; "
+                "tile 99,106 has stale building occupancy; "
+                "tile 100,106 has stale building occupancy; "
+                "tile 101,105 has stale building occupancy; "
+                "tile 101,106 has stale building occupancy; "
+                "tile 100,107 has stale building occupancy; "
+                "unit at 100,105; "
+                "building Still #8 overlaps site; "
+                "building Bed #15 overlaps site")
+    return ("site not free: " + problems + ". "
+            "Fix: wait for the unit to move, or pick a different "
+            "free 3x3 site. "
+            "Verified alternative site: (99,105,65) — open ground, "
+            "far from any hostile, quite reachable.")
+
+
 class _Detector:
     """Stub for the poll diff's arrival record."""
 
@@ -1918,6 +1944,23 @@ class TestBlockedSection(unittest.TestCase):
         self.assertIn("1 more", text)
         self.assertEqual(short, "6 blocked")
 
+    def test_blocked_reason_promotes_verified_alternative(self):
+        # Finding #3: the Blocked reason has the same 300-char
+        # cut as History, so the same failure text hid the
+        # alternative here too. The coords lead after promotion.
+        from dfagent_harness.assembler import _blocked
+        text, _short = _blocked(
+            [{"goal_key": "build_workshop:x",
+              "action": "build_workshop",
+              "kwargs": {"kind": "Masonry", "x": 99, "y": 105,
+                         "z": 65},
+              "reason": _decision_771_result(),
+              "retry_in_s": 42}],
+            self._blocked_state())
+        self.assertIn("Verified alternative site: (99,105,65)",
+                      text)
+        self.assertIn("site not free: tile 99,105", text)
+
     def test_assemble_includes_blocked_section(self):
         blocked = [{"goal_key": "queue_job:ab12cd34",
                     "action": "queue_job",
@@ -2719,6 +2762,68 @@ class TestHistoryAndEventsWiring(unittest.TestCase):
                         "result": "ok"}])
         self.assertIn("queue brew x5: ok",
                       snap["sections"]["history"])
+
+    def test_history_verified_alternative_promoted_before_cap(self):
+        # Finding #3 (observation-layer audit): the History
+        # outcome cap cut the verified-alternative tail off
+        # failure text, so the model never saw the site it was
+        # supposed to use. The fixture pins the live shape
+        # (decision 771: 555 chars, alternative at char 463).
+        result_771 = _decision_771_result()
+        self.assertEqual(len(result_771), 555)
+        self.assertEqual(result_771.index(
+            "Verified alternative site: (99,105,65)"), 463)
+        snap = assemble(
+            _state(), store=None,
+            decisions=[{"decision": "build a Mason's workshop",
+                        "action": "build_workshop", "ok": 0,
+                        "result": result_771}])
+        history = snap["sections"]["history"]
+        line = [ln for ln in history.splitlines()
+                if "Mason" in ln][0]
+        outcome = line.split(": ", 1)[1]
+        self.assertLessEqual(len(outcome), 300)
+        # The alternative leads, so the coords survive the cap;
+        # the failure cause still follows in the same line.
+        self.assertTrue(outcome.startswith(
+            "Verified alternative site: (99,105,65)"))
+        self.assertIn("site not free: tile 99,105", outcome)
+
+    def test_history_alternative_already_first_is_unchanged(self):
+        # A short outcome that already leads with the
+        # alternative passes through as-is (promotion is a
+        # no-op, not a rewrite).
+        short = ("Verified alternative site: (99,105,65) — open "
+                 "ground. site not free: tile 99,105 blocked.")
+        snap = assemble(
+            _state(), store=None,
+            decisions=[{"decision": "build a Mason's workshop",
+                        "action": "build_workshop", "ok": 0,
+                        "result": short}])
+        self.assertIn("build a Mason's workshop: " + short,
+                      snap["sections"]["history"])
+
+    def test_history_no_verified_alternative_not_promoted(self):
+        # Only the positive clause is promoted: the "No
+        # verified alternative" text is a pointer to /v1/sites,
+        # not a site to use, so it stays where the producer
+        # put it and the failure cause still leads.
+        result = ("site not free: tile 99,105 blocked. "
+                  "Fix: pick a different free 3x3 site on open "
+                  "ground. No verified alternative workshop site "
+                  "found near (99,105,65) — query "
+                  "/v1/sites?kind=workshop&w=3&h=3 for verified "
+                  "sites.")
+        snap = assemble(
+            _state(), store=None,
+            decisions=[{"decision": "build a Mason's workshop",
+                        "action": "build_workshop", "ok": 0,
+                        "result": result}])
+        history = snap["sections"]["history"]
+        line = [ln for ln in history.splitlines()
+                if "Mason" in ln][0]
+        self.assertTrue(line.split(": ", 1)[1].startswith(
+            "site not free:"))
 
     def test_history_designate_summary_line_is_short(self):
         # M2 (error surfacing): the designate reason the action
@@ -3934,6 +4039,17 @@ class TestHistoryShortForm(unittest.TestCase):
             history,
             "Recent decisions: 2 ok, 1 failed "
             "(expected 10 new brew jobs, got 8).")
+
+    def test_cut_short_form_leads_with_verified_alternative(self):
+        # Finding #3: under the cut the short form is all the
+        # failure memory the model keeps, so its 100-char
+        # parenthetical must carry the alternative too.
+        rows = [dict(r, ok=1, result="ok") for r in self._rows()]
+        rows[2] = {"decision": "build a Mason's workshop",
+                   "action": "build_workshop", "ok": 0, "tick": 300,
+                   "result": _decision_771_result()}
+        self.assertIn("Verified alternative site: (99,105,65)",
+                      self._cut_history(rows))
 
     def test_no_cut_keeps_full_history(self):
         # Under the normal budget the full section renders and

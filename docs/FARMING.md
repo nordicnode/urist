@@ -240,6 +240,83 @@ observable measure (job, seed, crop index, plot struct, tile
 state), so no harness fix is available until one of those routes
 names the missing state.
 
+### REA (binary) findings, track `farm-plantseeds-rea` (2026-12-05)
+
+Read against the Linux 0.47.05 binary (`Dwarf_Fortress`, sha256
+`d02eb658…767ed37e`, objdump `.text` + REA/Ghidra; the Ghidra full
+analysis had not finished when this was written, so the completion
+function itself is still unfound — see the precise negative below).
+All addresses are binary virtual addresses.
+
+**Creation side is fully correct — the game builds exactly the job
+the hunt observed.** `df.job` is 0x130 bytes, no vtable (the
+constructor at `0xd25e80` never writes one, so completion is a free
+function switching on job_type, not virtual). Layout: `+0x00` int32
+id (from global `job_next_id` at `0x1a1f120`), `+0x08/+0x10`
+intrusive list links (world job list, head `0x1aca728`),
+`+0x14` u16 job_type (93 = PlantSeeds, 94 = HarvestPlants,
+89 = Destroy Building, 190 = Fertilize Field — proven by the
+job-name switch at `0xd27300`, jump table `0x15c2be0`),
+`+0x1c/+0x1e/+0x20` pos x/y/z (init −30000), `+0x30` u16,
+`+0x34` int32, `+0x50` a std::string. The farm-plot update
+(`building_farmplotst` vtable `0x14c1f70`, slot 32 = `0x4cb960`)
+creates PlantSeeds jobs with `+0x30` = plant_raw+0x1ae (seed
+mat_type, 422) and `+0x34` = plant_raw+0x1c8 (seed mat_index =
+plant index, 172), pos = the tile, a `BUILDING_HOLDER` ref, and
+job_items built by `0xd2ba80` (PlantSeeds case `0xd2c318`): one
+item, type 52 (SEEDS), mat_type = job+0x30, mat_index = job+0x34,
+qty 1. That is exactly what the hunt saw on all 13 jobs.
+
+**The stale-job deletion in the update does NOT explain the
+vanishings.** The update deletes a PlantSeeds job when
+`job+0x34 != plant_id[cur_season]` (`plant_id` int16[4] at
+plot+0x160, `cur_season` = signed byte at `0x1d35270`, confirmed
+against DFHack's linux64 symbols). The hunt fort was in Spring
+(season 0), `plant_id[0] = 172 = job+0x34`, and every vanish tick
+window fell inside Spring — the delete cannot fire. (If a later
+watch ever spans a season boundary with `plant_id[new season] =
+-1`, this delete is the silent remover to check first.)
+
+**The update also grows plants and makes the food item, but does
+not create `df.plant` objects.** Its growth section iterates a
+world vector (begin `0x1aca068` = world+0x14528) of plant-like
+objects (pos at +0x08, material at +0xb0, grow counter at +0xb4,
+incremented per update) and, when the counter reaches
+plant_raw+0x108 (growdur) and the can-grow check `0x1126180`
+passes, creates an `item_plantst` (vtable `0x15b0e30`, type 53)
+at the plant's tile with quality from skill thresholds
+(5/10/15/20/25 via `0x47fcc0`) and adds it to the building
+(`0x4b50a0`). No `df.plant` allocation appears anywhere in the
+update (`0x4cb960`–`0x4ccb85`).
+
+**Precise negative — the completion function is still unfound.**
+Checked and eliminated: all 7 `job_type == 93` compares in the
+binary (farm-plot create/delete, find-job helper `0x489774`,
+UI job list `0x7a9721`, job-assignment skill checks `0xd33793` /
+`0xda02ca` — PlantSeeds' skill is 22, `0x16`); all 20 call sites
+of the job destructor `0x477e70` (every one sits in a
+cleanup/building-management path — remove-jobs-at-tile, remove by
+job type, building teardown, plot job management including the
+stale-delete, global-list sweeps — none in a unit job-completion
+path); the job-type switches in the
+`0xd26xxx`–`0xd2dxxx` cluster (skill lookup, job equality,
+job name, job_items builder, a second job_items variant that is
+a no-op for PlantSeeds). The completion must read the seed
+(job_items SEEDS 422/172 or job+0x30/+0x34), create a `df.plant`
+at the job pos with material 172, consume the seed, and remove
+the job — and the hunt shows the seed stayed and no plant
+appeared, so it either never ran or failed an early check before
+both plant creation and seed consumption. What remains unknown:
+where that function lives (most likely the unit job-processing
+loop, not yet located) and which check it fails. Next step for a
+successor: finish the REA/Ghidra snapshot (`rea analyze` with
+`REA_GHIDRA_STARTUP_TIMEOUT_MS=3600000`, snapshot at
+`scratch/rea/df47.snapshot.json` in the track worktree) and use
+`rea decompile` / xrefs on `0x4cb960`, `0xd25e80`, `0xd2ba80`
+and the `world.plants.all` vector to find the plant-creation
+call; the full recon notes are in the track worktree at
+`scratch/rea/NOTES.md`.
+
 ## Live investigation: why PlantSeeds jobs often do nothing (2026-11-27)
 
 **Claimed proven end to end (spring) — withdrawn 2026-12-05,

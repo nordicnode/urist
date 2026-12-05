@@ -24,7 +24,8 @@ test, and exits without saving a fort or writing a record.
 Runs on its own DF copy (scratch/scenario-gen-df, :97, RPC 5002)
 so it never disturbs the supervised main+scratch stack. The
 navigation loads the (only) world without a fort, so every other
-region dir is cleared from the gen copy before generating.
+region dir and every fort save is cleared from the gen copy
+before generating.
 """
 from __future__ import annotations
 
@@ -156,26 +157,67 @@ def _wait_window(display: str, timeout: float = 120.0) -> str | None:
     return None
 
 
+def _is_world_dir(path: Path) -> bool:
+    """True when a save dir holds a DF world or a fort save.
+
+    The world file is the ground truth, not the dir name: dated
+    fort saves are usually ``region<N>-<date>``, but a preserved
+    save copied back into data/save keeps its
+    ``gen<N>-region<N>-<date>`` stem (the live fort's saves are
+    ``gen2-region7-...``), and the live-play ``current`` dir holds
+    a world.sav too. A dir with no world file is not a loadable
+    save and is left alone.
+    """
+    return ((path / "world.sav").is_file()
+            or (path / "world.dat").is_file())
+
+
 def _clear_other_regions(df_dir: Path, region: int) -> None:
-    """Remove every region dir except the one being generated.
+    """Remove every other world and every fort save from the gen copy.
 
     The embark navigation loads the (only) world without a fort;
-    leftover worlds would make it load the wrong one. The gen copy
-    is disposable (the originals live in scratch/m2-embark/df).
-    A fresh DF copy has no data/save dir yet (DF creates it on
-    first launch) — nothing to clear, so return instead of
-    crashing (found on a fresh clone 2026-11-28).
+    leftover worlds would make it load the wrong one, and any
+    leftover fort save puts "Continue Playing" first on the title
+    screen, which breaks the navigation the same way (the
+    screen-preset-durable-home track's copy inherited 27
+    ``gen2-region7-*`` fort saves and nav died twice, 2026-12-05).
+    The gen copy is disposable (the originals live in
+    scratch/m2-embark/df). A fresh DF copy has no data/save dir yet
+    (DF creates it on first launch) — nothing to clear, so return
+    instead of crashing (found on a fresh clone 2026-11-28).
+
+    Only the disposable gen copy is ever touched: a dir is removed
+    only when it is provably a world or a fort save — its name
+    starts with ``region``, or it holds a world file. Anything else
+    (an empty ``current`` dir, an unknown dir with no world file)
+    is left alone, and a symlink is never followed: it fails loud
+    instead. After clearing, any fort-bearing dir left behind
+    (other than the kept region) raises instead of letting a
+    broken nav fail later.
     """
     save_dir = df_dir / "data" / "save"
     if not save_dir.is_dir():
         return
+    keep = f"region{region}"
     for child in save_dir.iterdir():
-        if not child.is_dir() or not child.name.startswith("region"):
+        if not child.is_dir() or child.name == keep:
             continue
-        if child.name == f"region{region}":
+        if not (child.name.startswith("region")
+                or _is_world_dir(child)):
             continue
+        if child.is_symlink():
+            raise SystemExit(
+                "generate_scenario: refusing to follow symlink "
+                f"{child.name} in {save_dir} — clear it by hand")
         shutil.rmtree(child)
         print(f"generate_scenario: cleared {child.name}", flush=True)
+    left = sorted(c.name for c in save_dir.iterdir()
+                  if c.is_dir() and c.name != keep
+                  and _is_world_dir(c))
+    if left:
+        raise SystemExit(
+            "generate_scenario: fort saves survived cleanup in "
+            f"{save_dir}: {left}")
 
 
 def _save_fort(client, df_dir: Path, region: int,

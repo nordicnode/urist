@@ -782,6 +782,63 @@ class TestGenerateScenario(unittest.TestCase):
             # No exception, and no dir created as a side effect.
             self.assertFalse((Path(d) / "data").exists())
 
+    def test_clear_other_regions_gen_prefixed_fort_saves(self):
+        # FLAG 2 (2026-12-05): a gen copy cloned from the live dir
+        # inherits gen2-region7-* fort saves, which do not start
+        # with "region" — the old name-only cleanup left them, so
+        # "Continue Playing" was first on the title screen and nav
+        # died. A dir holding a world file is a fort save whatever
+        # its name is, so it must go.
+        import generate_scenario as gs
+        with tempfile.TemporaryDirectory() as d:
+            save = Path(d) / "data" / "save"
+            for name in ("region6", "gen2-region7-00332-01-15",
+                         "gen2-region7-00332-0-00336-12-03",
+                         "gen2-region8-00677-01-15"):
+                (save / name / "world.sav").parent.mkdir(
+                    parents=True)
+                (save / name / "world.sav").touch()
+            gs._clear_other_regions(Path(d), 6)
+            left = sorted(p.name for p in save.iterdir())
+            self.assertEqual(left, ["region6"])
+
+    def test_clear_other_regions_world_dat_and_current(self):
+        # A pristine world under a non-region name (world.dat) and
+        # a live-play current save (current/world.sav) are both
+        # fort-bearing: they must go too. An empty current dir and
+        # an unknown dir with no world file are not loadable saves
+        # and are left alone.
+        import generate_scenario as gs
+        with tempfile.TemporaryDirectory() as d:
+            save = Path(d) / "data" / "save"
+            (save / "region6").mkdir(parents=True)
+            (save / "other-world" / "world.dat").parent.mkdir(
+                parents=True)
+            (save / "other-world" / "world.dat").touch()
+            (save / "current" / "world.sav").parent.mkdir(
+                parents=True)
+            (save / "current" / "world.sav").touch()
+            (save / "notes").mkdir(parents=True)
+            (save / "notes" / "readme.txt").touch()
+            gs._clear_other_regions(Path(d), 6)
+            left = sorted(p.name for p in save.iterdir())
+            self.assertEqual(left, ["notes", "region6"])
+
+    def test_clear_other_regions_fails_loud_on_survivor(self):
+        # Fail loud rather than let a broken nav fail later: if a
+        # fort-bearing dir survives the cleanup (here simulated by
+        # making the removal a no-op), the helper raises instead of
+        # returning cleanly.
+        import generate_scenario as gs
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            save = Path(d) / "data" / "save"
+            (save / "gen2-region7-00332-01-15").mkdir(parents=True)
+            (save / "gen2-region7-00332-01-15" / "world.sav").touch()
+            with mock.patch.object(gs.shutil, "rmtree"):
+                with self.assertRaises(SystemExit):
+                    gs._clear_other_regions(Path(d), 6)
+
     def test_find_fort_save_newest(self):
         import generate_scenario as gs
         import os

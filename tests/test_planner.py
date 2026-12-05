@@ -3521,12 +3521,17 @@ class PlannerCraftFutilityTests(unittest.TestCase):
     """
 
     def _citizens(self, needy_focus, needy_id=1, holder_focus=-1000,
-                  needy_labors=("BREWER",)):
+                  needy_labors=("BREWER",), needy_mood=None,
+                  needy_mood_name=None):
         needy = {"id": needy_id, "name": "Udib Kinrigòth",
                  "profession": "Manager",
                  "labors": list(needy_labors),
                  "needs": [{"need": "CraftObject", "level": 5,
                             "focus": needy_focus}]}
+        if needy_mood is not None:
+            needy["mood"] = needy_mood
+        if needy_mood_name is not None:
+            needy["mood_name"] = needy_mood_name
         holder = {"id": 2, "name": "Cog Melbilatöl",
                   "profession": "Woodcrafter",
                   "labors": ["STONE_CRAFT"],
@@ -3559,7 +3564,8 @@ class PlannerCraftFutilityTests(unittest.TestCase):
                 if e["kind"] == "loop_blocked"]
 
     def _run_ticks(self, planner, journal, state, focuses,
-                  needy_ids=None):
+                  needy_ids=None, needy_mood=None,
+                  needy_mood_name=None):
         queue = self._queue()
         records = []
         with mock.patch("dfagent_harness.planner.decide",
@@ -3570,7 +3576,8 @@ class PlannerCraftFutilityTests(unittest.TestCase):
                 needy_id = (needy_ids[i] if needy_ids is not None
                             else 1)
                 state["units"]["citizens"] = self._citizens(
-                    focus, needy_id=needy_id)
+                    focus, needy_id=needy_id, needy_mood=needy_mood,
+                    needy_mood_name=needy_mood_name)
                 state["status"]["year_tick"] = 100000 + 3000 * i
                 records.append(planner.tick(
                     state, manager=True, sites=_sites()))
@@ -3884,6 +3891,131 @@ class PlannerCraftFutilityTests(unittest.TestCase):
                 record,
                 self._futility_state(self._citizens(-80700)), None,
                 action="queue_job"))
+            journal.close()
+
+    def test_insane_neediest_falling_focus_never_counts_futile(self):
+        # Live S2 2026-12-05: Udib Melancholy held the deepest
+        # CraftObject focus while it fell -69585 -> -130735.
+        # His falling focus is not evidence the crafts go to
+        # the wrong dwarf — he cannot craft at all — so five
+        # executed queues must never engage the block.
+        state = load_state()
+        _set_stock(state, stone_units=0, wood_units=85)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=60.0, max_actions_per_tick=1)
+            records, mock_act = self._run_ticks(
+                planner, journal, state,
+                [-80000, -80200, -80400, -80600, -80800],
+                needy_mood=5, needy_mood_name="Melancholy")
+            self.assertEqual(
+                [r["status"] for rec in records for r in rec],
+                ["executed"] * 5)
+            self.assertEqual(planner._craft_futile["count"], 0)
+            self.assertEqual(self._blocked_events(journal), [])
+            self.assertEqual(mock_act.call_count, 5)
+            journal.close()
+
+    def _citizens_with_insane(self, x_focus,
+                              x_labors=("BREWER",)):
+        # Live shape: Udib insane and neediest overall, Athel
+        # the neediest dwarf who can hold a labor, Cog the
+        # incumbent holder (his focus already met).
+        udib = {"id": 13521, "name": "Udib Kinrigòth",
+                "profession": "Herbalist", "mood": 5,
+                "mood_name": "Melancholy",
+                "labors": ["BREWER", "HERBALIST"],
+                "needs": [{"need": "CraftObject", "level": 5,
+                           "focus": -90000}]}
+        x = {"id": 3, "name": "Athel Rimtar",
+             "profession": "Woodcrafter",
+             "labors": list(x_labors),
+             "needs": [{"need": "CraftObject", "level": 5,
+                        "focus": x_focus}]}
+        cog = {"id": 2, "name": "Cog Melbilatöl",
+               "profession": "Woodcrafter",
+               "labors": ["STONE_CRAFT", "WOOD_CRAFT"],
+               "needs": [{"need": "CraftObject", "level": 5,
+                          "focus": -1000}]}
+        return [udib, x, cog]
+
+    def test_block_engages_on_relievable_worst(self):
+        # The futility signal keys on the neediest dwarf who
+        # can be relieved, not on the insane neediest overall:
+        # four queues while Athel's focus falls engage the
+        # block naming ATHEL (not Udib), and the block clears
+        # the tick Athel gains WOOD_CRAFT — the toggle fix
+        # path — even though Udib is still neediest overall.
+        state = load_state()
+        _set_stock(state, stone_units=0, wood_units=85)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            queue = self._queue()
+            records = []
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[queue]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()) as mock_act:
+                for i, focus in enumerate(
+                        [-80000, -80200, -80400, -80600, -80800]):
+                    state["units"]["citizens"] = (
+                        self._citizens_with_insane(focus))
+                    state["status"]["year_tick"] = 100000 + 3000 * i
+                    records.append(planner.tick(
+                        state, manager=True, sites=_sites()))
+                self.assertEqual(
+                    [r["status"] for r in records[4]], ["blocked"])
+                self.assertEqual(mock_act.call_count, 4)
+                blocked = self._blocked_events(journal)
+                self.assertEqual(len(blocked), 1)
+                self.assertIn("Enable WOOD_CRAFT on Athel Rimtar",
+                              blocked[0]["detail"])
+                self.assertIn("fell from -80400 to -80600",
+                              blocked[0]["detail"])
+                self.assertNotIn("Udib", blocked[0]["detail"])
+                # 6th tick, Athel gains WOOD_CRAFT: the block
+                # clears and the queue executes once (re-test).
+                with mock.patch(
+                        "dfagent_harness.planner.decide",
+                        return_value=[queue]), \
+                        mock.patch(
+                            "dfagent_harness.planner.act",
+                            return_value=self._ok_act()) as act2:
+                    state["units"]["citizens"] = (
+                        self._citizens_with_insane(
+                            -81000, ("BREWER", "WOOD_CRAFT")))
+                    state["status"]["year_tick"] = 100000 + 3000 * 5
+                    rec6 = planner.tick(
+                        state, manager=True, sites=_sites())
+                self.assertEqual(
+                    [r["status"] for r in rec6], ["executed"])
+                self.assertEqual(act2.call_count, 1)
+            journal.close()
+
+    def test_stale_block_clears_on_relievable_worst(self):
+        # A block engaged BEFORE the fix names Udib ("Enable
+        # WOOD_CRAFT on Udib Kinrigòth"): the clear check is
+        # name-agnostic — it parses the labor from the reason
+        # and checks the current neediest dwarf who can hold
+        # labors. It clears when Athel gains WOOD_CRAFT, and
+        # holds while he still lacks it.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal)
+            self.assertFalse(planner._cause_still_holds(
+                self._futility_record(),
+                self._futility_state(
+                    self._citizens_with_insane(
+                        -81000, ("BREWER", "WOOD_CRAFT"))),
+                None, action="queue_job"))
+            self.assertTrue(planner._cause_still_holds(
+                self._futility_record(),
+                self._futility_state(
+                    self._citizens_with_insane(-81000)),
+                None, action="queue_job"))
             journal.close()
 
 

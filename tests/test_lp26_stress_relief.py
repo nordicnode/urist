@@ -157,6 +157,58 @@ class TestWorstNeedFocus(unittest.TestCase):
                 self.assertEqual(worst_need_focus(citizens, need),
                                  (None, None))
 
+    def test_skip_insane_returns_neediest_sane(self):
+        # Live S2 2026-12-05: Udib Kinrigòth, Melancholy (mood
+        # 5, live world.db unit_history), CraftObject focus
+        # -130735 (audit #12 record) — the deepest need, on a
+        # dwarf no toggle can ever land on. Default query still
+        # returns him (callers that only read the need are
+        # unchanged); skip_insane returns the neediest dwarf
+        # who can hold a labor.
+        udib = _citizen(id=13521, name="Udib Kinrigòth", mood=5,
+                        mood_name="Melancholy", needs=[
+                            {"need": "CraftObject", "level": 5,
+                             "focus": -130735}])
+        sane = _citizen(id=2, name="Cog Melbilatöl",
+                        labors=["BREWER"], needs=[
+                            {"need": "CraftObject", "level": 5,
+                             "focus": -25000}])
+        focus, citizen = worst_need_focus([udib, sane], CRAFT_NEED)
+        self.assertEqual((focus, citizen["id"]), (-130735, 13521))
+        focus, citizen = worst_need_focus(
+            [udib, sane], CRAFT_NEED, skip_insane=True)
+        self.assertEqual((focus, citizen["id"]), (-25000, 2))
+
+    def test_skip_insane_all_insane_is_none(self):
+        udib = _citizen(id=13521, name="Udib Kinrigòth", mood=5,
+                        mood_name="Melancholy", needs=[
+                            {"need": "CraftObject", "level": 5,
+                             "focus": -130735}])
+        self.assertEqual(
+            worst_need_focus([udib], CRAFT_NEED, skip_insane=True),
+            (None, None))
+
+    def test_skip_insane_mood_name_only_counts(self):
+        # The collect labels the mood both ways; a record with
+        # only the name still counts as insane.
+        raving = _citizen(id=3, mood_name="Raving", needs=[
+            {"need": "CraftObject", "level": 5, "focus": -90000}])
+        sane = _citizen(id=2, labors=["BREWER"], needs=[
+            {"need": "CraftObject", "level": 5, "focus": -25000}])
+        focus, citizen = worst_need_focus(
+            [raving, sane], CRAFT_NEED, skip_insane=True)
+        self.assertEqual((focus, citizen["id"]), (-25000, 2))
+
+    def test_skip_insane_malformed_mood_reads_sane(self):
+        # A missing or malformed mood never silently drops a
+        # dwarf from relief (planner._is_mood_insane, same
+        # fail-open).
+        odd = _citizen(id=3, mood="Melancholy", needs=[
+            {"need": "CraftObject", "level": 5, "focus": -90000}])
+        focus, citizen = worst_need_focus(
+            [odd], CRAFT_NEED, skip_insane=True)
+        self.assertEqual((focus, citizen["id"]), (-90000, 3))
+
 
 class TestCraftStep(unittest.TestCase):
     def test_enables_carpenter_before_wood_build(self):
@@ -483,6 +535,120 @@ class TestCraftStep(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertIsNone(craft_step(bad, [(97, 96, 175)]))
 
+    def test_toggle_skips_insane_neediest_for_sane_dwarf(self):
+        # Live S2 2026-12-05, decisions 1713-1726: the toggle
+        # fired on Udib Kinrigòth (Melancholy, id 13521) and
+        # failed "no such citizen" every time — act_labor.lua
+        # resolves against sane-only isCitizen while the
+        # citizen list names him. The toggle must land on the
+        # neediest sane dwarf lacking the labor instead: the
+        # toggle still fires, and the dwarf it names can make
+        # the next craft. Udib fixture values are live: id,
+        # name, mood 5 Melancholy (world.db unit_history),
+        # CraftObject focus -130735 (audit #12 record); the
+        # labors list is fixture-shaped, only the missing
+        # WOOD_CRAFT is grounded (the live toggle tried to
+        # enable it on him).
+        udib = _citizen(id=13521, name="Udib Kinrigòth", mood=5,
+                        mood_name="Melancholy",
+                        labors=["BREWER", "HERBALIST", "MINE",
+                                "PLANT"], needs=[
+                            {"need": "CraftObject", "level": 5,
+                             "focus": -130735}])
+        sane = _citizen(id=2, name="Cog Melbilatöl",
+                        labors=["BREWER"], needs=[
+                            {"need": "CraftObject", "level": 5,
+                             "focus": -25000}])
+        step = craft_step(
+            _summary([udib, sane], stone=0,
+                     buildings=[_workshop(21, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 2, "labor": "WOOD_CRAFT",
+                          "on": True})
+        self.assertEqual(step["goal_key"], "labor:WOOD_CRAFT:2")
+        self.assertIn("Cog Melbilatöl", step["decision"])
+        # The reason says why the toggle went to the second
+        # dwarf, so the model does not "correct" it back.
+        self.assertIn("Udib Kinrigòth", step["reason"])
+        self.assertIn("Melancholy", step["reason"])
+
+    def test_toggle_skips_insane_neediest_by_mood_name_only(self):
+        raving = _citizen(id=13521, name="Udib Kinrigòth",
+                          mood_name="Raving", needs=[
+                              {"need": "CraftObject", "level": 5,
+                               "focus": -130735}])
+        sane = _citizen(id=2, name="Cog Melbilatöl",
+                        labors=["BREWER"], needs=[
+                            {"need": "CraftObject", "level": 5,
+                             "focus": -25000}])
+        step = craft_step(
+            _summary([raving, sane], stone=0,
+                     buildings=[_workshop(21, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"]["unit"], 2)
+
+    def test_no_toggle_on_insane_neediest_when_sane_hold_labor(self):
+        # The neediest sane dwarf already holds the matched
+        # labor: no toggle on anybody — the queue fires for
+        # the incumbent, and no decision ever names Udib.
+        udib = _citizen(id=13521, name="Udib Kinrigòth", mood=5,
+                        mood_name="Melancholy", needs=[
+                            {"need": "CraftObject", "level": 5,
+                             "focus": -130735}])
+        holder = _citizen(id=2, name="Cog Melbilatöl",
+                          labors=["BREWER", "WOOD_CRAFT"], needs=[
+                              {"need": "CraftObject", "level": 5,
+                               "focus": -25000}])
+        step = craft_step(
+            _summary([udib, holder], stone=0,
+                     buildings=[_workshop(21, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "queue_job")
+        self.assertEqual(step["goal_key"], "needs:craft")
+
+    def test_sole_insane_citizen_is_never_toggled(self):
+        # LP-21 shape (sole citizen gone insane): the toggle
+        # must never name him — the queue step fires instead
+        # and the failing toggle never reaches the journal.
+        udib = _citizen(id=13521, name="Udib Kinrigòth", mood=5,
+                        mood_name="Melancholy", needs=[
+                            {"need": "CraftObject", "level": 5,
+                             "focus": -130735}])
+        step = craft_step(
+            _summary([udib], stone=0,
+                     buildings=[_workshop(21, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "queue_job")
+
+    def test_construction_toggle_skips_insane_neediest(self):
+        # Same bug class on the workshop-build path: the
+        # CARPENTER toggle before a wood build must go to the
+        # neediest sane dwarf, not the insane neediest.
+        udib = _citizen(id=13521, name="Udib Kinrigòth", mood=5,
+                        mood_name="Melancholy", needs=[
+                            {"need": "CraftObject", "level": 5,
+                             "focus": -130735}])
+        sane = _citizen(id=2, name="Cog Melbilatöl",
+                        labors=["BREWER"], needs=[
+                            {"need": "CraftObject", "level": 5,
+                             "focus": -25000}])
+        step = craft_step(
+            _summary([udib, sane], stone=0, buildings=[]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 2, "labor": "CARPENTER",
+                          "on": True})
+        self.assertEqual(step["goal_key"], "labor:CARPENTER:2")
+
 
 class TestCookStep(unittest.TestCase):
     def test_enables_cook_on_breaking_dwarf(self):
@@ -659,6 +825,26 @@ class TestCookStep(unittest.TestCase):
         for bad in (None, "state", [], {"citizen_list": "nope"}):
             with self.subTest(bad=bad):
                 self.assertIsNone(cook_step(bad))
+
+    def test_cook_toggle_skips_insane_neediest(self):
+        # Same bug class as the craft toggle: the COOK toggle
+        # must land on the neediest sane dwarf, never on the
+        # insane neediest (act_labor.lua would refuse him).
+        udib = _citizen(id=13521, name="Udib Kinrigòth", mood=5,
+                        mood_name="Melancholy", needs=[
+                            {"need": "EatGoodMeal", "level": 5,
+                             "focus": -80000}])
+        sane = _citizen(id=2, name="Cog Melbilatöl",
+                        labors=["BREWER"], needs=[
+                            {"need": "EatGoodMeal", "level": 5,
+                             "focus": -25000}])
+        step = cook_step(_summary(
+            [udib, sane], buildings=[_workshop(12, "Kitchen")]))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 2, "labor": "COOK", "on": True})
+        self.assertEqual(step["goal_key"], "labor:COOK:2")
 
 
 if __name__ == "__main__":

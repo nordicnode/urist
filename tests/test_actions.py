@@ -1485,7 +1485,14 @@ class TestDig(unittest.TestCase):
         ]
         box = (95, 95, 55, 96, 95, 55)
 
-        def _verify(client, vbox, mode, accept_water=False):
+        def _verify(client, vbox, mode, accept_water=False,
+                      before=None):
+            # dig_to_completion passes the pre-designation tile
+            # shapes as a dict (the whole box, even for the job's
+            # own tile check). The fake's shape probe reads
+            # nothing, so the dict is empty here — the keys are
+            # covered by the digging tests, not this mock.
+            assert isinstance(before, dict), before
             if vbox == (95, 95, 55, 95, 95, 55):
                 # The cancelled tile: designation gone, terrain
                 # unchanged.
@@ -1589,6 +1596,92 @@ class TestDig(unittest.TestCase):
                             complete_timeout=1.0)
         self.assertTrue(r.ok, r.reason)
         self.assertIn("5430", r.reason)
+
+    def test_dig_to_completion_stair_flip_grace(self):
+        # 2026-12-05 (scratch, twice): a DownStair extension on a
+        # STAIR_UP tile returned ok in 1.5 s with the shape still
+        # STAIR_UP — the flip to STAIR_UPDOWN landed within 10 s
+        # of unpaused time. The claim watch must not declare a
+        # cancel on the first job-gone poll: it keeps polling, and
+        # the flip landing inside the watch completes the dig.
+        from dfagent_harness import digging
+        self.game.jobs.append(
+            {"id": 5430, "type": "CarveDownwardStaircase",
+             "pos": [95, 96, 41], "suspend": False})
+        # The real game drops a finished job from world.jobs.list
+        # on a tick; the fake drops pending removals on unpause.
+        self.game.pending_removal_ids = {5430}
+        box = (95, 96, 41, 95, 96, 41)
+        calls = {"n": 0}
+
+        def _verify(client, vbox, mode, accept_water=False,
+                    before=None):
+            calls["n"] += 1
+            # The flip lands on the second poll: the first sees
+            # the tile still STAIR_UP (not complete), the second
+            # sees STAIR_UPDOWN (complete).
+            if calls["n"] < 2:
+                return {"complete": False,
+                        "designations_left": 0,
+                        "terrain_ok": False,
+                        "reason": "box [95, 96, 41, 95, 96, 41] "
+                        "down-stair: designation gone but terrain "
+                        "unchanged — (x95, y96, z41) still STAIR_UP, "
+                        "want STAIR_DOWN or STAIR_UPDOWN",
+                        "shapes": {(95, 96, 41): "STAIR_UP"}}
+            return {"complete": True,
+                    "designations_left": 0,
+                    "terrain_ok": True,
+                    "reason": "dug",
+                    "shapes": {(95, 96, 41): "STAIR_UPDOWN"}}
+
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(digging, "verify_dig",
+                                  side_effect=_verify):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="down-stair",
+                            job_timeout=1.0, claim_timeout=15.0,
+                            complete_timeout=1.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertIn("5430", r.reason)
+        self.assertGreaterEqual(calls["n"], 2)
+
+    def test_dig_to_completion_stair_cancel_after_grace_timeout(self):
+        # The mirror of the grace: a stair tile that NEVER flips
+        # (a real cancel) burns the watch and is still reported
+        # cancelled — the G3 verdict moves to the timeout path
+        # instead of being lost to "was not claimed".
+        from dfagent_harness import digging
+        self.game.jobs.append(
+            {"id": 5430, "type": "CarveDownwardStaircase",
+             "pos": [95, 96, 41], "suspend": False})
+        self.game.pending_removal_ids = {5430}
+        box = (95, 96, 41, 95, 96, 41)
+
+        def _verify(client, vbox, mode, accept_water=False,
+                    before=None):
+            return {"complete": False,
+                    "designations_left": 0,
+                    "terrain_ok": False,
+                    "reason": "box [95, 96, 41, 95, 96, 41] "
+                    "down-stair: designation gone but terrain "
+                    "unchanged — (x95, y96, z41) still STAIR_UP, "
+                    "want STAIR_DOWN or STAIR_UPDOWN",
+                    "shapes": {(95, 96, 41): "STAIR_UP"}}
+
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(digging, "verify_dig",
+                                  side_effect=_verify):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="down-stair",
+                            job_timeout=1.0, claim_timeout=2.0,
+                            complete_timeout=1.0)
+        self.assertFalse(r.ok, r.reason)
+        self.assertIn(digging.DIG_CANCELLED_REASON, r.reason)
 
     def test_dig_to_completion_clear_is_precondition(self):
         # H7 (2026-11-27, external review): mode='clear' has no

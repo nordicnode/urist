@@ -2381,6 +2381,70 @@ class TestAssembleDigAndLive(unittest.TestCase):
                       snap["suggestion"])
 
 
+class TestLiveSnapshotForbiddenRoutes(WikiFixtureMixin,
+                                      unittest.TestCase):
+    """Audit finding #9: the live snapshot must carry no
+    query-route pointer — the live loop rejects query actions,
+    so a pointer is a mislead. Every pointer's fact must still
+    reach the model inlined: the death cause (which IS the full
+    diagnosis), the briefing prose (which IS the wiki page's
+    teaching), the Placement section (which IS the site list).
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "world.db")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+        super().tearDown()
+
+    def _state_with_death_and_arrival(self):
+        state = _state()
+        self.store.record_death(
+            absolute_tick(125, 71900), 100,
+            "died of thirst (thirst counter 21000, drinks at "
+            "20,000; no drink available)")
+        detector = _Detector(arrivals=[{
+            "tick": 71900, "year": 125,
+            "data": {"unit_id": 5490, "name": "Troll",
+                     "race": "TROLL", "kind": "visitor",
+                     "role": "visitor", "pos": [148, 65, 175],
+                     "dist_nearest_citizen": 120},
+            "at_baseline": False}])
+        return state, detector
+
+    def test_live_snapshot_has_no_route_pointer(self):
+        state, detector = self._state_with_death_and_arrival()
+        snap = assemble(state, store=self.store, detector=detector,
+                        placement={}, live=True)
+        text = snap["text"]
+        self.assertNotIn("/v1/", text)
+        self.assertNotIn("query", text)
+        self.assertNotIn("Full diagnosis", text)
+        self.assertNotIn("POST /v1/tasks", snap["suggestion"])
+        self.assertNotIn("task:", snap["suggestion"])
+        # The facts the pointers carried still reach the model.
+        self.assertIn("died of thirst (thirst counter 21000",
+                      text)
+        self.assertIn("Briefing:", text)
+        self.assertIn("Placement: no verified sites on hand yet.",
+                      snap["sections"]["placement"])
+
+    def test_driver_snapshot_keeps_the_pointers(self):
+        # The M1 driver CAN query: its snapshot keeps every
+        # pointer the live one strips.
+        state, detector = self._state_with_death_and_arrival()
+        snap = assemble(state, store=self.store, detector=detector,
+                        placement={}, live=False)
+        text = snap["text"]
+        self.assertIn("/v1/memory/why/100", text)
+        self.assertIn("/v1/wiki/", text)
+        self.assertIn("/v1/sites?kind=", text)
+
+
 class TestSampleDaily(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

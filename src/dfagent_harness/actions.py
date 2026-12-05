@@ -2312,8 +2312,8 @@ def _alternative_site(client: DFHackClient, kind: str,
     The text form of :func:`_verified_alternative`: the
     alternative is only named when it is verified (free AND
     reachable); if no verified alternative exists, the message
-    says so explicitly and points at the query route — never
-    silently hand the model an unverified site.
+    says so explicitly and points at the snapshot's Placement
+    section — never silently hand the model an unverified site.
     """
     failed = tuple(failed_pos)
     alt = _verified_alternative(client, kind, width, height,
@@ -2334,13 +2334,11 @@ def _alternative_site(client: DFHackClient, kind: str,
         # checked without a from-point, so the search could not
         # run — say so, never name an unverified site.
         return ("No verified alternative site on hand (reachability "
-                "cannot be checked without a from-point) — query "
-                f"/v1/sites?kind={kind}&w={width}&h={height} for "
-                "verified sites.")
+                "cannot be checked without a from-point) — use a "
+                "verified site from the snapshot's Placement section.")
     return (f"No verified alternative {kind} site found near "
-            f"({failed[0]},{failed[1]},{failed[2]}) — query "
-            f"/v1/sites?kind={kind}&w={width}&h={height} for "
-            "verified sites.")
+            f"({failed[0]},{failed[1]},{failed[2]}) — use a "
+            "verified site from the snapshot's Placement section.")
 
 
 def _site_fix_hint(problems: list[str]) -> str:

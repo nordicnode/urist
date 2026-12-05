@@ -244,8 +244,7 @@ NOTES: dict[str, dict[str, Any]] = {
                     "for farm plots).",
             "pos": "A 3-element (x, y, z) position on the ground — "
                    "use a VERIFIED site from the snapshot's placement "
-                   "section or GET /v1/sites?kind=workshop; never "
-                   "guess coordinates.",
+                   "section; never guess coordinates.",
         },
         "constraints": [
             "The workshop needs its material — 1 unit of one of "
@@ -271,7 +270,7 @@ NOTES: dict[str, dict[str, Any]] = {
         "params": {
             "pos": "A 3-element (x, y, z) position on the ground — "
                    "use a site trading.plan_depot approved (the "
-                   "snapshot's Trade section or GET /v1/trading); "
+                   "snapshot's Trade section); "
                    "never guess coordinates.",
             "material": "The depot material stock from the plan: "
                         "\"stone_units\", \"wood_units\", or "
@@ -661,7 +660,7 @@ NOTES: dict[str, dict[str, Any]] = {
                         "corpses.",
             "pos": "A 3-element (x, y, z) position — the stockpile's "
                    "top-left corner. Use a VERIFIED site from the "
-                   "snapshot's placement section or GET /v1/sites; "
+                   "snapshot's placement section; "
                    "never guess coordinates.",
             "width": "The stockpile's width in tiles (1..31).",
             "height": "The stockpile's height in tiles (1..31).",
@@ -685,7 +684,7 @@ NOTES: dict[str, dict[str, Any]] = {
                          "water_source.",
             "pos": "A 3-element (x, y, z) position — the zone's "
                    "top-left corner. Use a VERIFIED site from the "
-                   "snapshot's placement section or GET /v1/sites; "
+                   "snapshot's placement section; "
                    "never guess coordinates.",
             "width": "The zone's width in tiles (1..31).",
             "height": "The zone's height in tiles (1..31).",

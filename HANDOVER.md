@@ -23,7 +23,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-05 ~06:27 UTC)
+## Current state (2026-12-05 ~08:47 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -42,9 +42,9 @@ numbers); this file is the internal record and may carry them.
   daemon_error 46 total, all pre-move, none since the move to his
   machine. diary_error 281 (validation rejections of AI diary
   entries; validator doing its job, diary still writes).
-- **Catalog:** full 43,200 / live 37,500 pins passed at the
-  brewable gate. Headroom was 69 compact / 324 live at 04:15 UTC —
-  TIGHT; re-measure on the rebased tree at every gate.
+- **Catalog:** full 43,200 / live 37,500 pins. Headroom was 141
+  compact at the audit #9 gate (43,059/43,200, omitted []) — TIGHT;
+  re-measure on the rebased tree at every gate.
 - **Deploys are standing-approved** (Mikey 2026-12-04): deploy every
   merge immediately, no per-deploy approval. Nothing sent/posted as
   him, no spending, no deletions without his explicit say-so. Never
@@ -92,6 +92,7 @@ Dec 3–5 in detail.
 | `ce61569` | Screen-preset-durable-home: SMALL REGION 250Y preset gets a durable home in screen_seeds.py | Deployed; 250y preset piece (1) closed |
 | `5bdb0ed` | Scenario-S5-verify: S5 harsh-biome verified | Deployed; S5 verified (seed 510277, 55 matches, two live gens agree) |
 | `91bcad1` | Audit #6: `_set_job_suspended` resolves a dwarf NAME to its int id from a fresh units read via `_find_citizen` before the int check and VG-26 re-verification; unknown name fails closed as a precondition naming the `unit_<id>` form, writes nothing | Scratch-proved on a real fort (suspend_job + resume_job by name "Minkot Seshrakust" on job 13483, ok=1, flag verified on re-read; unknown name fails closed). Deployed; live proof owed: next live suspend/resume by name succeeding on S2 |
+| `5e82788` (track `6ef3137`) | Audit #9: `assemble(live=True)` strips forbidden query-route pointers from the live snapshot and inlines the facts instead — death item carries the diagnosed cause only, unit_death briefing points at the death line, wiki-route line dropped when live, Placement no-sites line names the lack, catalog param descriptions and `_alternative_site` failure text point at the snapshot's Placement section, omitted-note live-safe | Scratch-proved (live snapshot 8–9 pointers before → 0 after, both placement modes; driver keeps its pointers; rule ticks on fixed code used Placement-section sites, 0 `model_action_rejected`). Deployed; live proof owed: next live snapshot carrying a death/placement item with no query pointer (opportunistic — check the live snapshot text) |
 | `96dcd89` | Farm-plant-guard: farm task fails honestly — plant OBJECT verified before success; F2 stuck-job stall detection + suspend recovery | Scratch-proved (Run A: guard fails honestly in 412.9s, plants_found 0 over 10 jobs; Run B: stall detected + jobs suspended at the 45s script window, farm_stuck_job journaled). Deployed; live proof owed: next live farm task failing honestly (or a plant actually growing) |
 | `9adebb7` | Audit #3: promote verified alternative before History/Blocked caps | Scratch-proved (deterministic assembler test on decision 771's exact shape: alternative invisible before, visible in History/short-form/Blocked after; cap intact). Deployed; live proof owed: next live placement failure showing the alternative in History |
 | `30da14b` | Display-default: UI display plumbed from daemon config, fail loud without one — no UI action anywhere falls back to :99 | Scratch-proved (appoint_noble landed on scratch :90, fail-loud on missing display). Deployed; live proof owed: next live UI action on :99 after deploy |
@@ -176,7 +177,7 @@ the reason logged).
 | #4 | Loop detector keys on free-text rationale | **DONE** — merged as `2b522dd` (see Implemented) |
 | #7 | Site hint: probe_site must name shrub/tree/sapling | **RUNNING** — `audit-probe-site-kind` (agent 0959da85), brief `audit-probe-site-kind-brief.md` |
 | Scoring-classify-death insanity order (from audit #1+#10 follow-up) | Unbriefed candidate. `scoring.classify_death` checks "thirst" before "insane", so an insane thirst death still scores as "preventable" in evals. Fixing it means reordering the classifier's checks — a deliberate eval-semantics change, needs its own small track |
-| #9 | Live snapshot carries forbidden query-route pointers | **RUNNING** — `audit-forbidden-routes` (agent 557feb82), brief `audit-forbidden-routes-brief.md` |
+| #9 | Live snapshot carries forbidden query-route pointers | **DONE** — merged as `5e82788` (track `6ef3137`, see Implemented) |
 | #6 | resume_job/suspend_job invite a dwarf NAME (smallest) | **DONE** — merged as `91bcad1` (see Implemented) |
 | #13 | Stocks "food N" gloss (smallest) | **RUNNING** — `audit-stocks-gloss` (agent c22e5606), brief `audit-stocks-gloss-brief.md` |
 | Cold-cache tick-1 Gather gap (from audit #8 finding 1) | Unbriefed candidate. After any daemon restart, tick 1's snapshot has no Gather line (previous-tick convention, same as dig_site). Decision 11 shows what the model does without it: it proposed gather at [70, 70, 49, 125, 125, 49] — wrong z, picked-out — and failed. A first-tick derivation would close the gap |

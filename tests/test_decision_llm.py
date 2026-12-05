@@ -250,7 +250,9 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # task:make_weapon + the MakeWeapon manager-order notes
         # and landed at 42756 after dropping a redundant
         # constraint line that pushed the live catalog over its
-        # cap). If the
+        # cap; audit-forbidden-routes re-measured 2026-12-05 at
+        # 43047 after dropping the 'or GET /v1/...' clauses from
+        # four param descriptions (live 37092, omitted []). If the
         # catalog grows past the cap this fails and the cap
         # choice must be re-measured, not silently kept.
         self.assertLess(len(text), 43200)

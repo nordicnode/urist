@@ -348,7 +348,8 @@ def _attention_priority(item: dict[str, Any]) -> int:
     return 2
 
 
-def _attention_items(items: list[dict[str, Any]]
+def _attention_items(items: list[dict[str, Any]],
+                     live: bool = False
                      ) -> tuple[str, str]:
     """Render an already-built attention list.
 
@@ -365,7 +366,9 @@ def _attention_items(items: list[dict[str, Any]]
     An item with a ``briefing`` carries it inline (the situation
     briefing + its wiki references) — a few lines under its item,
     never a separate section, so a tick with no briefed items
-    costs nothing.
+    costs nothing. ``live`` drops the briefing's wiki route line
+    (live play cannot query, and the briefing prose is the
+    inlined fact the page would have carried).
     """
     items = [it for it in items if isinstance(it, dict)]
     high = [it for it in items if _attention_priority(it) <= 1]
@@ -378,17 +381,22 @@ def _attention_items(items: list[dict[str, Any]]
     for it in shown:
         lines.append(f"  [P{_attention_priority(it)}] "
                      f"{it.get('text') or '?'}")
-        lines.extend(_briefing_lines(it.get("briefing")))
+        lines.extend(_briefing_lines(it.get("briefing"),
+                                     live=live))
     if hidden:
         lines.append(f"  (+{hidden} lower-priority items not shown)")
     return "\n".join(lines), f"{len(shown)} items"
 
 
-def _briefing_lines(briefing: Any) -> list[str]:
+def _briefing_lines(briefing: Any,
+                     live: bool = False) -> list[str]:
     """One briefed item's briefing as indented lines: what it is,
     why it matters, the options, the cost of ignoring it, and the
     wiki pages for it (slugs + the route to the full page). Empty
-    when the item has no briefing."""
+    when the item has no briefing. ``live`` drops the wiki route
+    line: live play cannot query, and the briefing prose above it
+    is the inlined fact the page would have carried.
+    """
     if not isinstance(briefing, dict):
         return []
     out = []
@@ -401,7 +409,7 @@ def _briefing_lines(briefing: Any) -> list[str]:
             out.append(f"    {label}: {text}")
     refs = briefing.get("wiki") or []
     slugs = [r.get("slug") for r in refs if r.get("slug")]
-    if slugs:
+    if slugs and not live:
         first = slugs[0]
         listed = ", ".join(slugs)
         out.append(
@@ -414,11 +422,13 @@ def _attention(state: dict[str, Any], detector: Any,
                surface_z: Optional[int],
                loops: Optional[list[dict[str, Any]]] = None,
                trends: Optional[dict[str, Any]] = None,
-               ghosts: Optional[list[dict[str, Any]]] = None
+               ghosts: Optional[list[dict[str, Any]]] = None,
+               live: bool = False
                ) -> tuple[str, str]:
     items = build_attention(state, detector, surface_z=surface_z,
-                            loops=loops, trends=trends, ghosts=ghosts)
-    return _attention_items(items)
+                            loops=loops, trends=trends, ghosts=ghosts,
+                            live=live)
+    return _attention_items(items, live=live)
 
 
 def _survival_section(state: dict[str, Any],
@@ -1994,7 +2004,8 @@ MAX_PICKED_OUT_LINES = 5
 
 
 def _placement(placement: Optional[dict[str, Any]],
-               blocked_sites: Optional[list[dict[str, Any]]] = None
+               blocked_sites: Optional[list[dict[str, Any]]] = None,
+               live: bool = False
                ) -> tuple[str, str]:
     """Compact placement section: verified free + reachable sites.
 
@@ -2025,6 +2036,12 @@ def _placement(placement: Optional[dict[str, Any]],
                and isinstance(v, list) and v}
     text = format_compact(by_kind)
     if not text:
+        # Live play cannot query: the line names the lack and
+        # nothing else — the next tick's placement refresh is the
+        # live-legal route to sites, not a query.
+        if live:
+            return ("Placement: no verified sites on hand yet.",
+                    "no verified sites")
         return ("Placement: no verified sites on hand — query "
                 "/v1/sites?kind=<kind> to search.",
                 "no verified sites")
@@ -4377,8 +4394,8 @@ def assemble(state: dict[str, Any],
             state, detector, surface_z=surface_z, loops=loops,
             trends=trends_dict(store, abs_tick, state.get("stocks")),
             ghosts=ghosts, deaths=_deaths_for_attention,
-            fort_save_dir=fort_save_dir)
-        att_text, att_short = _attention_items(att_items)
+            fort_save_dir=fort_save_dir, live=live)
+        att_text, att_short = _attention_items(att_items, live=live)
     except Exception as exc:  # noqa: BLE001 - attention degrades, never kills
         _note("attention", exc)
         att_items = []
@@ -4474,7 +4491,7 @@ def assemble(state: dict[str, Any],
     # unchanged placement renders as a one-liner.
     placement_text, placement_short = _guard(
         "placement",
-        lambda: _placement(placement, blocked_sites))
+        lambda: _placement(placement, blocked_sites, live=live))
 
     # Military (readiness / threat / wounded, MILITARY.md §15.1).
     # Readiness is None until the phase-2 observation lands, so

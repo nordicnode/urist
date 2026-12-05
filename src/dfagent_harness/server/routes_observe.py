@@ -485,7 +485,15 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             # (found live 2026-11-27: demons at z1 flagged
             # [P2] with no level gap stated).
             surface_z=(ctx.spatial_cache.get("areas") or {}).get(
-                "surface_z"))
+                "surface_z"),
+            # Affordances: the daemon's cached season plan, so
+            # the peek's farm family matches the live snapshot's.
+            # The manager verdict is NOT passed here: the route
+            # must not run a nobles probe (the tick's probe
+            # requires the game paused), so the peek omits the
+            # manager-gated families.
+            farm_plan=getattr(ctx.daemon, "_farm_plan", None)
+            if ctx.daemon is not None else None)
     except Exception as exc:  # noqa: BLE001
         _error(handler, 503, "SNAPSHOT_FAILED",
                "assembler failed", {"error": str(exc)})

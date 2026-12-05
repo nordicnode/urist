@@ -5335,6 +5335,23 @@ class Planner:
         # and matching by key would mislabel the model's row as
         # rule work). _decider_for checks this first.
         self._survival_escalated_decision: Optional[Decision] = None
+        # Survival escalation, landed counting (2026-12-05):
+        # the families the model's last tick proposed, the
+        # planner tick that proposed them, the families whose
+        # effects positively landed last tick, and the planner
+        # tick that landed them. The ladder resolves pending
+        # against landed only when the two ticks match - a
+        # tick that died before executing leaves no landing
+        # record, so its proposals are neither credited nor
+        # blamed. This tick's accumulation lives in
+        # _survival_landed_this_tick (filled by _finish_action,
+        # published as _survival_landed_last_tick at the end
+        # of tick()).
+        self._survival_pending_families: set[str] = set()
+        self._survival_pending_tick: int = 0
+        self._survival_landed_this_tick: set[str] = set()
+        self._survival_landed_last_tick: set[str] = set()
+        self._survival_landed_tick: int = 0
         self.ticks = 0
         self.decisions_made = 0
         self.actions_ok = 0
@@ -5597,18 +5614,36 @@ class Planner:
 
         Ladder: the rule engine's survival answer for this
         state (the same decide() call the fallback path runs,
-        with the same args) is the need. When the model's
-        decisions address the need's family (by ACTION — the
-        decider derives a digest goal_key when the model omits
-        one, so the key cannot be matched on), the need's
-        count resets and nothing is injected. When the model
-        ignores it, the count rises; at SURVIVAL_IGNORE_TICKS
-        (2) consecutive ignored ticks — or on the FIRST ignored
+        with the same args) is the need. The count is
+        LANDING-counted (2026-12-05), not proposal-counted:
+        a need counts as addressed only when the model's own
+        action in that family actually changed state - its
+        execution returned ok AND the postcondition
+        positively observed the effect (a brew queued at
+        the still, a gather designated, an order created).
+        A proposal alone resets nothing: it HOLDS the count
+        for one tick while its execution is judged, and a
+        proposal that fails (ok=0, or ok=1 with no effect
+        observed, or unverifiable) counts as an unaddressed
+        tick at the next ladder run. Each tick's proposed
+        families are recorded as pending; at the next ladder
+        run the pending families are resolved against the
+        families that landed last tick (paired by planner
+        tick, so a tick that died before executing cannot
+        credit or blame the model): a landed family deletes
+        every counter in it, a failed family adds one to
+        the need under evaluation. A tick the model ignores
+        adds one more. At SURVIVAL_IGNORE_TICKS (2)
+        confirmed-unaddressed ticks - or on the FIRST such
         tick when the need is immediate (a dwarf at a dying
-        line, or a recent diagnosed need-death) — the ladder
+        line, or a recent diagnosed need-death) - the ladder
         injects the rule engine's top survival decision at the
         FRONT of the tick's decisions, marked in its reason,
-        and journals a survival_escalation event. The injected
+        and journals a survival_escalation event. A fresh
+        proposal does not buy another grace tick once the
+        count is already at the line: the ladder fires
+        anyway, because two confirmed failures are the
+        threshold, not three proposals. The injected
         decision then runs through the normal execute loop:
         the survival budget, the backoff check, and the
         failure-memory block all apply to it, so a failing
@@ -5626,7 +5661,8 @@ class Planner:
         suspend/resume; never production, expansion, or a
         log-only block note). The counter is per need goal_key:
         a need that clears and returns starts over, and a need
-        the model addresses resets at once. A decide() failure
+        the model genuinely addresses - its step landed, judged
+        at the next ladder run - resets then. A decide() failure
         here never kills the tick — the ladder stays silent and
         the model's decisions stand (the failure is journaled
         as planner_error, the same shape as the other advisory
@@ -5648,12 +5684,36 @@ class Planner:
                    if isinstance(c, dict)]
         if len(_living) == 1 and _is_mood_insane(_living[0]):
             self._survival_ignored.clear()
+            self._survival_pending_families.clear()
+            self._survival_pending_tick = 0
             return
         model_families = model_survival_families(decisions)
-        for _key in list(self._survival_ignored):
-            if family_addressed(rule_survival_family(_key),
-                                model_families):
-                del self._survival_ignored[_key]
+        # Landed counting (2026-12-05): resolve last tick's
+        # proposals against what actually landed. A pending
+        # family is judged only against the landing record of
+        # its own tick (the planner tick pairs them - a tick
+        # that died before executing leaves no landing record,
+        # so its proposals are neither credited nor blamed).
+        # A landed family deletes every counter in it; a
+        # failed family is carried as a +1 the top-need
+        # evaluation below applies (the counter may not exist
+        # yet - a need the model only ever "addressed"
+        # futilely has never had a count to increment).
+        _failed_families: set[str] = set()
+        if (self._survival_pending_tick
+                == self._survival_landed_tick):
+            for _fam in self._survival_pending_families:
+                if _fam in self._survival_landed_last_tick:
+                    for _key in list(self._survival_ignored):
+                        if rule_survival_family(_key) == _fam:
+                            del self._survival_ignored[_key]
+                else:
+                    _failed_families.add(_fam)
+        # This tick's proposals are next tick's pending: the
+        # count holds while they execute, and their landing
+        # (or failure) is judged at the next ladder run.
+        self._survival_pending_families = set(model_families)
+        self._survival_pending_tick = self.ticks
         try:
             _rule = decide(
                 state, events, manager=manager, blocked=blocked,
@@ -5689,6 +5749,8 @@ class Planner:
                        if is_escalation_candidate(d)]
         if not _candidates:
             self._survival_ignored.clear()
+            self._survival_pending_families.clear()
+            self._survival_pending_tick = 0
             return
         _present = {d.goal_key for d in _candidates}
         for _key in list(self._survival_ignored):
@@ -5696,17 +5758,28 @@ class Planner:
                 del self._survival_ignored[_key]
         _need = _candidates[0]
         _family = rule_survival_family(_need.goal_key)
-        if family_addressed(_family, model_families):
-            self._survival_ignored.pop(_need.goal_key, None)
-            return
-        _count = self._survival_ignored.get(_need.goal_key, 0) + 1
-        self._survival_ignored[_need.goal_key] = _count
+        # The count: last tick's confirmed failure (+1), plus
+        # this tick's ignore (+1) - a proposal this tick adds
+        # nothing either way. It HOLDS the count: the proposal
+        # is judged at the next ladder run, so a landing step
+        # still earns its reset and a failing step still earns
+        # its +1, one tick later. A proposal does not buy a
+        # grace tick once the count is already at the line -
+        # the gate below fires on the confirmed count.
+        _count = self._survival_ignored.get(_need.goal_key, 0)
+        if _family in _failed_families:
+            _count += 1
+        if not family_addressed(_family, model_families):
+            _count += 1
+        if _count:
+            self._survival_ignored[_need.goal_key] = _count
         _death_needs = recent_death_needs(
             deaths, refuted_deaths, now_tick, s["year"],
             fort_save_dir)
         _immediate = survival_immediate(s["citizen_list"],
                                         _death_needs)
-        if _count < SURVIVAL_IGNORE_TICKS and not _immediate:
+        if _count < SURVIVAL_IGNORE_TICKS and not (_immediate
+                                                  and _count >= 1):
             return
         _injected = Decision(
             1, _need.domain, _need.decision,
@@ -5993,6 +6066,8 @@ class Planner:
             self._survival_ignored.clear()
             self._survival_escalated = set()
             self._survival_escalated_decision = None
+            self._survival_pending_families.clear()
+            self._survival_pending_tick = 0
         # VG-35b: a blocked-log decision decide() emitted this
         # tick counts as logged — the execution loop below
         # journals it (status logged, or deferred when the action
@@ -6061,6 +6136,10 @@ class Planner:
         # re-bases a first-seen tick forward instead of
         # reporting a negative age.
         deferred_now: list[dict[str, Any]] = []
+        # Landed counting (2026-12-05): this tick's landed
+        # survival families accumulate in _finish_action and
+        # are published as last tick's at the end of tick().
+        self._survival_landed_this_tick = set()
         for _idx, d in enumerate(decisions):
             # This row's journal credit: a safety-net decision
             # credits the rule engine, anything else the tick's
@@ -6273,6 +6352,13 @@ class Planner:
             if _key not in deferred_keys:
                 del self._deferred_first_seen[_key]
         self._deferred = deferred_now
+        # Landed counting (2026-12-05): publish this tick's
+        # landed survival families, with the tick that
+        # produced them, for the next ladder run's pending
+        # resolution.
+        self._survival_landed_last_tick = set(
+            self._survival_landed_this_tick)
+        self._survival_landed_tick = self.ticks
         return records
 
     def _finish_action(self, d: Decision, result: Any,
@@ -6319,6 +6405,24 @@ class Planner:
             detail=(result.detail
                     if isinstance(getattr(result, "detail", None),
                                   dict) else None))
+        # Survival escalation, landed counting (2026-12-05):
+        # a model survival action counts as "addressed" only
+        # when its effect positively landed - a postcondition
+        # pass. ok=True alone is not enough (an ok that queued
+        # nothing is the same futility in a new coat), and an
+        # unverifiable verdict (no state to check against) is
+        # not a pass either - the count keeps rising and the
+        # ladder may fire, the fail-closed direction. Only the
+        # model's own decisions land here: the ladder's
+        # injection credits "rule" and safety-net rows credit
+        # their rule decider, so neither can reset a count the
+        # model itself never addressed.
+        if (verdict is not None and verdict.outcome == "pass"
+                and isinstance(_dec, str)
+                and _dec.startswith("llm:")):
+            from .survival import model_survival_families
+            landed = model_survival_families([d])
+            self._survival_landed_this_tick |= landed
         record = {**d.to_dict(),
                   "status": "executed" if effective_ok else "failed",
                   "ok": effective_ok, "result": recorded}
@@ -7257,4 +7361,8 @@ class Planner:
                 "survival_ignored_needs": dict(
                     self._survival_ignored),
                 "survival_escalated_this_tick": sorted(
-                    self._survival_escalated)}
+                    self._survival_escalated),
+                "survival_pending_families": sorted(
+                    self._survival_pending_families),
+                "survival_landed_last_tick": sorted(
+                    self._survival_landed_last_tick)}

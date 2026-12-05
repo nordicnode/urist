@@ -1934,6 +1934,9 @@ def model_survival_families(decisions: Any) -> set[str]:
     with no eat key — addresses nothing: the fail-closed
     direction is to keep counting the ignored need and let the
     ladder fire, not to credit the model for an ambiguous step.
+    This is the PROPOSAL side only (what the model tried):
+    whether a proposal counts as addressing the need is judged
+    by its landing in the planner (2026-12-05), never here.
     """
     families: set[str] = set()
     if not isinstance(decisions, (list, tuple)):

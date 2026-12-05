@@ -171,7 +171,11 @@ Mark trees for chopping / shrubs for gathering in a rect
   (harvested faster than the poll). Either proves the game saw the
   designation. A job already at the tile before marking does not count
   as evidence (the game does not duplicate a job for a re-marked tree
-  promptly — see "Sweep latency").
+  promptly — see "Sweep latency"). A plant that merely loses its mark
+  while still standing proves the opposite — the designation was
+  consumed with no job and nothing gathered — and reports as a
+  `mark_consumed` failure, never as "already gathered/felled" (see
+  "Dead shrubs never yield a job" below).
 * **Postcondition (unmark):** the designation bits read back cleared.
   Jobs remaining at the tiles are then handled per type (see "Job
   removal" below) and reported in `detail["remaining_jobs"]`.
@@ -724,6 +728,27 @@ live shrubs that failed the sweep produced jobs on re-trial, so
 live-shrub sterility is at least partly transient. No rule for
 those four is known yet — they are not dead, not one species, and
 not one growth-timing pattern.
+
+### A consumed mark with no job is a failure, not a harvest
+
+The game can clear a plant designation without creating a job and
+without gathering anything: scratch-proved 2026-12-05, dead
+STRING_BEAN (41,44,65) had its mark consumed at ~59s with no
+GatherPlants job appearing, the shrub still standing unmarked — and
+the action reported ok=True "1 plant(s) already gathered/felled".
+That reading is wrong (nothing was gathered) and it told the planner
+the work was done. The mark path now reports that outcome as
+`mark_consumed` (ok=False): the designation was consumed without a
+job, the plant(s) are still standing unmarked — or, for dead shrubs,
+rotted away (the same (41,44) shrub despawned after its mark was
+consumed, so a dead shrub vanishing mid-wait reads as rot, not a
+harvest). A vanished LIVE plant still reads as harvested. The
+outcome only fires once it is settled: nothing this action newly
+marked remains marked, or (shrubs only) only dead shrubs remain
+marked — dead shrubs can never yield a job, so their marks pending
+does not hold the wait open. While live marks are still pending the
+wait continues, so a dead shrub rotting early in a mixed box cannot
+cut off a live job that is still to spawn.
 
 ### Stale building occupancy
 

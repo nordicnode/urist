@@ -479,6 +479,33 @@ def _bar_units(state: dict[str, Any], product: str) -> int | None:
     return 0
 
 
+def _weapon_units(state: dict[str, Any], product: str) -> int | None:
+    """Units of WEAPON|INORGANIC:<product> from the stocks
+    section's by_material, or None when the section is missing.
+
+    The twin of :func:`_bar_units` for forged weapons: the
+    stocks.lua by_material gate carries WEAPON rows, and a gold
+    weapon reads as WEAPON|INORGANIC:GOLD — never WEAPON|GOLD.
+    An absent row reads as 0 weapons (the section is present and
+    lists every material it saw), while a missing stocks section
+    reads as None (unverifiable).
+    """
+    section = _section(state, "stocks")
+    if section is None:
+        return None
+    entries = section.get("by_material")
+    if not isinstance(entries, list):
+        return None
+    want = "INORGANIC:" + str(product or "").upper()
+    for entry in entries:
+        if (isinstance(entry, dict) and entry.get("type") == "WEAPON"
+                and entry.get("material") == want):
+            units = entry.get("units")
+            if isinstance(units, int) and not isinstance(units, bool):
+                return units
+    return 0
+
+
 def _pending_manager_order_amount(state: dict[str, Any],
                                   job_type_name: str,
                                   order_id: Any = None) -> int | None:
@@ -1710,6 +1737,11 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
     # is token-specific and unresolvable by a generic check).
     "smelt_ore": ((("ore_boulders", 1, "ore boulders"),
                    ("fuel_units", 1, "fuel")),),
+    # MakeWeapon (live 2026-12-04, job #266): 1 metal bar + 1
+    # fuel per weapon (see materials.JOB_MATERIALS — the bar row
+    # is metal-specific, so it reads unknown here too).
+    "make_weapon": ((("metal_bars", 1, "metal bars"),
+                     ("fuel_units", 1, "fuel")),),
     "make_bed": ((("wood_units", 1, "wood"),),),
     "make_table": ((("wood_units", 1, "wood"),),),
     "make_chair": ((("wood_units", 1, "wood"),),),
@@ -2253,6 +2285,90 @@ def _check_task_smelt_ore(kwargs: dict[str, Any],
         f"is pending")
 
 
+def _check_task_make_weapon(kwargs: dict[str, Any],
+                            before: dict[str, Any],
+                            after: dict[str, Any]) -> Verdict:
+    # The product is the proof — WEAPON units of the named metal.
+    # Live 2026-12-04 (scratch fort, job #266 dumped — see
+    # docs/ADVANCED_MECHANICS.md §9): 1 gold bar + 1 charcoal ->
+    # 1 gold short sword (subtype 3, quality 1). One bar yields
+    # ONE weapon, so completion is WEAPON|INORGANIC:<product>
+    # units up by count. Still in flight is a queued MakeWeapon
+    # carrying two job_items (the manager-created job carries
+    # [BAR metal] + [BAR fuel]) or a pending MakeWeapon manager
+    # order (its amount_left has not run out yet). A queued weapon
+    # job with fewer than 2 job_items still fails: the working
+    # shape carries a bar and a fuel bar, and a bare MakeWeapon
+    # order is refused by manager_order_create. ``product`` is
+    # REQUIRED in kwargs (a ValueError when missing, per the
+    # module's malformed-input rule): without the metal named no
+    # weapon row can be read, and this module never guesses a
+    # product from the bar.
+    count = _optional_int(kwargs, "count", 1)
+    product = kwargs.get("product")
+    if not isinstance(product, str) or not product:
+        raise ValueError(
+            "task:make_weapon needs 'product' in kwargs (the "
+            "weapon material, e.g. 'GOLD') — without it no weapon "
+            "row can be read")
+    weapons_before = _weapon_units(before, product)
+    weapons_after = _weapon_units(after, product)
+    if weapons_before is None or weapons_after is None:
+        return _cannot("one of the states has no stocks section")
+    if weapons_after - weapons_before >= count:
+        return _pass(
+            f"weapon forged: {count} weapon(s) produced "
+            f"{weapons_after - weapons_before} {product} weapon(s) "
+            f"(WEAPON {weapons_before} -> {weapons_after})")
+    # Still in flight: a queued MakeWeapon carrying 2 job_items
+    # (a manager-created job carries exactly two and forges) or a
+    # pending MakeWeapon manager order (its amount_left has not
+    # run out yet). The order check comes before the bare-job
+    # fail: a pending order is real work in progress even if a
+    # separate bare direct job is also queued. When kwargs names
+    # order_id (the daemon's task:make_weapon path), only that
+    # order counts — a stale pending order from an earlier
+    # timed-out task must not pass this one (see
+    # _pending_manager_order_amount).
+    if _task_job_present(after, 97, None):
+        items = _task_job_item_count(after, 97, None)
+        if items is not None and items >= 2:
+            return _pass(
+                f"weapon job queued carrying {items} item(s) "
+                f"({product} weapons {weapons_before} -> "
+                f"{weapons_after}, no weapon landed yet — the job "
+                f"is still running)")
+    pending = _pending_manager_order_amount(
+        after, "MakeWeapon", kwargs.get("order_id"))
+    if pending is not None and pending > 0:
+        scoped = (f"manager order #{kwargs['order_id']} "
+                  if kwargs.get("order_id") is not None
+                  else "manager order ")
+        return _pass(
+            f"{scoped}for MakeWeapon pending "
+            f"({pending} weapon(s) left; {product} weapons "
+            f"{weapons_before} -> {weapons_after}, no weapon "
+            f"landed yet — the order is still being worked)")
+    if _task_job_present(after, 97, None):
+        items = _task_job_item_count(after, 97, None)
+        if items is None:
+            return _cannot(
+                "the queued weapon job carries no job-item count "
+                "in this state — a bare weapon job (0 items) "
+                "produces nothing and cannot be told from a real "
+                "one")
+        return _fail(
+            f"weapon job queued with fewer than 2 job_items "
+            f"({items}): the working MakeWeapon job carries a "
+            f"metal bar and a fuel bar, so this is not a weapon "
+            f"in progress")
+    return _fail(
+        f"expected {count} {product} weapon(s) after forging, "
+        f"but WEAPON went {weapons_before} -> {weapons_after} "
+        f"and no weapon job is queued and no MakeWeapon manager "
+        f"order is pending")
+
+
 def _check_ensure_manager_office(kwargs: dict[str, Any],
                                  before: dict[str, Any],
                                  after: dict[str, Any]) -> Verdict:
@@ -2787,6 +2903,7 @@ _CHECKS: dict[str, Any] = {
     "task:brew": _check_task_brew,
     "task:cook": _check_task_cook,
     "task:smelt_ore": _check_task_smelt_ore,
+    "task:make_weapon": _check_task_make_weapon,
     "task:make_bed": _check_task_make_bed,
     "task:make_barrel": _check_task_make_barrel,
     "task:make_slab": _check_task_make_slab,

@@ -171,6 +171,12 @@ NOTES: dict[str, dict[str, Any]] = {
                         "ore_token.",
             "mat_index": "SmeltOre only: the ore's 0-based "
                          "raws.inorganics index. Prefer ore_token.",
+            "item_type": "MakeWeapon only: a df.item_type NAME, "
+                         "e.g. WEAPON.",
+            "item_subtype": "MakeWeapon only: the weapon's 0-based "
+                         "index in raws.itemdefs.weapons (short "
+                         "sword is 3; resolve live). "
+                         "A MakeWeapon order MUST name its weapon.",
         },
         "constraints": [
             "Manager orders NEVER work without a manager noble "
@@ -892,6 +898,14 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
                   "an office (orders sit unvalidated without one "
                   "on 20+ dwarf forts); 1 ore boulder + 1 fuel "
                   "per smelt"),
+    },
+    "make_weapon": {
+        "about": ("Forge a weapon: create a NAMED MakeWeapon "
+                  "manager order (item_subtype 3 = short sword; "
+                  "metal named); wait for it (1 bar + 1 fuel)."),
+        "needs": ("a forge (anvil consumed); a manager WITH an "
+                  "office; 1 bar + 1 fuel; a forge labor "
+                  "(FORGE_WEAPON) on some dwarf"),
     },
     "make_bed": {
         "about": ("Make a bed at a Carpenter's workshop."),

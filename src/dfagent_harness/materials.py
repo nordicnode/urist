@@ -199,6 +199,25 @@ _ORE_BOULDER_1 = {
               "smelt",
 }
 
+#: 1 metal bar — one weapon at the forge. The bar is
+#: metal-specific (GOLD, IRON, ...), so no single stocks headline
+#: can count it: "metal_bars" is NOT a stocks-section key, and
+#: stock_count returns None for it, so the generic check skips
+#: this row as unknown (the _ORE_BOULDER_1 precedent) and checks
+#: the fuel exactly. The per-metal bar check lives in the
+#: make_weapon task (daemon._bar_units), not here — and the
+#: direct queue_job path is unproven anyway, so this row
+#: documents the need for the drift test and the catalog, never
+#: gates a real queue.
+_BAR_METAL_1 = {
+    "stock": "metal_bars",
+    "per_job": 1,
+    "label": "1 metal bar",
+    "gather": "smelt ore (a BAR row for the named metal in "
+              "stocks) — the forge names its metal, never a bare "
+              "forge",
+}
+
 #: 1 fuel bar (charcoal or coke) — one smelt at the smelter.
 _FUEL_1 = {
     "stock": "fuel_units",
@@ -225,6 +244,10 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     # + 1 charcoal -> 4 gold bars. One boulder + one fuel per
     # smelt; the ore row is token-specific (see _ORE_BOULDER_1).
     "smelt_ore": [_ORE_BOULDER_1, _FUEL_1],
+    # MakeWeapon (live 2026-12-04, job #266): 1 gold bar + 1
+    # charcoal -> 1 gold short sword. One bar + one fuel per
+    # weapon; the bar row is metal-specific (see _BAR_METAL_1).
+    "make_weapon": [_BAR_METAL_1, _FUEL_1],
     "make_bed": [_WOOD_1],
     "make_table": [_WOOD_1],
     "make_chair": [_WOOD_1],

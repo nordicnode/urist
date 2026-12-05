@@ -23,9 +23,22 @@ base, RPC 5006) and in the raws
   missing construction labor, not drink/food: the job sat
   unclaimed 15+ min with MASON only and was claimed 20 s after
   FORGE_WEAPON was enabled — the forge needs a forge labor.
-  make_weapon is still unproven: the ore-mining leg is blocked
-  (Dig job 309 posted but never claimed — the only pick-holding
-  miner never claims it), so no bar and no forged item yet.
+  make_weapon is PROVEN on the same fresh scratch fort
+  (full-industry-chain track, live 2026-12-04): a NAMED
+  MakeWeapon manager order (mat_type 0, mat_index 1 GOLD,
+  item_type WEAPON, item_subtype 3 short sword) forged 1 gold
+  bar + 1 charcoal into 1 gold short sword (id 1703, quality 1)
+  in ~25 s, job #266 dumped — docs/ADVANCED_MECHANICS.md §9.
+  The direct queue_job path stays UNPROVEN (never attempted).
+  A BARE order (item_subtype -1) is refused: two bare orders
+  were each followed by an identical DF SIGABRT (rb_bug +
+  viewscreen_overlay) ~60 s after unpausing with the order
+  pending; an idle control survived 211 s — correlation,
+  causation unproven. The miner-claim failure does NOT
+  reproduce on this fort: the pick-holding miner claims
+  promptly (a 30 s claim watch is just short when he is
+  drinking), and a down-stair does NOT auto-carve the up-stair
+  below it.
 * ``make_charcoal`` (186) and ``make_ash`` (187) complete in the
   wood furnace (jobs 145/146, ~37s, wood 122 -> 120, bars 0 -> 2).
   Fuel tokens read live: charcoal ``COAL:CHARCOAL``, ash ``ASH``.

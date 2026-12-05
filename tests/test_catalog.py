@@ -114,6 +114,24 @@ class TestCatalogOffline(unittest.TestCase):
                       text)
         self.assertIn("1 raw food stack per meal", text)
 
+    def test_manager_order_names_weapon_requirement(self):
+        # 2026-12-04 (full-industry-chain): a MakeWeapon order
+        # must name its weapon — the catalog must carry the
+        # item_type / item_subtype params and the refusal, so the
+        # model never creates a bare MakeWeapon order.
+        desc = catalog.describe("manager_order_create")
+        self.assertIn("WEAPON",
+                      desc["params"]["item_type"]["about"])
+        self.assertIn("short sword is 3",
+                      desc["params"]["item_subtype"]["about"])
+        # The refusal lives in the item_subtype param doc (the
+        # constraint line was dropped 2026-12-04: it pushed the
+        # live catalog over its 37500 cap and its teaching —
+        # 1 bar + 1 fuel, forge labor — already sits in the
+        # make_weapon task note).
+        self.assertIn("MakeWeapon order MUST name its weapon",
+                      desc["params"]["item_subtype"]["about"])
+
     def test_queue_job_notes_cook_is_not_a_queue_job(self):
         # 2026-12-04 (cook-manager-orders): the queue_job entry
         # itself must steer the model away from a direct cook.

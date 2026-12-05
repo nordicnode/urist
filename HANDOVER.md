@@ -23,7 +23,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-05 ~10:13 UTC)
+## Current state (2026-12-05 ~10:20 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -90,6 +90,7 @@ Dec 3–5 in detail.
 
 | Commit | What it does | Live-proof status |
 |--------|--------------|-------------------|
+| `14ad01b` (track `03f68f5`) | HELD-brews count: `_brew_affordable` and `_brew_short_on_plants` now count HELD brews (queued + in flight, both reactions) via a shared `_held_brews` helper reading `jobs` + `citizen_list` off the summary — the same `materials.queued_count` / `in_flight_count` the fail-fast and `brews_held` use; missing section reads as 0 held (fail-open) | Deterministic decide() replay on the live shape (6 stacks, 6 brews in flight, 0 queued): old code said affordable 6; new code says affordable 0 / short-on-plants true, and the drink rule gathers instead of queueing a doomed brew. 10 new tests. Deployed; live proof owed: next live brew-short situation where the planner counts in-flight brews (model gathering instead of queueing a doomed brew) |
 | `758ebf1` (track `cb8012e`) | Audit #13: Stocks head prints one entry — "food N total (edible raw M)" — instead of a bare "food N" beside a separate "edible raw M"; old collect without the key reads "food N total". Token pin re-measured 1098 → 1100 (+2, deliberate wording) | Scratch-proved on a real fort, same tick 390621 before/after via /v1/snapshot: BASE "food 281 … edible raw 266" as two entries; NEW "food 281 total (edible raw 266)" as one. **Live-proved on S2** — live snapshot Stocks line reads "food 290 total (edible raw 93)" at tick 273110, ~10:12 UTC |
 | `9d96e97` (track `3f0f8f1`) | Audit #11: ghost attention item names the slab prerequisite chain when no mason's workshop exists — no workshop + stone 0 → "dig stone first, then build a mason's workshop"; no workshop + stone in stock → "build one first (stone in stock)"; ghost briefing carries the 1-stone caveat; unknown workshop/stone falls back to the old text, never a guessed stock | Scratch-proved on a real S1 collected state (11 ghost items, stone 0, no workshop: before, all "engrave and place at the mason's workshop"; after, all name the dig-first chain; zero mason-workshop build retries). Deployed; live proof owed: next live ghost item on S2 naming the dig-first chain (and the model actually digging) |
 | `c86b6b5` | Brewable-stock-truth: stacks-led Stocks head, live field count, gather-first brew tail, in-flight brews held | Deployed ~06:25 UTC; fresh decisions 1528/1529 ok=1 on new code — 1528 cites "only 2 more brews are possible" (the new fort-wide language landing). Full S2 proof (model gathering before brewing on the corrected picture) still owed opportunistically |
@@ -215,7 +216,7 @@ the reason logged).
 | Year-tier | Unbriefed — scope carefully, long serial run (finish-line item). Note: `r2-6-year-tier` (2446534) merged year tier as pure logic; what is owed is proving it live |
 | Appoint incidentals | Unbriefed. remote-server.json allow_remote note; ui._screenshot xwd no-op on his machine; stale FREEINFERENCE_DEFAULT_MODEL comment in m1_driver.py ~75 |
 | Planner brewable-units reasons + Kitchen name lists | Unbriefed candidates (brewable handoff follow-ups). The live "8 brewable plants" citation is suspect, unproven |
-| HELD-brews count (from brew-shortage handoff) | **RUNNING** — `held-brews-count` (agent d096fac3), brief `held-brews-count-brief.md`. After brewable-stock-truth merged, `_brew_affordable` / `_brew_short_on_plants` should count HELD (queued + in-flight) brews — their fail-fast now counts in-flight, the planner does not yet |
+| HELD-brews count (from brew-shortage handoff) | **DONE** — merged as `14ad01b` (see Implemented) |
 | Stuck-craft job_13392 silencing rule 1f | Candidate, unbriefed |
 | Deaths-fort-attribution | `deaths-fort-attribution-brief.md`. ~30 unit_death rows for units 10763–10781 with no history; those units do not exist in the game's unit list (verified via Lua) — world-history death noise surfaced as fort deaths |
 | Ghost slab chain, workshop-present + stone 0 (from audit #11 finding 1) | Unbriefed candidate. Workshop present + stone 0 keeps the old engrave-and-place form — the make-slab step is also blocked at stone 0, so the same hole exists one step further down the chain |

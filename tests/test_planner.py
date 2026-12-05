@@ -3038,6 +3038,103 @@ class PlannerLoopDetectorTests(unittest.TestCase):
             self.assertEqual(mock_act.call_count, 0)
             journal.close()
 
+    def test_unbroken_repeat_escalates_to_backoff(self):
+        # Audit finding #5: 6 identical brews in a row, no other
+        # action in between — the episode never closes, so the old
+        # code stayed severity 1 forever and never blocked the
+        # goal. Now the 4th verdict (streak 6) is severity 2 and
+        # puts drink:brew in backoff; the next tick's brews are
+        # refused as backoff, not executed.
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=60.0, max_actions_per_tick=1)
+            brew = self._brew()
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[brew]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()):
+                for _ in range(6):
+                    planner.tick(state, manager=True, sites=_sites())
+            events = self._loop_events(journal)
+            self.assertEqual(len(events), 2)
+            self.assertIn("severity=1", events[1]["detail"])
+            self.assertIn("severity=2", events[0]["detail"])
+            self.assertIn("count=6", events[0]["detail"])
+            self.assertIn("without a break", events[0]["detail"])
+            self.assertIn("drink:brew", planner._last_failure)
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[brew, brew]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()) as mock_act:
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(
+                [r["status"] for r in records
+                 if r["goal_key"] == "drink:brew"],
+                ["backoff", "backoff"])
+            self.assertEqual(mock_act.call_count, 0)
+            journal.close()
+
+    def test_short_streak_stays_severity_one_unblocked(self):
+        # The legitimate side: 3 identical brews is a retry chain
+        # being worked through — severity 1, and the goal is NOT
+        # put in backoff: the next tick's brew still executes.
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=60.0, max_actions_per_tick=1)
+            brew = self._brew()
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[brew]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()) as mock_act:
+                for _ in range(3):
+                    planner.tick(state, manager=True, sites=_sites())
+                events = self._loop_events(journal)
+                self.assertEqual(len(events), 1)
+                self.assertIn("severity=1", events[0]["detail"])
+                self.assertNotIn("drink:brew",
+                                 planner._last_failure)
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(
+                [r["status"] for r in records
+                 if r["goal_key"] == "drink:brew"],
+                ["executed"])
+            self.assertEqual(mock_act.call_count, 4)
+            journal.close()
+
+    def test_recurrence_after_within_episode_block_logs_again(self):
+        # The _loop_logged dedup is "once per episode": after a
+        # within-episode block (severity 2 at streak 6) the next
+        # episode's own severity-2 verdict must log and block
+        # again, not be suppressed by the earlier block's level.
+        # backoff_s=0.0 so the loop can re-form in the test (live
+        # the 180s backoff gates the re-fire rate).
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            brew = self._brew()
+            gather = self._gather()
+            streams = [[brew]] * 6 + [[gather]] + [[brew]] * 3
+            with mock.patch("dfagent_harness.planner.decide",
+                            side_effect=streams), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()):
+                for _ in range(10):
+                    planner.tick(state, manager=True, sites=_sites())
+            events = self._loop_events(journal)
+            self.assertEqual(len(events), 3)
+            self.assertIn("severity=1", events[2]["detail"])
+            self.assertIn("severity=2", events[1]["detail"])
+            self.assertIn("severity=2", events[0]["detail"])
+            journal.close()
+
     def test_clean_run_no_false_positive(self):
         # Ordinary production with gaps and varied actions: no
         # 3-consecutive repeat, no cycle, no recurring failure.

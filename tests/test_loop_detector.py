@@ -568,5 +568,92 @@ class TestVerdictShape(unittest.TestCase):
         self.assertEqual(recent[0]["action"], "queue_job")
 
 
+class TestWithinEpisodeEscalation(unittest.TestCase):
+    """Audit finding #5: a loop that never breaks must escalate on
+    its own — severity cannot stay 1 forever just because no
+    different key intervened to close the episode.
+
+    Live S2 (executed/failed stream): nobles:manager repeated 24
+    ticks, kitchen set_kitchen_exclusion 69 executions, drink:brew
+    14 — every verdict severity 1. The gaps between those attempts
+    were backoff refusals and log rows, neither fed to the detector,
+    so the episode never closed. Legitimate streaks top out at 3
+    (scratch gather re-marking 3x; every live drink:brew repeat
+    event is count=3), so severity 2 lands at the 4th verdict:
+    repeat streak 6, recurring window-count 6.
+    """
+
+    def _severities(self, attempts):
+        """Feed attempts; return [(count, severity, kind,
+        suggestion)] for each verdict, in order."""
+        det = LoopDetector()
+        out = []
+        for i, a in enumerate(attempts):
+            v = det.observe(a["action"], a["kwargs"], a["reason"],
+                            ok=a.get("ok"), tick=a.get("tick", 100 + i),
+                            goal_key=a.get("goal_key", ""))
+            if v is not None:
+                out.append((v["count"], v["severity"], v["kind"],
+                            v["suggestion"]))
+        return out
+
+    def test_repeat_streak_escalates_within_episode(self):
+        # 9 identical brews in a row: verdicts at streaks 3..9.
+        seq = self._severities([_brew()] * 9)
+        self.assertEqual([c for c, _, _, _ in seq],
+                         [3, 4, 5, 6, 7, 8, 9])
+        self.assertEqual([s for _, s, _, _ in seq],
+                         [1, 1, 1, 2, 2, 2, 3])
+        self.assertTrue(all(k == "repeat" for _, _, k, _ in seq))
+        # The escalation is persistence, not recurrence: the
+        # suggestion must not claim the loop recurred.
+        self.assertIn("without a break", seq[3][3])
+        self.assertNotIn("recurred", seq[3][3])
+
+    def test_short_legitimate_streak_stays_severity_one(self):
+        # 2-3 ticks of the same brew is a retry / a chain being
+        # worked through, not a stuck loop: severity 1, and 2 in
+        # a row is not a verdict at all.
+        self.assertEqual(self._severities([_brew()] * 2), [])
+        seq = self._severities([_brew()] * 3)
+        self.assertEqual(len(seq), 1)
+        self.assertEqual(seq[0][1], 1)
+
+    def test_recurring_failures_escalate_without_a_break(self):
+        # The live brew shape: failures with gaps the detector
+        # never sees (backoff refusals are not fed), so the fed
+        # stream is fail, gather, fail, build, fail, fail, fail.
+        # The first verdict is recurring count 3 severity 1; the
+        # streak then keeps failing and severity must still rise.
+        fail = _brew("no brewer available")
+        fail["ok"] = False
+        gather = {"action": "designate_gather",
+                  "kwargs": {"box": [70, 87, 42, 92, 98, 42]},
+                  "reason": "drink 0, gather plants",
+                  "goal_key": "drink:gather", "ok": True}
+        build = {"action": "build_workshop",
+                 "kwargs": {"kind": "Still", "x": 90, "y": 90, "z": 42},
+                 "reason": "no still", "goal_key": "drink:still",
+                 "ok": True}
+        seq = self._severities([fail, gather, fail, build, fail,
+                                fail, fail, fail])
+        self.assertEqual([(c, s) for c, s, _, _ in seq],
+                         [(3, 1), (4, 1), (3, 1), (4, 2)])
+        self.assertEqual([k for _, _, k, _ in seq],
+                         ["recurring", "recurring",
+                          "repeat", "repeat"])
+        self.assertIn("without a break", seq[3][3])
+
+    def test_reset_clears_the_episode_count(self):
+        # A reset is a fresh run: a loop that already escalated
+        # does not carry its within-episode count into the new run.
+        det = LoopDetector()
+        _feed(det, [_brew()] * 6)
+        det.reset()
+        out = _feed(det, [_brew()] * 3)
+        self.assertIsNotNone(out)
+        self.assertEqual(out["severity"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

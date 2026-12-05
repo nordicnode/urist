@@ -139,7 +139,9 @@ coordinator merges; scratch verification only, never the live fort.
 |---|---|---|
 | scenario-s4-verify (9ab0136a) | `track/scenario-s4-verify` / `/home/mikey/urist-worktrees/scenario-s4-verify` | S4 verification. Gen1 done (30 matches at true 250y, seed 410031, region 9); gen2 launched 05:46:59 UTC with `--compare`, DF 829426. Owes full-history verification + handoff |
 | scenario-s6-verify (1e42bcc4) | — | **DONE, merged with this change.** S6 verified (seed 610279, 37 matches, gen1 + gen2 agree on every compared field). Kept in this table until the next merge refreshes it; see Implemented |
-| farming-follow-through (49568362) | `track/farming-follow-through` / VM `~/workspace/df-agent-harness-worktrees/farming-follow-through` | VERIFY-PARTIAL. Plan → suggestion → farm task → PlantSeeds PROVEN; "crop growing in the ground" NOT proven (seeds delivered, never consumed, no plant object). Next: working-reference comparison vs the region5 fort, fix at root + re-prove, or a precise finding with the guard owed |
+| farming-follow-through (49568362) | — | **DONE, VERIFY-FAILED (not partial).** 42 controlled PlantSeeds jobs across 2 forts, 2 seasons, 3 crops, 6 plots — zero plants ever grew. Season, freshness, and slot-0 all ruled out as gates. The farm feature does not work end to end; the a0f966c/dcb33a6 "verified live" claims rest on jobs-completed, not plants — do not re-cite them. Second failure mode found: F2 stuck job (seed off the job tile stalls the job forever; teleporting it on-tile completed it in ~15 s). Follow-ups: farm-plant-guard (running, see below) + farm-root-cause-hunt (queued) |
+| audit-history-outcome-cap (1d93bbf4) | `track/audit-history-outcome-cap` / `/home/mikey/urist-worktrees/audit-history-outcome-cap` | Audit #3: History outcome 300-char cap cuts the verified-alternative tail (decision 771's 555-char result; "Verified alternative site: (99,105,65)" starts at char 463). Fix: alternative FIRST or its own History line. Spawned as the farming backfill |
+| farm-plant-guard (df5829e0) | `track/farm-plant-guard` / VM `~/workspace/df-agent-harness-worktrees/farm-plant-guard` | Guard: farm task must verify a plant OBJECT exists on a plot tile before reporting success — coordinator call made, land as "fails honestly". Plus the F2 stuck-job hang fix (finish-wait must not hang forever). Root-cause hunt is a separate queued item |
 | ladder-futile-proposals (643df904) | `track/ladder-futile-proposals` / `/home/mikey/urist-worktrees/ladder-futile-proposals` | Counting fix: only actions that actually changed state reset the ignored-need count (a failed brew must not reset it) |
 | display-default (0e442f4c) | `track/display-default` / `/home/mikey/urist-worktrees/display-default` | Safety: scratch UI actions must never default to the live display :99; daemon resolves its display from its own config, fails loud if unconfigured. Slot guard: code first, DF only when a slot frees |
 | brew-shortage-gather-injection (a98359cb) | `track/brew-shortage-gather-injection` / `/home/mikey/urist-worktrees/brew-shortage-gather-injection` | Injection fix: when a brew is short on plants, the ladder injects a gather for the actual blocker, not another doomed brew. Slot guard |
@@ -159,7 +161,7 @@ the reason logged).
 
 | # | Item | Brief / status |
 |---|------|----------------|
-| #3 | History outcome 300-char cap cuts the verified-alternative tail | Unbriefed |
+| #3 | History outcome 300-char cap cuts the verified-alternative tail | **RUNNING** — `audit-history-outcome-cap` (agent 1d93bbf4), brief `audit-history-outcome-cap-brief.md` |
 | #8 | Snapshot never names a gather box except in the LOOP line | Unbriefed |
 | #2-general | diagnose.py brew/cook branches unreachable — route `queue_job` failures by `kwargs["job"]` | Unbriefed — **scope check first:** brewable-stock-truth (`c86b6b5`) already implemented reason-based routing for brew/cook failures; re-check the remaining scope against that merge before briefing; may be reduced or closed |
 | #4 | Loop detector keys on free-text rationale | Unbriefed |
@@ -175,6 +177,7 @@ the reason logged).
 
 | Item | Brief / status |
 |------|----------------|
+| Farm-root-cause-hunt (investigation) | Unbriefed — queue after farm-plant-guard. Why no plant is created downstream of a completed PlantSeeds job. Route decision needed: UI crop-set struct diff needs the keystroke-rule decision (AGENTS.md bars UI keystrokes for game actions — Mikey's call), or REA on PlantSeeds plant-creation |
 | Diary-brew-completion-feed (investigation) | Unbriefed. Verify whether brew completions reach the day-events feed the diary validator checks — diary_error 5532/5533 reject a true drink rise (93→103) because "no brewing was recorded today" |
 | Clothing-weave-reachability | `clothing-weave-reachability-brief.md`. Get cavern thread into the fort (collect webs / thread stockpile the loom can reach) AND make "Chain: chain clear" reachability-aware. From the clothing-chain proof: 2,237 thread items, all at z=27–43, zero at fort level; WeaveCloth 0/4 completed |
 | Dig-ok1 stone | Unbriefed. dig_to_completion ok=1 but stone still 0; the model dug a down-stair at (92,96,64) for the slab chain |
@@ -226,7 +229,10 @@ live machine; out of scope). Both declined by Mikey.
   failure.
 - Breaking-dwarf response on S2 (scratch CLOSED).
 - Farm: model following the suggestion + farm task planting it
-  (planner half PROVEN, decision 943 FINGER_MILLET).
+  (planner half PROVEN, decision 943 FINGER_MILLET). **BLOCKED —
+  planting proven NOT to work:** farming follow-through
+  VERIFY-FAILED (42 jobs, 0 plants). Farm live proof is owed only
+  after farm-plant-guard lands and the root cause is found.
 - Next real S2 crime (justice live proof).
 - Next real S2 flood's drain (flood pocket isolation proved via
   flood_watch 4269).
@@ -252,7 +258,15 @@ live machine; out of scope). Both declined by Mikey.
   reproduced** by sane starvation — open question.
 - **Food 49 falling (66 → 49); drink 160 rising (112 → 160).**
   The 33 → 67 gather bump did not hold; watch the next trend
-  sample.
+  sample. (Latest: decision 1535 says food 31 units, 11.3 days
+  left — still falling; the model is acting on it with PrepareMeal
+  x5.)
+- **Farm feature broken end to end (VERIFY-FAILED 2026-12-05):**
+  42 controlled PlantSeeds jobs, 0 plants ever grown; season,
+  freshness, and slot-0 all ruled out. The planner's farm rule
+  fires on a feature that grows no food. Guard track running
+  (farm-plant-guard: task fails honestly when no plant object
+  appears); root-cause hunt queued behind it.
 - **"Pause flag did not stick" flake** on the designate_gather
   path, Space fallback disabled (decision 1518, one occurrence).
   Queue if it recurs.

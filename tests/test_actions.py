@@ -1135,6 +1135,59 @@ class TestDig(unittest.TestCase):
         self.assertEqual(r2.detail["skipped_unallocated"], 1)
         self.assertEqual(self.game.dig, {})
 
+    def test_gated_dig_refusal_blocks_designation(self):
+        # GLM Tier 1: with enforce_gates the chokepoint check runs
+        # before anything is designated, and a refused site fails
+        # as a precondition with nothing written.
+        box = (90, 90, 41, 92, 92, 41)
+        with mock.patch(
+                "dfagent_harness.digging.check_dig_box",
+                return_value={"ok": False,
+                              "reason": "this would open a new "
+                              "entrance to the surface"}) as chk:
+            r = actions.act(self.client, "designate_dig", box=box,
+                            mode="dig", surface_z=55,
+                            entrance=(95, 96),
+                            allow_new_entrance=False,
+                            allow_cavern=False, enforce_gates=True)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("dig site refused", r.reason)
+        self.assertIn("new entrance", r.reason)
+        self.assertEqual(self.game.dig, {})
+        chk.assert_called_once()
+        _kwargs = chk.call_args[1]
+        self.assertEqual(_kwargs["surface_z"], 55)
+        self.assertEqual(_kwargs["entrance"], (95, 96))
+        self.assertFalse(_kwargs["allow_new_entrance"])
+        self.assertFalse(_kwargs["allow_cavern"])
+
+    def test_ungated_dig_does_not_call_gate(self):
+        # Internal callers that already gated (dig_to_completion)
+        # leave enforce_gates off: no second check, designation
+        # proceeds exactly as before.
+        box = (90, 90, 41, 92, 92, 41)
+        with mock.patch(
+                "dfagent_harness.digging.check_dig_box") as chk:
+            r = actions.act(self.client, "designate_dig", box=box,
+                            mode="dig")
+        chk.assert_not_called()
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["dig_total"], 9)
+
+    def test_gated_dig_clear_never_gates(self):
+        # Clearing designations opens nothing: even with
+        # enforce_gates the check never runs for mode clear.
+        box = (90, 90, 41, 92, 92, 41)
+        actions.act(self.client, "designate_dig", box=box, mode="dig")
+        with mock.patch(
+                "dfagent_harness.digging.check_dig_box") as chk:
+            r = actions.act(self.client, "designate_dig", box=box,
+                            mode="clear", enforce_gates=True)
+        chk.assert_not_called()
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(self.game.dig, {})
+
     def test_name_dig_act_error_malformed_bad_tiles(self):
         # Malformed-input table for the Lua-JSON consumer: bad
         # bad_tiles never crashes the naming, and the raw error

@@ -52,6 +52,155 @@ SCREENING_DIR = HARNESS / "scenarios" / "screening"
 
 #: Short-history preset: same 65x65 world, 250 years of history.
 PRESET_250Y = "SMALL REGION 250Y"
+#: The SMALL REGION 250Y preset block, appended to a gen copy's
+#: ``data/init/world_gen.txt`` when it is missing (see
+#: ``ensure_preset_250y``). Grounded in the stock SMALL REGION block
+#: (``third_party/df_47_05/data/init/world_gen.txt:487``): an exact
+#: copy with TITLE retitled and END_YEAR 1050 -> 250, nothing else
+#: changed. LF endings: DF reads them fine (proved live by the S5
+#: track's worktree-local fix, 2026-12-05), and the existing file
+#: bytes are preserved untouched -- only this block is appended.
+PRESET_250Y_BLOCK = """[WORLD_GEN]
+	[TITLE:SMALL REGION 250Y]
+	[DIM:65:65]
+	[EMBARK_POINTS:1504]
+	[END_YEAR:250]
+	[BEAST_END_YEAR:100:80]
+	[REVEAL_ALL_HISTORY:1]
+	[CULL_HISTORICAL_FIGURES:0]
+	[ELEVATION:1:400:202:202]
+	[RAINFALL:0:100:101:101]
+	[TEMPERATURE:25:75:101:101]
+	[DRAINAGE:0:100:101:101]
+	[VOLCANISM:0:100:101:101]
+	[SAVAGERY:0:100:101:101]
+	[ELEVATION_FREQUENCY:1:1:1:1:1:1]
+	[RAIN_FREQUENCY:1:1:1:1:1:1]
+	[DRAINAGE_FREQUENCY:1:1:1:1:1:1]
+	[TEMPERATURE_FREQUENCY:1:1:1:1:1:1]
+	[SAVAGERY_FREQUENCY:1:1:1:1:1:1]
+	[VOLCANISM_FREQUENCY:1:1:1:1:1:1]
+	[POLE:NORTH_AND_OR_SOUTH]
+	[MINERAL_SCARCITY:2500]
+	[MEGABEAST_CAP:4]
+	[SEMIMEGABEAST_CAP:9]
+	[TITAN_NUMBER:3]
+	[TITAN_ATTACK_TRIGGER:80:0:100000]
+	[DEMON_NUMBER:22]
+	[NIGHT_TROLL_NUMBER:11]
+	[BOGEYMAN_NUMBER:11]
+	[NIGHTMARE_NUMBER:11]
+	[VAMPIRE_NUMBER:11]
+	[WEREBEAST_NUMBER:11]
+	[WEREBEAST_ATTACK_TRIGGER:50:5000:50000]
+	[SECRET_NUMBER:22]
+	[REGIONAL_INTERACTION_NUMBER:22]
+	[DISTURBANCE_INTERACTION_NUMBER:22]
+	[EVIL_CLOUD_NUMBER:11]
+	[EVIL_RAIN_NUMBER:11]
+	[GENERATE_DIVINE_MATERIALS:1]
+	[ALLOW_DIVINATION:1]
+	[ALLOW_DEMONIC_EXPERIMENTS:1]
+	[ALLOW_NECROMANCER_EXPERIMENTS:1]
+	[ALLOW_NECROMANCER_LIEUTENANTS:1]
+	[ALLOW_NECROMANCER_GHOULS:1]
+	[ALLOW_NECROMANCER_SUMMONS:1]
+	[GOOD_SQ_COUNTS:6:63:127]
+	[EVIL_SQ_COUNTS:6:63:127]
+	[PEAK_NUMBER_MIN:3]
+	[PARTIAL_OCEAN_EDGE_MIN:1]
+	[COMPLETE_OCEAN_EDGE_MIN:0]
+	[VOLCANO_MIN:1]
+	[REGION_COUNTS:SWAMP:66:0:0]
+	[REGION_COUNTS:DESERT:66:0:0]
+	[REGION_COUNTS:FOREST:264:0:0]
+	[REGION_COUNTS:MOUNTAINS:528:0:0]
+	[REGION_COUNTS:OCEAN:528:0:0]
+	[REGION_COUNTS:GLACIER:0:0:0]
+	[REGION_COUNTS:TUNDRA:0:0:0]
+	[REGION_COUNTS:GRASSLAND:528:0:0]
+	[REGION_COUNTS:HILLS:528:0:0]
+	[EROSION_CYCLE_COUNT:250]
+	[RIVER_MINS:25:25]
+	[PERIODICALLY_ERODE_EXTREMES:1]
+	[OROGRAPHIC_PRECIPITATION:1]
+	[SUBREGION_MAX:2750]
+	[CAVERN_LAYER_COUNT:3]
+	[CAVERN_LAYER_OPENNESS_MIN:0]
+	[CAVERN_LAYER_OPENNESS_MAX:100]
+	[CAVERN_LAYER_PASSAGE_DENSITY_MIN:0]
+	[CAVERN_LAYER_PASSAGE_DENSITY_MAX:100]
+	[CAVERN_LAYER_WATER_MIN:0]
+	[CAVERN_LAYER_WATER_MAX:100]
+	[HAVE_BOTTOM_LAYER_1:1]
+	[HAVE_BOTTOM_LAYER_2:1]
+	[LEVELS_ABOVE_GROUND:15]
+	[LEVELS_ABOVE_LAYER_1:5]
+	[LEVELS_ABOVE_LAYER_2:1]
+	[LEVELS_ABOVE_LAYER_3:1]
+	[LEVELS_ABOVE_LAYER_4:1]
+	[LEVELS_ABOVE_LAYER_5:2]
+	[LEVELS_AT_BOTTOM:1]
+	[CAVE_MIN_SIZE:5]
+	[CAVE_MAX_SIZE:25]
+	[MOUNTAIN_CAVE_MIN:6]
+	[NON_MOUNTAIN_CAVE_MIN:12]
+	[ALL_CAVES_VISIBLE:0]
+	[SHOW_EMBARK_TUNNEL:2]
+	[TOTAL_CIV_NUMBER:10]
+	[TOTAL_CIV_POPULATION:15000]
+	[SITE_CAP:264]
+	[PLAYABLE_CIVILIZATION_REQUIRED:1]
+	[ELEVATION_RANGES:528:1056:528]
+	[RAIN_RANGES:264:528:264]
+	[DRAINAGE_RANGES:264:528:264]
+	[SAVAGERY_RANGES:264:528:264]
+	[VOLCANISM_RANGES:264:528:264]
+
+"""
+
+
+def ensure_preset_250y(df_dir: Path) -> bool:
+    """Ensure the SMALL REGION 250Y preset exists in the gen copy's
+    ``world_gen.txt``, appending ``PRESET_250Y_BLOCK`` when it is
+    missing. Returns True when the block was appended, False when
+    it was already present (idempotent -- a second run never
+    duplicates the block). Raises EmbarkError when the file is
+    missing, unreadable, or not a world_gen file at all: a screen
+    run against a preset DF cannot see must fail loud here, not
+    fall back to MEDIUM ISLAND and screen a 1050y world. The
+    existing file bytes are preserved exactly; only the block is
+    appended (with a newline separator when the file does not end
+    with one).
+    """
+    path = Path(df_dir) / "data" / "init" / "world_gen.txt"
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raise embark.EmbarkError(
+            f"ensure_preset_250y: no world_gen.txt in {path}") from None
+    except OSError as exc:
+        raise embark.EmbarkError(
+            f"ensure_preset_250y: cannot read {path}: {exc}") from exc
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise embark.EmbarkError(
+            f"ensure_preset_250y: {path} is not UTF-8: {exc}") from exc
+    if "[WORLD_GEN]" not in text:
+        raise embark.EmbarkError(
+            f"ensure_preset_250y: {path} has no [WORLD_GEN] block "
+            "(not a world_gen.txt?)")
+    if "[TITLE:SMALL REGION 250Y]" in text:
+        return False
+    block = PRESET_250Y_BLOCK.encode("utf-8")
+    if raw and not raw.endswith(b"\n"):
+        block = b"\n" + block
+    path.write_bytes(raw + block)
+    print("screen_seeds: appended SMALL REGION 250Y preset to "
+          f"{path}", flush=True)
+    return True
+
 #: A seed is accepted when fileresult finds at least this many
 #: matches for M2_PROFILE (S1's accepted seed gave 42; the bar is
 #: deliberately low — screening filters out dead seeds, the
@@ -102,6 +251,9 @@ def screen_one(df_dir: Path, region: int, seed: int,
     gs._clear_other_regions(df_dir, region)
     print(f"screen_seeds: region{region} seed={seed} "
           f"preset={PRESET_250Y} ...", flush=True)
+    # The preset must exist before -gen runs: DF silently falls
+    # back to the default set for an undefined preset name.
+    ensure_preset_250y(df_dir)
     gen = embark.generate_world(df_dir, region, seed,
                                 preset=PRESET_250Y, timeout=timeout,
                                 reuse_world=reuse_world)

@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from dfagent_harness import cancel_names  # noqa: E402
 from dfagent_harness import events as ev  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -1456,6 +1457,50 @@ class TestNeighbourValueCoercion(unittest.TestCase):
         self.assertEqual(resolved["data"]["unit_id"], True)
 
 
+class TestJobCancelNames(unittest.TestCase):
+    """_job_cancel_names: the names one job record can cancel
+    under — live display name first, reaction / type code as
+    fallback, never a guess. Malformed records degrade to an
+    empty set, never a raise."""
+
+    def test_name_table(self):
+        cases = [
+            ({"id": 1, "type": "ConstructBuilding"},
+             {"construct building"}),
+            ({"id": 1, "type": "CustomReaction",
+              "reaction": "BREW_DRINK_FROM_PLANT"},
+             {"brew drink from plant"}),
+            ({"id": 1, "type": "CustomReaction",
+              "reaction": "BREW_DRINK_FROM_PLANT",
+              "name": "Brew drink from plant"},
+             {"brew drink from plant"}),
+            ({"id": 1, "type": "CustomReaction"}, set()),
+            ({"id": 1, "type": "CustomReaction",
+              "name": "  Make wooden bed  "},
+             {"make wooden bed"}),
+            ({"id": 1}, set()),
+            ({"id": 1, "type": 123}, set()),
+            ({"id": 1, "type": "  "}, set()),
+            (None, set()),
+            ("not a job", set()),
+            (7, set()),
+        ]
+        for job, expected in cases:
+            with self.subTest(job=job):
+                self.assertEqual(
+                    cancel_names._job_cancel_names(job), expected)
+
+    def test_cancel_names_job_equality_not_substring(self):
+        self.assertFalse(cancel_names._cancel_names_job(
+            "Udil cancels Brew drink from plant growth: x",
+            {"brew drink from plant"}))
+        self.assertTrue(cancel_names._cancel_names_job(
+            "Udil cancels Brew drink from plant: x",
+            {"brew drink from plant"}))
+        self.assertFalse(cancel_names._cancel_names_job(
+            "Udil cancels Drink: x", set()))
+
+
 class TestDiffDetectorJobAccounting(unittest.TestCase):
     """M7: the detector tallies job appearances / disappearances
     at diff time, and a vanishing is a vanishing — never a
@@ -1475,6 +1520,25 @@ class TestDiffDetectorJobAccounting(unittest.TestCase):
         s = copy.deepcopy(self.base)
         s["jobs"]["list"] = jobs
         s["jobs"]["count"] = len(jobs)
+        return s
+
+    def _cancel_state(self, jobs, text, year=306, time=94000,
+                      atype=None, state_year=None, state_tick=None):
+        # The jobs have vanished and one cancellation report
+        # arrived in the same batch. ``state_year`` / ``state_tick``
+        # move the poll itself (year-boundary cases); the cancel
+        # keeps its own (year, time).
+        s = self._jobs_state(jobs)
+        entry = {"text": text, "year": year, "time": time,
+                 "pos": [100, 85, 42]}
+        if atype is not None:
+            entry["announcement_type"] = atype
+        s["reports"]["announcements"] = list(
+            self.base["reports"]["announcements"]) + [entry]
+        if state_year is not None:
+            s["status"]["year"] = state_year
+        if state_tick is not None:
+            s["status"]["year_tick"] = state_tick
         return s
 
     def test_vanishing_window_grounded_live(self):
@@ -1548,8 +1612,8 @@ class TestDiffDetectorJobAccounting(unittest.TestCase):
     def test_corroborated_completion_beats_unrelated_cancel(self):
         # Cancels-reorder: a watcher-corroborated completion
         # counts completed even when an unrelated cancel report
-        # arrives in the same batch. _cancels_in is batch-wide,
-        # so the old cancels-first order mislabelled it
+        # arrives in the same batch. The old batch-wide
+        # cancels-first order mislabelled it
         # cancelled (PrepareMeal windows, 2026-12-04: watcher
         # completions 99/145 vs accounting completed +63/+100,
         # ZERO "Prepare Meal" cancel reports). The unrelated
@@ -1576,6 +1640,164 @@ class TestDiffDetectorJobAccounting(unittest.TestCase):
         self.assertEqual(deltas["ConstructBuilding"],
                          {"queued": 1, "completed": 0,
                           "cancelled": 1, "vanished": 0})
+
+    def test_unrelated_cancel_does_not_cancel_brew(self):
+        # The misattribution this track fixes: the old batch-wide
+        # heuristic counted EVERY uncorroborated vanishing
+        # cancelled whenever ANY cancel arrived in the batch. A
+        # brew vanishing beside an unrelated Drink cancel is a
+        # vanishing — the cancel still fires its own job_cancelled
+        # event (the feed is unchanged), but the accounting must
+        # not relabel the brew.
+        brew = [{"id": 7, "type": "CustomReaction",
+                 "reaction": "BREW_DRINK_FROM_PLANT",
+                 "name": "Brew drink from plant"}]
+        self.det.detect(self._jobs_state(brew))
+        found = self.det.detect(self._cancel_state(
+            [], "Minkot cancels Drink: No drink available"))
+        self.assertEqual(len(by_type(found, "job_cancelled")), 1)
+        vanished = by_type(found, "job_vanished")
+        self.assertEqual(len(vanished), 1)
+        self.assertEqual(vanished[0]["data"]["job_type"],
+                         "CustomReaction")
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["CustomReaction"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 0, "vanished": 1})
+
+    def test_cancel_after_year_boundary_only_names_its_job(self):
+        # Year-boundary wrap: the cancel is year 243, time 400000;
+        # the poll is year 244, year_tick 5000. Time alone would
+        # rank the cancel "after" the poll; the (year, time) pair
+        # puts it before — and either way it attributes only to
+        # the job it names (Construct Building), never to the
+        # brew vanishing in the same batch.
+        brew = [{"id": 7, "type": "CustomReaction",
+                 "reaction": "BREW_DRINK_FROM_PLANT",
+                 "name": "Brew drink from plant"}]
+        self.det.detect(self._jobs_state(brew))
+        found = self.det.detect(self._cancel_state(
+            [], "Udil cancels Construct Building: "
+                "Needs building material",
+            year=243, time=400000, state_year=244, state_tick=5000))
+        self.assertEqual(len(by_type(found, "job_cancelled")), 1)
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["CustomReaction"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 0, "vanished": 1})
+
+    def test_cancel_naming_brew_live_name_counts_cancelled(self):
+        brew = [{"id": 7, "type": "CustomReaction",
+                 "reaction": "BREW_DRINK_FROM_PLANT",
+                 "name": "Brew drink from plant"}]
+        self.det.detect(self._jobs_state(brew))
+        found = self.det.detect(self._cancel_state(
+            [], "Udil cancels Brew drink from plant: "
+                "Needs unrotten DRINK_MAT-producing plants"))
+        self.assertEqual(by_type(found, "job_vanished"), [])
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["CustomReaction"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 1, "vanished": 0})
+
+    def test_cancel_naming_brew_reaction_fallback_counts_cancelled(
+            self):
+        # No live name on the record: the reaction code derives
+        # "brew drink from plant", which the cancel names.
+        brew = [{"id": 7, "type": "CustomReaction",
+                 "reaction": "BREW_DRINK_FROM_PLANT"}]
+        self.det.detect(self._jobs_state(brew))
+        found = self.det.detect(self._cancel_state(
+            [], "Udil cancels Brew drink from plant: "
+                "Needs unrotten DRINK_MAT-producing plants"))
+        self.assertEqual(by_type(found, "job_vanished"), [])
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["CustomReaction"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 1, "vanished": 0})
+
+    def test_growth_brew_cancel_is_not_brew_cancel(self):
+        # Substring is a non-match: "brew drink from plant" is a
+        # substring of "brew drink from plant growth", and a
+        # growth brew's cancellation is not this brew's failure.
+        brew = [{"id": 7, "type": "CustomReaction",
+                 "reaction": "BREW_DRINK_FROM_PLANT",
+                 "name": "Brew drink from plant"}]
+        self.det.detect(self._jobs_state(brew))
+        self.det.detect(self._cancel_state(
+            [], "Udil cancels Brew drink from plant growth: "
+                "Needs unrotten DRINK_MAT-producing plants"))
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["CustomReaction"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 0, "vanished": 1})
+
+    def test_two_vanished_jobs_only_named_one_cancelled(self):
+        live = [{"id": 7, "type": "CustomReaction",
+                 "reaction": "BREW_DRINK_FROM_PLANT",
+                 "name": "Brew drink from plant"},
+                {"id": 8, "type": "ConstructBuilding",
+                 "pos": [100, 85, 42]}]
+        self.det.detect(self._jobs_state(live))
+        found = self.det.detect(self._cancel_state(
+            [], "Udil cancels Construct Building: "
+                "Needs building material"))
+        vanished = by_type(found, "job_vanished")
+        self.assertEqual(
+            [(e["data"]["job_type"], e["data"]["count"])
+             for e in vanished],
+            [("CustomReaction", 1)])
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["CustomReaction"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 0, "vanished": 1})
+        self.assertEqual(deltas["ConstructBuilding"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 1, "vanished": 0})
+
+    def test_malformed_cancel_falls_back_to_substring(self):
+        # A CANCEL_JOB report with no parseable "cancels <Name>:"
+        # segment names no job — the fallback is a substring
+        # match on the whole text, the way the brew-cancel track
+        # did it: a malformed same-job cancel still counts as a
+        # cancellation instead of a silent vanishing, and a
+        # malformed cancel naming no vanishing job counts as
+        # nothing (the other job still vanishes).
+        live = [{"id": 7, "type": "CustomReaction",
+                 "reaction": "BREW_DRINK_FROM_PLANT",
+                 "name": "Brew drink from plant"},
+                {"id": 8, "type": "ConstructBuilding",
+                 "pos": [100, 85, 42]}]
+        self.det.detect(self._jobs_state(live))
+        found = self.det.detect(self._cancel_state(
+            [], "Brew drink from plant - no unrotten plants",
+            atype="CANCEL_JOB"))
+        self.assertEqual(len(by_type(found, "job_cancelled")), 1)
+        vanished = by_type(found, "job_vanished")
+        self.assertEqual(
+            [(e["data"]["job_type"], e["data"]["count"])
+             for e in vanished],
+            [("ConstructBuilding", 1)])
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["CustomReaction"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 1, "vanished": 0})
+        self.assertEqual(deltas["ConstructBuilding"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 0, "vanished": 1})
+
+    def test_malformed_cancel_naming_no_job_counts_vanished(self):
+        brew = [{"id": 7, "type": "CustomReaction",
+                 "reaction": "BREW_DRINK_FROM_PLANT",
+                 "name": "Brew drink from plant"}]
+        self.det.detect(self._jobs_state(brew))
+        self.det.detect(self._cancel_state(
+            [], "Something went wrong at the workshop",
+            atype="CANCEL_JOB"))
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["CustomReaction"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 0, "vanished": 1})
 
     def test_baseline_seeds_once_across_restart(self):
         # A daemon restart mid-window must not double-count the

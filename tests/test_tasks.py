@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dfagent_harness import actions, daemon as daemon_mod  # noqa: E402
+from dfagent_harness import cancel_names  # noqa: E402
 from dfagent_harness import read_safety  # noqa: E402
 from dfagent_harness.postcondition import Verdict  # noqa: E402
 from dfhack_rpc import DFHackClient, DFHackError  # noqa: E402
@@ -1536,14 +1537,16 @@ class TestSingleTaskCancelOffline(unittest.TestCase):
                               243, None))
 
     def test_cancel_job_name_parsing(self):
+        # The helper moved to cancel_names (shared with events);
+        # daemon re-exports only what it uses.
         self.assertEqual(
-            daemon_mod._cancel_job_name(self.BREW_CANCEL),
+            cancel_names._cancel_job_name(self.BREW_CANCEL),
             "brew drink from plant")
         self.assertEqual(
-            daemon_mod._cancel_job_name(self.DRINK_CANCEL), "drink")
+            cancel_names._cancel_job_name(self.DRINK_CANCEL), "drink")
         self.assertIsNone(
-            daemon_mod._cancel_job_name("No cancellation here"))
-        self.assertIsNone(daemon_mod._cancel_job_name("Minkot cancels"))
+            cancel_names._cancel_job_name("No cancellation here"))
+        self.assertIsNone(cancel_names._cancel_job_name("Minkot cancels"))
 
     def test_display_name_from_code(self):
         self.assertEqual(

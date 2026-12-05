@@ -336,6 +336,32 @@ class TestSnapshotRendering(unittest.TestCase):
         text, _short = _stocks(st, None, 0)
         self.assertNotIn("edible raw", text)
 
+    def test_assembler_head_line_glosses_food_total(self):
+        # Audit #13: the food number is the total and edible raw
+        # is its eat-now subset — one entry states the
+        # relationship, and the number appears exactly once.
+        st = {"stocks": {"drink_units": 9, "food_units": 346,
+                         "food_stacks": 187, "edible_raw_units": 329,
+                         "edible_raw_stacks": 177, "wood_units": 211,
+                         "stone_units": 500, "by_material": []}}
+        text, short = _stocks(st, None, 0)
+        head = text.split("\n")[0]
+        self.assertIn("food 346 total (edible raw 329)", head)
+        self.assertIn("food 346 total (edible raw 329)", short)
+        self.assertEqual(head.count("edible raw"), 1)
+        self.assertNotIn("food 346,", head)
+
+    def test_assembler_head_line_food_total_without_key(self):
+        # Old collect, no edible_raw key: the bare food number
+        # is still labelled the total, never a bare "food N".
+        st = {"stocks": {"drink_units": 9, "food_units": 25,
+                         "wood_units": 211, "stone_units": 500,
+                         "by_material": []}}
+        text, short = _stocks(st, None, 0)
+        head = text.split("\n")[0]
+        self.assertIn("food 25 total", head)
+        self.assertIn("food 25 total", short)
+
     def test_observe_line_carries_edible_raw(self):
         state = load_state()
         state["stocks"]["food_units"] = 346

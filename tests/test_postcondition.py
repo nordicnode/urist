@@ -12,11 +12,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from dfagent_harness.actions import JOB_SPECS  # noqa: E402
 from dfagent_harness.postcondition import (  # noqa: E402
     FAIL,
     PASS,
     UNVERIFIABLE,
     Verdict,
+    _JOB_SPECS,
     job_spec_name,
     verify,
 )
@@ -2392,6 +2394,64 @@ class TestCoverage(unittest.TestCase):
         out = verify("task:brew", {}, _state(), _state())
         self.assertEqual(out.to_dict()["outcome"], out.outcome)
         self.assertIn("reason", out.to_dict())
+
+
+
+class TestJobSpecsDrift(unittest.TestCase):
+    """GLM Tier 2: postcondition._JOB_SPECS is a copy of
+    actions.JOB_SPECS rows (job_type + reaction_name) — the copy
+    drifted before (make_slab/engrave_slab missing, so the
+    verifier queued BringCrutch jobs instead of slabs; the
+    fixture said 209/210 against live 212/213). This pins the
+    copy against the source so any drift fails loudly."""
+
+    # JOB_SPECS names with deliberately NO _JOB_SPECS row: all
+    # plain jobs (reaction None, distinct numeric job_type).
+    # Their manager-order naming falls through to the raw
+    # job_type string (_expected_order_type) and job_spec_name
+    # returns None for them — the assembler cannot name their
+    # queued jobs. smelt_ore / make_weapon are additionally
+    # manager-order routed (direct queue_job disproved for
+    # SmeltOre, unproven for MakeWeapon — see the JOB_SPECS
+    # comments). A new JOB_SPECS entry MUST land here with its
+    # reason, or gain a _JOB_SPECS row — never silently join
+    # the gap.
+    EXPECTED_GAP = frozenset({
+        "construct_mechanisms", "construct_millstone",
+        "construct_quern", "make_ash", "make_charcoal",
+        "make_gloves", "make_helm", "make_shirt", "make_shoes",
+        "make_trousers", "make_weapon", "pull_lever",
+        "smelt_ore", "weave_cloth",
+    })
+
+    def test_job_specs_match_actions_job_specs(self):
+        for name, (job_type, reaction) in _JOB_SPECS.items():
+            self.assertIn(name, JOB_SPECS,
+                          f"_JOB_SPECS row {name!r} has no "
+                          "actions.JOB_SPECS entry")
+            spec = JOB_SPECS[name]
+            self.assertEqual(
+                (spec["job_type"], spec["reaction_name"]),
+                (job_type, reaction),
+                f"_JOB_SPECS[{name!r}] drifted from "
+                "actions.JOB_SPECS")
+
+    def test_job_specs_gap_is_exactly_the_known_plain_jobs(self):
+        gap = set(JOB_SPECS) - set(_JOB_SPECS)
+        self.assertEqual(gap, set(self.EXPECTED_GAP),
+                         "JOB_SPECS gained a name with no "
+                         "_JOB_SPECS row (or a row was removed): "
+                         "add the row, or add the name to "
+                         "EXPECTED_GAP with its reason")
+        for name in gap:
+            self.assertIsNone(JOB_SPECS[name]["reaction_name"],
+                              f"gap member {name!r} grew a reaction "
+                              "— it belongs in _JOB_SPECS now")
+
+    def test_slab_rows_are_the_live_values(self):
+        # The drift that bit: fixture 209/210 vs live 212/213.
+        self.assertEqual(_JOB_SPECS["make_slab"], (212, None))
+        self.assertEqual(_JOB_SPECS["engrave_slab"], (213, None))
 
 
 if __name__ == "__main__":

@@ -795,6 +795,38 @@ class TestAccountant(WikiFixtureMixin, unittest.TestCase):
                 "  By type: Mine 1, FellTree 1.")
         self.assertEqual(_jobs_cut_text(text), "Jobs: 2 active.")
 
+    def test_assemble_diff_only_does_not_move_baselines(self):
+        # GLM Tier 2: GET /v1/snapshot assembled with the Store,
+        # so a read moved the live decider's diff baseline — and
+        # two concurrent GETs interleaved baseline read/writes.
+        # diff_only diffs against the baseline without writing it.
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "world.db")
+            assemble(_state(), store=store, detector=_Detector())
+            base = store.get_snapshot("stocks")
+            self.assertIsNotNone(base)
+            changed = _state()
+            changed["stocks"]["drink_units"] = 8
+            snap2 = assemble(changed, store=store,
+                             detector=_Detector(), diff_only=True)
+            # The changed section renders in full (it diffed),
+            # but the baseline still holds the first state's text.
+            self.assertNotIn("unchanged",
+                             snap2["sections"]["stocks"])
+            self.assertEqual(store.get_snapshot("stocks"), base)
+            # A normal assemble moves the baseline to the new text.
+            snap3 = assemble(changed, store=store,
+                             detector=_Detector())
+            self.assertEqual(
+                store.get_snapshot("stocks")["text"],
+                snap3["sections"]["stocks"])
+            # And a diff_only repeat now reads "unchanged" against
+            # the moved baseline.
+            snap4 = assemble(changed, store=store,
+                             detector=_Detector(), diff_only=True)
+            self.assertIn("unchanged",
+                          snap4["sections"]["stocks"])
+
 
 class TestSuggest(unittest.TestCase):
     def test_flood_suggests_drain_task(self):

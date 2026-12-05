@@ -4250,7 +4250,8 @@ def assemble(state: dict[str, Any],
              fort_save_dir: str = "",
              refuted_deaths: Any = None,
              accountant: Optional[TokenAccountant] = None,
-             accounting_consume: bool = True
+             accounting_consume: bool = True,
+             diff_only: bool = False
              ) -> dict[str, Any]:
     """Build the per-tick snapshot (text first, diff + index).
 
@@ -4829,7 +4830,13 @@ def assemble(state: dict[str, Any],
                 s["diffed"] = True
             else:
                 s["diffed"] = False
-            store.record_snapshot(tick, s["name"], full)
+            # GLM Tier 2: a read-only assemble (GET /v1/snapshot)
+            # diffs against the baseline but must not move it —
+            # two concurrent GETs interleaved baseline read/writes,
+            # and a read moved the live decider's baseline. The
+            # tick path (diff_only=False) still records.
+            if not diff_only:
+                store.record_snapshot(tick, s["name"], full)
         else:
             s["diffed"] = False
         rendered.append(s)

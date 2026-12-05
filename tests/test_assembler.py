@@ -880,7 +880,7 @@ class TestSuggest(unittest.TestCase):
         self.assertIn("query unit 5490", out)
 
     def test_low_drink_suggests_brew(self):
-        items = [{"priority": 2, "kind": "new_arrival",
+        items = [{"priority": 2, "kind": "low_drink",
                   "text": "Drink is low: 9 units left.",
                   "unit_id": None, "pos": None,
                   "at_baseline": False}]
@@ -893,7 +893,7 @@ class TestSuggest(unittest.TestCase):
         # said "run the brew task" — and the brew task fails without
         # a still. With no still in state, the suggestion must name
         # the still build first.
-        items = [{"priority": 2, "kind": "needs",
+        items = [{"priority": 2, "kind": "low_drink",
                   "text": "Drink is low: 9 units left.",
                   "unit_id": None, "pos": None,
                   "at_baseline": False}]
@@ -903,7 +903,7 @@ class TestSuggest(unittest.TestCase):
 
     def test_low_drink_with_still_suggests_brew_task(self):
         # With a still present, the brew task is the right call.
-        items = [{"priority": 2, "kind": "needs",
+        items = [{"priority": 2, "kind": "low_drink",
                   "text": "Drink is low: 9 units left.",
                   "unit_id": None, "pos": None,
                   "at_baseline": False}]
@@ -920,13 +920,41 @@ class TestSuggest(unittest.TestCase):
         # gave it no free ground coordinates. When the daemon's
         # derived sites are passed in, the still-build suggestion
         # names the concrete coordinate.
-        items = [{"priority": 2, "kind": "needs",
+        items = [{"priority": 2, "kind": "low_drink",
                   "text": "Drink is low: 9 units left.",
                   "unit_id": None, "pos": None,
                   "at_baseline": False}]
         sites = {"workshop_sites": [(96, 105, 175), (89, 105, 175)]}
         out = suggest(_state(), items, sites=sites)
         self.assertIn("build_workshop kind=still at 96, 105, 175", out)
+
+    def test_distress_item_is_not_a_drink_or_food_shortage(self):
+        # Live 2026-12-05 (affordance Arm B tick 2): the P2 distress
+        # item's text says "check drink/food stocks first (the usual
+        # cause)". The old substring match made the snapshot say the
+        # fort was short on drink while its own Stocks line read drink
+        # 828, and the suggestion proposed a brew every tick. The
+        # item's kind is "distress" — a supply case only when a
+        # companion low_drink / low_food item exists.
+        items = [{"priority": 2, "kind": "distress",
+                  "text": ("4 citizen(s) past a distress line: Kib "
+                           "Rakustzim (stressed), Catten Titthalnil "
+                           "(stressed) — check drink/food stocks first "
+                           "(the usual cause)."),
+                  "unit_id": None, "pos": None,
+                  "at_baseline": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 1, "type": "Workshop",
+                      "subtype": "Still"}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 828
+        st["stocks"]["food_units"] = 59
+        st["stocks"]["edible_raw_units"] = 17
+        out = suggest(st, items)
+        self.assertIsNone(out)
+        self.assertNotIn("brew", (out or "").lower())
+        self.assertNotIn("cook", (out or "").lower())
 
     def test_dying_dwarf_drink_ample_suggests_nothing_for_drink(self):
         # Fikod: a dwarf dying of thirst with drink in stock is
@@ -1247,13 +1275,13 @@ class TestSuggestLive(unittest.TestCase):
     then rejected. The driver text is pinned by TestSuggest."""
 
     def _drink_item(self):
-        return [{"priority": 2, "kind": "needs",
+        return [{"priority": 2, "kind": "low_drink",
                  "text": "Drink is low: 9 units left.",
                  "unit_id": None, "pos": None,
                  "at_baseline": False}]
 
     def _food_item(self):
-        return [{"priority": 2, "kind": "needs",
+        return [{"priority": 2, "kind": "low_food",
                  "text": "Food is low: 3 edible units.",
                  "unit_id": None, "pos": None,
                  "at_baseline": False}]

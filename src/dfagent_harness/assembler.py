@@ -558,6 +558,46 @@ def _dying_drink_low(state: dict[str, Any]) -> bool:
     return type(n) is int and n <= 20
 
 
+def _is_drink_item(kind: Any, text: Any) -> bool:
+    """Is this attention item a drink-SUPPLY case (brew/still)?
+
+    Keyed on the item's kind, never on a substring of its text
+    (2026-12-05). The P2 distress item's own text says "check
+    drink/food stocks first (the usual cause)", so a substring
+    match sent a fort with 828 drink to brew on every tick — the
+    live snapshot read "Suggested action: run the brew task … the
+    fort is short on drink" while its own Stocks line said drink
+    828 (affordance Arm B tick 2; the same item text was in Arm A).
+    Only a real low-drink item, or a dying dwarf whose item names
+    thirst, is a supply case. A dying dwarf with drink in stock is
+    a breaking-dwarf case and keeps its own route in the caller
+    (the _dying_drink_low check and the slab step) — so it still
+    enters this branch, which is why it stays kind-gated here
+    rather than drink-level-gated.
+    """
+    if kind == "low_drink":
+        return True
+    if kind != "dying_dwarf" or not isinstance(text, str):
+        return False
+    low = text.lower()
+    return "drink" in low or "thirst" in low
+
+
+def _is_food_item(kind: Any, text: Any) -> bool:
+    """Is this attention item a food-SUPPLY case (cook/kitchen)?
+
+    The food half of :func:`_is_drink_item`, with the same reason:
+    the distress item's text mentions "drink/food stocks", and the
+    old substring match made every distressed fort a cook case.
+    """
+    if kind == "low_food":
+        return True
+    if kind != "dying_dwarf" or not isinstance(text, str):
+        return False
+    low = text.lower()
+    return "food" in low or "hunger" in low
+
+
 def _dying_food_low(state: dict[str, Any]) -> bool:
     """True when edible food is low enough that a starving item
     is a supply case (suggest the cook/kitchen): at or below
@@ -4052,7 +4092,7 @@ def suggest(state: dict[str, Any],
         # suggestion only ever said "run the brew task". So when no
         # still exists, the suggestion must name the still build
         # itself, first, and only then the brew task.
-        if "drink" in text.lower() or "thirst" in text.lower():
+        if _is_drink_item(kind, text):
             # A dying-dwarf item is a supply case only when
             # drink itself is low (see _dying_drink_low): a
             # thirsty dwarf with drink in stock is breaking,
@@ -4092,7 +4132,7 @@ def suggest(state: dict[str, Any],
             return ("Suggested action: run the brew task "
                     "(POST /v1/tasks/brew) — the fort is short on "
                     "drink and brewing turns plants into drink.")
-        if "food" in text.lower() or "hunger" in text.lower():
+        if _is_food_item(kind, text):
             # Same breaking-vs-supply gate as the drink branch
             # above (see _dying_food_low): a starving dwarf
             # with food in stock is breaking, not hungry for

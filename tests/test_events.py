@@ -1609,6 +1609,78 @@ class TestDiffDetectorJobAccounting(unittest.TestCase):
                          {"queued": 1, "completed": 0,
                           "cancelled": 1, "vanished": 0})
 
+    def test_unrelated_vanishing_with_cancels_counts_as_vanished(self):
+        # GLM Tier 1: one cancel attributes ONLY the job it names.
+        # A FellTree vanishing in the same batch as a Construct
+        # Building cancel is a vanishing, not a cancellation — the
+        # old batch-wide bool counted it cancelled.
+        live = [{"id": 7, "type": "FellTree",
+                 "pos": [110, 98, 32]},
+                {"id": 8, "type": "ConstructBuilding",
+                 "pos": [100, 85, 42]}]
+        self.det.detect(self._jobs_state(live))
+        s2 = self._jobs_state([])
+        s2["reports"]["announcements"] = list(
+            self.base["reports"]["announcements"]) + [{
+                "text": "Udil cancels Construct Building: "
+                        "Needs building material",
+                "year": 306, "time": 94000, "pos": [100, 85, 42]}]
+        found = self.det.detect(s2)
+        vanished = by_type(found, "job_vanished")
+        self.assertEqual(len(vanished), 1)
+        self.assertEqual(vanished[0]["data"]["job_type"], "FellTree")
+        self.assertEqual(len(by_type(found, "job_cancelled")), 1)
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["FellTree"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 0, "vanished": 1})
+        self.assertEqual(deltas["ConstructBuilding"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 1, "vanished": 0})
+
+    def test_cancel_names_reaction_job_by_display_name(self):
+        # A CustomReaction cancels under the reaction's display
+        # name, not "CustomReaction": "Brew Drink" matches
+        # BREW_DRINK_FROM_PLANT by prefix.
+        live = [{"id": 9, "type": "CustomReaction",
+                 "reaction": "BREW_DRINK_FROM_PLANT",
+                 "pos": [100, 85, 42]}]
+        self.det.detect(self._jobs_state(live))
+        s2 = self._jobs_state([])
+        s2["reports"]["announcements"] = list(
+            self.base["reports"]["announcements"]) + [{
+                "text": "Urist cancels Brew Drink: No empty barrel",
+                "year": 306, "time": 94000, "pos": [100, 85, 42]}]
+        found = self.det.detect(s2)
+        self.assertEqual(by_type(found, "job_vanished"), [])
+        self.assertEqual(len(by_type(found, "job_cancelled")), 1)
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["CustomReaction"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 1, "vanished": 0})
+
+    def test_nameless_cancel_attributes_nothing(self):
+        # A CANCEL_JOB-typed report whose text never says "cancels"
+        # names no job: the vanishing is a vanishing (the
+        # job_cancelled event still fires from _diff_reports).
+        live = [{"id": 7, "type": "FellTree",
+                 "pos": [110, 98, 32]}]
+        self.det.detect(self._jobs_state(live))
+        s2 = self._jobs_state([])
+        s2["reports"]["announcements"] = list(
+            self.base["reports"]["announcements"]) + [{
+                "text": "Something went wrong at the workshop",
+                "year": 306, "time": 94000, "pos": [110, 98, 32],
+                "announcement_type": "CANCEL_JOB"}]
+        found = self.det.detect(s2)
+        vanished = by_type(found, "job_vanished")
+        self.assertEqual(len(vanished), 1)
+        self.assertEqual(vanished[0]["data"]["job_type"], "FellTree")
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["FellTree"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 0, "vanished": 1})
+
     def test_corroborated_completion_beats_unrelated_cancel(self):
         # Cancels-reorder: a watcher-corroborated completion
         # counts completed even when an unrelated cancel report

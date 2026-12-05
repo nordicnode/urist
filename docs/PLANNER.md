@@ -247,7 +247,7 @@ that could unblock it.
   resolved dwarf degrade to a held log (`:held` goal key), never a
   blind build or a toggle on nobody. The hospital brief is
   journaled (kind `hospital`) only when it changes.
-- Known bounds (see `INTEGRATION-R2-11.md`): triage severity is a
+- Known bounds (see `docs/integrations/INTEGRATION-R2-11.md`): triage severity is a
   heuristic over wound count and parts (the observe state carries
   no wound type / bleeding flag); plaster-powder stock, water on
   hand, and crutch need stay `None` (unknown, never zero); the

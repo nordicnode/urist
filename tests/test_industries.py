@@ -1,4 +1,4 @@
-"""Unit tests for the industries module (R2-20, INTEGRATION-R2-20.md).
+"""Unit tests for the industries module (R2-20, docs/integrations/INTEGRATION-R2-20.md).
 
 Pure-function tests over fabricated states grounded in
 live-observed values from the region2 scratch fort (2026-12-04,

@@ -35,6 +35,19 @@ def _surface_col(x=97, y=97, below="soil"):
     ])
 
 
+def _tree_col(x=97, y=97):
+    """The Udibendok surface tree trunk (live 2026-12-05): open
+    sky above, a tree trunk at the surface level (z175-176),
+    stone below. The trunk's WALL shape is what the column used
+    to read as stone."""
+    return _col(x, y, [
+        {"z0": 177, "z1": 196, "class": "air"},
+        {"z0": 175, "z1": 176, "class": "tree"},
+        {"z0": 174, "z1": 174, "class": "stone"},
+        {"z0": 0, "z1": 173, "class": "stone"},
+    ])
+
+
 def _areas():
     """Synthetic areas: a Surface of 2 blocks near the fort centre."""
     return {
@@ -310,6 +323,31 @@ class TestCheckDigSite(unittest.TestCase):
         self.assertFalse(out["ok"])
         self.assertIn("no dwarf can reach", out["reason"])
 
+
+    def test_dig_on_tree_trunk_is_refused(self):
+        # Horizontal-surface-dig-vanishing (2026-12-05, live on
+        # Udibendok): a tree trunk reads as WALL shape, so the
+        # column used to call it stone and the gate passed a dig
+        # on it — and the game dropped the designation within a
+        # tick, queuing a FellTree job instead of a Dig job.
+        out = self._check(_tree_col(), z=175, mode="dig",
+                          surface_z=175, entrance=(97, 97))
+        self.assertFalse(out["ok"])
+        self.assertIn("tree trunk", out["reason"])
+        self.assertIn("FellTree", out["reason"])
+
+    def test_down_stair_on_tree_trunk_is_refused(self):
+        # Same tile, any mode: the tile is a tree, not a floor.
+        out = self._check(_tree_col(), z=175, mode="down-stair",
+                          surface_z=175, entrance=(97, 97))
+        self.assertFalse(out["ok"])
+        self.assertIn("tree trunk", out["reason"])
+
+    def test_ramp_on_tree_trunk_is_refused(self):
+        out = self._check(_tree_col(), z=175, mode="ramp",
+                          surface_z=175, entrance=(97, 97))
+        self.assertFalse(out["ok"])
+        self.assertIn("tree trunk", out["reason"])
 
     def test_column_failure_is_not_ok(self):
         with mock.patch.object(digging.column_mod, "read_column",
@@ -616,6 +654,40 @@ class TestCheckDigBox(unittest.TestCase):
                 self.client, (97, 97, 174, 97, 97, 174), "dig")
         self.assertFalse(out["ok"])
         self.assertFalse(out["reachable"])
+
+    def test_dig_box_on_tree_trunk_is_refused(self):
+        # The gate refuses the box naming the tree tile; a
+        # legitimate down-stair beside it still passes (the
+        # existing surface tests).
+        with mock.patch.object(digging.column_mod, "read_column",
+                               return_value=_tree_col()):
+            out = digging.check_dig_box(
+                self.client, (97, 97, 175, 97, 97, 175), "dig",
+                surface_z=175, entrance=(97, 97))
+        self.assertFalse(out["ok"])
+        self.assertIn("tree trunk", out["reason"])
+        self.assertEqual(out["detail"]["tile"], [97, 97, 175])
+
+    def test_dig_box_tree_neighbour_is_not_open(self):
+        # A stone wall whose only same-z neighbour is a tree trunk
+        # has no dwarf-standable tile beside it: a trunk is not
+        # open space (and not a standable shape).
+        wall = _col(97, 97, [
+            {"z0": 174, "z1": 174, "class": "stone"},
+            {"z0": 0, "z1": 173, "class": "stone"},
+        ])
+        tree = _tree_col(98, 97)
+
+        def _read(client, x, y):
+            return tree if (x, y) == (98, 97) else wall
+
+        with mock.patch.object(digging.column_mod, "read_column",
+                               side_effect=_read):
+            out = digging.check_dig_box(
+                self.client, (97, 97, 174, 97, 97, 174), "dig")
+        self.assertFalse(out["ok"])
+        self.assertFalse(out["reachable"])
+        self.assertIn("no open tile beside it", out["reason"])
 
     def test_dig_box_on_wagon_tile_is_refused(self):
         # G3: the box check threads the buildings list through to

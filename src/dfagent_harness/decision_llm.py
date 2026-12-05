@@ -302,15 +302,18 @@ def parse_model_reply(text: str) -> tuple[str, list[dict]]:
 #: tightening its own prose — the predicted breach, re-measured
 #: rather than trimmed further, since the new prose is the
 #: teaching content the model needs to smelt at all), so
-#: 43200 leaves ~789 chars of headroom — the NEXT catalog
-#: addition likely breaches the cap and forces a re-measure.
+#: 43300 (re-measured 2026-12-05, horizontal-surface-dig-vanishing:
+#: the tree-trunk warning is teaching the model needs — a dig on a
+#: tree trunk vanishes into a chop job — and the compact catalog
+#: measured 43,212 after tightening that prose; the cap moves one
+#: +100 step rather than trimming the warning to a nub).
 #: The live catalog (no tasks, no query routes) measures
 #: 36,772. The live decider refuses to play on a truncated
 #: catalog — see ModelDecider.decide — and the offline
 #: completeness test pins the measurement, so a catalog that
 #: outgrows the cap fails loudly instead of silently dropping
 #: queue_job / set_farm_crop again (info-delivery review L3).
-CATALOG_MAX_CHARS = 43200
+CATALOG_MAX_CHARS = 43300
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,

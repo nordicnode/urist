@@ -98,6 +98,19 @@ Modes: `dig`, `channel`, `ramp`, `up-stair`, `down-stair`,
   Dig job spawns during the action.
 * **Live evidence:** rect (90,90,41)–(91,91,41) went 0→4 designated
   tiles, then 4→0 on clear; no Dig job spawned while paused.
+* **Tree trunks are not stone (2026-12-05, Udibendok):** a tree-trunk
+  tile (tiletype `TreeTrunk*`, material TREE) has WALL shape, so the
+  column used to read it as stone — and a horizontal dig designated
+  on one vanished within a tick of unpausing (7 instances: (3,95,50),
+  (15,95,50), (18,58,50), (5,101,50), (20,95,50)), with no Dig job
+  and no cancel announcement: the game queues a FellTree (chop) job
+  at the tile instead. Each futile designation leaves a permanent
+  stale FellTree job behind (FellTree jobs never leave the list, see
+  below). The dig gate (`check_dig_box`, used by
+  `dig_to_completion`) now refuses a dig on a tree-trunk tile naming
+  the tree (column.lua reads the trunk as class `"tree"`); chop it
+  with `designate_chop` for wood, or dig stone underground (the
+  underground horizontal dig at (8,87,49) carved normally).
 
 ### `designate_smooth(box, mode="smooth")` / `designate_engrave(box, mode="engrave")`
 

@@ -149,6 +149,8 @@ def describe_column(col: dict[str, Any],
             parts.append(f"magma {span}")
         elif cls == "plant":
             parts.append(f"plants {span}")
+        elif cls == "tree":
+            parts.append(f"tree trunk {span}")
         elif cls == "hidden (unrevealed)":
             parts.append(
                 f"hidden (unrevealed) rock {span} — could be "
@@ -199,7 +201,8 @@ def dig_down(col: dict[str, Any], levels: int, from_z: int,
               "open space": "open space",
               "cavern space": "open cavern space",
               "hidden (unrevealed)": "hidden (unrevealed) rock",
-              "plant": "plants", "open sky": "open sky"}
+              "plant": "plants", "tree": "tree trunk",
+              "open sky": "open sky"}
     x, y = col["x"], col["y"]
     runs = merge_strata(col.get("strata") or [], surface_z)
     target = from_z - levels

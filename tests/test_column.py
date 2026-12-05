@@ -57,6 +57,19 @@ class TestMergeStrata(unittest.TestCase):
         self.assertEqual(runs[0]["class"], "open space")
         self.assertEqual((runs[0]["z1"], runs[0]["z0"]), (10, 7))
 
+    def test_tree_runs_pass_through_unmerged(self):
+        # The Udibendok trunk column: sky above, the trunk itself,
+        # stone below. "tree" is a class of its own — it neither
+        # merges into open space nor counts as stone.
+        strata = [
+            {"class": "air", "z1": 65, "z0": 52, "max_depth": 0},
+            {"class": "tree", "z1": 51, "z0": 50, "max_depth": 0},
+            {"class": "stone", "z1": 49, "z0": 0, "max_depth": 0},
+        ]
+        runs = col.merge_strata(strata, surface_z=50)
+        self.assertEqual([r["class"] for r in runs],
+                         ["open sky", "tree", "stone"])
+
     def test_floor_passage_air_merge(self):
         strata = [
             {"class": "floor", "z1": 5, "z0": 5, "max_depth": 0},
@@ -79,6 +92,16 @@ class TestDescribeColumn(unittest.TestCase):
         self.assertIn("light aquifer rock z164", d["profile"])
         self.assertIn("cavern space z114..z19", d["profile"])
         self.assertIn("magma z14..z0", d["profile"])
+
+    def test_profile_names_a_tree_trunk(self):
+        c = {"x": 3, "y": 95, "z_count": 66, "strata": [
+            {"class": "air", "z1": 65, "z0": 52, "max_depth": 0},
+            {"class": "tree", "z1": 51, "z0": 50, "max_depth": 0},
+            {"class": "stone", "z1": 49, "z0": 49, "max_depth": 0},
+            {"class": "soil", "z1": 48, "z0": 0, "max_depth": 0}]}
+        d = col.describe_column(c, surface_z=50)
+        self.assertIn("tree trunk z51..z50", d["profile"])
+        self.assertEqual(d["hazards"], [])
 
     def test_hazards_name_aquifer_and_magma(self):
         d = col.describe_column(_col(), surface_z=175)
@@ -114,6 +137,14 @@ class TestDigDown(unittest.TestCase):
         self.assertIn("dig down 1 level", text)
         self.assertIn("solid rock for 1 level (z174)", text)
 
+    def test_dig_down_words_a_tree_trunk(self):
+        c = {"x": 3, "y": 95, "z_count": 66, "strata": [
+            {"class": "air", "z1": 65, "z0": 52, "max_depth": 0},
+            {"class": "tree", "z1": 51, "z0": 50, "max_depth": 0},
+            {"class": "stone", "z1": 49, "z0": 0, "max_depth": 0}]}
+        text = col.dig_down(c, 2, 52, 50)
+        self.assertIn("tree trunk for 2 levels (z51..z50)", text)
+
     def test_dig_into_the_aquifer(self):
         # Digging down 12 from z175 reaches z163: rock, then the
         # aquifer at z164 is inside the dug range.
@@ -127,6 +158,16 @@ class TestGroundLevel(unittest.TestCase):
         # not inside the solid ground itself: soil tops at z181,
         # so the ground (where a dwarf stands) is z182.
         self.assertEqual(col.ground_level(_strata(), 175), 182)
+
+    def test_ground_ignores_a_tree_trunk(self):
+        # The ground is one above the top SOLID run (stone at
+        # z49), not above the tree trunk standing on it.
+        strata = [
+            {"class": "air", "z1": 65, "z0": 52, "max_depth": 0},
+            {"class": "tree", "z1": 51, "z0": 50, "max_depth": 0},
+            {"class": "stone", "z1": 49, "z0": 0, "max_depth": 0},
+        ]
+        self.assertEqual(col.ground_level(strata, 50), 50)
 
     def test_no_ground_without_solid(self):
         strata = [{"class": "air", "z1": 9, "z0": 0, "max_depth": 0}]

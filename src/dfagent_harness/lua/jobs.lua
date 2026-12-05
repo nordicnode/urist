@@ -27,6 +27,15 @@ local ok, err = pcall(function()
         job_type = job.job_type,
         reaction = dfh_try(function() return job.reaction_name end,
                            nil),
+        -- The job's display name (dfhack.job.getName — the same
+        -- name the game prints in a cancellation announcement,
+        -- e.g. "Brew drink from plant", "Make wooden bed"). The
+        -- daemon matches a cancellation to the task's own job by
+        -- this name: the job_type/reaction pair cannot do it (a
+        -- brew and a bed are both CustomReaction, and the
+        -- announcement never carries the job id).
+        name = dfh_try(function() return dfhack.job.getName(job) end,
+                       nil),
         pos = dfh_arr({job.pos.x, job.pos.y, job.pos.z}),
         suspend = dfh_try(function() return job.flags.suspend end, nil),
         repeat_ = dfh_try(function() return job.flags.repeat_ end, nil),

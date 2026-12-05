@@ -193,14 +193,18 @@ class TestStockDrinkOffline(_RecipeCase):
 
     def test_cancelled_second_step_fails_naming_it(self):
         # The barrel is made, but the brew job is cancelled: the
-        # recipe fails at step 2, not as a success.
+        # recipe fails at step 2, not as a success. The cancel
+        # names the job exactly as the game prints it ("Brew drink
+        # from plant", verified live 2026-12-05) — the old fixture
+        # text "Brew Drink" was the stale daemon comment's example
+        # and names no real job, so the fix correctly ignores it.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             game = _FakeGame(
                 _state(),
                 reports_seq=[
                     [],
-                    [{"text": "Olon cancels Brew Drink: "
+                    [{"text": "Olon cancels Brew drink from plant: "
                               "No empty barrel",
                       "time": 100001}]])
             res, calls = self._run(daemon, game, "stock_drink")

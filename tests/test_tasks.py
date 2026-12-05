@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dfagent_harness import actions, daemon as daemon_mod  # noqa: E402
+from dfagent_harness import read_safety  # noqa: E402
 from dfagent_harness.postcondition import Verdict  # noqa: E402
 from dfhack_rpc import DFHackClient, DFHackError  # noqa: E402
 
@@ -1342,6 +1343,246 @@ class TestTasksLive(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("unknown task", result["detail"])
         self.assertIn("unknown task", result["reason"])
+
+class TestSingleTaskCancelOffline(unittest.TestCase):
+    """_run_single_task cancels only on the task's own job.
+
+    The generic queue_job path used to fail the task on the FIRST
+    cancel report after start_tick, whatever it named — live
+    2026-12-05 a brew completed and the task still failed on an
+    unrelated go-drink cancel. These tests drive _run_single_task
+    for brew with the same fake-act/fake-collect harness as
+    TestSmeltTaskOffline, and assert the cancel match is by job
+    display name (live dfhack.job.getName, e.g. "Brew drink from
+    plant") with the derived name as fallback.
+    """
+
+    BREW_JOB = {"id": 13529, "type": "CustomReaction",
+                "job_type": 211, "reaction": "BREW_DRINK_FROM_PLANT",
+                "name": "Brew drink from plant", "worker": None}
+    DRINK_CANCEL = ("Minkot Seshrakust, manager cancels Drink: "
+                    "Too depressed.")
+    BREW_CANCEL = ("Kogan Zimdoren, Bone Carver cancels Brew drink "
+                   "from plant: No empty barrel.")
+    BARREL_CANCEL = ("Minkot Seshrakust, manager cancels Make wooden "
+                     "barrel: Needs plant logs.")
+
+    def _daemon(self):
+        daemon = daemon_mod.Daemon()
+        daemon.client = mock.Mock()
+        return daemon
+
+    def _state(self, jobs):
+        return {
+            "status": {"year": 243, "year_tick": 100800,
+                       "paused": True},
+            "buildings": {"list": [
+                {"id": 12, "type": "Workshop", "subtype": "Still",
+                 "pos": [1, 2, 3]}]},
+            "stocks": {
+                "brewable_stacks": 10, "empty_barrels": 12,
+                "barrels": 15,
+                "by_material": [
+                    {"material": "PLANT_MAT:MUSHROOM_HELMET_PLUMP:PLANT",
+                     "units": 10, "brewable": True}]},
+            "jobs": {"list": jobs},
+            "units": {"list": []},
+        }
+
+    def _run(self, reports, jobs_first=None, patch_derived=None):
+        """Run task:brew count=1 with the given cancel reports.
+
+        jobs_first is the jobs list the name-capture collect sees
+        (defaults to the brew job with its live name); later jobs
+        collects see an empty list (the job left). patch_derived
+        replaces _task_cancel_names' return (None keeps it).
+        """
+        daemon = self._daemon()
+        jobs_calls = {"n": 0}
+
+        def fake_collect(client, sections=None, **kwargs):
+            if sections == ("reports",):
+                return {"reports": {"reports": reports}}
+            if sections == ("jobs",):
+                jobs_calls["n"] += 1
+                if jobs_calls["n"] == 1:
+                    return {"jobs": {"list": jobs_first
+                                     if jobs_first is not None
+                                     else [dict(self.BREW_JOB)]}}
+                return {"jobs": {"list": []}}
+            return self._state([])
+
+        def fake_act(client, name, **kwargs):
+            self.assertEqual(name, "queue_job")
+            return actions.ActionResult(
+                ok=True, action=name, detail={"job_ids": [13529]})
+
+        def fake_wait(client, fn, timeout=None):
+            return fn()
+
+        patches = [
+            mock.patch.object(daemon_mod, "act",
+                              side_effect=fake_act),
+            mock.patch.object(daemon_mod.observe, "collect",
+                              side_effect=fake_collect),
+            mock.patch.object(actions, "_wait_for_paused",
+                              side_effect=fake_wait),
+            mock.patch.object(
+                read_safety, "paused_read",
+                lambda client, fn: fn()),
+            mock.patch.object(
+                daemon_mod.Daemon, "_verify_task_postcondition",
+                return_value=Verdict("pass", "brew complete")),
+        ]
+        if patch_derived is not None:
+            patches.append(mock.patch.object(
+                daemon_mod, "_task_cancel_names",
+                return_value=patch_derived))
+        for patch in patches:
+            patch.start()
+        try:
+            return daemon.run_task("brew", count=1)
+        finally:
+            for patch in reversed(patches):
+                patch.stop()
+
+    def test_unrelated_drink_cancel_ignored(self):
+        result = self._run(
+            [{"time": 100900, "text": self.DRINK_CANCEL}])
+        self.assertTrue(result["ok"], result)
+        self.assertIn(self.DRINK_CANCEL,
+                      result["evidence"].get("ignored_cancels") or [])
+        self.assertEqual(result["evidence"]["job_ids"], [13529])
+
+    def test_unrelated_barrel_cancel_ignored(self):
+        result = self._run(
+            [{"time": 100900, "text": self.BARREL_CANCEL}])
+        self.assertTrue(result["ok"], result)
+        self.assertIn(self.BARREL_CANCEL,
+                      result["evidence"].get("ignored_cancels") or [])
+
+    def test_same_job_cancel_fails(self):
+        result = self._run(
+            [{"year": 243, "time": 100900, "text": self.BREW_CANCEL}])
+        self.assertFalse(result["ok"])
+        self.assertIn("cancelled", result["reason"])
+        self.assertIn("Brew drink from plant", result["reason"])
+
+    def test_old_same_job_cancel_ignored(self):
+        # At the start tick: predates the task (the <= boundary).
+        result = self._run(
+            [{"time": 100800, "text": self.BREW_CANCEL}])
+        self.assertTrue(result["ok"], result)
+
+    def test_previous_year_same_job_cancel_ignored(self):
+        # The year boundary wrapped: a same-job cancel from the
+        # previous year (time 378129 > start_tick 100800, but year
+        # 242 < 243) predates the task and must not fail it — live
+        # 2026-12-05 a brew task started in year 244 failed on a
+        # year-243 Drink cancel by the time-only test.
+        result = self._run(
+            [{"year": 242, "time": 378129, "text": self.BREW_CANCEL}])
+        self.assertTrue(result["ok"], result)
+        self.assertNotIn("ignored_cancels", result["evidence"])
+
+    def test_same_job_cancel_beats_unrelated(self):
+        result = self._run([
+            {"time": 100950, "text": self.DRINK_CANCEL},
+            {"time": 100900, "text": self.BREW_CANCEL},
+        ])
+        self.assertFalse(result["ok"])
+        self.assertIn("Brew drink from plant", result["reason"])
+        self.assertNotIn("Too depressed", result["reason"])
+
+    def test_live_name_used_when_derivation_empty(self):
+        result = self._run(
+            [{"time": 100900, "text": self.BREW_CANCEL}],
+            patch_derived=set())
+        self.assertFalse(result["ok"])
+        self.assertIn("Brew drink from plant", result["reason"])
+
+    def test_derivation_used_when_no_live_name(self):
+        job = dict(self.BREW_JOB)
+        del job["name"]
+        result = self._run(
+            [{"time": 100900, "text": self.BREW_CANCEL}],
+            jobs_first=[job])
+        self.assertFalse(result["ok"])
+        self.assertIn("Brew drink from plant", result["reason"])
+        result = self._run(
+            [{"time": 100900, "text": self.DRINK_CANCEL}],
+            jobs_first=[job])
+        self.assertTrue(result["ok"], result)
+
+    def test_report_after_start(self):
+        after = daemon_mod._report_after_start
+        self.assertTrue(after({"year": 243, "time": 100900},
+                              243, 100800))
+        self.assertFalse(after({"year": 243, "time": 100800},
+                               243, 100800))
+        self.assertFalse(after({"year": 243, "time": 100700},
+                               243, 100800))
+        # Previous year, later time: before the start (the wrap).
+        self.assertFalse(after({"year": 242, "time": 378129},
+                               243, 100800))
+        # Missing year on either side: time-only fallback.
+        self.assertTrue(after({"time": 100900}, 243, 100800))
+        self.assertTrue(after({"year": 243, "time": 100900},
+                              None, 100800))
+        self.assertFalse(after({"time": 100800}, 243, 100800))
+        # Missing time: cannot order, so do not exclude.
+        self.assertTrue(after({"year": 243}, 243, 100800))
+        self.assertTrue(after({"year": 243, "time": 100900},
+                              243, None))
+
+    def test_cancel_job_name_parsing(self):
+        self.assertEqual(
+            daemon_mod._cancel_job_name(self.BREW_CANCEL),
+            "brew drink from plant")
+        self.assertEqual(
+            daemon_mod._cancel_job_name(self.DRINK_CANCEL), "drink")
+        self.assertIsNone(
+            daemon_mod._cancel_job_name("No cancellation here"))
+        self.assertIsNone(daemon_mod._cancel_job_name("Minkot cancels"))
+
+    def test_display_name_from_code(self):
+        self.assertEqual(
+            daemon_mod._display_name_from_code("BREW_DRINK_FROM_PLANT"),
+            "brew drink from plant")
+        self.assertEqual(
+            daemon_mod._display_name_from_code("MAKE WOODEN BED"),
+            "make wooden bed")
+        self.assertEqual(
+            daemon_mod._display_name_from_code("MakeCharcoal"),
+            "make charcoal")
+        self.assertEqual(
+            daemon_mod._display_name_from_code("MakeArmor"),
+            "make armor")
+
+    def test_cancel_names_job_segment_equality(self):
+        names = {"brew drink from plant"}
+        self.assertTrue(
+            daemon_mod._cancel_names_job(self.BREW_CANCEL, names))
+        growth = ("Urist McDwarf, Brewer cancels Brew drink from "
+                  "plant growth: Needs unrotten plants.")
+        self.assertFalse(
+            daemon_mod._cancel_names_job(growth, names))
+        self.assertFalse(
+            daemon_mod._cancel_names_job(self.DRINK_CANCEL, names))
+        # Case-insensitive segment.
+        self.assertTrue(
+            daemon_mod._cancel_names_job(self.BREW_CANCEL.upper(),
+                                         names))
+        # No parseable segment: substring fallback still catches a
+        # same-job cancel, and ignores an unrelated one.
+        self.assertTrue(daemon_mod._cancel_names_job(
+            "Brew drink from plant cancelled", names))
+        self.assertFalse(daemon_mod._cancel_names_job(
+            "Drink cancelled", names))
+        # No names at all: nothing matches (a task that could not
+        # name its job never fails on a cancel).
+        self.assertFalse(
+            daemon_mod._cancel_names_job(self.BREW_CANCEL, set()))
 
 
 if __name__ == "__main__":

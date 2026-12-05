@@ -1357,6 +1357,137 @@ def _pending_smelt_orders(state: dict[str, Any]) -> int:
     return total
 
 
+_CANCEL_NAME_RE = re.compile(r"cancels\s+(.+?)\s*:", re.IGNORECASE)
+
+
+def _cancel_job_name(text: str) -> Optional[str]:
+    """The job name a cancellation report names, or None.
+
+    A cancellation reads "<Dwarf>, <Profession> cancels <JobName>:
+    <reason>" — the job name is the segment between "cancels " and
+    the next colon, lowercased for comparison. A report that does
+    not parse (no "cancels <name>:" shape) names no job.
+    """
+    m = _CANCEL_NAME_RE.search(text or "")
+    if m is None:
+        return None
+    name = m.group(1).strip().lower()
+    return name or None
+
+
+def _display_name_from_code(code: str) -> str:
+    """A job display name from its CamelCase type or UPPER code.
+
+    The game renders a job's name from its type/reaction code with
+    the first letter capped and the rest lower, words separated by
+    spaces ("MakeCharcoal" -> "make charcoal", "MAKE WOODEN BED"
+    -> "make wooden bed", "BREW_DRINK_FROM_PLANT" -> "brew drink
+    from plant") — verified live 2026-12-05: dfhack.job.getName
+    reads "Brew drink from plant" / "Make wooden bed", and the
+    cancel announcements print the same names. Lowercased here:
+    the comparison is case-insensitive.
+    """
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(code))
+    spaced = spaced.replace("_", " ")
+    spaced = re.sub(r"\s+", " ", spaced).strip()
+    return spaced.lower()
+
+
+def _cancel_names_job(text: str, job_names: set[str]) -> bool:
+    """Does this cancellation report name one of the task's jobs?
+
+    The job name is the "cancels <Name>:" segment (see
+    _cancel_job_name): it must EQUAL one of the task's display
+    names. Equality, not substring — "brew drink from plant" is a
+    substring of "brew drink from plant growth", and a growth
+    brew's cancellation is not this brew's failure. A report with
+    no parseable segment falls back to a substring match on the
+    whole text, so a malformed same-job cancel still fails the
+    task instead of reporting a cancelled job as success.
+    """
+    if not job_names:
+        return False
+    named = _cancel_job_name(text)
+    if named is not None:
+        return named in job_names
+    lowered = text.lower()
+    return any(nm in lowered for nm in job_names)
+
+
+def _task_cancel_names(spec: dict[str, Any]) -> set[str]:
+    """The display names a task's own job can cancel under.
+
+    Derived from the spec alone — the fallback when the live jobs
+    list carries no name (see _task_job_names). A reaction job is
+    named by its reaction code (JOB_SPECS, keyed by the task's
+    "job"); a plain job by its wait_job type name. "CustomReaction"
+    itself is never a name: it is generic (a brew and a bed are
+    both CustomReaction) and no announcement prints it. The job
+    key itself ("make_bed") is never a name either: the game
+    prints "Make wooden bed", never "make_bed".
+    """
+    names: set[str] = set()
+    from .actions import JOB_SPECS
+    job_key = spec.get("job")
+    reaction = None
+    if isinstance(job_key, str):
+        reaction = (JOB_SPECS.get(job_key) or {}).get("reaction_name")
+    if isinstance(reaction, str) and reaction:
+        names.add(_display_name_from_code(reaction))
+    else:
+        wait_job = spec.get("wait_job")
+        if isinstance(wait_job, str) and wait_job:
+            names.add(_display_name_from_code(wait_job))
+    return names
+
+
+def _task_job_names(client: Any, spec: dict[str, Any],
+                    job_ids: set[int]) -> set[str]:
+    """Lowercased display names for the task's queued jobs.
+
+    Live first: the jobs list's "name" field (jobs.lua,
+    dfhack.job.getName — the same name the game prints in a
+    cancellation announcement). The derived names (see
+    _task_cancel_names) are always included, so a missing field or
+    a failed read can never leave the task with no name to match
+    on — it only ever loses the live confirmation.
+    """
+    names = _task_cancel_names(spec)
+    try:
+        cur = observe.collect(client, sections=("jobs",))
+        for job in (cur.get("jobs") or {}).get("list") or []:
+            if isinstance(job, dict) and job.get("id") in job_ids:
+                nm = job.get("name")
+                if isinstance(nm, str) and nm.strip():
+                    names.add(nm.strip().lower())
+    except Exception:  # noqa: BLE001 - the derived names stand
+        pass
+    return names
+
+
+def _report_after_start(rep: dict[str, Any], start_year: Any,
+                        start_tick: Any) -> bool:
+    """True when this report postdates the task's start state.
+
+    Reports order by (year, time): ``time`` is the tick within the
+    year, so it wraps at the year boundary and a time-only test
+    lets a previous year's cancel pass after a wrap (live
+    2026-12-05: a brew task started in year 244 failed on a
+    year-243 Drink cancel, time 378129 > start_tick ~5000). When
+    either year is missing (an old collect), fall back to the
+    time-only test. The boundary is <= in both: a report AT the
+    start state predates the task, which read its start state
+    before queueing the job.
+    """
+    rep_time = rep.get("time")
+    if start_tick is None or rep_time is None:
+        return True
+    rep_year = rep.get("year")
+    if isinstance(rep_year, int) and isinstance(start_year, int):
+        return (rep_year, rep_time) > (start_year, start_tick)
+    return rep_time > start_tick
+
+
 def _task_fail(name: str, started: float, msg: str,
                fix: Optional[str] = None,
                evidence: Optional[dict[str, Any]] = None,
@@ -11557,6 +11688,12 @@ class Daemon:
         if not result.ok:
             return {**result.to_dict(), "action": f"task:{name}"}
         job_ids = set(result.detail.get("job_ids") or [])
+        # The display names of the jobs this task queued: a
+        # cancellation only fails the task when it names one of
+        # these (see _task_job_names). Read live off the jobs list
+        # right after queueing, while the game is still paused —
+        # queue_job just verified the ids are listed.
+        job_names = _task_job_names(self.client, spec, job_ids)
         # Read safety (world-model design §8): the job-completion
         # wait reads the jobs list, so it uses the burst pattern
         # (actions._wait_for_paused) — unpause briefly, pause
@@ -11585,28 +11722,50 @@ class Daemon:
         # worked OR cancelled. A cancelled job is a FAILURE, not a
         # success (the old code reported ok=True for a cancelled
         # brew). Check the newest reports for a cancellation after
-        # the task started; a cancellation's text names the cause
-        # (e.g. "cancels Brew Drink: No empty barrel").
-        # Boundary is <=, not <: the task reads its start state
-        # while the game is paused, BEFORE queueing the job, so a
-        # report AT the start tick predates the task — the job did
-        # not exist yet. The game sits paused at that tick between
-        # runs, so a previous run's cancellation lands exactly on
-        # it (found live 2026-11-27, P0-4 attempt 3: attempt 2's
-        # brew cancellation at time=168635 was blamed on attempt
-        # 3's make_barrel, whose start_tick was also 168635,
-        # even though the barrel completed and the cancellation
-        # named a different job and dwarf).
+        # the task started — but only a cancellation NAMING this
+        # task's own job (matched on its display name, see
+        # _task_job_names). Any cancel after start_tick used to
+        # fail the task, whatever it named: live 2026-12-05 a brew
+        # completed (job 13529, drink 9->24) and the task still
+        # failed on Minkot's unrelated go-drink cancellation, and
+        # the failure memory then reasoned about a failure that
+        # never happened. A cancellation's text names the job and
+        # the cause (e.g. "cancels Brew drink from plant: Needs
+        # unrotten DRINK_MAT-producing plants"). Reports order by
+        # (year, time) — see _report_after_start — not by time
+        # alone: time is the tick within the year and wraps at the
+        # year boundary, so a time-only test lets a previous year's
+        # cancel pass after a wrap. The boundary is <=, not <: the
+        # task reads its start state while the game is paused,
+        # BEFORE queueing the job, so a report AT the start state
+        # predates the task — the job did not exist yet. The game
+        # sits paused at that tick between runs, so a previous
+        # run's cancellation lands exactly on it (found live
+        # 2026-11-27, P0-4 attempt 3: attempt 2's brew
+        # cancellation at time=168635 was blamed on attempt 3's
+        # make_barrel, whose start_tick was also 168635, even
+        # though the barrel completed and the cancellation named a
+        # different job and dwarf).
+        ignored: list[str] = []
         try:
             cur = observe.collect(self.client, sections=("reports",))
             reports = (cur.get("reports") or {}).get("reports") or []
             start_tick = (state.get("status") or {}).get("year_tick")
+            start_year = (state.get("status") or {}).get("year")
             for rep in reports:
                 text = str(rep.get("text") or "")
                 if "cancel" not in text.lower():
                     continue
-                if start_tick is not None and rep.get("time") is not None \
-                        and rep["time"] <= start_tick:
+                if not _report_after_start(rep, start_year, start_tick):
+                    continue
+                if not _cancel_names_job(text, job_names):
+                    # Not this task's job — another dwarf's Drink,
+                    # a tantrum Clean, another workshop's job. It
+                    # is not this task's failure, and it must not
+                    # enter the failure memory as one. Record it
+                    # as ignored and keep looking: a same-job
+                    # cancel later in the list still fails.
+                    ignored.append(text)
                     continue
                 return {"ok": False, "action": f"task:{name}",
                         "reason": f"the {job_name} job was cancelled: "
@@ -11639,7 +11798,9 @@ class Daemon:
                           f"#{workshop['id']}",
                 "detail": f"{job_name} x{count} completed on building "
                           f"#{workshop['id']}",
-                "evidence": {"job_ids": sorted(job_ids)},
+                "evidence": {"job_ids": sorted(job_ids),
+                             **({"ignored_cancels": ignored}
+                                if ignored else {})},
                 "took_ms": took_ms}
 
     # -- status ----------------------------------------------------------

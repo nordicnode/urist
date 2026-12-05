@@ -31,17 +31,21 @@ numbers); this file is the internal record and may carry them.
   Xvfb :99, DF `/home/mikey/urist/third_party/df_47_05`, repo
   `/home/mikey/urist`, state dir
   `/home/mikey/.config/df-agent-harness-scratch-s2`.
-- **Daemon:** healthy, pid 875497, NRestarts=0. Decider
+- **Daemon:** healthy, pid 1046454, NRestarts=0. Decider
   deepseek-v4-flash (GLM tried and reverted 2026-12-03 — too slow:
   median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
   writer. Thinking ON on decision calls; max_tokens cap 8192,
   budget 90/75/15.
-- **Live numbers** (trend tick 135647481): drink **160** (rising:
-  112 → 160), food **49** (falling: 66 → 49 — watch), wood 302,
-  stone 0, citizens 18. Latest decisions 1528/1529, both ok=1.
-  daemon_error 46 total, all pre-move, none since the move to his
-  machine. diary_error 281 (validation rejections of AI diary
-  entries; validator doing its job, diary still writes).
+- **Live numbers** (tick 237952, 336-08-03, ~08:52 UTC): drink **205**
+  (was 218), food **73** (holding), wood 280, stone 0, brewable
+  plants 11 stacks (33 plants), 10 more brews possible, 1009
+  ungathered shrubs in the gather box, empty barrels 10. Drink
+  falling 1.4/day, food rising 5.6/day. Latest decisions 1603/1604,
+  both llm suspend_job ok=1 (hungry dwarves stuck mid-GatherPlants;
+  suspending lets Eat preempt). daemon_error 46 total, all pre-move,
+  none since the move to his machine. diary_error 281 (validation
+  rejections of AI diary entries; validator doing its job, diary
+  still writes).
 - **Catalog:** full 43,200 / live 37,500 pins. Headroom was 141
   compact at the audit #9 gate (43,059/43,200, omitted []) — TIGHT;
   re-measure on the rebased tree at every gate.
@@ -148,7 +152,8 @@ coordinator merges; scratch verification only, never the live fort.
 | audit-history-outcome-cap (1d93bbf4) | — | **DONE, merged with this change.** Verified alternative promoted before the History/Blocked caps. Scratch-proved on decision 771's shape; live proof owed at the next live placement failure. Kept in this table until the next merge refreshes it; see Implemented |
 | farm-plant-guard (df5829e0) | — | **DONE, merged with this change.** Farm task fails honestly (plant OBJECT verified) + F2 stuck-job suspend recovery. Scratch-proved (guard + stall runs); live proof owed at the next live farm task. Kept in this table until the next merge refreshes it; see Implemented |
 | audit-gather-box-line (a86d5a1e) | — | **DONE, merged with this change.** Gather section names the daemon's cached derived gather box every tick. **Live-proved:** live snapshot carries the Gather line with box + count. Kept in this table until the next merge refreshes it; see Implemented |
-| audit-diagnose-by-job (39d1d186) | `track/audit-diagnose-by-job` / `/home/mikey/urist-worktrees/audit-diagnose-by-job` | Audit #2-general: route queue_job failures by kwargs["job"]. Scope re-checked: brew/cook/barrel instances are DONE (brewable-stock-truth reason-text routing); remaining is threading the job identity into diagnose_failure (call site actions.py:5562) and routing on it for the other jobs, gate-checked against JOB_SPECS. Spawned as the audit #3 backfill |
+| audit-diagnose-by-job (39d1d186) | `track/audit-diagnose-by-job` / `/home/mikey/urist-worktrees/audit-diagnose-by-job` | Audit #2-general: route queue_job failures by kwargs["job"]. Scope re-checked: brew/cook/barrel instances are DONE (brewable-stock-truth reason-text routing); remaining is threading the job identity into diagnose_failure (call site actions.py:5562) and routing on it for the other jobs, gate-checked against JOB_SPECS. **DONE — handoff delivered, gate next** |
+| audit-ghost-mason-prereq (fd1b8c4c) | `track/audit-ghost-mason-prereq` / `/home/mikey/urist-worktrees/audit-ghost-mason-prereq` | Audit #11: ghost attention item assumes the mason's workshop exists; when no workshop exists the item must name the build + stone prerequisite (dig stone first at stone 0); ghost briefing gets the same stone caveat. Spawned as the audit #9 backfill |
 | audit-loop-key (b36798fa) | — | **DONE, merged with this change.** Loop detector keys failures on the failure cause, not the rationale. Live proof owed: next real repeated identical failure firing loop_detected on S2. Kept in this table until the next merge refreshes it; see Implemented |
 | audit-resume-name (a6dc34b3) | — | **DONE, merged with this change.** `_set_job_suspended` resolves a dwarf NAME to its int id; unknown name fails closed naming the `unit_<id>` form. Scratch-proved on a real fort (suspend/resume by name on job 13483); live proof owed at the next live suspend/resume by name on S2. Kept in this table until the next merge refreshes it; see Implemented |
 | audit-probe-site-kind (0959da85) | `track/audit-probe-site-kind` / `/home/mikey/urist-worktrees/audit-probe-site-kind` | Audit #7: probe_site reports every plant as "plant at x,y" without naming shrub/tree/sapling (decision 777 followed the gather hint → "no shrubs in area"). Fix: probe_site names the kind; hint says gather for shrubs, chop for trees, "pick a different site" for saplings. Spawned as the audit #1+#10 backfill |
@@ -183,7 +188,7 @@ the reason logged).
 | Cold-cache tick-1 Gather gap (from audit #8 finding 1) | Unbriefed candidate. After any daemon restart, tick 1's snapshot has no Gather line (previous-tick convention, same as dig_site). Decision 11 shows what the model does without it: it proposed gather at [70, 70, 49, 125, 125, 49] — wrong z, picked-out — and failed. A first-tick derivation would close the gap |
 | #12 | needs:craft vanishing MakeCrafts job | **RUNNING** — `audit-vanishing-craft` (agent 792ecdd6), brief `audit-vanishing-craft-brief.md` |
 | Planner-map gap for name-suspend/resume (from audit #6 finding 1) | Unbriefed candidate. A model-issued suspend/resume by NAME now succeeds but is NOT recorded in `_eat_suspended` / `_construction_suspended` — `planner.py:6653` requires an int `unit` in `d.kwargs`. Bounded and self-healing (after a name-resume, the survival rule re-fires an idempotent int resume that clears the stale entry). Candidate follow-ups: rewrite decision kwargs `unit` from `result.detail["unit"]` in the daemon/planner recording path, or resolve names at decision-validation time |
-| #11 | Ghost item assumes mason's workshop exists | Unbriefed |
+| #11 | Ghost item assumes mason's workshop exists | **RUNNING** — `audit-ghost-mason-prereq` (agent fd1b8c4c), brief `audit-ghost-mason-prereq-brief.md` |
 | #5 | Persistent loops never escalate | Unbriefed |
 
 ### Model-effectiveness and follow-ups

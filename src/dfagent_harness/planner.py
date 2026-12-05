@@ -38,6 +38,7 @@ import re
 import sqlite3
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -4658,6 +4659,7 @@ class Journal:
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         at REAL NOT NULL,
         tick INTEGER,
+        year INTEGER,
         kind TEXT NOT NULL,
         detail TEXT
     );
@@ -4726,6 +4728,16 @@ class Journal:
         self._db.execute(
             "CREATE INDEX IF NOT EXISTS decisions_tick "
             "ON decisions(tick)")
+        # GLM Tier 1 diary arrivals: daemon_events gains a year
+        # column, so a day's journal events filter by year instead
+        # of mixing same-day events from other years (the tick
+        # column is year-local). Old rows keep year NULL — readers
+        # treat that as "unknown year", never as a mismatch.
+        _ev_cols = {r[1] for r in self._db.execute(
+            "PRAGMA table_info(daemon_events)").fetchall()}
+        if "year" not in _ev_cols:
+            self._db.execute(
+                "ALTER TABLE daemon_events ADD COLUMN year INTEGER")
         self._db.commit()
 
     _DECISION_COLUMNS = (
@@ -4860,11 +4872,12 @@ class Journal:
 
     @_locked
     def log_event(self, kind: str, detail: str = "",
-                  tick: Optional[int] = None) -> int:
+                  tick: Optional[int] = None,
+                  year: Optional[int] = None) -> int:
         cur = self._db.execute(
-            "INSERT INTO daemon_events (at, tick, kind, detail) "
-            "VALUES (?, ?, ?, ?)",
-            (time.time(), tick, kind, detail))
+            "INSERT INTO daemon_events (at, tick, year, kind, detail) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (time.time(), tick, year, kind, detail))
         self._db.commit()
         return cur.lastrowid
 
@@ -4926,9 +4939,9 @@ class Journal:
     @_locked
     def recent_events(self, limit: int = 100) -> list[dict[str, Any]]:
         rows = self._db.execute(
-            "SELECT at, tick, kind, detail FROM daemon_events "
+            "SELECT at, tick, year, kind, detail FROM daemon_events "
             "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-        keys = ("at", "tick", "kind", "detail")
+        keys = ("at", "tick", "year", "kind", "detail")
         return [dict(zip(keys, r)) for r in rows]
 
     @_locked
@@ -6592,27 +6605,43 @@ class Planner:
                     _spend(d)
                 continue
             started = time.monotonic()
-            if d.action == "drain_flood":
-                # The flood drain is a live-loop action but not
-                # an act() name: it runs the daemon's composed
-                # drain task (the cached detection + planned
-                # channel, re-checked by drain_check, dug by
-                # designate_dig + dig_to_completion, verified by
-                # a re-scan) through the task runner the daemon
-                # passed in. The task's dict becomes an
-                # ActionResult so the shared tail below
-                # (batching, verification, journal, backoff,
-                # loop detector) treats it exactly like an
-                # act() result. A refused drain — no flood, no
-                # executable drain step, no safe path — comes
-                # back ok=False with the reason + fix, never
-                # silent and never dug.
-                result = self._run_drain_flood_action(d)
-            else:
-                result = act(self.client, d.action, state=state,
-                             placement=placement, from_pos=from_pos,
-                             blocked=blocked, picked_out=picked_out,
-                             **d.kwargs)
+            # GLM Tier 1 (read safety): execute the action
+            # holding the shared RPC lock, so the poller's
+            # check-then-read cannot interleave with an action's
+            # unpause bursts (_wait_for_paused runs the game to
+            # let jobs finish). The lock is the daemon's RLock,
+            # so the nested acquisition in _collect_batch_state
+            # on this thread is fine; None (tests, standalone
+            # use) means no lock. The poller stalls for the
+            # action's duration — the same trade-off the HTTP
+            # route already makes (it holds the lock across
+            # _dispatch_action, up to ~180s dig waits).
+            # UI-keystroke actions (above) are not wrapped: they
+            # run with the game paused and never unpause it.
+            _rpc = (self._lock if self._lock is not None
+                    else nullcontext())
+            with _rpc:
+                if d.action == "drain_flood":
+                    # The flood drain is a live-loop action but not
+                    # an act() name: it runs the daemon's composed
+                    # drain task (the cached detection + planned
+                    # channel, re-checked by drain_check, dug by
+                    # designate_dig + dig_to_completion, verified by
+                    # a re-scan) through the task runner the daemon
+                    # passed in. The task's dict becomes an
+                    # ActionResult so the shared tail below
+                    # (batching, verification, journal, backoff,
+                    # loop detector) treats it exactly like an
+                    # act() result. A refused drain — no flood, no
+                    # executable drain step, no safe path — comes
+                    # back ok=False with the reason + fix, never
+                    # silent and never dug.
+                    result = self._run_drain_flood_action(d)
+                else:
+                    result = act(self.client, d.action, state=state,
+                                 placement=placement, from_pos=from_pos,
+                                 blocked=blocked, picked_out=picked_out,
+                                 **d.kwargs)
             took_ms = round((time.monotonic() - started) * 1000)
             # The recorded result carries the fix (layer 4) so the
             # journal shows cause AND fix, and the loop detector can

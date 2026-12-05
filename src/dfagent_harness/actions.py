@@ -1192,6 +1192,16 @@ def designate_dig(client: DFHackClient, box: tuple[int, ...],
     requested mode; for a clear, none may remain. The game is left paused
     throughout — no Dig job spawns, so no terrain changes (see ACTIONS.md
     for why the job-spawn check lives on chop/gather instead).
+
+    The dig gates (GLM Tier 1) live at the HTTP route, NOT on this
+    signature: designate_dig takes only box + mode. The gate inputs
+    (surface_z / entrance / allow_*) on this signature grew the
+    model catalog past its pin (the catalog renders the real
+    parameter names) and made the decider's dig rewrite stuff
+    them onto designate_dig decisions — the rewrite sniffs the
+    signature for the actions that accept them. The route runs
+    digging.check_dig_box with daemon-owned inputs before calling
+    this, and strips any model-supplied gate values.
     """
     started = time.monotonic()
     mode_lua = DIG_MODES.get(mode)

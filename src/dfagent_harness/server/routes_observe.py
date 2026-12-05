@@ -406,6 +406,11 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             # accounting delta without marking it rendered, or a
             # read here would eat the live decider's line.
             accounting_consume=False,
+            # GLM Tier 2: GET is a read — diff against the Store's
+            # baselines without moving them, or two concurrent
+            # GETs interleave baseline read/writes and a read
+            # moves the live decider's baseline.
+            diff_only=True,
             # The derived dig site (decider information,
             # 2026-12-02): the daemon's cached site, so the M1
             # model sees the same Dig section the live decider

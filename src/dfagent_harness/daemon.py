@@ -2542,6 +2542,14 @@ class Daemon:
         finally:
             self.stop()
 
+    # GLM Tier 1: stop() joins the planner + tick-watch threads
+    # (bounded — an in-flight tick can run minutes on a dig wait,
+    # and systemd SIGKILLs at TimeoutStopSec=180, so the join must
+    # leave room for the quicksave + teardown below). Module-level
+    # so tests can shrink them.
+    _STOP_JOIN_PLANNER_S = 60.0
+    _STOP_JOIN_TICK_WATCH_S = 5.0
+
     def stop(self) -> None:
         """Graceful shutdown: stop the planner + poller, drain once,
         flush the journal, close the server and the RPC connection."""
@@ -2560,6 +2568,29 @@ class Daemon:
         stop_started = time.monotonic()
         self.journal.log_event("daemon_stopping",
                                "graceful stop started")
+        # GLM Tier 1: stop() owns the loop it stops. Join the
+        # planner + tick-watch threads BEFORE the quicksave, so no
+        # in-flight tick can unpause the game after the stop-time
+        # pause. An idle loop exits at once (_stop is already set);
+        # only a genuinely in-flight tick delays the join, and a
+        # timed-out join is journaled and shutdown continues as
+        # before (daemon threads die with the process). Never join
+        # the current thread: stop() normally runs on the main
+        # thread, but a future caller on a worker thread must not
+        # self-join.
+        for _name, _thread, _timeout in (
+                ("planner", self._planner_thread,
+                 self._STOP_JOIN_PLANNER_S),
+                ("tick-watch", self._tick_watch_thread,
+                 self._STOP_JOIN_TICK_WATCH_S)):
+            if _thread is None or _thread is threading.current_thread():
+                continue
+            _thread.join(timeout=_timeout)
+            if _thread.is_alive():
+                self.journal.log_event(
+                    "daemon_error",
+                    f"shutdown: {_name} thread did not exit within "
+                    f"{_timeout:.0f}s; shutdown continues")
         # Fortress history (wiring point 2): the run-end partial
         # record for the current season, from the last full collect.
         # Best-effort — a failed write never aborts shutdown.
@@ -2689,6 +2720,44 @@ class Daemon:
         self._recent_events.append(event)
         if len(self._recent_events) > 200:
             self._recent_events = self._recent_events[-200:]
+        # GLM Tier 1 diary arrivals: the detector's citizen_new /
+        # new_arrival events reached the bus and events.jsonl, but
+        # nothing ever wrote them to the Journal — so the diary's
+        # arrivals ground truth was always 0 and honest entries
+        # ("three new citizens arrived") were rejected by the
+        # validator. Journal them here, with the journal's
+        # year-local tick + year (the bus tick is absolute).
+        # Best-effort: a journal failure never breaks the bus.
+        if isinstance(event, dict) and event.get("type") in (
+                "citizen_new", "new_arrival"):
+            try:
+                journal = getattr(self, "journal", None)
+                if journal is None:
+                    return
+                from .store import TICKS_PER_YEAR
+                tick = event.get("tick")
+                year = event.get("year")
+                if isinstance(tick, int) and not isinstance(tick, bool):
+                    year_local = tick % TICKS_PER_YEAR
+                    if not (isinstance(year, int)
+                            and not isinstance(year, bool)):
+                        year = tick // TICKS_PER_YEAR
+                else:
+                    year_local = None
+                    if not (isinstance(year, int)
+                            and not isinstance(year, bool)):
+                        year = None
+                data = event.get("data") or {}
+                name = data.get("name") or ""
+                uid = data.get("unit_id")
+                detail = (f"{name} arrived"
+                          if name else "a newcomer arrived")
+                if isinstance(uid, int):
+                    detail += f" (unit {uid})"
+                journal.log_event(event["type"], detail,
+                                  tick=year_local, year=year)
+            except Exception:  # noqa: BLE001 - best-effort journaling
+                pass
 
     # -- planner loop ----------------------------------------------------
     def _model_decider(self) -> Any:
@@ -5437,6 +5506,58 @@ class Daemon:
             self.store.record_death(dtick, uid, cause, ref,
                                     fort=fort)
 
+    # GLM Tier 2: one diary write is bounded to this long on the
+    # tick thread. The model call runs in a short-lived daemon
+    # thread and the tick joins it for at most this long: a
+    # streaming runaway (a live call streamed 1501 s under a 20 s
+    # timeout — the timeout is per-read, max_tokens is the only
+    # total bound) used to freeze the game clock for hours with a
+    # healthy daemon. On timeout the tick journals the failure and
+    # writes the gap marker exactly as for a model error; the
+    # orphaned thread keeps running in the background (it cannot
+    # be killed mid-HTTP) and its late entry, if it ever lands,
+    # replaces the marker — diary writes serialize on
+    # diary._STORE_LOCK, so the late write cannot clobber a
+    # later day's entry.
+    _DIARY_WRITE_TIMEOUT_S = 120.0
+
+    def _write_diary_entry(self, feed: dict[str, Any]) -> None:
+        """Write one day's AI diary entry, bounded.
+
+        Runs diary.write_ai_entry (model call + store) in a
+        daemon thread and joins it for at most
+        _DIARY_WRITE_TIMEOUT_S. Raises TimeoutError when the
+        join expires, or the writer's own exception — the caller
+        (the per-day except path in _record_snapshot) journals
+        the failure and writes the gap marker either way.
+        """
+        result: dict[str, Any] = {}
+
+        def _run() -> None:
+            try:
+                from .diary import write_ai_entry
+                from .freeinference import FreeInferenceClient
+                # Diary model is DeepSeek, not the client's
+                # qwen3.6-35b default (Mikey 2026-12-03:
+                # re-enabled the diary to see how DeepSeek
+                # handles it).
+                result["path"] = write_ai_entry(
+                    FreeInferenceClient("deepseek-v4-flash"),
+                    feed, self.state_dir)
+            except Exception as exc:  # noqa: BLE001 - relayed
+                result["error"] = exc
+
+        thread = threading.Thread(target=_run, daemon=True,
+                                  name="dfh-diary-write")
+        thread.start()
+        thread.join(timeout=self._DIARY_WRITE_TIMEOUT_S)
+        if thread.is_alive():
+            raise TimeoutError(
+                "diary write did not finish within "
+                f"{self._DIARY_WRITE_TIMEOUT_S:.0f}s")
+        if "error" in result:
+            raise result["error"]
+
     def _record_snapshot(self, state: dict[str, Any]
                          ) -> Optional[str]:
         """Build the per-tick assembled snapshot (milestone 5) and
@@ -5729,7 +5850,6 @@ class Daemon:
                                     feed_gap_detail,
                                     feed_is_writable,
                                     merge_driver_record,
-                                    write_ai_entry,
                                     write_failure_marker,
                                     write_gap_marker)
                 # Diary (GOAL.md step 4): when a new day is sampled, the day
@@ -5739,8 +5859,9 @@ class Daemon:
                 # is avoided (Mikey 2026-11-28); the Free Pi diary
                 # writes failed every tick with an SSL
                 # WRONG_VERSION_NUMBER error (live, 2026-11-29).
+                # The model call itself lives in _write_diary_entry
+                # (bounded thread); this block only builds feeds.
                 from .clock import year_tick_of
-                from .freeinference import FreeInferenceClient
                 from .store import TICKS_PER_YEAR
                 # LP-8: days are absolute day starts and INCLUDE
                 # the current (not yet ended) day. The diary owes
@@ -5832,14 +5953,15 @@ class Daemon:
                                 self.state_dir, feed["summary"],
                                 feed_gap_detail(feed))
                         else:
-                            # Diary model is DeepSeek, not the
-                            # client's qwen3.6-35b default (Mikey
-                            # 2026-12-03: re-enabled the diary to
-                            # see how DeepSeek handles it).
-                            write_ai_entry(
-                                FreeInferenceClient(
-                                    "deepseek-v4-flash"),
-                                feed, self.state_dir)
+                            # Bounded (GLM Tier 2): the model call
+                            # runs in a daemon thread the tick
+                            # joins for at most
+                            # _DIARY_WRITE_TIMEOUT_S — a streaming
+                            # runaway no longer freezes the game
+                            # clock. Timeout and model errors alike
+                            # land in the per-day except path below
+                            # (diary_error + gap marker).
+                            self._write_diary_entry(feed)
                     except Exception as exc:  # noqa: BLE001 - per-day
                         # LP-15: log the traceback, not just the
                         # message — "tuple index out of range"

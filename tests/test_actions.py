@@ -1135,6 +1135,22 @@ class TestDig(unittest.TestCase):
         self.assertEqual(r2.detail["skipped_unallocated"], 1)
         self.assertEqual(self.game.dig, {})
 
+    def test_designate_dig_takes_only_box_and_mode(self):
+        # GLM Tier 1 rework: the gate inputs (surface_z /
+        # entrance / allow_* / enforce_gates) lived on this
+        # signature in the first cut — and broke two things that
+        # sniff it: the model catalog renders the real parameter
+        # names (grew past its pin) and the decider's dig rewrite
+        # stuffs surface_z/entrance onto the actions that accept
+        # them. designate_dig takes only box + mode (+ the
+        # timeout); the gates live at the HTTP route, which runs
+        # digging.check_dig_box with daemon-owned inputs.
+        import inspect
+        params = inspect.signature(
+            actions.designate_dig).parameters
+        self.assertEqual([p for p in params if p != "client"],
+                         ["box", "mode", "timeout"])
+
     def test_name_dig_act_error_malformed_bad_tiles(self):
         # Malformed-input table for the Lua-JSON consumer: bad
         # bad_tiles never crashes the naming, and the raw error

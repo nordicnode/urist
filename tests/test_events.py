@@ -1609,6 +1609,82 @@ class TestDiffDetectorJobAccounting(unittest.TestCase):
                          {"queued": 1, "completed": 0,
                           "cancelled": 1, "vanished": 0})
 
+    def test_unrelated_vanishing_with_cancels_counts_as_vanished(self):
+        # GLM Tier 1: one cancel attributes ONLY the job it names.
+        # A FellTree vanishing in the same batch as a Construct
+        # Building cancel is a vanishing, not a cancellation — the
+        # old batch-wide bool counted it cancelled.
+        live = [{"id": 7, "type": "FellTree",
+                 "pos": [110, 98, 32]},
+                {"id": 8, "type": "ConstructBuilding",
+                 "pos": [100, 85, 42]}]
+        self.det.detect(self._jobs_state(live))
+        s2 = self._jobs_state([])
+        s2["reports"]["announcements"] = list(
+            self.base["reports"]["announcements"]) + [{
+                "text": "Udil cancels Construct Building: "
+                        "Needs building material",
+                "year": 306, "time": 94000, "pos": [100, 85, 42]}]
+        found = self.det.detect(s2)
+        vanished = by_type(found, "job_vanished")
+        self.assertEqual(len(vanished), 1)
+        self.assertEqual(vanished[0]["data"]["job_type"], "FellTree")
+        self.assertEqual(len(by_type(found, "job_cancelled")), 1)
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["FellTree"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 0, "vanished": 1})
+        self.assertEqual(deltas["ConstructBuilding"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 1, "vanished": 0})
+
+    def test_cancel_names_reaction_job_by_display_name(self):
+        # A CustomReaction cancels under the reaction's display
+        # name, not "CustomReaction": the announcement prints the
+        # full live name ("Brew drink from plant", verified live
+        # 2026-12-05), which matches BREW_DRINK_FROM_PLANT by the
+        # merged equality rule (d10f437) — GLM's prefix match is
+        # dropped with its attribution, so the fixture uses the
+        # full name, not the "Brew Drink" prefix.
+        live = [{"id": 9, "type": "CustomReaction",
+                 "reaction": "BREW_DRINK_FROM_PLANT",
+                 "pos": [100, 85, 42]}]
+        self.det.detect(self._jobs_state(live))
+        s2 = self._jobs_state([])
+        s2["reports"]["announcements"] = list(
+            self.base["reports"]["announcements"]) + [{
+                "text": "Urist cancels Brew drink from plant: No empty barrel",
+                "year": 306, "time": 94000, "pos": [100, 85, 42]}]
+        found = self.det.detect(s2)
+        self.assertEqual(by_type(found, "job_vanished"), [])
+        self.assertEqual(len(by_type(found, "job_cancelled")), 1)
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["CustomReaction"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 1, "vanished": 0})
+
+    def test_nameless_cancel_attributes_nothing(self):
+        # A CANCEL_JOB-typed report whose text never says "cancels"
+        # names no job: the vanishing is a vanishing (the
+        # job_cancelled event still fires from _diff_reports).
+        live = [{"id": 7, "type": "FellTree",
+                 "pos": [110, 98, 32]}]
+        self.det.detect(self._jobs_state(live))
+        s2 = self._jobs_state([])
+        s2["reports"]["announcements"] = list(
+            self.base["reports"]["announcements"]) + [{
+                "text": "Something went wrong at the workshop",
+                "year": 306, "time": 94000, "pos": [110, 98, 32],
+                "announcement_type": "CANCEL_JOB"}]
+        found = self.det.detect(s2)
+        vanished = by_type(found, "job_vanished")
+        self.assertEqual(len(vanished), 1)
+        self.assertEqual(vanished[0]["data"]["job_type"], "FellTree")
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["FellTree"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 0, "vanished": 1})
+
     def test_corroborated_completion_beats_unrelated_cancel(self):
         # Cancels-reorder: a watcher-corroborated completion
         # counts completed even when an unrelated cancel report
@@ -2606,6 +2682,82 @@ class TestPollerFortChange(unittest.TestCase):
             self.assertIsNotNone(poller.detector._prev)
         finally:
             tmp.cleanup()
+
+
+class TestPollerFreshness(unittest.TestCase):
+    """GLM Tier 2: /v1/status must surface how old the poller's
+    state is, per section — a caller cannot tell a fresh null
+    from a 60s-stale missing stocks section otherwise."""
+
+    class _FakeDrainer:
+        def __init__(self):
+            self.offset = 0
+
+        def drain(self, resolve_unit=None):
+            return []
+
+    def _poller(self):
+        from unittest import mock
+        from dfagent_harness.events import EventBus, EventPoller
+        return EventPoller(client=mock.Mock(), bus=EventBus(),
+                           drainer=self._FakeDrainer())
+
+    def _poll(self, poller, state):
+        from unittest import mock
+        observe = mock.Mock()
+        observe.collect.return_value = state
+        with mock.patch("dfagent_harness.ui.get_focus",
+                        return_value={"ok": True,
+                                      "focus": "dwarfmode/Default"}), \
+                mock.patch("dfagent_harness.actions.get_paused",
+                           return_value=True):
+            return poller._poll_once_locked(observe=observe)
+
+    def _state(self):
+        s = copy.deepcopy(load_base())
+        s["status"]["paused"] = True
+        return s
+
+    def test_freshness_before_any_poll(self):
+        poller = self._poller()
+        fresh = poller.freshness()
+        self.assertIsNone(fresh["polled_at"])
+        self.assertIsNone(fresh["age_s"])
+        self.assertTrue(all(v is None
+                            for v in fresh["sections"].values()))
+        self.assertEqual(fresh["stocks"], "missing")
+
+    def test_poll_stamps_sections_and_slow_sections_age(self):
+        import time
+        poller = self._poller()
+        # First poll: _last_slow_at starts at 0, so the slow
+        # sections (stocks, mandates) are due and stamped too.
+        self._poll(poller, self._state())
+        fresh = poller.freshness()
+        self.assertIsNotNone(fresh["polled_at"])
+        self.assertLessEqual(fresh["age_s"], 2.0)
+        self.assertLessEqual(fresh["sections"]["status"], 2.0)
+        self.assertEqual(fresh["stocks"], "fresh")
+        # A fast-only poll does not refresh stocks: age it past
+        # one slow interval and confirm it reads stale while the
+        # fast sections stay fresh.
+        poller._section_collected_at["stocks"] = time.time() - 120.0
+        poller._last_slow_at = time.time()
+        self._poll(poller, self._state())
+        fresh = poller.freshness()
+        self.assertEqual(fresh["stocks"], "stale")
+        self.assertGreaterEqual(fresh["sections"]["stocks"], 120.0)
+        self.assertLessEqual(fresh["sections"]["status"], 2.0)
+
+    def test_stocks_fresh_at_one_slow_interval_stale_after(self):
+        import time
+        poller = self._poller()
+        poller._section_collected_at["stocks"] = (
+            time.time() - poller.slow_interval)
+        self.assertEqual(poller.freshness()["stocks"], "fresh")
+        poller._section_collected_at["stocks"] = (
+            time.time() - poller.slow_interval - 1.0)
+        self.assertEqual(poller.freshness()["stocks"], "stale")
 
 
 class TestEventBus(unittest.TestCase):

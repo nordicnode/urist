@@ -11331,17 +11331,18 @@ class Daemon:
             from . import materials as _materials_mod
             stocks = state.get("stocks") or {}
             buildings = state.get("buildings") or {}
-            # Brews already queued hold a barrel + plant each
-            # (run #12: 4 brews against 2 empty barrels).
-            already_queued = (
-                _materials_mod.queued_count(
-                    state.get("jobs"), 211, "BREW_DRINK_FROM_PLANT")
-                + _materials_mod.queued_count(
-                    state.get("jobs"), 211,
-                    "BREW_DRINK_FROM_PLANT_GROWTH"))
+            # Brews already held hold a barrel + plant each —
+            # queued AND in flight (a claimed brew leaves the
+            # world job list, so the queued-only count missed
+            # it: run #12 queued 4 brews against 2 empty
+            # barrels; 2026-12-05 queued 6 more against 6
+            # stacks with 6 brews in flight). The single
+            # brews_held count every brew-availability number
+            # uses — the planner, the snapshot, the fail-fast.
+            already_held = _materials_mod.brews_held(state)
             shortages = _materials_mod.check_job(
                 "brew", stocks, count=count, buildings=buildings,
-                already_queued=already_queued)
+                already_queued=already_held)
             if shortages:
                 detail = "; ".join(
                     _materials_mod.format_shortage(s)

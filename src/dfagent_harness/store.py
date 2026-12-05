@@ -182,23 +182,6 @@ def _accounting_key(job_type: Any) -> str:
     return text or "?"
 
 
-def _report_text(entry: Any) -> Optional[str]:
-    """One report entry as text, or None when it carries none.
-
-    The collect's announcements are structured dicts
-    (``{"text", "year", "time", "pos", ...}`` from reports.lua),
-    not plain strings — and a dict without a usable ``text``
-    field, or any other malformed entry, carries no death
-    signal. Fail-open: never raise on a malformed entry.
-    """
-    if isinstance(entry, str):
-        return entry
-    if isinstance(entry, dict):
-        text = entry.get("text")
-        return text if isinstance(text, str) and text else None
-    return None
-
-
 #: The failed-mood ids/names (planner._INSANE_MOOD_IDS, same
 #: values; moods._INSANE_MOOD_IDS / _INSANE_MOOD_NAMES): a dwarf
 #: in one of these is insane, not moody — he will not eat or
@@ -236,10 +219,8 @@ def _insane_mood_name(last: dict[str, Any]) -> Optional[str]:
 
 
 def diagnose_death(unit_id: int,
-                   history: list[dict[str, Any]],
-                   reports: Optional[list[Any]] = None
-                   ) -> tuple[str, str]:
-    """Diagnose why a citizen died, from its history + the reports.
+                   history: list[dict[str, Any]]) -> tuple[str, str]:
+    """Diagnose why a citizen died, from its own history only.
 
     The harness's diagnosis, not the game's text. The last sample
     before death is what matters: a dwarf that died with thirst at
@@ -255,10 +236,24 @@ def diagnose_death(unit_id: int,
     the slab route instead). recent_death_needs reads the "while
     insane" marker and never counts it toward a supply failure.
 
-    ``reports`` is the collect's announcements list: structured
-    dicts (``{"text", "year", "time", ...}``), not plain strings.
-    A dict contributes its ``"text"`` field; a malformed entry
-    is skipped, never fatal.
+    The cause comes from THIS unit's own evidence only — its own
+    needs, wounds, mood, history. The collect's announcements
+    are never consulted: they are fort-global, carry no unit
+    id, and the old fallback attached the first "died"/"dead"
+    line it found to whatever dwarf died next — live S2,
+    2026-12-05: Cog Kêshshakkilrud (unit 14183, no need at
+    threshold, no wounds) died 63 ticks after Bëmbul
+    Libashuzol (unit 10358, 3 wounds) and was recorded as
+    "unknown cause — last report: Bëmbul Libashuzol, Hunter
+    has been found dead." — another dwarf's announcement as
+    Cog's cause. A unit with no own evidence gets the plain
+    "unknown cause — no need at threshold..." below, never
+    another dwarf's announcement. Name-gating the fallback
+    was considered and rejected: the announcements carry no
+    unit id, DF names repeat, and a matching line would still
+    only restate "unknown cause" — the announcement adds no
+    causal information the death itself does not already
+    carry.
     """
     if not history:
         return ("unknown — no history recorded for this dwarf", "")
@@ -301,20 +296,12 @@ def diagnose_death(unit_id: int,
     if sleepiness >= 50000:
         return (f"died while exhausted (sleepiness {sleepiness}, "
                 f"sleeps at 50,000)", ref)
-    # No need at threshold and no wounds: look at the reports.
-    # The reports are the collect's announcements: structured
-    # dicts, not plain strings — calling .lower() on an entry
-    # killed 8 planner ticks (2026-12-02, daemon_error ids 2026,
-    # 2027, 2193, 2194, 2221, 2222, 2226, 2255). A dict
-    # contributes its "text" field; a malformed entry is skipped,
-    # never fatal.
-    for entry in (reports or []):
-        line = _report_text(entry)
-        if line is None:
-            continue
-        low = line.lower()
-        if "died" in low or "dead" in low:
-            return (f"unknown cause — last report: {line[:120]}", ref)
+    # No need at threshold and no wounds: the cause is unknown
+    # and it stays plain — never another dwarf's announcement
+    # (Cog/Bëmbul, live S2, 2026-12-05; the old reports
+    # fallback that did this is gone, and with it the
+    # 2026-12-02 tick-kill where .lower() on a dict
+    # announcement killed 8 planner ticks).
     return ("unknown cause — no need at threshold, no wounds in "
             "the last sample", ref)
 

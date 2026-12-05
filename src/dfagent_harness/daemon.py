@@ -5424,7 +5424,6 @@ class Daemon:
 
     def _record_recent_deaths(
             self, tick: Optional[int],
-            reports: list[dict[str, Any]],
             year: Optional[int] = None,
             fort: str = "") -> None:
         """Record Store deaths from the recent UNIT_DEATH bus events.
@@ -5490,7 +5489,7 @@ class Daemon:
                 continue
             self._deaths_recorded.add(uid)
             history = self.store.unit_history(uid)
-            cause, ref = diagnose_death(uid, history, reports)
+            cause, ref = diagnose_death(uid, history)
             self.store.record_death(dtick, uid, cause, ref,
                                     fort=fort)
 
@@ -5950,8 +5949,6 @@ class Daemon:
                     "diary_error",
                     f"diary write failed: {exc}\n"
                     f"{traceback.format_exc()}")
-        reports = (state.get("reports") or {}).get("announcements") \
-            or []
         try:
             # Fort attribution (2026-12-04): the snapshot's
             # collect carries the loaded save dir — the death's
@@ -5959,7 +5956,7 @@ class Daemon:
             # the Store records the death unattributed and the
             # diary falls back to the year filter.
             self._record_recent_deaths(
-                tick, reports,
+                tick,
                 year=(state.get("status") or {}).get("year"),
                 fort=(state.get("status") or {}).get("save_dir")
                 or "")
@@ -5967,7 +5964,9 @@ class Daemon:
             # Death recording killed 8 planner ticks (2026-12-02,
             # daemon_error 2026, 2027, 2193, 2194, 2221, 2222,
             # 2226, 2255): diagnose_death assumed the reports were
-            # plain strings. This method promises failures are
+            # plain strings (that reports path is gone since the
+            # 2026-12-05 cross-unit fix). This method promises
+            # failures are
             # logged, never fatal to the tick — a death-recording
             # failure is journaled here (with the traceback,
             # LP-15) and the tick continues.

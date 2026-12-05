@@ -3149,6 +3149,177 @@ class PlannerLoopDetectorTests(unittest.TestCase):
             self.assertEqual(seen_displays, [":97"])
             journal.close()
 
+    # Live 767/772 shapes (S2 journal.db): the audit finding #4
+    # replay. Both decisions are build_workshop Mason at
+    # [111, 91, 65], goal build_workshop:fdbb3f8a, failed with the
+    # identical no-stone result — only the rationale prose differs.
+    # backoff_s=0.0 (see PlannerLoopInterventionTests: a nonzero
+    # backoff would keep the next ticks from executing, so the
+    # detector would never see the 3 failures). Stone is set to 1
+    # so the prerequisite chain lets the build reach act() — with
+    # stone known 0 the chain holds it and the detector never sees
+    # it; the act() failure below is still the live 767/772 text.
+
+    def _mason(self, reason):
+        return Decision(priority=1, domain="production",
+                        decision="build mason workshop", reason=reason,
+                        action="build_workshop",
+                        kwargs={"kind": "Mason", "pos": [111, 91, 65]},
+                        goal_key="build_workshop:fdbb3f8a")
+
+    def _still(self):
+        return Decision(priority=2, domain="needs",
+                        decision="build still", reason="no still",
+                        action="build_workshop",
+                        kwargs={"kind": "Still", "pos": [90, 90, 42]},
+                        goal_key="drink:still")
+
+    def _fail_act(self, reason):
+        result = mock.Mock()
+        result.ok = False
+        result.reason = reason
+        result.fix = None
+        result.error_kind = "precondition"
+        return result
+
+    def test_live_767_772_shapes_fire_recurring(self):
+        # Fail, gather, fail, build, fail: the backoff shape, so
+        # the verdict must be recurring (not repeat), at 3
+        # failures — where the live detector stayed silent (zero
+        # loop_detected rows in tick 144054-163684).
+        state = load_state()
+        _set_stock(state, stone_units=1)
+        mason_767 = self._mason(
+            "No mason's workshop exists; one is needed to make and "
+            "engrave the memorial slab for the ghost.")
+        mason_772 = self._mason(
+            "Build a mason's workshop at a verified free site to "
+            "make and engrave the memorial slab for the ghost "
+            "Kivish Al\u00e5thudiz.")
+        fail = ("no accessible material for a mason workshop "
+                "(needs 1 stone (boulder)) \u2014 dig stone first "
+                "(designate_dig \u2014 needs a dwarf with the MINER "
+                "labor and a pick) Fix: chop a tree (action chop) "
+                "for wood, or dig for stone. Wood: 515.")
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            streams = [[mason_767], [self._gather()], [mason_772],
+                       [self._still()], [mason_767]]
+
+            def fake_act(client, action, **kw):
+                if (action == "build_workshop"
+                        and kw.get("kind") == "Mason"):
+                    return self._fail_act(fail)
+                return self._ok_act()
+
+            with mock.patch("dfagent_harness.planner.decide",
+                            side_effect=streams), \
+                    mock.patch("dfagent_harness.planner.act",
+                               side_effect=fake_act):
+                planner.tick(state, manager=True, sites=_sites())
+                planner.tick(state, manager=True, sites=_sites())
+                self.assertEqual(self._loop_events(journal), [])
+                planner.tick(state, manager=True, sites=_sites())
+                planner.tick(state, manager=True, sites=_sites())
+                planner.tick(state, manager=True, sites=_sites())
+            self.assertEqual(planner.actions_failed, 3)
+            events = self._loop_events(journal)
+            self.assertEqual(len(events), 1)
+            self.assertIn("recurring", events[0]["detail"])
+            self.assertIn("build_workshop:fdbb3f8a",
+                          events[0]["detail"])
+            self.assertIn("count=3", events[0]["detail"])
+            self.assertIn("severity=1", events[0]["detail"])
+            journal.close()
+
+    def test_same_action_different_failure_reasons_do_not_fire(self):
+        # The sharpest negative: the SAME rationale prose on all
+        # three failures, but two genuinely different failure
+        # causes (mason no-stone vs mason site-not-free). The old
+        # keying (rationale) would have fired here; the new keying
+        # (failure cause) must stay silent.
+        state = load_state()
+        _set_stock(state, stone_units=1)
+        mason = self._mason(
+            "No mason's workshop exists; one is needed to make and "
+            "engrave the memorial slab for the ghost.")
+        no_stone = ("no accessible material for a mason workshop "
+                    "(needs 1 stone (boulder)) \u2014 dig stone "
+                    "first (designate_dig \u2014 needs a dwarf with "
+                    "the MINER labor and a pick) Fix: chop a tree "
+                    "(action chop) for wood, or dig for stone. "
+                    "Wood: 515.")
+        wall = ("site not free: tile 95,95 is WALL; tile 95,96 is "
+                "WALL; tile 95,97 is WALL; tile 96,95 is WALL; "
+                "tile 96,96 is WALL; tile 96,97 is WALL; tile "
+                "97,95 is WALL; tile 97,96 is WALL; tile 97,97 is "
+                "WALL. Fix: pick a different free 3x3 site on open "
+                "ground. No verified alternative site on hand "
+                "(reachability cannot be checked without a "
+                "from-point) \u2014 query "
+                "/v1/sites?kind=workshop&w=3&h=3 for verified "
+                "sites.")
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            failures = iter([no_stone, wall, no_stone])
+            streams = [[mason], [self._gather()], [mason],
+                       [self._still()], [mason]]
+
+            def fake_act(client, action, **kw):
+                if (action == "build_workshop"
+                        and kw.get("kind") == "Mason"):
+                    return self._fail_act(next(failures))
+                return self._ok_act()
+
+            with mock.patch("dfagent_harness.planner.decide",
+                            side_effect=streams), \
+                    mock.patch("dfagent_harness.planner.act",
+                               side_effect=fake_act):
+                for _ in range(5):
+                    planner.tick(state, manager=True, sites=_sites())
+            self.assertEqual(planner.actions_failed, 3)
+            self.assertEqual(self._loop_events(journal), [])
+            journal.close()
+
+    def test_failure_without_a_cause_falls_back_to_rationale(self):
+        # A failure carrying no cause must not key on "" (which
+        # would collapse every unknown-cause failure into one
+        # loop): it falls back to the rationale, so three identical
+        # rationale failures still fire.
+        state = load_state()
+        _set_stock(state, stone_units=1)
+        mason = self._mason(
+            "No mason's workshop exists; one is needed to make and "
+            "engrave the memorial slab for the ghost.")
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            streams = [[mason], [self._gather()], [mason],
+                       [self._still()], [mason]]
+
+            def fake_act(client, action, **kw):
+                if (action == "build_workshop"
+                        and kw.get("kind") == "Mason"):
+                    return self._fail_act("")
+                return self._ok_act()
+
+            with mock.patch("dfagent_harness.planner.decide",
+                            side_effect=streams), \
+                    mock.patch("dfagent_harness.planner.act",
+                               side_effect=fake_act):
+                for _ in range(5):
+                    planner.tick(state, manager=True, sites=_sites())
+            self.assertEqual(planner.actions_failed, 3)
+            events = self._loop_events(journal)
+            self.assertEqual(len(events), 1)
+            self.assertIn("recurring", events[0]["detail"])
+            journal.close()
+
 
 class PlannerLoopInterventionTests(unittest.TestCase):
     """R2-1 intervention (Mikey 2026-11-29): a severity >= 2 loop

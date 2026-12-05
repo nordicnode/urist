@@ -281,6 +281,167 @@ class TestTransientOccupancyNormalisation(unittest.TestCase):
             "site not free: building bed ## overlaps site.")
 
 
+class TestFailureReasonNormalisation(unittest.TestCase):
+    """Audit finding #4: a failure keys on its cause, and the cause
+    normalises so the same failure in different words is one key —
+    without merging genuinely different failures.
+
+    Live shapes (S2 journal.db): decisions 1005/1368/1369 fail
+    resume_job with "unit must be an int or None, got '<name>'"
+    naming different dwarves; decisions 758/665 fail build_workshop
+    at the same 3x3 site with different plant/unit occupancy listed.
+    """
+
+    def _gap_actions(self):
+        gather = {"action": "designate_gather",
+                  "kwargs": {"box": [70, 87, 42, 92, 98, 42]},
+                  "reason": "drink 0, gather plants",
+                  "goal_key": "drink:gather", "ok": True}
+        build = {"action": "build_workshop",
+                 "kwargs": {"kind": "Still", "x": 90, "y": 90, "z": 42},
+                 "reason": "no still", "goal_key": "drink:still",
+                 "ok": True}
+        return gather, build
+
+    def test_quoted_dwarf_name_does_not_fragment_the_key(self):
+        # Live 1005 vs 1368 results, same action+kwargs: the only
+        # difference is which dwarf the refusal names. (The live
+        # rows also differ in kwargs — different job ids — so this
+        # isolates the reason strip, not the live merge.)
+        det = LoopDetector()
+        gather, build = self._gap_actions()
+        aban = {"action": "resume_job",
+                "kwargs": {"job_id": 6287, "unit": "Aban Godensat"},
+                "reason": "unit must be an int or None, "
+                          "got 'Aban Godensat'",
+                "goal_key": "needs:resume", "ok": False}
+        iden = dict(aban)
+        iden["reason"] = ("unit must be an int or None, "
+                          "got 'Iden Lisatkikrost'")
+        out = _feed(det, [aban, gather, iden, build, aban])
+        reasons = {a["reason"] for a in det.recent(5)
+                   if a["action"] == "resume_job"}
+        self.assertEqual(len(reasons), 1)
+        self.assertEqual(reasons.pop(),
+                         "unit must be an int or none, got '?'")
+        self.assertIsNotNone(out)
+        self.assertEqual(out["kind"], "recurring")
+        self.assertEqual(out["count"], 3)
+
+    def test_quoted_single_word_category_stays_distinct(self):
+        # "read-back section 'units'" vs "'buildings'": both real
+        # observe sections, different categories — the name strip
+        # must not merge them.
+        det = LoopDetector()
+        gather, build = self._gap_actions()
+        units = {"action": "queue_job",
+                 "kwargs": {"reaction": "BREW_DRINK", "workshop": 8},
+                 "reason": "read-back section 'units' failed: "
+                           "timed out after 30.0s reading 8 bytes",
+                 "goal_key": "drink:brew", "ok": False}
+        buildings = dict(units)
+        buildings["reason"] = (
+            "read-back section 'buildings' failed: "
+            "timed out after 30.0s reading 8 bytes")
+        out = _feed(det, [units, gather, buildings, build, units])
+        self.assertIsNone(out)
+        reasons = {a["reason"] for a in det.recent(5)
+                   if a["action"] == "queue_job"}
+        self.assertEqual(len(reasons), 2)
+        self.assertTrue(any("'units'" in r for r in reasons))
+        self.assertTrue(any("'buildings'" in r for r in reasons))
+
+    def test_plant_clauses_do_not_fragment_the_key(self):
+        # Live 758/665 site-not-free strings at the same 3x3 site
+        # (95,95,65), plus the same site after the plants were
+        # gathered (plant clauses gone). One key, recurring fires.
+        stair = ("site not free: tile 95,95 is STAIR_DOWN; tile "
+                 "96,95 has stale building occupancy; tile 96,96 "
+                 "has stale building occupancy; tile 97,95 has "
+                 "stale building occupancy; tile 97,96 has stale "
+                 "building occupancy; plant at 97,96; plant at "
+                 "97,95; unit at 97,97; unit at 96,96; unit at "
+                 "96,95; unit at 97,95; unit at 95,97; building "
+                 "Wagon #0 overlaps site. Fix: gather the blocking "
+                 "plant(s) first (designate_gather on a small box "
+                 "covering (95,95)), wait for the gather to finish "
+                 "(advance the clock), then retry the build \u2014 "
+                 "or pick a different free 3x3 site. Verified "
+                 "alternative site: (98,105,65) \u2014 far from any "
+                 "hostile, but off the path dwarves walk.")
+        other_units = (
+            "site not free: tile 95,95 is STAIR_DOWN; tile 96,95 "
+            "has stale building occupancy; tile 96,96 has stale "
+            "building occupancy; tile 97,95 has stale building "
+            "occupancy; tile 97,96 has stale building occupancy; "
+            "plant at 97,96; plant at 97,95; unit at 95,96; unit "
+            "at 96,96; unit at 96,97; unit at 96,97; unit at "
+            "95,97; unit at 97,96; building Wagon #0 overlaps "
+            "site. Fix: gather the blocking plant(s) first "
+            "(designate_gather on a small box covering (95,95)), "
+            "wait for the gather to finish (advance the clock), "
+            "then retry the build \u2014 or pick a different free "
+            "3x3 site. Verified alternative site: (97,102,65) "
+            "\u2014 far from any hostile, but with the other "
+            "workshops.")
+        no_plant = stair.replace(
+            "; plant at 97,96; plant at 97,95", "")
+        self.assertNotIn("plant at", no_plant)
+        det = LoopDetector()
+        gather, build = self._gap_actions()
+
+        def _mason_fail(reason):
+            return {"action": "build_workshop",
+                    "kwargs": {"kind": "Mason", "pos": [95, 95, 65]},
+                    "reason": reason,
+                    "goal_key": "build_workshop:fdbb3f8a",
+                    "ok": False}
+
+        out = _feed(det, [_mason_fail(stair), gather,
+                          _mason_fail(other_units), build,
+                          _mason_fail(no_plant)])
+        # (Filter on the goal key, not the action: the gap
+        # "build a still" action is also a build_workshop.)
+        reasons = {a["reason"] for a in det.recent(5)
+                   if a["goal_key"] == "build_workshop:fdbb3f8a"}
+        self.assertEqual(len(reasons), 1)
+        reason = reasons.pop()
+        self.assertNotIn("plant at", reason)
+        self.assertNotIn("unit at", reason)
+        self.assertNotIn("fix:", reason)
+        self.assertIsNotNone(out)
+        self.assertEqual(out["kind"], "recurring")
+        self.assertEqual(out["count"], 3)
+
+    def test_different_failure_reasons_do_not_merge(self):
+        # Same action+kwargs, mason no-stone vs mason site-not-free:
+        # genuinely different failures, no verdict at 3.
+        det = LoopDetector()
+        gather, build = self._gap_actions()
+        no_stone = {
+            "action": "build_workshop",
+            "kwargs": {"kind": "Mason", "pos": [111, 91, 65]},
+            "reason": "no accessible material for a mason workshop "
+                      "(needs 1 stone (boulder)) \u2014 dig stone "
+                      "first (designate_dig \u2014 needs a dwarf "
+                      "with the MINER labor and a pick) Fix: chop a "
+                      "tree (action chop) for wood, or dig for "
+                      "stone. Wood: 515.",
+            "goal_key": "build_workshop:fdbb3f8a", "ok": False}
+        wall = dict(no_stone)
+        wall["reason"] = (
+            "site not free: tile 95,95 is WALL; tile 95,96 is WALL; "
+            "tile 95,97 is WALL; tile 96,95 is WALL; tile 96,96 is "
+            "WALL; tile 96,97 is WALL; tile 97,95 is WALL; tile "
+            "97,96 is WALL; tile 97,97 is WALL. Fix: pick a "
+            "different free 3x3 site on open ground. No verified "
+            "alternative site on hand (reachability cannot be "
+            "checked without a from-point) \u2014 query "
+            "/v1/sites?kind=workshop&w=3&h=3 for verified sites.")
+        out = _feed(det, [no_stone, gather, wall, build, no_stone])
+        self.assertIsNone(out)
+
+
 class TestClearAndEscalation(unittest.TestCase):
     def test_different_action_breaks_the_streak(self):
         det = LoopDetector()

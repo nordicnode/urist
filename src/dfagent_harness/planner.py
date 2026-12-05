@@ -5146,7 +5146,7 @@ class Planner:
     def __init__(self, client: DFHackClient, journal: Journal,
                  backoff_s: float = DEFAULT_BACKOFF_S,
                  max_actions_per_tick: int = 2,
-                 display: str = ":99",
+                 display: Optional[str] = None,
                  ui_appoint: Optional[Callable[..., dict]] = None,
                  ui_stockpile: Optional[Callable[..., dict]] = None,
                  lock: Optional[threading.RLock] = None,
@@ -5189,6 +5189,10 @@ class Planner:
         self.max_other_actions_per_tick = _coerce_budget(
             max_other_actions_per_tick,
             "max_other_actions_per_tick")
+        # The daemon's own Xvfb display (live :99, scratch
+        # :98/:97). None means unconfigured: _run_ui raises instead
+        # of ever defaulting to :99 — a scratch daemon that guessed
+        # the display would send keystrokes to the live fort's game.
         self.display = display
         self._ui_appoint = ui_appoint
         self._ui_stockpile = ui_stockpile
@@ -7146,6 +7150,15 @@ class Planner:
     def _run_ui(self, d: Decision) -> tuple[bool, str]:
         """Run a ui: action (keystroke menu). Returns (ok, reason)."""
         name = d.action[3:]
+        if self.display is None:
+            # Fail loud, outside the try below: a UI action with no
+            # display configured must never fall back to :99. The
+            # daemon refuses to start without a display, so this
+            # fires only for a standalone Planner built without one.
+            raise ValueError(
+                "planner: no display configured for ui action "
+                f"{d.action!r} — pass display= explicitly "
+                "(live :99, scratch :98/:97); refusing to default")
         try:
             if name == "appoint_noble" and self._ui_appoint is not None:
                 out = self._ui_appoint(

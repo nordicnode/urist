@@ -423,13 +423,16 @@ def test_generate_world_no_reuse_deletes_partial_and_runs(monkeypatch,
     def fake_run(cmd, **kwargs):
         calls["cmd"] = cmd
         calls["timeout"] = kwargs.get("timeout")
+        calls["env"] = kwargs.get("env", {})
         # -gen recreates the region dir it was deleted from.
         partial.mkdir(parents=True, exist_ok=True)
         (partial / "world.dat").write_bytes(b"WORLD")
         return FakeProc()
 
     monkeypatch.setattr(embark.subprocess, "run", fake_run)
-    res = embark.generate_world(tmp_path, 6, 20261127, timeout=3600.0)
+    res = embark.generate_world(tmp_path, 6, 20261127, timeout=3600.0,
+                                display=":98")
+    assert calls["env"]["DISPLAY"] == ":98"
     assert res["ok"] is True and res["reused"] is False
     assert calls["cmd"][:4] == ["./dfhack", "-gen", "6", "20261127"]
     assert calls["timeout"] == 3600.0
@@ -702,8 +705,9 @@ def test_generate_world_sets_deblibs_ld_library_path(monkeypatch,
 
     monkeypatch.setattr(embark.subprocess, "run", fake_run)
     monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
-    res = embark.generate_world(tmp_path, 6, 20261128)
+    res = embark.generate_world(tmp_path, 6, 20261128, display=":98")
     assert res["ok"] is True
+    assert calls["env"]["DISPLAY"] == ":98"
     ld = calls["env"]["LD_LIBRARY_PATH"]
     for pkg in deblibs.DEBLIB_PACKAGES:
         assert str(tmp_path / "scratch" / "deblibs" / pkg
@@ -737,8 +741,9 @@ def test_generate_world_forces_x11_video_driver(monkeypatch, tmp_path):
     monkeypatch.delenv("SDL_VIDEODRIVER", raising=False)
     monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
     _world_gen_with_preset(tmp_path)
-    res = embark.generate_world(tmp_path, 6, 20261128)
+    res = embark.generate_world(tmp_path, 6, 20261128, display=":98")
     assert res["ok"] is True
+    assert calls["env"]["DISPLAY"] == ":98"
     assert calls["env"]["SDL_VIDEODRIVER"] == "x11"
 
 
@@ -763,8 +768,9 @@ def test_generate_world_keeps_explicit_video_driver(monkeypatch,
     monkeypatch.setattr(embark.subprocess, "run", fake_run)
     monkeypatch.setenv("SDL_VIDEODRIVER", "wayland")
     _world_gen_with_preset(tmp_path)
-    res = embark.generate_world(tmp_path, 6, 20261128)
+    res = embark.generate_world(tmp_path, 6, 20261128, display=":98")
     assert res["ok"] is True
+    assert calls["env"]["DISPLAY"] == ":98"
     assert calls["env"]["SDL_VIDEODRIVER"] == "wayland"
 
 
@@ -852,6 +858,19 @@ def test_generate_world_fails_loud_on_missing_preset(monkeypatch, tmp_path):
     with pytest.raises(embark.EmbarkError, match="not defined"):
         embark.generate_world(tmp_path, 6, 20261127,
                               preset="SMALL REGION 250Y")
+
+
+def test_generate_world_no_display_fails_loud(monkeypatch, tmp_path):
+    # No display anywhere (no arg, no DISPLAY in env) is a loud
+    # refusal, not a silent :99: a gen that guessed would open
+    # the game on the live fort's display.
+    _world_gen_with_preset(tmp_path)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.setattr(embark.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("must not run -gen")))
+    with pytest.raises(embark.EmbarkError, match="no display"):
+        embark.generate_world(tmp_path, 6, 20261127)
 
 
 def test_generate_world_missing_world_gen_file_fails_loud(monkeypatch,

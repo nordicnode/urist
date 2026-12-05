@@ -84,7 +84,6 @@ __all__ = [
 DEFAULT_HTTP_PORT = 8765
 DEFAULT_DF_PORT = 5000
 DEFAULT_DF_HOST = "127.0.0.1"
-DEFAULT_DISPLAY = ":99"
 
 # VG-36c: a dialog-tick baseline is usable only while fresh. The
 # baseline is the tick the previous planner tick read; a planner
@@ -482,7 +481,17 @@ class DaemonConfig:
     http_port: int = DEFAULT_HTTP_PORT
     df_host: str = DEFAULT_DF_HOST
     df_port: int = DEFAULT_DF_PORT
-    display: str = DEFAULT_DISPLAY
+    # The daemon's own Xvfb display. NO DEFAULT: the display is a
+    # property of the daemon instance (live :99, scratch :98/:97),
+    # and a daemon that guessed would send keystrokes to another
+    # fort's game — a scratch daemon defaulting to the live :99 is
+    # exactly how the farming-follow-through appoint_noble failed
+    # ("no Dwarf Fortress window found on display :99" while its
+    # DF ran on :97). The live daemon's config supplies :99 (see
+    # dfh.py --display / systemd/urist-daemon.service); a daemon
+    # started without one fails in start(), below, before it can
+    # act. None is the only "unconfigured" value.
+    display: Optional[str] = None
     df_dir: str = ""  # default: <repo>/third_party/df_47_05
     allow_raw_actions: bool = False
     no_auth: bool = False
@@ -2142,6 +2151,16 @@ class Daemon:
     def start(self) -> None:
         """Connect, install the watcher, start poller + planner + HTTP.
         Blocks only for the HTTP server (call :meth:`serve_forever`)."""
+        if self.config.display is None:
+            # Fail loud before touching the journal, the DF, or the
+            # planner: a daemon with no display configured must
+            # never run its loop and risk keying another fort's
+            # game on a guessed display.
+            raise ValueError(
+                "daemon: no display configured — add "
+                '"display": ":99" (live) or the scratch display '
+                f"(:98/:97) to {self.state_dir}/config.json, or "
+                "start with dfh.py --display <display>")
         # SIGUSR1 dumps every thread's stack to stderr (daemon.log)
         # without killing the daemon — the diagnostic for a wedged
         # planner/poller loop (a stall leaves no other trace).

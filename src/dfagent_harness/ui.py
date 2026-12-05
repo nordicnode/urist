@@ -120,13 +120,18 @@ def fort_loaded_world(client: DFHackClient,
     return loaded and gametype == "DWARF_MAIN"
 
 
-def dismiss_dialog(client: DFHackClient, display: str = ":99",
+def dismiss_dialog(client: DFHackClient, display: str,
                    timeout: float = 10.0) -> dict[str, Any]:
     """Dismiss a known modal dialog (liaison meeting) and return to
     the map view. Sends at most 3 keys, re-probing focus after each,
     and stops as soon as the focus reads dwarfmode/Default. Returns
     ``{"ok", "focus", "steps"}``; ok is False for an unknown dialog
     (left alone) or a failed probe/keystroke.
+
+    ``display`` is required (no default): the display is a property
+    of the daemon instance, and a guessed display could send keys
+    to another fort's game (a scratch daemon must never fall back
+    to the live :99). Pass the daemon's own display explicitly.
 
     The probe timeout is short (10s, not the usual 30s): a probe
     slower than that means the RPC server is busy, and failing fast
@@ -174,9 +179,11 @@ def get_focus(client: DFHackClient,
     return _run_helper(client, "probe_focus.lua", {}, timeout=timeout)
 
 
-def ensure_map_view(client: DFHackClient, wid: str, display: str = ":99",
+def ensure_map_view(client: DFHackClient, wid: str, display: str,
                     timeout: float = 30.0) -> tuple[bool, str]:
     """Get the game back to the main map view, if it is not there.
+
+    ``display`` is required (no default) — see dismiss_dialog.
 
     Probes the focus; while it is not ``dwarfmode/Default`` (and not
     already failing), sends Escape and re-probes, up to 3 times.
@@ -204,8 +211,10 @@ def ensure_map_view(client: DFHackClient, wid: str, display: str = ":99",
     return focus == _MAP_FOCUS, str(focus)
 
 
-def df_window_id(display: str = ":99") -> Optional[str]:
+def df_window_id(display: str) -> Optional[str]:
     """X window id of the Dwarf Fortress window, or None.
+
+    ``display`` is required (no default) — see dismiss_dialog.
 
     Searched by WM_CLASS, not by name. The game window's WM_NAME
     is UTF-8-typed once DFHack's title-start-rename tweak runs, and
@@ -512,7 +521,7 @@ def _chooser_selected_unit(client: DFHackClient,
 
 
 def appoint_noble(client: DFHackClient, position: str, unit_id: int,
-                  display: str = ":99",
+                  display: str,
                   screenshot_dir: Optional[Path] = None,
                   timeout: float = 30.0) -> dict[str, Any]:
     """Appoint a citizen to a noble position via the nobles screen.
@@ -546,6 +555,8 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
     holder is in the seat and the old holder is out of it.
 
     Returns ``{"ok": bool, "reason": str, "appointed": {...}|None}``.
+
+    ``display`` is required (no default) — see dismiss_dialog.
     """
     pos_key = {"manager": "MANAGE_PRODUCTION",
                "broker": "TRADE",
@@ -804,7 +815,7 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
 
 def create_stockpile(client: DFHackClient, box: tuple[int, ...],
                      category: str = "f",
-                     display: str = ":99",
+                     *, display: str,
                      screenshot_dir: Optional[Path] = None,
                      timeout: float = 30.0) -> dict[str, Any]:
     """Create a stockpile via the 'p' menu (no Lua API exists —
@@ -822,6 +833,8 @@ def create_stockpile(client: DFHackClient, box: tuple[int, ...],
     buildings list afterwards (a new Stockpile building). A fresh
     stockpile's category settings are left at the game default
     (verified separately — see docs).
+
+    ``display`` is required (no default) — see dismiss_dialog.
     """
     if len(box) != 6:
         return {"ok": False, "reason": f"bad box: {box!r}",
@@ -898,7 +911,7 @@ def create_stockpile(client: DFHackClient, box: tuple[int, ...],
 
 
 def remove_stockpile(client: DFHackClient, building_id: int,
-                     display: str = ":99",
+                     display: str,
                      timeout: float = 30.0) -> dict[str, Any]:
     """Remove a stockpile via the 'p' menu (``x``: Remove Designation).
 
@@ -906,6 +919,8 @@ def remove_stockpile(client: DFHackClient, building_id: int,
     inside that stockpile. Same cursor rule as create_stockpile:
     open 'p', then set the cursor while the menu is open. Verified
     by the buildings list afterwards.
+
+    ``display`` is required (no default) — see dismiss_dialog.
     """
     state = observe.collect(client, sections=("buildings",),
                             timeout=timeout)

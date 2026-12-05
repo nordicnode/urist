@@ -12,9 +12,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.ui import (DIALOG_KEYS, _parse_geometry_shell,
-                                appoint_noble, df_window_id,
-                                dismiss_dialog, fort_loaded,
-                                fort_loaded_world)
+                                appoint_noble, create_stockpile,
+                                df_window_id, dismiss_dialog,
+                                ensure_map_view, fort_loaded,
+                                fort_loaded_world, remove_stockpile)
 
 
 class TestFortLoaded(unittest.TestCase):
@@ -616,7 +617,8 @@ class TestAppointNoble(unittest.TestCase):
         for p in patches:
             p.start()
         try:
-            out = appoint_noble(object(), position, target)
+            out = appoint_noble(object(), position, target,
+                                display=":99")
         finally:
             for p in reversed(patches):
                 p.stop()
@@ -887,6 +889,46 @@ class TestAppointNoble(unittest.TestCase):
         self.assertEqual(probes, 3)
         self.assertEqual(sel_reads, 5)
         nobles_mock.assert_not_called()
+
+
+class TestDisplayRequired(unittest.TestCase):
+    """No UI function falls back to a display: the display is a
+    property of the daemon instance, and a guessed display could
+    send keys to another fort's game (a scratch daemon defaulting
+    to the live :99)."""
+
+    def test_ui_functions_take_no_default_display(self):
+        # A missing display is a TypeError at the call, not a
+        # silent :99.
+        with self.assertRaises(TypeError):
+            dismiss_dialog(object())
+        with self.assertRaises(TypeError):
+            ensure_map_view(object(), "1")
+        with self.assertRaises(TypeError):
+            df_window_id()
+        with self.assertRaises(TypeError):
+            appoint_noble(object(), "manager", 7)
+        with self.assertRaises(TypeError):
+            create_stockpile(object(), (1, 1, 1, 2, 2, 1))
+        with self.assertRaises(TypeError):
+            remove_stockpile(object(), 1)
+
+    def test_appoint_noble_consults_the_given_display(self):
+        # A daemon configured for :97 looks on :97, never :99.
+        import unittest.mock as mock
+
+        seen = {}
+
+        def fake_window_id(display):
+            seen["display"] = display
+            return None
+
+        with mock.patch("dfagent_harness.ui.df_window_id",
+                        side_effect=fake_window_id):
+            out = appoint_noble(object(), "manager", 7, display=":97")
+        self.assertEqual(seen["display"], ":97")
+        self.assertFalse(out["ok"])
+        self.assertIn("display :97", out["reason"])
 
 
 if __name__ == "__main__":

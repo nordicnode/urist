@@ -2915,11 +2915,16 @@ class PlannerLoopDetectorTests(unittest.TestCase):
         state = load_state()
         with tempfile.TemporaryDirectory() as tmp:
             journal = Journal(Path(tmp) / "j.db")
+            seen_displays = []
+
+            def fake_appoint(c, p, u, display=None):
+                seen_displays.append(display)
+                return {"ok": True, "reason": "appointed"}
+
             planner = Planner(
                 client=object(), journal=journal, backoff_s=60.0,
-                max_actions_per_tick=1,
-                ui_appoint=lambda c, p, u, display=None: {
-                    "ok": True, "reason": "appointed"})
+                max_actions_per_tick=1, display=":99",
+                ui_appoint=fake_appoint)
             noble = Decision(priority=1, domain="nobles",
                              decision="appoint mayor",
                              reason="no mayor", action="ui:appoint_noble",
@@ -2932,6 +2937,63 @@ class PlannerLoopDetectorTests(unittest.TestCase):
             events = self._loop_events(journal)
             self.assertEqual(len(events), 1)
             self.assertIn("ui:appoint_noble", events[0]["detail"])
+            # The UI handler saw the daemon's own display every time.
+            self.assertTrue(seen_displays)
+            self.assertTrue(all(d == ":99" for d in seen_displays))
+            journal.close()
+
+    def test_ui_action_without_display_raises(self):
+        # A Planner built without a display fails loud on a ui:
+        # action instead of defaulting to :99 — the fake handler
+        # is never called.
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            called = []
+
+            def fake_appoint(c, p, u, display=None):
+                called.append(display)
+                return {"ok": True, "reason": "appointed"}
+
+            planner = Planner(
+                client=object(), journal=journal, backoff_s=60.0,
+                max_actions_per_tick=1, ui_appoint=fake_appoint)
+            noble = Decision(priority=1, domain="nobles",
+                             decision="appoint mayor",
+                             reason="no mayor", action="ui:appoint_noble",
+                             kwargs={"position": "mayor", "unit_id": 7},
+                             goal_key="nobles:mayor")
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[noble]):
+                with self.assertRaisesRegex(ValueError, "no display"):
+                    planner.tick(state, manager=True, sites=_sites())
+            self.assertEqual(called, [])
+            journal.close()
+
+    def test_ui_action_receives_configured_display(self):
+        # A daemon configured for :97 never emits :99 in a UI call.
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            seen_displays = []
+
+            def fake_appoint(c, p, u, display=None):
+                seen_displays.append(display)
+                return {"ok": True, "reason": "appointed"}
+
+            planner = Planner(
+                client=object(), journal=journal, backoff_s=60.0,
+                max_actions_per_tick=1, display=":97",
+                ui_appoint=fake_appoint)
+            noble = Decision(priority=1, domain="nobles",
+                             decision="appoint mayor",
+                             reason="no mayor", action="ui:appoint_noble",
+                             kwargs={"position": "mayor", "unit_id": 7},
+                             goal_key="nobles:mayor")
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[noble]):
+                planner.tick(state, manager=True, sites=_sites())
+            self.assertEqual(seen_displays, [":97"])
             journal.close()
 
 

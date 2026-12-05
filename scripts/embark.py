@@ -105,7 +105,8 @@ def main(argv: list[str] | None = None) -> int:
               f"seed={args.seed} preset={args.preset!r} ...",
               flush=True)
         res = embark.generate_world(df_dir, args.region, args.seed,
-                                    args.preset)
+                                    args.preset,
+                                    display=args.display)
         print(f"embark: world generated: {res}", flush=True)
         if args.gen and not args.full:
             return 0

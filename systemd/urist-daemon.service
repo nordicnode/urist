@@ -2,7 +2,8 @@
 # mode. Serves the live S2 fort (Mörulethad): DF on RPC 5000, state
 # dir ~/.config/df-agent-harness-scratch-s2 — the same command the
 # manual S2 loop runs (`dfh.py daemon --port 8766 --df-port 5000
-# --state-dir ~/.config/df-agent-harness-scratch-s2`). The flags are
+# --display :99 --state-dir ~/.config/df-agent-harness-scratch-s2`).
+# The flags are
 # explicit, not inherited from the persisted config.json: a fresh
 # VM has the same state dir, but the unit must not depend on it.
 # Requires the main DF: it starts only after urist-df-main
@@ -52,7 +53,7 @@ Environment=HOME=/home/hatch
 # the bare-IPv6 entries here do not reach httpx.)
 EnvironmentFile=/etc/environment
 WorkingDirectory=/home/hatch/workspace/df-agent-harness
-ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/dfh.py daemon --port 8766 --df-port 5000 --state-dir /home/hatch/.config/df-agent-harness-scratch-s2
+ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/dfh.py daemon --port 8766 --df-port 5000 --display :99 --state-dir /home/hatch/.config/df-agent-harness-scratch-s2
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=180

@@ -36,32 +36,26 @@ numbers); this file is the internal record and may carry them.
   median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
   writer. Thinking ON on decision calls; max_tokens cap 8192,
   budget 90/75/15.
-- **Live numbers** (trends tick 135964215, ~16:43 UTC —
+- **Live numbers** (trends tick 135977362, ~17:09 UTC —
   the snapshot endpoint failed again at this deploy check,
-  4th consecutive failure, so numbers come from the trends
-  table): drink **790** (up from 774), food **92** (up from
-  69 — recovering slightly, but decision 1856 says "Food is
-  critical (68u, 5.8 days left) and the Kitchen is idle; a
-  manager-order PrepareMeal..."). Wood 208, stone 0.
-  Population trend flat at 31. Latest decisions 1854–1858
-  on the new code (1857 llm ok=1: "Gather fresh brewable
-  plants to replenish brew stock and provide raw food,
-  supporting both..."; 1854 llm ok=None: "Dig stone to enable
-  building a mason's workshop for memorial slabs to lay the
-  ghosts to re..." — the dig-stone chain is being pursued,
-  audit #11 live proof progressing). Daemon pid 1595664
-  (events-cancels deploy; pre-deploy check showed exactly
-  one live daemon, MainPID 1571200, NRestarts=0 — the
-  1577491 pid the events track saw does not exist, transient
-  child or stale pid). daemon_error 46 total, all pre-move,
-  none since. diary_error 354 (+5 since 349 — the diary
-  wound fix has had ~30 min; watch the rate over the next
-  days, do not judge it on one interval). Deaths total 4097
-  (+1); newest fort death tick 135957938 — one more
-  "unknown — no history recorded" noise row, population
-  flat, NOT a new citizen death. Exactly 1 "last report"
-  row remains (Cog 14183, not rewritten — coordinator
-  re-diagnosis decision still owed).
+  5th consecutive failure, so numbers come from the trends
+  table): drink **797** (up from 790), food **75** (DOWN
+  from 92 — falling again; the model is acting on it:
+  decision 1867 "Only 4 brewable plant stacks in stock, need
+  5 for the next brew; gather fresh shrubs to en..." and
+  1868 "Only 4 empty barrels in stock, need 5 for the next
+  brew; make one barrel at the carpenter ..."). Wood 203,
+  stone 0. Population trend flat at 31. Latest decisions
+  1866–1870 on the new code (1870 llm ok=1: "Brewing turns
+  brewable plants into drink; the fort has enough for exactly
+  1 more brew and ..."). Daemon pid 1626118 (tree-trunk
+  deploy). daemon_error 46 total, all pre-move, none since.
+  diary_error 357 (+3 since 354). Deaths total 4116 (+19);
+  all 19 are "unknown — no history recorded" rows (units
+  15010–15031, fort ticks 135966089–135975862), population
+  flat — world-history noise, NOT new citizen deaths.
+  Exactly 1 "last report" row remains (Cog 14183, not
+  rewritten — coordinator re-diagnosis decision still owed).
   Population **15 citizens**, 0 hostiles. diary_error 346
   (was 339 — cumulative; the diary-brew-feed fix's effect
   shows over future days, not in the total). No new deaths
@@ -238,6 +232,7 @@ refresh — finished tracks live in Implemented, not here.
 |---|---|---|
 | snapshot-endpoint-intermittent-failure (a353e1f7) | `track/snapshot-endpoint-intermittent-failure` / `/home/mikey/urist-worktrees/snapshot-endpoint-intermittent-failure` | GET `/v1/snapshot` fails client-side intermittently with no server error (proof track: 2 of 4 attempts at a 30s timeout; coordinator deploy check ~15:53 UTC hit http 000, retry ok). Leading hypothesis: the handler waits behind a long collect/tick (planner ticks 46–91s). Fix from measurement: cached answer labelled stale, 202 + poll, or a documented client timeout — and fix every in-repo caller to the same behaviour |
 | daemon-startup-zombie-stale-pid (45ff06ff) | `track/daemon-startup-zombie-stale-pid` / `/home/mikey/urist-worktrees/daemon-startup-zombie-stale-pid` | Daemon startup zombie + stale `daemon.pid` (GLM proof finding 7): a daemon that fails to start leaves a zombie process plus a stale `daemon.pid`, and `dfh start` then refuses. Pin the exact failure mode first, then fix the startup path so a failed start cannot leave a stale pid behind and `dfh start` verifies the pid is a live daemon before refusing |
+| snapshot-affordance-layer (087a82ed) | `track/snapshot-affordance-layer` / `/home/mikey/urist-worktrees/snapshot-affordance-layer` | Snapshot affordance layer (Mikey, 2026-12-05 ~09:04 PT, HIGH PRIORITY, model-effectiveness mandate): a per-tick affordance layer in the snapshot — for each action family, precomputed from live state, AVAILABLE with prerequisites met or BLOCKED with the specific blocker and the step that would unblock it, like a game UI greying out a button and saying why. One mechanism, not a new hint per action; reuse the existing ground-truth sources (brewable-stock-truth, site verification, workshop presence, ghost-mason prereq, clothing reachability); keep it inside the catalog budget (compact 43,212/43,300, headroom 88) |
 | glm-tier1-tier2-rebase-reconcile-2 (7c3235c7) | `track/glm-tier1-tier2-rebased-3` / `/home/mikey/urist-worktrees/glm-tier1-tier2-rebase-reconcile-2` | Rebase GLM `497046b` onto current main (`330b3e6`); resolve the single `events.py` conflict in favour of the merged `d10f437` events-cancels fix (drop GLM's duplicate attribution, no hybrid); verify the rest of the GLM diff survives intact and the other overlaps still compose; suite + ruff; scratch-check the merged tree's cancel attribution behaves as `d10f437` proved |
 | brews-held-double-count (ebdca946) | `track/brews-held-double-count` / `/home/mikey/urist-worktrees/brews-held-double-count` | `brews_held` transiently double-counts claimed-but-not-started brews (queued=7, in-flight=1, held=8 with 7 real brews; persists ~1200 ticks, the walk to the still; guard can transiently over-refuse during the walk phase — safe direction, deliberately not fixed by the guard track) |
 

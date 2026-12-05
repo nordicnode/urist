@@ -72,6 +72,14 @@ recurred after the last warning, so the suggestion hardens to
 blocking the goal for a cooldown and forcing a different action.
 ``note_intervention`` lets the daemon record that it acted, so a
 detection that follows an intervention is already an escalation.
+And a loop that never clears escalates on its own: severity also
+rises by 1 for every ``ESCALATION_EVERY`` verdicts inside one open
+episode (3), so an unbroken streak reaches severity 2 at its 4th
+verdict — repeat streak 6, recurring window-count 6 — and keeps
+rising while it persists. Without this a key failing tick after
+tick with no different key in between never closes an episode, so
+its verdicts stay severity 1 forever and the planner never blocks
+it (live S2: nobles:manager at streak 24, severity 1).
 
 Malformed input fails loudly: a missing/empty action name, a
 non-dict or non-JSON-serialisable kwargs, or a wrong-typed field
@@ -91,6 +99,21 @@ from typing import Any
 REPEAT_THRESHOLD = 3  # same key on this many consecutive ticks
 RECURRING_WINDOW = 12  # attempts; window for recurring failures
 RECURRING_THRESHOLD = 3  # failures of one key inside the window
+# Verdicts in one open episode per +1 severity (within-episode
+# escalation): the first three verdicts of an episode stay at the
+# recurrence base, the 4th-6th rise one level, the 7th-9th another.
+# So a repeat reaches severity 2 at streak 6 (2x REPEAT_THRESHOLD)
+# and a recurring loop at window-count 6 (2x RECURRING_THRESHOLD).
+# Grounded in the live S2 journal (executed/failed stream):
+# legitimate streaks top out at 3 — the scratch gather re-marking
+# (3x, same box) and every live drink:brew repeat event is
+# count=3 — while stuck loops run far past it unbroken:
+# nobles:manager ui:appoint_noble repeated 24 ticks, kitchen
+# set_kitchen_exclusion 69 executions, drink:brew queue_job 14
+# — all at severity 1, because no different key ever intervened
+# to close the episode (backoff refusals and log rows are never
+# fed to the detector, so the gaps are invisible to it).
+ESCALATION_EVERY = 3
 MAX_CYCLE_PERIOD = 3  # longest cycle period detected (2 or 3)
 CYCLE_REPEATS = 2  # a period must repeat this many times in full
 HISTORY = 24  # attempts retained; bounds memory, covers 2 windows
@@ -208,7 +231,8 @@ class LoopDetector:
          "reason": <normalised reason>,
          "count": <streak | window count | cycle length>,
          "ticks": [<game tick, ...>],
-         "severity": <1 on first detection, higher on recurrence>,
+         "severity": <1 on first detection, higher on recurrence
+                      or on sustained repetition in one episode>,
          "suggestion": <what the daemon should do>}
     """
 
@@ -221,6 +245,10 @@ class LoopDetector:
         # broken yet). A key leaves this set when a different key
         # is observed — that ends the episode.
         self._open: set[tuple[str, str, str]] = set()
+        # Verdicts issued per key inside its current open episode.
+        # Drives within-episode escalation: a loop that never
+        # breaks must still harden. Reset when the episode closes.
+        self._detections: dict[tuple[str, str, str], int] = {}
 
     def __len__(self) -> int:
         return len(self._history)
@@ -230,6 +258,7 @@ class LoopDetector:
         self._history.clear()
         self._episodes.clear()
         self._open.clear()
+        self._detections.clear()
 
     def note_intervention(self, goal_key: str) -> None:
         """Record that the daemon acted on a loop (blocked the goal,
@@ -299,6 +328,7 @@ class LoopDetector:
     def _close_episode(self, key: tuple[str, str, str]) -> None:
         self._episodes[key] = self._episodes.get(key, 0) + 1
         self._open.discard(key)
+        self._detections.pop(key, None)
 
     def _end_episodes_for_other_keys(
             self, current: tuple[str, str, str]) -> None:
@@ -313,28 +343,34 @@ class LoopDetector:
 
     def _verdict(self, kind: str, attempt: _Attempt, count: int,
                  ticks: list[int | None]) -> dict[str, Any]:
-        severity = self._severity(attempt.key)
+        key = attempt.key
+        detections = self._detections.get(key, 0) + 1
+        self._detections[key] = detections
+        severity = (self._severity(key)
+                    + (detections - 1) // ESCALATION_EVERY)
         who = attempt.goal_key or attempt.action
+        if self._episodes.get(key, 0) > 0:
+            tail = "and the loop recurred after the last warning"
+        else:
+            tail = ("and the loop has kept going without a break "
+                    "since the first warning")
         if severity >= 2:
             if kind == "repeat":
                 suggestion = (
                     f"block {who} for a cooldown and force a "
                     "different action — the same action keeps "
                     "succeeding without changing the state it "
-                    "complains about, and the loop recurred after "
-                    "the last warning")
+                    f"complains about, {tail}")
             elif kind == "recurring":
                 suggestion = (
                     f"block {who} until the underlying state "
                     "changes — the same action keeps failing and "
-                    "its fix hint is not being applied, and the "
-                    "loop recurred after the last warning")
+                    f"its fix hint is not being applied, {tail}")
             else:  # cycle
                 suggestion = (
                     "break the cycle by forcing an action outside "
                     "it — each step hands off to the next without "
-                    "progress, and the cycle recurred after the "
-                    "last warning")
+                    f"progress, {tail}")
         elif kind == "repeat":
             suggestion = (
                 f"log a loop warning for {who} and watch the next "

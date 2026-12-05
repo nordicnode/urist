@@ -160,7 +160,9 @@ Mark trees for chopping / shrubs for gathering in a rect
 * **Preconditions:** the box is valid; at least one tree (chop) or
   shrub (gather) is in the rect. Classification is by structure: a
   tree has `tree_info` set, a shrub has `is_shrub` set. A *sapling*
-  has neither and is excluded from both (see "Saplings" below).
+  has neither and is excluded from both (see "Saplings" below). A
+  gather box whose shrubs are ALL dead is refused before marking
+  (see "Dead shrubs never yield a job" below).
 * **Postcondition (mark):** two tiers. (1) The designation bits read
   back marked while paused. (2) Only when something was newly marked:
   the game is unpaused (bounded, default 60 s, 0.25 s poll) and the
@@ -685,6 +687,43 @@ floor tile, which the game read as a **Dig** job. Classification is
 now by structure (tree ⇔ `tree_info` set; shrub ⇔ `is_shrub` set)
 in both `act_plants.lua` and `probe_plants.lua`, and saplings are
 excluded from both actions (unit-tested with a fake sapling).
+
+### Dead shrubs never yield a job
+
+A dead shrub (tiletype `ShrubDead`, `special=DEAD`) can be
+designated for gathering — the bits set and read back marked — but
+the game never creates a GatherPlants job for it: there is nothing
+to gather from a dead plant. Scratch-proved 2026-12-05 on an S2
+backup (gen2-region7-00332-0-00336-09-04): 665/665 dead shrubs never
+produced a job (whole-field sweep, 4 minutes of ticks), 0/1387
+fertile shrubs were dead, and all 104 stale gather marks the live
+fort was carrying were dead shrubs. The brief's shrub (98,109,65)
+failed twice with the full 60 s timeout before the cause was known.
+The species and the season do not explain it: a STRING_BEAN and a
+SOYBEAN with identical growth timings behave oppositely, and the
+discriminator is the tile (live `Shrub` vs dead `ShrubDead`).
+
+* `probe_plants.lua` reports `dead` per plant (read off the
+  designation tile's `special`, never `shape`); `probe_site.lua`
+  reports a blocking dead shrub as `"dead shrub at x,y"`.
+* `designate_gather` refuses an all-dead box as a precondition
+  *before* marking (nothing written), naming the species; a mixed
+  box proceeds, and a timed-out gather names how many of the marked
+  shrubs were dead. A missing `dead` flag (old probe) reads as live
+  — fail open, never block a gather on missing data.
+* `_derive_gather_box` counts dead shrubs in no pool, so the
+  derived gather box anchors on live shrubs only.
+* `_site_fix_hint` treats a dead shrub like a sapling: the site
+  cannot be cleared, so the hint says to pick a different site
+  instead of sending the model to gather it.
+
+Residual (open, 2026-12-05): 4 live shrubs out of 2,070 never
+produced a job in the sweep and still failed a 30 s re-trial
+((39,48,65), (106,68,65), (171,176,65), (173,179,65)); 6 more
+live shrubs that failed the sweep produced jobs on re-trial, so
+live-shrub sterility is at least partly transient. No rule for
+those four is known yet — they are not dead, not one species, and
+not one growth-timing pattern.
 
 ### Stale building occupancy
 

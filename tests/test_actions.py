@@ -130,15 +130,29 @@ class FakeGame:
         self.probe_smooth_error = None
         self.plants = [
             {"pos": [101, 103, 32], "kind": "tree",
-             "des": [101, 103, 32], "marked": False},
+             "des": [101, 103, 32], "marked": False,
+             "species": "OAK", "dead": False},
             {"pos": [97, 98, 42], "kind": "shrub",
-             "des": [97, 98, 42], "marked": False},
+             "des": [97, 98, 42], "marked": False,
+             "species": "BILBERRY", "brewable": True, "dead": False},
             {"pos": [99, 106, 42], "kind": "shrub",
-             "des": [99, 106, 42], "marked": False},
+             "des": [99, 106, 42], "marked": False,
+             "species": "RASPBERRY", "brewable": True, "dead": False},
+            # A dead shrub (tiletype ShrubDead): designatable, but
+            # the game never creates a GatherPlants job for it
+            # (sterile-shrub gather, 2026-12-05). Outside every
+            # existing test box, so those tests keep one live shrub.
+            {"pos": [90, 90, 42], "kind": "shrub",
+             "des": [90, 90, 42], "marked": False,
+             "species": "STRING_BEAN", "brewable": False, "dead": True},
             # A sapling: neither tree nor shrub — both actions ignore it.
             {"pos": [100, 100, 32], "kind": "sapling",
-             "des": [100, 100, 32], "marked": False},
+             "des": [100, 100, 32], "marked": False,
+             "species": None, "dead": False},
         ]
+        # When True, probe_plants omits the `dead` flag (an old
+        # probe): the action must read that as live, never refuse.
+        self.plants_omit_dead = False
         self.jobs = []
         self.next_job_id = 1
         # Jobs whose removal was requested while paused: the real game
@@ -431,12 +445,19 @@ class FakeGame:
                        and params["x0"] <= p["pos"][0] <= params["x1"]
                        and params["y0"] <= p["pos"][1] <= params["y1"]]
             if name == "probe_plants.lua":
+                plants = []
+                for q in in_rect:
+                    entry = {"pos": q["pos"], "des": q["des"],
+                             "marked": q["marked"],
+                             "species": q.get("species"),
+                             "brewable": q.get("brewable", False)}
+                    if not self.plants_omit_dead:
+                        entry["dead"] = q.get("dead", False)
+                    plants.append(entry)
                 return {"ok": True, "probe": "plants",
                         "kind": params["kind"], "total": len(in_rect),
                         "marked": sum(1 for p in in_rect if p["marked"]),
-                        "plants": [{"pos": p["pos"], "des": p["des"],
-                                    "marked": p["marked"]}
-                                   for p in in_rect]}
+                        "plants": plants}
             if not in_rect:
                 return {"ok": False, "action": "plants",
                         "kind": "precondition", "error": "no trees in area",
@@ -446,7 +467,11 @@ class FakeGame:
                 if params["mark"] and not p["marked"]:
                     p["marked"] = True
                     changed.append(p)
-                    if self.spawn_jobs:
+                    # A dead shrub never yields a job (the live
+                    # game creates none for it); the mark still sets.
+                    if self.spawn_jobs and not (
+                            p["kind"] == "shrub"
+                            and p.get("dead") is True):
                         jtype = ("FellTree" if p["kind"] == "tree"
                                  else "GatherPlants")
                         self.jobs.append(
@@ -1906,6 +1931,70 @@ class TestPlants(unittest.TestCase):
         self.assertFalse(any(j["type"] == "GatherPlants"
                              for j in self.game.jobs))
         self.assertTrue(self.game.paused, "game must be re-paused")
+
+    def test_gather_all_dead_shrubs_refuses_before_marking(self):
+        # Sterile-shrub gather, 2026-12-05: a dead shrub can be
+        # designated but the game never creates a GatherPlants job
+        # for it (live: shrub 98,109,65 burned two 60s timeouts).
+        # An all-dead box refuses as a precondition BEFORE marking:
+        # nothing is written, no timeout burns, and the reason names
+        # the species so the model gathers live shrubs instead.
+        box = (88, 88, 42, 92, 92, 42)
+        r = actions.act(self.client, "designate_gather", box=box,
+                        job_timeout=5.0)
+        self.assertFalse(r.ok, r.reason)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("dead", r.reason)
+        self.assertIn("STRING_BEAN", r.reason)
+        self.assertIn("never yield a GatherPlants job", r.reason)
+        dead = [q for q in self.game.plants
+                if q.get("dead") is True]
+        self.assertEqual(len(dead), 1)
+        self.assertFalse(dead[0]["marked"],
+                         "refusal must not mark the dead shrub")
+        self.assertEqual(self.game.jobs, [])
+
+    def test_gather_mixed_dead_and_live_spawns_for_live(self):
+        # One live shrub in the box is enough: the action proceeds
+        # and the job spawns for the live one; the dead one is
+        # marked alongside it (the game accepts the designation)
+        # but yields no job of its own.
+        box = (88, 88, 42, 100, 100, 42)
+        r = actions.act(self.client, "designate_gather", box=box,
+                        job_timeout=5.0)
+        self.assertTrue(r.ok, r.reason)
+        jobs = [j for j in self.game.jobs
+                if j["type"] == "GatherPlants"]
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0]["pos"], [97, 98, 42])
+        self.assertIn("1 GatherPlants job(s) spawned", r.reason)
+
+    def test_gather_timeout_names_dead_shrubs(self):
+        # A mixed box whose live shrub also yields nothing (the
+        # game spawns nothing here) still times out — but the
+        # reason must say how much of the box was dead on arrival,
+        # so the model does not re-mark it whole.
+        self.game.spawn_jobs = False
+        box = (88, 88, 42, 100, 100, 42)
+        r = actions.act(self.client, "designate_gather", box=box,
+                        job_timeout=1.0)
+        self.assertFalse(r.ok, r.reason)
+        self.assertEqual(r.error_kind, "timeout")
+        self.assertIn("1 of them are dead", r.reason)
+        self.assertIn("STRING_BEAN", r.reason)
+
+    def test_gather_old_probe_without_dead_reads_as_live(self):
+        # Fail open: a probe with no `dead` flag (old helper) must
+        # never refuse a gather — the action proceeds to the wait
+        # instead of precondition-failing on missing data.
+        self.game.plants_omit_dead = True
+        self.game.spawn_jobs = False
+        box = (88, 88, 42, 92, 92, 42)
+        r = actions.act(self.client, "designate_gather", box=box,
+                        job_timeout=1.0)
+        self.assertFalse(r.ok, r.reason)
+        self.assertEqual(r.error_kind, "timeout",
+                         "missing dead flag must not precondition-fail")
 
     def test_gather_unmark_reports_unremoved_jobs_and_repauses(self):
         # The game never processes the cancellation: the unmark still
@@ -3537,6 +3626,38 @@ class TestSiteFixHint(unittest.TestCase):
     def test_other_blocker_names_different_site(self):
         hint = actions._site_fix_hint(["tile is solid rock"])
         self.assertIn("different free 3x3 site", hint)
+
+    def test_dead_shrub_blocker_names_different_site(self):
+        # Sterile-shrub gather, 2026-12-05: a dead shrub has
+        # nothing to gather — the game never creates a GatherPlants
+        # job for it — so the old "gather the blocking shrub" hint
+        # sent the model to burn two 60s timeouts on shrub
+        # 98,109,65. The hint must say to move, naming neither
+        # clearing action.
+        hint = actions._site_fix_hint(["dead shrub at 98,109"])
+        self.assertIn("different free 3x3 site", hint)
+        self.assertIn("dead shrub", hint)
+        self.assertIn("98,109", hint)
+        self.assertNotIn("designate_gather", hint)
+        self.assertNotIn("designate_chop", hint)
+
+    def test_dead_shrub_with_live_shrub_still_names_different_site(self):
+        # The live shrub could be gathered, but the dead one stays
+        # blocked either way — the site cannot be cleared, so the
+        # hint must not promise a gather-and-retry (same shape as
+        # the sapling rule).
+        hint = actions._site_fix_hint(
+            ["shrub at 96,95; dead shrub at 98,109"])
+        self.assertIn("different free 3x3 site", hint)
+        self.assertNotIn("designate_gather", hint)
+        self.assertNotIn("designate_chop", hint)
+
+    def test_dead_shrub_with_tree_still_names_different_site(self):
+        hint = actions._site_fix_hint(
+            ["dead shrub at 96,95; tree at 97,95"])
+        self.assertIn("different free 3x3 site", hint)
+        self.assertNotIn("designate_gather", hint)
+        self.assertNotIn("designate_chop", hint)
 
 
 

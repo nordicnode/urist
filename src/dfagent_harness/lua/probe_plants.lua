@@ -66,12 +66,33 @@ local ok, err = pcall(function()
       local species = raw and raw.id or nil
       local brewable = raw ~= nil and raw.flags ~= nil
         and raw.flags.DRINK == true
+      -- Sterile-shrub gather, 2026-12-05: a DEAD shrub (tiletype
+      -- ShrubDead, special=DEAD) can be designated but the game
+      -- never creates a GatherPlants job for it — there is nothing
+      -- to gather from a dead plant (scratch-proved on S2 backup
+      -- gen2-region7-00332-0-00336-09-04: 665/665 dead shrubs
+      -- never jobbed, 0/1387 fertile shrubs dead, all 104 stale
+      -- live-fort marks dead). The designation tile is read here
+      -- already, so the dead flag costs nothing: the action
+      -- fail-fasts an all-dead box and the gather-box derivation
+      -- skips dead shrubs. An unallocated tile reads as not dead
+      -- (fail open — unknown is never counted as dead, the same
+      -- way unknown is never counted as brewable above). Read by
+      -- special, not shape: a tree's own tile reads shape WALL,
+      -- not TREE, so shape can never classify a tile.
+      local dead = false
+      if b ~= nil then
+        local tt = b.tiletype[dx % 16][dy % 16]
+        dead = df.tiletype.attrs[tt].special
+          == df.tiletype_special.DEAD
+      end
       plants[#plants+1] = {
         pos = dfh_arr({p.pos.x, p.pos.y, p.pos.z}),
         des = dfh_arr({dx, dy, dz}),
         marked = is_marked,
         species = species,
         brewable = brewable,
+        dead = dead,
       }
     end
   end

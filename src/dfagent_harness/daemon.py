@@ -6739,6 +6739,7 @@ class Daemon:
             brew: list[tuple[int, int]] = []
             unmarked: list[tuple[int, int]] = []
             total = 0
+            dead_n = 0
             for p in shrubs:
                 if not isinstance(p, dict):
                     continue
@@ -6752,6 +6753,18 @@ class Daemon:
                     continue
                 marked = p.get("marked")
                 if not isinstance(marked, bool):
+                    continue
+                # Sterile-shrub gather, 2026-12-05: a DEAD shrub
+                # (probe_plants `dead`, tiletype ShrubDead) can
+                # never yield a GatherPlants job, so it is not a
+                # gatherable shrub at all — it counts in NO pool
+                # (not total, not unmarked, not brewable). A box
+                # anchored on dead shrubs would send the model to
+                # burn the job timeout; a brewable dead shrub is
+                # still sterile. Absent `dead` reads as live (fail
+                # open — an old probe never blocks a gather).
+                if p.get("dead") is True:
+                    dead_n += 1
                     continue
                 total += 1
                 # LP-26 Run B: unmarked is not enough — a shrub
@@ -6768,7 +6781,8 @@ class Daemon:
             ok = probe.get("ok") if isinstance(probe, dict) else None
             outcomes.append(f"z{surface_z}: ok={ok} total={total} "
                             f"unmarked={len(unmarked)} "
-                            f"brewable_unmarked={len(brew)}")
+                            f"brewable_unmarked={len(brew)} "
+                            f"dead={dead_n}")
             if ok is True:
                 probe_ok.append(True)
                 brewable_counts.append(len(brew))

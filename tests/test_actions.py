@@ -3792,7 +3792,7 @@ class TestSuspendResumeJob(unittest.TestCase):
                 self.assertEqual(r2.error_kind, "precondition")
 
     def test_malformed_unit_ids(self):
-        for bad in ("Logem", True, 1.5, [1]):
+        for bad in (True, 1.5, [1]):
             with self.subTest(bad=bad):
                 r = actions.act(self.client, "suspend_job",
                                 job_id=5754, unit=bad)
@@ -3807,6 +3807,57 @@ class TestSuspendResumeJob(unittest.TestCase):
         r = actions.suspend_job(self.client, 5754, unit=1)
         self.assertTrue(r.ok, r.reason)
         self.assertEqual(r.detail["unit"], 1)
+
+    # Audit finding #6: the catalog and the validator invite a
+    # dwarf NAME for suspend/resume_job's unit, and the model
+    # passes one (live decisions 1005/1368/1369) — the action
+    # layer resolves it to its int id, like labor_toggle, instead
+    # of refusing it with "unit must be an int". An unknown name
+    # fails closed naming the unit_<id> form, and writes nothing.
+    def test_suspend_with_unit_name_resolves_to_id(self):
+        r = actions.act(self.client, "suspend_job",
+                        job_id=5754, unit="Udil Testdwarf")
+        self.assertTrue(r.ok, r.reason)
+        self.assertTrue(self._job()["suspend"])
+        self.assertEqual(r.detail["unit"], 1)
+        self.assertEqual(r.detail["unit_name"], "Udil Testdwarf")
+        self.assertIn("Udil Testdwarf", r.reason)
+
+    def test_resume_with_unit_name_resolves_to_id(self):
+        self.game.jobs[0]["suspend"] = True
+        self.game.citizens[0]["job"] = None
+        r = actions.act(self.client, "resume_job",
+                        job_id=5754, unit="Udil Testdwarf")
+        self.assertTrue(r.ok, r.reason)
+        self.assertFalse(self._job()["suspend"])
+        self.assertEqual(r.detail["unit"], 1)
+        self.assertEqual(r.detail["unit_name"], "Udil Testdwarf")
+
+    def test_suspend_with_unknown_unit_name_fails_cleanly(self):
+        r = actions.act(self.client, "suspend_job",
+                        job_id=5754, unit="Logem")
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("no citizen matching", r.reason)
+        self.assertIn("unit_<id>", r.reason)
+        self.assertFalse(self._job()["suspend"])
+        self.assertNotIn(("act_job_suspend.lua",
+                          {"job_id": 5754, "suspend": True}),
+                         self.game.calls)
+
+    def test_suspend_with_unit_name_off_job_fails_vg26(self):
+        # The name resolves, then the VG-26 check still fires:
+        # the dwarf has moved off the job, so no flag is written.
+        self.game.citizens[0]["job"] = None
+        r = actions.act(self.client, "suspend_job",
+                        job_id=5754, unit="Udil Testdwarf")
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("VG-26 race", r.reason)
+        self.assertFalse(self._job()["suspend"])
+        self.assertNotIn(("act_job_suspend.lua",
+                          {"job_id": 5754, "suspend": True}),
+                         self.game.calls)
 
     # VG-26 stale race: the decision fires from the planner's
     # snapshot, but the job can finish (or the dwarf move on) in

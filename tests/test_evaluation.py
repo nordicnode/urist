@@ -391,7 +391,7 @@ class TestScenarioRegistry(unittest.TestCase):
         self.assertTrue(ev.anchor_verified(registry))
         unverified = [s["id"] for s in registry["scenarios"]
                       if not s.get("verified")]
-        self.assertEqual(unverified, ["S4"])
+        self.assertEqual(unverified, [])
         # S2 is verified live: gen 1 + gen 2 agreed (6 matches,
         # target 34,23, region 7, seed 110276, salt warning).
         s2 = next(s for s in registry["scenarios"]

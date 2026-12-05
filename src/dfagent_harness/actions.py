@@ -968,6 +968,38 @@ def set_paused(client: DFHackClient, paused: bool, *,
     return actual
 
 
+def unpause_with_guard(client: DFHackClient) -> None:
+    """Unpause, recovering the post-load flake only behind the guard.
+
+    ``set_paused(False, send_space=False)`` is the read-safety shape
+    every wait uses, but a pristine load (``PAUSE_ON_LOAD:YES``)
+    leaves SetPauseState(False) not sticking, and the wait then died
+    as ``_Fail`` — which reached the HTTP net as "502 handler failed
+    at the transport" while the game and RPC were healthy (affordance
+    Arm B tick 1, 2026-12-05; the same flake failed build_workshop in
+    Arm A). Space is the proven recovery (ACTIONS.md), but it must
+    never go into a modal — and an in-dwarfmode announcement POPUP
+    keeps the focus on the map, so focus alone is not proof. The
+    decision is the SAME guard the daemon's tick-end retry uses
+    (:func:`announcement_popup.space_recovery_guard`). A blocked
+    guard re-raises the original ``_Fail``: the caller ends its own
+    step loudly, with no keypress.
+    """
+    try:
+        set_paused(client, False, send_space=False)
+    except _Fail:
+        from .announcement_popup import space_recovery_guard
+
+        guard = space_recovery_guard(client)
+        if not guard.get("allowed"):
+            raise
+        print("dfh actions: unpause did not stick; Space recovery "
+              f"allowed (focus {guard.get('focus')}, reports "
+              f"{'empty' if guard.get('reports_empty') else 'stale'})",
+              flush=True)
+        set_paused(client, False, send_space=True)
+
+
 def _send_space_key(client: DFHackClient) -> None:
     """Send one Space keypress (down + up) via RFR PassKeyboardEvent.
 
@@ -1030,10 +1062,17 @@ def _wait_for_paused(client: DFHackClient, predicate: Callable[[], Any],
     True sticks there and the fallback cannot fire into one —
     and a held report textviewer (which does NOT force-pause,
     VG-51) is up while the game runs, so a True call that failed
-    to stick would otherwise inject Space into it. A flag that
-    does not stick fails loudly (_Fail) instead, and the wait
-    aborts — the modal is then the dialog advance / LP-17
-    path's problem on the next planner tick, not this wait's.
+    to stick would otherwise inject Space into it.
+
+    The BURST unpause is the one exception (2026-12-05): it goes
+    through :func:`unpause_with_guard`, which retries the unstick
+    with Space only when the shared VG-46 guard proves no modal
+    can be up (map focus + empty-or-stale reports against a fresh
+    clock) — the post-load flake the guard already covers on the
+    daemon's tick-end path. A blocked guard re-raises, so a modal
+    still ends the wait loudly with no keypress; the modal is then
+    the dialog advance / LP-17 path's problem on the next planner
+    tick, not this wait's.
     """
     was_paused = get_paused(client)
     deadline = time.monotonic() + timeout
@@ -1050,7 +1089,11 @@ def _wait_for_paused(client: DFHackClient, predicate: Callable[[], Any],
                 if time.monotonic() >= deadline:
                     return None
                 # Burst: let the game tick, then loop back to the paused read.
-                set_paused(client, False, send_space=False)
+                # The unpause goes through the shared Space guard so a
+                # post-load flake recovers instead of failing the wait
+                # (and the task) as a transport error — and a modal
+                # still refuses loudly with no keypress.
+                unpause_with_guard(client)
                 time.sleep(min(burst, max(0.0, deadline - time.monotonic())))
                 set_paused(client, True, send_space=False)
             except TransportError:
@@ -1063,7 +1106,12 @@ def _wait_for_paused(client: DFHackClient, predicate: Callable[[], Any],
             transport_failures = 0
     finally:
         if get_paused(client) != was_paused:
-            set_paused(client, was_paused, send_space=False)
+            if was_paused:
+                set_paused(client, True, send_space=False)
+            else:
+                # Restoring "running" is the same flake as the burst
+                # unpause: recover it behind the same guard.
+                unpause_with_guard(client)
 
 
 def _flag_process_dig(client: DFHackClient) -> None:

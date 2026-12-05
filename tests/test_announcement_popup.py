@@ -32,9 +32,11 @@ from dfagent_harness.announcement_popup import (  # noqa: E402
     newest_announcement_age,
     newest_announcement_is_stale,
     read_popups,
+    parse_game_date,
     reports_have_no_announcement,
     resolve_box_popup,
     resolve_popup,
+    space_recovery_guard,
     verify_box_cleared,
     verify_cleared,
 )
@@ -940,3 +942,121 @@ def test_box_detector_progress_drops_failed_count():
     assert detector.blocked(ARTIFACT_BOX) is False
     detector.note_cleared()
     assert detector.failed_attempts == {}
+
+
+# -- space_recovery_guard (2026-12-05) ------------------------------------
+#
+# One guard, two callers: the daemon's tick-end Space retry (VG-46) and
+# an action wait's burst unpause. The guard exists because an
+# in-dwarfmode announcement POPUP force-pauses the game while the focus
+# stays dwarfmode/Default — so the focus alone is never proof that a
+# Space keypress lands on the map.
+
+def _guard_client(reports=None):
+    return FakeClient(reports if reports is not None else [])
+
+
+def _clock(*now):
+    return lambda client: now[0] if now else None
+
+
+def test_guard_allows_space_with_an_empty_reports_log(monkeypatch):
+    monkeypatch.setattr("dfagent_harness.announcement_popup.read_reports",
+                        lambda client: {"announcements": [],
+                                        "announcement_count": 0})
+    out = space_recovery_guard(_guard_client(), read_clock=_clock((333, 38790)))
+    assert out["allowed"] is True
+    assert out["blocked"] is None
+    assert out["focus"] == "dwarfmode/Default"
+    assert out["reports_empty"] is True
+
+
+def test_guard_blocks_a_fresh_announcement(monkeypatch):
+    reports = {"announcements": [{"text": "A troll attacks!",
+                                  "year": 333, "time": 38539}],
+               "announcement_count": 1}
+    monkeypatch.setattr("dfagent_harness.announcement_popup.read_reports",
+                        lambda client: reports)
+    out = space_recovery_guard(_guard_client(), read_clock=_clock((333, 38539)))
+    assert out["allowed"] is False
+    assert out["blocked"] == "fresh-announcement"
+    assert out["newest_age"] == 0
+
+
+def test_guard_allows_a_stale_newest_announcement(monkeypatch):
+    reports = {"announcements": [{"text": "A yak calf has been born.",
+                                  "year": 333, "time": 38539}],
+               "announcement_count": 1}
+    monkeypatch.setattr("dfagent_harness.announcement_popup.read_reports",
+                        lambda client: reports)
+    out = space_recovery_guard(_guard_client(), read_clock=_clock((333, 38790)))
+    assert out["allowed"] is True
+    assert out["newest_age"] == 251
+
+
+def test_guard_blocks_any_focus_but_the_map(monkeypatch):
+    monkeypatch.setattr("dfagent_harness.announcement_popup.read_reports",
+                        lambda client: {"announcements": []})
+    for focus in ("dwarfmode/UnitList", "textviewer", "dfhack/lua/hotkeys/menu",
+                  None, ""):
+        monkeypatch.setattr("dfagent_harness.dialogs.current_focus",
+                            lambda client, f=focus: f)
+        out = space_recovery_guard(_guard_client(),
+                                   read_clock=_clock((333, 38790)))
+        assert out["allowed"] is False, focus
+        assert out["blocked"] == "focus", focus
+
+
+def test_guard_blocks_when_the_focus_probe_fails(monkeypatch):
+    def boom(client):
+        raise RuntimeError("RPC dropped")
+
+    monkeypatch.setattr("dfagent_harness.dialogs.current_focus", boom)
+    out = space_recovery_guard(_guard_client(), read_clock=_clock((333, 38790)))
+    assert out["allowed"] is False
+    assert out["blocked"] == "focus-read-failed"
+
+
+def test_guard_blocks_when_the_reports_read_fails(monkeypatch):
+    def boom(client):
+        raise RuntimeError("RPC dropped")
+
+    monkeypatch.setattr("dfagent_harness.announcement_popup.read_reports", boom)
+    out = space_recovery_guard(_guard_client(), read_clock=_clock((333, 38790)))
+    assert out["allowed"] is False
+    assert out["blocked"] == "reports-read-failed"
+
+
+def test_guard_blocks_an_unreadable_clock(monkeypatch):
+    monkeypatch.setattr(
+        "dfagent_harness.announcement_popup.read_reports",
+        lambda client: {"announcements": [{"text": "A yak calf.",
+                                           "year": 333, "time": 38539}]})
+    out = space_recovery_guard(_guard_client(), read_clock=lambda client: None)
+    assert out["allowed"] is False
+    assert out["blocked"] == "clock-unreadable"
+
+
+def test_guard_blocks_an_unreadable_newest_entry(monkeypatch):
+    monkeypatch.setattr(
+        "dfagent_harness.announcement_popup.read_reports",
+        lambda client: {"announcements": [{"text": "no clock fields"}]})
+    out = space_recovery_guard(_guard_client(), read_clock=_clock((333, 38790)))
+    assert out["allowed"] is False
+    assert out["blocked"] == "newest-unreadable"
+
+
+def test_guard_blocks_without_a_client():
+    out = space_recovery_guard(None)
+    assert out["allowed"] is False
+    assert out["blocked"] == "no-client"
+
+
+def test_parse_game_date_table():
+    # The parser for untrusted Lua output (VG-44): only two integers
+    # with a year >= 1 and a year_tick inside the year parse.
+    assert parse_game_date("129\t223327") == (129, 223327)
+    assert parse_game_date("  337 112035\n") == (337, 112035)
+    for bad in (None, 129, "", "129", "129 223327 4", "x 5",
+                "0 10", "129 -1", "129 403200", "129.5 10", True):
+        assert parse_game_date(bad) is None, bad

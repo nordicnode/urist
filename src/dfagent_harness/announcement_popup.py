@@ -128,6 +128,8 @@ from dfhack_rpc import DFHackClient
 from dfhack_rpc.proto import CoreProtocol_pb2 as core
 from dfhack_rpc.proto import RemoteFortressReader_pb2 as rfr
 
+from .store import TICKS_PER_YEAR
+
 # Consecutive tick-level unpause failures before a popup is
 # suspected. 3, not 1: the known reload flake fails at most twice
 # in a row (and set_paused already absorbs it with its Space
@@ -415,6 +417,141 @@ def newest_announcement_is_stale(reports: Any, now_year: Any,
         return False
     age = newest_announcement_age(reports, now_year, now_year_tick)
     return age is not None and age > min_age_ticks
+
+
+def space_recovery_guard(client: DFHackClient, *,
+                         read_clock: Optional[Callable[
+                             [DFHackClient], Optional[tuple[int, int]]]
+                         ] = None) -> dict[str, Any]:
+    """May a Space keypress recover a stuck unpause right now?
+
+    ONE guard, two callers (2026-12-05): the daemon's tick-end Space
+    retry (VG-46) and an action wait's burst unpause. The Space
+    fallback is the proven post-reload recovery (ACTIONS.md flake),
+    but an in-dwarfmode announcement POPUP force-pauses the game
+    while the focus stays ``dwarfmode/Default`` (VG-46/LP-17), so a
+    playable focus alone is NOT proof that no modal is up. Space is
+    allowed only when:
+
+    * the focus is exactly ``dwarfmode/Default`` — the fortress map.
+      This is deliberately stricter than "some playable screen": a
+      popup keeps exactly this focus (which is why the reports check
+      below exists), while any other screen (a textviewer, the unit
+      list, a DFHack menu, an unreadable probe) refuses, AND
+    * the reports section provably holds no announcement, or its
+      newest entry is provably STALE against a fresh clock
+      (:func:`newest_announcement_is_stale` — a live popup freezes
+      the clock at its firing tick, so a stale newest entry proves
+      no popup is up for it or anything older).
+
+    Every other input blocks: a fresh newest announcement, an
+    unreadable/malformed reports read, an unreadable clock, an
+    unreadable newest entry. An unreadable input is never proof.
+
+    Returns ``{allowed, blocked, focus, reports_empty,
+    newest_age, now}``; ``blocked`` names the input that refused and
+    is None when allowed. Never raises.
+
+    ``read_clock`` is the caller's fresh ``(year, year_tick)`` read
+    (the daemon passes its own so its patch points stay intact);
+    the default is :func:`read_game_date`.
+    """
+    outcome: dict[str, Any] = {
+        "allowed": False, "blocked": None, "focus": None,
+        "reports_empty": None, "newest_age": None, "now": None}
+    if client is None:
+        outcome["blocked"] = "no-client"
+        return outcome
+    from . import dialogs
+
+    try:
+        focus = dialogs.current_focus(client)
+    except Exception:  # noqa: BLE001 - a failed guard read is
+        # "do not send Space", never a crash.
+        outcome["blocked"] = "focus-read-failed"
+        return outcome
+    outcome["focus"] = focus
+    if focus != "dwarfmode/Default":
+        outcome["blocked"] = "focus"
+        return outcome
+    try:
+        reports = read_reports(client)
+    except Exception:  # noqa: BLE001 - see above.
+        outcome["blocked"] = "reports-read-failed"
+        return outcome
+    clock = read_clock or read_game_date
+    if reports_have_no_announcement(reports):
+        # Empty log: no popup can be up. The clock is read
+        # best-effort for the decision record only — the decision
+        # does not depend on it.
+        outcome["reports_empty"] = True
+        outcome["now"] = clock(client)
+    else:
+        # Non-empty log: only a provably stale newest announcement
+        # clears the retry. A fresh newest announcement, an
+        # unreadable newest, or an unreadable clock blocks it — a
+        # popup may be up for the fresh entry.
+        outcome["reports_empty"] = False
+        now = clock(client)
+        outcome["now"] = now
+        if now is None:
+            outcome["blocked"] = "clock-unreadable"
+            return outcome
+        age = newest_announcement_age(reports, now[0], now[1])
+        outcome["newest_age"] = age
+        if age is None:
+            outcome["blocked"] = "newest-unreadable"
+            return outcome
+        if not newest_announcement_is_stale(reports, now[0], now[1]):
+            outcome["blocked"] = "fresh-announcement"
+            return outcome
+    outcome["allowed"] = True
+    return outcome
+
+
+def read_game_date(client: DFHackClient) -> Optional[tuple[int, int]]:
+    """Fresh ``(year, year_tick)`` via one Lua read, or None.
+
+    Moved here (2026-12-05) from ``daemon.py`` so the Space guard and
+    the save-name guards share one reader; ``daemon._read_game_date``
+    is now an alias. Never raises: an unreachable DF or an
+    unparseable read is "unknown" and the caller fails safe.
+    """
+    if client is None:
+        return None
+    try:
+        out = client.run_lua(
+            "print(df.global.cur_year, df.global.cur_year_tick)")
+    except Exception:  # noqa: BLE001 - unknown, fail safe
+        return None
+    return parse_game_date(out)
+
+
+def parse_game_date(text: Any) -> Optional[tuple[int, int]]:
+    """Parse the ``print(df.global.cur_year, df.global.cur_year_tick)``
+    output (VG-44 quicksave collision guard).
+
+    The parser for untrusted input (a Lua print): Lua prints the
+    two numbers whitespace-separated (``"129\\t223327"``).
+    Anything else — a non-string, the wrong token count, a
+    non-integer token, a year < 1, a year_tick outside
+    0..403199 — returns None (unknown), never a guessed date: a
+    guessed date could skip a save that should run, or run a
+    save that should skip.
+    """
+    if not isinstance(text, str):
+        return None
+    parts = text.strip().split()
+    if len(parts) != 2:
+        return None
+    try:
+        year = int(parts[0])
+        year_tick = int(parts[1])
+    except ValueError:
+        return None
+    if year < 1 or year_tick < 0 or year_tick >= TICKS_PER_YEAR:
+        return None
+    return year, year_tick
 
 
 def read_reports(client: DFHackClient) -> dict[str, Any]:

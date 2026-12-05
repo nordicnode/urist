@@ -4759,6 +4759,109 @@ class TestSetPausedSpaceFallback(unittest.TestCase):
         self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
 
 
+class TestUnpauseWithGuard(unittest.TestCase):
+    """2026-12-05: the burst unpause recovers the post-load flake
+    behind the VG-46 guard — never a blind Space.
+
+    Live cause: a pristine load (PAUSE_ON_LOAD:YES) left
+    SetPauseState(False) not sticking inside task:brew's completion
+    wait, and the task died as an HTTP 502 "handler failed at the
+    transport" while the game and RPC were healthy (affordance Arm B
+    tick 1; the same flake failed build_workshop in Arm A). Space is
+    the proven recovery, but an in-dwarfmode announcement popup
+    keeps the focus on the map, so the guard (focus + reports +
+    clock) decides — the same one the daemon's tick-end retry uses.
+    """
+
+    _ALLOWED = {"allowed": True, "blocked": None,
+                "focus": "dwarfmode/Default", "reports_empty": True,
+                "newest_age": None, "now": (333, 38790)}
+    _BLOCKED = {"allowed": False, "blocked": "focus",
+                "focus": "dwarfmode/UnitList", "reports_empty": None,
+                "newest_age": None, "now": None}
+
+    def test_space_fires_only_with_the_guard_allowed(self):
+        client = _PauseToggleClient(paused=True)
+        before = actions.space_fallback_count()
+        buf = io.StringIO()
+        with mock.patch("dfagent_harness.announcement_popup."
+                        "space_recovery_guard",
+                        return_value=self._ALLOWED), \
+                contextlib.redirect_stdout(buf):
+            actions.unpause_with_guard(client)
+        self.assertFalse(actions.get_paused(client))
+        self.assertEqual(actions.space_fallback_count(), before + 1)
+        self.assertEqual(client.calls.count("PassKeyboardEvent"), 2)
+        self.assertIn("Space recovery allowed", buf.getvalue())
+
+    def test_blocked_guard_keeps_the_loud_failure_and_sends_no_space(self):
+        client = _PauseToggleClient(paused=True)
+        before = actions.space_fallback_count()
+        with mock.patch("dfagent_harness.announcement_popup."
+                        "space_recovery_guard",
+                        return_value=self._BLOCKED):
+            with self.assertRaises(actions._Fail) as caught:
+                actions.unpause_with_guard(client)
+        self.assertIn("did not stick", str(caught.exception))
+        self.assertEqual(actions.space_fallback_count(), before)
+        self.assertEqual(client.calls.count("PassKeyboardEvent"), 0)
+
+    def test_wait_completes_after_a_load_flake(self):
+        # The live shape end to end: every burst unpause needs the
+        # recovery, the guard allows it, and the wait finishes
+        # instead of raising _Fail.
+        client = _PauseLoadFlakeClient(paused=True)
+        values = [None, "done"]
+        with mock.patch("dfagent_harness.announcement_popup."
+                        "space_recovery_guard",
+                        return_value=self._ALLOWED):
+            result = actions._wait_for_paused(
+                client, lambda: values.pop(0),
+                timeout=30.0, burst=0.01)
+        self.assertEqual(result, "done")
+        # One recovered burst (down + up), then the re-pause sticks.
+        self.assertEqual(
+            client.calls.count("PassKeyboardEvent"), 2)
+
+    def test_wait_still_fails_loudly_when_the_guard_blocks(self):
+        client = _PauseLoadFlakeClient(paused=True)
+        before = actions.space_fallback_count()
+        with mock.patch("dfagent_harness.announcement_popup."
+                        "space_recovery_guard",
+                        return_value=self._BLOCKED):
+            with self.assertRaises(actions._Fail):
+                actions._wait_for_paused(
+                    client, lambda: None,
+                    timeout=30.0, burst=0.01)
+        self.assertEqual(actions.space_fallback_count(), before)
+
+
+class _PauseLoadFlakeClient:
+    """Stub of the live post-load flake: SetPauseState(False) never
+    sticks (SetPauseState(True) does — pausing a paused game always
+    sticks), and EVERY Space keypress toggles the flag, as the real
+    game does (down + up is one toggle). The single-toggle
+    _PauseToggleClient below cannot model a wait's repeated bursts."""
+
+    def __init__(self, paused=True):
+        self.paused = paused
+        self.calls = []
+
+    def call(self, method, msg, output_cls=None, **kwargs):
+        self.calls.append(method)
+        if method == "GetPauseState":
+            return _SingleBool(self.paused), ""
+        if method == "SetPauseState":
+            if getattr(msg, "Value", None) is True:
+                self.paused = True
+            return None, ""
+        if method == "PassKeyboardEvent":
+            if getattr(msg, "type", None) == 2:
+                self.paused = not self.paused
+            return None, ""
+        raise AssertionError(f"unexpected RPC {method!r}")
+
+
 class _PauseToggleClient:
     """Stub DFHackClient where SetPauseState never sticks and one
     Space keypress toggles the pause flag (the real game's

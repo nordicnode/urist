@@ -1447,6 +1447,46 @@ class TestSingleTaskCancelOffline(unittest.TestCase):
             for patch in reversed(patches):
                 patch.stop()
 
+    def test_wait_pause_failure_is_a_task_failure_not_a_transport(self):
+        # 2026-12-05: a wait whose pause control fails (_Fail: a modal
+        # held the pause, no keypress allowed) must end the TASK with
+        # its own reason. Unhandled it reached the HTTP net and read
+        # "502 handler failed at the transport" while the game and
+        # RPC were healthy (affordance Arm B tick 1).
+        daemon = self._daemon()
+
+        def fake_collect(client, sections=None, **kwargs):
+            if sections == ("jobs",):
+                return {"jobs": {"list": [dict(self.BREW_JOB)]}}
+            return self._state([dict(self.BREW_JOB)])
+
+        def fake_act(client, name, **kwargs):
+            self.assertEqual(name, "queue_job")
+            return actions.ActionResult(
+                ok=True, action=name, detail={"job_ids": [13529]})
+
+        def fake_wait(client, fn, timeout=None):
+            raise actions._Fail(
+                "verification",
+                "pause flag did not stick: wanted False, got True "
+                "(Space fallback disabled: no playable focus)")
+
+        with mock.patch.object(daemon_mod, "act", side_effect=fake_act), \
+                mock.patch.object(daemon_mod.observe, "collect",
+                                  side_effect=fake_collect), \
+                mock.patch.object(actions, "_wait_for_paused",
+                                  side_effect=fake_wait), \
+                mock.patch.object(read_safety, "paused_read",
+                                  lambda client, fn: fn()):
+            result = daemon.run_task("brew", count=1)
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["action"], "task:brew")
+        self.assertEqual(result["reason"], result["detail"])
+        self.assertIn("completion wait failed", result["reason"])
+        self.assertIn("did not stick", result["reason"])
+        self.assertIn("retry the task", result.get("fix") or "")
+        self.assertEqual(result["evidence"]["job_ids"], [13529])
+
     def test_unrelated_drink_cancel_ignored(self):
         result = self._run(
             [{"time": 100900, "text": self.DRINK_CANCEL}])

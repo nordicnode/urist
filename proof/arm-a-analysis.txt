@@ -1,0 +1,61 @@
+=== ARM A (baseline, partial — stopped tick 7 by wind-down): 28 executed proposals ===
+covered families: 22 proposals, 14 ok=0 -> futile rate 63.6%
+overall: 28 proposals, 19 ok=0
+--- per covered family (proposals / ok=0 / rate) ---
+  brew             1 /   0 /   0.0%
+  build            0 /   0 /   0.0%
+  carpenter        3 /   0 /   0.0%
+  charcoal         0 /   0 /   0.0%
+  cook             0 /   0 /   0.0%
+  craft            0 /   0 /   0.0%
+  depot            0 /   0 /   0.0%
+  dig              6 /   6 / 100.0%
+  farm            12 /   8 /  66.7%
+  forge            0 /   0 /   0.0%
+  garments         0 /   0 /   0.0%
+  gather           0 /   0 /   0.0%
+  manager-order    0 /   0 /   0.0%
+  slab             0 /   0 /   0.0%
+  smelt            0 /   0 /   0.0%
+  weave            0 /   0 /   0.0%
+--- other actions with ok=0 ---
+  other:labor_toggle: 3 ok=0 of 4
+  other:task:gather: 2 ok=0 of 2
+--- covered ok=0 reasons ---
+  [dig] x3: transport failure: designate_dig() missing 1 required positional argument: 'box'
+  [dig] x3: dig site refused: this would open a new entrance to the surface — the fort has an entrance already at (x95, y95)
+  [farm] x2: MUSHROOM_HELMET_PLUMP grows underground, but farm plot #3 is sunlit (light: all). Fix: build an underground plot (dig a 
+  [farm] x2: BERRIES_PRICKLE does not grow in this plot's biome (BIOME_MOUNTAIN). It grows in: BIOME_DESERT_BADLAND, BIOME_DESERT_ROC
+  [farm] x1: MUSHROOM_HELMET_PLUMP grows underground, but farm plot #8 is sunlit (light: all). Fix: build an underground plot (dig a 
+  [farm] x1: MUSHROOM_HELMET_PLUMP grows underground, but farm plot #14 is sunlit (light: all). Fix: build an underground plot (dig a
+  [farm] x1: MUSHROOM_HELMET_PLUMP grows underground, but farm plot #15 is sunlit (light: all). Fix: build an underground plot (dig a
+  [farm] x1: MUSHROOM_HELMET_PLUMP grows underground, but farm plot #32 is sunlit (light: all). Fix: build an underground plot (dig a
+--- all proposals (tick, family, ok, model_reason) ---
+  t1 dig            ok=False Dig the suggested down-stair at (92,93) into the stone below the dug room — stone is 0 and everythin
+  t1 farm           ok=False Plant the fallow plot with plump helmets to restore food production.
+  t1 farm           ok=False Plant the fallow plot with plump helmets to restore food production.
+  t1 farm           ok=False Plant the fallow plot with plump helmets to restore food production.
+  t1 farm           ok=False Plant the fallow plot with plump helmets to restore food production.
+  t1 farm           ok=False Plant the fallow plot with plump helmets to restore food production.
+  t2 dig            ok=False Dig the down-stair at (92,93) into the stone below the dug room — stone is the gate for mason's work
+  t2 farm           ok=False Plant the sunlit fallow plot with an above-ground crop to build food/brewables.
+  t2 farm           ok=True  Plant the sunlit fallow plot with an above-ground crop.
+  t2 farm           ok=True  Plant the sunlit fallow plot with an above-ground crop.
+  t2 farm           ok=True  Plant the sunlit fallow plot with an above-ground crop.
+  t2 farm           ok=True  Plant the sunlit fallow plot with an above-ground crop.
+  t3 dig            ok=False Dig the harness's derived deep down-stair site to reach stone — the prerequisite for a mason's works
+  t3 task:gather    ok=False Gather fresh surface plants to replenish brewable/food stocks (4 brewable stacks are rotten) and kee
+  t3 farm           ok=False The fallow plot bldg_3 refused prickly berries on biome grounds; plump helmets grow underground in a
+  t3 carpenter      ok=True  20 beds for 32 dwarves leaves some sleeping on the floor; more beds improve sleep and reduce stress.
+  t3 carpenter      ok=True  Extra barrels support brewing and food storage as the fort grows.
+  t3 labor_toggle   ok=True  The only carpenter (Kib) is oblivious at breaking point; enabling carpentry on an idle dwarf keeps t
+  t4 dig            ok=False Stone is 0; the suggested down-stair at (92,93) opens the stone below the dug room, which is the gat
+  t4 farm           ok=False Farm plot #3 is fallow and sunlit; prickly berries grow above ground and we have 102 seeds, so this 
+  t4 labor_toggle   ok=False 36 PlantSeeds jobs are queued but idle dwarves without the farming labor won't take them; enabling i
+  t4 labor_toggle   ok=False A second idle dwarf with farming labor helps clear the 36 queued seed jobs and raise food supply.
+  t4 brew           ok=True  Brewing the fresh brewable plants before they rot (4 stacks already rotten) converts them to drink a
+  t5 dig            ok=False Dig the deep down-stair site to reach stone; stone is required for a mason's workshop and memorial s
+  t5 task:gather    ok=False Gather fresh brewable plants on the surface; 4 brewable stacks are rotten and brewing is nearly out 
+  t5 carpenter      ok=True  More empty barrels so the queued brews and future brewing have containers (wood is plentiful at 199)
+  t5 labor_toggle   ok=False Enable farming on an idle dwarf so the 36 queued PlantSeeds jobs can be worked and food production r
+  t6 dig            ok=False Dig the down-stair into the stone below the dug room to start producing stone for a mason's workshop

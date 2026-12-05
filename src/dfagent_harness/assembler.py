@@ -282,6 +282,7 @@ _SECTION_DISPLAY = {
     "burrows": "Burrows",
     "flood": "Flood",
     "opportunities": "Opportunities",
+    "affordances": "Affordances",
     "events": "Events",
     "history": "History",
 }
@@ -4138,6 +4139,53 @@ def suggest(state: dict[str, Any],
     return None
 
 
+def _affordances(state: dict[str, Any],
+                 sites: Optional[dict[str, Any]] = None,
+                 gather_box: Any = None,
+                 gather_brewable_unmarked: Optional[int] = None,
+                 dig_site: Optional[dict[str, Any]] = None,
+                 farm_plan: Optional[dict[Any, Any]] = None,
+                 manager_present: Optional[bool] = None,
+                 trading: Optional[dict[str, Any]] = None
+                 ) -> tuple[str, str]:
+    """The Affordances section (snapshot-affordance-layer,
+    2026-12-05): per action family, AVAILABLE or BLOCKED with
+    the blocker and the step that would unblock it — computed
+    from this tick's live state by affordances.affordance_items
+    (the one mechanism; the module's docstring carries the
+    evidence and the families it cannot decide). The section
+    is diffed like the others, so an unchanged affordance set
+    renders as a one-liner."""
+    from .affordances import affordance_items, render_affordances
+    items = affordance_items(
+        state, sites=sites, gather_box=gather_box,
+        gather_brewable_unmarked=gather_brewable_unmarked,
+        dig_site=dig_site, farm_plan=farm_plan,
+        manager_present=manager_present, trading=trading)
+    return render_affordances(items)
+
+
+def _affordances_compact(state: dict[str, Any],
+                         sites: Optional[dict[str, Any]] = None,
+                         gather_box: Any = None,
+                         gather_brewable_unmarked: Optional[int] = None,
+                         dig_site: Optional[dict[str, Any]] = None,
+                         farm_plan: Optional[dict[Any, Any]] = None,
+                         manager_present: Optional[bool] = None,
+                         trading: Optional[dict[str, Any]] = None
+                         ) -> str:
+    """Affordances reduced to one line (the cut-order
+    compaction): ready names, then each blocked family with
+    its short blocker."""
+    from .affordances import (affordance_items,
+                              render_affordances_compact)
+    items = affordance_items(
+        state, sites=sites, gather_box=gather_box,
+        gather_brewable_unmarked=gather_brewable_unmarked,
+        dig_site=dig_site, farm_plan=farm_plan,
+        manager_present=manager_present, trading=trading)
+    return render_affordances_compact(items)
+
 def assemble(state: dict[str, Any],
              store: Optional[Store] = None,
              detector: Any = None,
@@ -4167,7 +4215,9 @@ def assemble(state: dict[str, Any],
              fort_save_dir: str = "",
              refuted_deaths: Any = None,
              accountant: Optional[TokenAccountant] = None,
-             accounting_consume: bool = True
+             accounting_consume: bool = True,
+             farm_plan: Optional[dict[Any, Any]] = None,
+             manager_present: Optional[bool] = None
              ) -> dict[str, Any]:
     """Build the per-tick snapshot (text first, diff + index).
 
@@ -4290,6 +4340,21 @@ def assemble(state: dict[str, Any],
     the suggestion names catalog actions instead of composed
     tasks and never names a query (G6) — the M1 driver keeps
     live=False.
+    ``farm_plan`` is the daemon's season plan
+    (farm_plan.compute_season_plan output, the previous tick's
+    — the same convention as dig_site): the Affordances
+    section's farm family reads it, so the model sees which
+    crop a plot can take this season instead of proposing a
+    crop the season cannot ripen. None (not derived yet)
+    omits the family, never a guessed crop.
+    ``manager_present`` is the nobles probe's manager verdict
+    (True / False / None when the probe failed): the
+    Affordances section's cook and manager-order families
+    read it. None omits both families, never a guessed
+    verdict — the HTTP snapshot route does not probe for it,
+    so its snapshots omit the families while the live tick
+    snapshot (which probes once per tick, cached) carries
+    them.
     ``fort_save_dir`` is the loaded save-dir name the deaths
     are attributed to (the daemon passes its resolved save
     dir): the death attention items are filtered to this fort,
@@ -4618,6 +4683,22 @@ def assemble(state: dict[str, Any],
         "opportunities",
         lambda: _opportunities(state, survey, tick))
 
+    # The affordances (snapshot-affordance-layer, 2026-12-05):
+    # per action family, AVAILABLE or BLOCKED with the blocker
+    # and the unblock step — the model reads it before
+    # proposing, so a futile proposal never spends a call.
+    # Same previous-tick convention as dig_site / sites /
+    # gather_box for the derived inputs (farm_plan,
+    # manager_present): the snapshot is assembled before the
+    # daemon derives this tick's.
+    afford_text, afford_short = _guard(
+        "affordances",
+        lambda: _affordances(
+            state, sites=sites, gather_box=gather_box,
+            gather_brewable_unmarked=gather_brewable_unmarked,
+            dig_site=dig_site, farm_plan=farm_plan,
+            manager_present=manager_present, trading=trading))
+
     # The suggestion comes from the top attention item. The sites
     # (probe-verified free workshop sites, derived by the daemon)
     # give it a concrete build coordinate when it recommends a
@@ -4648,6 +4729,16 @@ def assemble(state: dict[str, Any],
         _section("header", header_text, header_short, 99),
         _section("survival", survival_text, survival_short, 99),
         _section("attention", att_text, att_short, 99),
+        _section("affordances", afford_text, afford_short, 90,
+                 cut=lambda: _cut_or_first(
+                     lambda: _affordances_compact(
+                         state, sites=sites, gather_box=gather_box,
+                         gather_brewable_unmarked=(
+                             gather_brewable_unmarked),
+                         dig_site=dig_site, farm_plan=farm_plan,
+                         manager_present=manager_present,
+                         trading=trading),
+                     afford_text)),
         _section("opportunities", opp_text, opp_short, 45,
                  cut=lambda: _cut_or_first(
                      lambda: _opportunities_compact(

@@ -703,7 +703,16 @@ class TestAccountant(WikiFixtureMixin, unittest.TestCase):
         # glosses food as "food N total (edible raw M)", +2 tokens
         # ("total" + the parenthesis) — a deliberate snapshot
         # wording change, not catalog drift.
-        self.assertEqual(uncut["tokens"], 1100)
+        # 1465 after the snapshot-affordance-layer track
+        # (2026-12-05): the new Affordances section, +365 tokens
+        # on this fixture state — the fixture's buildings list
+        # holds one workshop with no subtype, so every
+        # workshop-gated family renders BLOCKED with its full
+        # unblock step (a real fort with workshops built renders
+        # a short ready line instead). A deliberate snapshot
+        # addition, not catalog drift: the section diffs to a
+        # one-liner when unchanged, and its cut form is one line.
+        self.assertEqual(uncut["tokens"], 1465)
 
     def test_fit_no_cuts_under_target(self):
         acct = TokenAccountant()

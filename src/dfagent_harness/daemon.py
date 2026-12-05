@@ -5640,6 +5640,10 @@ class Daemon:
                 _refuted = journal_refuted_deaths(self.journal)
             except Exception:  # noqa: BLE001 - no refutations
                 _refuted = None
+            try:
+                _manager_present = self._manager_present()
+            except Exception:  # noqa: BLE001 - None omits, never fatal
+                _manager_present = None
             snap = assemble(state, store=self.store,
                             detector=detector, areas=areas,
                             survey=survey_data,
@@ -5678,7 +5682,24 @@ class Daemon:
                             .suppressed_jobs_snapshot(),
                             live=True,
                             fort_save_dir=self._vg36c_save_dir or "",
-                            refuted_deaths=_refuted)
+                            refuted_deaths=_refuted,
+                            # Affordances (snapshot-affordance-layer):
+                            # the previous tick's season plan (the
+                            # same convention as the dig site / sites
+                            # caches above — the snapshot is recorded
+                            # BEFORE this tick's plan is derived) and
+                            # the manager verdict. _manager_present
+                            # reads the nobles probe, cached per tick,
+                            # so this is the same one probe the
+                            # planner tick below reuses — never an
+                            # extra probe, and the game is paused
+                            # here, which the probe requires. A probe
+                            # failure reads as None (the families
+                            # omit), never a dead tick.
+                            farm_plan=getattr(
+                                self, "_farm_plan", None),
+                            manager_present=_manager_present)
+                            
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
                                    f"assemble failed: {exc}")

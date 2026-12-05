@@ -4251,7 +4251,8 @@ def assemble(state: dict[str, Any],
              refuted_deaths: Any = None,
              accountant: Optional[TokenAccountant] = None,
              accounting_consume: bool = True,
-             diff_only: bool = False
+             diff_only: bool = False,
+             record_baselines: bool = True
              ) -> dict[str, Any]:
     """Build the per-tick snapshot (text first, diff + index).
 
@@ -4391,6 +4392,21 @@ def assemble(state: dict[str, Any],
     once per queue-emptying window. False renders the same delta
     as a peek without marking it (the HTTP snapshot route), so a
     read cannot eat the live decider's line.
+
+    ``record_baselines``: when true (the default) each section's
+    full text is stored as the Store's next diff baseline, so a
+    later assemble of unchanged state renders the section as a
+    one-liner. False renders the full sections without reading
+    or writing baselines — a peek (the daemon's per-tick HTTP
+    snapshot: the same tick state assembled a second time in
+    the live=False wording for GET /v1/snapshot). A peek that
+    recorded baselines would render every section "unchanged"
+    on the very next assemble of the same state, including the
+    next tick's decider snapshot; a peek that diffed without
+    recording would render the peek itself as one-liners. Unlike
+    ``diff_only`` (which still diffs, rendering one-liners, and
+    only skips the recording), ``record_baselines=False`` skips
+    the diffing entirely, so the peek renders the full sections.
     """
     acct = accountant or TokenAccountant()
     status = state.get("status") or {}
@@ -4821,8 +4837,8 @@ def assemble(state: dict[str, Any],
     rendered: list[dict[str, Any]] = []
     for s in sections:
         full = s["text"]
-        if store is not None and s["name"] not in ("attention",
-                                                   "survival"):
+        if (record_baselines and store is not None
+                and s["name"] not in ("attention", "survival")):
             prev = store.get_snapshot(s["name"])
             if prev is not None and prev["text"] == full:
                 s["text"] = (f"{s['name']}: unchanged "

@@ -1968,6 +1968,19 @@ class Daemon:
         # _derive_sites runs on tick 1.)
         self._sites_cache: Optional[dict[str, Any]] = None
         self._sites_cache_at = 0.0
+        # The tick's HTTP snapshot (snapshot-endpoint-intermittent-
+        # failure, 2026-12-05): the same tick state assembled a
+        # second time in the live=False wording, for GET
+        # /v1/snapshot to answer from without a fresh collect —
+        # the fresh collect takes 30-40 s on a mature fort, so a
+        # 30 s client times out on most attempts while the server
+        # is still working. {"snap", "tick", "assembled_at"}
+        # (assembled_at is time.monotonic, for the route's age
+        # label); None until the first tick records one. One
+        # dict assigned whole per tick: the planner thread writes
+        # it, HTTP threads read it, and a torn read cannot
+        # happen on a single assignment.
+        self._last_http_snapshot: Optional[dict[str, Any]] = None
         # The derived dig site (digging.derive_dig_site), cached by
         # _derive_dig_site on each planner tick: the planned
         # entrance, for the §7.2 new-surface gate. The HTTP route
@@ -5821,6 +5834,72 @@ class Daemon:
                     f"failed: {_err.get('error')}")
         except Exception:  # noqa: BLE001 - journaling never kills the tick
             pass
+        # HTTP snapshot cache (snapshot-endpoint-intermittent-
+        # failure, 2026-12-05): the same tick state assembled a
+        # second time in the live=False wording, so GET
+        # /v1/snapshot can answer from the tick instead of a
+        # fresh collect — the fresh collect takes 30-40 s on a
+        # mature fort (scratch 2026-12-05: items 15 s, stocks
+        # 10 s, units 8 s, buildings 8 s; full collect 31-40 s),
+        # so a 30 s client times out on most attempts while the
+        # server is still working, with no server error. The
+        # second assemble costs ~0.02 s — the collect is already
+        # paid — and assemble never mutates the state, so the
+        # same state object assembles twice cleanly. live=False
+        # is the wording the route serves (the task/POST
+        # suggestion text the M1 driver's stall fallback parses,
+        # and the wiki route lines the live variant drops).
+        # Final old-code measurement (scratch, 2026-12-05):
+        # 18 of 20 attempts timed out at 30 s (4 of 5 with the
+        # loop paused, 14 of 15 in ticks 1-3); the 2 that made
+        # it took 23-24 s, and 180 s followups all returned 200
+        # in 32-84 s — a timeout, not an error.
+        # record_baselines=False: a peek that recorded
+        # baselines would render every section "unchanged" on
+        # the next tick's decider snapshot; accounting_consume
+        # =False so the peek cannot eat the decider's M7 line.
+        # A peek failure leaves the previous cache in place
+        # (labelled with its age by the route), never a dead
+        # tick.
+        try:
+            snap_http = assemble(state, store=self.store,
+                                 detector=detector, areas=areas,
+                                 survey=survey_data,
+                                 trading=self._trading_cache,
+                                 loops=loops, surface_z=surface_z,
+                                 ghosts=self._ghosts_cache,
+                                 decisions=_decisions, events=_events,
+                                 deferred=deferred, blocked=blocked,
+                                 placement=self._placement_cache,
+                                 sites=self._sites_cache,
+                                 dig_site=self._dig_site,
+                                 gather_box=self._gather_box,
+                                 gather_brewable_unmarked=(
+                                     self._gather_brewable_unmarked),
+                                 blocked_sites=(
+                                     self._blocked_sites.live()),
+                                 picked_out=(
+                                     self._picked_out_areas.live()),
+                                 stuck=stuck,
+                                 patterns=_patterns,
+                                 model_events=_model_events,
+                                 suppressed=self
+                                 .suppressed_jobs_snapshot(),
+                                 live=False,
+                                 fort_save_dir=(
+                                     self._vg36c_save_dir or ""),
+                                 refuted_deaths=_refuted,
+                                 accounting_consume=False,
+                                 record_baselines=False)
+            self._last_http_snapshot = {
+                "snap": snap_http,
+                "tick": snap_http.get("tick"),
+                "assembled_at": time.monotonic(),
+            }
+        except Exception as exc:  # noqa: BLE001 - stale cache stands
+            self.journal.log_event(
+                "snapshot_error",
+                f"http peek assemble failed: {exc}")
         days = sample_daily_days(state, self.store)
         tick = (state.get("status") or {}).get("year_tick")
         # Diary (GOAL.md step 4): when new days are sampled, each

@@ -2173,6 +2173,123 @@ class TestSnapshotLoopWarnings(_HttpCase):
         self.assertNotIn("moods", captured["state"])
 
 
+class TestSnapshotCache(_HttpCase):
+    """GET /v1/snapshot answers from the tick's cached snapshot
+    (snapshot-endpoint-intermittent-failure, 2026-12-05): the
+    fresh collect takes 30-40 s on a mature fort, so a 30 s
+    client timed out on most attempts while the server was
+    still working, with no server error. The daemon assembles
+    the tick state a second time in the live=False wording and
+    stashes it; the route serves that cache labelled
+    (fresh=false, tick, age), and ?fresh=1 forces the old
+    fresh-collect path."""
+
+    def _cached_snap(self):
+        return {"text": "cached snap", "tokens": 42,
+                "sections": {"stocks": "Stocks: drink 490"},
+                "wire_tokens": 42, "tick": 373028, "cuts": [],
+                "suggestion": "Suggested action: run the brew task",
+                "section_errors": [], "cost": {}}
+
+    def _daemon_with_cache(self, snap, age_s=45.0):
+        class _Daemon:
+            def __init__(self):
+                self._last_http_snapshot = {
+                    "snap": snap, "tick": 373028,
+                    "assembled_at": time.monotonic() - age_s}
+                # The fresh path (?fresh=1) reads these; without
+                # a store it would build the real default Store.
+                self.planner = None
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+        return _Daemon()
+
+    def test_cached_snapshot_served_without_collect(self):
+        # No RPC at all: any client call is a failure, and the
+        # mocked collect is a second tripwire.
+        snap = self._cached_snap()
+        self._start(client=_ExplodingClient(),
+                    daemon=self._daemon_with_cache(snap))
+        with mock.patch(
+                "dfagent_harness.observe.collect",
+                side_effect=AssertionError("collect ran")):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        data = json.loads(raw)
+        self.assertEqual(data["text"], "cached snap")
+        self.assertFalse(data["fresh"])
+        self.assertEqual(data["snapshot_tick"], 373028)
+        self.assertGreaterEqual(data["snapshot_age_s"], 45)
+        self.assertLess(data["snapshot_age_s"], 120)
+        self.assertEqual(data["cost"]["ms"], 0)
+        # Serving must not mutate the daemon's cached dict.
+        self.assertNotIn("fresh", snap)
+        self.assertNotIn("snapshot_age_s", snap)
+
+    def test_cached_snapshot_age_label(self):
+        snap = self._cached_snap()
+        self._start(client=_ExplodingClient(),
+                    daemon=self._daemon_with_cache(snap, age_s=600.0))
+        status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        data = json.loads(raw)
+        self.assertGreaterEqual(data["snapshot_age_s"], 590)
+        self.assertLess(data["snapshot_age_s"], 660)
+
+    def test_fresh_param_bypasses_cache(self):
+        snap = self._cached_snap()
+        daemon = self._daemon_with_cache(snap)
+
+        def fake_assemble(state, **kw):
+            return {"text": "fresh snap", "tokens": 1,
+                    "sections": {}, "wire_tokens": 1, "tick": 1001,
+                    "cuts": [], "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=daemon)
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot?fresh=1")
+        self.assertEqual(status, 200, raw)
+        data = json.loads(raw)
+        self.assertEqual(data["text"], "fresh snap")
+        self.assertTrue(data["fresh"])
+
+    def test_no_cache_falls_back_to_fresh(self):
+        # A daemon without the cache attribute (before the first
+        # tick) takes the old fresh path, labelled fresh.
+        class _Daemon:
+            def __init__(self):
+                self.planner = None
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+
+        def fake_assemble(state, **kw):
+            return {"text": "fresh snap", "tokens": 1,
+                    "sections": {}, "wire_tokens": 1, "tick": 1001,
+                    "cuts": [], "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        data = json.loads(raw)
+        self.assertEqual(data["text"], "fresh snap")
+        self.assertTrue(data["fresh"])
+
+
 class TestDecisionsRoute(_HttpCase):
     """GET /v1/decisions (decision-log step 2) + GET
     /v1/decisions.html (step 3), against a real Journal in a tmp

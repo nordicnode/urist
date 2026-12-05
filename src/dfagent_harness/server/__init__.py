@@ -16,6 +16,10 @@ Routes:
   (world-model design §6): full paused collect folded through the
   Context Assembler with the Store (diffing + trends) and the
   poller's detector (attention). Areas + survey from cache only.
+  Answered from the tick's cached snapshot by default (the
+  daemon assembles it every tick in the live=False wording);
+  the response is labelled ``fresh`` plus the snapshot's tick
+  and age in seconds, and ``?fresh=1`` forces a fresh collect.
 * ``GET /v1/status`` — compact status (population, stocks, threats).
 * ``GET /v1/units``, ``/v1/unit/{id}``, ``/v1/buildings``,
   ``/v1/jobs``, ``/v1/items``, ``/v1/reports``, ``/v1/map``,

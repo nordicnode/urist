@@ -495,6 +495,36 @@ class TestAssemble(unittest.TestCase):
         # less than the full sections).
         self.assertLess(second["tokens"], first["tokens"])
 
+    def test_peek_assemble_renders_full_without_baselines(self):
+        # Snapshot-endpoint-intermittent-failure (2026-12-05):
+        # the daemon assembles the tick state a second time in
+        # the live=False wording for GET /v1/snapshot. That peek
+        # must render the full sections without reading or
+        # writing the Store baselines: a peek that recorded them
+        # would render every section "unchanged" on the next
+        # tick's decider snapshot, and a peek that diffed
+        # without recording would render the peek itself as
+        # one-liners.
+        state = _state()
+        first = assemble(state, store=self.store,
+                         detector=_Detector(),
+                         record_baselines=False)
+        self.assertNotIn("unchanged", first["text"])
+        second = assemble(state, store=self.store,
+                          detector=_Detector(),
+                          record_baselines=False)
+        self.assertNotIn("unchanged", second["text"])
+        # The peeks left no baselines: the first recording
+        # assemble still renders everything in full.
+        third = assemble(state, store=self.store,
+                         detector=_Detector())
+        self.assertNotIn("unchanged", third["text"])
+        # ...and the recording assemble still diffs afterwards.
+        fourth = assemble(state, store=self.store,
+                          detector=_Detector())
+        self.assertIn("stocks: unchanged",
+                      fourth["sections"].get("stocks", ""))
+
     def test_diffing_changed_section_renders_in_full(self):
         state = _state()
         assemble(state, store=self.store, detector=_Detector())

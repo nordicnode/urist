@@ -639,6 +639,47 @@ def _brew_affordable(summary: dict[str, Any]) -> int:
     return max(0, min(caps))
 
 
+def _brew_short_on_plants(summary: dict[str, Any]) -> bool:
+    """True when no further brew can land AND the binding
+    constraint is brewable plants (units or stacks), not empty
+    barrels — the brew-short step rule (2026-12-05): the drink
+    step is then the gather for the actual blocker, not another
+    brew.
+
+    The arithmetic is _brew_affordable's own, split by row: a
+    brew needs 1 brewable plant unit AND 1 brewable plant stack
+    AND 1 empty barrel, less copies already queued (they hold
+    the same stock — run #12). Plants bind when the units row
+    or the known stacks row is at or below zero for one more
+    copy; barrels must leave room, so a barrel shortage keeps
+    the make_barrel step (rule 2's barrels branch) instead of
+    a gather. A missing brewable_stacks key reads as unknown —
+    the units row alone decides, exactly as the fail-fast does
+    for the same collect (an old collect without the key never
+    invents a stack shortage). The signal is the true
+    brewable-stack count, not the ok=0 shortage result: the
+    failure text is count-relative (\"need 9 in total, have
+    6\" says THIS ask was too big, not that no brew can land),
+    while the count answers the binary step question — can ANY
+    brew land — and the ladder's own brew ask is already capped
+    at _brew_affordable, so when the count says a brew can land
+    the ladder's brew does land.
+    """
+    from . import materials as _materials
+    queued = _materials.queued_count(
+        {"list": summary.get("jobs") or []},
+        211, "BREW_DRINK_FROM_PLANT")
+    units_left = _brewable_plants(summary) - queued
+    barrels_left = (summary.get("barrels") or 0) - queued
+    stacks = summary.get("brewable_stacks")
+    stacks_left = (stacks - queued
+                   if isinstance(stacks, int)
+                   and not isinstance(stacks, bool) else None)
+    plant_short = (units_left <= 0
+                   or (stacks_left is not None and stacks_left <= 0))
+    return plant_short and barrels_left > 0
+
+
 def _pending_manager_order_amount(summary: dict[str, Any],
                                   job_type_name: str) -> int:
     """Total amount_left on pending manager orders of one job
@@ -2264,6 +2305,28 @@ def decide(state: dict[str, Any],
                     f"in stock — gather surface shrubs",
                     "designate_gather", {"box": list(gather)},
                     goal_key="drink:gather"))
+            elif not brewed and _brew_short_on_plants(s) \
+                    and gather is not None:
+                # Brew-short (2026-12-05): brewable plants are in
+                # stock but no further brew can land — the stacks
+                # are spent or held by queued brews, so the
+                # brew the model keeps asking for fails fast
+                # every tick (live S2: "need 9 stacks, have 6").
+                # The step is the gather for the actual blocker,
+                # at the brew's own priority (1) — the ladder
+                # injects this top candidate instead of a brew
+                # that cannot land. The LP-26 Run B backlog gate
+                # below strips it while the queue is full, so
+                # this never designates into a full backlog.
+                decisions.append(Decision(
+                    1, "needs",
+                    "gather plants for brewing (brew short on plants)",
+                    f"drink {drink}u (critical <= "
+                    f"{DRINK_CRITICAL}) — brewable plants short: "
+                    f"0 brews affordable ({brewable}u in stock); "
+                    f"gather surface shrubs for more",
+                    "designate_gather", {"box": list(gather)},
+                    goal_key="drink:gather"))
             elif not brewed and brewable == 0 and gather is None:
                 # VG-53: named, not silent — drink is critical,
                 # nothing brewable is in stock, and the shrub probe
@@ -2284,6 +2347,22 @@ def decide(state: dict[str, Any],
                 decisions.append(Decision(
                     1, "needs",
                     "no brewable plants and no shrubs to gather",
+                    _held, "log", {"message": _held},
+                    goal_key="drink:gather:held"))
+            elif not brewed and _brew_short_on_plants(s) \
+                    and gather is None:
+                # Brew-short with no gather box: named, not
+                # silent — same VG-53 held shape as the
+                # zero-plants case above.
+                _held = (f"drink {drink}u (critical <= "
+                         f"{DRINK_CRITICAL}), brewable plants in "
+                         f"stock but no brew can land (all stacks "
+                         f"held by queued brews or spent), and no "
+                         f"gather box — the fort cannot brew until "
+                         f"shrubs regrow or migrants arrive")
+                decisions.append(Decision(
+                    1, "needs",
+                    "brew short on plants and no shrubs to gather",
                     _held, "log", {"message": _held},
                     goal_key="drink:gather:held"))
             elif not brewed and s["barrels"] == 0 and brewable > 0:
@@ -2355,6 +2434,25 @@ def decide(state: dict[str, Any],
                          "count": _take},
                         goal_key="drink:brew"))
                     _remaining -= _take
+            # Brew-short (2026-12-05): drink at warn with no brew
+            # able to land for lack of plants gathers now, before
+            # the stock hits critical — the same step as rule 2's
+            # critical branch, at the warn brew's priority (3).
+            # _brew_short_on_plants implies _brew_affordable is
+            # 0, so the loop above appended nothing; the K4
+            # buffer gather (2b1) dedups against this one on the
+            # same box (decide()'s sort-then-dedup keeps the
+            # first copy), so no double designation goes out.
+            if _brew_short_on_plants(s) and gather is not None:
+                decisions.append(Decision(
+                    3, "needs",
+                    "gather plants for brewing (brew short on plants)",
+                    f"drink {drink}u (warn <= {drink_warn}) — "
+                    f"brewable plants short: 0 brews affordable "
+                    f"({_brewable_plants(s)}u in stock); gather "
+                    f"surface shrubs for more",
+                    "designate_gather", {"box": list(gather)},
+                    goal_key="drink:gather"))
     # LP-11: brew scale — one Still brews ~2.5 drink/day against
     # ~3/day at 13 citizens, so a single Still cannot hold the
     # line even when the chain works. With exactly one Still and
@@ -2786,6 +2884,22 @@ def decide(state: dict[str, Any],
                         "of thirst)",
                         f"drink {_drink_txt} — {_thirst_clause} "
                         f"and no brewable plants in stock",
+                        "designate_gather", {"box": list(gather)},
+                        goal_key="drink:gather:death"))
+                elif _brew_short_on_plants(s) and gather is not None:
+                    # Brew-short (2026-12-05): same step as the
+                    # zero-plants branch above — a recent thirst
+                    # death with plants in stock but no brew able
+                    # to land still needs the gather, not a held
+                    # "no brew path" note.
+                    decisions.append(Decision(
+                        1, "needs",
+                        "gather plants for brewing (a dwarf died "
+                        "of thirst)",
+                        f"drink {_drink_txt} — {_thirst_clause} "
+                        f"and no brew can land for lack of brewable "
+                        f"plants ({_brewable_plants(s)}u in stock); "
+                        f"gather surface shrubs for more",
                         "designate_gather", {"box": list(gather)},
                         goal_key="drink:gather:death"))
                 else:

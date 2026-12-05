@@ -6983,15 +6983,16 @@ class Planner:
         treated the same way:
         - site occupied ("site not free", "overlaps", "occupied"):
           a building still overlaps the site in the state's
-          buildings list — EXCEPT a plant ("plant at") and a
-          non-floor tile shape ("tile x,y is WALL/RAMP/..."): the
-          state summary carries no shrub positions and no tile
-          class, so the check cannot verify the plant is gone or
-          the tile became floor, and terrain only changes by
-          digging — a wall never goes away on its own. Both fail
-          closed: the site stays blocked for the daemon run
-          (the failure message's own hint says to gather the
-          blocking plant(s) first, but the gather rule does not
+          buildings list — EXCEPT a plant ("shrub at" / "tree at" /
+          "sapling at", or the legacy "plant at" from old probe
+          output) and a non-floor tile shape ("tile x,y is
+          WALL/RAMP/..."): the state summary carries no shrub
+          positions and no tile class, so the check cannot verify
+          the plant is gone or the tile became floor, and terrain
+          only changes by digging — a wall never goes away on its
+          own. Both fail closed: the site stays blocked for the
+          daemon run (the failure message's own hint says to gather
+          the blocking plant(s) first, but the gather rule does not
           specifically clear bed sites, so the block must not
           clear on its own; there are many bedroom tiles).
         - no entrance ("new entrance", "no planned entrance"):
@@ -7038,7 +7039,8 @@ class Planner:
                 or "stale building" in reason):
             if not site:
                 return True
-            if "plant at" in reason:
+            if ("plant at" in reason or "shrub at" in reason
+                    or "tree at" in reason or "sapling at" in reason):
                 # Fail closed: the check has no plant data (the
                 # state summary carries no shrub positions), so it
                 # cannot verify the plant is gone. Assuming it
@@ -7046,6 +7048,9 @@ class Planner:
                 # case cycled loop_blocked <-> loop_unblocked six
                 # times because the buildings-only check below
                 # returned False for a plant-blocked site.
+                # probe_site names the kind since 2026-12-04
+                # ("shrub at" / "tree at" / "sapling at"); the
+                # legacy "plant at" stays for old journal records.
                 return True
             if re.search(r"tile \d+,\d+ is [a-z_]+", reason):
                 # Fail closed, same class as a plant: probe_site

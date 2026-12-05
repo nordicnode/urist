@@ -2349,15 +2349,61 @@ def _site_fix_hint(problems: list[str]) -> str:
     the blocker but not what to DO about it. The hint names the
     fix — including the blocked tile, so the model can gather it
     or move — instead of retrying the same site.
+
+    The fix depends on the KIND of blocking plant (probe_site
+    names it since 2026-12-04): gather a shrub, chop a tree, and
+    a sapling cannot be cleared at all — pick a different site.
+    A site blocked by a sapling stays unbuildable whatever the
+    model gathers or chops, so the sapling case names a different
+    site even when a shrub or tree blocks the same rect. Decision
+    777 followed the old kind-blind "gather the blocking plant"
+    hint at a tree/sapling and failed "no shrubs in area". A
+    kind-less "plant" problem (old probe output, old journal
+    records) keeps the gather wording as the fallback.
     """
     import re
     text = " ".join(problems or [])
     lower = text.lower()
     tiles = re.findall(r"tile (\d+,\d+)", text)
-    tile = f" ({tiles[0]})" if tiles else ""
+    shrub_tiles = re.findall(r"shrub at (\d+,\d+)", lower)
+    tree_tiles = re.findall(r"tree at (\d+,\d+)", lower)
+    sapling_tiles = re.findall(r"sapling at (\d+,\d+)", lower)
+
+    def _at(kind_tiles: list[str]) -> str:
+        if kind_tiles:
+            return f" ({kind_tiles[0]})"
+        if tiles:
+            return f" ({tiles[0]})"
+        return ""
+
+    if sapling_tiles or "sapling" in lower:
+        return ("Fix: the blocking plant(s)" + _at(sapling_tiles) +
+                " include a sapling — saplings cannot be gathered "
+                "or chopped, so this site cannot be cleared. Pick a "
+                "different free 3x3 site on open ground.")
+    if shrub_tiles and tree_tiles:
+        return ("Fix: gather the blocking shrub(s) first "
+                "(designate_gather on a small box covering"
+                + _at(shrub_tiles) + "), chop the blocking tree(s) "
+                "(designate_chop on a small box covering"
+                + _at(tree_tiles) + "), wait for both to finish "
+                "(advance the clock), then retry the build — or pick "
+                "a different free 3x3 site.")
+    if shrub_tiles:
+        return ("Fix: gather the blocking shrub(s) first "
+                "(designate_gather on a small box covering"
+                + _at(shrub_tiles) + "), wait for the gather to "
+                "finish (advance the clock), then retry the build — "
+                "or pick a different free 3x3 site.")
+    if tree_tiles:
+        return ("Fix: chop the blocking tree(s) first "
+                "(designate_chop on a small box covering"
+                + _at(tree_tiles) + "), wait for the chop to finish "
+                "(advance the clock), then retry the build — or pick "
+                "a different free 3x3 site.")
     if "shrub" in lower or "plant" in lower:
         return ("Fix: gather the blocking plant(s) first "
-                f"(designate_gather on a small box covering{tile}), "
+                f"(designate_gather on a small box covering{_at(tiles)}), "
                 "wait for the gather to finish (advance the clock), "
                 "then retry the build — or pick a different free "
                 "3x3 site.")

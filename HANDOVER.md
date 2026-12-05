@@ -36,19 +36,29 @@ numbers); this file is the internal record and may carry them.
   median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
   writer. Thinking ON on decision calls; max_tokens cap 8192,
   budget 90/75/15.
-- **Live numbers** (snapshot tick 51822 year-relative,
-  ~15:40 UTC): drink **768** (up from 697), food **108 total
-  (edible raw 45)** — up slightly from 106. Wood 221, stone
-  0, brewable plants 14 stacks (42 plants), unusable brewable
-  stacks: **4 rotten**, 2 brews already queued or in progress
-  — 1 more brews possible (fort-wide), 559 ungathered shrubs
-  in the gather box [171, 167, 65, 181, 177, 65]. Latest
-  decisions 1830–1832 on the new code (1832 llm ok=1: "Need
-  1 more empty barrel to enable the 3 brews; carpenter has
-  wood (222) to make it."; 1830 llm ok=1: "565 brewable shrubs
-  are ungathered in the field; gathering them replenishes the
-  brewable plant stock..."). Daemon pid 1516335. daemon_error
-  46 total, all pre-move, none since the move to his machine.
+- **Live numbers** (snapshot tick 61656 year-relative,
+  date 337-02-24, ~15:53 UTC): drink **782** (up from 768),
+  food **87 total (edible raw 27)** — DOWN from 108/45, the
+  food watch is back on. Wood 218, stone 0, brewable plants
+  7 stacks (17 plants), 555 ungathered shrubs in the gather
+  box [171, 167, 65, 181, 177, 65]. **15 citizens**, 10
+  exceptions, 10 ghosts, 7 dead. Latest decisions 1837–1840
+  on the new code (1840 llm ok=1: "Need 5 empty barrels for
+  the 5 brews (3 queued + 2 more possible), have only 3;
+  making 2 b..."; 1837 llm ok=1: "Brewing converts the last
+  available brewable plant stack into drink, addressing the
+  fallin..."). Attention carries [P1] DEATH unit 14990
+  ("unknown — no history recorded") — world-history noise
+  reaching P1 attention, the deaths-fort-attribution problem
+  (already briefed/queued) — and [P1] GHOST Goden Zonurvad
+  haunting, no mason's workshop, no stone. Jobs: 5 (Carpenters
+  make_barrel x2; Still brew x2). Daemon pid 1539046 (death-
+  cause deploy). daemon_error 46 total, all pre-move, none
+  since. diary_error 347 (+1). Deaths total 4089 (was 4030)
+  — the +59 are world-history noise rows at 424M ticks, no
+  new fort deaths; exactly 1 "last report" row remains (Cog
+  14183, not rewritten — coordinator re-diagnosis decision
+  still owed).
   Population **15 citizens**, 0 hostiles. diary_error 346
   (was 339 — cumulative; the diary-brew-feed fix's effect
   shows over future days, not in the total). No new deaths
@@ -219,6 +229,7 @@ refresh — finished tracks live in Implemented, not here.
 
 | Track (agent) | Branch / worktree | What it builds |
 |---|---|---|
+| diary-wound-count-validation (180504b4) | `track/diary-wound-count-validation` / `/home/mikey/urist-worktrees/diary-wound-count-validation` | Diary wound-count validation (GLM proof finding): the validator counts total wound records in the feed (7–8; only 3 dwarves wounded), the AI claims 2, so the diary never produces a narrative entry on that fort (2/2 days gap markers); same shape for idle count (AI claims 19 idle, feed says 14 of 19). Fix: make both sides count the same quantity; do NOT drop the check |
 | glm-tier1-tier2-rebase-reconcile (8a354464) | `track/glm-tier1-tier2-rebase-reconcile` / `/home/mikey/urist-worktrees/glm-tier1-tier2-rebase-reconcile` (base `36587d2`, target `ffd1aab`) | Rebase the GLM Tier 1/2 branch onto current main and reconcile the overlaps (GLM cancel attribution vs the brew-cancel merge `17cce5a` — keep the brew-cancel behavior; GLM dig gate vs the shape-based verify `d569d81`; GLM diary bound vs diary-brew-feed `bc6351a`); re-run the suite; re-verify on scratch the items that touch conflicted code (dig gate, stop() join, cancel attribution with a FORCED live cancel, diary write bound). Does NOT merge the GLM branch — the coordinator gates on this track's verdict |
 | brews-held-double-count (ebdca946) | `track/brews-held-double-count` / `/home/mikey/urist-worktrees/brews-held-double-count` | `brews_held` transiently double-counts claimed-but-not-started brews (queued=7, in-flight=1, held=8 with 7 real brews; persists ~1200 ticks, the walk to the still; guard can transiently over-refuse during the walk phase — safe direction, deliberately not fixed by the guard track) |
 | live-test-dig-to-completion-stale (788cd9af) | `track/live-test-dig-to-completion-stale` / `/home/mikey/urist-worktrees/live-test-dig-to-completion-stale` | `TestLiveDigToCompletion.test_dig_to_completion` (no entrance flag) is refused by the §7.2 gate on the clean base ("no planned entrance is known") — it cannot pass as written. The track decides: give the test a planned entrance and make it pass live (incl. the new shape-based verify), or remove/convert it with the reason recorded. Do NOT weaken the §7.2 gate |

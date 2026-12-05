@@ -631,9 +631,29 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
     stone = stocks.get("stone_units")
     lines = []
     head = []
+    # Audit #13: the food number is the TOTAL (food_units counts
+    # inedible stock) and edible raw is the eat-now subset of it
+    # — printed as ONE entry so the two numbers' relationship is
+    # stated, not left for the model to guess. "food N total"
+    # alone (old collect, no edible_raw key) is still the total.
+    # VG-17: the eat-now number rides in the head line so it
+    # survives compaction — food_units counts inedible stock
+    # (rotten / forbidden / process-only plants) and is NOT what
+    # a dwarf can eat. Only present on collects new enough to
+    # carry it.
+    edible_raw = stocks.get("edible_raw_units")
+    edible_raw = (edible_raw if isinstance(edible_raw, int)
+                  and not isinstance(edible_raw, bool) else None)
     for label, val in (("drink", drink), ("food", food),
                        ("wood", wood), ("stone", stone)):
-        if val is not None:
+        if val is None:
+            continue
+        if label == "food":
+            entry = f"food {val} total"
+            if edible_raw is not None:
+                entry += f" (edible raw {edible_raw})"
+            head.append(entry)
+        else:
             head.append(f"{label} {val}")
     # Brewable plants, in the head line so it survives compaction:
     # the model needs the count to decide about brewing without a
@@ -718,13 +738,9 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
     if isinstance(raw_stacks, int) and not isinstance(raw_stacks,
                                                       bool):
         head.append(f"raw food stacks {raw_stacks}")
-    # VG-17: the eat-now number, in the head line so it survives
-    # compaction — food_units counts inedible stock (rotten /
-    # forbidden / process-only plants) and is NOT what a dwarf
-    # can eat. Only present on collects new enough to carry it.
-    edible_raw = stocks.get("edible_raw_units")
-    if isinstance(edible_raw, int) and not isinstance(edible_raw, bool):
-        head.append(f"edible raw {edible_raw}")
+    # VG-17 / audit #13: the edible-raw number now rides
+    # inside the food entry above ("food N total (edible raw M)"),
+    # not as a separate head entry — do not re-add it here.
     lines.append("Stocks: " + (", ".join(head) if head else "none")
                  + ".")
     # Burn rates + days-remaining from the Store's trends. The

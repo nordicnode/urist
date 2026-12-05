@@ -31,6 +31,26 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .clock import year_tick_of
+
+def _tick_in_year(tick: int, year: int) -> bool:
+    """True when an absolute Store tick belongs to ``year``.
+
+    The year-blind modulo trap (GLM Tier 1 diary, LP-14 form M):
+    reducing a Store tick modulo the year matches the same day in
+    EVERY year, so a later year's sample at the same year_tick wins
+    the max-tick ordering and leaks into this year's entry. An
+    absolute tick's year is ``tick // TICKS_PER_YEAR``. A legacy
+    bare year_tick (< TICKS_PER_YEAR, pre-LP-14 rows with no year
+    recorded) fails OPEN — it can only win when no absolute sample
+    qualifies, and dropping it would blank pre-LP-14 days. ``year``
+    0 (unknown) also fails open: callers that do not know the year
+    keep the old behaviour.
+    """
+    if not year:
+        return True
+    if tick < TICKS_PER_YEAR:
+        return True
+    return tick // TICKS_PER_YEAR == year
 from .day_events import read_day_events, read_workshop_map
 from .death_backfill import (RefutedDeath, journal_refuted_death,
                              journal_refuted_deaths)
@@ -734,6 +754,8 @@ def build_daily_summary(store: Any, journal: Any,
             tick, val = pt
             if not isinstance(tick, int):
                 continue
+            if not _tick_in_year(tick, year):
+                continue
             yt = year_tick_of(tick)
             if yt <= first and (start is None or tick > start[0]):
                 start = (tick, val)
@@ -746,6 +768,7 @@ def build_daily_summary(store: Any, journal: Any,
                     continue
                 tick, val = pt
                 if isinstance(tick, int) \
+                        and _tick_in_year(tick, year) \
                         and first <= year_tick_of(tick) <= last:
                     start = (tick, val)
                     break
@@ -825,6 +848,16 @@ def build_daily_summary(store: Any, journal: Any,
             continue
         tick = ev.get("tick")
         if not isinstance(tick, int) or not (first <= tick <= last):
+            continue
+        # GLM Tier 1 diary: journal ticks are year-local, so the
+        # range above matches the same day in every year. Rows
+        # carrying a year (see Journal.log_event) must match this
+        # diary's year; pre-column rows (year None) keep the old
+        # range-only behaviour.
+        ev_year = ev.get("year")
+        if (year and isinstance(ev_year, int)
+                and not isinstance(ev_year, bool)
+                and ev_year != year):
             continue
         summary["events"].append({
             "kind": ev.get("kind"), "detail": ev.get("detail")})
@@ -1286,9 +1319,10 @@ def _is_full_sample(sample: dict[str, Any] | None) -> bool:
                 or sample.get("needs"))
 
 
-def _feed_samples(store: Any, uid: int, first: int, last: int
-                  ) -> tuple[dict[str, Any] | None,
-                             dict[str, Any] | None]:
+def _feed_samples(store: Any, uid: int, first: int, last: int,
+                   year: int = 0
+                   ) -> tuple[dict[str, Any] | None,
+                              dict[str, Any] | None]:
     """(prev, curr) samples for one dwarf around a day. curr is
     the last FULL sample at or before the day end; prev is the
     last FULL sample before the day start, falling back to the
@@ -1311,6 +1345,11 @@ def _feed_samples(store: Any, uid: int, first: int, last: int
         # LP-14 form M: Store ticks are absolute; the day bounds
         # are year-local, so the bound comparisons reduce the tick
         # modulo the year. Ordering between samples stays raw.
+        # GLM Tier 1 diary: the modulo alone matches the same day
+        # in every year — _tick_in_year keeps only this year's
+        # samples (legacy bare ticks fail open).
+        if not _tick_in_year(t, year):
+            continue
         if year_tick_of(t) <= last and (curr is None or t > curr["tick"]):
             curr = s
         if year_tick_of(t) < first and (prev is None or t > prev["tick"]):
@@ -1320,7 +1359,8 @@ def _feed_samples(store: Any, uid: int, first: int, last: int
     if prev is None:
         for s in samples:
             t = s.get("tick")
-            if isinstance(t, int) and first <= year_tick_of(t) <= last \
+            if isinstance(t, int) and _tick_in_year(t, year) \
+                    and first <= year_tick_of(t) <= last \
                     and s is not curr:
                 if prev is None or t < prev["tick"]:
                     prev = s
@@ -1374,6 +1414,7 @@ def open_threads(store: Any, day_start_tick: int,
         samples = [s for s in store.unit_history(uid)
                    if isinstance(s, dict)
                    and isinstance(s.get("tick"), int)
+                   and _tick_in_year(s["tick"], year)
                    and year_tick_of(s["tick"]) <= last]
         if not samples:
             continue
@@ -1666,6 +1707,7 @@ def _day_has_full_samples(store: Any, day_start: int,
                 continue
             tick = s.get("tick")
             if (isinstance(tick, int)
+                    and _tick_in_year(tick, year)
                     and day_start <= year_tick_of(tick) <= day_end
                     and _is_full_sample(s)):
                 return True
@@ -1726,7 +1768,12 @@ def _lite_dwarf_feed(store: Any, day_start: int, population: int,
             # bounds are year-local, so the bound comparison
             # reduces the tick modulo the year. Ordering between
             # samples stays on the raw absolute ticks.
-            if not isinstance(tick, int) or year_tick_of(tick) > day_end:
+            # GLM Tier 1 diary: the modulo alone matches the same
+            # day in every year — _tick_in_year keeps only this
+            # year's samples (legacy bare ticks fail open).
+            if (not isinstance(tick, int)
+                    or not _tick_in_year(tick, year)
+                    or year_tick_of(tick) > day_end):
                 continue
             if latest is None or tick > latest["tick"]:
                 prev = latest
@@ -1739,7 +1786,8 @@ def _lite_dwarf_feed(store: Any, day_start: int, population: int,
         tick = latest.get("tick")
         if isinstance(tick, int):
             latest_ticks.append(tick)
-            if day_start <= year_tick_of(tick) <= day_end:
+            if (_tick_in_year(tick, year)
+                    and day_start <= year_tick_of(tick) <= day_end):
                 in_day_sampled += 1
                 if latest.get("wounds"):
                     in_day_wounded += 1
@@ -1755,6 +1803,7 @@ def _lite_dwarf_feed(store: Any, day_start: int, population: int,
         full = [s for s in samples
                 if _is_full_sample(s)
                 and isinstance(s.get("tick"), int)
+                and _tick_in_year(s["tick"], year)
                 and year_tick_of(s["tick"]) <= day_end]
         name = full[-1].get("name") if full else ""
         if not name:
@@ -2213,6 +2262,7 @@ def build_diary_feed(store: Any, journal: Any,
         _full = [s for s in store.unit_history(_uid)
                  if _is_full_sample(s)
                  and isinstance(s.get("tick"), int)
+                 and _tick_in_year(s["tick"], year)
                  and year_tick_of(s["tick"]) <= last]
         if _full and _full[-1].get("name"):
             store_names[_uid] = _full[-1]["name"]
@@ -2258,7 +2308,7 @@ def build_diary_feed(store: Any, journal: Any,
     for uid in store.unit_ids():
         if uid in dead:
             continue
-        prev, curr = _feed_samples(store, uid, first, last)
+        prev, curr = _feed_samples(store, uid, first, last, year)
         if curr is None:
             continue
         changes = diff_unit_samples(prev, curr)
@@ -2282,6 +2332,7 @@ def build_diary_feed(store: Any, journal: Any,
                 rsamples = [s for s in store.unit_history(ruid)
                             if _is_full_sample(s)
                             and isinstance(s.get("tick"), int)
+                            and _tick_in_year(s["tick"], year)
                             and year_tick_of(s["tick"]) <= last]
                 if rsamples:
                     latest = rsamples[-1]
@@ -4665,7 +4716,11 @@ def _validate_ai_entry(text: str, feed: dict[str, Any]) -> str:
     Raises ValueError when the output is unusable — the caller logs
     and skips the day rather than writing a bad entry."""
     body = (text or "").strip()
-    if len(body) < 120:
+    # GLM Tier 1 diary: the old 120-char minimum rejected the most
+    # compliant entry — the prompt says a quiet day is two or three
+    # lines, then stop. 40 chars is two terse lines; anything
+    # shorter is debris, not an entry.
+    if len(body) < 40:
         raise ValueError(
             f"diary AI entry too short ({len(body)} chars)")
     if len(body) > 4000:

@@ -4609,6 +4609,7 @@ class Journal:
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         at REAL NOT NULL,
         tick INTEGER,
+        year INTEGER,
         kind TEXT NOT NULL,
         detail TEXT
     );
@@ -4677,6 +4678,16 @@ class Journal:
         self._db.execute(
             "CREATE INDEX IF NOT EXISTS decisions_tick "
             "ON decisions(tick)")
+        # GLM Tier 1 diary arrivals: daemon_events gains a year
+        # column, so a day's journal events filter by year instead
+        # of mixing same-day events from other years (the tick
+        # column is year-local). Old rows keep year NULL — readers
+        # treat that as "unknown year", never as a mismatch.
+        _ev_cols = {r[1] for r in self._db.execute(
+            "PRAGMA table_info(daemon_events)").fetchall()}
+        if "year" not in _ev_cols:
+            self._db.execute(
+                "ALTER TABLE daemon_events ADD COLUMN year INTEGER")
         self._db.commit()
 
     _DECISION_COLUMNS = (
@@ -4811,11 +4822,12 @@ class Journal:
 
     @_locked
     def log_event(self, kind: str, detail: str = "",
-                  tick: Optional[int] = None) -> int:
+                  tick: Optional[int] = None,
+                  year: Optional[int] = None) -> int:
         cur = self._db.execute(
-            "INSERT INTO daemon_events (at, tick, kind, detail) "
-            "VALUES (?, ?, ?, ?)",
-            (time.time(), tick, kind, detail))
+            "INSERT INTO daemon_events (at, tick, year, kind, detail) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (time.time(), tick, year, kind, detail))
         self._db.commit()
         return cur.lastrowid
 
@@ -4877,9 +4889,9 @@ class Journal:
     @_locked
     def recent_events(self, limit: int = 100) -> list[dict[str, Any]]:
         rows = self._db.execute(
-            "SELECT at, tick, kind, detail FROM daemon_events "
+            "SELECT at, tick, year, kind, detail FROM daemon_events "
             "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-        keys = ("at", "tick", "kind", "detail")
+        keys = ("at", "tick", "year", "kind", "detail")
         return [dict(zip(keys, r)) for r in rows]
 
     @_locked

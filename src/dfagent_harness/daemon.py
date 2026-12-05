@@ -2614,6 +2614,44 @@ class Daemon:
         self._recent_events.append(event)
         if len(self._recent_events) > 200:
             self._recent_events = self._recent_events[-200:]
+        # GLM Tier 1 diary arrivals: the detector's citizen_new /
+        # new_arrival events reached the bus and events.jsonl, but
+        # nothing ever wrote them to the Journal — so the diary's
+        # arrivals ground truth was always 0 and honest entries
+        # ("three new citizens arrived") were rejected by the
+        # validator. Journal them here, with the journal's
+        # year-local tick + year (the bus tick is absolute).
+        # Best-effort: a journal failure never breaks the bus.
+        if isinstance(event, dict) and event.get("type") in (
+                "citizen_new", "new_arrival"):
+            try:
+                journal = getattr(self, "journal", None)
+                if journal is None:
+                    return
+                from .store import TICKS_PER_YEAR
+                tick = event.get("tick")
+                year = event.get("year")
+                if isinstance(tick, int) and not isinstance(tick, bool):
+                    year_local = tick % TICKS_PER_YEAR
+                    if not (isinstance(year, int)
+                            and not isinstance(year, bool)):
+                        year = tick // TICKS_PER_YEAR
+                else:
+                    year_local = None
+                    if not (isinstance(year, int)
+                            and not isinstance(year, bool)):
+                        year = None
+                data = event.get("data") or {}
+                name = data.get("name") or ""
+                uid = data.get("unit_id")
+                detail = (f"{name} arrived"
+                          if name else "a newcomer arrived")
+                if isinstance(uid, int):
+                    detail += f" (unit {uid})"
+                journal.log_event(event["type"], detail,
+                                  tick=year_local, year=year)
+            except Exception:  # noqa: BLE001 - best-effort journaling
+                pass
 
     # -- planner loop ----------------------------------------------------
     def _model_decider(self) -> Any:

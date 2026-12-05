@@ -357,6 +357,87 @@ class TestSurvivalAttention(unittest.TestCase):
         self.assertEqual(
             survival_attention_items(LIVE_SUMMARY, {}, [], []), [])
 
+    # Audit #11: the ghost item must name the slab prerequisite
+    # chain (dig stone -> build mason's -> make/engrave slab)
+    # instead of assuming the workshop exists. The facts come
+    # from the summary the caller already has (buildings/stone,
+    # the same shape slab.next_slab_step reads).
+    def _ghost_text(self, summary):
+        items = survival_attention_items(
+            summary, {}, [],
+            [{"id": 99, "name": "Lòr Mebzuthkin", "race": "Dwarf",
+              "pos": [97, 100, 174]}])
+        return next(i for i in items if i["kind"] == "ghost")["text"]
+
+    def test_ghost_no_workshop_stone_zero_says_dig_first(self):
+        # The live S2 case: stone 0, no mason's — the old text
+        # told the model to engrave at a workshop that did not
+        # exist while the build kept failing for no stone.
+        summary = dict(LIVE_SUMMARY, stone=0, buildings=[],
+                       has_buildings=True)
+        text = self._ghost_text(summary)
+        self.assertIn("dig stone first", text)
+        self.assertIn("No mason's workshop", text)
+        self.assertNotIn("Engrave and place", text)
+
+    def test_ghost_no_workshop_stone_in_stock_says_build_first(self):
+        summary = dict(LIVE_SUMMARY, stone=5, buildings=[],
+                       has_buildings=True)
+        text = self._ghost_text(summary)
+        self.assertIn("build one first", text)
+        self.assertIn("stone in stock", text)
+        self.assertNotIn("Engrave and place", text)
+
+    def test_ghost_workshop_present_keeps_engrave_form(self):
+        summary = dict(LIVE_SUMMARY, stone=0, buildings=[
+            {"type": "Workshop", "subtype": "Masons", "id": 12}],
+            has_buildings=True)
+        text = self._ghost_text(summary)
+        self.assertIn("Engrave and place a memorial slab for them "
+                      "at the mason's workshop", text)
+
+    def test_ghost_malformed_summary_keeps_old_form(self):
+        # A non-dict summary never raises and never claims a
+        # workshop state: the old text stands.
+        for summary in (None, "Logem", 42, True):
+            with self.subTest(summary=summary):
+                items = survival_attention_items(
+                    summary, {}, [],
+                    [{"id": 99, "name": "Lòr Mebzuthkin",
+                      "race": "Dwarf", "pos": [97, 100, 174]}])
+                ghost = next(i for i in items if i["kind"] == "ghost")
+                self.assertIn(
+                    "Engrave and place a memorial slab for them "
+                    "at the mason's workshop", ghost["text"])
+
+    def test_ghost_no_workshop_unknown_stone_names_stone_need(self):
+        # Unknown stone is never read as a stock: the build is
+        # still named first, with its 1-stone need stated. A bool
+        # stone is malformed, so it reads the same way.
+        for stone in (None, "5", True):
+            with self.subTest(stone=stone):
+                summary = dict(LIVE_SUMMARY, stone=stone,
+                               buildings=[], has_buildings=True)
+                text = self._ghost_text(summary)
+                self.assertIn("build one first (it needs 1 stone)",
+                              text)
+                self.assertNotIn("stone in stock", text)
+
+    def test_ghost_unknown_workshop_keeps_old_form(self):
+        # No buildings list (old fixture shape), a malformed one,
+        # or a missing buildings section: unknown is never read
+        # as "no workshop" — the old text stands.
+        for summary in (
+                LIVE_SUMMARY,
+                dict(LIVE_SUMMARY, buildings="not a list"),
+                dict(LIVE_SUMMARY, stone=0, buildings=[],
+                     has_buildings=False)):
+            with self.subTest(summary=summary):
+                text = self._ghost_text(summary)
+                self.assertIn(
+                    "Engrave and place a memorial slab for them "
+                    "at the mason's workshop", text)
+
 
 class TestHospitalHookup(unittest.TestCase):
     def test_no_wounded_is_none(self):

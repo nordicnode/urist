@@ -3201,8 +3201,18 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
                  if isinstance(n, str)]
         not_names = [str(n) for n in _as_list(g.get("not_names"))
                      if isinstance(n, str)]
-        line = (f"{g.get('label') or ''}: {count} of {total} — "
-                f"{', '.join(names)}")
+        line = (f"{g.get('label') or ''}: {count} of {total}")
+        if g.get("key") == "wounded" \
+                and isinstance(g.get("wound_total"), int):
+            # The validator checks a bare wound total against
+            # wound_total, so the model must be able to READ it
+            # here, not sum it from the per-dwarf lines below
+            # (live S2: 144 diary_errors claim 1/2/3/11 wounds
+            # against totals of 5-46, and the total was never in
+            # the prompt — the model had no authoritative number
+            # to read, so retries could not converge either).
+            line += f" ({g['wound_total']} wounds in total)"
+        line += f" — {', '.join(names)}"
         if isinstance(total, int) and count < total:
             line += (f". {g.get('complement') or ''}: "
                      f"{', '.join(not_names)}")
@@ -3731,6 +3741,56 @@ _GROUP_VERBS = (r"(?:are|were|is|was|carrying|have|has|had|"
                 r"lay)")
 
 
+# Words that mark a bare wound number as the FORT total even
+# when the sentence names a dwarf ("Logem counted seven wounds
+# in all" is a total, not Logem's own count). The safe direction
+# on ambiguity is the fort total: a false reject retries, a
+# false accept weakens the validator.
+_WOUND_TOTAL_WORDS = (
+    r"in all|altogether|between them|across the fort|in total|"
+    r"combined|all told|counted|tally(?:ing|ied)?")
+
+
+def _wound_dwarf_in_sentence(
+        body: str, start: int, end: int, feed: dict[str, Any],
+        token_counts: dict[str, int]) -> dict[str, Any] | None:
+    """The single feed dwarf named in the sentence holding the
+    number at [start, end) — or None when the sentence names none
+    of them, names more than one (two dwarves in one sentence, or
+    the shared "an unnamed migrant" display name), or carries a
+    totality word (the number is the fort total, not one dwarf's).
+    A bare wound number in that dwarf's sentence is checked
+    against the dwarf's own wound count, not the fort total:
+    "Logem carries two wounds" is true when Logem carries two,
+    whatever the fort total is (live S2: the model claims 2
+    wounds against totals of 6-16, seven times each — the number
+    is one dwarf's count, and the old check rejected it every
+    time)."""
+    sent_start = max(body.rfind(".", 0, start),
+                     body.rfind("!", 0, start),
+                     body.rfind("?", 0, start),
+                     body.rfind("\n", 0, start)) + 1
+    sent_end = len(body)
+    for ch in (".", "!", "?", "\n"):
+        at = body.find(ch, end)
+        if at != -1:
+            sent_end = min(sent_end, at)
+    sentence = body[sent_start:sent_end]
+    if re.search(rf"\b(?:{_WOUND_TOTAL_WORDS})\b", sentence,
+                 re.IGNORECASE):
+        return None
+    matched = []
+    for rec in _as_list(feed.get("dwarves")):
+        if not isinstance(rec, dict):
+            continue
+        name = rec.get("name") or ""
+        if name and _dwarf_named(sentence, name, token_counts):
+            matched.append(rec)
+    if len(matched) != 1:
+        return None
+    return matched[0]
+
+
 def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
     """Raise ValueError when the entry claims all (or none) of the
     dwarves share a condition the feed's counts contradict."""
@@ -3738,6 +3798,14 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
     for g in _as_list(feed.get("group_counts")):
         if isinstance(g, dict) and isinstance(g.get("key"), str):
             counts[g["key"]] = g
+    # Name tokens for the per-dwarf wound check below (same
+    # uniqueness rule as the featured-dwarf check: a shared token
+    # names no one in particular).
+    token_counts: dict[str, int] = {}
+    for r in _as_list(feed.get("dwarves")):
+        if isinstance(r, dict):
+            for tok in _name_tokens(r.get("name") or ""):
+                token_counts[tok] = token_counts.get(tok, 0) + 1
     if not counts:
         return
     lowered = body.lower()
@@ -3863,6 +3931,24 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
                                  and after_kw.group(1)
                                  in _WOUND_NOUN_WORDS))):
                     total = g.get("wound_total")
+                    dwarf = _wound_dwarf_in_sentence(
+                        body, start, end, feed, token_counts)
+                    if dwarf is not None and isinstance(
+                            dwarf.get("wounds"), int):
+                        # Per-dwarf, not fort-total: the number
+                        # sits in this dwarf's sentence, so it is
+                        # this dwarf's count — still strict, just
+                        # against the right ground truth. A wrong
+                        # per-dwarf count fails here, it does not
+                        # fall through to the fort total.
+                        name = dwarf.get("name") or "a dwarf"
+                        if value != dwarf["wounds"]:
+                            raise ValueError(
+                                f"diary AI entry claims {name} "
+                                f"carries {value} wounds but the "
+                                f"feed says {name} carries "
+                                f"{dwarf['wounds']}")
+                        continue
                     if isinstance(total, int) \
                             and value != total:
                         raise ValueError(

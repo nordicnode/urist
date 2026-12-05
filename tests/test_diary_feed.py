@@ -1101,6 +1101,10 @@ class TestPrompt(unittest.TestCase):
         user = diary.diary_prompt(feed)[1]["content"]
         self.assertIn("Counts (read these", user)
         self.assertIn("Wounded: 6 of 7", user)
+        # The wound total is on the Counts line too: the
+        # validator checks a bare wound total against it, so the
+        # model must read it here, not sum the per-dwarf lines.
+        self.assertIn("Wounded: 6 of 7 (6 wounds in total)", user)
         self.assertIn("Not wounded: Ral", user)
 
     def test_prompt_groups_queued_jobs_by_workshop(self):
@@ -1750,6 +1754,111 @@ class TestWoundCountVsWoundedDwarves(unittest.TestCase):
         self.assertEqual(counts["wounded"]["count"], 2)
         self.assertEqual(counts["wounded"]["total"], 3)
         self.assertEqual(counts["wounded"]["wound_total"], 3)
+
+
+class TestPerDwarfWoundCounts(unittest.TestCase):
+    """A bare wound number in one dwarf's sentence is that dwarf's
+    count, not the fort total. Live S2: the model claims 2 wounds
+    against totals of 6-16, seven times each — the number is one
+    dwarf's count (Logem carries two), and the old check rejected
+    it against the fort total every time, so no entry was ever
+    written. The prompt now shows the fort total too, so a
+    fort-total claim is a number the model can read."""
+
+    def _feed(self):
+        # Three wounded dwarves, 2 + 3 + 2 = 7 wounds in total.
+        dwarves = [
+            {"name": "Logem", "wounds": 2, "featured": True},
+            {"name": "Aba", "wounds": 3, "featured": False},
+            {"name": "Urist", "wounds": 2, "featured": False},
+        ]
+        return {
+            "summary": {
+                "stocks_start": {}, "stocks_end": {},
+                "arrivals": 0, "decisions": [],
+            },
+            "group_counts": [
+                {"key": "wounded", "count": 3, "total": 3,
+                 "wound_total": 7,
+                 "names": ["Logem", "Aba", "Urist"],
+                 "not_names": []},
+                {"key": "idle", "count": 0, "total": 3,
+                 "names": [], "not_names": []},
+            ],
+            "dwarves": dwarves,
+        }
+
+    def _body(self, text):
+        return (text + " Logem sat by the still through the long "
+                "evening, watching the fort hold together in "
+                "silence, and said nothing at all.")
+
+    def test_named_dwarf_count_accepted(self):
+        # Each of these states one dwarf's own wounds, and each
+        # is true of that dwarf — even though none of them is
+        # the fort total of seven. The proof-fort shape: the
+        # validator counted 7-8 wound records across 3 wounded
+        # dwarves while the AI claimed 2.
+        cases = [
+            "Logem carries two wounds from the fight.",
+            "Aba nurses three wounds, all of them old.",
+            "Two wounds marked Urist's arm.",
+            "Urist's two wounds had scabbed over.",
+        ]
+        for text in cases:
+            with self.subTest(text=text):
+                diary._validate_ai_entry(
+                    self._body(text), self._feed())
+
+    def test_named_dwarf_count_wrong_still_rejected(self):
+        # Still strict, against the right ground truth: a wrong
+        # per-dwarf count fails, and the message names the dwarf
+        # and the dwarf's true count (so the retry can fix it).
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(
+                self._body("Logem carries three wounds from the "
+                           "fight."),
+                self._feed())
+        self.assertIn("Logem carries 3 wounds", str(ctx.exception))
+        self.assertIn("Logem carries 2", str(ctx.exception))
+        with self.assertRaises(ValueError):
+            diary._validate_ai_entry(
+                self._body("Aba nurses two wounds, all of them "
+                           "old."),
+                self._feed())
+
+    def test_fort_total_claims_still_checked(self):
+        # A totality word makes the number the fort total even
+        # when a dwarf is named in the sentence — and a wrong
+        # total still fails.
+        diary._validate_ai_entry(
+            self._body("Seven wounds in all, none of them fresh."),
+            self._feed())
+        diary._validate_ai_entry(
+            self._body("Logem counted seven wounds in all."),
+            self._feed())
+        diary._validate_ai_entry(
+            self._body("Seven wounds between them, none of them "
+                       "fresh."),
+            self._feed())
+        for text in (
+                "Eight wounds in all, none of them fresh.",
+                "Logem counted two wounds in all."):
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError) as ctx:
+                    diary._validate_ai_entry(
+                        self._body(text), self._feed())
+                self.assertIn("wounds but the feed says 7",
+                              str(ctx.exception))
+
+    def test_ambiguous_sentence_falls_back_to_fort_total(self):
+        # Two dwarves named in one sentence: the validator cannot
+        # tell whose wounds the number is, so the strict fort
+        # total applies.
+        with self.assertRaises(ValueError):
+            diary._validate_ai_entry(
+                self._body("Logem showed Aba his two wounds."),
+                self._feed())
 
 
 class TestAIWriter(unittest.TestCase):

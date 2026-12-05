@@ -23,7 +23,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-05 ~15:30 UTC)
+## Current state (2026-12-05 ~15:40 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -36,25 +36,25 @@ numbers); this file is the internal record and may carry them.
   median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
   writer. Thinking ON on decision calls; max_tokens cap 8192,
   budget 90/75/15.
-- **Live numbers** (snapshot tick 25790 year-relative,
-  ~15:00 UTC): drink **697** (up from 622), food **106 total
-  (edible raw 45)** — DOWN from 115, still falling slowly,
-  watch it. Wood 227, stone 0, brewable plants 17 stacks (47
-  plants), unusable brewable stacks: **5 rotten**, 5 brews
-  already queued or in progress — 1 more brews possible
-  (fort-wide), 581 ungathered shrubs in the gather box [161,
-  134, 65, 171, 144, 65]. Latest decisions 1810–1813 on the
-  new code (1813 llm ok=1: "Dig stone at the derived site so
-  a mason's workshop can be built to make memorial slabs for
-  the 9 ghosts." — the model is now digging stone at a derived
-  site, ok=1, the first dig-stone ok=1 on record; 1810 llm,
-  ok=None: "Dig stone to enable building a mason's workshop
-  for memorial slabs to lay the 9 ghosts to rest."). Daemon
-  pid 1472438. daemon_error 46 total, all pre-move, none
-  since the move to his machine. Population **15 citizens**,
-  0 hostiles. diary_error 339 — 0 new in this deploy interval
-  (early evidence the diary-brew-feed fix is biting). No new
-  deaths since the 336-12-10 four.
+- **Live numbers** (snapshot tick 51822 year-relative,
+  ~15:40 UTC): drink **768** (up from 697), food **108 total
+  (edible raw 45)** — up slightly from 106. Wood 221, stone
+  0, brewable plants 14 stacks (42 plants), unusable brewable
+  stacks: **4 rotten**, 2 brews already queued or in progress
+  — 1 more brews possible (fort-wide), 559 ungathered shrubs
+  in the gather box [171, 167, 65, 181, 177, 65]. Latest
+  decisions 1830–1832 on the new code (1832 llm ok=1: "Need
+  1 more empty barrel to enable the 3 brews; carpenter has
+  wood (222) to make it."; 1830 llm ok=1: "565 brewable shrubs
+  are ungathered in the field; gathering them replenishes the
+  brewable plant stock..."). Daemon pid 1516335. daemon_error
+  46 total, all pre-move, none since the move to his machine.
+  Population **15 citizens**, 0 hostiles. diary_error 346
+  (was 339 — cumulative; the diary-brew-feed fix's effect
+  shows over future days, not in the total). No new deaths
+  since the 336-12-10 four. NOTE: the first snapshot fetch
+  after the deploy returned 0 bytes (the known mid-tick
+  timeout behavior); the retry succeeded.
 - **Four more deaths, 336-12-10** (population 19 -> 15, dead
   total 14 -> 18): **Cog Melbilatöl** (13523) — died of thirst
   (thirst 20490, drinks at 20,000; drink 529+ in stock; he
@@ -209,7 +209,7 @@ observation-layer-audit (inventory-only, 14 ranked findings — see
 Queued), clothing-chain (garment leg proved end to end on scratch;
 weave link broken — see Queued).
 
-## In progress — running tracks (2026-12-05 ~15:30 UTC)
+## In progress — running tracks (2026-12-05 ~15:40 UTC)
 
 Verified via the coordinator's child list. One worktree per track;
 coordinator merges; scratch verification only, never the live fort.
@@ -222,6 +222,7 @@ refresh — finished tracks live in Implemented, not here.
 | brews-held-double-count (ebdca946) | `track/brews-held-double-count` / `/home/mikey/urist-worktrees/brews-held-double-count` | `brews_held` transiently double-counts claimed-but-not-started brews (queued=7, in-flight=1, held=8 with 7 real brews; persists ~1200 ticks, the walk to the still; guard can transiently over-refuse during the walk phase — safe direction, deliberately not fixed by the guard track) |
 | death-cause-misattribution (d5ec0998) | `track/death-cause-misattribution` / `/home/mikey/urist-worktrees/death-cause-misattribution` | Cog Kêshshakkilrud's death row (unit 14183, tick 135839226) carries cause 'unknown cause — last report: Bëmbul Libashuzol, Hunter has been found dead.' — the Store attached the most recent death report to Cog's row; Bëmbul (unit 10358) died 63 ticks earlier of wounds. Fix: a death row's cause comes from THAT unit's own evidence only, never another unit's report. No live-row rewriting as part of this track (coordinator decision, dry-run first) |
 | live-test-dig-to-completion-stale (788cd9af) | `track/live-test-dig-to-completion-stale` / `/home/mikey/urist-worktrees/live-test-dig-to-completion-stale` | `TestLiveDigToCompletion.test_dig_to_completion` (no entrance flag) is refused by the §7.2 gate on the clean base ("no planned entrance is known") — it cannot pass as written. The track decides: give the test a planned entrance and make it pass live (incl. the new shape-based verify), or remove/convert it with the reason recorded. Do NOT weaken the §7.2 gate |
+| events-cancels-same-heuristic (ba35554d) | `track/events-cancels-same-heuristic` / `/home/mikey/urist-worktrees/events-cancels-same-heuristic` | `events.py` `_cancels_in`/`_diff_jobs` has the same batch-wide timing-only heuristic the brew-cancel track fixed in `_run_single_task` — a cancellation is attributed by time alone, with no job-name match. Fix it the same way (job-display-name match, segment equality, year-aware ordering, `evidence.ignored_cancels`); reuse the `daemon.py` helpers, do NOT duplicate the name-matching logic |
 
 ## Queued — every owed item, in priority order
 

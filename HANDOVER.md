@@ -332,7 +332,7 @@ the reason logged).
 | Phase 4 M3+M4 scoping | `error-surfacing-m3m4-brief.md` (also m5/m6, m8/m9/m10, phase1-m2, phase2-m7, phase3-m1 briefs exist). After the M1 proof |
 | Typed IDs + semantic macros | `typed-ids-macros-brief.md`. Prefixed IDs (job_4717, bldg_19, item_8821) + lock_door macro; verify DF mechanics live. Mikey-approved Gemini suggestion |
 | Logs cleanup | `logs-cleanup-brief.md`. 54 eval log files tracked under logs/ despite .gitignore; untrack, verify with git ls-files |
-| README architecture diagram | `readme-diagram-brief.md`. ASCII/Mermaid: DF 0.47.05 + DFHack <-> Urist HTTP/MCP Daemon <-> LLM Driver / Rule Fallback. User-facing rules apply |
+| README architecture diagram | **DONE — already on main, no work needed.** Track 309d18d4 (spawned during wind-down, closed at the STOP) verified the README on origin/main `66f0d11` already contains the exact diagram in `## How it does it` (lines 43–61), landed as `9f383dc` ("README: add architecture diagram to How it does it", 2026-12-03, re-commit of `cec2bf0`). Shape re-verified against current code: MCP = 6 tools (`observe, act, query, catalog, wiki_search, journal`), driver↔daemon over HTTP (`GET /v1/snapshot`, actions posted), daemon↔DF over DFHack RPC, rule fallback = planner rule engine. ASCII, no render check needed. No worktree remains (created then removed by the track). Housekeeping: stale remote branch `track/readme-diagram` (`cec2bf0`, Dec 3) is now redundant — deletion needs Mikey's say-so, left in place |
 
 ### Explicitly NOT queued (do not pick up)
 

@@ -5,7 +5,7 @@ no code; burrows have no DFHack create" (proof bar: the gap
 register only says ``create_zone`` exists). This module is the
 pure-logic half: burrow design and assignment, room assignment
 and ranking, and zone management. The daemon calls it and acts
-on the verdicts; the wiring lives in INTEGRATION-R2-15.md (the
+on the verdicts; the wiring lives in docs/integrations/INTEGRATION-R2-15.md (the
 coordinator does it at merge time). No DFHack/RPC calls live in
 this module — the Lua probes it needs are string constants the
 caller runs, and their output is parsed by the pure parsers
@@ -39,7 +39,7 @@ its tiles highlight in the burrow colour, and it survives
 save/load (quicksave + reload, same scratch fort). The container
 is ``df.global.ui.burrows.list`` — ``df.global.world.burrows``
 does NOT exist (the earlier draft of this module and
-INTEGRATION-R2-15.md named it; both are corrected here).
+docs/integrations/INTEGRATION-R2-15.md named it; both are corrected here).
 
 Burrow struct notes from the same live probe:
 
@@ -990,7 +990,7 @@ def zone_inventory(buildings: Any,
             if unknown else f"{total} zone(s), all kinds known")
     if zones is None and total:
         note += ("; zone kinds need the buildings.lua zone_kind "
-                 "field (see INTEGRATION-R2-15.md)")
+                 "field (see docs/integrations/INTEGRATION-R2-15.md)")
     return {"by_kind": by_kind, "unknown": unknown,
             "total": total, "note": note}
 

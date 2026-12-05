@@ -474,7 +474,7 @@ def clothing(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
 
 
 def industries(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
-    # GET /v1/industries (INTEGRATION-R2-20.md): the module's
+    # GET /v1/industries (docs/integrations/INTEGRATION-R2-20.md): the module's
     # chain_status output plus the headline numbers (fuel, ash,
     # anvil, blocks, wood, bars). Reads from a FRESH collect, not
     # from a cache. 503 when the game is not reachable or the

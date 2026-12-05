@@ -1,0 +1,23 @@
+{
+  "scenario": "S5",
+  "generation": 1,
+  "region": 10,
+  "world_seed": 510277,
+  "preset": "SMALL REGION",
+  "matches": 55,
+  "scanned": 5,
+  "target_x": 8,
+  "target_y": 24,
+  "citizens": 7,
+  "drink_units": 60,
+  "food_units": 0,
+  "wood": 3,
+  "year": 1050,
+  "season": 0,
+  "year_tick": 16801,
+  "paused": true,
+  "warnings_confirmed": [],
+  "save": "scenario-saves/S5/gen1-region10-01050-01-15",
+  "harness_commit": "b29b2049154abff7e543e736735d4b404c5b4e4c",
+  "generated_at": "2026-12-05T02:26:21.793416+00:00"
+}

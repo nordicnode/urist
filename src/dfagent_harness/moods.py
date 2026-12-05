@@ -2,7 +2,7 @@
 
 Pure logic over the observe state dicts; no DFHack/RPC calls, no clock,
 no harness imports. The daemon calls it and acts on the verdicts; the
-wiring lives in INTEGRATION-R2-17.md (the coordinator does it at merge
+wiring lives in docs/integrations/INTEGRATION-R2-17.md (the coordinator does it at merge
 time).
 
 Grounded in docs/ADVANCED_MECHANICS.md section 5 and the DF wiki

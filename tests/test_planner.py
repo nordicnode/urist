@@ -6930,6 +6930,66 @@ class TestSurvivalEscalationTick(unittest.TestCase):
             self.assertIn("immediate=True", events[0]["detail"])
             journal.close()
 
+    def test_safety_net_cook_is_not_the_models_pending(self):
+        # The decisions list also carries the safety net's rows
+        # (_merge_safety_net): a net food:cook is the harness's
+        # step, not the model's proposal. It must not be
+        # recorded as pending - the landing side credits only
+        # "llm:" rows, so a net row recorded as pending could
+        # never land and would be misread as a confirmed model
+        # failure, and the ladder could inject a second cook
+        # for a need the net already handled.
+        net_cook = Decision(
+            1, "needs", "cook a meal", "safety net cooks",
+            "manager_order_create",
+            {"job_type": "PrepareMeal", "count": 2},
+            "food:cook")
+        net_cook.decider = "rule"
+        net_cook.fallback_reason = "safety_net"
+
+        def _net(state, events, sites, model_decisions,
+                 manager=None):
+            return [net_cook]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, self._ignoring_decider())
+            state = self._critical_drink_state()
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()), \
+                    mock.patch("dfagent_harness.planner"
+                               "._safety_net_decisions",
+                               side_effect=_net):
+                planner.tick(state, manager=True, sites=_sites(),
+                             snapshot_text="snapshot")
+            # The net's food:cook is not the model's pending:
+            # nothing is pending, and the drink ignore counts
+            # exactly once (the net's cook does not touch it).
+            self.assertEqual(
+                planner.status()["survival_pending_families"], [])
+            self.assertEqual(
+                planner.status()["survival_ignored_needs"],
+                {"drink:brew": 1})
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()), \
+                    mock.patch("dfagent_harness.planner"
+                               "._safety_net_decisions",
+                               side_effect=_net):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       snapshot_text="snapshot")
+            # Tick 2: the drink need (ignored twice, never
+            # addressed by the model) escalates - the net's
+            # cook neither suppresses it nor invents a food
+            # count.
+            self.assertEqual(records[0]["goal_key"], "drink:brew")
+            self.assertEqual(
+                planner.status()["survival_ignored_needs"],
+                {"drink:brew": 2})
+            self.assertEqual(len(self._events(
+                journal, "survival_escalation")), 1)
+            journal.close()
+
     def test_dying_dwarf_escalates_on_the_first_tick(self):
         with tempfile.TemporaryDirectory() as tmp:
             journal, planner = self._planner(

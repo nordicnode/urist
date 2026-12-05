@@ -1355,6 +1355,187 @@ class ColdCacheGatherTests(unittest.TestCase):
             self._close(daemon)
 
 
+class ColdCacheDigSiteTests(unittest.TestCase):
+    """Cold-cache warm-up (audit #8 finding 1, dig-site
+    follow-up): _dig_site has the same tick-1 hole Gather had
+    -- the snapshot is recorded before planner.tick runs, so
+    it read the previous tick's cached site and the cache
+    starts None, and tick 1 rendered the fail-closed line.
+    _planner_tick now derives once before the snapshot while
+    the cache is cold, so tick 1 carries the Dig section;
+    later ticks keep the previous-tick convention, and the
+    derivation count is unchanged (the warm-up IS this tick's
+    planner.tick derivation, not an extra one -- the
+    _derive_sites call below also derives once per tick,
+    before planner.tick, exactly as before; the driven tick
+    here stubs _derive_sites, so the count asserts the
+    warm-up plus the planner.tick argument collapse to one).
+    The site fixture is live-observed: the cold-cache
+    proof-before tick 393642 derived a down-stair at
+    (7,87,50) with a 7x7 room one level below."""
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(),
+                        state_dir=Path(tmp))
+        daemon.client = object()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _state(self, tick=100000):
+        return {
+            "status": {"year_tick": tick},
+            "units": {
+                "citizens": [{"id": 5073, "pos": [90, 100, 175]}],
+                "hostiles": [],
+            },
+            "jobs": {"list": []},
+            "buildings": {"list": []},
+        }
+
+    def _site(self, stairs=(7, 87, 50)):
+        return {"stairs": list(stairs),
+                "room": [4, 84, 49, 10, 90, 49],
+                "stage": "stairs",
+                "reason": "down-stair at (7,87,50)",
+                "surface_z": 50}
+
+    def _drive_tick(self, daemon, state, site):
+        """One full _planner_tick, capturing the dig site the
+        snapshot saw (a stub _record_snapshot reading the cache
+        at call time) and counting _derive_dig_site calls.
+        Returns (seen, calls, planner_kwargs)."""
+        import dfagent_harness.daemon as daemon_mod
+
+        seen = {}
+        calls = []
+        captured = {}
+
+        class _FakePlanner:
+            ticks = 3
+
+            def tick(self, *args, **kwargs):
+                captured.update(kwargs)
+                return [{"ok": True}]
+
+        def _snapshot(state):
+            seen["dig_site"] = daemon._dig_site
+            return None
+
+        def _derive(state):
+            # The real _derive_dig_site sets self._dig_site on
+            # every path (site or None); the stub honours that
+            # contract so the cache assertions read the real
+            # behaviour, not the stub's return alone.
+            calls.append(1)
+            daemon._dig_site = site
+            return site
+
+        daemon.planner = _FakePlanner()
+        daemon.poller = mock.Mock()
+        daemon._compute_trading = lambda state: {}
+        daemon._record_snapshot = _snapshot
+        daemon._manager_present = lambda: True
+        daemon._derive_sites = lambda state: []
+        daemon._derive_dig_site = _derive
+        daemon._derive_gather_box = lambda state: (171, 127, 65,
+                                                   181, 137, 65)
+        daemon._diagnose_suspended_jobs = \
+            lambda state, recent_events=None: None
+        daemon._sweep_traps = lambda state: None
+        daemon._check_goals = lambda state: None
+        daemon._quicksave_if_due = lambda: None
+
+        def fake_paused_read(client, fn, restore=False):
+            return state
+
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True,
+                              "focus": "dwarfmode/Default"}), \
+                mock.patch("dfagent_harness.ui.fort_loaded",
+                           return_value=True), \
+                mock.patch(
+                    "dfagent_harness.read_safety.paused_read",
+                    side_effect=fake_paused_read), \
+                mock.patch.object(daemon_mod, "get_paused",
+                                  return_value=False), \
+                mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value={"ok": True, "reachable": True}):
+            daemon._planner_tick()
+        return seen, calls, captured
+
+    def test_cold_tick_snapshot_carries_derived_site(self):
+        # A fresh daemon (cache None, as after a restart): the
+        # snapshot recorded on tick 1 sees the derived site, the
+        # rule engine gets the same site, and the derivation ran
+        # exactly once -- the warm-up, not warm-up plus a
+        # post-snapshot re-derivation.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            site = self._site()
+            seen, calls, captured = self._drive_tick(
+                daemon, self._state(), site)
+            self.assertEqual(seen.get("dig_site"), site)
+            self.assertEqual(captured.get("dig_site"), site)
+            self.assertEqual(daemon._dig_site, site)
+            self.assertEqual(len(calls), 1)
+            self._close(daemon)
+
+    def test_cold_tick_none_derivation_renders_fail_closed(self):
+        # Fail-closed: a None derivation on a cold tick leaves
+        # the snapshot with no site (the Dig section renders
+        # its "Do not propose a dig" line, never a guessed dig)
+        # and the cache cold for the next tick; still one
+        # derivation.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            seen, calls, captured = self._drive_tick(
+                daemon, self._state(), None)
+            self.assertIsNone(seen.get("dig_site"))
+            self.assertIsNone(captured.get("dig_site"))
+            self.assertIsNone(daemon._dig_site)
+            self.assertEqual(len(calls), 1)
+            self._close(daemon)
+
+    def test_warm_tick_snapshot_keeps_previous_site(self):
+        # The previous-tick convention is unchanged: with a warm
+        # cache the snapshot sees the previous tick's site while
+        # the rule engine gets this tick's fresh one, and the
+        # derivation still runs exactly once (post-snapshot).
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            old = self._site()
+            new = self._site(stairs=(8, 88, 50))
+            daemon._dig_site = old
+            seen, calls, captured = self._drive_tick(
+                daemon, self._state(), new)
+            self.assertEqual(seen.get("dig_site"), old)
+            self.assertEqual(captured.get("dig_site"), new)
+            self.assertEqual(daemon._dig_site, new)
+            self.assertEqual(len(calls), 1)
+            self._close(daemon)
+
+    def test_warm_tick_none_derivation_clears_cache(self):
+        # A None derivation on a warm tick still overwrites the
+        # cache (the snapshot keeps the one-tick lag and shows
+        # the previous site); the tick still derives exactly once.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            old = self._site()
+            daemon._dig_site = old
+            seen, calls, captured = self._drive_tick(
+                daemon, self._state(), None)
+            self.assertEqual(seen.get("dig_site"), old)
+            self.assertIsNone(captured.get("dig_site"))
+            self.assertIsNone(daemon._dig_site)
+            self.assertEqual(len(calls), 1)
+            self._close(daemon)
+
+
 class ThreatHoldTests(unittest.TestCase):
     """Threat hold (2026-12-02 S1 freeze): a hostile within 5
     tiles journals threat_hold and the tick stays paused through

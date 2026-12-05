@@ -1,0 +1,325 @@
+{
+  "box": [
+    18,
+    58,
+    50,
+    18,
+    58,
+    50
+  ],
+  "mode": "dig",
+  "paused_run": false,
+  "polls": [
+    {
+      "t": 1.0,
+      "paused": false,
+      "tick": 13776,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 2.4,
+      "paused": false,
+      "tick": 13915,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 3.8,
+      "paused": false,
+      "tick": 14054,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 5.2,
+      "paused": false,
+      "tick": 14191,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 6.5,
+      "paused": false,
+      "tick": 14331,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": [
+        {
+          "id": 9637,
+          "text": "Al\u00e5th Anamdastot, Weaponsmith has slipped into depression...",
+          "type": "STRESSED_CITIZEN"
+        }
+      ]
+    },
+    {
+      "t": 7.9,
+      "paused": false,
+      "tick": 14471,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 9.3,
+      "paused": false,
+      "tick": 14610,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 10.7,
+      "paused": false,
+      "tick": 14748,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 12.1,
+      "paused": false,
+      "tick": 14886,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 13.5,
+      "paused": false,
+      "tick": 15023,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 14.9,
+      "paused": false,
+      "tick": 15162,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 16.2,
+      "paused": false,
+      "tick": 15302,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 17.6,
+      "paused": false,
+      "tick": 15441,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 19.0,
+      "paused": false,
+      "tick": 15581,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 20.4,
+      "paused": false,
+      "tick": 15719,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 21.8,
+      "paused": false,
+      "tick": 15858,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 23.2,
+      "paused": false,
+      "tick": 15999,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 24.6,
+      "paused": false,
+      "tick": 16136,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 26.0,
+      "paused": false,
+      "tick": 16275,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 27.4,
+      "paused": false,
+      "tick": 16413,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 28.8,
+      "paused": false,
+      "tick": 16552,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 30.2,
+      "paused": false,
+      "tick": 16691,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 31.5,
+      "paused": false,
+      "tick": 16831,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 32.9,
+      "paused": false,
+      "tick": 16969,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 34.3,
+      "paused": false,
+      "tick": 17108,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 35.7,
+      "paused": false,
+      "tick": 17247,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 37.1,
+      "paused": false,
+      "tick": 17386,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 38.5,
+      "paused": false,
+      "tick": 17524,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 39.9,
+      "paused": false,
+      "tick": 17664,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 41.2,
+      "paused": false,
+      "tick": 17801,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 42.6,
+      "paused": false,
+      "tick": 17939,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 44.0,
+      "paused": false,
+      "tick": 18078,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 45.4,
+      "paused": false,
+      "tick": 18218,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    }
+  ],
+  "tile_class_before": "stone",
+  "baseline_report_max_id": 9636,
+  "designate": {
+    "ok": true,
+    "reason": "1 tiles designated Default in rect [18, 58, 50, 18, 58, 50]"
+  },
+  "tile_class_after": "stone",
+  "desig_final": 0
+}

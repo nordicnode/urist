@@ -1,0 +1,238 @@
+=== (a) other pillar tiles: 3x3 shapes z=50/51 ===
+  (15,95) z=50:
+    SHRU FLOO FLOO
+    SAPL WALL FLOO
+    PEBB FLOO FLOO
+  (15,95) z=51:
+    EMPT TWIG EMPT
+    TWIG BRAN WALL
+    EMPT EMPT EMPT
+  (14,100) z=50:
+    PEBB FLOO FLOO
+    FLOO WALL FLOO
+    FLOO FLOO WALL
+  (14,100) z=51:
+    BRAN TWIG EMPT
+    WALL RAMP EMPT
+    BRAN TWIG RAMP
+  (5,101) z=50:
+    FLOO FLOO FLOO
+    FLOO WALL FLOO
+    SAPL FLOO FLOO
+  (5,101) z=51:
+    TWIG BRAN BRAN
+    TWIG WALL BRAN
+    BRAN BRAN TWIG
+  (15,101) z=50:
+    WALL FLOO FLOO
+    FLOO WALL FLOO
+    SHRU FLOO FLOO
+  (15,101) z=51:
+    RAMP EMPT EMPT
+    TWIG RAMP EMPT
+    BRAN WALL TWIG
+=== (b) WALL tiles at z=50, x=0..95, y=50..140 ===
+  177 WALL tiles at z=50 in the scan region
+  WALL (11,51,50) wall-neighbours=0 class=stone
+  WALL (87,51,50) wall-neighbours=0 class=stone
+  WALL (14,52,50) wall-neighbours=0 class=stone
+  WALL (53,52,50) wall-neighbours=0 class=stone
+  WALL (41,53,50) wall-neighbours=0 class=stone
+  WALL (4,54,50) wall-neighbours=0 class=stone
+  WALL (37,55,50) wall-neighbours=0 class=stone
+  WALL (80,55,50) wall-neighbours=0 class=stone
+  WALL (12,56,50) wall-neighbours=0 class=stone
+  WALL (42,57,50) wall-neighbours=0 class=stone
+  WALL (18,58,50) wall-neighbours=2 class=stone
+  WALL (19,58,50) wall-neighbours=2 class=stone
+  WALL (24,58,50) wall-neighbours=0 class=stone
+  WALL (29,58,50) wall-neighbours=0 class=stone
+  WALL (18,59,50) wall-neighbours=2 class=stone
+  WALL (19,59,50) wall-neighbours=2 class=stone
+  WALL (12,60,50) wall-neighbours=0 class=stone
+  WALL (39,60,50) wall-neighbours=0 class=stone
+  WALL (82,61,50) wall-neighbours=0 class=stone
+  WALL (2,62,50) wall-neighbours=0 class=stone
+  WALL (4,62,50) wall-neighbours=0 class=stone
+  WALL (16,62,50) wall-neighbours=0 class=stone
+  WALL (32,62,50) wall-neighbours=0 class=stone
+  WALL (71,62,50) wall-neighbours=0 class=stone
+  WALL (24,63,50) wall-neighbours=0 class=stone
+  WALL (1,64,50) wall-neighbours=0 class=stone
+  WALL (13,64,50) wall-neighbours=0 class=stone
+  WALL (1,68,50) wall-neighbours=0 class=stone
+  WALL (22,68,50) wall-neighbours=0 class=stone
+  WALL (80,68,50) wall-neighbours=0 class=stone
+  WALL (0,69,50) wall-neighbours=0 class=stone
+  WALL (28,69,50) wall-neighbours=0 class=stone
+  WALL (86,69,50) wall-neighbours=0 class=stone
+  WALL (2,70,50) wall-neighbours=0 class=stone
+  WALL (7,70,50) wall-neighbours=0 class=stone
+  WALL (42,70,50) wall-neighbours=0 class=stone
+  WALL (92,70,50) wall-neighbours=0 class=stone
+  WALL (32,71,50) wall-neighbours=0 class=stone
+  WALL (1,72,50) wall-neighbours=0 class=stone
+  WALL (34,73,50) wall-neighbours=0 class=stone
+  WALL (4,74,50) wall-neighbours=0 class=stone
+  WALL (22,75,50) wall-neighbours=0 class=stone
+  WALL (26,76,50) wall-neighbours=0 class=stone
+  WALL (65,76,50) wall-neighbours=0 class=stone
+  WALL (2,77,50) wall-neighbours=0 class=stone
+  WALL (8,77,50) wall-neighbours=0 class=stone
+  WALL (11,77,50) wall-neighbours=0 class=stone
+  WALL (34,77,50) wall-neighbours=0 class=stone
+  WALL (29,78,50) wall-neighbours=0 class=stone
+  WALL (73,78,50) wall-neighbours=0 class=stone
+  WALL (8,79,50) wall-neighbours=0 class=stone
+  WALL (0,80,50) wall-neighbours=0 class=stone
+  WALL (17,81,50) wall-neighbours=1 class=stone
+  WALL (32,81,50) wall-neighbours=0 class=stone
+  WALL (17,82,50) wall-neighbours=1 class=stone
+  WALL (44,82,50) wall-neighbours=0 class=stone
+  WALL (50,82,50) wall-neighbours=0 class=stone
+  WALL (12,83,50) wall-neighbours=0 class=stone
+  WALL (21,85,50) wall-neighbours=0 class=stone
+  WALL (9,86,50) wall-neighbours=0 class=stone
+  WALL (45,87,50) wall-neighbours=0 class=stone
+  WALL (56,89,50) wall-neighbours=0 class=stone
+  WALL (27,92,50) wall-neighbours=0 class=stone
+  WALL (38,92,50) wall-neighbours=0 class=stone
+  WALL (3,95,50) wall-neighbours=0 class=stone
+  WALL (15,95,50) wall-neighbours=0 class=stone
+  WALL (20,95,50) wall-neighbours=0 class=stone
+  WALL (30,95,50) wall-neighbours=0 class=stone
+  WALL (37,95,50) wall-neighbours=1 class=stone
+  WALL (38,95,50) wall-neighbours=1 class=stone
+  WALL (67,95,50) wall-neighbours=0 class=stone
+  WALL (77,95,50) wall-neighbours=0 class=stone
+  WALL (87,96,50) wall-neighbours=0 class=stone
+  WALL (23,97,50) wall-neighbours=0 class=stone
+  WALL (30,97,50) wall-neighbours=0 class=stone
+  WALL (35,97,50) wall-neighbours=0 class=stone
+  WALL (50,97,50) wall-neighbours=0 class=stone
+  WALL (55,97,50) wall-neighbours=0 class=stone
+  WALL (48,98,50) wall-neighbours=0 class=stone
+  WALL (28,99,50) wall-neighbours=0 class=stone
+  WALL (94,99,50) wall-neighbours=0 class=stone
+  WALL (14,100,50) wall-neighbours=0 class=stone
+  WALL (22,100,50) wall-neighbours=0 class=stone
+  WALL (39,100,50) wall-neighbours=0 class=stone
+  WALL (45,100,50) wall-neighbours=0 class=stone
+  WALL (5,101,50) wall-neighbours=0 class=stone
+  WALL (15,101,50) wall-neighbours=0 class=stone
+  WALL (24,101,50) wall-neighbours=0 class=stone
+  WALL (40,101,50) wall-neighbours=0 class=stone
+  WALL (83,101,50) wall-neighbours=0 class=stone
+  WALL (9,103,50) wall-neighbours=0 class=stone
+  WALL (52,103,50) wall-neighbours=0 class=stone
+  WALL (58,103,50) wall-neighbours=0 class=stone
+  WALL (1,104,50) wall-neighbours=0 class=stone
+  WALL (17,104,50) wall-neighbours=0 class=stone
+  WALL (65,104,50) wall-neighbours=0 class=stone
+  WALL (3,106,50) wall-neighbours=0 class=stone
+  WALL (14,106,50) wall-neighbours=0 class=stone
+  WALL (39,106,50) wall-neighbours=0 class=stone
+  WALL (44,106,50) wall-neighbours=0 class=stone
+  WALL (48,106,50) wall-neighbours=0 class=stone
+  WALL (37,107,50) wall-neighbours=0 class=stone
+  WALL (60,107,50) wall-neighbours=0 class=stone
+  WALL (15,108,50) wall-neighbours=0 class=stone
+  WALL (52,109,50) wall-neighbours=0 class=stone
+  WALL (39,110,50) wall-neighbours=0 class=stone
+  WALL (48,110,50) wall-neighbours=0 class=stone
+  WALL (56,110,50) wall-neighbours=0 class=stone
+  WALL (14,112,50) wall-neighbours=0 class=stone
+  WALL (23,112,50) wall-neighbours=0 class=stone
+  WALL (89,112,50) wall-neighbours=0 class=stone
+  WALL (93,112,50) wall-neighbours=0 class=stone
+  WALL (74,113,50) wall-neighbours=0 class=stone
+  WALL (32,114,50) wall-neighbours=0 class=stone
+  WALL (39,114,50) wall-neighbours=0 class=stone
+  WALL (84,114,50) wall-neighbours=0 class=stone
+  WALL (47,115,50) wall-neighbours=0 class=stone
+  WALL (92,116,50) wall-neighbours=0 class=stone
+  WALL (14,117,50) wall-neighbours=0 class=stone
+  WALL (82,118,50) wall-neighbours=0 class=stone
+  WALL (5,119,50) wall-neighbours=0 class=stone
+  WALL (31,119,50) wall-neighbours=0 class=stone
+  WALL (57,119,50) wall-neighbours=1 class=stone
+  WALL (58,119,50) wall-neighbours=1 class=stone
+  WALL (19,120,50) wall-neighbours=0 class=stone
+  WALL (39,120,50) wall-neighbours=0 class=stone
+  WALL (56,120,50) wall-neighbours=0 class=stone
+  WALL (65,120,50) wall-neighbours=0 class=stone
+  WALL (73,121,50) wall-neighbours=0 class=stone
+  WALL (9,122,50) wall-neighbours=0 class=stone
+  WALL (27,122,50) wall-neighbours=0 class=stone
+  WALL (23,123,50) wall-neighbours=0 class=stone
+  WALL (32,123,50) wall-neighbours=0 class=stone
+  WALL (38,124,50) wall-neighbours=0 class=stone
+  WALL (54,124,50) wall-neighbours=0 class=stone
+  WALL (0,125,50) wall-neighbours=0 class=stone
+  WALL (50,125,50) wall-neighbours=0 class=stone
+  WALL (6,126,50) wall-neighbours=1 class=stone
+  WALL (7,126,50) wall-neighbours=1 class=stone
+  WALL (46,126,50) wall-neighbours=0 class=stone
+  WALL (85,126,50) wall-neighbours=0 class=stone
+  WALL (90,126,50) wall-neighbours=0 class=stone
+  WALL (0,127,50) wall-neighbours=0 class=stone
+  WALL (31,128,50) wall-neighbours=0 class=stone
+  WALL (56,128,50) wall-neighbours=0 class=stone
+  WALL (65,128,50) wall-neighbours=0 class=stone
+  WALL (25,129,50) wall-neighbours=0 class=stone
+  WALL (28,129,50) wall-neighbours=0 class=stone
+  WALL (52,129,50) wall-neighbours=1 class=stone
+  WALL (91,129,50) wall-neighbours=1 class=stone
+  WALL (26,130,50) wall-neighbours=0 class=stone
+  WALL (52,130,50) wall-neighbours=1 class=stone
+  WALL (91,130,50) wall-neighbours=1 class=stone
+  WALL (5,131,50) wall-neighbours=0 class=stone
+  WALL (14,131,50) wall-neighbours=0 class=stone
+  WALL (41,131,50) wall-neighbours=0 class=stone
+  WALL (81,132,50) wall-neighbours=0 class=stone
+  WALL (74,133,50) wall-neighbours=0 class=stone
+  WALL (2,134,50) wall-neighbours=0 class=stone
+  WALL (31,134,50) wall-neighbours=0 class=stone
+  WALL (20,135,50) wall-neighbours=0 class=stone
+  WALL (69,135,50) wall-neighbours=0 class=stone
+  WALL (93,135,50) wall-neighbours=0 class=stone
+  WALL (1,136,50) wall-neighbours=0 class=stone
+  WALL (48,136,50) wall-neighbours=0 class=stone
+  WALL (87,136,50) wall-neighbours=0 class=stone
+  WALL (42,137,50) wall-neighbours=0 class=stone
+  WALL (60,137,50) wall-neighbours=0 class=stone
+  WALL (66,137,50) wall-neighbours=0 class=stone
+  WALL (78,137,50) wall-neighbours=0 class=stone
+  WALL (27,138,50) wall-neighbours=0 class=stone
+  WALL (46,138,50) wall-neighbours=0 class=stone
+  WALL (49,138,50) wall-neighbours=0 class=stone
+  WALL (30,139,50) wall-neighbours=0 class=stone
+  WALL (25,140,50) wall-neighbours=0 class=stone
+  WALL (42,140,50) wall-neighbours=0 class=stone
+  WALL (55,140,50) wall-neighbours=0 class=stone
+=== (c) z=49 map x=0..24, y=78..102 ===
+  y= 78 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 79 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 80 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 81 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 82 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 83 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 84 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 85 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 86 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 87 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 88 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 89 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 90 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 91 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 92 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 93 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 94 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 95 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 96 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 97 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 98 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y= 99 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y=100 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y=101 WWWWWWWWWWWWWWWWWWWWWWWWW
+  y=102 WWWWWWWWWWWWWWWWWWWWWWWWW

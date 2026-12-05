@@ -1,0 +1,50 @@
+{
+  "column_3_95_z50": "tree",
+  "column_3_95_z51": "tree",
+  "column_3_95_z49": "stone",
+  "profile": "At (3, 95), from the top down: open sky z65..z52; tree trunk z51..z50; solid rock z49 (unrevealed); soil z48..z47 (unrevealed); solid rock z46..z7 (unrevealed); open space z6..z2 (unrevealed); hidden (unrevealed) rock z1..z0 \u2014 could be solid or open, the game has not shown it yet (unrevealed). Runs marked (unrevealed) are map data \u2014 no dwarf has seen them yet, but they are what digging will find.",
+  "ground_level_3_95": 50,
+  "gate_tree": {
+    "ok": false,
+    "reachable": false,
+    "hazards": [
+      "tile (x3, y95, z50) is a tree trunk, not stone \u2014 a dig designation on it never becomes a Dig job (the game drops it and queues a FellTree chop job instead); chop it for wood with designate_chop, or dig stone underground"
+    ],
+    "reason": "tile (x3, y95, z50) is a tree trunk, not stone \u2014 a dig designation on it never becomes a Dig job (the game drops it and queues a FellTree chop job instead); chop it for wood with designate_chop, or dig stone underground",
+    "detail": {
+      "tile": [
+        3,
+        95,
+        50
+      ],
+      "tile_class": "tree"
+    }
+  },
+  "dig_to_completion_tree": {
+    "ok": false,
+    "reason": "dig site refused: tile (x3, y95, z50) is a tree trunk, not stone \u2014 a dig designation on it never becomes a Dig job (the game drops it and queues a FellTree chop job instead); chop it for wood with designate_chop, or dig stone underground",
+    "raised": "_Fail"
+  },
+  "gate_down_stair": {
+    "tile": [
+      10,
+      87,
+      50
+    ],
+    "ok": true,
+    "reachable": true,
+    "hazards": [],
+    "reason": "box [10, 87, 50, 10, 87, 50] down-stair: reachable, no hazard",
+    "detail": {}
+  },
+  "gate_underground_dig": {
+    "ok": true,
+    "reachable": true,
+    "hazards": [],
+    "reason": "box [8, 87, 49, 8, 87, 49] dig: reachable, no hazard",
+    "detail": {}
+  },
+  "live_catalog_chars": 37257,
+  "live_catalog_omitted": [],
+  "live_catalog_has_tree_warning": true
+}

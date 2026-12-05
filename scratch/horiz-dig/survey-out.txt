@@ -1,0 +1,52 @@
+=== centre column (3,95) classes ===
+  (3,95,48) class=soil
+  (3,95,49) class=stone
+  (3,95,50) class=stone
+  (3,95,51) class=stone
+  (3,95,52) class=air
+=== 3x3 neighbourhood shapes+classes, z=49/50/51 ===
+  -- z=49 (shape/class) --
+    y=94:  WALL/soil |  WALL/soil |  WALL/soil
+    y=95:  WALL/soil | *WALL/stone |  WALL/soil
+    y=96:  WALL/soil |  WALL/soil |  WALL/soil
+  -- z=50 (shape/class) --
+    y=94:  FLOOR/floor |  FLOOR/floor |  FLOOR/floor
+    y=95:  FLOOR/floor | *WALL/stone |  FLOOR/floor
+    y=96:  FLOOR/floor |  FLOOR/floor |  FLOOR/floor
+  -- z=51 (shape/class) --
+    y=94:  EMPTY/air |  EMPTY/air |  EMPTY/air
+    y=95:  EMPTY/air | *WALL/stone |  EMPTY/air
+    y=96:  EMPTY/air |  EMPTY/air |  EMPTY/air
+=== outcrop map z=50, x=0..16, y=88..102 (shape initial) ===
+    x: 0........16  (W=wall/stone, F=floor, .=open/air, R=ramp, S=stair, T=tree?)
+  y= 88 z50:FFFFFFFFFFFt?FFFF  z49:WWWWWWWWWWWWWWWWW
+  y= 89 z50:t?FFFtFFtF?FFFFFt  z49:WWWWWWWWWWWWWWWWW
+  y= 90 z50:FFtFFFFFFFFFFFFFt  z49:WWWWWWWWWWWWWWWWW
+  y= 91 z50:FF?FFFFFFFFFFFFFF  z49:WWWWWWWWWWWWWWWWW
+  y= 92 z50:FF?FF?ttFFFFtFFF?  z49:WWWWWWWWWWWWWWWWW
+  y= 93 z50:FFFFFFFFFFFFFFFFB  z49:WWWWWWWWWWWWWWWWW
+  y= 94 z50:tFFFFFFFFtFFFFtFF  z49:WWWWWWWWWWWWWWWWW
+  y= 95 z50:tFFWFFtF?FFtF??WF  z49:WWWWWWWWWWWWWWWWW
+  y= 96 z50:FtFFFFFFFFFFtF?FF  z49:WWWWWWWWWWWWWWWWW
+  y= 97 z50:FFFFFFFFtFFFFFFFt  z49:WWWWWWWWWWWWWWWWW
+  y= 98 z50:FFFFtF?BFFFtFFFFF  z49:WWWWWWWWWWWWWWWWW
+  y= 99 z50:FFFFFFFFFFFFF?FFF  z49:WWWWWWWWWWWWWWWWW
+  y=100 z50:t?FFFFFFt?FtFFWFF  z49:WWWWWWWWWWWWWWWWW
+  y=101 z50:FFFFFWFF?FFFFFFWF  z49:WWWWWWWWWWWWWWWWW
+  y=102 z50:Ft?F?FFFFFFFFFtFF  z49:WWWWWWWWWWWWWWWWW
+=== full shape values z=50 for stone tiles in map ===
+  WALL at (3,95,50) class=stone
+  WALL at (15,95,50) class=stone
+  WALL at (14,100,50) class=stone
+  WALL at (5,101,50) class=stone
+  WALL at (15,101,50) class=stone
+=== reference tiles ===
+  (2,76,50) shape=('FLOOR', 0) class=floor
+  (7,87,50) shape=('FLOOR', 0) class=floor
+  (7,87,49) shape=('WALL', 0) class=soil
+=== in-process check_dig_box (areas=None) ===
+  (3, 95, 50, 3, 95, 50) dig: ok=True reachable=True reason=box [3, 95, 50, 3, 95, 50] dig: reachable, no hazard
+  (2, 76, 50, 2, 76, 50) down-stair: ok=True reachable=None reason=box [2, 76, 50, 2, 76, 50] down-stair: reachability unknown — no areas data and not on the surface
+  (7, 87, 50, 7, 87, 50) down-stair: ok=True reachable=True reason=box [7, 87, 50, 7, 87, 50] down-stair: reachable, no hazard
+=== announcements tail (baseline) ===
+{"reports": {"reports": [{"zoom_type2": 0, "time": 1892, "id": 9616, "pos": [78, 100, 50], "announcement_type": "COMBAT_STRIKE_DETAILS", "bright": true, "speaker_id": -1, "unk_v40_2": -1, "year": 244, "type": 38, "duration": 0, "unk_v40_1": -1, "color": 3, "repeat_count": 0, "zoom_type": 0, "text": "The cavy boar scratches the manager in the right lower arm, denting the "}, {"zoom_type2": 0, "time": 1892, "id": 9617, "pos": [78, 100, 50], "announcement_type": "COMBAT_STRIKE_DETAILS", "bright": true, "speaker_id": -1, "unk_v40_2": -1, "year": 244, "type": 38, "duration": 0, "unk_v40_1": -1, "color": 3, "repeat_count": 0, "zoom_type": 0, "text": "skin and bruising the muscle!"}, {"zoom_type2": 0, "time": 1894, "id": 9618, "pos": [78, 100, 50], "announcement_type": "COMBAT_STRIKE_DETAILS", "bright": true, "speaker_id": -1, "unk_v40_2": -1, "year": 244, "type": 38, "duration": 0, "unk_v40_1": -1, "color": 4, "repeat_count": 0, "zoom_type": 0, "text": "The outpost liaison punches the manager in the left foot with her right "}, {"zoom_type2": 0, "time": 1894, "id": 9619, "pos": [78, 100, 50], "announcement_type": "COMBAT_STRIKE_DETAILS", "bright": true, "speaker_id": -1, "unk_v40_2": -1, "year": 244, "type": 38, "duration": 0, "unk_v40_1": -1, "color": 4, "repeat_count": 0, "zoom_type": 0, "text": "hand, bruising the muscle through the XX(sheep wool shoe)XX!"}, {"zoom_type2": 0, "time": 1894, "id": 9620, "pos": [78, 100, 50], "announcement_type": "COMBAT_STRIKE_DETAILS", "bright": true, "speaker_id": -1, "unk_v40_2": -1, "year": 244, "type": 38, "duration": 0, "unk_v40_1": -1, "color": 4, "repeat_count": 0, "zoom_type": 0, "text": "The force twists the left ankle, tearing apart the muscle and tearing "}, {"zoom_type2": 0, "time": 1894, "id": 9621, "pos": [78, 100, 50], "announcement_type": "COMBAT_STRIKE_DETAILS", "bright": true, "speaker_id": -1, "unk_v40_2": -1, "year": 244, "type": 38, "duration": 0, "unk_v40_1": -1, "color": 4, "repeat_count": 0, "zoom_type": 0, "text

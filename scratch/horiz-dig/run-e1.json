@@ -1,0 +1,140 @@
+{
+  "box": [
+    2,
+    76,
+    50,
+    2,
+    76,
+    50
+  ],
+  "mode": "down-stair",
+  "polls": [
+    {
+      "t": 0.5,
+      "paused": false,
+      "desig": 0,
+      "dig_inline": 0,
+      "dig_inline_jobs": [],
+      "dig_at": []
+    },
+    {
+      "t": 1.1,
+      "paused": false,
+      "desig": 0,
+      "dig_inline": 0,
+      "dig_inline_jobs": [],
+      "dig_at": []
+    },
+    {
+      "t": 1.7,
+      "paused": false,
+      "desig": 0,
+      "dig_inline": 0,
+      "dig_inline_jobs": [],
+      "dig_at": []
+    },
+    {
+      "t": 2.3,
+      "paused": false,
+      "desig": 0,
+      "dig_inline": 0,
+      "dig_inline_jobs": [],
+      "dig_at": []
+    },
+    {
+      "t": 2.9,
+      "paused": false,
+      "desig": 0,
+      "dig_inline": 0,
+      "dig_inline_jobs": [],
+      "dig_at": []
+    },
+    {
+      "t": 3.5,
+      "paused": false,
+      "desig": 0,
+      "dig_inline": 0,
+      "dig_inline_jobs": [],
+      "dig_at": []
+    },
+    {
+      "t": 4.1,
+      "paused": false,
+      "desig": 0,
+      "dig_inline": 0,
+      "dig_inline_jobs": [],
+      "dig_at": []
+    },
+    {
+      "t": 4.7,
+      "paused": false,
+      "desig": 0,
+      "dig_inline": 0,
+      "dig_inline_jobs": [],
+      "dig_at": []
+    },
+    {
+      "t": 5.3,
+      "paused": false,
+      "desig": 0,
+      "dig_inline": 0,
+      "dig_inline_jobs": [],
+      "dig_at": []
+    },
+    {
+      "t": 5.9,
+      "paused": false,
+      "desig": 0,
+      "dig_inline": 0,
+      "dig_inline_jobs": [],
+      "dig_at": []
+    },
+    {
+      "t": 6.5,
+      "paused": false,
+      "desig": 0,
+      "dig_inline": 0,
+      "dig_inline_jobs": [],
+      "dig_at": []
+    },
+    {
+      "t": 7.0,
+      "paused": false,
+      "desig": 0,
+      "dig_inline": 0,
+      "dig_inline_jobs": [],
+      "dig_at": []
+    },
+    {
+      "t": 7.6,
+      "paused": false,
+      "desig": 0,
+      "dig_inline": 0,
+      "dig_inline_jobs": [],
+      "dig_at": []
+    },
+    {
+      "t": 8.2,
+      "paused": false,
+      "desig": 0,
+      "dig_inline": 0,
+      "dig_inline_jobs": [],
+      "dig_at": []
+    },
+    {
+      "t": 8.8,
+      "paused": false,
+      "desig": 0,
+      "dig_inline": 0,
+      "dig_inline_jobs": [],
+      "dig_at": []
+    }
+  ],
+  "tile_class_before": "floor",
+  "designate": {
+    "ok": true,
+    "reason": "1 tiles designated DownStair in rect [2, 76, 50, 2, 76, 50]"
+  },
+  "tile_class_after": "passage",
+  "desig_final": 0
+}

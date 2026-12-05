@@ -1,0 +1,325 @@
+{
+  "box": [
+    5,
+    101,
+    50,
+    5,
+    101,
+    50
+  ],
+  "mode": "dig",
+  "paused_run": false,
+  "polls": [
+    {
+      "t": 1.0,
+      "paused": false,
+      "tick": 18337,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 2.4,
+      "paused": false,
+      "tick": 18476,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 3.8,
+      "paused": false,
+      "tick": 18615,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 5.2,
+      "paused": false,
+      "tick": 18753,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 6.6,
+      "paused": false,
+      "tick": 18893,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 7.9,
+      "paused": false,
+      "tick": 19032,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 9.3,
+      "paused": false,
+      "tick": 19171,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 10.7,
+      "paused": false,
+      "tick": 19310,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": [
+        {
+          "id": 9638,
+          "text": "Minkot Gusilm\u00f6rul, Ghostly Lye Maker batters Minkot Seshrakust, manager!",
+          "type": "GHOST_ATTACK"
+        }
+      ]
+    },
+    {
+      "t": 12.1,
+      "paused": false,
+      "tick": 19448,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 13.5,
+      "paused": false,
+      "tick": 19587,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 14.9,
+      "paused": false,
+      "tick": 19727,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 16.3,
+      "paused": false,
+      "tick": 19865,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 17.6,
+      "paused": false,
+      "tick": 20001,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 19.0,
+      "paused": false,
+      "tick": 20140,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 20.4,
+      "paused": false,
+      "tick": 20281,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 21.8,
+      "paused": false,
+      "tick": 20419,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 23.2,
+      "paused": false,
+      "tick": 20558,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 24.6,
+      "paused": false,
+      "tick": 20695,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 26.0,
+      "paused": false,
+      "tick": 20834,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 27.3,
+      "paused": false,
+      "tick": 20972,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 28.7,
+      "paused": false,
+      "tick": 21111,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 30.1,
+      "paused": false,
+      "tick": 21248,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 31.5,
+      "paused": false,
+      "tick": 21387,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 32.9,
+      "paused": false,
+      "tick": 21525,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 34.3,
+      "paused": false,
+      "tick": 21664,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 35.6,
+      "paused": false,
+      "tick": 21803,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 37.1,
+      "paused": false,
+      "tick": 21941,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 38.4,
+      "paused": false,
+      "tick": 22082,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 39.8,
+      "paused": false,
+      "tick": 22221,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 41.2,
+      "paused": false,
+      "tick": 22358,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 42.6,
+      "paused": false,
+      "tick": 22497,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 44.0,
+      "paused": false,
+      "tick": 22636,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 45.4,
+      "paused": false,
+      "tick": 22773,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    }
+  ],
+  "tile_class_before": "stone",
+  "baseline_report_max_id": 9637,
+  "designate": {
+    "ok": true,
+    "reason": "1 tiles designated Default in rect [5, 101, 50, 5, 101, 50]"
+  },
+  "tile_class_after": "stone",
+  "desig_final": 0
+}

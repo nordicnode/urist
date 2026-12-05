@@ -1,0 +1,325 @@
+{
+  "box": [
+    15,
+    95,
+    50,
+    15,
+    95,
+    50
+  ],
+  "mode": "dig",
+  "paused_run": false,
+  "polls": [
+    {
+      "t": 1.0,
+      "paused": false,
+      "tick": 9211,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 2.4,
+      "paused": false,
+      "tick": 9352,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 3.8,
+      "paused": false,
+      "tick": 9492,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 5.2,
+      "paused": false,
+      "tick": 9632,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 6.6,
+      "paused": false,
+      "tick": 9772,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 8.0,
+      "paused": false,
+      "tick": 9911,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 9.4,
+      "paused": false,
+      "tick": 10050,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 10.8,
+      "paused": false,
+      "tick": 10188,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 12.2,
+      "paused": false,
+      "tick": 10329,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 13.6,
+      "paused": false,
+      "tick": 10468,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 15.0,
+      "paused": false,
+      "tick": 10608,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 16.4,
+      "paused": false,
+      "tick": 10748,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": [
+        {
+          "id": 9636,
+          "text": "The fortress attracted no migrants this season.",
+          "type": "D_NO_MIGRANT_ARRIVAL"
+        }
+      ]
+    },
+    {
+      "t": 17.7,
+      "paused": false,
+      "tick": 10887,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 19.1,
+      "paused": false,
+      "tick": 11025,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 20.5,
+      "paused": false,
+      "tick": 11164,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 21.9,
+      "paused": false,
+      "tick": 11301,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 23.3,
+      "paused": false,
+      "tick": 11441,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 24.7,
+      "paused": false,
+      "tick": 11580,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 26.1,
+      "paused": false,
+      "tick": 11720,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 27.5,
+      "paused": false,
+      "tick": 11857,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 28.8,
+      "paused": false,
+      "tick": 11995,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 30.2,
+      "paused": false,
+      "tick": 12134,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 31.6,
+      "paused": false,
+      "tick": 12271,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 33.0,
+      "paused": false,
+      "tick": 12411,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 34.4,
+      "paused": false,
+      "tick": 12550,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 35.8,
+      "paused": false,
+      "tick": 12689,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 37.2,
+      "paused": false,
+      "tick": 12829,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 38.6,
+      "paused": false,
+      "tick": 12968,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 39.9,
+      "paused": false,
+      "tick": 13104,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 41.3,
+      "paused": false,
+      "tick": 13242,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 42.7,
+      "paused": false,
+      "tick": 13382,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 44.1,
+      "paused": false,
+      "tick": 13521,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 45.5,
+      "paused": false,
+      "tick": 13659,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    }
+  ],
+  "tile_class_before": "stone",
+  "baseline_report_max_id": 9635,
+  "designate": {
+    "ok": true,
+    "reason": "1 tiles designated Default in rect [15, 95, 50, 15, 95, 50]"
+  },
+  "tile_class_after": "stone",
+  "desig_final": 0
+}

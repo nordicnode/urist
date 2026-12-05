@@ -1,0 +1,130 @@
+{
+  "box": [
+    3,
+    95,
+    50,
+    3,
+    95,
+    50
+  ],
+  "mode": "dig",
+  "paused_run": true,
+  "polls": [
+    {
+      "t": 5.0,
+      "paused": true,
+      "tick": 9098,
+      "desig": 1,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 10.4,
+      "paused": true,
+      "tick": 9098,
+      "desig": 1,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 15.8,
+      "paused": true,
+      "tick": 9098,
+      "desig": 1,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 21.2,
+      "paused": true,
+      "tick": 9098,
+      "desig": 1,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 26.6,
+      "paused": true,
+      "tick": 9098,
+      "desig": 1,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 32.0,
+      "paused": true,
+      "tick": 9098,
+      "desig": 1,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 37.3,
+      "paused": true,
+      "tick": 9098,
+      "desig": 1,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 42.7,
+      "paused": true,
+      "tick": 9098,
+      "desig": 1,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 48.1,
+      "paused": true,
+      "tick": 9098,
+      "desig": 1,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 53.5,
+      "paused": true,
+      "tick": 9098,
+      "desig": 1,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 58.9,
+      "paused": true,
+      "tick": 9098,
+      "desig": 1,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 64.3,
+      "paused": true,
+      "tick": 9098,
+      "desig": 1,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    }
+  ],
+  "tile_class_before": "stone",
+  "baseline_report_max_id": 9635,
+  "designate": {
+    "ok": true,
+    "reason": "1 tiles designated Default in rect [3, 95, 50, 3, 95, 50]"
+  },
+  "tile_class_after": "stone",
+  "desig_final": 1
+}

@@ -1,0 +1,62 @@
+{
+  "box": [
+    7,
+    87,
+    49,
+    7,
+    87,
+    49
+  ],
+  "mode": "up-stair",
+  "polls": [
+    {
+      "t": 1.0,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=1 dig=0 at=[13863:CarveUpwardStaircase:w4931]"
+    },
+    {
+      "t": 2.1,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=1 dig=0 at=[13863:CarveUpwardStaircase:w4931]"
+    },
+    {
+      "t": 3.2,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=1 dig=0 at=[13863:CarveUpwardStaircase:w4931]"
+    },
+    {
+      "t": 4.3,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=1 dig=0 at=[13863:CarveUpwardStaircase:w4931]"
+    },
+    {
+      "t": 5.3,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=1 dig=0 at=[13863:CarveUpwardStaircase:w4931]"
+    },
+    {
+      "t": 6.4,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=1 dig=0 at=[13863:CarveUpwardStaircase:w4931]"
+    },
+    {
+      "t": 7.5,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=0 dig=0 at=[]"
+    }
+  ],
+  "tile_class_before": "soil",
+  "designate": {
+    "ok": true,
+    "reason": "1 tiles designated UpStair in rect [7, 87, 49, 7, 87, 49]"
+  },
+  "tile_class_after": "passage",
+  "desig_final": 0
+}

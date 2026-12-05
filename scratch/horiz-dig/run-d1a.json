@@ -1,0 +1,510 @@
+{
+  "box": [
+    7,
+    87,
+    50,
+    7,
+    87,
+    50
+  ],
+  "mode": "down-stair",
+  "paused_run": false,
+  "polls": [
+    {
+      "t": 2.0,
+      "paused": false,
+      "tick": 22980,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 4.4,
+      "paused": false,
+      "tick": 23221,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 6.8,
+      "paused": false,
+      "tick": 23461,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 9.2,
+      "paused": false,
+      "tick": 23700,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 11.6,
+      "paused": false,
+      "tick": 23938,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 14.0,
+      "paused": false,
+      "tick": 24177,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 16.4,
+      "paused": false,
+      "tick": 24418,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 18.7,
+      "paused": false,
+      "tick": 24654,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 21.1,
+      "paused": false,
+      "tick": 24893,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 23.5,
+      "paused": false,
+      "tick": 25132,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 25.9,
+      "paused": false,
+      "tick": 25369,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 28.3,
+      "paused": false,
+      "tick": 25607,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 30.7,
+      "paused": false,
+      "tick": 25846,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 33.1,
+      "paused": false,
+      "tick": 26083,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 35.4,
+      "paused": false,
+      "tick": 26324,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 37.8,
+      "paused": false,
+      "tick": 26563,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": [
+        {
+          "id": 9639,
+          "text": "Kogan Zimdoren, Bone Carver is stumbling around obliviously!",
+          "type": "STRESSED_CITIZEN"
+        },
+        {
+          "id": 9640,
+          "text": "Kogan Zimdoren, Bone Carver cancels Gather Plants: Oblivious.",
+          "type": "CANCEL_JOB"
+        }
+      ]
+    },
+    {
+      "t": 40.2,
+      "paused": false,
+      "tick": 26803,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 42.6,
+      "paused": false,
+      "tick": 27044,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 45.0,
+      "paused": false,
+      "tick": 27281,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 47.4,
+      "paused": false,
+      "tick": 27520,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": [
+        {
+          "id": 9641,
+          "text": "Mafol Romektirist, Fish Cleaner is stumbling around obliviously!",
+          "type": "STRESSED_CITIZEN"
+        }
+      ]
+    },
+    {
+      "t": 49.8,
+      "paused": false,
+      "tick": 27761,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 52.2,
+      "paused": false,
+      "tick": 28000,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 54.6,
+      "paused": false,
+      "tick": 28237,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 57.0,
+      "paused": false,
+      "tick": 28477,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": [
+        {
+          "id": 9642,
+          "text": "Minkot Seshrakust, manager is stumbling around obliviously!",
+          "type": "STRESSED_CITIZEN"
+        }
+      ]
+    },
+    {
+      "t": 59.3,
+      "paused": false,
+      "tick": 28714,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 61.7,
+      "paused": false,
+      "tick": 28952,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 64.1,
+      "paused": false,
+      "tick": 29192,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 66.5,
+      "paused": false,
+      "tick": 29432,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 68.9,
+      "paused": false,
+      "tick": 29669,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 71.3,
+      "paused": false,
+      "tick": 29908,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 73.7,
+      "paused": false,
+      "tick": 30147,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 76.0,
+      "paused": false,
+      "tick": 30384,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 78.4,
+      "paused": false,
+      "tick": 30622,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 80.8,
+      "paused": true,
+      "tick": 30727,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": [
+        {
+          "id": 9643,
+          "text": "Mebzuth \u00e2mber, Ghostly Woodworker has gone berserk!",
+          "type": "BERSERK_CITIZEN"
+        }
+      ]
+    },
+    {
+      "t": 83.2,
+      "paused": false,
+      "tick": 30964,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 85.6,
+      "paused": false,
+      "tick": 31204,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 88.0,
+      "paused": false,
+      "tick": 31442,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 90.3,
+      "paused": false,
+      "tick": 31681,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 92.7,
+      "paused": false,
+      "tick": 31919,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 95.1,
+      "paused": false,
+      "tick": 32157,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 97.5,
+      "paused": false,
+      "tick": 32394,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 99.9,
+      "paused": false,
+      "tick": 32632,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 102.3,
+      "paused": false,
+      "tick": 32871,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 104.6,
+      "paused": false,
+      "tick": 33108,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 107.0,
+      "paused": false,
+      "tick": 33345,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 109.4,
+      "paused": false,
+      "tick": 33586,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 111.8,
+      "paused": false,
+      "tick": 33823,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 114.2,
+      "paused": false,
+      "tick": 34060,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 116.5,
+      "paused": false,
+      "tick": 34301,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 118.9,
+      "paused": false,
+      "tick": 34541,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    },
+    {
+      "t": 121.3,
+      "paused": false,
+      "tick": 34780,
+      "desig": 0,
+      "dig_jobs_total": 0,
+      "dig_jobs": [],
+      "new_reports": []
+    }
+  ],
+  "tile_class_before": "floor",
+  "baseline_report_max_id": 9638,
+  "designate": {
+    "ok": true,
+    "reason": "1 tiles designated DownStair in rect [7, 87, 50, 7, 87, 50]"
+  },
+  "tile_class_after": "passage",
+  "desig_final": 0
+}

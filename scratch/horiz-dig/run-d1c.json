@@ -1,0 +1,74 @@
+{
+  "box": [
+    8,
+    87,
+    49,
+    8,
+    87,
+    49
+  ],
+  "mode": "dig",
+  "polls": [
+    {
+      "t": 1.0,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=1 dig=1 at=[13867:Dig:w4931]"
+    },
+    {
+      "t": 2.1,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=1 dig=1 at=[13867:Dig:w4931]"
+    },
+    {
+      "t": 3.2,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=1 dig=1 at=[13867:Dig:w4931]"
+    },
+    {
+      "t": 4.3,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=1 dig=1 at=[13867:Dig:w4931]"
+    },
+    {
+      "t": 5.3,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=1 dig=1 at=[13867:Dig:w4931]"
+    },
+    {
+      "t": 6.4,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=1 dig=1 at=[13867:Dig:w4931]"
+    },
+    {
+      "t": 7.5,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=1 dig=1 at=[13867:Dig:w4931]"
+    },
+    {
+      "t": 8.6,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=1 dig=1 at=[13867:Dig:w4931]"
+    },
+    {
+      "t": 9.7,
+      "paused": false,
+      "desig": 0,
+      "jobs": "JOBSBOX mining=0 dig=0 at=[]"
+    }
+  ],
+  "tile_class_before": "soil",
+  "designate": {
+    "ok": true,
+    "reason": "1 tiles designated Default in rect [8, 87, 49, 8, 87, 49]"
+  },
+  "tile_class_after": "floor",
+  "desig_final": 0
+}

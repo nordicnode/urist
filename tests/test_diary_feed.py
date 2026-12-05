@@ -194,6 +194,65 @@ class TestFeed(unittest.TestCase):
                    for d in feed["summary"]["deaths"]),
             [42, 43])
 
+    def test_next_day_brewing_accounts_for_ledger_rise(self):
+        # Live 336-05-13 (diary_error 5532/5533): the ledger
+        # says drink rose 93 -> 103 — its end is the last sample
+        # at or before the NEXT day's end, so the move belongs to
+        # the ledger's window — while the only brew
+        # (CustomReaction) completed the next day. The feed
+        # carries the next day's completions under
+        # completions_next_day for the stock-interval check, the
+        # day's own completions stay day-exact, and the prompt
+        # never shows the next day's brew: the model still
+        # narrates this day only.
+        day_start = 100800  # day 84 of year 125
+        store = FakeStore()
+        store.add_trend("drink", day_start, 93)
+        store.add_trend("drink", day_start + 1200, 103)
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            rows = [
+                {"seq": 1, "id": "evt-1", "type": "job_completed",
+                 "tick": day_start + 100, "year": 125,
+                 "data": {"job_id": 1, "job_type": "Drink2",
+                          "worker_id": 12518, "pos": [111, 95, 65]}},
+                {"seq": 2, "id": "evt-2", "type": "citizen_new",
+                 "tick": day_start + 1200, "year": 125,
+                 "data": {"unit_id": 12520, "name": "Aban Godensat",
+                          "profession": "Brewer"}},
+                {"seq": 3, "id": "evt-3", "type": "job_completed",
+                 "tick": day_start + 1200, "year": 125,
+                 "data": {"job_id": 2, "job_type": "CustomReaction",
+                          "worker_id": 12520, "pos": [111, 95, 65]}},
+            ]
+            (state / "events.jsonl").write_text(
+                "".join(json.dumps(r) + "\n" for r in rows))
+            feed = diary.build_diary_feed(
+                store, FakeJournal(), day_start, "Erushtathtat",
+                125, state_dir=state)
+        self.assertEqual(
+            feed["summary"]["stocks_start"]["drink"], 93)
+        self.assertEqual(
+            feed["summary"]["stocks_end"]["drink"], 103)
+        jobs = [c["job"]
+                for c in feed["events"]["completions"]]
+        self.assertNotIn("CustomReaction", jobs)
+        nxt = feed["events"]["completions_next_day"]
+        self.assertEqual([c["job"] for c in nxt],
+                         ["CustomReaction"])
+        self.assertEqual(nxt[0]["name"], "Aban Godensat")
+        self.assertEqual(nxt[0]["job_id"], 2)
+        # The prompt stays day-exact: the next day's brewer and
+        # his job never reach the model.
+        prompt = "\n".join(m["content"]
+                           for m in diary.diary_prompt(feed))
+        self.assertNotIn("Aban", prompt)
+        self.assertNotIn("CustomReaction", prompt)
+        # ...while the ledger rise the prompt DOES carry now
+        # passes the validator through the next-day completion.
+        self.assertIsNone(diary._check_stock_intervals(
+            "Drink rose from 93 to 103.", feed))
+
     def test_stress_jump_is_featured(self):
         store = _olons()
         feed = diary.build_diary_feed(store, FakeJournal(), 100800,

@@ -181,6 +181,34 @@ def _count(value: Any) -> int:
     return value if _is_int(value) else 0
 
 
+#: The insane moods (LP-21): df.mood_type 5 Melancholy, 6 Raving,
+#: 7 Berserk — the same pair planner._INSANE_MOOD_IDS /
+#: _INSANE_MOOD_NAMES, idle._is_insane and stress._is_insane
+#: carry, restated so this pure module keeps zero harness
+#: imports. The collect (units.lua, units_lite.lua) labels the
+#: citizen record with both the int and the name, so the planner
+#: can tell an insane citizen from a sane one.
+_INSANE_MOOD_IDS = frozenset({5, 6, 7})
+_INSANE_MOOD_NAMES = frozenset({"Melancholy", "Raving", "Berserk"})
+
+
+def _is_insane(citizen: Any) -> bool:
+    """True when a citizen record carries an insane mood, by id
+    or name. A missing or malformed mood reads as sane — the
+    same fail-open as planner._is_mood_insane: an unreadable
+    record must never silently drop a dwarf from relief, and
+    the toggle's own execution (act_labor.lua, sane-only
+    isCitizen) is the backstop for a record the collect
+    mislabels."""
+    if not isinstance(citizen, dict):
+        return False
+    mood = citizen.get("mood")
+    if _is_int(mood) and mood in _INSANE_MOOD_IDS:
+        return True
+    name = citizen.get("mood_name")
+    return isinstance(name, str) and name in _INSANE_MOOD_NAMES
+
+
 def _workshop(summary: dict[str, Any], subtype: str
               ) -> Optional[dict[str, Any]]:
     buildings = summary.get("buildings")
@@ -222,7 +250,8 @@ def _pending_manager_order_amount(summary: dict[str, Any],
     return total
 
 
-def worst_need_focus(citizens: Any, need: Any
+def worst_need_focus(citizens: Any, need: Any,
+                     skip_insane: bool = False
                      ) -> tuple[Optional[int], Optional[dict[str, Any]]]:
     """Deepest focus for one need across citizens, + its citizen.
 
@@ -231,7 +260,18 @@ def worst_need_focus(citizens: Any, need: Any
     input never raises: a non-list citizens, a non-dict citizen,
     a missing/non-list needs list, a non-str need name, or a
     non-int focus is skipped, never counted. A non-str ``need``
-    matches nothing.
+    matches nothing. ``skip_insane``: when True, citizens
+    carrying an insane mood (Melancholy/Raving/Berserk) are
+    skipped — they take no orders and can never hold the labor
+    a relief toggle would enable, so for any relief purpose
+    they are not the "neediest" (live S2 2026-12-05: Udib
+    Kinrigòth, Melancholy, held the deepest CraftObject focus
+    while the toggle on him failed "no such citizen" every
+    time — act_labor.lua resolves against sane-only
+    isCitizen, the citizen list against isCitizen(u, true)).
+    Default False: the plain deepest-focus query, unchanged
+    for callers that only read the need (the production-kitchen
+    ownership check, the idle socialize check).
     """
     if not isinstance(need, str) or not need:
         return None, None
@@ -241,6 +281,8 @@ def worst_need_focus(citizens: Any, need: Any
     worst_citizen: Optional[dict[str, Any]] = None
     for citizen in citizens:
         if not isinstance(citizen, dict):
+            continue
+        if skip_insane and _is_insane(citizen):
             continue
         needs = citizen.get("needs")
         if not isinstance(needs, list):
@@ -265,6 +307,10 @@ def _neediest_without_labor(citizens: Any, need: str, labor: str
     those lacking ``labor`` (deepest focus first, lowest id
     breaks ties). Citizens without a labors list are skipped
     (fail closed: unknown labors are never read as "lacks it").
+    Insane citizens are skipped too: a labor_toggle on one
+    fails "no such citizen" at execution (act_labor.lua is
+    sane-only), so a toggle aimed at him can never land —
+    live S2 2026-12-05, Udib Kinrigòth, Melancholy.
     Returns None when nobody qualifies.
     """
     if not isinstance(citizens, (list, tuple)):
@@ -273,6 +319,8 @@ def _neediest_without_labor(citizens: Any, need: str, labor: str
     best_focus: Optional[int] = None
     for citizen in citizens:
         if not isinstance(citizen, dict):
+            continue
+        if _is_insane(citizen):
             continue
         labors = citizen.get("labors")
         if not isinstance(labors, list) or labor in labors:
@@ -472,19 +520,59 @@ def craft_step(summary: Any, workshop_sites: Any
         worst_id = worst.get("id")
         if (_is_int(worst_id) and isinstance(worst_labors, list)
                 and craft_labor not in worst_labors):
-            name = worst.get("name") or f"#{worst_id}"
-            return {
-                "priority": 4, "domain": "needs",
-                "decision": f"enable {craft_labor} on {name} "
-                            "(craft relief)",
-                "reason": (f"{name}'s CraftObject need is deeply "
-                           f"unmet (focus {focus}) and {name} lacks "
-                           f"{craft_labor} — relief labor (STRESS.md "
-                           f"§2.5 exception: the labor IS the relief)"),
-                "action": "labor_toggle",
-                "kwargs": {"unit": worst_id,
-                           "labor": craft_labor, "on": True},
-                "goal_key": f"labor:{craft_labor}:{worst_id}"}
+            # 2026-12-05 (live S2 decisions 1713-1726): the
+            # neediest dwarf can be insane — Udib Kinrigòth,
+            # Melancholy, id 13521 — and act_labor.lua resolves
+            # a toggle against dfhack.units.isCitizen(u), which
+            # is sane-only, so the toggle failed "no such
+            # citizen" while the citizen list (isCitizen(u,
+            # true)) still names him. An insane dwarf takes no
+            # orders and can never claim the craft, so the
+            # toggle goes to the neediest sane dwarf lacking
+            # the labor instead — the toggle still lands, on a
+            # dwarf who can make the next craft. When nobody
+            # sane qualifies, fall through to the queue step
+            # below (the incumbent makes the craft); never emit
+            # a toggle the game will refuse.
+            target = worst
+            target_focus = focus
+            if _is_insane(worst):
+                target = _neediest_without_labor(
+                    citizens, CRAFT_NEED, craft_labor)
+                if (target is None
+                        or not _is_int(target.get("id"))):
+                    target = None
+                else:
+                    target_focus, _ = worst_need_focus(
+                        [target], CRAFT_NEED)
+            if target is not None:
+                target_id = target.get("id")
+                name = target.get("name") or f"#{target_id}"
+                redirect = ""
+                if target is not worst:
+                    worst_name = (worst.get("name")
+                                  or f"#{worst_id}")
+                    worst_mood = (worst.get("mood_name")
+                                  or "insane")
+                    redirect = (f" (the neediest dwarf, "
+                                f"{worst_name}, is {worst_mood} "
+                                f"and takes no orders, so the "
+                                f"labor goes to the neediest "
+                                f"dwarf who can work)")
+                return {
+                    "priority": 4, "domain": "needs",
+                    "decision": f"enable {craft_labor} on {name} "
+                                "(craft relief)",
+                    "reason": (f"{name}'s CraftObject need is "
+                               f"deeply unmet (focus "
+                               f"{target_focus}) and {name} lacks "
+                               f"{craft_labor} — relief labor "
+                               f"(STRESS.md §2.5 exception: the "
+                               f"labor IS the relief){redirect}"),
+                    "action": "labor_toggle",
+                    "kwargs": {"unit": target_id,
+                               "labor": craft_labor, "on": True},
+                    "goal_key": f"labor:{craft_labor}:{target_id}"}
     if _queued_jobs(summary, "MakeCrafts") > 0:
         return None
     # LP-26 stress fix: a craft is stone OR wood (materials

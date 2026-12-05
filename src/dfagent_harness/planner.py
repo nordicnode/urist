@@ -6959,7 +6959,13 @@ class Planner:
         compared against the worst focus at the previous executed
         queue for the same neediest dwarf. A queue whose focus
         did not improve counts one futile; an improvement, or a
-        change of neediest dwarf, restarts the count. At
+        change of neediest dwarf, restarts the count. "Neediest"
+        is the neediest dwarf who can hold labors (skip_insane):
+        an insane dwarf's focus falling is not evidence the
+        crafts go to the wrong dwarf — he cannot craft at all —
+        so his falling focus never counts futile and the block
+        never engages on him (live S2 2026-12-05, Udib
+        Melancholy). At
         CRAFT_FUTILE_MAX the queue is blocked in the failure
         memory (_block, cause-gated — not a timer) and the goal
         is recorded as failed (_record_failure, so the snapshot's
@@ -6986,7 +6992,18 @@ class Planner:
             NEED_FOCUS_DEEP,
             worst_need_focus,
         )
-        focus, worst = worst_need_focus(citizens, CRAFT_NEED)
+        # 2026-12-05 (live S2 decisions 1713-1726): the neediest
+        # dwarf can be insane — Udib, Melancholy, held the
+        # deepest CraftObject focus while no labor toggle could
+        # ever land on him (act_labor.lua is sane-only) — so the
+        # futility signal keys on the neediest dwarf who CAN be
+        # relieved, the same dwarf the toggle targets. His focus
+        # falling is not evidence the crafts go to the wrong
+        # dwarf; it is evidence he cannot craft at all. Keying
+        # on him would re-engage the block after every fix and
+        # wedge the queue until he dies.
+        focus, worst = worst_need_focus(citizens, CRAFT_NEED,
+                                        skip_insane=True)
         if (focus is None
                 or not isinstance(focus, int)
                 or isinstance(focus, bool)
@@ -7466,7 +7483,13 @@ class Planner:
         # save and the need is genuinely less deep there — parsed
         # from the reason, which
         # carries "fell from <a> to <b>"; keep both phrases in
-        # sync with _craft_futility_observe). Scratch run 1: the
+        # sync with _craft_futility_observe). "The neediest
+        # dwarf" throughout is the neediest dwarf who can hold
+        # labors (skip_insane): an insane dwarf can never gain
+        # one, so keying the clear on him would wedge the block
+        # until he dies (live S2 2026-12-05 — Udib Melancholy
+        # was the neediest while the toggle on him failed every
+        # time). Scratch run 1: the
         # first version cleared on STONE_CRAFT while the queue was
         # wood, so the block cleared the instant it engaged — the
         # needy dwarf already held STONE_CRAFT. Holding the OTHER
@@ -7484,7 +7507,13 @@ class Planner:
             _citizens = s.get("citizen_list")
             if not isinstance(_citizens, list) or not _citizens:
                 return True
-            _focus, _worst = worst_need_focus(_citizens, CRAFT_NEED)
+            # Skip-insane, like _craft_futility_observe: the
+            # block clears when the neediest dwarf who can hold
+            # labors gains the named one — an insane dwarf can
+            # never gain it, so keying the clear on him would
+            # wedge the block until he dies.
+            _focus, _worst = worst_need_focus(
+                _citizens, CRAFT_NEED, skip_insane=True)
             if (_focus is None or not isinstance(_focus, int)
                     or isinstance(_focus, bool)):
                 return True

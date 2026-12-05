@@ -278,63 +278,109 @@ class _FakeDigDaemon:
 
 
 class TestDigGateRoute(unittest.TestCase):
-    # GLM Tier 1: the HTTP route is the model-facing chokepoint —
-    # gate inputs come from the daemon, never from the body.
-    # act() is patched out, so no game is touched; the test pins
-    # exactly what the route forwards.
+    # GLM Tier 1 (reworked): the HTTP route is the model-facing
+    # chokepoint — the gate runs here with daemon-owned inputs,
+    # never from the body, and designate_dig itself takes only
+    # box + mode. act() and check_dig_box are patched out, so no
+    # game is touched; the tests pin exactly what the route
+    # forwards and what the gate sees.
 
     def _ctx(self, dig_site):
         from dfagent_harness.server.context import ServerContext
         import threading
         return ServerContext(
             bus=EventBus(), client=object(), poller=None,
-            daemon=_FakeDigDaemon(dig_site), token="t",
+            daemon=_FakeDigDaemon(dig_site), token=None,
             rpc_lock=threading.RLock(), started=0.0,
             allow_raw_actions=False)
 
-    def _dispatch(self, ctx, name, body):
+    def _dispatch(self, ctx, name, body, gate_ok=True):
         from dfagent_harness.server import routes_actions
         calls = []
+        verdict = ({"ok": True} if gate_ok else
+                   {"ok": False,
+                    "reason": "this would open a new entrance "
+                              "to the surface"})
         with mock.patch.object(
                 routes_actions, "act",
                 side_effect=lambda c, n, **kw: calls.append(
-                    (n, kw)) or {"ok": True, "action": n}):
+                    (n, kw)) or {"ok": True, "action": n}), \
+                mock.patch.object(
+                    routes_actions, "check_dig_box",
+                    return_value=verdict) as chk:
             out = routes_actions._dispatch_action(ctx, None, name, body)
-        self.assertEqual(len(calls), 1)
-        return calls[0], out
+        return calls, chk, out
 
     def test_dig_alias_is_gated_with_daemon_values(self):
         ctx = self._ctx({"stairs": [95, 96, 175], "surface_z": 55})
-        (name, kw), _out = self._dispatch(ctx, "dig", {
+        calls, chk, _out = self._dispatch(ctx, "dig", {
             "box": [90, 90, 41, 92, 92, 41], "mode": "dig",
             "surface_z": 999, "allow_cavern": True,
             "allow_new_entrance": True, "entrance": [1, 1]})
+        # The gate saw the daemon's values, never the body's.
+        chk.assert_called_once()
+        _args, _kwargs = chk.call_args
+        self.assertEqual(_kwargs["surface_z"], 55)
+        self.assertEqual(_kwargs["entrance"], (95, 96))
+        self.assertFalse(_kwargs["allow_new_entrance"])
+        self.assertFalse(_kwargs["allow_cavern"])
+        # And act() got only box + mode: designate_dig takes no
+        # gate inputs (its signature is what the catalog renders
+        # and the decider's rewrite sniffs).
+        self.assertEqual(len(calls), 1)
+        name, kw = calls[0]
         self.assertEqual(name, "designate_dig")
-        self.assertEqual(kw["surface_z"], 55)
-        self.assertEqual(kw["entrance"], (95, 96))
-        self.assertFalse(kw["allow_cavern"])
-        self.assertFalse(kw["allow_new_entrance"])
-        self.assertTrue(kw["enforce_gates"])
+        self.assertEqual(kw, {"box": (90, 90, 41, 92, 92, 41),
+                              "mode": "dig"})
 
-    def test_registry_designate_dig_is_gated(self):
+    def test_dig_alias_refusal_blocks_designation(self):
         ctx = self._ctx({"stairs": [95, 96, 175], "surface_z": 55})
-        (name, kw), _out = self._dispatch(ctx, "designate_dig", {
+        calls, chk, out = self._dispatch(
+            ctx, "dig",
+            {"box": [90, 90, 41, 92, 92, 41], "mode": "dig"},
+            gate_ok=False)
+        chk.assert_called_once()
+        self.assertEqual(calls, [])
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "precondition")
+        self.assertIn("dig site refused", out["reason"])
+        self.assertIn("new entrance", out["reason"])
+
+    def test_registry_designate_dig_is_gated_and_stripped(self):
+        ctx = self._ctx({"stairs": [95, 96, 175], "surface_z": 55})
+        calls, chk, _out = self._dispatch(ctx, "designate_dig", {
             "box": [90, 90, 41, 92, 92, 41], "mode": "dig",
             "surface_z": 999, "allow_cavern": True,
-            "entrance": [1, 1]})
+            "enforce_gates": True, "entrance": [1, 1]})
+        chk.assert_called_once()
+        _args, _kwargs = chk.call_args
+        self.assertEqual(_kwargs["surface_z"], 55)
+        self.assertEqual(_kwargs["entrance"], (95, 96))
+        self.assertEqual(len(calls), 1)
+        name, kw = calls[0]
         self.assertEqual(name, "designate_dig")
-        self.assertEqual(kw["surface_z"], 55)
+        # Model gate values never reach act(): they would
+        # TypeError-fail inside it as a transport failure.
+        self.assertNotIn("surface_z", kw)
+        self.assertNotIn("allow_cavern", kw)
+        self.assertNotIn("allow_new_entrance", kw)
+        self.assertNotIn("enforce_gates", kw)
+        # The entrance override still rides along (act() pops it
+        # for designate_dig — only dig_to_completion accepts it).
         self.assertEqual(kw["entrance"], (95, 96))
-        self.assertFalse(kw["allow_cavern"])
-        self.assertFalse(kw["allow_new_entrance"])
-        self.assertTrue(kw["enforce_gates"])
 
     def test_registry_dig_to_completion_strips_model_flags(self):
         ctx = self._ctx({"stairs": [95, 96, 175], "surface_z": 55})
-        (name, kw), _out = self._dispatch(ctx, "dig_to_completion", {
+        calls, chk, _out = self._dispatch(ctx, "dig_to_completion", {
             "box": [90, 90, 41, 92, 92, 41], "mode": "dig",
             "surface_z": 999, "allow_cavern": True,
             "allow_new_entrance": True, "entrance": [1, 1]})
+        # dig_to_completion gates internally, so the route does
+        # not run check_dig_box for it — it injects the daemon's
+        # values into the action's own gate inputs instead.
+        chk.assert_not_called()
+        self.assertEqual(len(calls), 1)
+        name, kw = calls[0]
         self.assertEqual(name, "dig_to_completion")
         self.assertEqual(kw["surface_z"], 55)
         self.assertEqual(kw["entrance"], (95, 96))
@@ -345,17 +391,35 @@ class TestDigGateRoute(unittest.TestCase):
     def test_surface_z_falls_back_to_areas_cache(self):
         ctx = self._ctx(None)
         ctx.spatial_cache["areas"] = {"surface_z": 61}
-        (name, kw), _out = self._dispatch(ctx, "dig", {
+        calls, chk, _out = self._dispatch(ctx, "dig", {
             "box": [90, 90, 41, 92, 92, 41], "mode": "dig"})
-        self.assertEqual(kw["surface_z"], 61)
-        self.assertIsNone(kw["entrance"])
+        _args, _kwargs = chk.call_args
+        self.assertEqual(_kwargs["surface_z"], 61)
+        self.assertIsNone(_kwargs["entrance"])
+        self.assertEqual(len(calls), 1)
 
     def test_surface_z_none_when_daemon_derived_nothing(self):
         ctx = self._ctx(None)
-        (name, kw), _out = self._dispatch(ctx, "dig", {
+        calls, chk, _out = self._dispatch(ctx, "dig", {
             "box": [90, 90, 41, 92, 92, 41], "mode": "dig"})
-        self.assertIsNone(kw["surface_z"])
-        self.assertIsNone(kw["entrance"])
+        _args, _kwargs = chk.call_args
+        self.assertIsNone(_kwargs["surface_z"])
+        self.assertIsNone(_kwargs["entrance"])
+        self.assertEqual(len(calls), 1)
+
+    def test_clear_never_gates(self):
+        # Undesignating opens nothing: the gate never runs for
+        # mode clear, on either the alias or the registry name.
+        ctx = self._ctx({"stairs": [95, 96, 175], "surface_z": 55})
+        calls, chk, _out = self._dispatch(ctx, "undesignate", {
+            "box": [90, 90, 41, 92, 92, 41]})
+        chk.assert_not_called()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1]["mode"], "clear")
+        calls, chk, _out = self._dispatch(ctx, "designate_dig", {
+            "box": [90, 90, 41, 92, 92, 41], "mode": "clear"})
+        chk.assert_not_called()
+        self.assertEqual(len(calls), 1)
 
 
 class TestCursorArray(unittest.TestCase):

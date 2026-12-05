@@ -6,8 +6,9 @@ from typing import Any, Optional
 
 from .context import ServerContext
 from .helpers import KEYSYMS, _action_envelope, _error, _json, _req_int, _req_seq
-from ..actions import act
+from ..actions import ActionResult, act
 from ..actions import set_paused
+from ..digging import check_dig_box
 from dfhack_rpc.proto import CoreProtocol_pb2 as core
 from dfhack_rpc.proto import RemoteFortressReader_pb2 as rfr
 
@@ -157,6 +158,39 @@ def _surface_z(ctx: ServerContext) -> Optional[int]:
             return z
     return None
 
+def _dig_gate(ctx: ServerContext, handler: BaseHTTPRequestHandler,
+              box: Any, mode: Any) -> Optional[ActionResult]:
+    """The §7.2 / §7.3 dig gates, run here at the route — the
+    model-facing chokepoint — with daemon-owned inputs, never
+    from the body. Returns None when the box may be designated,
+    else the failed ActionResult to return instead of designating.
+    mode 'clear' never gates (undesignating opens nothing). A
+    malformed box/mode is NOT gated here: act() rejects it
+    without designating anything, so there is nothing to gate.
+    designate_dig itself takes only box + mode — the gate inputs
+    lived on its signature in the first GLM Tier 1 cut and grew
+    the model catalog past its pin while making the decider's
+    dig rewrite stuff them onto designate_dig decisions (the
+    rewrite sniffs the signature for the actions that accept
+    them)."""
+    if mode == "clear":
+        return None
+    if (not isinstance(box, (tuple, list)) or len(box) != 6
+            or not all(type(v) is int for v in box)
+            or not isinstance(mode, str)):
+        return None
+    verdict = check_dig_box(ctx.client, tuple(box), mode,
+                            surface_z=_surface_z(ctx),
+                            entrance=_entrance(ctx, handler),
+                            allow_new_entrance=False,
+                            allow_cavern=False)
+    if verdict.get("ok"):
+        return None
+    return ActionResult(
+        ok=False, action="designate_dig",
+        reason=f"dig site refused: {verdict.get('reason') or 'gate failed'}",
+        error_kind="precondition")
+
 def _dispatch_action(ctx: ServerContext, handler: BaseHTTPRequestHandler, name: str, body: dict[str, Any]) -> None:
     if name == "pause":
         paused = bool(body.get("paused"))
@@ -168,17 +202,16 @@ def _dispatch_action(ctx: ServerContext, handler: BaseHTTPRequestHandler, name: 
     if name == "dig":
         # Gated designation (GLM Tier 1): the alias used to call
         # designate_dig with no gate at all, so a model box could
-        # open a new surface hole or a cavern. The gates live in
-        # designate_dig (enforce_gates) and every gate input comes
-        # from the daemon — never from the body.
+        # open a new surface hole or a cavern. The gate runs here
+        # with daemon-owned inputs — never from the body — and
+        # designate_dig itself takes only box + mode.
         mode = body.get("mode", "dig")
+        box = _req_seq(body.get("box"), "box", 6)
+        refused = _dig_gate(ctx, handler, box, mode)
+        if refused is not None:
+            return _action_envelope(refused)
         return _action_envelope(act(
-            ctx.client, "designate_dig",
-            box=_req_seq(body.get("box"), "box", 6), mode=mode,
-            surface_z=_surface_z(ctx),
-            entrance=_entrance(ctx, handler),
-            allow_new_entrance=False, allow_cavern=False,
-            enforce_gates=True))
+            ctx.client, "designate_dig", box=box, mode=mode))
     if name == "undesignate":
         return _action_envelope(act(
             ctx.client, "designate_dig",
@@ -337,25 +370,36 @@ def _dispatch_action(ctx: ServerContext, handler: BaseHTTPRequestHandler, name: 
         # action.
         kwargs.setdefault("blocked", _blocked_sites(ctx, handler))
         kwargs.setdefault("picked_out", _picked_out(ctx, handler))
-        if name in ("designate_dig", "dig_to_completion"):
+        if name == "designate_dig":
+            # Dig gates, daemon-owned (GLM Tier 1): designate_dig
+            # takes only box + mode, so model-supplied gate values
+            # are stripped (passing them would TypeError-fail
+            # inside act() as a transport failure) and the gate
+            # runs here with the daemon's values before act().
+            # allow_* are always False here — the deliberate
+            # per-dig exceptions belong to the daemon's own tasks,
+            # never to a model call.
+            for _key in ("surface_z", "allow_cavern",
+                         "allow_new_entrance", "enforce_gates"):
+                kwargs.pop(_key, None)
+            refused = _dig_gate(ctx, handler, kwargs.get("box"),
+                                kwargs.get("mode", "dig"))
+            if refused is not None:
+                return _action_envelope(refused)
+        elif name == "dig_to_completion":
             # Dig gates, daemon-owned (GLM Tier 1): the model body
             # used to flow surface_z / allow_cavern /
-            # allow_new_entrance straight through to
-            # dig_to_completion, and designate_dig had no gate at
-            # all. Strip all three (plus any entrance smuggled
-            # past the override below is already handled) and
-            # inject the daemon's values; designate_dig additionally
-            # runs its chokepoint gate. allow_* are always False
-            # here — the deliberate per-dig exceptions belong to
-            # the daemon's own tasks, never to a model call.
+            # allow_new_entrance straight through. Strip all three
+            # and inject the daemon's values; dig_to_completion
+            # accepts them and gates internally. allow_* are always
+            # False here — the deliberate per-dig exceptions belong
+            # to the daemon's own tasks, never to a model call.
             kwargs.pop("surface_z", None)
             kwargs.pop("allow_cavern", None)
             kwargs.pop("allow_new_entrance", None)
             kwargs["surface_z"] = _surface_z(ctx)
             kwargs["allow_cavern"] = False
             kwargs["allow_new_entrance"] = False
-            if name == "designate_dig":
-                kwargs["enforce_gates"] = True
         # The planned entrance (the daemon's derived dig site): the
         # §7.2 new-surface gate needs it, and it must come from the
         # daemon, never the model — a model-supplied entrance would

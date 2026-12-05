@@ -177,6 +177,10 @@ refresh — finished tracks live in Implemented, not here.
 | Track (agent) | Branch / worktree | What it builds |
 |---|---|---|
 | screen-method-rebaseline (0c8b4920) | `track/screen-method-rebaseline` / `/home/mikey/urist-worktrees/screen-method-rebaseline` | Rebaseline the screen method (gate open: S4/S6 verified and merged). FLAG 1 stands: screen stays a dead-seed filter, 28–70 stays the FULL-HISTORY bar |
+| glm-tier1-tier2 (aafb7d4e) | `track/glm-tier1-tier2` / `/home/mikey/urist-worktrees/glm-tier1-tier2` | Finish-line item: GLM Tier 1 and 2 (NOT switching the live decider back — GLM was tried 2026-12-03 and reverted the same day, too slow, median ~42s vs DeepSeek 1.3-2.9s) |
+| rotten-brewable (b32d3703) | `track/rotten-brewable` / `/home/mikey/urist-worktrees/rotten-brewable` | `stocks.lua` `brewable_stacks` has no rotten/forbidden filter (all 6 initial stacks on the scratch fort were rotten; live decision 1702 shows the same shape: brew cancelled "Needs unrotten") |
+| noble-appointment-insane (02d937d3) | `track/noble-appointment-insane` / `/home/mikey/urist-worktrees/noble-appointment-insane` | Noble appointment targets insane dwarves too (same sanity mismatch as the craft toggle): scratch "appoint a manager" ok=0 after 21 advances, and the open Appoint screen blocked the whole planner loop |
+| farm-plantseeds-rea (1c4b9703) | `track/farm-plantseeds-rea` / `~/workspace/df-agent-harness-worktrees/farm-plantseeds-rea` (VM) | REA on the DF 0.47.05 binary: name the missing state the PlantSeeds job-completion step needs that the harness's constructBuilding + plant_id-write path does not set (route (b) from the farm root-cause hunt; food 9, the address for the food emergency) |
 
 ## Queued — every owed item, in priority order
 
@@ -213,7 +217,7 @@ the reason logged).
 
 | Item | Brief / status |
 |------|----------------|
-| Farm-root-cause-hunt (investigation) | **DONE** — merged as `c4dea55` (see Implemented). Verdict: the job completes, the plant is never created — game-side failure in the PlantSeeds job-completion step; no harness fix is available until route (a) UI crop-set struct diff (needs Mikey's keystroke-rule decision) or route (b) REA on PlantSeeds completion code names the missing state. Route (b) spawned as backfill farm-plantseeds-rea (agent TBD, brief `farm-plantseeds-rea-brief.md`) |
+| Farm-root-cause-hunt (investigation) | **DONE** — merged as `c4dea55` (see Implemented). Verdict: the job completes, the plant is never created — game-side failure in the PlantSeeds job-completion step; no harness fix is available until route (a) UI crop-set struct diff (needs Mikey's keystroke-rule decision) or route (b) REA on PlantSeeds completion code names the missing state. Route (b) RUNNING as backfill farm-plantseeds-rea (agent 1c4b9703, brief `farm-plantseeds-rea-brief.md`, VM worktree `~/workspace/df-agent-harness-worktrees/farm-plantseeds-rea`, branch `track/farm-plantseeds-rea`) |
 | Farm-wait reachability (from farm-plant-guard finding 4) | Unbriefed candidate. A 9-tile single-planter finish takes ~413s in burst mode, but the driver calls run_task with the 120s default — live farm tasks usually time out before ever reaching the guard, and the 240s stall window only bites when wait > 240s. The live loop may need a longer farm wait for the guard to matter in practice |
 | _check_task_farm honest failure (from farm-plant-guard finding 3) | Unbriefed candidate. `_check_task_farm` (postcondition.py) still passes on seeds-consumed — it can't see plants (states carry no plants section). If the eval layer should fail honestly too, that's a follow-up |
 | Diary-brew-completion-feed (investigation) | **DONE** — merged as `bc6351a` (see Implemented). The break was a day-attribution mismatch, not a missing feed: brew completions DO reach the feed under the right kind; the ledger spans into the next day while completions are day-exact |

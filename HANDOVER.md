@@ -14,7 +14,7 @@ commit and live-proof status, or record why it closed without a
 merge. The README stays user-facing (no changelog, no ticket
 numbers); this file is the internal record and may carry them.
 
-- Last updated: 2026-12-05 ~17:55 UTC. HEAD = origin/main = `9da456d` (snapshot-endpoint deployed, pid 1681967).
+- Last updated: 2026-12-05 ~18:00 UTC. HEAD = origin/main = `7406932` (logs-cleanup merged; wind-down in progress — see below).
 - Sources: git history (`git log --merges`, 177 merges, 718 commits),
   the coordinator log (14,467 lines), the per-track briefs in
   `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
@@ -101,6 +101,7 @@ numbers); this file is the internal record and may carry them.
   merge immediately, no per-deploy approval. Nothing sent/posted as
   him, no spending, no deletions without his explicit say-so. Never
   reboot his machine.
+- **WIND-DOWN (Mikey, 2026-12-05 ~09:56 PT):** the autonomous pipeline is winding down to a good stopping point; Mikey continues development locally for a few hours. No new tracks, no more deploys, no successor coordinator. The live S2 daemon stays on the snapshot-endpoint code (pid 1681967) and keeps playing. The no-stop mandate is paused by his explicit word, not abandoned — when he says resume, the next coordinator picks up from this file and the log.
 - **Standing mandates:** no-stop (never stop or wait for a decision);
   at least 3 parallel tracks at all times, backfill immediately on
   every finish; live-target turns serialize through the coordinator;
@@ -138,6 +139,7 @@ Dec 3–5 in detail.
 
 | Commit | What it does | Live-proof status |
 |--------|--------------|-------------------|
+| `7406932` (track `55fb608`, branch `track/logs-cleanup-diag`) | Logs cleanup — the brief's core job was already done: `e27107a` (2026-12-03, ancestor of main) untracked all 54 eval logs (`git rm --cached` + `logs/**/*.jsonl` / `logs/**/*.json` in `.gitignore`); `git ls-files logs/` is 0 before and after. The track re-verified the decision (no code or test loads any of the 54 by path; headline scores already recorded in `docs/LEADERBOARD.md` / `docs/EVALUATION.md`; files stay on disk as local artifacts and in git history) and ran the full sweep on origin/main (584 tracked files): `*.log` / `*.db` / `*.sav` / `*.dat` tracked 0 each; `data/` / `scratch/` 0; the only tracked `*.jsonl` are 2 deliberate test fixtures; `*.json` 24, all source; `third_party/downloads` untouched. The one genuine gap found and fixed: `diag/` in the main checkout is untracked AND unignored — ad-hoc diagnostics (Nov 30–Dec 2, VG36/VG40/VG41 watches), 952 MB including a 1.09 GB core dump (`vg36-core-2203077`); nothing writes to `diag/`; one broad `git add` would have swept the core dump into git. This merge is that one line (`diag/` in `.gitignore`). Push note: the remote branch `track/logs-cleanup` already existed at `2f60fe7` (the Dec 3 track's branch, same patch) — the new commit went to fresh branch `track/logs-cleanup-diag` instead; never force-pushed. Coordinator lesson (logged): verify a cleanup premise on current main before spawning, and check remote branch-name collisions at spawn. | Gate (coordinator, merged tree `b3cdcea`, identical to the tested test-merge): suite **6721 passed, 2 skipped, 13 deselected, 1498 subtests**; ruff clean; `git check-ignore -v` confirms `diag/vg36-core-2203077` and `diag/watch.log` ignored via `.gitignore:14`. No daemon code changed — no restart (standing exception); live daemon stays on the snapshot-endpoint code, pid 1681967. No live proof owed (gitignore-only). Findings queued: (1) `docs/LEADERBOARD.md` lines 20–31 and `docs/integrations/INTEGRATION-DOCS1.md:72` cite manifest paths (`logs/eval-day-S0-r1-...jsonl.manifest.json`, "logs/m1-*.jsonl files stay tracked") that no longer exist in a fresh clone — scores are recorded but the cited evidence lives only in git history / local logs; needs a docs pass noting manifests live in git history (e.g. `git show e27107a^:logs/...`) or re-attaching them somewhere deliberate |
 | `2e6eb7f` (track `0e99bc0`) | GET `/v1/snapshot` answers from the tick's cached snapshot (candidate (a), decided from measurement). Root cause: the handler did a fresh collect on every call — 30–40 s on a mature fort (items ~15 s, stocks ~10 s, units ~8 s, buildings ~8 s) — so a 30 s client timed out with no server error. The daemon now assembles the tick state a second time in the `live=False` wording on every tick (the "peek" in `_record_snapshot`, ~0.02 s — the collect is already paid) and stashes it; the route serves that cache labelled `fresh:false` with the snapshot's tick and `snapshot_age_s`. `?fresh=1` forces the old fresh-collect path (now labelled `fresh:true`). `assemble()` gains `record_baselines=False` for the peek (a peek that recorded baselines would render every section "unchanged" on the next tick's decider snapshot; one that diffed without recording would render the peek itself as one-liners). Rebase conflict in `assembler.py` (main added `diff_only`, track added `record_baselines`) — kept both, they compose (`record_baselines=False` skips diffing entirely; `diff_only=True` diffs without recording; defaults diff and record). **No in-repo caller changed** — verified each (m1_driver, MCP `_observe`, eval_run reload check, test mocks, fort_watch comments, progress cron checks `/v1/health` only): the cached response is indistinguishable from today's fresh response except the freshness fields, which every caller ignores. Docs updated (`docs/OBSERVE.md`, server docstring). Diff 7 files +309/−14 | Gate (coordinator, merged tree `3fbe776`, identical to the tested test-merge): suite **6721 passed, 2 skipped, 13 deselected, 1498 subtests**; ruff clean; catalog compact 43,212/43,300, headroom 88, omitted []. Scratch proof (track, mature S2 fort, all 2026-12-05): OLD code — 20 attempts at 30 s, **18 timed out** (4/5 loop paused, 14/15 in ticks 1–3); the 2 that made it took 23–24 s; 180 s followups all returned 200 in 32–84 s. FIXED code, loop running — **110 attempts, 110 ok, 0 failed, max latency 0.01 s**; cache tick advanced 373028 → 382365 across ticks; first cached read 200 in 0.001 s, `fresh:false`, age 19.5 s. FIXED code, forced quicksave window — **47 attempts, 47 ok, 0 failed, max 0.01 s**, while two real quicksaves held `rpc_lock` ~34 s and ~26 s. `?fresh=1`: 200 in 25.94 s, `fresh:true`. Re-verified after rebase (suite + ruff above) plus a scratch smoke test of the rebased code (daemon restarted, tick snapshot event id 93, zero `snapshot_error` rows, 3 cached reads at ~0.001 s). Deploying now (standing approval); **DEPLOYED ~17:49 UTC, daemon pid 1681967, healthy; live proof OBTAINED: GET `/v1/snapshot` 200 in 0.0018 s first try (`fresh:false`, tick 120408, age 22.1 s) once the tick cache populated — two earlier attempts right after resume timed out at 30 s because no tick had completed yet and the route fell through to the fresh-collect path by design.** Findings queued: (1) paused loop leaves the game running (candidate — tick 5's `_unpause_at_tick_end` unpaused the game and the paused loop never re-paused it; the scratch fort ran unpaused ~40 min, ~30+ game days); (2) POST `/v1/control/quicksave` has the same timeout shape on a different route (candidate — handler holds `rpc_lock` for the whole poll, so a 10 s client times out; callers need 180 s+ or an async acknowledgement); (3) scratch DF crashed once mid-proof (16:51–16:52, silent, no core dump, no OOM evidence — DF 0.47.05 does this; unrelated, the cache kept answering through the crash, stale-but-labelled, as designed). Finding 4 (live daemon pid file contains `530581655549`, not the daemon's PID 1655549 — likely stale/corrupt) **checked at this deploy and resolved: the string was a misread — two pid files catted together; on disk they hold `53058` (Nov 27) and `42509` (Dec 3), both stale, harmless** |
 | `3c11731` (track `092e1ce`, branch `track/glm-tier1-tier2-rebased-3`; original GLM branch `36587d2`, reconcile-1 `497046b`) | **GLM Tier 1 and 2 — MERGED, closing the finish-line item.** Tier 1: dig gates move off `designate_dig` onto the route (`routes_actions.py`, `_dig_gate`): surface/cavern boxes refused at the gate, smuggled values stripped, valid down-stair carves. Tier 2: `stop()` join (graceful stops), diary write bounded (120s production timeout, `_STORE_LOCK` serialises concurrent `_store_entry`), poller freshness (`_section_collected_at`, `freshness()` on `/v1/status`), `postcondition._JOB_SPECS` pinned against `actions.JOB_SPECS`. **Events.py attribution is NOT GLM's**: the single `events.py` conflict on current main was resolved in favour of the merged `d10f437` events-cancels fix (`checkout --ours`, verified byte-identical to main) — GLM's `_normalize_job_key` / `_cancel_job_phrase` / `_cancelled_job_names` / `_diff_jobs` rework is dropped, not hybridised; only GLM's freshness hunks survive in `events.py` (+47/−0). One forced deviation outside `events.py`: GLM's `test_cancel_names_reaction_job_by_display_name` asserted the prefix rule ("Brew Drink" matches BREW_DRINK_FROM_PLANT); the merged rule is equality and the game prints the full live name ("Brew drink from plant", verified live 2026-12-05), so the fixture was reworked to the full live name (`092e1ce`, +7/−3 in `tests/test_events.py`). Composition verified by read: `daemon.py` carries GLM changes + death-cause `f94c031` marker + `cancel_names` import (no local helper duplicates); `diary.py` carries the GLM diary bound + diary-wound per-dwarf validation; `cancel_names.py` present from `8397982`; `d569d81` shape-based verify and `6e8bc3a` compose (ancestors / test-only). Diff 18 files +1411/−54. | Gate (coordinator, merged tree `20f1a67`, identical to the tested test-merge): suite **6716 passed, 2 skipped, 13 deselected, 1498 subtests**; ruff clean; catalog compact 43,212/43,300, headroom 88, omitted []. Reconcile-2 scratch proof (Udibendok, :103 / RPC 5004 / HTTP 8768, loop-paused daemon pid 1630297): cancel attribution PASS — rebased `DiffDetector` on the barrel/bed race gave `CustomReaction {queued 2, completed 0, cancelled 1, vanished 1}` (bed cancelled by its own cancel, barrel vanished with no cancel naming it; old batch-wide rule would have cancelled both; GatherPlants ×3, CleanPatient, DiagnosePatient also stayed vanished despite cancels in the batch); scratch daemon + freshness PASS — `/v1/status` returned the freshness block with real ages (age_s 17.5, all seven sections, `stocks: fresh`). Proof evidence in the worktree at `scratch/rebase-reconcile-2/` (PROOF-SUMMARY.md, proof.json, cancel-proof.py). Earlier scratch proof on the original branch (`4973f46`) and reconcile-1 (`497046b`, suite 6677) stands: dig gate PROVED, stop() join PROVED (5 graceful stops, rc=0), tick RPC lock exercised (two full planner ticks, 91s/8 decisions, 177s/11 decisions, no deadlock), cancel attribution PROVED both sides live, diary bound PROVED (unit + live, 95.0s < 120s — landed as a GAP marker, same caveat class as the original proof; no narrative entry observed live). Deploying now (standing approval); **DEPLOYED ~17:30 UTC, daemon pid 1655549, fresh decisions 1877–1878 at 17:33:29 UTC on the new code**; live proof owed after deploy: dig gate refusing a live surface/cavern dig, stop() join on a live stop, diary bound on a slow live write, cancel attribution at the next real live cancel. GLM stays rejected as a live decider (latency); decider/diary-writer models and the live FreeInference key untouched. Findings: run 1's frozen tick (game paused through the claim wait with no re-pause observed) is unexplained at the fort level — run 2 with the re-unpause guard never saw a re-pause, possibly a one-off post-load pause-state flake of the known `set_paused` class; the 2.8 GB scratch DF dir stays untracked in the worktree under `scratch/rebase-reconcile-2/df/` (not pushed, not deleted) |
 | `2654068` (track `9c7295b`) | Daemon-startup-zombie-stale-pid (GLM proof finding 7): a daemon that fails to start leaves a zombie process plus a stale `daemon.pid`, and `dfh start` then refuses. Failure mode pinned (pre-fix repro, old code): two realistic crash sites, same mechanism — Mode A (no display → ValueError) and Mode B (DF down → TransportError): the crashed daemon child became a zombie `[python] <defunct>` (state `Z`), parented to the still-waiting `dfh start` (up to the 600 s health wait). `os.kill(pid, 0)` succeeds for zombies, so a second `dfh start` refused ("already running", rc 1), `dfh status` reported `running:true` with `health:null`, `dfh stop` SIGTERMed the zombie and was still waiting at 20 s (would burn its 180 s wait), and after the first start exited the pid file still held the dead pid. Port-bound mode, worse: `dfh start` false-reported "healthy" (rc 0) because the health check was answered by the *other* daemon on the port; the child then died at bind (`[Errno 98] Address already in use`) after the parent had exited, leaving a stale pid file nothing removed. Fix (startup/teardown only, `scripts/dfh.py`): `_pid_alive` — live = `kill(pid,0)` succeeds AND `/proc/<pid>/stat` state ≠ `Z`; `_pid_is_dfh_daemon` additionally requires the cmdline to name `dfh.py` + the `daemon` subcommand (pid-reuse guard); unreadable `/proc` degrades to kill-only (conservative). `_read_pid`: dead/zombie/wrong-process/unparseable pid is stale — file removed best-effort, `None` returned; `start`/`stop`/`status` never trust the file over the live process. `_wait_healthy(..., proc=None)`: child exit ends the wait at once (`poll()` reaps the zombie); `_cmd_start` then removes its own pid file and reports "daemon exited during startup (exit code N)". A still-alive child at timeout keeps the old 600 s message and its pid file. `_cmd_stop` on stale pid: "no daemon running (stale pid file removed)", exit 1, never success; wait loop uses `_pid_alive` so a zombie counts as stopped. `_port_has_live_daemon` preflight in `_cmd_start`: refuse before spawning when the port already answers `/v1/health` as a dfh daemon (health is unauthenticated by design; `daemon: dfh/phase4` shape check ignores non-daemon servers); also stops a duplicate start against the systemd-run live daemon, which has no pid file | Offline: full suite 6666 passed on the track tree; `tests/test_dfh.py` 38 passed (13 new tests in `TestStalePid`: dead/zombie/wrong-process/unparseable pid, fail-fast child exit, stale stop/status, zombie stop, both preflight cases). Existing `_cmd_start` tests now stub `_http_get` — the suite runs on Mikey's machine where :8766 answers health. Scratch (state dirs `~/.config/df-agent-harness-zombie-proof{,2}`, HTTP 8771, RPC 5002, :102, scratch DF copy of m2-embark, region5-00243-12-18 loaded, loop paused, diary off): failed start (DF down) rc 1 in **2 s** (was up to 600 s), "exit code 1", no pid file, 0 zombies; status `running:false` rc 1; stop "no daemon running" rc 1; second start proceeds with no manual cleanup. Success leg on the same state dir: rc 0 in **17 s**, healthy, pid 1611846 live, status health `ok:true`, `loop_paused:true`; second start correctly refuses ("already running", rc 1). Port-bound leg: refused in **0 s**, rc 1, clear message, nothing spawned, first daemon undisturbed; after stopping the first daemon the retry start succeeded (rc 0, 17 s, healthy, pid 1616109). The pre-fix stale pid file was self-cleaned by `dfh status` via `_read_pid`. Scripts+tests only — no daemon restart (standing exception); live daemon still on the tree-trunk code, pid 1626118. No live proof owed after merge (startup-only path, per brief). Findings: `dfh status`'s `health` field still reflects whatever answers on the configured port, even from another state dir's daemon (SD2 status showed `health.ok:true` from the SD1 daemon while correctly reporting `running:false`) — pre-existing display quirk of shared ports, out of scope. Scratch leftovers on Mikey's machine (not deleted — deletions need his say-so): DF tree `/home/mikey/scratch-daemon-startup-zombie/df` (2.7 GB) plus logs/load scripts, and the two `~/.config/df-agent-harness-zombie-proof*` state dirs |
@@ -229,16 +231,14 @@ weave link broken — see Queued).
 
 Verified via the coordinator's child list. One worktree per track;
 coordinator merges; scratch verification only, never the live fort.
-The stale DONE rows that used to sit here were cleared at this
-refresh — finished tracks live in Implemented, not here.
+The stale DONE rows that used to sit here were cleared at this refresh — finished tracks live in Implemented, not here.
 
 | Track (agent) | Branch / worktree | What it builds |
 |---|---|---|
-| logs-cleanup (3e9bec41) | `track/logs-cleanup` / `/home/mikey/urist-worktrees/logs-cleanup` | Logs cleanup (Gemini suggestion, Mikey-approved 2026-12-03): 54 eval log files tracked under logs/ despite .gitignore — untrack them (keep as local artifacts or move baselines somewhere deliberate), verify nothing else runtime-generated is tracked (`git ls-files`) — backfill, spawned on the snapshot-endpoint finish |
-| snapshot-affordance-layer (087a82ed) | `track/snapshot-affordance-layer` / `/home/mikey/urist-worktrees/snapshot-affordance-layer` | Snapshot affordance layer (Mikey, 2026-12-05 ~09:04 PT, HIGH PRIORITY, model-effectiveness mandate): a per-tick affordance layer in the snapshot — for each action family, precomputed from live state, AVAILABLE with prerequisites met or BLOCKED with the specific blocker and the step that would unblock it, like a game UI greying out a button and saying why. One mechanism, not a new hint per action; reuse the existing ground-truth sources (brewable-stock-truth, site verification, workshop presence, ghost-mason prereq, clothing reachability); keep it inside the catalog budget (compact 43,212/43,300, headroom 88) |
-| daemon-cumulative-row-reconciliation (bc4dd3ce) | `track/daemon-cumulative-row-reconciliation` / `/home/mikey/urist-worktrees/daemon-cumulative-row-reconciliation` | Daemon cumulative row reconciliation (events-cancels finding 1): the scratch daemon ends at `CustomReaction (queued 3, completed 2, cancelled 1, vanished 0)` vs the direct detector's cancelled 1 / vanished 1 on the same transition — the barrel's outcome is absent from the daemon's feed. Suspect: id-based `_event_counted_ids` memory — the watcher log holds a `JOB_COMPLETED` for the reused id 13529 (`PlantSeeds`, an earlier job), which can swallow the later barrel's vanishing. Confirm or refute the suspect; fix the corroboration memory so a reused job id cannot swallow a later job's outcome |
-| typed-ids-macros (2aaaf449) | `track/typed-ids-macros` / `/home/mikey/urist-worktrees/typed-ids-macros` | Typed IDs + semantic macros (Gemini suggestion, Mikey-approved 2026-12-03): expose ids as prefixed strings (`job_4717`, `bldg_19`, `item_8821`), validate the prefix before executing with a self-correcting error; one atomic macro `lock_door(building_id)` with the real DF mechanics verified live, not assumed |
-| brews-held-double-count (ebdca946) | `track/brews-held-double-count` / `/home/mikey/urist-worktrees/brews-held-double-count` | `brews_held` transiently double-counts claimed-but-not-started brews (queued=7, in-flight=1, held=8 with 7 real brews; persists ~1200 ticks, the walk to the still; guard can transiently over-refuse during the walk phase — safe direction, deliberately not fixed by the guard track) |
+| snapshot-affordance-layer (087a82ed) | `track/snapshot-affordance-layer` / `/home/mikey/urist-worktrees/snapshot-affordance-layer` | Snapshot affordance layer (Mikey, 2026-12-05 ~09:04 PT, HIGH PRIORITY, model-effectiveness mandate): a per-tick affordance layer in the snapshot — for each action family, precomputed from live state, AVAILABLE with prerequisites met or BLOCKED with the specific blocker and the step that would unblock it, like a game UI greying out a button and saying why. One mechanism, not a new hint per action; reuse the existing ground-truth sources (brewable-stock-truth, site verification, workshop presence, ghost-mason prereq, clothing reachability); keep it inside the catalog budget (compact 43,212/43,300, headroom 88) — **WIND-DOWN: stop message sent 2026-12-05 ~18:00 UTC; awaiting the track's stopping-point report** |
+| daemon-cumulative-row-reconciliation (bc4dd3ce) | `track/daemon-cumulative-row-reconciliation` / `/home/mikey/urist-worktrees/daemon-cumulative-row-reconciliation` | Daemon cumulative row reconciliation (events-cancels finding 1): the scratch daemon ends at `CustomReaction (queued 3, completed 2, cancelled 1, vanished 0)` vs the direct detector's cancelled 1 / vanished 1 on the same transition — the barrel's outcome is absent from the daemon's feed. Suspect: id-based `_event_counted_ids` memory — the watcher log holds a `JOB_COMPLETED` for the reused id 13529 (`PlantSeeds`, an earlier job), which can swallow the later barrel's vanishing. Confirm or refute the suspect; fix the corroboration memory so a reused job id cannot swallow a later job's outcome — **WIND-DOWN: stop message sent 2026-12-05 ~18:00 UTC; awaiting the track's stopping-point report** |
+| typed-ids-macros (2aaaf449) | `track/typed-ids-macros` / `/home/mikey/urist-worktrees/typed-ids-macros` | Typed IDs + semantic macros (Gemini suggestion, Mikey-approved 2026-12-03): expose ids as prefixed strings (`job_4717`, `bldg_19`, `item_8821`), validate the prefix before executing with a self-correcting error; one atomic macro `lock_door(building_id)` with the real DF mechanics verified live, not assumed — **WIND-DOWN: stop message sent 2026-12-05 ~18:00 UTC; awaiting the track's stopping-point report** |
+| brews-held-double-count (ebdca946) | `track/brews-held-double-count` / `/home/mikey/urist-worktrees/brews-held-double-count` | `brews_held` transiently double-counts claimed-but-not-started brews (queued=7, in-flight=1, held=8 with 7 real brews; persists ~1200 ticks, the walk to the still; guard can transiently over-refuse during the walk phase — safe direction, deliberately not fixed by the guard track) — **PENDING HANDOFF: done per the runtime list, no handoff text has arrived; do NOT gate until it does** |
 
 ## Queued — every owed item, in priority order
 
@@ -680,6 +680,94 @@ stack is disabled and VM replacements no longer affect the live
 fort. **Never reboot his machine.** His machine is his — code on
 the VM, push to GitHub, run the game on his machine.
 
+### Working directly ON this machine (local agent)
+
+Everything above in this section is written from the VM
+coordinator's point of view (SSH proxy route, HAL-activity.log,
+"code on the VM"). A fresh AI working directly on Mikey's
+machine does NOT use any of that. All paths below were verified
+live on the machine 2026-12-05 ~18:00 UTC; do not copy them from
+memory.
+
+- **Work directly in `/home/mikey/urist`.** That is the live
+  repo (origin `nordicnode/urist`) — no SSH proxy, no
+  HAL-activity.log, no VM coordination. The VM copy
+  (`~/workspace/df-agent-harness` on the VM) is just a copy, not
+  the live repo: never treat it as authoritative, never merge
+  from it without checking it matches origin/main first.
+  **Pull before working:** at verification the local checkout
+  was at `9da456d` while origin/main was `7406932` (a HANDOVER
+  commit behind) — always `git fetch` and compare HEAD with
+  origin/main before starting.
+- **DF itself:** `/home/mikey/urist/third_party/df_47_05`.
+  Launch with `./dfhack`, NEVER `./df` (`./df` runs vanilla DF
+  with no DFHack loaded). Xvfb **:99** (unit
+  `urist-xvfb-main.service`, pid 15920, running since Dec 4).
+  DFHack RPC **5000** — verified live:
+  `PROBE-OK df=v0.47.05 linux64 dfhack=0.47.05-r8`.
+  The live game is pid 25808, cwd the DF dir, up 1 day 1 h at
+  verification.
+- **Start/stop the stack with the user units.** Unit files live
+  in `/home/mikey/.config/systemd/user/`:
+  `urist-stack.target` (active since Dec 4 08:36 PST),
+  `urist-xvfb-main.service` (:99),
+  `urist-df-main.service` (pins
+  `gen2-region7-00332-01-15 --exact --force`),
+  `urist-daemon.service` (port 8766, RPC 5000, S2 state dir).
+  Use `systemctl --user stop/start/restart <unit>` — or the
+  target for the whole stack. Never re-install units from the
+  repo blindly: `recover.sh` once installed the old region2
+  config. `fort-watch` stays OUT of the stack. Scratch
+  displays have their own units (`urist-xvfb-scratch.service`,
+  :98).
+- **Reach the live daemon from the machine itself:**
+  `http://100.73.234.47:8766` with the Bearer token from
+  `/home/mikey/.config/df-agent-harness-scratch-s2/token`
+  (0600 — never print the value). The daemon binds the
+  Tailscale IP only: **`127.0.0.1:8766` does NOT answer**
+  (verified). `/v1/health` needs no auth;
+  `/v1/snapshot` needs the token and answers from the tick
+  cache in ~1 ms (verified 200 in 0.001 s).
+- **Check the live fort directly** in
+  `/home/mikey/.config/df-agent-harness-scratch-s2/`:
+  `journal.db` (decisions, daemon events),
+  `diary.md` (the diary, incl. GAP markers),
+  `events.jsonl` (event bus), `world.db` (trends, deaths,
+  snapshots), `config.json`, `token`. All verified present
+  (diary.md 888,914 bytes, journal.db 3.76 MB, world.db 329 MB
+  at verification). Never query the live sqlite files in place
+  for analysis — copy first (`sqlite3 .backup` or `cp`).
+  `trends` is `(metric, tick, value)` in **world.db**;
+  `daemon_events` has a `detail` column, not `message`;
+  `decisions.at` is an epoch — use it, not id order, to tell
+  what landed after a restart.
+- **Run the offline suite from the local repo:**
+  `/home/mikey/urist/.venv/bin/python` (Python 3.14.10,
+  pytest 9.2.0, verified) with the exact AGENTS.md invocation
+  (never `-k "not live"`):
+  `.venv/bin/python -m pytest tests/ -q --ignore-glob='tests/*_live.py' -k "not TestBriefingsLive and not TestCatalogLive and not TestDiagnoseLive and not TestSitesLive and not TestTasksLive and not TestWikiLive"`.
+  Worktrees have no `.venv` — run the suite with the main
+  checkout's venv from the worktree dir.
+- **Scratch-fort pattern:** one worktree per track under
+  `/home/mikey/urist-worktrees/<track>`, own display, own RPC
+  port, own state dir, scratch daemon started loop-paused.
+  Displays :90–:102 were mostly in use at verification — check
+  before starting anything, and never start a scratch DF while
+  5 are already up. Kill a scratch DF by PID only,
+  cwd-confirmed (`/proc/<pid>/cwd`), SIGKILL — DF ignores
+  SIGTERM, and killing the `./dfhack` wrapper PID does NOT kill
+  the game. Never bare-`pkill` by name (it kills every DF at
+  once). Remove the stale X socket + lock after a SIGKILL
+  (`/tmp/.X11-unix/X<N>`, `/tmp/.X<N>-lock`) or the next start
+  on that display fails.
+- **Where a local agent logs its work:** the VM-side
+  coordinator log does NOT exist on this machine (verified
+  absent). **HANDOVER.md + `git log` are the source of truth**
+  for a local agent. Log every merge, deploy, and decision in
+  HANDOVER.md at the gate, per the maintenance rule at the top
+  of this file; keep the coordinator log's role (running record)
+  in HANDOVER.md itself until a local log location is agreed.
+
 - **Host:** Tailscale `100.73.234.47` (`cachyos-x8664`).
   SSH only via `~/workspace/tools/ssh-via-proxy.sh` with `mikey@`
   as the host (first arg) — direct Tailscale SSH from the VM is
@@ -741,11 +829,12 @@ the VM, push to GitHub, run the game on his machine.
   in `/etc/systemd/system` and recovery after a VM replacement
   via `recover.sh` + `install-supervisor.sh`. That is the VM
   stack, which is disabled. On his machine the units are USER
-  units (see above); `recover.sh` re-installed
-  `urist-stack.target` with the OLD region2 config, so the S2
-  loop is manual under the user units and a stack target must
-  never be blindly re-installed. VM replacements no longer
-  affect the live fort.
+  units in `/home/mikey/.config/systemd/user/` (see above);
+  `urist-stack.target` is active since Dec 4 08:36 PST with the
+  correct S2 units (verified Dec 5) — the loop is NOT manual
+  any more. `recover.sh` re-installed the target with the OLD
+  region2 config once, so a stack target must never be blindly
+  re-installed. VM replacements no longer affect the live fort.
 - **M1 model:** AGENTS.md says DeepSeek V4.1 Flash via Free Pi.
   Stale. The live decider is `deepseek-v4-flash` via
   FreeInference; Free Pi is a fallback. GLM 5.3 Flash was tried

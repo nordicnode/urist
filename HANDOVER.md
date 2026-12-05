@@ -23,7 +23,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-05 ~10:06 UTC)
+## Current state (2026-12-05 ~10:13 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -36,13 +36,14 @@ numbers); this file is the internal record and may carry them.
   median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
   writer. Thinking ON on decision calls; max_tokens cap 8192,
   budget 90/75/15.
-- **Live numbers** (tick 269486, ~10:00 UTC): drink **324**
-  (was 257), food **238** (was 178 — still surging), wood 270, stone 0,
-  brewable plants 44 stacks (117 plants), 5 brews already queued or in
-  progress — 0 more possible, 956 ungathered shrubs in the gather box,
-  empty barrels 5, food stacks 104. Latest decision 1655, llm ok=1
-  (brew one more drink from an available barrel and plant). daemon_error
-  46 total, all pre-move, none since the move to his machine.
+- **Live numbers** (tick 273110, ~10:13 UTC): drink **331**
+  (was 324), food **290** (was 238 — still rising, 7.8/day), wood 269,
+  stone 0, brewable plants 56 stacks (150 plants), 4 brews already
+  queued or in progress — 0 more possible, 942 ungathered shrubs in the
+  gather box, empty barrels 4, food stacks 127. Latest decision 1673,
+  llm ok=0 (brew queue failed: 5 barrels needed, 4 have — fix routes
+  to make_barrel). daemon_error 46 total, all pre-move, none since the
+  move to his machine.
   diary_error 281 (validation rejections of AI diary entries;
   validator doing its job, diary still writes).
 - **Catalog:** full 43,200 / live 37,500 pins. Headroom was 141
@@ -89,7 +90,7 @@ Dec 3–5 in detail.
 
 | Commit | What it does | Live-proof status |
 |--------|--------------|-------------------|
-| `758ebf1` (track `cb8012e`) | Audit #13: Stocks head prints one entry — "food N total (edible raw M)" — instead of a bare "food N" beside a separate "edible raw M"; old collect without the key reads "food N total". Token pin re-measured 1098 → 1100 (+2, deliberate wording) | Scratch-proved on a real fort, same tick 390621 before/after via /v1/snapshot: BASE "food 281 … edible raw 266" as two entries; NEW "food 281 total (edible raw 266)" as one. Deployed; live proof owed: next live snapshot Stocks line carrying the gloss |
+| `758ebf1` (track `cb8012e`) | Audit #13: Stocks head prints one entry — "food N total (edible raw M)" — instead of a bare "food N" beside a separate "edible raw M"; old collect without the key reads "food N total". Token pin re-measured 1098 → 1100 (+2, deliberate wording) | Scratch-proved on a real fort, same tick 390621 before/after via /v1/snapshot: BASE "food 281 … edible raw 266" as two entries; NEW "food 281 total (edible raw 266)" as one. **Live-proved on S2** — live snapshot Stocks line reads "food 290 total (edible raw 93)" at tick 273110, ~10:12 UTC |
 | `9d96e97` (track `3f0f8f1`) | Audit #11: ghost attention item names the slab prerequisite chain when no mason's workshop exists — no workshop + stone 0 → "dig stone first, then build a mason's workshop"; no workshop + stone in stock → "build one first (stone in stock)"; ghost briefing carries the 1-stone caveat; unknown workshop/stone falls back to the old text, never a guessed stock | Scratch-proved on a real S1 collected state (11 ghost items, stone 0, no workshop: before, all "engrave and place at the mason's workshop"; after, all name the dig-first chain; zero mason-workshop build retries). Deployed; live proof owed: next live ghost item on S2 naming the dig-first chain (and the model actually digging) |
 | `c86b6b5` | Brewable-stock-truth: stacks-led Stocks head, live field count, gather-first brew tail, in-flight brews held | Deployed ~06:25 UTC; fresh decisions 1528/1529 ok=1 on new code — 1528 cites "only 2 more brews are possible" (the new fort-wide language landing). Full S2 proof (model gathering before brewing on the corrected picture) still owed opportunistically |
 | `ab9ecb5` | Block-rung-visibility: SURVIVAL block mirrors the eat-suspend rung's full trigger | **Live-proved on S2** — decisions 1520/1521 (tick 160248), model suspended two stuck dwarves' jobs the same tick the block named them |

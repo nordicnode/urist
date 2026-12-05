@@ -353,8 +353,8 @@ _TYPE_WORKSHOP: dict[str, str] = {
 }
 
 #: Job -> its material needs, as (stock key, per job, label).
-#: Derived from materials.JOB_MATERIALS (brew: 1 brewable plant +
-#: 1 brewable plant stack + 1 empty barrel; make_*: 1 wood; cook:
+#: Derived from materials.JOB_MATERIALS (brew: 1 brewable plant stack +
+#: 1 brewable plant + 1 empty barrel; make_*: 1 wood; cook:
 #: 1 raw food stack — live 2026-12-04, one stack per meal); the
 #: drift
 #: test in tests/test_suspended_job.py asserts this table agrees
@@ -365,13 +365,13 @@ _TYPE_WORKSHOP: dict[str, str] = {
 _JOB_MATERIALS: dict[tuple[str, Optional[str]],
                      list[tuple[str, int, str]]] = {
     ("CustomReaction", "BREW_DRINK_FROM_PLANT"): [
-        ("brewable_plants", 1, "1 brewable plant"),
         ("brewable_stacks", 1, "1 brewable plant stack"),
+        ("brewable_plants", 1, "1 brewable plant"),
         ("empty_barrels", 1, "1 empty barrel"),
     ],
     ("CustomReaction", "BREW_DRINK_FROM_PLANT_GROWTH"): [
-        ("brewable_plants", 1, "1 brewable plant"),
         ("brewable_stacks", 1, "1 brewable plant stack"),
+        ("brewable_plants", 1, "1 brewable plant"),
         ("empty_barrels", 1, "1 empty barrel"),
     ],
     ("CustomReaction", "MAKE WOODEN BED"): [("wood_units", 1, "1 wood")],

@@ -814,6 +814,149 @@ class TestSuggest(unittest.TestCase):
         st["stocks"]["drink_units"] = 120
         self.assertIsNone(suggest(st, []))
 
+    def test_dying_dwarf_food_no_cookable_suggests_gather(self):
+        # Live S2 336-03-07: a starving dwarf, eat-now 2, kitchen
+        # present — but the only raw food is process-only plants
+        # (red spinach, root hide) the cook refuses, and the cook
+        # cancels daily with "Needs unrotten cookable solid
+        # item". Suggesting cook points at a job the fort cannot
+        # run; the suggestion must name gather instead.
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Edem is starving "
+                          "(hunger 60000) — he will eat if food "
+                          "is in stock.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 2}],
+            "list": [{"id": 1, "type": "Workshop",
+                      "subtype": "Still"},
+                     {"id": 2, "type": "Workshop",
+                      "subtype": "Kitchen"}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 120
+        st["stocks"]["food_units"] = 7
+        st["stocks"]["edible_raw_units"] = 0
+        st["stocks"]["edible_raw_stacks"] = 0
+        st["stocks"]["raw_food_stacks"] = 2
+        st["items"] = {"by_type": []}
+        out = suggest(st, items)
+        self.assertIn("designate_gather", out)
+        self.assertTrue(
+            out.startswith("Suggested action: gather food first"),
+            out)
+
+    def test_dying_dwarf_food_no_cookable_suggests_gather_live(self):
+        # Same case, live loop: the gather route names the
+        # catalog action, never queue_job cook.
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Edem is starving "
+                          "(hunger 60000) — he will eat if food "
+                          "is in stock.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 2}],
+            "list": [{"id": 1, "type": "Workshop",
+                      "subtype": "Still"},
+                     {"id": 2, "type": "Workshop",
+                      "subtype": "Kitchen"}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 120
+        st["stocks"]["food_units"] = 7
+        st["stocks"]["edible_raw_units"] = 0
+        st["stocks"]["edible_raw_stacks"] = 0
+        st["stocks"]["raw_food_stacks"] = 2
+        st["items"] = {"by_type": []}
+        out = suggest(st, items, live=True)
+        self.assertIn("designate_gather", out)
+        self.assertTrue(
+            out.startswith("Suggested action: gather food first"),
+            out)
+
+    def test_dying_dwarf_food_cookable_suggests_cook(self):
+        # Control: edible raw on hand, the cook suggestion stands.
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Edem is starving "
+                          "(hunger 60000) — he will eat if food "
+                          "is in stock.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 2}],
+            "list": [{"id": 1, "type": "Workshop",
+                      "subtype": "Still"},
+                     {"id": 2, "type": "Workshop",
+                      "subtype": "Kitchen"}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 120
+        st["stocks"]["food_units"] = 25
+        st["stocks"]["edible_raw_units"] = 5
+        st["stocks"]["edible_raw_stacks"] = 2
+        st["items"] = {"by_type": []}
+        out = suggest(st, items)
+        self.assertIn("run the cook task", out)
+        self.assertNotIn("designate_gather", out)
+
+    def test_dying_dwarf_drink_insane_with_ghost_suggests_slab(self):
+        # Live S2: a dwarf dying insane of thirst with drink in
+        # stock, a named ghost haunting, stone on hand — the
+        # suggestion must surface the slab route (the lever the
+        # snapshot already briefs), not the proactive brew.
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Stukos is dying of thirst "
+                          "(thirst 70301) — insane: he will not "
+                          "drink reliably even with drink in "
+                          "stock, so brewing will not save him.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 25, "type": "Workshop",
+                      "subtype": "Still"}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 33
+        st["stocks"]["stone_units"] = 500
+        st["units"] = dict(st["units"])
+        st["units"]["ghosts"] = [
+            {"id": 900, "name": "Goden Zonurvad",
+             "profession": "Herbalist", "race": "DWARF",
+             "pos": [75, 105, 66], "kind": "ghost", "role": None}]
+        sites = {"workshop_sites": [(96, 105, 175)]}
+        out = suggest(st, items, sites=sites, live=True)
+        self.assertIn("memorial", out)
+        self.assertIn("Goden Zonurvad", out)
+        self.assertNotIn("queue_job brew", out)
+        self.assertNotIn("run the brew task", out)
+
+    def test_dying_dwarf_drink_insane_no_stone_no_slab(self):
+        # Same case with no stone (live S2: stone 0): the slab
+        # route is blocked, so no slab is suggested and the
+        # fall-through applies as before.
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Stukos is dying of thirst "
+                          "(thirst 70301) — insane: he will not "
+                          "drink reliably even with drink in "
+                          "stock, so brewing will not save him.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 25, "type": "Workshop",
+                      "subtype": "Still"}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 33
+        st["stocks"]["stone_units"] = 0
+        st["units"] = dict(st["units"])
+        st["units"]["ghosts"] = [
+            {"id": 900, "name": "Goden Zonurvad",
+             "profession": "Herbalist", "race": "DWARF",
+             "pos": [75, 105, 66], "kind": "ghost", "role": None}]
+        sites = {"workshop_sites": [(96, 105, 175)]}
+        out = suggest(st, items, sites=sites, live=True)
+        self.assertNotIn("memorial", out or "")
+        self.assertNotIn("slab", (out or "").lower())
+
     def test_proactive_still_suggestion_without_drink_item(self):
         # M1 run #7 tick 1: drink 32 is above the attention warn
         # threshold (20), so no drink item fired and the model got
@@ -1103,9 +1246,15 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
         # Only the flagged PLANT entry counts; brewed drink does
         # not (the old rule had this exactly backwards: it counted
         # the 12 drink and ignored the 5 plants — 2026-11-27 C3).
-        # The stacks print with the units: 5 units in 2 stacks
-        # brew 2 drinks, not 5.
-        self.assertIn("brewable plants 5 (2 stacks)",
+        # The stacks LEAD: 5 units in 2 stacks brew 2 drinks,
+        # not 5 — the old units-first form ("brewable plants 5
+        # (2 stacks)") made the model read 5 plants as 5 brews.
+        self.assertIn("brewable plants 2 stacks "
+                      "(5 plants; 1 stack = 1 brew)",
+                      text.split("\n")[0])
+        # No barrels key in this fixture, no brews queued: both
+        # stacks are still brewable, fort-wide.
+        self.assertIn("2 more brews possible (fort-wide)",
                       text.split("\n")[0])
 
     def test_stocks_head_line_old_collect_without_stacks(self):
@@ -1120,6 +1269,102 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
         head = text.split("\n")[0]
         self.assertIn("brewable plants 5", head)
         self.assertNotIn("brewable plants 5 (", head)
+
+    def test_stocks_head_line_names_queued_brews_and_remaining(self):
+        # Scratch decision 15 (tick 14966): 11 plants in 9 stacks
+        # with 6 brews already queued — the model asked for 6 more
+        # at the second still. The head must say how many brews
+        # are already holding stock and how many are still
+        # possible, fort-wide, so that ask reads as wrong.
+        st = _state()
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["brewable_stacks"] = 9
+        st["stocks"]["empty_barrels"] = 12
+        st["stocks"]["by_material"] = [
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 11}]
+        st["jobs"] = {"list": [
+            {"job_type": 211, "reaction": "BREW_DRINK_FROM_PLANT",
+             "id": 100 + i} for i in range(6)]}
+        text, _short = _stocks(st, None, 0)
+        head = text.split("\n")[0]
+        self.assertIn("brewable plants 9 stacks "
+                      "(11 plants; 1 stack = 1 brew)", head)
+        self.assertIn("6 brews already queued or in progress — "
+                      "3 more brews possible (fort-wide)", head)
+
+    def test_stocks_head_line_counts_brews_in_progress(self):
+        # 2026-12-05 live: the model queued 6 more brews against 6
+        # stacks while 6 brews were already in flight. A claimed
+        # brew leaves the world job list (DF moves it onto the
+        # unit), so the queued count alone missed it — the head
+        # must count citizens currently brewing too.
+        st = _state()
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["brewable_stacks"] = 9
+        st["stocks"]["empty_barrels"] = 12
+        st["stocks"]["by_material"] = [
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 11}]
+        st["jobs"] = {"list": [
+            {"job_type": 211, "reaction": "BREW_DRINK_FROM_PLANT",
+             "id": 100}]}
+        st["units"] = {"citizens": [
+            {"id": 1, "name": "Udil Testdwarf", "idle": False,
+             "job": {"type": "CustomReaction", "id": 101,
+                     "pos": [0, 0, 0], "job_type": 211,
+                     "reaction": "BREW_DRINK_FROM_PLANT"}},
+            {"id": 2, "name": "Deduk Stakudunib", "idle": True,
+             "job": None}]}
+        text, _short = _stocks(st, None, 0)
+        head = text.split("\n")[0]
+        self.assertIn("2 brews already queued or in progress — "
+                      "7 more brews possible (fort-wide)", head)
+
+    def test_stocks_head_line_names_ungathered_field_count(self):
+        # The ~1,029 brewable shrubs in the field lived only in
+        # the daemon's gather_box_diag rows — the model never saw
+        # them. The head prints the live probe count beside the
+        # in-stock stacks, with the gather box to act on.
+        st = _state()
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["brewable_stacks"] = 9
+        st["stocks"]["by_material"] = [
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 11}]
+        text, _short = _stocks(
+            st, None, 0, gather_brewable_unmarked=1029,
+            gather_box=[134, 42, 50, 144, 52, 50])
+        head = text.split("\n")[0]
+        self.assertIn("brewable ungathered in the field: "
+                      "1029 shrubs (gather box "
+                      "[134, 42, 50, 144, 52, 50])", head)
+
+    def test_stocks_head_line_ungathered_zero_and_unknown(self):
+        # 0 is a real probe read (nothing left to gather); None
+        # (no probe yet) omits the clause, never a guessed count.
+        st = _state()
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["brewable_stacks"] = 9
+        st["stocks"]["by_material"] = [
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 11}]
+        text, _short = _stocks(
+            st, None, 0, gather_brewable_unmarked=0,
+            gather_box=[134, 42, 50, 144, 52, 50])
+        self.assertIn("brewable ungathered in the field: 0 shrubs "
+                      "— nothing left to gather",
+                      text.split("\n")[0])
+        text, _short = _stocks(st, None, 0)
+        self.assertNotIn("ungathered", text.split("\n")[0])
+        # A malformed count (a bool, a string) is unknown too.
+        text, _short = _stocks(
+            st, None, 0, gather_brewable_unmarked=True)
+        self.assertNotIn("ungathered", text.split("\n")[0])
 
     def test_stocks_head_line_has_empty_barrels_and_food_stacks(self):
         # Reinforced 2026-11-27: the barrel count is the brew
@@ -4224,7 +4469,11 @@ class TestOpportunities(unittest.TestCase):
         # The numbers the line cites are printed by the same
         # snapshot's own sections: Stocks (plants + stacks +
         # barrels), Buildings (the Still), Jobs (no brew queued).
-        self.assertIn("brewable plants 57 (3 stacks)",
+        self.assertIn("brewable plants 3 stacks "
+                      "(57 plants; 1 stack = 1 brew)",
+                      snap["sections"]["stocks"])
+        # 3 stacks, 2 empty barrels, none queued: 2 more brews.
+        self.assertIn("2 more brews possible (fort-wide)",
                       snap["sections"]["stocks"])
         self.assertIn("empty barrels 2",
                       snap["sections"]["stocks"])

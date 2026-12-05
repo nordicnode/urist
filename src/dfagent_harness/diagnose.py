@@ -33,6 +33,16 @@ def _n(state: dict[str, Any], key: str) -> Optional[int]:
     return val if isinstance(val, int) else None
 
 
+def _field_brewable(state: dict[str, Any]) -> Optional[int]:
+    """Unmarked brewable shrubs in the field, as the daemon's live
+    shrub probe counted them (state["gather_brewable_unmarked"],
+    stamped by _planner_tick after _derive_gather_box). None when
+    no probe has run — unknown, never zero."""
+    val = state.get("gather_brewable_unmarked")
+    return val if isinstance(val, int) and not isinstance(val, bool) \
+        else None
+
+
 def diagnose_failure(action: str, reason: str,
                      error_kind: Optional[str],
                      state: dict[str, Any]) -> Optional[str]:
@@ -45,6 +55,42 @@ def diagnose_failure(action: str, reason: str,
     wood_txt = f"Wood: {wood}." if wood is not None else ""
     drink = _n(state, "drink_units")
     food = _n(state, "food_units")
+
+    # queue_job brew/cook failures arrive as action "queue_job"
+    # with a material-shortage reason — the build/make/queue
+    # branch below would answer "chop a tree (action chop) for
+    # wood, or dig for stone" to a plants shortage (scratch
+    # decision 15, tick 14966: "cannot queue brew x6 ... material
+    # shortage — need 12 in total (1 brewable plant each), have
+    # 11 ... have 9 [stacks]" got the wood/stone tail). The
+    # reason names the material, so route on it before the
+    # generic branch ever sees it. A barrel shortage on a brew
+    # is the make_barrel fix, not a gather; a cook shortage is
+    # gather/butcher for ingredients. A genuine wood/material
+    # shortage (no brewable/cook/barrel signal) still falls
+    # through to the wood/stone tail below.
+    if action_l in ("queue_job", "brew") and "brewable" in reason_l:
+        field = _field_brewable(state)
+        stacks = _n(state, "brewable_stacks")
+        stock_txt = (f" You have {stacks} brewable plant stacks "
+                     f"in stock." if stacks is not None else "")
+        field_txt = (f" — {field} brewable shrubs are still "
+                     f"ungathered in the field"
+                     if field is not None else "")
+        return ("Fix: gather plants first (action designate_gather "
+                "on a shrub-rich box — needs a dwarf with the "
+                f"HERBALIST labor){field_txt}. Brewing needs 1 "
+                f"brewable plant stack per batch.{stock_txt}")
+    if (action_l in ("queue_job", "brew")
+            and "brew" in reason_l and "barrel" in reason_l):
+        return ("Fix: queue make_barrel at the carpenter "
+                "(action queue_job, job make_barrel). "
+                f"Needs 1 wood. {wood_txt}")
+    if (action_l == "queue_job" and "cook" in reason_l
+            and ("material" in reason_l
+                 or "ingredient" in reason_l)):
+        return ("Fix: gather plants or butcher an animal for "
+                f"ingredients. Food: {food}.")
 
     # Brewing (the fort's most common failure: the drink chain).
     if "brew" in action_l:

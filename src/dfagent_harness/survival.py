@@ -89,6 +89,7 @@ __all__ = [
     "wounded_citizens",
     "hospital_next_step",
     "dying_citizens",
+    "stuck_hungry_citizens",
     "rule_survival_family",
     "family_addressed",
     "model_survival_families",
@@ -1759,6 +1760,106 @@ def dying_citizens(citizens: Any) -> list[dict[str, Any]]:
     return out
 
 
+def stuck_hungry_citizens(citizens: Any, jobs: Any,
+                          eat_now: Any) -> list[dict[str, Any]]:
+    """Citizens the eat-suspend rung would act on (the rung's
+    full trigger, not just its hunger line): sane, hunger at or
+    above HUNGER_EAT_SUSPEND, mid-suspendable long job
+    (EAT_SUSPENDABLE_JOBS), with food in stock to eat — the
+    suspend branch of eat_boundary_actions, minus the
+    Planner's resume bookkeeping (a job already suspended is
+    read off the world jobs list's ``suspend`` flag instead).
+    Each row is {id, name, hunger, job_type, job_id} — the
+    numbers the SURVIVAL block names so the model can take the
+    rung's step itself (action suspend_job, job_id, unit).
+
+    Why this shape, not the bare 30,000 line (block-rung
+    decision, 2026-12-05): hunger alone trips constantly —
+    the game fires Eat at ~39,726, so every dwarf spends
+    ~9,726 ticks (~24% of each meal cycle) above 30,000 while
+    perfectly healthy, and a 30,000 block line would be
+    present on nearly every tick of every fort. The
+    conjunction (past the rung line AND mid-long-job) is the
+    rare configuration that killed Logem (VG-18/VG-29), and
+    it is exactly what the ladder fires on — so the block and
+    the ladder agree on the need by construction, and the
+    50,000 starving line keeps meaning starving. The rung
+    itself stays at 30,000: raising it to 50,000 would let a
+    ~14,000-tick GatherPlants job run a dwarf to ~64,000,
+    past the live hunger-death range (54–58,000), and past
+    the game's own Eat boundary while still mid-job.
+
+    Guards mirror the rule: an insane dwarf is skipped (he
+    will not eat — VG-14), an idle dwarf is skipped (the Eat
+    check fires on its own), a need job (Eat/Drink/Drink2/
+    Sleep) or a never-suspend hospital job is skipped even
+    though the allowlist already excludes them (the rule's
+    defense-in-depth), a citizen with no food in stock is
+    skipped (suspending gains no meal), and a malformed
+    record abstains. A missing/non-bool ``suspend`` flag
+    reads as not suspended: the flag is a second source (the
+    rule reads the Planner's map), and showing a genuinely
+    stuck dwarf beats hiding one — suspending an
+    already-suspended job is a harmless verified no-op, while
+    a hidden stuck dwarf is the failure this exists to fix.
+    """
+    from .planner import _is_mood_insane
+    if not isinstance(citizens, list):
+        return []
+    food = (eat_now if isinstance(eat_now, int)
+            and not isinstance(eat_now, bool) else 0)
+    if food <= 0:
+        return []
+    suspended_ids: set[int] = set()
+    if isinstance(jobs, list):
+        for job in jobs:
+            if not isinstance(job, dict):
+                continue
+            jid = job.get("id")
+            if (isinstance(jid, int) and not isinstance(jid, bool)
+                    and job.get("suspend") is True):
+                suspended_ids.add(jid)
+    out: list[dict[str, Any]] = []
+    for citizen in citizens:
+        if not isinstance(citizen, dict):
+            continue
+        uid = citizen.get("id")
+        if not isinstance(uid, int) or isinstance(uid, bool):
+            continue
+        if _is_mood_insane(citizen):
+            continue
+        _, hunger = _citizen_counters(citizen)
+        if not isinstance(hunger, int) \
+                or hunger < HUNGER_EAT_SUSPEND:
+            continue
+        current = citizen.get("job")
+        if not isinstance(current, dict):
+            continue  # idle: the Eat check fires on its own
+        job_type = current.get("type")
+        if job_type in NEED_JOB_TYPES:
+            continue  # a need job is never suspended, even if a
+            # future edit adds its type to EAT_SUSPENDABLE_JOBS
+        if job_type in EAT_NEVER_SUSPEND_JOBS:
+            continue  # a hospital job is never suspended either:
+            # the patient it serves may die while it is suspended
+            # (VG-29) — same guard shape as the need jobs above
+        if job_type not in EAT_SUSPENDABLE_JOBS:
+            continue
+        job_id = current.get("id")
+        if not isinstance(job_id, int) or isinstance(job_id, bool):
+            continue
+        if job_id in suspended_ids:
+            continue  # already suspended: he is idle and will eat
+        name = citizen.get("name")
+        out.append({
+            "id": uid,
+            "name": name if isinstance(name, str) and name else None,
+            "hunger": hunger,
+            "job_type": job_type,
+            "job_id": job_id})
+    return out
+
+
 def rule_survival_family(goal_key: Any) -> Optional[str]:
     """The need family of a rule goal key: "drink", "food",
     "both" (a step that serves either — the gather labors), or
@@ -1924,10 +2025,17 @@ def survival_block_text(summary: Any, trends: Any,
 
     Fires when a citizen is past a distress line, when drink or
     eat-now is at/below critical (5), when a stock's trend says
-    7 days or fewer left, or when a recent diagnosed thirst /
-    hunger death is on the record. Nothing fires on unknown
-    state: a missing stock, a missing trend, or a malformed
-    summary reads as no block, never a guessed emergency.
+    7 days or fewer left, when a recent diagnosed thirst /
+    hunger death is on the record, or when a citizen is stuck
+    hungry (stuck_hungry_citizens: past the 30,000 eat-suspend
+    line AND mid-suspendable long job, with food in stock) —
+    the rung's full trigger, so the block and the ladder agree
+    on the need on the same tick. The hunger line alone is NOT
+    a trigger: every dwarf spends ~24% of each meal cycle
+    above 30,000 while healthy (Eat fires at ~39,726). Nothing
+    fires on unknown state: a missing stock, a missing trend,
+    or a malformed summary reads as no block, never a guessed
+    emergency.
 
     ``summary`` is the planner _summary shape, ``trends`` the
     Store trend dict (re-parsed here), ``distressed`` the
@@ -1954,6 +2062,8 @@ def survival_block_text(summary: Any, trends: Any,
     eat_now = summary.get("eat_now")
     eat_now = eat_now if isinstance(eat_now, int) \
         and not isinstance(eat_now, bool) else None
+    stuck = stuck_hungry_citizens(
+        citizens, summary.get("jobs"), eat_now)
     n_citizens = summary.get("citizens")
     n_citizens = n_citizens if isinstance(n_citizens, int) \
         and not isinstance(n_citizens, bool) else None
@@ -1974,8 +2084,8 @@ def survival_block_text(summary: Any, trends: Any,
          and drink_days <= 7.0)
         or (isinstance(food_days, (int, float))
             and food_days <= 7.0))
-    if not dying and not critical_stock and not critical_trend \
-            and not deaths:
+    if not dying and not stuck and not critical_stock \
+            and not critical_trend and not deaths:
         return None
     # Last dwarf insane: no supply step can save him, and the
     # block must not demand one (rule 1d2) — whether or not he
@@ -2024,6 +2134,19 @@ def survival_block_text(summary: Any, trends: Any,
     if len(dying) > 3:
         lines.append(f"  (+{len(dying) - 3} more dwarves past a "
                      f"distress line)")
+    for d in stuck[:3]:
+        name = d["name"] or (f"unit {d['id']}"
+                             if d["id"] is not None else "a dwarf")
+        lines.append(
+            f"  {name} is hungry (hunger {d['hunger']}) and stuck "
+            f"mid-{d['job_type']} job {d['job_id']} — Eat never "
+            f"preempts a long job, so he will not eat until it "
+            f"ends; suspend the job (action suspend_job, job_id "
+            f"{d['job_id']}, unit {d['id']}) so he can eat "
+            f"({eat_now} edible units in stock).")
+    if len(stuck) > 3:
+        lines.append(f"  (+{len(stuck) - 3} more dwarves hungry and "
+                     f"stuck mid-job)")
     if drink is not None and drink <= 5:
         lines.append(f"  Drink is CRITICAL: {drink}u left.")
     if eat_now is not None and eat_now <= 5:
@@ -2059,7 +2182,19 @@ def survival_block_text(summary: Any, trends: Any,
             + (" and ".join(kinds) if kinds else "thirst/hunger")
             + " recently (Store diagnosis — the supply chain "
             "failed while a dwarf was dying of it).")
-    if suggestion:
+    stuck_only = (bool(stuck) and not dying and not critical_stock
+                  and not critical_trend and not deaths)
+    if stuck_only:
+        _first = stuck[0]
+        _name = _first["name"] or (
+            f"unit {_first['id']}" if _first["id"] is not None
+            else "a dwarf")
+        lines.append(
+            f"  DO THIS FIRST: action suspend_job, job_id "
+            f"{_first['job_id']}, unit {_first['id']} — suspend "
+            f"{_name}'s {_first['job_type']} job "
+            f"{_first['job_id']} so he can eat.")
+    elif suggestion:
         lines.append(f"  DO THIS FIRST: {suggestion}")
     else:
         lines.append(

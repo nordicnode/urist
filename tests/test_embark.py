@@ -379,6 +379,15 @@ def test_keys_fast_reports_xdotool_stderr(monkeypatch):
     assert "BadWindow" in err
 
 
+def _world_gen_with_preset(tmp_path, preset="SMALL REGION"):
+    """A minimal world_gen.txt defining the given preset title."""
+    path = tmp_path / "data" / "init" / "world_gen.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"[WORLD_GEN]\n\t[TITLE:{preset}]\n\t[END_YEAR:1050]\n",
+                    encoding="utf-8")
+    return path
+
+
 def test_generate_world_reuse_skips_regen(monkeypatch, tmp_path):
     # A complete world.dat + reuse_world=True must not run -gen at all:
     # the timeout that orphaned the generating DF is the live case
@@ -403,6 +412,7 @@ def test_generate_world_no_reuse_deletes_partial_and_runs(monkeypatch,
     # deleted first and -gen runs with the given timeout.
     partial = tmp_path / "data" / "save" / "region6"
     (partial / "stray").mkdir(parents=True)
+    _world_gen_with_preset(tmp_path)
     calls = {}
 
     class FakeProc:
@@ -675,6 +685,7 @@ def test_generate_world_sets_deblibs_ld_library_path(monkeypatch,
         (tmp_path / "scratch" / "deblibs" / pkg / "usr" / "lib"
          / "x86_64-linux-gnu").mkdir(parents=True)
     monkeypatch.setattr(deblibs, "harness_root", lambda: tmp_path)
+    _world_gen_with_preset(tmp_path)
     partial = tmp_path / "data" / "save" / "region6"
     calls = {}
 
@@ -725,6 +736,7 @@ def test_generate_world_forces_x11_video_driver(monkeypatch, tmp_path):
     monkeypatch.setattr(embark.subprocess, "run", fake_run)
     monkeypatch.delenv("SDL_VIDEODRIVER", raising=False)
     monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
+    _world_gen_with_preset(tmp_path)
     res = embark.generate_world(tmp_path, 6, 20261128)
     assert res["ok"] is True
     assert calls["env"]["SDL_VIDEODRIVER"] == "x11"
@@ -750,6 +762,7 @@ def test_generate_world_keeps_explicit_video_driver(monkeypatch,
 
     monkeypatch.setattr(embark.subprocess, "run", fake_run)
     monkeypatch.setenv("SDL_VIDEODRIVER", "wayland")
+    _world_gen_with_preset(tmp_path)
     res = embark.generate_world(tmp_path, 6, 20261128)
     assert res["ok"] is True
     assert calls["env"]["SDL_VIDEODRIVER"] == "wayland"
@@ -825,3 +838,40 @@ def test_embark_site_all_matches_rejected_raises(monkeypatch, tmp_path):
     assert "rejected 2" in str(excinfo.value)
     assert moved == [(34, 23), (35, 24)]
     assert calls["n"] == 2
+
+
+def test_generate_world_fails_loud_on_missing_preset(monkeypatch, tmp_path):
+    # DF silently falls back to the default parameter set for an
+    # undefined preset name (SMALL REGION 250Y screens generated
+    # MEDIUM ISLAND 1050y worlds, 2026-12-05) -- generate_world must
+    # refuse before -gen runs, not after a wasted gen.
+    _world_gen_with_preset(tmp_path, preset="SMALL REGION")
+    monkeypatch.setattr(embark.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("must not run -gen")))
+    with pytest.raises(embark.EmbarkError, match="not defined"):
+        embark.generate_world(tmp_path, 6, 20261127,
+                              preset="SMALL REGION 250Y")
+
+
+def test_generate_world_missing_world_gen_file_fails_loud(monkeypatch,
+                                                          tmp_path):
+    # No world_gen.txt at all is the same failure, before -gen.
+    monkeypatch.setattr(embark.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("must not run -gen")))
+    with pytest.raises(embark.EmbarkError, match="no world_gen.txt"):
+        embark.generate_world(tmp_path, 6, 20261127)
+
+
+def test_generate_world_reuse_skips_preset_check(monkeypatch, tmp_path):
+    # The reuse path runs no generation, so a world file present for
+    # the region is returned even with no world_gen.txt at all.
+    world_dat = tmp_path / "data" / "save" / "region6" / "world.dat"
+    world_dat.parent.mkdir(parents=True)
+    world_dat.write_bytes(b"WORLD")
+    monkeypatch.setattr(embark.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("must not run -gen")))
+    res = embark.generate_world(tmp_path, 6, 20261127, reuse_world=True)
+    assert res["ok"] is True and res["reused"] is True

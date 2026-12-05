@@ -227,8 +227,16 @@ _FUEL_1 = {
               "(1 wood each)",
 }
 
+#: The brew rows are stacks-first: a brew consumes one whole
+#: plant STACK, so the stacks are the binding number and the
+#: shortage the model reads first must be the stacks one — the
+#: units row first made the model read "have 11 plants" and ask
+#: for 6 brews against 9 stacks (scratch decision 15, tick
+#: 14966: "need 12 in total (1 brewable plant each), have 11"
+#: led, "have 9 [stacks]" followed). The catalog constraint
+#: string follows this order too.
 JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
-    "brew": [_PLANT_1, _STACK_1, _BARREL_1],
+    "brew": [_STACK_1, _PLANT_1, _BARREL_1],
     # brew_fruit brews PLANT_GROWTH, whose drink stock is not split
     # out in the stocks section (by_material has no PLANT_GROWTH
     # entries) — the plant check below is the conservative proxy:
@@ -238,7 +246,7 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     # row rides along as the same proxy (PLANT stacks stand in
     # for fruit stacks, exactly as plant units stand in for
     # fruit units).
-    "brew_fruit": [_PLANT_1, _STACK_1, _BARREL_1],
+    "brew_fruit": [_STACK_1, _PLANT_1, _BARREL_1],
     "cook": [_RAW_FOOD_STACKS_1],
     # Smelt (live 2026-12-04, job #1271): 1 native-gold boulder
     # + 1 charcoal -> 4 gold bars. One boulder + one fuel per
@@ -631,6 +639,58 @@ def queued_count(jobs_section: Any, job_type: int,
     return n
 
 
+def in_flight_count(units_section: Any, job_type: int,
+                    reaction_name: Optional[str] = None) -> int:
+    """Citizens currently WORKING a job of this kind. DF moves an
+    assigned job off the world job list and onto the unit
+    (unit.job.current_job), so ``queued_count`` alone misses
+    brews already in progress — and they hold the same stock:
+    live 2026-12-05 the model queued 6 more brews against 6
+    stacks while 6 brews were already in flight, because the
+    snapshot's remaining-brews number only ever saw the
+    unassigned list. A missing/unreadable units section returns
+    0 (same fail-open convention as queued_count); a citizen
+    whose job carries no numeric job_type (old collect) is
+    simply not counted, never an invented shortage."""
+    if not isinstance(units_section, dict):
+        return 0
+    citizens = units_section.get("citizens")
+    if not isinstance(citizens, list):
+        return 0
+    n = 0
+    for c in citizens:
+        if not isinstance(c, dict):
+            continue
+        job = c.get("job")
+        if not isinstance(job, dict):
+            continue
+        if job.get("job_type") != job_type:
+            continue
+        if reaction_name is not None and \
+                job.get("reaction") != reaction_name:
+            continue
+        n += 1
+    return n
+
+
+def brews_held(state: Any) -> int:
+    """Brews already queued (world job list) or in progress
+    (claimed onto a citizen) — both hold one brewable plant
+    stack and one empty barrel each. The single count every
+    brew-availability number must use, so the snapshot, the
+    Materials line, the Opportunities line and the queue_job
+    fail-fast all agree."""
+    if not isinstance(state, dict):
+        return 0
+    jobs = state.get("jobs")
+    units = state.get("units")
+    return (queued_count(jobs, 211, "BREW_DRINK_FROM_PLANT")
+            + queued_count(jobs, 211, "BREW_DRINK_FROM_PLANT_GROWTH")
+            + in_flight_count(units, 211, "BREW_DRINK_FROM_PLANT")
+            + in_flight_count(units, 211,
+                              "BREW_DRINK_FROM_PLANT_GROWTH"))
+
+
 def check_requirements(
         stocks: dict[str, Any],
         requirements: list[dict[str, Any]],
@@ -860,16 +920,15 @@ def requirements_for_state(state: dict[str, Any]) -> list[str]:
                 f"{_n(stone)}, wood {_n(wood)} (enough)")
         # else: both counts unknown — no honest line to emit.
     else:
-        # Brews already queued hold the same stock (one empty
-        # barrel + one plant each), so the "enough for N" number
-        # and the fail-fast both subtract them — run #12 queued 4
-        # brews against 2 empty barrels because the line still
-        # said "enough for 2 brews" after 2 were already queued.
-        queued_brews = (
-            queued_count(state.get("jobs"), 211,
-                         "BREW_DRINK_FROM_PLANT")
-            + queued_count(state.get("jobs"), 211,
-                           "BREW_DRINK_FROM_PLANT_GROWTH"))
+        # Brews already queued or in progress hold the same stock
+        # (one empty barrel + one plant each), so the "enough for
+        # N" number and the fail-fast both subtract them — run #12
+        # queued 4 brews against 2 empty barrels because the line
+        # still said "enough for 2 brews" after 2 were already
+        # queued, and 2026-12-05 queued 6 more against 6 stacks
+        # with 6 brews in flight (claimed jobs leave the world
+        # job list, so the queued count alone missed them).
+        queued_brews = brews_held(state)
         brew_short = check_job("brew", stocks, count=1,
                                buildings=buildings,
                                already_queued=queued_brews)
@@ -901,19 +960,24 @@ def requirements_for_state(state: dict[str, Any]) -> list[str]:
                         "barrel per drink — have "
                         f"{plants_txt}, {empty} empty barrels "
                         f"({queued_brews} already committed to "
-                        f"queued brews — enough for 0 more; make "
-                        f"more barrels or wait for the queued "
-                        f"brews to finish)")
+                        f"queued or in-progress brews — enough for "
+                        f"0 more brews "
+                        f"(fort-wide — both stills share this "
+                        f"stock); make more barrels or wait for "
+                        f"the queued brews to finish)")
                 else:
                     queued_txt = (
-                        f"; {queued_brews} already queued"
+                        f"; {queued_brews} already queued or "
+                        f"in progress"
                         if queued_brews else "")
                     lines.append(
                         "Brew: need 1 brewable plant + 1 empty "
                         "barrel per drink — have "
                         f"{plants_txt}, {empty} empty barrels "
                         f"(enough for {n} more brew"
-                        f"{'s' if n != 1 else ''}{queued_txt})")
+                        f"{'s' if n != 1 else ''} (fort-wide — "
+                        f"both stills share this stock)"
+                        f"{queued_txt})")
             # else: a count is unknown — no honest line to emit.
     beds = item_count(items, "BED") if isinstance(items, dict) else None
     if beds is not None and beds == 0:

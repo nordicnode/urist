@@ -1863,6 +1863,15 @@ class Daemon:
         # assignment in _planner_tick: _record_snapshot reads
         # it before _derive_gather_box runs on tick 1.)
         self._gather_box: Optional[tuple[int, ...]] = None
+        # The same derivation's field count: total unmarked
+        # brewable shrubs across every probed level (see
+        # _derive_gather_box). The Stocks head prints it as the
+        # ungathered number beside the in-stock stacks, and the
+        # brew-failure fix names it. None until the first
+        # derivation, or when any level's probe failed (a partial
+        # probe would undercount the field — unknown, never a
+        # guessed zero).
+        self._gather_brewable_unmarked: Optional[int] = None
         # R2-3: one suspended-job diagnoser per daemon run, fed once
         # per planner tick from the full paused collect. Pure state
         # (no I/O), so it lives in __init__ next to the other
@@ -3903,6 +3912,14 @@ class Daemon:
         # None derivation overwrites the cache, so a box whose
         # shrubs are all marked/jobbed is never suggested again.
         self._gather_box = self._derive_gather_box(state)
+        # The same derivation's field count, stamped on this
+        # tick's state so a brew failing later in the tick names
+        # the real ungathered number in its fix (diagnose_failure
+        # reads state["gather_brewable_unmarked"]): the state
+        # dict flows to act() via planner.tick, so the fix sees
+        # the fresh count, not the snapshot's one-tick-old one.
+        state["gather_brewable_unmarked"] = \
+            self._gather_brewable_unmarked
         # R3-P2-2: the deaths the planner's death rule (2d)
         # reads — the Store's diagnosed deaths plus the
         # Journal's durable refutations (death_backfill's
@@ -5342,6 +5359,8 @@ class Daemon:
                             sites=self._sites_cache,
                             dig_site=self._dig_site,
                             gather_box=self._gather_box,
+                            gather_brewable_unmarked=(
+                                self._gather_brewable_unmarked),
                             # Blocked sites + picked-out gather
                             # areas (verified-sites-and-gather):
                             # the memories' live records, so the
@@ -6580,12 +6599,15 @@ class Daemon:
                   if isinstance(c, dict) and c.get("pos")]
             if not zs:
                 self._log_gather_box_diag(levels, centre, [], None)
+                self._gather_brewable_unmarked = None
                 return None
             levels.append(min(zs))
         if centre is None and isinstance(areas, dict):
             centre = _fort_centre(areas)
         best: Optional[tuple[tuple[int, int, int], tuple[int, ...]]] = None
         outcomes: list[str] = []
+        probe_ok: list[bool] = []
+        brewable_counts: list[int] = []
         # LP-26 Run B: tiles with a queued GatherPlants job are
         # already designated (the game clears the designation when
         # the job spawns, so the probe's `marked` flag cannot say
@@ -6617,6 +6639,7 @@ class Daemon:
             except Exception as exc:  # noqa: BLE001 - no box is "no gather"
                 outcomes.append(f"z{surface_z}: "
                                 f"error={type(exc).__name__}")
+                probe_ok.append(False)
                 continue
             shrubs = probe.get("plants") or []
             # Validate each entry (malformed-input rule): pos 3
@@ -6657,6 +6680,11 @@ class Daemon:
             outcomes.append(f"z{surface_z}: ok={ok} total={total} "
                             f"unmarked={len(unmarked)} "
                             f"brewable_unmarked={len(brew)}")
+            if ok is True:
+                probe_ok.append(True)
+                brewable_counts.append(len(brew))
+            else:
+                probe_ok.append(False)
             for ax, ay in brew:
                 x0, y0 = max(0, ax - 5), max(0, ay - 5)
                 x1, y1 = min(191, ax + 5), min(191, ay + 5)
@@ -6669,6 +6697,17 @@ class Daemon:
                 key = (score, total, -d2)
                 if best is None or key > best[0]:
                     best = (key, (x0, y0, surface_z, x1, y1, surface_z))
+        # The field count rides with the box (same derivation,
+        # same one-tick lag in the snapshot): the total unmarked
+        # brewable shrubs across every probed level — the number
+        # the Stocks head prints as ungathered and the brew
+        # failure tail names. Only when EVERY level probed ok; a
+        # partial probe would undercount the field, so any error
+        # reads as unknown (None), never a guessed zero.
+        if probe_ok and all(probe_ok):
+            self._gather_brewable_unmarked = sum(brewable_counts)
+        else:
+            self._gather_brewable_unmarked = None
         box = best[1] if best is not None else None
         if box is not None:
             # The live probe just proved shrubs are in this box, so

@@ -139,6 +139,13 @@ STRANGE_MOOD_JOBS = frozenset(t for t in MOOD_JOB_TYPES
 # never guessed.
 KNOWN_MOOD_TYPES = ("Fey", "Secretive", "Possessed", "Fell", "Macabre")
 
+#: The failed-mood ids/names (planner._INSANE_MOOD_IDS, same
+#: values): a dwarf in one of these is insane, not moody.
+#: detect_moods excludes them — see its comment there.
+_INSANE_MOOD_IDS = frozenset({5, 6, 7})
+_INSANE_MOOD_NAMES = frozenset(
+    {"melancholy", "raving", "berserk"})
+
 # Workshop a mood job claims, by job type. Subtype spellings are the
 # fixture's workshop_types / furnace_types. StrangeMoodFell claims
 # either a butcher's or a tanner's shop (the game picks one);
@@ -458,6 +465,20 @@ def detect_moods(citizens: Any) -> list[dict[str, Any]]:
             mood_name is not None and mood_name.strip() != ""
             and mood_name.strip().lower() != "none")
         if not has_mood and not is_mood_job(job["type"]):
+            continue
+        # An insane dwarf (Melancholy/Raving/Berserk, mood ids
+        # 5/6/7 — planner._INSANE_MOOD_IDS) is NOT in a strange
+        # mood: the mood already failed, he will never claim a
+        # workshop, and the snapshot must not brief him as
+        # "unknown mood (announced), no workshop claimed yet"
+        # with advice to provide demanded materials (live S2:
+        # Stukos, melancholy, briefed as an announced mood while
+        # dying of thirst). The breaking-dwarf items cover the
+        # insane; this list is strange moods only.
+        if (isinstance(mood, int) and mood in _INSANE_MOOD_IDS) or (
+                isinstance(mood_name, str)
+                and mood_name.strip().lower()
+                in _INSANE_MOOD_NAMES):
             continue
         mood_type = normalize_mood_type(mood_name)
         if has_mood and mood_type == "none":

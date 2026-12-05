@@ -78,6 +78,89 @@ class TestDiagnoseOffline(unittest.TestCase):
         self.assertIn("Still", fix)
         self.assertIn("Wood: 211", fix)
 
+    def test_queue_job_brew_shortage_names_gather_with_field_count(self):
+        # Scratch decision 15 (tick 14966), verbatim reason: the
+        # brew arrived as action "queue_job", so the old code fell
+        # into the build/make/queue branch and answered "chop a
+        # tree / dig for stone" to a plants shortage. The fix
+        # names the gather and the real field count, never wood.
+        state = {"stocks": {"drink_units": 26, "food_units": 281,
+                            "wood_units": 431, "stone_units": 0,
+                            "brewable_stacks": 9},
+                 "gather_brewable_unmarked": 1029}
+        fix = diagnose.diagnose_failure(
+            "queue_job",
+            "cannot queue brew x6 on building #13: material "
+            "shortage — need 12 in total (1 brewable plant "
+            "stack each), have 9 — gather plants first "
+            "(designate_gather on a shrub-rich box — needs a "
+            "dwarf with the HERBALIST labor); need 12 in total "
+            "(1 brewable plant each), have 11 — gather plants "
+            "first (designate_gather on a shrub-rich box — needs "
+            "a dwarf with the HERBALIST labor)",
+            "precondition", state)
+        self.assertIsNotNone(fix)
+        self.assertIn("designate_gather", fix)
+        self.assertIn("1029", fix)
+        self.assertIn("9 brewable plant stacks", fix)
+        self.assertIn("1 brewable plant stack per batch", fix)
+        self.assertNotIn("chop a tree", fix)
+        self.assertNotIn("dig for stone", fix)
+
+    def test_queue_job_brew_shortage_without_field_count(self):
+        # No probe yet: the fix still names the gather (with no
+        # invented count), never wood/stone.
+        fix = diagnose.diagnose_failure(
+            "queue_job",
+            "cannot queue brew x6 on building #13: material "
+            "shortage — need 12 in total (1 brewable plant "
+            "stack each), have 9 — gather plants first",
+            "precondition", STATE)
+        self.assertIsNotNone(fix)
+        self.assertIn("designate_gather", fix)
+        self.assertNotIn("chop a tree", fix)
+        self.assertNotIn("dig for stone", fix)
+
+    def test_queue_job_brew_barrel_shortage_names_make_barrel(self):
+        # A brew short on barrels is a make_barrel fix, not a
+        # gather and not wood/stone.
+        fix = diagnose.diagnose_failure(
+            "queue_job",
+            "cannot queue brew x1 on building #12: material "
+            "shortage — need 1 in total (1 empty barrel each), "
+            "have 0",
+            "precondition", STATE)
+        self.assertIsNotNone(fix)
+        self.assertIn("make_barrel", fix)
+        self.assertNotIn("chop a tree", fix)
+        self.assertNotIn("dig for stone", fix)
+
+    def test_queue_job_cook_shortage_names_gather_not_wood(self):
+        # A cook short on ingredients is gather/butcher, never
+        # the wood/stone tail.
+        fix = diagnose.diagnose_failure(
+            "queue_job",
+            "cannot queue cook x1 on building #18: material "
+            "shortage — need 1 in total (1 raw food stack each), "
+            "have 0",
+            "precondition", STATE)
+        self.assertIsNotNone(fix)
+        self.assertIn("gather plants or butcher", fix)
+        self.assertNotIn("chop a tree", fix)
+        self.assertNotIn("dig for stone", fix)
+
+    def test_queue_job_wood_shortage_still_names_chop_or_dig(self):
+        # The wood/stone tail still fires where it belongs: a
+        # genuine wood shortage on a make job.
+        fix = diagnose.diagnose_failure(
+            "queue_job",
+            "cannot queue make_bed x1 on building #7: material "
+            "shortage — need 1 wood (log), have 0",
+            "precondition", STATE)
+        self.assertIsNotNone(fix)
+        self.assertIn("chop a tree", fix)
+        self.assertIn("dig for stone", fix)
+
     def test_dig_unreachable_names_a_new_site(self):
         fix = diagnose.diagnose_failure(
             "dig_to_completion",

@@ -602,7 +602,9 @@ def trends_dict(store: Optional[Store], tick: Optional[int],
 
 
 def _stocks(state: dict[str, Any], store: Optional[Store],
-            tick: Optional[int]) -> tuple[str, str]:
+            tick: Optional[int],
+            gather_brewable_unmarked: Optional[int] = None,
+            gather_box: Optional[Any] = None) -> tuple[str, str]:
     stocks = state.get("stocks") or {}
     if "stocks" not in state:
         return ("Stocks: unavailable (section failed to collect).",
@@ -622,13 +624,66 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
     # query turn (M1 tick 6: three brewers enabled, no brew queued,
     # no check of whether plants existed to brew). The stacks are
     # the binding number — one brew consumes one whole stack (DF
-    # wiki Still page, 2026-12-03) — so they print with the units
-    # ("brewable plants 57 (3 stacks)"); an old collect without
-    # the key prints the units alone, exactly as before.
+    # wiki Still page, 2026-12-03) — so they LEAD ("brewable
+    # plants 9 stacks (11 plants; 1 stack = 1 brew)"): the old
+    # units-first form ("brewable plants 11 (9 stacks)") made the
+    # model read 11 plants as 11 brews and ask for 6 brews
+    # against 9 stacks with 6 already queued (scratch decision
+    # 15, tick 14966). An old collect without the stacks key
+    # prints the units alone, exactly as before. The brews
+    # already queued hold one stack each, so the remaining brews
+    # are the fort-wide number (min(stacks, empty barrels) -
+    # queued, floored at 0) — the model read the Materials
+    # line's "enough for 3 more brews" per-still and doubled it
+    # ("using the second Still doubles brewing capacity", same
+    # decision). The ungathered field count rides here too: the
+    # model never saw the ~1,029 brewable shrubs in the gather
+    # box (they lived only in the daemon's gather_box_diag
+    # journal rows), so a brew shortage never read as "gather".
+    # The count is the daemon's live shrub probe
+    # (_derive_gather_box, previous tick's — the same one-tick
+    # lag the gather box itself already has); None (no probe
+    # yet, or a probe error) omits the clause, never a guess.
     stacks = _brewable_plant_stacks(stocks)
     if stacks is not None:
-        head.append(f"brewable plants {_brewable_plants(stocks)} "
-                    f"({stacks} stacks)")
+        units = _brewable_plants(stocks)
+        head.append(f"brewable plants {stacks} stacks "
+                    f"({units} plants; 1 stack = 1 brew)")
+        from . import materials as _materials
+        # Queued OR in progress (brews_held): a claimed brew
+        # leaves the world job list, so the queued count alone
+        # understated the held stock and the model over-brewed
+        # (2026-12-05: 6 more brews against 6 in flight).
+        queued_brews = _materials.brews_held(state)
+        barrels = stocks.get("empty_barrels")
+        cap = stacks if not isinstance(barrels, int) \
+            or isinstance(barrels, bool) else min(stacks, barrels)
+        remaining = max(0, cap - queued_brews)
+        if queued_brews:
+            head.append(
+                f"{queued_brews} brews already queued or in "
+                f"progress — "
+                f"{remaining} more brews possible (fort-wide)")
+        else:
+            head.append(
+                f"{remaining} more brews possible (fort-wide)")
+        if (isinstance(gather_brewable_unmarked, int)
+                and not isinstance(gather_brewable_unmarked, bool)):
+            if gather_brewable_unmarked > 0:
+                clause = ("brewable ungathered in the field: "
+                          f"{gather_brewable_unmarked} shrubs")
+                if (isinstance(gather_box, (list, tuple))
+                        and len(gather_box) == 6
+                        and all(isinstance(v, int)
+                                and not isinstance(v, bool)
+                                for v in gather_box)):
+                    box_txt = "[" + ", ".join(
+                        str(v) for v in gather_box) + "]"
+                    clause += f" (gather box {box_txt})"
+                head.append(clause)
+            else:
+                head.append("brewable ungathered in the field: "
+                            "0 shrubs — nothing left to gather")
     else:
         head.append(f"brewable plants {_brewable_plants(stocks)}")
     # Empty barrels and food stacks, same reason (reinforced
@@ -3201,6 +3256,135 @@ def _free_workshop_site(
     return None
 
 
+def _cookable_stacks(state: dict[str, Any]) -> Optional[int]:
+    """Stacks a meal can be cooked from, or None when unknown.
+
+    A meal needs one cookable stack (materials, live 2026-12-04).
+    The count is the game's own raw-edible stacks
+    (``edible_raw_stacks`` — plants/fruit a dwarf can eat raw,
+    which a cook can also cook) PLUS the animal-product stacks
+    (MEAT/FISH/CHEESE/EGG from items.by_type — cookable but not
+    edible raw, so they never appear in ``edible_raw``).
+
+    Deliberately NOT ``raw_food_stacks``: that counts every raw
+    PLANT stack, including process-only plants the game refuses
+    as meal ingredients (live S2 336-03-07: 2 raw stacks — red
+    spinach + root hide — while the cook cancelled daily with
+    "Needs unrotten cookable solid item" and eat-now was 2).
+    A missing key reads as unknown (None), never zero — an old
+    collect must not invent a shortage.
+    """
+    stocks = state.get("stocks")
+    if not isinstance(stocks, dict):
+        return None
+    raw = stocks.get("edible_raw_stacks")
+    if not isinstance(raw, int) or isinstance(raw, bool):
+        return None
+    items = state.get("items")
+    if not isinstance(items, dict):
+        return None
+    by_type = items.get("by_type")
+    if not isinstance(by_type, list):
+        return None
+    total = raw
+    for entry in by_type:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("type") in ("MEAT", "FISH", "CHEESE", "EGG"):
+            n = entry.get("stacks")
+            if isinstance(n, int) and not isinstance(n, bool):
+                total += n
+    return total
+
+
+def _cook_blocker_suggestion(state: dict[str, Any],
+                             live: bool = False) -> Optional[str]:
+    """The gathering fix as a suggestion, when cooking is blocked
+    because nothing cookable is on hand — so the suggestion never
+    points at a cook job the fort cannot run (the cook cancels
+    "Needs unrotten cookable solid item" and the fort keeps
+    starving). Returns None when a meal can be cooked (or when
+    the stock is unknown). The gather wording is the brew
+    blocker's plant-gather text: the same designate_gather route
+    brings in plants that are both edible and brewable.
+    """
+    n = _cookable_stacks(state)
+    if n is None or n > 0:
+        return None
+    tail = ("Only then queue_job cook at the Kitchen."
+            if live else
+            "Only then run the cook task "
+            "(POST /v1/tasks/cook).")
+    return (f"Suggested action: gather food first — no cookable "
+            f"food is in stock (nothing edible raw, no meat, fish, "
+            f"cheese, or eggs), so a cook job would cancel. "
+            f"Gather plants first (designate_gather on a "
+            f"shrub-rich box — needs a dwarf with the HERBALIST "
+            f"labor). {tail}")
+
+
+def _slab_step_suggestion(state: dict[str, Any],
+                          sites: Optional[dict[str, Any]] = None,
+                          live: bool = False) -> Optional[str]:
+    """The slab route as a suggestion, or None when it is not
+    available. Used when a dwarf is dying insane with drink/food
+    in stock: brewing/cooking will not save him, and the ghost
+    haunting the fort is the lever the snapshot already briefs —
+    but suggest() never surfaced it, so the model brewed instead
+    (live S2 decisions 1435-1441). The step comes from
+    slab.next_slab_step (build mason -> make slab -> engrave ->
+    place), which returns None when the route is blocked (no
+    ghost named, no stone, no site) — then the caller falls
+    through to the existing fallbacks. A failure here degrades
+    to None, never a dead suggestion.
+    """
+    try:
+        ghosts = ((state.get("units") or {}).get("ghosts") or [])
+        ghost_name = None
+        for g in ghosts:
+            if isinstance(g, dict):
+                name = g.get("name")
+                if isinstance(name, str) and name:
+                    ghost_name = name
+                    break
+        if ghost_name is None:
+            return None
+        from .planner import state_summary as _state_summary_fn
+        from .slab import next_slab_step as _slab_step_fn
+        summary = _state_summary_fn(state)
+        workshop_sites = []
+        if isinstance(sites, dict):
+            for pos in sites.get("workshop_sites") or []:
+                if isinstance(pos, (list, tuple)) and len(pos) == 3:
+                    workshop_sites.append(
+                        (int(pos[0]), int(pos[1]), int(pos[2])))
+        step = _slab_step_fn(
+            summary, ghost_name, summary.get("jobs"),
+            summary.get("items_by_type"), workshop_sites)
+        if not isinstance(step, dict):
+            return None
+        decision = step.get("decision")
+        reason = step.get("reason")
+        if not isinstance(decision, str) or not decision:
+            return None
+        if live:
+            action = step.get("action")
+            kwargs = step.get("kwargs")
+            if isinstance(action, str) and action \
+                    and isinstance(kwargs, dict):
+                args = " ".join(
+                    f"{k}={v}" for k, v in kwargs.items())
+                return (f"Suggested action: {action} {args} — "
+                        f"{decision} ({reason})")
+            return (f"Suggested action: {decision} ({reason})")
+        return (f"Suggested action: {decision} ({reason}) — the "
+                f"slab route lays the ghost to rest; brewing or "
+                f"cooking will not save a dwarf who will not eat "
+                f"or drink.")
+    except Exception:  # noqa: BLE001 - no slab step, never a dead tick
+        return None
+
+
 def _material_blocker_suggestion(
         state: dict[str, Any], what: str, live: bool = False
         ) -> Optional[str]:
@@ -3220,14 +3404,12 @@ def _material_blocker_suggestion(
     if not isinstance(buildings, dict):
         buildings = {}
     if what == "brew":
-        # Brews already queued hold a barrel + plant each (run #12:
-        # 4 brews against 2 empty barrels) — the suggestion must
-        # not point at a brew the fort cannot run.
-        already_queued = (
-            _materials_mod.queued_count(
-                state.get("jobs"), 211, "BREW_DRINK_FROM_PLANT")
-            + _materials_mod.queued_count(
-                state.get("jobs"), 211, "BREW_DRINK_FROM_PLANT_GROWTH"))
+        # Brews already queued or in progress hold a barrel +
+        # plant each (run #12: 4 brews against 2 empty barrels;
+        # 2026-12-05: 6 in flight invisible to the queued count)
+        # — the suggestion must not point at a brew the fort
+        # cannot run.
+        already_queued = _materials_mod.brews_held(state)
         shortages = _materials_mod.check_job(
             "brew", stocks, count=1, buildings=buildings,
             already_queued=already_queued)
@@ -3394,12 +3576,7 @@ def _brew_opportunity(state: dict[str, Any]
         still_id = _built_workshop_id(state, "Still")
         if still_id is None:
             return None
-        brews = (
-            _materials_mod.queued_count(
-                state.get("jobs"), 211, "BREW_DRINK_FROM_PLANT")
-            + _materials_mod.queued_count(
-                state.get("jobs"), 211,
-                "BREW_DRINK_FROM_PLANT_GROWTH"))
+        brews = _materials_mod.brews_held(state)
         if brews > 0:
             return None
         buildings = state.get("buildings")
@@ -3658,6 +3835,16 @@ def suggest(state: dict[str, Any],
             # trend item) can suggest instead.
             if kind == "dying_dwarf" \
                     and not _dying_drink_low(state):
+                # Insane with drink in stock: brewing will not
+                # save him — route to the slab step for the
+                # haunting ghost instead of falling through to
+                # the proactive brew. When the slab route is
+                # blocked (no stone, no ghost named, no site)
+                # this returns None and the fall-through below
+                # applies as before.
+                slab = _slab_step_suggestion(state, sites, live=live)
+                if slab is not None:
+                    return slab
                 continue
             if not _has_workshop(state, "Still"):
                 blocked = _material_blocker_suggestion(
@@ -3703,12 +3890,20 @@ def suggest(state: dict[str, Any],
                             f"kind=Kitchen{at} (a probe-verified "
                             f"free 3x3 site). Only then queue_job "
                             f"cook at the new kitchen.")
+                blocked = _cook_blocker_suggestion(
+                    state, live=live)
+                if blocked is not None:
+                    return blocked
                 kitchen_id = _workshop_id(state, "Kitchen")
                 at = (f" at Kitchen {format_id('bldg', kitchen_id)}"
                       if kitchen_id is not None
                       else " at the Kitchen")
                 return (f"Suggested action: queue_job cook{at} — "
                         f"the fort is short on food.")
+            blocked = _cook_blocker_suggestion(
+                state, live=live)
+            if blocked is not None:
+                return blocked
             return ("Suggested action: run the cook task "
                     "(POST /v1/tasks/cook) — the fort is short on food.")
     # Proactive fallback: no attention item fired, but there is no
@@ -3820,6 +4015,7 @@ def assemble(state: dict[str, Any],
              stuck: Optional[list[dict[str, Any]]] = None,
              patterns: Optional[list[dict[str, Any]]] = None,
              gather_box: Optional[Any] = None,
+             gather_brewable_unmarked: Optional[int] = None,
              blocked_sites: Optional[list[dict[str, Any]]] = None,
              picked_out: Optional[list[dict[str, Any]]] = None,
              suppressed: Optional[list[dict[str, Any]]] = None,
@@ -3901,6 +4097,13 @@ def assemble(state: dict[str, Any],
     concrete alternative area. None (no derivation yet, or no
     unmarked brewable shrubs) renders the line without an
     alternative, never a guessed box.
+    ``gather_brewable_unmarked`` is the same derivation's count
+    of unmarked brewable shrubs in the field (daemon.
+    _gather_brewable_unmarked, the previous tick's probe — the
+    same one-tick lag as the box): the Stocks head prints it as
+    the ungathered number beside the in-stock stacks. None (no
+    probe yet, or a probe error) omits the clause, never a
+    guessed count.
     ``blocked_sites`` is the blocked-sites memory's live records
     (daemon._blocked_sites.live(), the previous tick's — the same
     convention as placement): the Placement section lists them
@@ -4094,7 +4297,10 @@ def assemble(state: dict[str, Any],
     status_text, status_short = _guard("status",
                                        lambda: _status(state))
     stocks_text, stocks_short = _guard(
-        "stocks", lambda: _stocks(state, store, abs_tick))
+        "stocks", lambda: _stocks(
+            state, store, abs_tick,
+            gather_brewable_unmarked=gather_brewable_unmarked,
+            gather_box=gather_box))
     kitchen_text, kitchen_short = _guard("kitchen",
                                          lambda: _kitchen(state))
     clothing_text, clothing_short = _guard(
@@ -4298,8 +4504,11 @@ def assemble(state: dict[str, Any],
         _section("status", status_text, status_short, 99),
         _section("stocks", stocks_text, stocks_short, 70,
                  cut=lambda: _cut_or_first(
-                     lambda: _stocks(state, None, tick)[0].split(
-                         "\n")[0],
+                     lambda: _stocks(
+                         state, None, tick,
+                         gather_brewable_unmarked=(
+                             gather_brewable_unmarked),
+                         gather_box=gather_box)[0].split("\n")[0],
                      stocks_text)),
         _section("kitchen", kitchen_text, kitchen_short, 65,
                  cut=lambda: kitchen_text.split("\n")[0]),

@@ -832,7 +832,8 @@ class TestGenerateScenario(unittest.TestCase):
         self.assertEqual(seen["reuse_world"], True)
         self.assertEqual(seen["region"], 6)
         # Registry seed for S1 (was 20261127 until 2026-11-28: that
-        # seed yields 0 fileresult matches; 20261128 yields 42).
+        # seed yields 0 fileresult matches at FULL history — and 56
+        # at true 250y; 20261128 yields 42 at full history).
         self.assertEqual(seen["seed"], 20261128)
 
     def test_set_rpc_port_writes_config(self):
@@ -1035,7 +1036,10 @@ class TestScreenSeeds(unittest.TestCase):
         import screen_seeds as ss
         self.assertEqual(ss.candidates(110273, 3),
                          [110273, 110274, 110275])
-        # S1's accepted seed was its dead seed + 1.
+        # S1's accepted seed (20261128) is the control seed + 1:
+        # the walk that found it started at 20261127, then believed
+        # dead at 250y. That belief was a MEDIUM ISLAND fallback
+        # measurement; at true 250y 20261127 gives 56.
         self.assertEqual(ss.candidates(20261127, 2),
                          [20261127, 20261128])
 
@@ -1047,12 +1051,17 @@ class TestScreenSeeds(unittest.TestCase):
         self.assertFalse(ss.accept(0))
 
     def test_validate_control(self):
-        # The control seed must give exactly 0 matches, or
-        # short-history screening no longer predicts full-history.
+        # The control seed must give exactly its expected count at
+        # true 250y (56 for 20261127): a determinism smoke check,
+        # not a prediction of the full-history count (which is 0
+        # for this seed). 0 is now the FAILING value — it is what
+        # the MEDIUM ISLAND fallback measured.
         import screen_seeds as ss
-        self.assertTrue(ss.validate_control(0))
+        self.assertTrue(ss.validate_control(56))
+        self.assertFalse(ss.validate_control(0))
         self.assertFalse(ss.validate_control(1))
         self.assertFalse(ss.validate_control(42))
+        self.assertFalse(ss.validate_control(55))
 
     def test_reuse_world_only_first_seed(self):
         # --reuse-world recovers ONE world (the first seed's, the

@@ -1,21 +1,51 @@
 #!/usr/bin/env python3
 """Screen seed candidates for one scenario at short history (250y).
 
-A full-history world gen takes ~30 min on this VM, so a dead seed
-must not be found that way. Short-history (250y) worlds predict
-full-history match counts: the control proves it (seed 20261127
-gives 0 matches at 250y AND at full history for M2_PROFILE — S1,
-2026-11-28). Screen the registry seed first; if it is dead, walk
-seed+1, seed+2, ... and accept the first seed with >= 5 fileresult
-matches. The full-history gen 1 + gen 2 then confirm the accepted
-seed for real; screening is a filter, not the verification.
+A full-history world gen takes ~30 min on this machine, so a dead
+seed must not be found that way. Short-history (250y) screening is
+a DEAD-SEED FILTER ONLY: a 250y count of 0 still means dead (no
+counter-evidence — no 0-count seed has ever been run through the
+verification gens), but a high 250y count does NOT predict a high
+full-history count. The control is the proof: seed 20261127 gives
+56 matches at true SMALL REGION 250y (measured 5x independently,
+regions 6 and 7) but 0 matches at full history (S1). Screen the
+registry seed first; if it is dead, walk seed+1, seed+2, ... and
+accept the first seed with >= 5 fileresult matches. The
+full-history gen 1 + gen 2 then confirm the accepted seed for
+real; screening is a filter, not the verification. Measured
+250y-vs-full pairs for every verified seed are in
+scenarios/screening/calibration-250y-vs-full.json — read them
+before assuming a screen count means anything about the verified
+count: S2's accepted seed screens 4 at true 250y (below the bar)
+and verifies at 6; S3 screens 9 and verifies at 9; S5 screens 55
+and verifies at 55.
+
+The control is a DETERMINISM smoke check, not a predictor: seed
+20261127 + preset SMALL REGION 250Y + M2_PROFILE must give exactly
+56 matches every time (see CONTROL_EXPECTED_MATCHES). If it gives
+anything else, the screen pipeline (preset, nav, fileresult) has
+drifted. A count of 0 would be the MEDIUM ISLAND fallback talking:
+that is how the old "0 at 250y" was measured — the preset was
+missing and DF fell back to a 1050y world. The expected value is
+tied to the exact preset block, the profile, and DF 0.47.05:
+re-baseline it if any of those change, do not widen it.
+
+Bars (coordinator decision FLAG 1, 2026-12-05 — this track
+changes none of them): the script's screen bar stays >= 5
+(ACCEPT_BAR). Verification is two agreeing full-history gens. The
+28–70 range is the precedent for judging a screen count strong
+enough to spend verification gens on (S6: 610276 at 11 was held to
+it, 610279 at 33 accepted) — track-level judgment, not a script
+bar. Its endpoints are the fallback-era screen counts of S2 (70)
+and S3 (28); at true 250y the accepted seeds span 4–55, so do not
+cite 28–70 as a measured range.
 
 Usage:
   .venv/bin/python scripts/screen_seeds.py --scenario S2 --region 7
   .venv/bin/python scripts/screen_seeds.py --scenario S2 --region 7 \\
       --seeds 110273 110274 110275
   .venv/bin/python scripts/screen_seeds.py --control
-      # control only: seed 20261127 must give 0 matches
+      # control only: seed 20261127 must give 56 matches
 
 One attempt = 250y world gen + launch + navigate to the embark
 screen + fileresult count (no embark, no fort, no record). Runs on
@@ -167,11 +197,10 @@ def ensure_preset_250y(df_dir: Path) -> bool:
     it was already present (idempotent -- a second run never
     duplicates the block). Raises EmbarkError when the file is
     missing, unreadable, or not a world_gen file at all: a screen
-    run against a preset DF cannot see must fail loud here, not
-    fall back to MEDIUM ISLAND and screen a 1050y world. The
-    existing file bytes are preserved exactly; only the block is
-    appended (with a newline separator when the file does not end
-    with one).
+    run whose preset is missing must fail loud here, not fall back
+    to MEDIUM ISLAND and screen a 1050y world. The existing file
+    bytes are preserved exactly; only the block is appended (with
+    a newline separator when the file does not end with one).
     """
     path = Path(df_dir) / "data" / "init" / "world_gen.txt"
     try:
@@ -202,14 +231,31 @@ def ensure_preset_250y(df_dir: Path) -> bool:
     return True
 
 #: A seed is accepted when fileresult finds at least this many
-#: matches for M2_PROFILE (S1's accepted seed gave 42; the bar is
-#: deliberately low — screening filters out dead seeds, the
-#: full-history gens confirm the real count).
+#: matches for M2_PROFILE. The bar is deliberately low: screening
+#: filters out dead seeds, the full-history gens confirm the real
+#: count. (S1's accepted seed gave 42 matches — but that count was
+#: measured on the MEDIUM ISLAND fallback world, before the 250Y
+#: preset existed; it is not a true-250y count. True-250y counts
+#: for the verified seeds are in
+#: scenarios/screening/calibration-250y-vs-full.json.)
 ACCEPT_BAR = 5
-#: The control seed: dead at full history (0 matches, S1) and dead
-#: at 250y. If it ever gives matches, short-history screening no
-#: longer predicts full-history counts and the method is broken.
+#: The control seed, and the count it must give at true 250y.
+#: 20261127 is dead at FULL history (0 matches, S1) but gives 56
+#: matches at true SMALL REGION 250y — measured independently four
+#: times (fresh gen region 7, --reuse-world same world, fresh gen
+#: region 6, fresh gen region 7 by this rebaseline, fresh gen region
+#: 7 via the --control path by this rebaseline, all 2026-12-05;
+#: coordinator-log.md FLAG 1), so it is a
+#: determinism smoke check, NOT a predictor: same seed + same
+#: preset + same profile must give the same count every time. If it
+#: gives anything else, the screen pipeline (preset, nav,
+#: fileresult) has drifted. A count of 0 would be the MEDIUM ISLAND
+#: fallback talking — that is how the old "0 at 250y" was measured
+#: (preset missing, DF fell back to a 1050y world). The expected
+#: value is tied to the exact preset block, M2_PROFILE, and DF
+#: 0.47.05: re-baseline it if any of those change, do not widen it.
 CONTROL_SEED = 20261127
+CONTROL_EXPECTED_MATCHES = 56
 #: How many seeds to try by default (registry seed, then +1, +2...).
 DEFAULT_TRIES = 5
 
@@ -225,10 +271,15 @@ def accept(matches: int, bar: int = ACCEPT_BAR) -> bool:
     return matches >= bar
 
 
-def validate_control(matches: int) -> bool:
-    """The control seed must give 0 matches. Anything else means
-    short-history screening does not predict full-history counts."""
-    return matches == 0
+def validate_control(matches: int,
+                     expected: int = CONTROL_EXPECTED_MATCHES) -> bool:
+    """The control seed must give exactly ``expected`` matches at
+    true 250y (56 for seed 20261127). Anything else means the screen
+    pipeline has drifted — the preset, the nav, or fileresult is
+    not reproducing the measured count. This says nothing about
+    full-history counts: the control itself is 56 at 250y and 0 at
+    full history."""
+    return matches == expected
 
 
 def screen_one(df_dir: Path, region: int, seed: int,
@@ -310,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
                     "given (default 5)")
     ap.add_argument("--control", action="store_true",
                     help="screen the control seed only (20261127, "
-                    "must give 0 matches) and exit")
+                    "must give 56 matches at true 250y) and exit")
     ap.add_argument("--timeout", type=float, default=1800.0,
                     help="seconds allowed for the 250y world gen")
     ap.add_argument("--reuse-world", action="store_true",

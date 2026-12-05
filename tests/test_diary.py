@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import diary  # noqa: E402
 from dfagent_harness.clock import absolute_tick  # noqa: E402
+from dfagent_harness.planner import Journal  # noqa: E402
 
 #: Sentinel for "no fort key at all" in FakeStore.add_death —
 #: a pre-column (unattributed) death row.
@@ -73,9 +74,9 @@ class FakeJournal:
                                 "domain": domain, "ok": ok,
                                 "result": result})
 
-    def add_event(self, tick, kind, detail=""):
+    def add_event(self, tick, kind, detail="", year=None):
         self._events.append({"tick": tick, "kind": kind,
-                             "detail": detail})
+                             "detail": detail, "year": year})
 
     def recent_decisions(self, limit=100):
         return list(reversed(self._decisions[-limit:]))
@@ -92,6 +93,102 @@ def _day_summary(store=None, journal=None, day_start=169200,
     return diary.build_daily_summary(store, journal, day_start,
                                      "Erushtathtat", 125,
                                      fort_save_dir=fort_save_dir)
+
+
+class TestDiaryArrivalsAndYearFilter(unittest.TestCase):
+    """GLM Tier 1 diary: arrivals ground truth + year-blind joins."""
+
+    def test_arrivals_counted_from_journal_events(self):
+        # The diary used to read arrivals from journal kinds nothing
+        # ever wrote, so the ground truth was always 0. Journaled
+        # citizen_new / new_arrival rows (with the diary's year)
+        # now count.
+        journal = FakeJournal()
+        journal.add_event(169500, "citizen_new", "X arrived",
+                          year=125)
+        journal.add_event(169600, "new_arrival", "Y arrived",
+                          year=125)
+        summary = _day_summary(journal=journal)
+        self.assertEqual(summary["arrivals"], 2)
+
+    def test_arrivals_other_year_ignored(self):
+        # Same day, other year: a year-local tick range alone would
+        # count it. The year column keeps it out.
+        journal = FakeJournal()
+        journal.add_event(169500, "citizen_new", "X arrived",
+                          year=126)
+        summary = _day_summary(journal=journal)
+        self.assertEqual(summary["arrivals"], 0)
+
+    def test_arrivals_legacy_row_without_year_counted(self):
+        # Pre-column rows carry year None: fail open, range-only.
+        journal = FakeJournal()
+        journal.add_event(169500, "citizen_new", "X arrived")
+        summary = _day_summary(journal=journal)
+        self.assertEqual(summary["arrivals"], 1)
+
+    def test_stocks_ledger_ignores_other_year(self):
+        # Same year_tick, next year: the old modulo-only ledger let
+        # the later year's sample win the max-tick ordering.
+        store = FakeStore()
+        store.add_trend("drink", absolute_tick(125, 169200), 50)
+        store.add_trend("drink", absolute_tick(125, 170400), 60)
+        store.add_trend("drink", absolute_tick(126, 169200), 999)
+        store.add_trend("drink", absolute_tick(126, 170400), 888)
+        summary = _day_summary(store=store)
+        self.assertEqual(summary["stocks_start"]["drink"], 50)
+        self.assertEqual(summary["stocks_end"]["drink"], 60)
+
+    def test_tick_in_year_predicate(self):
+        # The year filter behind _feed_samples / the stocks ledger:
+        # a later year's sample at the same year_tick is out.
+        self.assertTrue(diary._tick_in_year(
+            absolute_tick(125, 169200), 125))
+        self.assertFalse(diary._tick_in_year(
+            absolute_tick(126, 169200), 125))
+        # Legacy bare year_ticks fail open.
+        self.assertTrue(diary._tick_in_year(169200, 125))
+        # Unknown year fails open.
+        self.assertTrue(diary._tick_in_year(
+            absolute_tick(126, 169200), 0))
+
+
+class TestJournalEventYear(unittest.TestCase):
+    """Journal daemon_events carry a year (GLM Tier 1 diary)."""
+
+    def test_log_event_year_round_trips(self):
+        with tempfile.TemporaryDirectory() as d:
+            journal = Journal(Path(d) / "journal.db")
+            journal.log_event("citizen_new", "X arrived (unit 7)",
+                              tick=169500, year=125)
+            events = journal.recent_events()
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]["kind"], "citizen_new")
+            self.assertEqual(events[0]["tick"], 169500)
+            self.assertEqual(events[0]["year"], 125)
+
+    def test_migration_adds_year_to_old_db(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "journal.db"
+            db = sqlite3.connect(str(path))
+            db.execute(
+                "CREATE TABLE daemon_events ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "at REAL NOT NULL, tick INTEGER, "
+                "kind TEXT NOT NULL, detail TEXT)")
+            db.execute(
+                "INSERT INTO daemon_events (at, tick, kind, detail) "
+                "VALUES (1.0, 100, 'daemon_started', 'x')")
+            db.commit()
+            db.close()
+            journal = Journal(path)
+            journal.log_event("citizen_new", "Y arrived",
+                              tick=200, year=126)
+            by_kind = {e["kind"]: e
+                       for e in journal.recent_events(limit=10)}
+            self.assertIsNone(by_kind["daemon_started"]["year"])
+            self.assertEqual(by_kind["citizen_new"]["year"], 126)
 
 
 class TestDFCalendar(unittest.TestCase):
@@ -805,6 +902,21 @@ class TestValidateAiEntry(unittest.TestCase):
         return (text + " " + "The fort carried on through the day, "
                 "and the dwarves worked, ate, and drank as usual. "
                 "Nothing else of note happened worth writing down.")
+
+    def test_quiet_day_two_lines_pass(self):
+        # GLM Tier 1 diary: the old 120-char minimum rejected the
+        # most compliant entry — the prompt says a quiet day is two
+        # or three lines, then stop. Two terse lines pass now.
+        body = ("The fort was quiet today. "
+                "Nothing stirred but the wind.")
+        self.assertEqual(len(body), 55)
+        self.assertEqual(
+            diary._validate_ai_entry(body, {"dwarves": []}), body)
+
+    def test_empty_entry_still_rejected(self):
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry("Too short.", {"dwarves": []})
+        self.assertIn("too short", str(ctx.exception))
 
     def test_first_name_counts(self):
         feed = self._feed([

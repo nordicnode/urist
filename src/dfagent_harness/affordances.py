@@ -400,9 +400,14 @@ def _cook(state: Any, sites: Any,
     Kitchen, a raw food stack, a manager appointed. The
     material gate is check_job("cook") — the same raw-food
     floor the fail-fast enforces (one raw food stack per
-    meal, live 2026-12-04). The office is NOT gated here:
-    the cook task ensures it itself, and office presence is
-    not in snapshot state."""
+    meal, live 2026-12-04). A manager IS required: live
+    2026-12-05, task:cook failed "no manager appointed —
+    manager orders are never worked without one" while the
+    layer said cook ready because the HTTP snapshot route
+    passed no manager verdict. A material shortage still
+    renders (it is a blocker regardless of the manager); with
+    material fine and the manager unknown the family is
+    omitted, never claimed ready."""
     stocks = _stocks(state)
     buildings = _buildings(state)
     if stocks is None or buildings is None:
@@ -418,6 +423,10 @@ def _cook(state: Any, sites: Any,
     if shortages:
         blocker, unblock = _shortage_parts(shortages[0])
         return _blocked("cook", blocker, unblock)
+    if manager_present is None:
+        # Unknown is never a verdict: no probes yet, or the
+        # route could only read a failed one. Omit the family.
+        return None
     if manager_present is False:
         return _blocked(
             "cook",

@@ -25,6 +25,26 @@ def _live_memory(ctx: ServerContext, attr: str
         return None
 
 
+def _cached_manager_present(daemon: Any) -> Optional[bool]:
+    """The daemon's last cached manager verdict, or None.
+
+    The snapshot route must not run a nobles probe; it reads what
+    the planner's last tick already paid for. An older daemon (or
+    a test stub) without the accessor is unknown, never a failed
+    snapshot.
+    """
+    if daemon is None:
+        return None
+    reader = getattr(daemon, "_manager_present_cached", None)
+    if reader is None:
+        return None
+    try:
+        verdict = reader()
+    except Exception:  # noqa: BLE001 - unknown, never a failed read
+        return None
+    return verdict if isinstance(verdict, bool) else None
+
+
 def _route_ghosts(state: Any, daemon: Any) -> list[dict[str, Any]]:
     """Ghosts for an on-demand route: live first, cache fallback.
 
@@ -486,14 +506,18 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             # [P2] with no level gap stated).
             surface_z=(ctx.spatial_cache.get("areas") or {}).get(
                 "surface_z"),
-            # Affordances: the daemon's cached season plan, so
-            # the peek's farm family matches the live snapshot's.
-            # The manager verdict is NOT passed here: the route
-            # must not run a nobles probe (the tick's probe
-            # requires the game paused), so the peek omits the
-            # manager-gated families.
+            # Affordances: the daemon's cached season plan and
+            # the last cached manager verdict, so the peek's
+            # farm/cook/manager-order families match the live
+            # snapshot's. The route must not RUN a nobles probe
+            # (a model-facing read can happen while the game is
+            # unpaused); _manager_present_cached reads the
+            # verdict the planner's last tick already paid for,
+            # and None (no probe yet) omits the manager-gated
+            # families instead of claiming them ready.
             farm_plan=getattr(ctx.daemon, "_farm_plan", None)
-            if ctx.daemon is not None else None)
+            if ctx.daemon is not None else None,
+            manager_present=_cached_manager_present(ctx.daemon))
     except Exception as exc:  # noqa: BLE001
         _error(handler, 503, "SNAPSHOT_FAILED",
                "assembler failed", {"error": str(exc)})

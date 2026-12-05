@@ -235,11 +235,26 @@ class TestCook(unittest.TestCase):
         self.assertIn("no manager appointed", item["blocker"])
         self.assertIn("ui:appoint_noble", item["unblock"])
 
-    def test_manager_unknown_does_not_block(self):
+    def test_manager_unknown_omits_cook(self):
+        # Live 2026-12-05: the HTTP snapshot route passed no
+        # manager verdict (it must not probe), the layer said
+        # cook ready, and task:cook failed "no manager appointed".
+        # Unknown is never a verdict: omit the family.
         state = _state()
+        self.assertNotIn(
+            "cook", _by_family(
+                _items(state, manager_present=None)))
+
+    def test_material_shortage_still_blocks_with_unknown_manager(self):
+        # A material shortage is a blocker regardless of who the
+        # manager is; only the manager-only verdict is withheld.
+        state = _state()
+        _set_stock(state, "raw_food_stacks", 0)
         item = _by_family(
             _items(state, manager_present=None))["cook"]
-        self.assertEqual(item["status"], "available")
+        self.assertEqual(item["status"], "blocked")
+        self.assertEqual(item["blocker"],
+                         "need 1 raw food stack, have 0")
 
 
 class TestCraftAndCarpenter(unittest.TestCase):

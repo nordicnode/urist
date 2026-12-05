@@ -7208,6 +7208,23 @@ class Daemon:
         return bool((probe.get("nobles") or {})
                     .get("MANAGE_PRODUCTION"))
 
+    def _manager_present_cached(self) -> Optional[bool]:
+        """The last cached nobles probe's manager verdict, or None.
+
+        The HTTP snapshot route must not run a nobles probe (it is
+        a model-facing read that can happen while the game is
+        unpaused); it reads the verdict the planner's last tick
+        already paid for, the same previous-tick convention as the
+        farm plan and the derived sites. None means unknown — no
+        probe has landed yet, or the last one failed — never "no
+        manager".
+        """
+        cached = self._nobles_cache[1]
+        if not isinstance(cached, dict):
+            return None
+        return bool((cached.get("nobles") or {})
+                    .get("MANAGE_PRODUCTION"))
+
     def _broker_name(self) -> Optional[str]:
         """The broker's name (the TRADE noble), or None when no
         broker is appointed or the probe failed. The broker's

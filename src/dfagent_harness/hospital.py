@@ -8,7 +8,7 @@ hospital: zone planning, patient triage, healthcare staffing, and
 supply tracking, all over the observe state the harness already
 collects. No DFHack/RPC calls live here and no harness imports — the
 daemon calls it and acts on the verdict; the wiring lives in
-INTEGRATION-R2-11.md (the coordinator does it at merge time).
+docs/integrations/INTEGRATION-R2-11.md (the coordinator does it at merge time).
 
 Facts (DF wiki "Health care" page, read 2026-11-28; runtime enum
 ``tests/fixtures/runtime-enums-0.47.05-r8.json``):
@@ -53,7 +53,7 @@ Honest limits of this module (the observe state is the bound):
   *possibility pending diagnosis*, never a prescription. The live
   proof should tune the thresholds; a Lua extension emitting wound
   detail (body part, type, bleeding) is named in
-  INTEGRATION-R2-11.md as the follow-up that would make triage
+  docs/integrations/INTEGRATION-R2-11.md as the follow-up that would make triage
   exact.
 * The buildings section carries the zone kind since R2-11's
   buildings.lua extension (``zone_kind`` on Civzone entries), and
@@ -142,7 +142,7 @@ HEALTHCARE_ROLES: dict[str, dict[str, Any]] = {
 #: Furniture a hospital needs, with the building_type names
 #: buildings.lua emits (case-insensitive match; "Box" counts as a
 #: container alongside "Chest"). The exact enum spellings are a
-#: live-proof check — see INTEGRATION-R2-11.md.
+#: live-proof check — see docs/integrations/INTEGRATION-R2-11.md.
 HOSPITAL_FURNITURE: dict[str, dict[str, Any]] = {
     "bed": {
         "types": {"bed"},
@@ -372,7 +372,7 @@ def assess_hospital(buildings: Any,
     (``{"list": [...], "summary": [...]}``). ``zones`` is an
     optional list of ``{"id", "kind", "x1","y1","z","x2","y2"}``
     — the shape the buildings.lua extension in
-    INTEGRATION-R2-11.md will emit. Without it, hospital presence
+    docs/integrations/INTEGRATION-R2-11.md will emit. Without it, hospital presence
     is ``None`` (unknown): the buildings list carries no zone-kind
     field, so a hospital zone is indistinguishable from a
     meeting-area zone there, and this module never reports a false

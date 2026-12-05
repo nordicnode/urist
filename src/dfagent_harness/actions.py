@@ -233,7 +233,7 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
     "ashery": {"type": "Workshop", "subtype": "Ashery",
                "width": 3, "height": 3, "material": "BLOCKS",
                "materials": ["BLOCKS"]},
-    # R2-20 industries (INTEGRATION-R2-20.md): the wood furnace
+    # R2-20 industries (docs/integrations/INTEGRATION-R2-20.md): the wood furnace
     # is the fuel bootstrap — 1 unit of FIRE-SAFE material (stone;
     # see the fire-safe rule above). WOOD is NOT an alternative:
     # a wood furnace built from ordinary wood cancels live
@@ -639,7 +639,7 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                                             "quantity": 1,
                                             "mat_type": -1,
                                             "mat_index": -1}]},
-    # R2-20 industries (INTEGRATION-R2-20.md): wood-furnace
+    # R2-20 industries (docs/integrations/INTEGRATION-R2-20.md): wood-furnace
     # jobs. Job-type ids are LIVE df.job_type values
     # (MakeCharcoal 186, MakeAsh 187 — design doc chain table).
     # One WOOD log per job, mat -1/-1 (the dwarf picks the log),

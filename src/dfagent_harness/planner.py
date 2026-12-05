@@ -3070,7 +3070,7 @@ def decide(state: dict[str, Any],
                             goal_key="mood:material"))
 
     # -- 2g. Justice (R2-16) ----------------------------------------
-    # Planner rules 1-6 (INTEGRATION-R2-16.md). Justice is mostly
+    # Planner rules 1-6 (docs/integrations/INTEGRATION-R2-16.md). Justice is mostly
     # observed, not executed: NO planner step appoints, convicts,
     # interrogates, or sentences — rule 1 (new crime) and rule 6
     # (needs_trial) are attention-only by design, and the
@@ -3532,7 +3532,7 @@ def decide(state: dict[str, Any],
                  "count": min(3, s["wood"])},
                 goal_key="production:make_bed"))
 
-    # -- 4d. Industries (R2-20, INTEGRATION-R2-20.md §4) ---------------
+    # -- 4d. Industries (R2-20, docs/integrations/INTEGRATION-R2-20.md §4) ---------------
     # Rules 1-9, in order. Each fires only on the fresh
     # industries summary — a missing section abstains
     # everywhere — and only one job per rule per tick (the

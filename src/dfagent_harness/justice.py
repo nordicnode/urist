@@ -5,7 +5,7 @@ The gap register's bar (R2-16): "Justice — zero code, no design doc".
 This module is the code half: pure logic over the observe state plus
 caller-supplied case records. No DFHack/RPC calls, no clock. The
 daemon calls :func:`justice_summary` once per snapshot and acts on
-the brief; the wiring lives in INTEGRATION-R2-16.md (the coordinator
+the brief; the wiring lives in docs/integrations/INTEGRATION-R2-16.md (the coordinator
 does it at merge time).
 
 Grounded in the DF wiki "Justice", "Dungeon (zone)", "Restraint",
@@ -109,7 +109,7 @@ repo, not assumed):
   the probe output; :func:`detect_new_crimes` /
   :func:`summarize_case` / :func:`punishment_readiness` /
   :func:`jail_inventory` / :func:`mandate_watch` /
-  :func:`justice_event` are the design-doc (INTEGRATION-R2-16.md)
+  :func:`justice_event` are the design-doc (docs/integrations/INTEGRATION-R2-16.md)
   functions over it. The older :func:`classify_case` /
   :func:`detect_crimes` path classifies caller-supplied case
   records in the justice-screen shape (wiki crime names); it does

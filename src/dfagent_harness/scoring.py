@@ -79,6 +79,19 @@ THIRST_DANGEROUS = 30_000
 TICKS_PER_DAY = 1200
 
 # Death-cause classification (from the store's diagnose_death cause).
+# Check order is the semantics, not an accident: combat first (a
+# hostile kill stays combat whatever the dwarf's mood), then mood,
+# then preventable. An insane dwarf (melancholy / raving / berserk)
+# will not eat or drink however much is in stock, so a need-death
+# while insane is an insanity death, not a supply failure
+# (audit #1+#10; store.diagnose_death writes "died of thirst while
+# insane (melancholy; ...)"). Checking thirst/hunger first scored
+# those deaths preventable (-40, penalised heaviest), blaming the
+# fort for deaths no brewing could have prevented. Deliberate
+# eval-semantics change: a mixed cause re-scores preventable -> mood
+# (-40 -> -15 in lives_score). The stored evals hold no death at all
+# (Nov 28/29 runs, deaths []), so no stored score changes; only
+# future runs with an insane need-death score differently.
 _PREVENTABLE = ("thirst", "starv", "hunger", "dehydrat")
 _COMBAT = ("combat", "killed", "slain", "wound", "attack", "maul")
 _MOOD = ("mood", "insane", "melancholy", "tantrum", "berserk",
@@ -90,15 +103,17 @@ def classify_death(cause: str) -> str:
 
     Preventable means the fort failed the dwarf (thirst/starvation) —
     penalised heaviest. Combat is a hostile kill. Mood is a strange
-    mood / insanity death. Anything else is 'other'.
+    mood / insanity death. Anything else is 'other'. Precedence:
+    combat, then mood, then preventable — so "died of thirst while
+    insane" is mood, while plain "died of thirst" stays preventable.
     """
     c = (cause or "").lower()
-    if any(k in c for k in _PREVENTABLE):
-        return "preventable"
     if any(k in c for k in _COMBAT):
         return "combat"
     if any(k in c for k in _MOOD):
         return "mood"
+    if any(k in c for k in _PREVENTABLE):
+        return "preventable"
     return "other"
 
 

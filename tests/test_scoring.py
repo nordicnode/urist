@@ -146,6 +146,24 @@ class TestDimensions(unittest.TestCase):
         # Environmental deaths are not hostile kills.
         self.assertEqual(classify_death("drowned"), "other")
         self.assertEqual(classify_death("died in magma"), "other")
+        # Mixed cause: insanity wins over thirst/hunger (audit #1+#10
+        # — an insane dwarf will not drink however much is in stock).
+        # The first two are verbatim store.diagnose_death strings.
+        self.assertEqual(classify_death(
+            "died of thirst while insane (melancholy; thirst 73909, "
+            "drinks at 20,000 — would not drink; not a supply "
+            "failure; lay a slab)"), "mood")
+        self.assertEqual(classify_death(
+            "died of hunger while insane (raving; hunger 54214, "
+            "eats at 40,000 — would not eat; not a supply failure; "
+            "lay a slab)"), "mood")
+        self.assertEqual(classify_death("died of thirst while insane"),
+                         "mood")
+        self.assertEqual(classify_death("starved to death while "
+                                        "berserk"), "mood")
+        # Combat still wins over mood: a hostile kill is combat.
+        self.assertEqual(classify_death("slain by a goblin while "
+                                        "berserk"), "combat")
 
     def test_wealth_neutral_without_readings(self):
         self.assertEqual(wealth_score(None, 5410), 50.0)

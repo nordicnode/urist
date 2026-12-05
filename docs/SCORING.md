@@ -35,7 +35,11 @@ capped at 100.
 - **Lives.** Start at 100; each citizen death penalised by kind:
   preventable (thirst/starvation) −40, combat −20, mood −15,
   other −10; clamped at 0. A fort that lets a dwarf die of thirst
-  has failed at the one thing M1 exists to prove.
+  has failed at the one thing M1 exists to prove. A thirst/hunger
+  death while the dwarf was insane (melancholy / raving / berserk)
+  counts as mood, not preventable: an insane dwarf will not eat or
+  drink however much is in stock, so no brewing could have
+  prevented it.
 - **Wealth.** Centred on 50 (no change scores 50, not 0 — a fort
   that held its value did not fail): `50 + growth_pct`, clamped
   0–100. +1 point per percentage point of fortress-value growth.

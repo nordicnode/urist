@@ -12,7 +12,15 @@
 ``/v1/health`` to answer. ``dfh stop`` sends SIGTERM; the
 daemon shuts down gracefully (drain + flush journal first)
 and pauses the game before exiting, so a stopped daemon
-never leaves the fort running unsupervised. The
+never leaves the fort running unsupervised. A pid file naming
+a dead, zombie, or unrelated process is stale: start/status/
+stop ignore it (start removes it and proceeds), and a start
+whose daemon exits during the health wait removes its own
+pid file instead of leaving it behind. Start also refuses
+before spawning when the HTTP port already answers
+``/v1/health`` as a dfh daemon — without that, the spawn
+died at bind after start had already reported "healthy"
+from the other daemon's endpoint. The
 daemon binds 127.0.0.1 only and requires the bearer token from
 ``<state-dir>/token`` (or ``DFH_AGENT_TOKEN``) unless
 ``--no-auth`` was given at start.
@@ -138,18 +146,98 @@ def _pid_file(state_dir: Path) -> Path:
     return state_dir / "daemon.pid"
 
 
-def _read_pid(state_dir: Path) -> int | None:
+def _proc_stat_state(pid: int) -> str | None:
+    """The state char from ``/proc/<pid>/stat`` (``Z`` for a
+    zombie), or None when the entry cannot be read (process
+    gone, or no /proc on this platform). The comm field may
+    hold spaces and parens, so the state is read after the
+    last ``)``."""
     try:
-        pid = int(_pid_file(state_dir).read_text().strip())
-    except (OSError, ValueError):
+        raw = Path(f"/proc/{pid}/stat").read_bytes()
+    except OSError:
         return None
+    try:
+        return raw.rsplit(b")", 1)[1].split()[0].decode("ascii")
+    except (IndexError, UnicodeDecodeError):
+        return None
+
+
+def _pid_alive(pid: int) -> bool:
+    """True only if ``pid`` is a live, non-zombie process.
+
+    ``os.kill(pid, 0)`` alone succeeds for a zombie (it stays
+    in the process table until its parent reaps it), so a
+    daemon child that crashed at startup looked alive to
+    every dfh command for as long as ``dfh start`` sat in its
+    health wait (up to 600 s): a second start refused, status
+    reported running, and stop SIGTERMed the zombie and burned
+    its whole wait. An unreadable /proc entry cannot prove
+    zombie-hood, so it falls back to the kill() answer."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
-        return None
+        return False
     except PermissionError:
+        return True
+    return _proc_stat_state(pid) != "Z"
+
+
+def _pid_is_dfh_daemon(pid: int) -> bool:
+    """True only if ``pid`` is a live ``dfh daemon`` process.
+
+    Guards against pid reuse: a dead pid recycled by an
+    unrelated process must not block ``dfh start``. The pid
+    file is only ever written by ``_cmd_start`` for a
+    ``dfh.py daemon`` child (systemd runs the same
+    ``dfh.py daemon`` command), so the cmdline must name
+    dfh.py and the daemon subcommand. A zombie's cmdline is
+    empty, so this also rejects zombies. An unreadable cmdline
+    (another user's process, or no /proc) falls back to
+    ``_pid_alive`` — conservative, never refuse a possibly-live
+    daemon that cannot be inspected."""
+    if not _pid_alive(pid):
+        return False
+    try:
+        parts = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return True
+    args = [part.decode("utf-8", "replace") for part in parts if part]
+    if not args:
+        return False
+    names_daemon = any(a.endswith("dfh.py") or a == "dfh"
+                       for a in args)
+    return names_daemon and "daemon" in args
+
+
+def _remove_pid_file(pid_file: Path) -> None:
+    """Best-effort removal of a stale pid file; never raises."""
+    try:
+        pid_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _read_pid(state_dir: Path) -> int | None:
+    """The live daemon's pid from the pid file, or None.
+
+    A pid file naming a dead process, a zombie, or an
+    unrelated (pid-reused) process is stale: it is removed so
+    it can never block a later start, and None is returned.
+    Only a live dfh daemon process counts."""
+    pid_file = _pid_file(state_dir)
+    try:
+        text = pid_file.read_text().strip()
+    except OSError:
+        return None
+    try:
+        pid = int(text)
+    except ValueError:
+        _remove_pid_file(pid_file)
+        return None
+    if _pid_is_dfh_daemon(pid):
         return pid
-    return pid
+    _remove_pid_file(pid_file)
+    return None
 
 
 def _health_url(config: DaemonConfig) -> str:
@@ -170,11 +258,21 @@ def _http_get(url: str, token: str | None,
 
 
 def _wait_healthy(config: DaemonConfig, token: str | None,
-                  timeout: float = HEALTH_WAIT_TIMEOUT_S) -> bool:
+                  timeout: float = HEALTH_WAIT_TIMEOUT_S,
+                  proc=None) -> bool:
+    """Wait for /v1/health, or False on timeout.
+
+    When ``proc`` (the spawned daemon's Popen) is given, a
+    child that exits during the wait ends it at once instead
+    of burning the whole timeout: ``poll()`` also reaps the
+    child, so a crashed daemon leaves no zombie behind."""
     deadline = time.time() + timeout
     while time.time() < deadline:
         if _http_get(_health_url(config), token) is not None:
             return True
+        poll = getattr(proc, "poll", None)
+        if poll is not None and poll() is not None:
+            return False
         time.sleep(2)
     return False
 
@@ -213,12 +311,35 @@ def _apply_runtime_flags(args: argparse.Namespace,
     return config
 
 
+def _port_has_live_daemon(config: DaemonConfig) -> bool:
+    """True when a dfh daemon already answers /v1/health on
+    the configured HTTP port.
+
+    /v1/health is unauthenticated by design, so this needs no
+    token and works across state dirs (a second state dir's
+    token differs from the running daemon's). The ``daemon``:
+    ``dfh/phase4`` shape check means a non-daemon HTTP server
+    on the port does not trigger it. Without this, ``dfh
+    start`` on an owned port spawned a child that died at
+    bind — after start had already reported "healthy" from the
+    OTHER daemon's endpoint — and left a stale pid file
+    behind (the parent had already exited, so nothing removed
+    it)."""
+    resp = _http_get(_health_url(config), None)
+    return isinstance(resp, dict) and resp.get("daemon") == "dfh/phase4"
+
+
 def _cmd_start(args: argparse.Namespace) -> int:
     state_dir = _state_dir(args)
     config = _apply_persisted_flags(args, load_config(state_dir))
     pid = _read_pid(state_dir)
     if pid is not None:
         print(f"dfh: daemon already running (pid {pid})")
+        return 1
+    if _port_has_live_daemon(config):
+        print(f"dfh: http://{config.http_host}:{config.http_port} "
+              f"already answers /v1/health — another daemon owns "
+              f"this port; refusing to start", file=sys.stderr)
         return 1
     save_config(state_dir, config)
     config = _apply_runtime_flags(args, config)
@@ -244,9 +365,20 @@ def _cmd_start(args: argparse.Namespace) -> int:
           f"http://{config.http_host}:{config.http_port}, "
           f"auth={'off' if token is None else 'token'}, "
           f"log {log_path})")
-    if _wait_healthy(config, token):
+    if _wait_healthy(config, token, proc=proc):
         print("dfh: healthy")
         return 0
+    poll = getattr(proc, "poll", None)
+    exit_code = poll() if poll is not None else None
+    if exit_code is not None:
+        # The daemon died during startup: poll() reaped it, and
+        # the pid file must not outlive it — a stale pid blocked
+        # the next start and misreported status/stop until the
+        # zombie was reaped.
+        _remove_pid_file(_pid_file(state_dir))
+        print(f"dfh: daemon exited during startup (exit code "
+              f"{exit_code}) — see {log_path}", file=sys.stderr)
+        return 1
     print(f"dfh: daemon did not become healthy in "
           f"{HEALTH_WAIT_TIMEOUT_S:.0f}s — see "
           f"{log_path}", file=sys.stderr)
@@ -256,18 +388,28 @@ def _cmd_start(args: argparse.Namespace) -> int:
 def _cmd_stop(args: argparse.Namespace,
               timeout: float = STOP_WAIT_TIMEOUT_S) -> int:
     state_dir = _state_dir(args)
+    pid_file = _pid_file(state_dir)
+    had_pid_file = pid_file.exists()
     pid = _read_pid(state_dir)
     if pid is None:
-        print("dfh: no daemon running")
+        # _read_pid already removed a stale file, if there was
+        # one: a stop on a daemon that never ran reports "no
+        # daemon running" (exit 1), never success.
+        if had_pid_file:
+            print("dfh: no daemon running (stale pid file removed)")
+        else:
+            print("dfh: no daemon running")
         return 1
     os.kill(pid, signal.SIGTERM)
     deadline = time.time() + timeout
     while time.time() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if not _pid_alive(pid):
+            # _pid_alive (not raw kill(pid, 0)): a daemon that
+            # died and went zombie while its parent still lives
+            # is stopped — SIGTERMing the zombie and waiting out
+            # the timeout was the old false failure.
             print(f"dfh: daemon (pid {pid}) stopped")
-            _pid_file(state_dir).unlink(missing_ok=True)
+            _remove_pid_file(pid_file)
             return 0
         time.sleep(1)
     print(f"dfh: daemon (pid {pid}) did not stop in "

@@ -2467,6 +2467,14 @@ class Daemon:
         finally:
             self.stop()
 
+    # GLM Tier 1: stop() joins the planner + tick-watch threads
+    # (bounded — an in-flight tick can run minutes on a dig wait,
+    # and systemd SIGKILLs at TimeoutStopSec=180, so the join must
+    # leave room for the quicksave + teardown below). Module-level
+    # so tests can shrink them.
+    _STOP_JOIN_PLANNER_S = 60.0
+    _STOP_JOIN_TICK_WATCH_S = 5.0
+
     def stop(self) -> None:
         """Graceful shutdown: stop the planner + poller, drain once,
         flush the journal, close the server and the RPC connection."""
@@ -2485,6 +2493,29 @@ class Daemon:
         stop_started = time.monotonic()
         self.journal.log_event("daemon_stopping",
                                "graceful stop started")
+        # GLM Tier 1: stop() owns the loop it stops. Join the
+        # planner + tick-watch threads BEFORE the quicksave, so no
+        # in-flight tick can unpause the game after the stop-time
+        # pause. An idle loop exits at once (_stop is already set);
+        # only a genuinely in-flight tick delays the join, and a
+        # timed-out join is journaled and shutdown continues as
+        # before (daemon threads die with the process). Never join
+        # the current thread: stop() normally runs on the main
+        # thread, but a future caller on a worker thread must not
+        # self-join.
+        for _name, _thread, _timeout in (
+                ("planner", self._planner_thread,
+                 self._STOP_JOIN_PLANNER_S),
+                ("tick-watch", self._tick_watch_thread,
+                 self._STOP_JOIN_TICK_WATCH_S)):
+            if _thread is None or _thread is threading.current_thread():
+                continue
+            _thread.join(timeout=_timeout)
+            if _thread.is_alive():
+                self.journal.log_event(
+                    "daemon_error",
+                    f"shutdown: {_name} thread did not exit within "
+                    f"{_timeout:.0f}s; shutdown continues")
         # Fortress history (wiring point 2): the run-end partial
         # record for the current season, from the last full collect.
         # Best-effort — a failed write never aborts shutdown.

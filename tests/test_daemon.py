@@ -9671,6 +9671,75 @@ class TestFortEnded(unittest.TestCase):
             self.assertTrue(daemon._loop_paused)
             self.assertFalse(daemon.config.loop_paused)
 
+    def test_stop_joins_planner_and_tick_watch_threads(self):
+        # GLM Tier 1: stop() owns the loop it stops — it joins the
+        # planner + tick-watch threads before the quicksave, so no
+        # in-flight tick can unpause the game after the stop-time
+        # pause. Threads that exit on _stop are joined, not left
+        # running past daemon_stopped.
+        import sqlite3
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+            daemon.client = _StopPauseClient(paused=False)
+            daemon.planner = object()
+            daemon._quicksave_if_due = mock.Mock()
+            daemon._planner_thread = threading.Thread(
+                target=daemon._stop.wait, daemon=True)
+            daemon._tick_watch_thread = threading.Thread(
+                target=daemon._stop.wait, daemon=True)
+            daemon._planner_thread.start()
+            daemon._tick_watch_thread.start()
+            daemon.stop()
+            self.assertFalse(daemon._planner_thread.is_alive())
+            self.assertFalse(daemon._tick_watch_thread.is_alive())
+            kinds = [row[0] for row in sqlite3.connect(
+                str(Path(tmp) / "journal.db")).execute(
+                    "SELECT kind FROM daemon_events")]
+            self.assertIn("daemon_stopped", kinds)
+
+    def test_stop_join_timeout_is_bounded_and_journaled(self):
+        # GLM Tier 1: a thread that ignores _stop (an in-flight
+        # tick wedged on a dig wait) must not wedge the stop — the
+        # join is bounded, the timeout is journaled, shutdown
+        # continues. The module constants are patched small so the
+        # test runs in milliseconds, not 65s.
+        import sqlite3
+        import threading
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+            daemon.client = _StopPauseClient(paused=False)
+            daemon.planner = object()
+            daemon._quicksave_if_due = mock.Mock()
+            daemon._planner_thread = threading.Thread(
+                target=time.sleep, args=(30,), daemon=True)
+            daemon._tick_watch_thread = threading.Thread(
+                target=time.sleep, args=(30,), daemon=True)
+            daemon._planner_thread.start()
+            daemon._tick_watch_thread.start()
+            started = time.monotonic()
+            with mock.patch.object(
+                    daemon, "_STOP_JOIN_PLANNER_S", 0.05), \
+                    mock.patch.object(
+                        daemon, "_STOP_JOIN_TICK_WATCH_S", 0.05):
+                daemon.stop()
+            self.assertLess(time.monotonic() - started, 5.0)
+            rows = list(sqlite3.connect(
+                str(Path(tmp) / "journal.db")).execute(
+                    "SELECT kind, detail FROM daemon_events"))
+            self.assertIn("daemon_stopped", [k for k, _d in rows])
+            self.assertTrue(any(
+                k == "daemon_error"
+                and "planner thread did not exit within" in d
+                for k, d in rows))
+            self.assertTrue(any(
+                k == "daemon_error"
+                and "tick-watch thread did not exit within" in d
+                for k, d in rows))
+
     def test_stop_pause_failure_does_not_abort_shutdown(self):
         # Best-effort: a dead game must never wedge the stop.
         # The pause failure is journaled and daemon_stopped

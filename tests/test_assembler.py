@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dfagent_harness import assembler  # noqa: E402
 from dfagent_harness.assembler import (TokenAccountant, _attention_items,  # noqa: E402
                                        _buildings, _gather,
+                                       _jobs_cut_text,
                                        _opportunities_compact,
                                        _stocks, assemble,
                                        sample_daily, sample_daily_days,
@@ -712,6 +713,87 @@ class TestAccountant(WikiFixtureMixin, unittest.TestCase):
         kept, cuts = acct.fit(sections)
         self.assertEqual(cuts, [])
         self.assertEqual(len(kept), 1)
+
+    def _ladder_sections(self, tokens):
+        # One never-cut header plus one cuttable section of the
+        # given size (count is len // 3); the cut compacts to a
+        # one-liner, so the normal path would keep a compacted
+        # form — the ladder stages are what change the outcome.
+        return [
+            {"name": "header", "text": "Header",
+             "priority": 99, "cut": None},
+            {"name": "units", "text": "x" * (tokens * 3),
+             "priority": 10, "cut": lambda: "Units: compacted."},
+        ]
+
+    def test_fit_warning_stage_records_warning(self):
+        # GLM Tier 2: the ladder was unenforced — a 70K-token
+        # snapshot sailed through with only the target cut order.
+        # Now the pre-cut total over WARNING_TOKENS records a
+        # WARNING in cuts (the daemon journals the cuts list), and
+        # the normal cut order still runs.
+        acct = TokenAccountant()
+        kept, cuts = acct.fit(self._ladder_sections(70000))
+        self.assertTrue(any(c.startswith("WARNING:") for c in cuts))
+        self.assertIn("units", [s["name"] for s in kept])
+        self.assertEqual(kept[1]["text"], "Units: compacted.")
+
+    def test_fit_compaction_stage_drops_cuttable_sections(self):
+        # Over COMPACTION_TOKENS the compacted forms go too: only
+        # the never-cut core is sent.
+        acct = TokenAccountant()
+        kept, cuts = acct.fit(self._ladder_sections(110000))
+        self.assertTrue(any(c.startswith("COMPACTION:") for c in cuts))
+        self.assertEqual([s["name"] for s in kept], ["header"])
+
+    def test_fit_never_stage_sends_core_only(self):
+        # Over NEVER_TOKENS no snapshot that size ever leaves
+        # fit(): the core only, marked NEVER, and the post-fit
+        # total is bounded by the core.
+        acct = TokenAccountant()
+        kept, cuts = acct.fit(self._ladder_sections(150000))
+        self.assertTrue(any(c.startswith("NEVER:") for c in cuts))
+        self.assertEqual([s["name"] for s in kept], ["header"])
+        total = sum(acct.count(s["text"]) for s in kept)
+        self.assertLess(total, 140000)
+
+    def test_fit_second_pass_drops_when_compaction_still_over_target(self):
+        # A compacted form that still leaves the snapshot over
+        # target is not a fit: the section is dropped entirely.
+        acct = TokenAccountant(target=30000)
+        sections = [
+            {"name": "header", "text": "Header",
+             "priority": 99, "cut": None},
+            {"name": "units", "text": "x" * (40000 * 3),
+             "priority": 10,
+             "cut": lambda: "y" * (35000 * 3)},
+        ]
+        kept, cuts = acct.fit(sections)
+        self.assertEqual([s["name"] for s in kept], ["header"])
+        self.assertTrue(any(c.startswith("dropped units")
+                            for c in cuts))
+
+    def test_jobs_cut_keeps_blocked_cancelled(self):
+        # GLM Tier 2: the Jobs cut kept the first line only and
+        # dropped the Blocked/cancelled block — the failure
+        # feedback the section calls never-dropped. Under
+        # pressure the cut form must still carry it.
+        state = _state(jobs={
+            "list": [{"type": "ConstructBuilding", "id": 7,
+                      "suspend": True,
+                      "reason": "Needs building material"}],
+            "manager_orders": []})
+        snap = assemble(state, store=None, detector=_Detector(),
+                        accountant=TokenAccountant(target=100))
+        jobs = snap["sections"]["jobs"]
+        self.assertIn("Blocked/cancelled: 1.", jobs)
+        self.assertIn("ConstructBuilding", jobs)
+        self.assertIn("Needs building material", jobs)
+
+    def test_jobs_cut_text_without_blocked_is_first_line(self):
+        text = ("Jobs: 2 active.\n"
+                "  By type: Mine 1, FellTree 1.")
+        self.assertEqual(_jobs_cut_text(text), "Jobs: 2 active.")
 
 
 class TestSuggest(unittest.TestCase):

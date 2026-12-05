@@ -301,6 +301,41 @@ def _jobs(state: dict[str, Any]) -> dict[int, dict[str, Any]]:
     return out
 
 
+def _normalize_job_key(value: Any) -> str:
+    """A job name reduced to lowercase alphanumerics, for matching a
+    cancel report's job phrase against a job record: "Construct
+    Building" (the report's words) and "ConstructBuilding" (the
+    jobs list's type) both reduce to "constructbuilding". Never
+    raises; a malformed value reduces to "".
+    """
+    if not isinstance(value, str):
+        return ""
+    return "".join(ch for ch in value.lower() if ch.isalnum())
+
+
+def _cancel_job_phrase(text: Any) -> Optional[str]:
+    """The job a cancel report names, normalized — or None.
+
+    DF's cancel text is "<dwarf> cancels <Job Name>: <reason>"
+    ("Udil cancels Construct Building: Needs building material").
+    The phrase between "cancels" and the ":" is the job's display
+    name. A CANCEL_JOB-typed report whose text never says
+    "cancels" names no job — it cannot attribute a vanishing, so
+    it yields None instead of a guess.
+    """
+    if not isinstance(text, str):
+        return None
+    lowered = text.lower()
+    idx = lowered.find("cancels")
+    if idx < 0:
+        return None
+    rest = text[idx + len("cancels"):].strip()
+    phrase = rest.split(":", 1)[0].strip()
+    if not phrase:
+        return None
+    return _normalize_job_key(phrase)
+
+
 def _job_type_key(job: Any) -> str:
     """The accounting key for one job record (M7): its type as a
     stripped string, "?" when missing or blank. Never raises — a
@@ -1691,7 +1726,7 @@ class DiffDetector:
     def _diff_jobs(self, prev, state, tick, year):
         events: list[dict[str, Any]] = []
         pj, cj = _jobs(prev), _jobs(state)
-        cancels = self._cancels_in(state)
+        cancelled_names = self._cancelled_job_names(state)
         # M7 accounting: appearances are queued (the window's
         # opening side); disappearances are outcomes. The sink is
         # optional — without it the detector behaves as before
@@ -1744,7 +1779,7 @@ class DiffDetector:
                 # already fired for this id (its job_completed
                 # event is the authoritative signal). This check
                 # runs BEFORE the cancels heuristic below:
-                # _cancels_in is batch-wide, so an unrelated
+                # _cancelled_job_names is per-job, so an unrelated
                 # cancel report in the same batch must not
                 # mislabel a corroborated completion as
                 # cancelled (2026-12-04 PrepareMeal windows:
@@ -1758,12 +1793,31 @@ class DiffDetector:
                     except Exception:  # noqa: BLE001
                         pass
                 continue
-            if cancels:
-                # A "cancels" report arrived in the same batch:
-                # the disappearance was a cancellation (the
-                # job_cancelled event from _diff_reports carries
-                # the text). Same timing-only heuristic as before.
-                # Only uncorroborated vanishings reach here.
+            # GLM Tier 1: a cancel attributes ONLY the job it
+            # names. The old batch-wide bool labelled every
+            # uncorroborated vanishing in the batch "cancelled"
+            # when any cancel report arrived — one "X cancels Y"
+            # suppressed the outcome for every job that vanished
+            # with it. The cancel's job phrase (normalized) must
+            # match this job's type, or be a prefix of its
+            # reaction name (a CustomReaction cancels under the
+            # reaction's display name, e.g. "Brew Drink" for
+            # BREW_DRINK_FROM_PLANT). A vanishing no cancel names
+            # is "vanished", never a guess — the job_cancelled
+            # event from _diff_reports still fires with the text,
+            # so the cancellation itself is never lost. Only
+            # uncorroborated vanishings reach here.
+            _key_norm = _normalize_job_key(key)
+            _reaction_norm = ""
+            if isinstance(j, dict):
+                _reaction_norm = _normalize_job_key(
+                    j.get("reaction"))
+            _cancelled = any(
+                n and (n == _key_norm
+                       or (_reaction_norm
+                           and _reaction_norm.startswith(n)))
+                for n in cancelled_names)
+            if _cancelled:
                 if record_outcome is not None:
                     try:
                         record_outcome(key, "cancelled")
@@ -1816,18 +1870,25 @@ class DiffDetector:
                     dedup_key=f"job_completed:order:{oid}"))
         return events
 
-    def _cancels_in(self, state: dict[str, Any]) -> bool:
-        # Only cancels among reports NOT already seen count: the
-        # tail holds the last 20 reports, so a lingering 'X cancels
-        # Y' used to suppress every job_completed each poll until
-        # it scrolled out — and a cancel that scrolled out yielded
-        # a false completion (2026-11-27, external review H9).
-        # _diff_reports runs after _diff_jobs, so _seen_reports
-        # holds exactly the previous polls' reports: a cancel is
-        # "new" here iff it arrived in this batch.
+    def _cancelled_job_names(self, state: dict[str, Any]
+                             ) -> set[str]:
+        # The jobs this batch's NEW cancel reports name (normalized
+        # display names — see _cancel_job_phrase), for the per-job
+        # attribution in _diff_jobs. Only cancels among reports NOT
+        # already seen count: the tail holds the last 20 reports,
+        # so a lingering 'X cancels Y' used to suppress every
+        # outcome each poll until it scrolled out — and a cancel
+        # that scrolled out yielded a false completion (2026-11-27,
+        # external review H9). _diff_reports runs after _diff_jobs,
+        # so _seen_reports holds exactly the previous polls'
+        # reports: a cancel is "new" here iff it arrived in this
+        # batch. A CANCEL_JOB-typed report whose text names no job
+        # contributes nothing — its job_cancelled event still fires
+        # from _diff_reports, but no vanishing is attributed to it.
+        names: set[str] = set()
         reports = state.get("reports")
         if not isinstance(reports, dict):
-            return False
+            return names
         for key in ("announcements", "reports"):
             entries = reports.get(key)
             if not isinstance(entries, list):
@@ -1840,12 +1901,15 @@ class DiffDetector:
                 # A cancellation is the game's CANCEL_JOB type when
                 # the type is present — the text need not say
                 # "cancels" — and the substring when it is not
-                # (old collects, malformed rows).
-                if _announcement_type(e) == "CANCEL_JOB":
-                    return True
-                if "cancels" in str(e.get("text") or "").lower():
-                    return True
-        return False
+                # (old collects, malformed rows). Either way the
+                # attribution needs the job phrase from the text.
+                if (_announcement_type(e) == "CANCEL_JOB"
+                        or "cancels" in str(
+                            e.get("text") or "").lower()):
+                    phrase = _cancel_job_phrase(e.get("text"))
+                    if phrase:
+                        names.add(phrase)
+        return names
 
     # -- reports ----------------------------------------------------------
     def _diff_reports(self, prev, state, tick, year):

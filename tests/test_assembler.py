@@ -698,8 +698,12 @@ class TestAccountant(WikiFixtureMixin, unittest.TestCase):
                          accountant=TokenAccountant(target=100000))
         self.assertLess(snap["tokens"], uncut["tokens"])
         # 1098 measured on the merged tree (2026-12-04 gate:
-        # 1034 flood-only + 64 from the Clothing section).
-        self.assertEqual(uncut["tokens"], 1098)
+        # 1034 flood-only + 64 from the Clothing section);
+        # 1100 after audit #13 (2026-12-05): the Stocks head now
+        # glosses food as "food N total (edible raw M)", +2 tokens
+        # ("total" + the parenthesis) — a deliberate snapshot
+        # wording change, not catalog drift.
+        self.assertEqual(uncut["tokens"], 1100)
 
     def test_fit_no_cuts_under_target(self):
         acct = TokenAccountant()

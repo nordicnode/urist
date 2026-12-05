@@ -198,7 +198,7 @@ seed was teleported onto the tile (diagnostic surgery, scratch
 only). The farm task's finish wait now detects that stall and
 suspends the stuck job instead of hanging. The root-cause hunt ran 2026-12-05 — see §Root-cause hunt below.
 
-## Root-cause hunt (2026-12-05): the job completes, the plant is never created
+## Root-cause hunt (2026-12-05): the job completes, the seed is never planted
 
 Autopsy on the same save/plot/planter (region5-00239-01-08, plot #5,
 spring, Melbil 8173 / Etur 4981), 1–2 s polling with one Lua probe
@@ -216,9 +216,15 @@ A plant created directly on a plot tile via Lua (df.plant, material
 172, grow_counter 0, is_shrub false, at (84,85,49)) persists and
 grows (grow_counter 0 → 3426 over the watches; a wild-shrub control
 advances at the same rate) — the tile, the plot, and the game's
-plant processing all accept plants. The failure is in the game's
-PlantSeeds job-completion step: the job runs, the seed ends up on
-the tile held by the plot, the plant object is never created.
+plant processing all accept plants. That test proves only the
+wild-shrub mechanic, not the farm path: REA shows the farm path
+never creates a `df.plant` at all (see below) — it grows the seed
+item in the plot's `contained_items` into a food item. The failure
+is in the game's PlantSeeds job-completion step: the job runs, the
+seed ends up on the tile held by the plot, and the completion's
+registration of the seed never happens (its pos-setting step would
+have moved the seed to the job tile (82,85,49); the seed stayed at
+the building center (83,86,49)).
 
 Seeds left on the plot vanish irregularly afterwards (9 of 11
 tracked seeds gone by tick 94274, 2 still sitting there 38,000+
@@ -228,17 +234,133 @@ dwarves eating and dropping seeds — but no eat was caught
 item-by-item, so the vanish mechanism is unproven (vermin is the
 other candidate). The earlier growdur-timing reading (seeds
 vanishing ~30,000 ticks after their job) does not hold: seed 3853
-survived past 38,000 ticks.
+survived past 38,000 ticks — which also proves it was never in the
+plot's `contained_items`, since germination takes 30,000 ticks.
 
-What is still needed: the binary-level reason the job's
-plant-creation step fails. Two routes: (a) a UI-built plot /
-UI-set crop struct diff against the constructBuilding +
-plant_id-write path (needs the keystroke-rule decision — UI
-keystrokes for game actions are Mikey's call); (b) REA on the
-PlantSeeds completion code. No harness-side input is wrong by any
-observable measure (job, seed, crop index, plot struct, tile
-state), so no harness fix is available until one of those routes
-names the missing state.
+What is still needed: whether the completion was never reached or
+reached with an empty job-items vector (see the REA section below).
+Two routes: (a) a UI-built plot / UI-set crop struct diff against
+the constructBuilding + plant_id-write path (needs the
+keystroke-rule decision — UI keystrokes for game actions are
+Mikey's call); (b) REA on the PlantSeeds completion code — done,
+see below; what it leaves open is a live trace of one job's items
+vector and the plot's `contained_items` from claim to vanish.
+No harness-side input is wrong by any observable measure (job,
+seed, crop index, plot struct, tile state), so no harness fix is
+available until one of those routes names the missing state.
+
+### REA (binary) findings, track `farm-plantseeds-rea` (2026-12-05)
+
+Read against the Linux 0.47.05 binary (`Dwarf_Fortress`, sha256
+`d02eb658…767ed37e`, objdump `.text` + REA/Ghidra; Ghidra full
+analysis completed ~14:24 PT, snapshot at
+`scratch/rea/df47.snapshot.json` in the track worktree, and an MCP
+session is running decompiles — the completion function below was
+found by objdump recon, not from the Ghidra output).
+All addresses are binary virtual addresses.
+
+**Creation side is fully correct — the game builds exactly the job
+the hunt observed.** `df.job` is 0x130 bytes, no vtable (the
+constructor at `0xd25e80` never writes one, so completion is a free
+function switching on job_type, not virtual). Layout: `+0x00` int32
+id (from global `job_next_id` at `0x1a1f120`), `+0x08/+0x10`
+intrusive list links (world job list, head `0x1aca728`),
+`+0x14` u16 job_type (93 = PlantSeeds, 94 = HarvestPlants,
+89 = Destroy Building, 190 = Fertilize Field — proven by the
+job-name switch at `0xd27300`, jump table `0x15c2be0`),
+`+0x1c/+0x1e/+0x20` pos x/y/z (init −30000), `+0x30` u16,
+`+0x34` int32, `+0x50` a std::string. The farm-plot update
+(`building_farmplotst` vtable `0x14c1f70`, slot 32 = `0x4cb960`)
+creates PlantSeeds jobs with `+0x30` = plant_raw+0x1ae (seed
+mat_type, 422) and `+0x34` = plant_raw+0x1c8 (seed mat_index =
+plant index, 172), pos = the tile, a `BUILDING_HOLDER` ref, and
+job_items built by `0xd2ba80` (PlantSeeds case `0xd2c318`): one
+item, type 52 (SEEDS), mat_type = job+0x30, mat_index = job+0x34,
+qty 1. That is exactly what the hunt saw on all 13 jobs.
+
+**The stale-job deletion in the update does NOT explain the
+vanishings.** The update deletes a PlantSeeds job when
+`job+0x34 != plant_id[cur_season]` (`plant_id` int16[4] at
+plot+0x160, `cur_season` = signed byte at `0x1d35270`, confirmed
+against DFHack's linux64 symbols). The hunt fort was in Spring
+(season 0), `plant_id[0] = 172 = job+0x34`, and every vanish tick
+window fell inside Spring — the delete cannot fire. (If a later
+watch ever spans a season boundary with `plant_id[new season] =
+-1`, this delete is the silent remover to check first.)
+
+**The farm path never uses `df.plant` (vegst) at all — it grows
+seed items.** The update's germinate loop (every 100 ticks:
+`cur_year_tick % 100 == 0`) iterates the plot's
+`contained_items` (building+0x140, vector of `buildingitemst` =
+{item, use_mode}), requires the item's `in_building` flag
+(+0x10 bit 0x20), and for SEEDS items (type 52) increments the
+seed's grow counter (`item_seedsst` +0xb4) by 1; when it reaches
+plant_raw+0x108 (growdur — 300 for plump helmet, i.e. 30,000
+ticks) and the season check `0xa663e0` and can-grow check
+`0x1126180` pass, it creates an `item_plantst` food item
+(vtable `0x15b0e30`, type 53, mat from plant_raw+0x1a8/+0x1bc)
+and adds it to the building via `0x4b50a0`. The earlier draft of
+this section said the loop iterated a world vector of plant-like
+objects — corrected: the world vectors (`world+0x14528`,
+`+0x14b28`, `+0x14120`) are only read by the seed-availability
+count that gates new job creation, and their exact identity
+(`world.items.all` / `world.items.other[N]` vs a plant handler)
+is still unpinned. The hunt looked for vegst plants — the wrong
+object; the real observables are seed germinate counters
+advancing and food items appearing.
+
+**The PlantSeeds completion is found: branch at `0xdb673f`.**
+It lives in the unit job-processing mega-function (0xd9c870–
+0xdbxxxx region), reached from the job_type dispatch at
+`0xdadc11` (`cmp $0x5d,%ax; je 0xdb673f`), gated by the job's
+completion timer (`job+0x24 == 0`; nonzero timer just decrements
+it at `0xdafea0` and returns). For each job_item_ref in
+`job->items` (`+0x68/+0x70`), it: (1) scans the plot's
+`contained_items` for the seed and, if found, flips that
+entry's use_mode (`+0x08`) to PERM (2); (2) sets the seed's pos
+to the job pos (`job+0x1c/+0x1e/+0x20`) and sets its
+`in_building` flag (`+0x10` bit 0x20); (3) calls item vfunc slot
+78 (a no-op for seeds); (4) rolls the planting skill (skill 22,
+`0x16`, via `mt_trandom` `0x10342b0`) and stores the result in
+the seed's `planting_skill` (`item_seedsst` +0xb8, via vfunc
+slot 71 = `0xce62b0`). It does NOT create a `df.plant` and does
+NOT call `building::addItem` — it assumes the seed is already
+registered in `contained_items` as a TEMP entry and only flips
+it to PERM. (`building::addItem`, `0x4b50a0`, is the registrar:
+creates the `BUILDING_HOLDER` general_ref, appends
+`buildingitemst`{item, TEMP=0} to `contained_items`, and sets
+the item's pos to the building's center (`centerx`/`centery`/
+`z` at building+0x10/+0x1c/+0x20).)
+
+**What the completion needs, and what the hunt proves missing.**
+The completion needs, at timer expiry: (a) a non-empty
+`job->items` vector holding a linked job_item_ref for the seed —
+if the vector is empty it exits immediately (`0xdb6750`,
+`js 0xdafdc5`) having done nothing, and the job is removed by
+the epilogue with no error and no announcement; and (b) the seed
+already present in the plot's `contained_items` (TEMP) for the
+PERM flip — without it the seed never enters the germinate loop.
+The hunt proves the completion's item-processing never ran on
+seed 3794: its pos-setting step is unconditional for every job
+item, and the seed ended at (83,86,49), the building center —
+not the job tile (82,85,49) the completion would have written.
+Its `in_building` flag and `BUILDING_HOLDER` ref came from the
+fetch/claim phase, not the completion (the completion creates no
+general_ref). Seed 3853's survival for 38,000+ ticks with no
+germination further proves at least that seed was never in
+`contained_items` (germination takes 30,000 ticks). What remains
+unknown, and static analysis alone cannot distinguish: whether
+the job's items vector was empty when the timer expired, or the
+job was removed by another path before ever reaching the
+dispatch — the hunt never polled the job's items-vector contents
+at vanish time. No harness-side input is wrong by any observable
+measure (the harness only writes `plant_id[season]`; jobs, items
+and `contained_items` are all game-managed), so there is still no
+harness fix to write. Next step for a successor: a live trace of
+one PlantSeeds job's items vector and the plot's
+`contained_items` from claim to vanish (or the Ghidra decompile
+of `0x4cb960` / the mega-function, in the track worktree at
+`scratch/rea/NOTES.md` and `scratch/rea/mcp/`).
 
 ## Live investigation: why PlantSeeds jobs often do nothing (2026-11-27)
 

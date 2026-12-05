@@ -1,0 +1,46 @@
+{
+  "scenario": "S5",
+  "region": 10,
+  "preset": "SMALL REGION 250Y",
+  "bar": 5,
+  "tried": [
+    {
+      "seed": 510271,
+      "matches": 0,
+      "reused": false
+    },
+    {
+      "seed": 510272,
+      "matches": 1,
+      "reused": false
+    },
+    {
+      "seed": 510273,
+      "matches": 2,
+      "reused": false
+    },
+    {
+      "seed": 510274,
+      "matches": 0,
+      "reused": false
+    },
+    {
+      "seed": 510275,
+      "matches": null,
+      "crashed": true
+    },
+    {
+      "seed": 510276,
+      "matches": 2,
+      "reused": false
+    },
+    {
+      "seed": 510277,
+      "matches": 55,
+      "reused": false
+    }
+  ],
+  "accepted_seed": 510277,
+  "harness_commit": "9011e3cd64122e4c6c186bc87320f2d0093f70bc",
+  "screened_at": "2026-12-05T01:40:37.705930+00:00"
+}

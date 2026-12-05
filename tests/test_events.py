@@ -1640,8 +1640,12 @@ class TestDiffDetectorJobAccounting(unittest.TestCase):
 
     def test_cancel_names_reaction_job_by_display_name(self):
         # A CustomReaction cancels under the reaction's display
-        # name, not "CustomReaction": "Brew Drink" matches
-        # BREW_DRINK_FROM_PLANT by prefix.
+        # name, not "CustomReaction": the announcement prints the
+        # full live name ("Brew drink from plant", verified live
+        # 2026-12-05), which matches BREW_DRINK_FROM_PLANT by the
+        # merged equality rule (d10f437) — GLM's prefix match is
+        # dropped with its attribution, so the fixture uses the
+        # full name, not the "Brew Drink" prefix.
         live = [{"id": 9, "type": "CustomReaction",
                  "reaction": "BREW_DRINK_FROM_PLANT",
                  "pos": [100, 85, 42]}]
@@ -1649,7 +1653,7 @@ class TestDiffDetectorJobAccounting(unittest.TestCase):
         s2 = self._jobs_state([])
         s2["reports"]["announcements"] = list(
             self.base["reports"]["announcements"]) + [{
-                "text": "Urist cancels Brew Drink: No empty barrel",
+                "text": "Urist cancels Brew drink from plant: No empty barrel",
                 "year": 306, "time": 94000, "pos": [100, 85, 42]}]
         found = self.det.detect(s2)
         self.assertEqual(by_type(found, "job_vanished"), [])

@@ -246,7 +246,11 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # manager-order notes, landing at 42411 after tightening
         # its own prose — the cap was re-measured to 43200
         # rather than trimming teaching content the model needs
-        # to smelt at all). If the
+        # to smelt at all; the make_weapon track added
+        # task:make_weapon + the MakeWeapon manager-order notes
+        # and landed at 42756 after dropping a redundant
+        # constraint line that pushed the live catalog over its
+        # cap). If the
         # catalog grows past the cap this fails and the cap
         # choice must be re-measured, not silently kept.
         self.assertLess(len(text), 43200)
@@ -574,9 +578,12 @@ class TestLiveCatalogScoping(unittest.TestCase):
         # 36,772 chars measured on the merged tree (2026-12-04
         # gate: R2-19 + cook + flood notes, then the smelt-ore
         # track's ensure_manager_office action + SmeltOre
-        # manager-order notes), against the 37500 pin: stripping
-        # tasks + query routes bought headroom over the driver
-        # catalog.
+        # manager-order notes); the make_weapon track's
+        # manager-order param docs landed it at 37191 after
+        # dropping a redundant constraint line (its teaching
+        # already sat in the make_weapon task note), against the
+        # 37500 pin: stripping tasks + query routes bought
+        # headroom over the driver catalog.
         self.assertLess(len(text), 37500)
         self.assertGreater(len(text), 20000)
 
@@ -584,11 +591,12 @@ class TestLiveCatalogScoping(unittest.TestCase):
         text, omitted = compact_catalog_text()
         payload = json.loads(text)
         self.assertIn("tasks", payload)
-        # 23 tasks measured on the merged tree (2026-12-04 gate:
+        # 24 tasks measured on the merged tree (2026-12-04 gate:
         # 19 clothing-base tasks + drain_flood from R2-14 +
         # make_charcoal + make_ash from R2-20 + smelt_ore from
-        # the smelt-ore track).
-        self.assertEqual(len(payload["tasks"]), 23)
+        # the smelt-ore track + make_weapon from the
+        # full-industry-chain track).
+        self.assertEqual(len(payload["tasks"]), 24)
         self.assertIn("query_routes", payload)
         self.assertEqual(len(payload["query_routes"]), 1)
         self.assertIn("task:brew",

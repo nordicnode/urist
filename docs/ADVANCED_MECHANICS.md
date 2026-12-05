@@ -934,8 +934,9 @@ event, five attention items, and planner §4d rules 1–9.
   `anvil_units` counts anvils in play INCLUDING one inside a
   building, so it does not by itself prove consumption; read the
   anvil item's `in_building` flag / position. make_weapon is
-  still unproven: the ore-mining leg is blocked on this fort
-  (Dig job 309 posted but never claimed by either miner).
+  VERIFIED on the same fort — see "Make weapon, proven" below:
+  a named MakeWeapon order forged 1 gold bar + 1 charcoal into
+  1 gold short sword in ~25 s.
 - **make_charcoal + make_ash complete** — jobs 145/146 on furnace
   #13, ~37s, wood 122 → 120, bars 0 → 2. Fuel tokens read live:
   charcoal `COAL:CHARCOAL`, ash `ASH`. The `fuel_units` /
@@ -961,6 +962,14 @@ event, five attention items, and planner §4d rules 1–9.
   bars). The smelt_ore JOB_SPEC ships on this proof, with the
   manager-order route only — the direct queue_job path stays
   disproved.
+- **Make weapon completes via a NAMED manager order**
+  (full-industry-chain track, 2026-12-04, region2 scratch
+  fort) — see "Make weapon, proven" below for the dump and the
+  bare-order abort correlation. One bar + one fuel yields ONE
+  weapon (gold proven: 1 gold bar + 1 charcoal → 1 gold short
+  sword). The make_weapon JOB_SPEC ships on this proof, with
+  the manager-order route only — the direct queue_job path
+  stays unproven (never attempted).
 
 ### Smelt, proven (2026-12-04, smelt-ore track)
 
@@ -1085,6 +1094,79 @@ completed order #4, gold bars 4 → 8):
   `alloy_have_need`'s bar reagents ask for `BAR|METAL:<name>`
   and no such prefix exists live (bars read
   `INORGANIC:<metal>`).
+
+### Make weapon, proven (2026-12-04, full-industry-chain track)
+
+The working MakeWeapon job is manager-created, never direct.
+The route, in order:
+
+1. **A forge must stand with its anvil consumed** — forge #12
+   at (92,105,174), stage 3, from a limestone boulder; the
+   iron anvil (id 631) was consumed into the building
+   (`in_building`, moved to the forge centre (93,106,174)).
+   The forge needs a forge labor before its ConstructBuilding
+   job is claimed (FORGE_WEAPON enabled on a dwarf 20 s before
+   the claim, live on both runs).
+2. **A manager must be appointed, WITH an office** — same
+   rule as smelt: an order with no manager, or a manager with
+   no office on a 20+ dwarf fort, sits unvalidated. The task
+   ensures the office (`ensure_manager_office`).
+3. **The order must name its weapon AND its metal.** A BARE
+   MakeWeapon order (item_subtype -1) names no weapon and is
+   refused by `manager_order_create` (it is unactionable as
+   written). The order is created with mat_type 0 and mat_index
+   the bar metal's 0-based `raws.inorganics` index — resolved
+   live from the metal token by `ore_index.lua` (any inorganic
+   id: GOLD → 1, the gold bar's own mat_index) — plus item_type
+   `WEAPON` and item_subtype the weapon's 0-based
+   `raws.itemdefs.weapons` index (short sword is 3; resolve
+   live, never guess — the same `ipairs` off-by-one applies, a
+   naive scan reads 2).
+4. **A forge labor must be on some dwarf before the job is
+   claimed** — the job is claimed by a FORGE_WEAPON dwarf
+   (live: migrant Dîshmab 5550, who held all forge labors).
+   The planner's forge rule owns this gate; the task does not
+   change the planner.
+5. **One bar + one fuel per weapon, one weapon out.** The job
+   below consumed 1 gold bar + 1 charcoal and produced 1 gold
+   short sword (quality 1, "well-crafted") in ~25 s; gold bars
+   4 → 3, charcoal 2 → 1, `WEAPON|INORGANIC:GOLD` ×1 at the
+   forge centre (93,106,174).
+
+Ground-truth dump — MakeWeapon job #266 (scratch fort, forge
+#12 at (92,105,174), worker Dîshmab #5550):
+
+- Job: id 266, type `MakeWeapon`, job_type 97, pos
+  [93,106,174], `by_manager: true`, `flags.fetching: true`,
+  `item_type: 24` (WEAPON), `item_subtype: 3` (short sword),
+  `mat_type: 0`, `mat_index: 1` (GOLD).
+- `job_items[0]` (bar): `item_type: 0` (BAR), `mat_type: 0`,
+  `mat_index: 1` (GOLD), `quantity: 150`, `metal_ore: -1`,
+  `reaction_id: -1`, `reagent_index: -1`.
+- `job_items[1]` (fuel): `item_type: 0` (BAR), `mat_type: 7`
+  (COAL), `mat_index: -1`, `quantity: 1`, `metal_ore: -1`,
+  `reaction_id: -1`, `reagent_index: -1`.
+
+The shape mirrors the working SmeltOre job exactly: [material
+BAR] + [fuel BAR], `metal_ore` -1, `reaction_id` /
+`reagent_index` -1, `by_manager: true`. `reaction_id` /
+`reagent_index` are -1 on the WORKING job too — not the
+discriminator. The product weapon reads in `by_material` as
+`WEAPON|INORGANIC:GOLD` (not `WEAPON|GOLD`): the `stocks.lua`
+`by_material` gate now includes WEAPON, after the same
+missing-row trap as BOULDER (the gate covered only the 12
+food/drink/bar/wood/cloth types, so no WEAPON row existed to
+prove the forged weapon against).
+
+The bare-order abort correlation (causation NOT proven): two
+bare MakeWeapon orders were each followed by a DF abort —
+SIGABRT, identical `rb_bug` + `viewscreen_overlay` stack —
+~60 s after unpausing with the order pending, and no
+MakeWeapon job ever dispatched. An idle control (180 s
+unpaused, no order) survived 211 s, and the named order
+dispatched at t+20 s and completed without a crash. The bare
+order is refused and the named order is the shippable shape;
+the abort may still be DFHack-Ruby flakiness.
 
 ### BLOCKED live (do not ship the spec)
 

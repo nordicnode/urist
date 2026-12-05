@@ -271,7 +271,12 @@ local ok, err = pcall(function()
       or t == df.item_type.CLOTH or t == df.item_type.THREAD
       or t == df.item_type.SKIN_TANNED
       or t == df.item_type.POWDER_MISC
-      or t == df.item_type.BOULDER or t == df.item_type.ROUGH then
+      or t == df.item_type.BOULDER or t == df.item_type.ROUGH
+      or t == df.item_type.WEAPON then
+      -- WEAPON is in the gate so a forged weapon reads back as
+      -- WEAPON|INORGANIC:<metal> (make_weapon postcondition, live
+      -- 2026-12-04: a gold short sword forged at the forge, but
+      -- by_material carried no WEAPON row to prove it against).
       add_mat(t, it)
     end
     -- R2-19 clothing: garment counts by slot. ARMOR splits by

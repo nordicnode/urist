@@ -213,6 +213,27 @@ Create a manager order (e.g. `MakeBarrel` x5). Follows DFHack's own
   `food_units` / `food_stacks` do NOT rise when cooking, so the
   verification is FOOD stacks in the items section. `task:cook`
   and the planner cook step both route through this action.
+* **`MakeWeapon`: the forge route (live 2026-12-04).** Forging
+  goes through a NAMED manager order, never `queue_job` (the
+  direct path is unproven for material-derived products — the
+  smelt precedent). The order names the weapon (`item_type`
+  `WEAPON`, `item_subtype` the 0-based
+  `raws.itemdefs.weapons` index — short sword is 3, resolved
+  live, never guessed) and the bar metal (`mat_type` 0,
+  `mat_index` the metal's `raws.inorganics` index — GOLD is 1,
+  resolved live from the metal token by `ore_index.lua`).
+  Preconditions: a built Metalsmith's forge with its anvil
+  consumed, an appointed manager WITH an office, 1 metal bar +
+  1 fuel per weapon, and a forge labor (FORGE_WEAPON) on some
+  dwarf before the job is claimed. One bar + one fuel yields
+  ONE weapon (live: 1 gold bar + 1 charcoal → 1 gold short
+  sword, quality 1, in ~25 s). A BARE order (item_subtype -1)
+  is refused by this action: two bare orders were each followed
+  by an identical DF SIGABRT (`rb_bug` + `viewscreen_overlay`)
+  ~60 s after unpausing with the order pending, while an idle
+  control survived 211 s and the named order dispatched and
+  completed cleanly — correlation, causation unproven.
+  `task:make_weapon` routes through this action.
 * **`SmeltOre`: the smelt route (live 2026-12-04).** Smelting
   goes through a MATERIAL-SPECIFIC manager order, never
   `queue_job` (four direct SmeltOre shapes consumed ore+fuel

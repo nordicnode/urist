@@ -293,6 +293,10 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     # Smelt (live 2026-12-04, job #1271): SMELT (job_skills) ->
     # SMELT (unit_labors) — the worker held SMELT + BURN_WOOD.
     ("SmeltOre", None): "SMELT",
+    # MakeWeapon (live 2026-12-04, job #266): FORGE_WEAPON
+    # (job_skills) -> FORGE_WEAPON (unit_labors) — the worker
+    # held all forge labors.
+    ("MakeWeapon", None): "FORGE_WEAPON",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT"): "BREWER",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT_GROWTH"): "BREWER",
     ("CustomReaction", "MAKE WOODEN BED"): "CARPENTER",
@@ -344,6 +348,8 @@ _TYPE_WORKSHOP: dict[str, str] = {
     "ConstructQuern": "Carpenters",
     "ConstructMillstone": "Carpenters",
     "ConstructMechanisms": "Mechanics",
+    # MakeWeapon runs at the metalsmith's forge.
+    "MakeWeapon": "MetalsmithsForge",
 }
 
 #: Job -> its material needs, as (stock key, per job, label).
@@ -413,6 +419,11 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     # materials._ORE_BOULDER_1).
     ("SmeltOre", None): [("ore_boulders", 1, "1 ore boulder"),
                          ("fuel_units", 1, "1 fuel")],
+    # MakeWeapon (live 2026-12-04, job #266): 1 metal bar + 1
+    # fuel per weapon; the bar row is metal-specific (see
+    # materials._BAR_METAL_1).
+    ("MakeWeapon", None): [("metal_bars", 1, "1 metal bar"),
+                          ("fuel_units", 1, "1 fuel")],
 }
 
 #: Alternative material sets, OR over sets — the jobs whose

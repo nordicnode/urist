@@ -1928,7 +1928,10 @@ def _dig(dig_site: Optional[dict[str, Any]]) -> tuple[str, str]:
     The section is built from the daemon's cached site (the
     previous tick's, the same convention as History) — the
     stage only changes when digging progresses, so one tick of
-    staleness cannot mislead it. A malformed site degrades to
+    staleness cannot mislead it; the one exception is tick 1
+    after a daemon restart, where the cold-cache warm-up
+    derives before the snapshot so the first tick carries the
+    site. A malformed site degrades to
     its reason string, never a raise."""
     if not isinstance(dig_site, dict):
         return ("Dig: no derived dig site — the harness has not "

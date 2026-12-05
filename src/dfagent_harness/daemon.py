@@ -1899,7 +1899,14 @@ class Daemon:
         # injects it into dig actions from here, so the model can
         # never supply (and spoof) its own entrance. None until
         # the first derivation — with no entrance known the gate
-        # fails closed.
+        # fails closed. (Initialized here, not only on first
+        # assignment in _planner_tick: _record_snapshot reads
+        # it before _derive_dig_site runs. Cold-cache warm-up,
+        # audit #8 finding 1 dig-site follow-up: on the first
+        # tick after a daemon restart _planner_tick derives once
+        # before _record_snapshot while the cache is cold, so
+        # tick 1 carries the Dig section; later ticks keep the
+        # previous-tick convention.)
         self._dig_site: Optional[dict[str, Any]] = None
         # The derived gather box (_derive_gather_box), cached
         # by _planner_tick on each planner tick: the 11x11 rect
@@ -3834,6 +3841,27 @@ class Daemon:
                 state["mandates"] = _mandates
         except Exception:  # noqa: BLE001 - best-effort attach
             pass
+        # Cold-cache warm-up (audit #8 finding 1, dig-site
+        # follow-up): _dig_site has the same tick-1 hole Gather
+        # had — the snapshot is recorded before planner.tick
+        # runs, so it read the previous tick's cached site and
+        # the cache starts None. Derive once here, only while
+        # the cache is cold, so tick 1 carries the Dig section
+        # like every other tick. Later ticks keep the
+        # previous-tick convention: the post-snapshot derivation
+        # below refreshes the cache for the next tick's
+        # snapshot. _dig_warmed_this_tick keeps the derivation
+        # count unchanged — the warm-up IS this tick's
+        # planner.tick derivation, not an extra one (the
+        # _derive_sites call below also derives once per tick,
+        # before planner.tick, exactly as before). A None
+        # derivation (areas not cached yet, or the site is
+        # exhausted) leaves the cache cold and the snapshot
+        # renders the fail-closed line, never a guessed dig.
+        _dig_warmed_this_tick = False
+        if self._dig_site is None:
+            self._dig_site = self._derive_dig_site(state)
+            _dig_warmed_this_tick = True
         # Cold-cache warm-up (audit #8 finding 1): after a
         # daemon restart the gather cache starts None, so tick
         # 1's snapshot — recorded before planner.tick runs —
@@ -4123,7 +4151,11 @@ class Daemon:
             _farm_plan = None
         records = self.planner.tick(
             state, list(self._recent_events),
-            manager=manager, dig_site=self._derive_dig_site(state),
+            # Skipped when the cold-cache warm-up above already
+            # derived this tick: the warm-up IS the derivation.
+            manager=manager,
+            dig_site=(self._dig_site if _dig_warmed_this_tick
+                      else self._derive_dig_site(state)),
             sites=sites,
             gather_box=self._gather_box,
             placement=self._placement_cache,

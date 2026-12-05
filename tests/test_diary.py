@@ -780,6 +780,36 @@ class TestWriteEntry(unittest.TestCase):
             self.assertEqual(entries[0]["date"], "125-06-02")
             self.assertEqual(entries[1]["date"], "125-06-03")
 
+    def test_concurrent_stores_do_not_clobber(self):
+        # GLM Tier 2: _store_entry is read-modify-write; two
+        # writers at once (a timed-out diary write finishing late
+        # beside the next day's write) must not clobber each
+        # other — every store serializes on _STORE_LOCK.
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            errors = []
+
+            def _store(day_start):
+                try:
+                    diary.write_ai_body(
+                        tmp, _day_summary(day_start=day_start),
+                        f"body {day_start}")
+                except Exception as exc:  # noqa: BLE001 - collected
+                    errors.append(exc)
+
+            starts = [169200 + 1200 * i for i in range(20)]
+            threads = [threading.Thread(target=_store, args=(s,))
+                       for s in starts]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+            self.assertEqual(errors, [])
+            entries = diary.parse_entries(
+                diary.diary_md_path(tmp).read_text())
+            self.assertEqual(len(entries), 20)
+
     def test_backslash_body_rewrite_does_not_crash(self):
         # Table 6 row 4: the same-date replace used
         # pattern.sub(entry_body, text) with the body as the

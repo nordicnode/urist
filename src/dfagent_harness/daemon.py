@@ -5432,6 +5432,58 @@ class Daemon:
             self.store.record_death(dtick, uid, cause, ref,
                                     fort=fort)
 
+    # GLM Tier 2: one diary write is bounded to this long on the
+    # tick thread. The model call runs in a short-lived daemon
+    # thread and the tick joins it for at most this long: a
+    # streaming runaway (a live call streamed 1501 s under a 20 s
+    # timeout — the timeout is per-read, max_tokens is the only
+    # total bound) used to freeze the game clock for hours with a
+    # healthy daemon. On timeout the tick journals the failure and
+    # writes the gap marker exactly as for a model error; the
+    # orphaned thread keeps running in the background (it cannot
+    # be killed mid-HTTP) and its late entry, if it ever lands,
+    # replaces the marker — diary writes serialize on
+    # diary._STORE_LOCK, so the late write cannot clobber a
+    # later day's entry.
+    _DIARY_WRITE_TIMEOUT_S = 120.0
+
+    def _write_diary_entry(self, feed: dict[str, Any]) -> None:
+        """Write one day's AI diary entry, bounded.
+
+        Runs diary.write_ai_entry (model call + store) in a
+        daemon thread and joins it for at most
+        _DIARY_WRITE_TIMEOUT_S. Raises TimeoutError when the
+        join expires, or the writer's own exception — the caller
+        (the per-day except path in _record_snapshot) journals
+        the failure and writes the gap marker either way.
+        """
+        result: dict[str, Any] = {}
+
+        def _run() -> None:
+            try:
+                from .diary import write_ai_entry
+                from .freeinference import FreeInferenceClient
+                # Diary model is DeepSeek, not the client's
+                # qwen3.6-35b default (Mikey 2026-12-03:
+                # re-enabled the diary to see how DeepSeek
+                # handles it).
+                result["path"] = write_ai_entry(
+                    FreeInferenceClient("deepseek-v4-flash"),
+                    feed, self.state_dir)
+            except Exception as exc:  # noqa: BLE001 - relayed
+                result["error"] = exc
+
+        thread = threading.Thread(target=_run, daemon=True,
+                                  name="dfh-diary-write")
+        thread.start()
+        thread.join(timeout=self._DIARY_WRITE_TIMEOUT_S)
+        if thread.is_alive():
+            raise TimeoutError(
+                "diary write did not finish within "
+                f"{self._DIARY_WRITE_TIMEOUT_S:.0f}s")
+        if "error" in result:
+            raise result["error"]
+
     def _record_snapshot(self, state: dict[str, Any]
                          ) -> Optional[str]:
         """Build the per-tick assembled snapshot (milestone 5) and
@@ -5724,7 +5776,6 @@ class Daemon:
                                     feed_gap_detail,
                                     feed_is_writable,
                                     merge_driver_record,
-                                    write_ai_entry,
                                     write_failure_marker,
                                     write_gap_marker)
                 # Diary (GOAL.md step 4): when a new day is sampled, the day
@@ -5734,8 +5785,9 @@ class Daemon:
                 # is avoided (Mikey 2026-11-28); the Free Pi diary
                 # writes failed every tick with an SSL
                 # WRONG_VERSION_NUMBER error (live, 2026-11-29).
+                # The model call itself lives in _write_diary_entry
+                # (bounded thread); this block only builds feeds.
                 from .clock import year_tick_of
-                from .freeinference import FreeInferenceClient
                 from .store import TICKS_PER_YEAR
                 # LP-8: days are absolute day starts and INCLUDE
                 # the current (not yet ended) day. The diary owes
@@ -5827,14 +5879,15 @@ class Daemon:
                                 self.state_dir, feed["summary"],
                                 feed_gap_detail(feed))
                         else:
-                            # Diary model is DeepSeek, not the
-                            # client's qwen3.6-35b default (Mikey
-                            # 2026-12-03: re-enabled the diary to
-                            # see how DeepSeek handles it).
-                            write_ai_entry(
-                                FreeInferenceClient(
-                                    "deepseek-v4-flash"),
-                                feed, self.state_dir)
+                            # Bounded (GLM Tier 2): the model call
+                            # runs in a daemon thread the tick
+                            # joins for at most
+                            # _DIARY_WRITE_TIMEOUT_S — a streaming
+                            # runaway no longer freezes the game
+                            # clock. Timeout and model errors alike
+                            # land in the per-day except path below
+                            # (diary_error + gap marker).
+                            self._write_diary_entry(feed)
                     except Exception as exc:  # noqa: BLE001 - per-day
                         # LP-15: log the traceback, not just the
                         # message — "tuple index out of range"

@@ -209,7 +209,7 @@ the reason logged).
 | Year-tier | Unbriefed — scope carefully, long serial run (finish-line item). Note: `r2-6-year-tier` (2446534) merged year tier as pure logic; what is owed is proving it live |
 | Appoint incidentals | Unbriefed. remote-server.json allow_remote note; ui._screenshot xwd no-op on his machine; stale FREEINFERENCE_DEFAULT_MODEL comment in m1_driver.py ~75 |
 | Planner brewable-units reasons + Kitchen name lists | Unbriefed candidates (brewable handoff follow-ups). The live "8 brewable plants" citation is suspect, unproven |
-| HELD-brews count (from brew-shortage handoff) | Unbriefed candidate. After brewable-stock-truth merged, `_brew_affordable` / `_brew_short_on_plants` should count HELD (queued + in-flight) brews — their fail-fast now counts in-flight, the planner does not yet |
+| HELD-brews count (from brew-shortage handoff) | **RUNNING** — `held-brews-count` (agent d096fac3), brief `held-brews-count-brief.md`. After brewable-stock-truth merged, `_brew_affordable` / `_brew_short_on_plants` should count HELD (queued + in-flight) brews — their fail-fast now counts in-flight, the planner does not yet |
 | Stuck-craft job_13392 silencing rule 1f | Candidate, unbriefed |
 | Deaths-fort-attribution | `deaths-fort-attribution-brief.md`. ~30 unit_death rows for units 10763–10781 with no history; those units do not exist in the game's unit list (verified via Lua) — world-history death noise surfaced as fort deaths |
 

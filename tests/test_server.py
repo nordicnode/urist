@@ -2364,3 +2364,74 @@ class TestIndustriesRoute(_HttpCase):
         self.assertEqual(headlines["ash_units"], 1)
         self.assertEqual(headlines["anvil_units"], 1)
         self.assertEqual(headlines["wood_units"], 118)
+
+
+class TestStatusFreshness(unittest.TestCase):
+    """GLM Tier 2: GET /v1/status surfaces the poller's freshness
+    so a caller can tell a fresh null from stale missing stocks."""
+
+    class _CaptureHandler:
+        def __init__(self):
+            self.status = None
+            self.body = b""
+            self.wfile = self
+
+        def send_response(self, code):
+            self.status = code
+
+        def send_header(self, key, value):
+            pass
+
+        def end_headers(self):
+            pass
+
+        def write(self, data):
+            self.body += data
+
+    def _state(self):
+        return {
+            "status": {"date": "125-06-02", "year": 125,
+                       "year_tick": 72000, "paused": True,
+                       "focus": "dwarfmode/Default",
+                       "population": {"citizens": 10, "animals": 6},
+                       "fort_name": "Erushtathtat"},
+            "stocks": {"drink_units": 9, "food_units": 25,
+                       "wood_units": 211, "stone_units": 500,
+                       "seeds_units": 10, "barrels": 5},
+            "units": {"citizens": [], "hostiles": [],
+                      "total_active_units": 16},
+            "buildings": {"summary": [], "list": []},
+            "jobs": {"list": [], "manager_orders": []},
+            "items": {"by_type": []},
+        }
+
+    def _ctx(self, poller):
+        from dfagent_harness.server.context import ServerContext
+        return ServerContext(
+            bus=EventBus(), client=None, poller=poller, daemon=None,
+            token=None, rpc_lock=threading.RLock(),
+            started=time.time(), allow_raw_actions=False)
+
+    def test_status_includes_freshness(self):
+        import types
+        from dfagent_harness.server.routes_health import status as route
+        freshness = {"polled_at": time.time(), "age_s": 3.2,
+                     "sections": {"status": 3.2, "units": 3.2,
+                                  "jobs": 3.2, "reports": 3.2,
+                                  "justice": 3.2, "stocks": 45.0,
+                                  "mandates": 45.0},
+                     "stocks": "fresh"}
+        poller = types.SimpleNamespace(
+            last_state=self._state(),
+            freshness=lambda: freshness)
+        handler = self._CaptureHandler()
+        route(self._ctx(poller), handler, {}, "/v1/status", None)
+        self.assertEqual(handler.status, 200)
+        data = json.loads(handler.body)
+        self.assertEqual(data["freshness"], freshness)
+        self.assertEqual(data["drink"], 9)
+        self.assertEqual(data["tick"], 72000)
+
+    def test_freshness_none_without_poller(self):
+        ctx = self._ctx(None)
+        self.assertIsNone(ctx.get_freshness())

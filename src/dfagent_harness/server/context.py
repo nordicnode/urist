@@ -59,6 +59,15 @@ class ServerContext:
     store_holder: dict[str, Any] = field(
         default_factory=lambda: {"store": None})
 
+    def get_freshness(self) -> Optional[dict[str, Any]]:
+        """The poller's per-section freshness (see
+        :meth:`EventPoller.freshness`), or None when there is no
+        poller: the state then comes from a direct collect, just
+        read, so there is no cached age to report."""
+        if self.poller is None:
+            return None
+        return self.poller.freshness()
+
     def get_state(self) -> dict[str, Any]:
         if self.poller is not None:
             state = self.poller.last_state

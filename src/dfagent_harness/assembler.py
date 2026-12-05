@@ -4214,7 +4214,10 @@ def assemble(state: dict[str, Any],
     ``gather_box`` is the daemon's cached derived gather box
     (daemon._gather_box, the previous tick's
     _derive_gather_box — the snapshot is assembled before
-    planner.tick runs, the same convention as dig_site): the
+    planner.tick runs, the same convention as dig_site; the
+    one exception is tick 1 after a daemon restart, where the
+    cold-cache warm-up derives before the snapshot so the
+    first tick is not empty): the
     LOOP line for a designate_gather pattern names it as the
     concrete alternative area. None (no derivation yet, or no
     unmarked brewable shrubs) renders the line without an

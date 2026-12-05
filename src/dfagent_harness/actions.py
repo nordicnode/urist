@@ -1184,13 +1184,7 @@ def _name_dig_act_error(out: dict[str, Any]) -> str:
 
 def designate_dig(client: DFHackClient, box: tuple[int, ...],
                   mode: str = "dig",
-                  timeout: float = 30.0,
-                  surface_z: Optional[int] = None,
-                  entrance: Optional[Any] = None,
-                  allow_new_entrance: bool = False,
-                  allow_cavern: bool = False,
-                  buildings: Optional[Any] = None,
-                  enforce_gates: bool = False) -> ActionResult:
+                  timeout: float = 30.0) -> ActionResult:
     """Designate a rectangle for digging (or clear it with mode 'clear').
 
     Verification: a targeted probe counts dig designations in the rect
@@ -1199,22 +1193,15 @@ def designate_dig(client: DFHackClient, box: tuple[int, ...],
     throughout — no Dig job spawns, so no terrain changes (see ACTIONS.md
     for why the job-spawn check lives on chop/gather instead).
 
-    The dig gates (GLM Tier 1, 2026-11-29) live HERE, at the designation
-    chokepoint, not only in dig_to_completion: with ``enforce_gates``
-    the site check (digging.check_dig_box — reachability, magma /
-    aquifer / water / cavern, and the §7.2 new-surface gate) runs
-    before anything is designated and refuses with a precondition.
-    ``surface_z`` / ``entrance`` / ``allow_new_entrance`` /
-    ``allow_cavern`` are daemon-owned inputs: the HTTP route injects
-    them from the daemon's derived dig site (never from the model
-    body — a model-supplied surface_z=999 used to disable the
-    new-surface check, and a model-supplied entrance bypassed the
-    §7.2 gate). With no entrance known the gate fails closed: every
-    surface dig is refused until the daemon derives one. ``clear``
-    never gates (clearing designations opens nothing). Internal
-    callers that already gated (dig_to_completion) leave
-    ``enforce_gates`` off — the check already ran there, and
-    re-running it would double the per-tile column probes.
+    The dig gates (GLM Tier 1) live at the HTTP route, NOT on this
+    signature: designate_dig takes only box + mode. The gate inputs
+    (surface_z / entrance / allow_*) on this signature grew the
+    model catalog past its pin (the catalog renders the real
+    parameter names) and made the decider's dig rewrite stuff
+    them onto designate_dig decisions — the rewrite sniffs the
+    signature for the actions that accept them. The route runs
+    digging.check_dig_box with daemon-owned inputs before calling
+    this, and strips any model-supplied gate values.
     """
     started = time.monotonic()
     mode_lua = DIG_MODES.get(mode)
@@ -1223,15 +1210,6 @@ def designate_dig(client: DFHackClient, box: tuple[int, ...],
                     f"unknown dig mode {mode!r} (choose from "
                     f"{', '.join(sorted(DIG_MODES))})")
     _check_box(client, box, timeout=timeout)
-    if enforce_gates and mode != "clear":
-        from . import digging
-        check = digging.check_dig_box(
-            client, box, mode, surface_z=surface_z,
-            entrance=entrance, allow_new_entrance=allow_new_entrance,
-            allow_cavern=allow_cavern, buildings=buildings)
-        if not check["ok"]:
-            raise _Fail("precondition",
-                        f"dig site refused: {check['reason']}")
     params = {"x0": box[0], "y0": box[1], "z0": box[2],
               "x1": box[3], "y1": box[4], "z1": box[5], "mode": mode_lua}
     before = _run_helper(client, "probe_dig.lua", params, timeout=timeout)

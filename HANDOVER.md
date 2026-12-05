@@ -23,7 +23,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-05 ~10:00 UTC)
+## Current state (2026-12-05 ~10:06 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -89,6 +89,7 @@ Dec 3–5 in detail.
 
 | Commit | What it does | Live-proof status |
 |--------|--------------|-------------------|
+| `758ebf1` (track `cb8012e`) | Audit #13: Stocks head prints one entry — "food N total (edible raw M)" — instead of a bare "food N" beside a separate "edible raw M"; old collect without the key reads "food N total". Token pin re-measured 1098 → 1100 (+2, deliberate wording) | Scratch-proved on a real fort, same tick 390621 before/after via /v1/snapshot: BASE "food 281 … edible raw 266" as two entries; NEW "food 281 total (edible raw 266)" as one. Deployed; live proof owed: next live snapshot Stocks line carrying the gloss |
 | `9d96e97` (track `3f0f8f1`) | Audit #11: ghost attention item names the slab prerequisite chain when no mason's workshop exists — no workshop + stone 0 → "dig stone first, then build a mason's workshop"; no workshop + stone in stock → "build one first (stone in stock)"; ghost briefing carries the 1-stone caveat; unknown workshop/stone falls back to the old text, never a guessed stock | Scratch-proved on a real S1 collected state (11 ghost items, stone 0, no workshop: before, all "engrave and place at the mason's workshop"; after, all name the dig-first chain; zero mason-workshop build retries). Deployed; live proof owed: next live ghost item on S2 naming the dig-first chain (and the model actually digging) |
 | `c86b6b5` | Brewable-stock-truth: stacks-led Stocks head, live field count, gather-first brew tail, in-flight brews held | Deployed ~06:25 UTC; fresh decisions 1528/1529 ok=1 on new code — 1528 cites "only 2 more brews are possible" (the new fort-wide language landing). Full S2 proof (model gathering before brewing on the corrected picture) still owed opportunistically |
 | `ab9ecb5` | Block-rung-visibility: SURVIVAL block mirrors the eat-suspend rung's full trigger | **Live-proved on S2** — decisions 1520/1521 (tick 160248), model suspended two stuck dwarves' jobs the same tick the block named them |
@@ -191,7 +192,7 @@ the reason logged).
 | Sterile-shrub gather timeout (from audit #7 finding 1) | Unbriefed candidate. Some shrubs never produce a GatherPlants job even freshly marked (shrub 98,109,65 failed twice, 60s timeout) while a brewable shrub worked first try — likely species/season with no gatherable growths; the hint still says "gather", so the model burns a 60s timeout. Follow-ups: surface in the gather failure (name the species / note when no job spawns for a marked shrub), or prefer brewable shrubs in site-clearing |
 | #9 | Live snapshot carries forbidden query-route pointers | **DONE** — merged as `5e82788` (track `6ef3137`, see Implemented) |
 | #6 | resume_job/suspend_job invite a dwarf NAME (smallest) | **DONE** — merged as `91bcad1` (see Implemented) |
-| #13 | Stocks "food N" gloss (smallest) | **RUNNING** — `audit-stocks-gloss` (agent b7333fa3, re-dispatched; first attempt c22e5606 died on a system execution-risk notice before any work — worktree found at edcb537, clean, branch never created; see log 2026-12-05 ~09:05 UTC), brief `audit-stocks-gloss-brief.md` |
+| #13 | Stocks "food N" gloss (smallest) | **DONE** — merged as `758ebf1` (see Implemented). First attempt c22e5606 died on a system execution-risk notice before any work; re-dispatched as b7333fa3 |
 | #5 | Persistent loops never escalate | **DONE** — merged as `f10b24f` (see Implemented) |
 | Cold-cache tick-1 Gather gap (from audit #8 finding 1) | **RUNNING** — `cold-cache-gather` (agent 2b195285), brief `cold-cache-gather-brief.md`. After any daemon restart, tick 1's snapshot has no Gather line (previous-tick convention, same as dig_site). Decision 11 shows what the model does without it: it proposed gather at [70, 70, 49, 125, 125, 49] — wrong z, picked-out — and failed. A first-tick derivation would close the gap |
 | Death re-diagnosis (from scoring finding 1) | Unbriefed candidate — scope decision needed. 4 of the 6 recorded death causes predate the insanity-aware diagnose_death (Goden Raving, Mistêm Melancholy, Avuz Raving, Stukos Melancholy in their last samples, yet their recorded strings say "no drink available"); re-diagnosing the stored deaths from unit_history (death_backfill re-records via diagnose_death, upsert on (unit_id, tick)) would rewrite those four to "while insane" and they'd then score mood. Rewrites stored history — needs its own track with an explicit scope call |
@@ -217,6 +218,7 @@ the reason logged).
 | Stuck-craft job_13392 silencing rule 1f | Candidate, unbriefed |
 | Deaths-fort-attribution | `deaths-fort-attribution-brief.md`. ~30 unit_death rows for units 10763–10781 with no history; those units do not exist in the game's unit list (verified via Lua) — world-history death noise surfaced as fort deaths |
 | Ghost slab chain, workshop-present + stone 0 (from audit #11 finding 1) | Unbriefed candidate. Workshop present + stone 0 keeps the old engrave-and-place form — the make-slab step is also blocked at stone 0, so the same hole exists one step further down the chain |
+| Stocks gloss in observe.py render_text (from audit #13 finding) | Unbriefed candidate. Same confusion lives in a second rendering: `observe.py:814-824` prints "food 346u (187 stacks), edible raw 329u" with no gloss. Follow-up: gloss it the same way as the assembler head |
 
 ### Gated / blocked / verifying
 

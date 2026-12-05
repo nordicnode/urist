@@ -32,6 +32,12 @@
 -- informational here — this probe never refuses on them; the
 -- crop-setting action (set_farm_crop) is the one that refuses a
 -- wrong-location planting, because only it knows the crop.
+-- PLANT KIND (2026-12-04): a blocking plant is reported with its
+-- kind - "shrub at x,y", "tree at x,y", "sapling at x,y" - never
+-- the bare "plant at x,y": the old wording sent the model to
+-- gather a tree/sapling and fail "no shrubs in area" (decision
+-- 777). Classification is by structure (tree_info / is_shrub),
+-- the same as act_plants.lua / probe_plants.lua.
 -- COVER (2026-11-28): every probe also reports a cover summary
 -- (outside_tiles, light_tiles, total_tiles) — the placement
 -- scorer needs it for the shelter factor and for the refuse
@@ -110,7 +116,21 @@ local ok, err = pcall(function()
       if p.pos.z == PARAMS.z
         and p.pos.x >= PARAMS.x and p.pos.x < PARAMS.x + PARAMS.width
         and p.pos.y >= PARAMS.y and p.pos.y < PARAMS.y + PARAMS.height then
-        problems[#problems+1] = 'plant at ' .. p.pos.x .. ',' .. p.pos.y
+        -- Name the kind, not just "plant": the site-fix hint can
+        -- only tell the model the right clearing action (gather a
+        -- shrub, chop a tree, move for a sapling) when it knows
+        -- which it is. Classification is by structure, the same
+        -- as act_plants.lua / probe_plants.lua: a tree has
+        -- tree_info set, a shrub has is_shrub set, and a sapling
+        -- has neither (found live 2026-11-25: counting a sapling
+        -- as a tree set a Dig designation on a floor tile).
+        local kind = 'sapling'
+        if p.tree_info ~= nil then
+          kind = 'tree'
+        elseif p.flags.is_shrub then
+          kind = 'shrub'
+        end
+        problems[#problems+1] = kind .. ' at ' .. p.pos.x .. ',' .. p.pos.y
       end
     end
     for _, u in ipairs(df.global.world.units.active) do

@@ -3365,6 +3365,19 @@ class TestLuaHelpersSyntax(unittest.TestCase):
                     bad.append(f"{path.name}:{i}: {line.strip()}")
         self.assertEqual(bad, [])
 
+    def test_probe_site_names_plant_kind(self):
+        # probe_site must report the blocking plant's kind
+        # (shrub/tree/sapling), never the bare "plant at x,y":
+        # the kind-blind wording sent decision 777 to gather at a
+        # tree/sapling. Classification is by structure, the same
+        # as act_plants.lua / probe_plants.lua (tree_info set =
+        # tree, is_shrub set = shrub, neither = sapling).
+        src = (actions._LUA_DIR / "probe_site.lua").read_text()
+        self.assertIn("p.tree_info ~= nil", src)
+        self.assertIn("p.flags.is_shrub", src)
+        self.assertIn("sapling", src)
+        self.assertNotIn("'plant at '", src)
+
 
 class TestLuaNilBlockGuards(unittest.TestCase):
     """Every getTileBlock read must be nil-guarded (live S1 755/756):
@@ -3459,11 +3472,62 @@ class TestSiteFixHint(unittest.TestCase):
     # fix. The hint names the fix.
     def test_shrub_blocker_names_gather_fix(self):
         hint = actions._site_fix_hint(
-            ["tile 96,95 is SHRUB; plant at 96,95"])
+            ["tile 96,95 is SHRUB; shrub at 96,95"])
         self.assertIn("designate_gather", hint)
         self.assertIn("96,95", hint)
         # M1 run #7 tick 4 retried the build before the gather
         # finished: the hint must say to wait for it.
+        self.assertIn("wait for the gather to finish", hint)
+        self.assertNotIn("designate_chop", hint)
+
+    def test_tree_blocker_names_chop_fix(self):
+        # Decision 777: the old kind-blind hint sent the model to
+        # gather at a tree/sapling and it failed "no shrubs in
+        # area". A tree must name designate_chop, never gather.
+        hint = actions._site_fix_hint(
+            ["tile 96,95 is TREE; tree at 96,95"])
+        self.assertIn("designate_chop", hint)
+        self.assertIn("96,95", hint)
+        self.assertIn("wait for the chop to finish", hint)
+        self.assertNotIn("designate_gather", hint)
+
+    def test_sapling_blocker_names_different_site(self):
+        # A sapling cannot be gathered or chopped, so the site
+        # cannot be cleared: the hint must say to move, and name
+        # neither clearing action.
+        hint = actions._site_fix_hint(
+            ["tile 96,95 is SAPLING; sapling at 96,95"])
+        self.assertIn("different free 3x3 site", hint)
+        self.assertIn("sapling", hint)
+        self.assertNotIn("designate_gather", hint)
+        self.assertNotIn("designate_chop", hint)
+
+    def test_mixed_shrub_and_tree_names_both_fixes(self):
+        hint = actions._site_fix_hint(
+            ["shrub at 96,95; tree at 97,95"])
+        self.assertIn("designate_gather", hint)
+        self.assertIn("96,95", hint)
+        self.assertIn("designate_chop", hint)
+        self.assertIn("97,95", hint)
+
+    def test_sapling_with_shrub_still_names_different_site(self):
+        # The shrub could be gathered, but the sapling tile stays
+        # blocked either way — the site cannot be cleared, so the
+        # hint must not promise a gather-and-retry.
+        hint = actions._site_fix_hint(
+            ["shrub at 96,95; sapling at 97,95"])
+        self.assertIn("different free 3x3 site", hint)
+        self.assertNotIn("designate_gather", hint)
+        self.assertNotIn("designate_chop", hint)
+
+    def test_legacy_kindless_plant_keeps_gather_fix(self):
+        # Pre-fix probe output / old journal records name the
+        # blocker "plant" with no kind; the gather wording is the
+        # fallback for those stale strings only.
+        hint = actions._site_fix_hint(
+            ["tile 96,95 is SHRUB; plant at 96,95"])
+        self.assertIn("designate_gather", hint)
+        self.assertIn("96,95", hint)
         self.assertIn("wait for the gather to finish", hint)
 
     def test_unit_blocker_names_wait_or_move(self):

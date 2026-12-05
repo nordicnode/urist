@@ -2688,6 +2688,60 @@ class PlannerTickDecisionLogTests(unittest.TestCase):
             self.assertNotIn("'pos'", lines[1])
             journal.close()
 
+    def test_tick_executes_action_holding_rpc_lock(self):
+        # GLM Tier 1 (read safety): the planner tick executes act()
+        # holding the shared RPC lock, so the poller's
+        # check-then-read cannot interleave with an action's
+        # unpause bursts. Probed from another thread: while act()
+        # runs, a non-blocking acquire fails; after the tick it
+        # succeeds (no leak). A Planner with lock=None still ticks
+        # — the existing tests cover that path.
+        import threading
+
+        state = load_state()
+        gather = Decision(priority=2, domain="needs",
+                          decision="gather plants",
+                          reason="food 5 < 15",
+                          action="designate_gather",
+                          kwargs={"box": [95, 96, 42, 101, 108, 42]},
+                          goal_key="food:gather")
+        act_result = ActionResult(
+            ok=True, action="designate_gather", reason="ok")
+        lock = threading.RLock()
+        held_during_act = []
+
+        def _act(*args, **kwargs):
+            probe = []
+
+            def _try():
+                probe.append(not lock.acquire(blocking=False))
+                if not probe[0]:
+                    lock.release()
+
+            th = threading.Thread(target=_try)
+            th.start()
+            th.join()
+            held_during_act.append(probe[0])
+            return act_result
+
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=2,
+                              lock=lock)
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[gather]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               side_effect=_act):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites())
+            self.assertEqual(records[0]["status"], "executed")
+            self.assertEqual(held_during_act, [True])
+            # Lock released after the tick: this thread can take it.
+            self.assertTrue(lock.acquire(blocking=False))
+            lock.release()
+            journal.close()
+
     def test_tick_journals_real_gather_action_detail(self):
         # Scratch end-to-end: a real designate_gather against
         # the fake game produces the evidence (not a hand-built

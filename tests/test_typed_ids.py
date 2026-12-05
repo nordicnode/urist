@@ -9,6 +9,7 @@ from the model is rejected; a wrong-domain prefix is rejected
 naming the expected prefix AND the id actually given.
 """
 
+import inspect
 import re
 import sys
 import unittest
@@ -147,6 +148,40 @@ class TestValidateKwargs(unittest.TestCase):
                          {"item_id": "item"})
         self.assertEqual(ID_PARAMS["manager_order_remove"],
                          {"order_id": "order"})
+        self.assertEqual(ID_PARAMS["create_burrow"],
+                         {"citizen_ids": "unit"})
+
+    def test_audit_table_derived_from_actions(self):
+        # Derived, not remembered: the set of id-bearing
+        # parameters comes from the registered actions
+        # themselves (any parameter named *_id / *_ids, or
+        # `unit`), so a new id parameter cannot silently
+        # escape the audit the way create_burrow's
+        # citizen_ids did — it shipped in the catalog with
+        # no ID_PARAMS entry, so a typed unit_<n> list
+        # failed inside the action ("want a list of unit
+        # ids") while bare ints passed straight through.
+        by_name = {
+            "building_id": "bldg", "lever_id": "bldg",
+            "target_id": "bldg", "job_id": "job",
+            "item_id": "item", "mechanism_ids": "item",
+            "unit": "unit", "citizen_ids": "unit",
+            "order_id": "order",
+        }
+        expected: dict[str, dict[str, str]] = {}
+        for name, fn in actions.ACTIONS.items():
+            for param in inspect.signature(fn).parameters:
+                if param == "client":
+                    continue
+                if param.endswith(("_id", "_ids")) \
+                        or param == "unit":
+                    self.assertIn(
+                        param, by_name,
+                        f"{name}.{param} is an id parameter "
+                        "with no prefix rule")
+                    expected.setdefault(name, {})[param] = \
+                        by_name[param]
+        self.assertEqual(ID_PARAMS, expected)
 
     def test_typed_kwargs_normalise_to_ints(self):
         out, why = validate_kwargs(
@@ -183,6 +218,55 @@ class TestValidateKwargs(unittest.TestCase):
             {"lever_id": "bldg_12", "target_id": "bldg_41",
              "mechanism_ids": "item_101"})
         self.assertIn("must be a list", why)
+
+    def test_create_burrow_citizen_ids_typed(self):
+        out, why = validate_kwargs(
+            "create_burrow",
+            {"burrow_name": "Shelter",
+             "rect": [90, 88, 175, 100, 98, 175],
+             "citizen_ids": ["unit_15196", "unit_15197"]})
+        self.assertIsNone(why)
+        self.assertEqual(out["citizen_ids"], [15196, 15197])
+
+    def test_create_burrow_citizen_ids_bare_int_rejected(self):
+        _, why = validate_kwargs(
+            "create_burrow",
+            {"burrow_name": "Shelter",
+             "rect": [90, 88, 175, 100, 98, 175],
+             "citizen_ids": [15196]})
+        self.assertIn("citizen_ids", why)
+        self.assertIn("Expected unit_<id>, got bare 15196", why)
+
+    def test_create_burrow_citizen_ids_wrong_domain_rejected(self):
+        _, why = validate_kwargs(
+            "create_burrow",
+            {"burrow_name": "Shelter",
+             "rect": [90, 88, 175, 100, 98, 175],
+             "citizen_ids": ["unit_15196", "item_101"]})
+        self.assertIn("citizen_ids", why)
+        self.assertIn("Expected unit_<id>, got item_101", why)
+
+    def test_create_burrow_citizen_ids_non_list_rejected(self):
+        _, why = validate_kwargs(
+            "create_burrow",
+            {"burrow_name": "Shelter",
+             "rect": [90, 88, 175, 100, 98, 175],
+             "citizen_ids": "unit_15196"})
+        self.assertIn("citizen_ids", why)
+        self.assertIn("must be a list", why)
+
+    def test_coerce_kwargs_create_burrow_citizen_ids(self):
+        out = coerce_kwargs(
+            "create_burrow",
+            {"burrow_name": "Shelter",
+             "citizen_ids": ["unit_15196"]})
+        self.assertEqual(out["citizen_ids"], [15196])
+        # act() passes ints through unchanged (internal callers).
+        out = coerce_kwargs(
+            "create_burrow",
+            {"burrow_name": "Shelter",
+             "citizen_ids": [15196]})
+        self.assertEqual(out["citizen_ids"], [15196])
 
     def test_unit_name_passes_through(self):
         out, why = validate_kwargs(
@@ -411,6 +495,31 @@ class TestValidatorTypedIds(unittest.TestCase):
         self.assertEqual(attempt.decisions[0].kwargs["order_id"], 3)
 
 
+    def test_create_burrow_typed_citizen_ids_accepted(self):
+        attempt, _j = self._decide(_reply(_action(
+            "create_burrow",
+            kwargs={"burrow_name": "Shelter",
+                    "rect": [90, 88, 175, 100, 98, 175],
+                    "citizen_ids": ["unit_15196"]},
+            priority=3, domain="threat",
+            goal_key="burrow:shelter")))
+        self.assertEqual(len(attempt.decisions), 1)
+        self.assertEqual(
+            attempt.decisions[0].kwargs["citizen_ids"], [15196])
+
+    def test_create_burrow_bare_citizen_ids_rejected(self):
+        attempt, journal = self._decide(_reply(_action(
+            "create_burrow",
+            kwargs={"burrow_name": "Shelter",
+                    "rect": [90, 88, 175, 100, 98, 175],
+                    "citizen_ids": [15196]},
+            priority=3, domain="threat",
+            goal_key="burrow:shelter")))
+        self.assertIsNone(attempt.decisions)
+        detail = journal.kinds("model_action_rejected")[0]["detail"]
+        self.assertIn("Expected unit_<id>, got bare 15196", detail)
+
+
 # ----------------------------------------------------------------------
 # The catalog describes typed ids; the snapshot renders them.
 # ----------------------------------------------------------------------
@@ -427,6 +536,13 @@ class TestCatalogTypedIds(unittest.TestCase):
         self.assertIsNotNone(d)
         self.assertEqual(d["example"], {"building_id": "bldg_41"})
         self.assertIn("bldg_", d["params"]["building_id"]["about"])
+
+    def test_create_burrow_citizen_ids_typed(self):
+        d = describe("create_burrow")
+        self.assertEqual(
+            d["example"]["citizen_ids"], ["unit_15196"])
+        self.assertIn(
+            "unit_<n>", d["params"]["citizen_ids"]["about"])
 
     def test_examples_are_typed(self):
         self.assertEqual(

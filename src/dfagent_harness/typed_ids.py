@@ -84,8 +84,14 @@ PREFIXES: dict[str, str] = {
 #: and its target ARE buildings, so they share the bldg_
 #: namespace, not a lever_ one), mechanism_ids (link_lever, a
 #: list of item ids), job_id (suspend/resume_job), unit
-#: (labor_toggle, suspend/resume_job — id or name), item_id
+#: (labor_toggle, suspend/resume_job — id or name), citizen_ids
+#: (create_burrow, a list of unit ids), item_id
 #: (set_item_forbidden), order_id (manager_order_remove).
+#: The audit test derives the set from the registered actions,
+#: so a new id parameter cannot silently escape this table
+#: the way citizen_ids did (it shipped in the catalog with
+#: no entry here: a typed unit_<n> list then failed inside
+#: the action while bare ints passed).
 #: plant raw ids (MUSHROOM_HELMET_PLUMP), job_type names and
 #: coordinates are not numeric ids and take no prefix.
 ID_PARAMS: dict[str, dict[str, str]] = {
@@ -105,12 +111,14 @@ ID_PARAMS: dict[str, dict[str, str]] = {
     "labor_toggle": {"unit": "unit"},
     "set_item_forbidden": {"item_id": "item"},
     "manager_order_remove": {"order_id": "order"},
+    "create_burrow": {"citizen_ids": "unit"},
 }
 
 #: (action, parameter) whose value is a LIST of typed ids
 #: (mechanism_ids is the only one: [lever-end, target-end]).
 LIST_ID_PARAMS: frozenset[tuple[str, str]] = frozenset({
     ("link_lever", "mechanism_ids"),
+    ("create_burrow", "citizen_ids"),
 })
 
 #: (action, parameter) whose value may be a name instead of an

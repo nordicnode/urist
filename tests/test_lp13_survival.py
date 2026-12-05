@@ -33,6 +33,7 @@ from dfagent_harness.survival import (  # noqa: E402
     pending_workshop_constructions,
     rule_survival_family,
     should_log_distress,
+    stuck_hungry_citizens,
     survival_attention_items,
     survival_block_text,
     survival_immediate,
@@ -1231,6 +1232,22 @@ def _dying_citizen(uid=1, name="Fikod", thirst=1000, hunger=1000,
             "mood": mood, "mood_name": mood_name}
 
 
+def _stuck_citizen(uid=8172, name="Mafol", hunger=41797,
+                   job_type="GatherPlants", job_id=13707,
+                   mood=0, mood_name="none"):
+    citizen = _dying_citizen(uid=uid, name=name, hunger=hunger,
+                             mood=mood, mood_name=mood_name)
+    citizen["job"] = {"type": job_type, "id": job_id,
+                      "pos": [1, 2, 3]}
+    return citizen
+
+
+def _stuck_jobs(*rows):
+    # rows: (job_id, suspend flag) for the world jobs list.
+    return [{"id": jid, "type": "GatherPlants", "suspend": susp,
+             "pos": [1, 2, 3]} for jid, susp in rows]
+
+
 def _block_summary(drink=85, eat_now=40, citizens=2, citizen_list=None):
     return {"drink": drink, "eat_now": eat_now, "citizens": citizens,
             "citizen_list": (citizen_list if citizen_list is not None
@@ -1411,6 +1428,81 @@ class TestSurvivalImmediate(unittest.TestCase):
         self.assertFalse(survival_immediate(None, None))
 
 
+class TestStuckHungryCitizens(unittest.TestCase):
+    # The block-rung decision (2026-12-05): the block names the
+    # rung's FULL trigger (past 30,000 AND mid-suspendable long
+    # job), never the bare hunger line — every dwarf spends ~24%
+    # of each meal cycle above 30,000 while healthy.
+    def test_fires_on_the_rung_trigger(self):
+        rows = stuck_hungry_citizens(
+            [_stuck_citizen()], _stuck_jobs((13707, False)), 40)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0], {"id": 8172, "name": "Mafol",
+                                   "hunger": 41797,
+                                   "job_type": "GatherPlants",
+                                   "job_id": 13707})
+
+    def test_below_the_rung_line_is_not_stuck(self):
+        self.assertEqual(stuck_hungry_citizens(
+            [_stuck_citizen(hunger=29999)],
+            _stuck_jobs((13707, False)), 40), [])
+
+    def test_idle_dwarf_is_not_stuck(self):
+        citizen = _dying_citizen(uid=8172, name="Mafol",
+                                 hunger=41797)
+        self.assertEqual(stuck_hungry_citizens(
+            [citizen], _stuck_jobs((13707, False)), 40), [])
+
+    def test_already_suspended_job_is_not_stuck(self):
+        self.assertEqual(stuck_hungry_citizens(
+            [_stuck_citizen()], _stuck_jobs((13707, True)), 40),
+            [])
+
+    def test_no_food_in_stock_is_not_stuck(self):
+        self.assertEqual(stuck_hungry_citizens(
+            [_stuck_citizen()], _stuck_jobs((13707, False)), 0),
+            [])
+        self.assertEqual(stuck_hungry_citizens(
+            [_stuck_citizen()], _stuck_jobs((13707, False)), None),
+            [])
+
+    def test_insane_dwarf_is_not_stuck(self):
+        # VG-14: an insane dwarf will not eat, so suspending
+        # gains no meal.
+        self.assertEqual(stuck_hungry_citizens(
+            [_stuck_citizen(mood=6, mood_name="Raving")],
+            _stuck_jobs((13707, False)), 40), [])
+
+    def test_short_and_need_and_hospital_jobs_are_not_stuck(self):
+        for job_type in ("Dig", "Eat", "Drink", "Sleep",
+                         "GiveWater", "RecoverWounded"):
+            with self.subTest(job_type=job_type):
+                self.assertEqual(stuck_hungry_citizens(
+                    [_stuck_citizen(job_type=job_type)],
+                    _stuck_jobs((13707, False)), 40), [])
+
+    def test_unreadable_jobs_list_still_fires(self):
+        # The suspend flag is a second source: an unreadable jobs
+        # list reads as "not suspended" (the rule fires the same
+        # way when jobs is not a list), never as a hidden stuck
+        # dwarf.
+        self.assertEqual(len(stuck_hungry_citizens(
+            [_stuck_citizen()], "x", 40)), 1)
+        self.assertEqual(len(stuck_hungry_citizens(
+            [_stuck_citizen()], [], 40)), 1)
+
+    def test_malformed_abstains(self):
+        for citizens, jobs, eat_now in (
+                (None, [], 40), ("x", [], 40),
+                ([None, {"id": 1}], [], 40),
+                ([_stuck_citizen(hunger="high")], [], 40),
+                ([_stuck_citizen(job_id="13707")], [], 40)):
+            with self.subTest(citizens=citizens, jobs=jobs):
+                self.assertEqual(
+                    stuck_hungry_citizens(citizens, jobs, eat_now),
+                    [])
+
+
 class TestSurvivalBlock(unittest.TestCase):
     def test_healthy_is_no_block(self):
         self.assertIsNone(survival_block_text(
@@ -1488,6 +1580,76 @@ class TestSurvivalBlock(unittest.TestCase):
         self.assertIn("Drink runs out in 6.0 days", text)
         self.assertIn("died of thirst recently", text)
         self.assertIn("Store diagnosis", text)
+
+    def test_stuck_hungry_names_the_suspend_step(self):
+        summary = _block_summary(citizen_list=[_stuck_citizen()])
+        summary["jobs"] = _stuck_jobs((13707, False))
+        text = survival_block_text(summary, {}, [], {}, None)
+        self.assertIn("SURVIVAL — ACT FIRST", text)
+        self.assertIn(
+            "Mafol is hungry (hunger 41797) and stuck "
+            "mid-GatherPlants job 13707", text)
+        self.assertIn(
+            "suspend the job (action suspend_job, job_id 13707, "
+            "unit 8172) so he can eat (40 edible units in stock)",
+            text)
+        self.assertIn(
+            "DO THIS FIRST: action suspend_job, job_id 13707, "
+            "unit 8172 — suspend Mafol's GatherPlants job 13707 "
+            "so he can eat.", text)
+        self.assertNotIn("is starving", text)
+        self.assertNotIn("no survival action was suggested", text)
+
+    def test_stuck_hungry_plus_dying_keeps_the_suggestion(self):
+        # A dying dwarf outranks the stuck one: the assembler's
+        # suggestion (built for the dying case) stays the
+        # DO THIS FIRST, and both lines are named.
+        summary = _block_summary(citizen_list=[
+            _stuck_citizen(),
+            _dying_citizen(uid=2, name="Catten", thirst=40000)])
+        summary["jobs"] = _stuck_jobs((13707, False))
+        text = survival_block_text(
+            summary, {}, [], {"thirst": 0, "hunger": 0},
+            "Suggested action: queue_job brew at Still bldg_10")
+        self.assertIn("Catten is dying of thirst (thirst 40000)",
+                      text)
+        self.assertIn("Mafol is hungry (hunger 41797)", text)
+        self.assertIn("DO THIS FIRST: Suggested action: queue_job "
+                      "brew at Still bldg_10", text)
+
+    def test_stuck_hungry_caps_at_three_names(self):
+        citizens = [_stuck_citizen(uid=8172 + i,
+                                   name=f"Dwarf{i}",
+                                   hunger=35000 + i,
+                                   job_id=13707 + i)
+                    for i in range(4)]
+        summary = _block_summary(citizen_list=citizens)
+        summary["jobs"] = _stuck_jobs(*[(13707 + i, False)
+                                        for i in range(4)])
+        text = survival_block_text(summary, {}, [], {}, None)
+        self.assertIn("Dwarf0 is hungry (hunger 35000)", text)
+        self.assertIn("Dwarf2 is hungry (hunger 35002)", text)
+        self.assertNotIn("Dwarf3 is hungry", text)
+        self.assertIn("+1 more dwarves hungry and stuck mid-job",
+                      text)
+
+    def test_healthy_hunger_below_the_rung_is_no_block(self):
+        # The anti-crying-wolf case: a dwarf at 29,999 mid-job
+        # (and a dwarf at 35,000 idle) must not summon the block.
+        summary = _block_summary(citizen_list=[
+            _stuck_citizen(hunger=29999),
+            _dying_citizen(uid=2, name="Catten", hunger=35000)])
+        summary["jobs"] = _stuck_jobs((13707, False))
+        self.assertIsNone(survival_block_text(
+            summary, {}, [], {}, None))
+
+    def test_starving_line_still_says_starving(self):
+        text = survival_block_text(
+            _block_summary(citizen_list=[
+                _dying_citizen(hunger=50000)]),
+            {}, [], {"thirst": 0, "hunger": 0}, None)
+        self.assertIn("Fikod is starving (hunger 50000)", text)
+        self.assertIn("he will eat if food is in stock", text)
 
     def test_malformed_abstains(self):
         for summary in (None, {}, "x", {"drink": "low"}):

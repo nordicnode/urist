@@ -1833,3 +1833,141 @@ def test_is_blocking_step_names_restore_phase(monkeypatch):
                          die_on_get=3),
         "is_blocking:tick_after:restore")
     assert reads["n"] == 1
+
+
+def test_status_tick_reads_year_tick_from_collect_shape(monkeypatch):
+    # Repro for the liaison tick-check misread: the status-only
+    # collect shape carries year_tick, never a "tick" key, so the
+    # track loaders' (status).get("tick") read was always None and
+    # their clock-movement check never fired. The shared read
+    # must yield the absolute tick from that exact shape.
+    import dfagent_harness.dialogs as dialogs
+    from dfagent_harness.clock import TICKS_PER_YEAR
+
+    status = {"year": 239, "year_tick": 218900,
+              "date": "239-07-18", "paused": True,
+              "season": "Autumn", "focus": "dwarfmode/Default"}
+    # The old read, on this exact shape, is None — that is the bug.
+    assert status.get("tick") is None
+    monkeypatch.setattr(
+        "dfagent_harness.read_safety.paused_read",
+        lambda client, fn, **kw: fn())
+    monkeypatch.setattr(
+        "dfagent_harness.observe.collect",
+        lambda client, **kw: {"status": status})
+    assert dialogs._read_status_tick(None) == (
+        239 * TICKS_PER_YEAR + 218900)
+
+
+def test_status_tick_malformed_collect_is_none(monkeypatch):
+    # A missing clock, a malformed clock, or a failed collect
+    # reads as None — never a raise, never a guessed tick.
+    import dfagent_harness.dialogs as dialogs
+
+    monkeypatch.setattr(
+        "dfagent_harness.read_safety.paused_read",
+        lambda client, fn, **kw: fn())
+
+    def no_clock(client, **kw):
+        return {"status": {"year": 239, "date": "239-07-18"}}
+
+    monkeypatch.setattr("dfagent_harness.observe.collect", no_clock)
+    assert dialogs._read_status_tick(None) is None
+
+    def failing(client, **kw):
+        raise TransportError("connection closed")
+
+    monkeypatch.setattr("dfagent_harness.observe.collect", failing)
+    assert dialogs._read_status_tick(None) is None
+
+
+def _fake_clear(monkeypatch, ticks, advances):
+    # Wire clear_liaison_meeting's collaborators: canned advance
+    # results and canned tick reads, a recording set_paused, and
+    # no settle sleep. Returns (pause_calls, advance_prevs).
+    import dfagent_harness.actions as actions
+    import dfagent_harness.dialogs as dialogs
+
+    tick_iter = iter(ticks)
+    monkeypatch.setattr(
+        dialogs, "_read_status_tick", lambda client: next(tick_iter))
+    advance_prevs = []
+
+    def fake_advance(client, *, max_rounds=5, prev_tick=None):
+        advance_prevs.append(prev_tick)
+        assert max_rounds == 5
+        return advances.pop(0)
+
+    monkeypatch.setattr(dialogs, "advance", fake_advance)
+    pause_calls = []
+    monkeypatch.setattr(
+        actions, "set_paused",
+        lambda client, paused, **kw: pause_calls.append(paused))
+    return pause_calls, advance_prevs
+
+
+def test_clear_liaison_meeting_returns_absolute_tick(monkeypatch):
+    # The clock moves between two reads: the clear verifies, the
+    # game is re-paused, and the returned tick is the absolute
+    # tick — the liaison check's answer for the year_tick shape.
+    import dfagent_harness.dialogs as dialogs
+    from dfagent_harness.clock import TICKS_PER_YEAR
+
+    t1 = 239 * TICKS_PER_YEAR + 218900
+    t2 = t1 + 50
+    pause_calls, advance_prevs = _fake_clear(
+        monkeypatch, [t1, t2],
+        [{"ok": False, "blocked_by": "topicmeeting",
+          "cleared": [{"focus": "topicmeeting"}]},
+         {"ok": True, "blocked_by": None, "cleared": []}])
+    ok, tick, log = dialogs.clear_liaison_meeting(
+        None, settle_seconds=0)
+    assert ok is True
+    assert tick == t2
+    assert [r["round"] for r in log] == [1, 2]
+    assert log[1]["tick"] == t2
+    # Unpaused for the rounds, re-paused on success; the second
+    # round's baseline is the first round's (absolute) tick.
+    assert pause_calls == [False, True]
+    assert advance_prevs == [None, t1]
+
+
+def test_clear_liaison_meeting_frozen_clock_returns_false(monkeypatch):
+    # The clock never moves: five rounds, no verification, the
+    # game is still re-paused, and the last read tick is returned
+    # so the caller can say what it saw.
+    import dfagent_harness.dialogs as dialogs
+    from dfagent_harness.clock import TICKS_PER_YEAR
+
+    frozen = 239 * TICKS_PER_YEAR + 218900
+    pause_calls, _ = _fake_clear(
+        monkeypatch, [frozen] * 5,
+        [{"ok": False, "blocked_by": "topicmeeting", "cleared": []}]
+        * 5)
+    ok, tick, log = dialogs.clear_liaison_meeting(
+        None, settle_seconds=0)
+    assert ok is False
+    assert tick == frozen
+    assert len(log) == 5
+    assert pause_calls == [False, True]
+
+
+def test_clear_liaison_meeting_year_boundary_counts(monkeypatch):
+    # A year boundary between two reads is a +1 advance on the
+    # absolute clock, never a wrap to 0: a naive year_tick rename
+    # would read this as the clock going backwards and never
+    # verify the clear.
+    import dfagent_harness.dialogs as dialogs
+    from dfagent_harness.clock import TICKS_PER_YEAR
+
+    before = 239 * TICKS_PER_YEAR + 403199
+    after = 240 * TICKS_PER_YEAR + 5
+    pause_calls, _ = _fake_clear(
+        monkeypatch, [before, after],
+        [{"ok": False, "blocked_by": "topicmeeting", "cleared": []},
+         {"ok": True, "blocked_by": None, "cleared": []}])
+    ok, tick, log = dialogs.clear_liaison_meeting(
+        None, settle_seconds=0)
+    assert ok is True
+    assert tick == after
+    assert pause_calls == [False, True]

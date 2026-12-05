@@ -5352,6 +5352,17 @@ class Planner:
         self._survival_landed_this_tick: set[str] = set()
         self._survival_landed_last_tick: set[str] = set()
         self._survival_landed_tick: int = 0
+        # Exact-target suspend/resume (2026-12-05): the
+        # (action, job_id, unit) of the eat-suspend/resume
+        # need the ladder is judging this tick, or None. A
+        # model suspend_job/resume_job carries a digest
+        # goal_key, so model_survival_families cannot see it
+        # as an eat address - the ladder sets this when a
+        # model decision targets the need's exact job and unit,
+        # _finish_action credits the landing against it, and
+        # it is cleared at the end of the tick so it can never
+        # leak into another tick's credit.
+        self._survival_exact_target: Any = None
         self.ticks = 0
         self.decisions_made = 0
         self.actions_ok = 0
@@ -5686,6 +5697,7 @@ class Planner:
             self._survival_ignored.clear()
             self._survival_pending_families.clear()
             self._survival_pending_tick = 0
+            self._survival_exact_target = None
             return
         # Only the model's OWN decisions are pending: the
         # decisions list also carries the safety net's rows
@@ -5760,6 +5772,7 @@ class Planner:
             self._survival_ignored.clear()
             self._survival_pending_families.clear()
             self._survival_pending_tick = 0
+            self._survival_exact_target = None
             return
         _present = {d.goal_key for d in _candidates}
         for _key in list(self._survival_ignored):
@@ -5767,6 +5780,40 @@ class Planner:
                 del self._survival_ignored[_key]
         _need = _candidates[0]
         _family = rule_survival_family(_need.goal_key)
+        # Exact-target suspend/resume (2026-12-05): a model
+        # suspend_job/resume_job carries a digest goal_key, so
+        # model_survival_families cannot see it as an
+        # eat-suspend/resume address - live, the ladder fired
+        # on needs:eat-suspend:5074 while the model was
+        # suspending the exact job the rule named. When the top
+        # need is an eat-suspend/resume and a model decision
+        # suspends/resumes the SAME job for the SAME unit, it
+        # addresses the need: the family joins the pending
+        # (held this tick, judged by its landing next tick)
+        # and the target is remembered so _finish_action can
+        # credit the landing. A suspend of a different job or
+        # unit is not the need - it stays unaddressed.
+        self._survival_exact_target = None
+        if (_family == "food"
+                and isinstance(_need.goal_key, str)
+                and _need.goal_key.startswith("needs:eat-")):
+            _target = (_need.kwargs.get("job_id"),
+                       _need.kwargs.get("unit"))
+            if _target[0] is not None and _target[1] is not None:
+                for _d in decisions:
+                    if (self._row_credit(_d)[0].startswith("llm:")
+                            and _d.action == _need.action
+                            and (_d.kwargs.get("job_id"),
+                                 _d.kwargs.get("unit")) == _target):
+                        model_families.add(_family)
+                        # The pending was already set from the
+                        # proposal families above - the exact
+                        # target joins it so the landing is
+                        # judged at the next ladder run.
+                        self._survival_pending_families.add(_family)
+                        self._survival_exact_target = (
+                            _d.action, _target[0], _target[1])
+                        break
         # The count: last tick's confirmed failure (+1), plus
         # this tick's ignore (+1) - a proposal this tick adds
         # nothing either way. It HOLDS the count: the proposal
@@ -6077,6 +6124,7 @@ class Planner:
             self._survival_escalated_decision = None
             self._survival_pending_families.clear()
             self._survival_pending_tick = 0
+            self._survival_exact_target = None
         # VG-35b: a blocked-log decision decide() emitted this
         # tick counts as logged — the execution loop below
         # journals it (status logged, or deferred when the action
@@ -6368,6 +6416,7 @@ class Planner:
         self._survival_landed_last_tick = set(
             self._survival_landed_this_tick)
         self._survival_landed_tick = self.ticks
+        self._survival_exact_target = None
         return records
 
     def _finish_action(self, d: Decision, result: Any,
@@ -6431,6 +6480,14 @@ class Planner:
                 and _dec.startswith("llm:")):
             from .survival import model_survival_families
             landed = model_survival_families([d])
+            if (not landed
+                    and self._survival_exact_target is not None):
+                _t_action, _t_job, _t_unit = \
+                    self._survival_exact_target
+                if (d.action == _t_action
+                        and d.kwargs.get("job_id") == _t_job
+                        and d.kwargs.get("unit") == _t_unit):
+                    landed = {"food"}
             self._survival_landed_this_tick |= landed
         record = {**d.to_dict(),
                   "status": "executed" if effective_ok else "failed",

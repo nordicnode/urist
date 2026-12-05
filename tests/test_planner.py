@@ -6990,6 +6990,102 @@ class TestSurvivalEscalationTick(unittest.TestCase):
                 journal, "survival_escalation")), 1)
             journal.close()
 
+    def test_exact_target_suspend_addresses_the_need(self):
+        # A model suspend_job carries a digest goal_key, so
+        # model_survival_families cannot see it as an
+        # eat-suspend address - live (2026-12-05) the ladder
+        # fired on needs:eat-suspend:5074 while the model was
+        # suspending the exact job the rule named (journal
+        # decisions 44/45, same job #13605). When the top need
+        # is an eat-suspend/resume and a model suspend/resume
+        # targets the SAME job for the SAME unit, it addresses
+        # the need: the proposal holds the count, and a landing
+        # suspend clears it. A suspend of a different job does
+        # not.
+        def _suspend(job_id):
+            return Decision(2, "needs", "suspend the job",
+                            "the model suspends", "suspend_job",
+                            {"job_id": job_id, "unit": 15196},
+                            "model:suspend")
+
+        class _SuspendingDecider:
+            def __init__(self, job_id):
+                self.job_id = job_id
+
+            def decide(self, snapshot_text, *, tick=None,
+                       dig_site=None, buildings=None, jobs=None):
+                return ModelAttempt(
+                    decisions=[_suspend(self.job_id)],
+                    decider="llm:fake-test", fallback_reason=None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, _SuspendingDecider(9999))
+            state = _eat_state(
+                hunger=35000,
+                job={"type": "GatherPlants", "id": 5816,
+                     "pos": [1, 2, 3]},
+                jobs=[{"id": 5816, "type": "GatherPlants",
+                       "pos": [1, 2, 3], "suspend": False}],
+                sole=True)
+            # Tick 1: the model suspends a DIFFERENT job - the
+            # need is unaddressed, the count rises to 1.
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=ActionResult(
+                                ok=False, action="suspend_job",
+                                reason="no such job",
+                                error_kind="precondition")):
+                planner.tick(state, manager=True, sites=_sites(),
+                             snapshot_text="snapshot")
+            self.assertEqual(
+                planner.status()["survival_ignored_needs"],
+                {"needs:eat-suspend:15196": 1})
+            # Tick 2: the model suspends the EXACT job the rule
+            # named. The proposal holds the count (pending food)
+            # - it does not rise, and the ladder stays silent.
+            planner._model_decider = _SuspendingDecider(5816)
+            after = json.loads(json.dumps(state))
+            after["jobs"]["list"] = [
+                {"id": 5816, "type": "GatherPlants",
+                 "pos": [1, 2, 3], "suspend": True}]
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=ActionResult(
+                                ok=True, action="suspend_job",
+                                reason="suspended")), \
+                    mock.patch.object(
+                        Planner, "_collect_batch_state",
+                        return_value=after):
+                planner.tick(state, manager=True, sites=_sites(),
+                             snapshot_text="snapshot")
+            self.assertEqual(
+                planner.status()["survival_ignored_needs"],
+                {"needs:eat-suspend:15196": 1})
+            self.assertEqual(
+                planner.status()["survival_pending_families"],
+                ["food"])
+            self.assertEqual(
+                planner.status()["survival_landed_last_tick"],
+                ["food"])
+            self.assertEqual(self._events(journal,
+                                          "survival_escalation"),
+                             [])
+            # Tick 3: the model ignores again. The landing from
+            # tick 2 cleared the count - and the job is now
+            # suspended, so the rule no longer offers the
+            # candidate at all: the counter is empty (not 2)
+            # and the ladder stays silent.
+            planner._model_decider = self._ignoring_decider()
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()):
+                planner.tick(state, manager=True, sites=_sites(),
+                             snapshot_text="snapshot")
+            self.assertEqual(
+                planner.status()["survival_ignored_needs"], {})
+            self.assertEqual(self._events(journal,
+                                          "survival_escalation"),
+                             [])
+            journal.close()
+
     def test_dying_dwarf_escalates_on_the_first_tick(self):
         with tempfile.TemporaryDirectory() as tmp:
             journal, planner = self._planner(

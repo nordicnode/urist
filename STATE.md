@@ -6,8 +6,16 @@
   origin/main 7406932 (clean rebase, no conflicts).
 - One commit (5962042, rebased as ed66d9a): the citizen_ids fix
   + 9 tests + derived audit test. 3 files, +129/-4.
-- Pushed: (see report — push step runs after this file is
-  committed).
+## Push note (wind-down)
+
+- `origin/track/typed-ids-macros` is occupied by the STALE Dec 3
+  tip 4b4d3eb ("Typed ids + lock_door macro" — the original
+  track's branch, never deleted after its work landed on main
+  as acd0d38). Pushing this branch there is a non-fast-forward
+  and was refused; force-push is forbidden, so this branch is
+  pushed as `track/typed-ids-macros-2` instead. The coordinator
+  merges that branch; the stale `track/typed-ids-macros` remote
+  branch can be deleted after the merge.
 
 ## What was done
 

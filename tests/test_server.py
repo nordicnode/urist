@@ -1361,6 +1361,50 @@ class TestSnapshotLoopWarnings(_HttpCase):
         self.assertEqual(status, 200, raw)
         self.assertEqual(captured.get("loops"), loops)
 
+    def test_snapshot_passes_gather_box_and_count(self):
+        # Audit finding #8: GET /v1/snapshot (the route the
+        # model reads) must pass the daemon's cached derived
+        # gather box AND its unmarked-brewable count to the
+        # assembler, so the Gather line names both. The route
+        # passed the box but not the count, so the line always
+        # read "(field count unknown)" even with 1199 shrubs
+        # known (proven on scratch 2026-12-05).
+        class _Planner:
+            def loop_warnings(self):
+                return []
+
+        class _Daemon:
+            def __init__(self):
+                self.planner = _Planner()
+                self.store = object()
+                self._sites_cache = {"areas": []}
+                self._sites_cache_at = time.monotonic()
+                self._placement_cache = {"workshop": []}
+                self._gather_box = (92, 17, 50, 102, 27, 50)
+                self._gather_brewable_unmarked = 1199
+
+        captured = {}
+
+        def fake_assemble(state, **kw):
+            captured.update(kw)
+            return {"text": "snap", "tokens": 1, "sections": {},
+                    "wire_tokens": 1, "tick": 1000, "cuts": [],
+                    "suggestion": "", "cost": {}}
+
+        self._start(client=object(), daemon=_Daemon())
+        with mock.patch("dfagent_harness.observe.collect",
+                        side_effect=lambda *a, **k: _canned_state()), \
+                mock.patch("dfagent_harness.read_safety.paused_read",
+                           side_effect=lambda client, fn: fn()), \
+                mock.patch("dfagent_harness.assembler.assemble",
+                           side_effect=fake_assemble):
+            status, raw = self._req("GET", "/v1/snapshot")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(captured.get("gather_box"),
+                         (92, 17, 50, 102, 27, 50))
+        self.assertEqual(captured.get("gather_brewable_unmarked"),
+                         1199)
+
     def test_snapshot_passes_planner_blocked_goals(self):
         # Decider-queued-backoff (2026-12-02): GET /v1/snapshot
         # (the route the model reads) must pass the planner's

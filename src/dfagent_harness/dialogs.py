@@ -44,6 +44,7 @@ evidence; anything outside it is refused.
 
 from __future__ import annotations
 
+import time
 from typing import Any, Callable, Optional
 
 from dfhack_rpc import DFHackClient
@@ -1008,3 +1009,90 @@ def advance(client: DFHackClient, *, max_rounds: int = 5,
             "reason": ("clock still blocked after "
                        f"{max_rounds} dismiss rounds" if check.get("blocked")
                        else "clock advancing after dismiss rounds")}
+
+
+def _read_status_tick(client: DFHackClient) -> Optional[int]:
+    """Absolute game tick from a paused status-only collect.
+
+    The status section carries ``year_tick`` (``status.lua``) —
+    never a ``tick`` key — so a ``status.get("tick")`` read is
+    always None. The track loaders' liaison-clear check read
+    exactly that key and never saw the clock move, so every load
+    reported "liaison clear unverified" even when the clock was
+    running. Read it through ``clock.absolute_tick_from_status``
+    instead: year + year_tick as one absolute tick (LP-14 —
+    absolute ticks everywhere the timeline is ordered), so a year
+    boundary between two reads is a +1 advance, never a wrap to
+    0. A failed or malformed read is None, never a raise.
+    """
+    from .clock import absolute_tick_from_status
+    from .observe import collect
+    from .read_safety import paused_read
+    try:
+        st = paused_read(client, lambda: collect(
+            client, sections=("status",)))
+    except Exception:  # noqa: BLE001 - unreadable tick, never a raise
+        return None
+    if not isinstance(st, dict):
+        return None
+    return absolute_tick_from_status(st.get("status"))
+
+
+def clear_liaison_meeting(
+        client: DFHackClient, *, rounds: int = 5,
+        settle_seconds: float = 2.0,
+        ) -> tuple[bool, Optional[int], list[dict[str, Any]]]:
+    """Clear the outpost-liaison meeting trap after a save load.
+
+    Loading an S2 backup presents the outpost-liaison meeting,
+    which force-pauses the game and freezes the clock — it looks
+    exactly like broken job creation until it is cleared. This is
+    the shared form of the track loaders' ``clear_liaison`` (the
+    copy-pasted copies in the scratch loaders all read the tick
+    from the wrong key — see :func:`_read_status_tick` — and so
+    never verified the clear): unpause briefly so the event loop
+    can process dismissals, run rounds of :func:`advance` until
+    the clock moves, then re-pause. Returns ``(ok, tick,
+    round_log)``: ``ok`` True when the clock moved between two
+    reads, ``tick`` the ABSOLUTE tick at success (or the last
+    read tick when the clock never moved), and ``round_log`` one
+    dict per round (round, ok, blocked_by, cleared count, tick)
+    for the caller's diagnostics.
+
+    No new liaison logic: the same :func:`advance` /
+    :func:`resolve_topicmeeting` route, the same 5 rounds, the
+    same ``max_rounds=5``, the same 2 s settle between rounds as
+    the loaders. An :func:`advance` failure propagates — a dead
+    connection fails loudly, never as a silent "cleared". The
+    game is re-paused on success and on failure (best effort);
+    the unpause itself failing does not stop the rounds (the
+    advance's own paused reads still run).
+    """
+    from .actions import set_paused
+    try:
+        set_paused(client, False)
+    except Exception:  # noqa: BLE001 - rounds still run
+        pass
+    prev: Optional[int] = None
+    round_log: list[dict[str, Any]] = []
+    for rnd in range(1, rounds + 1):
+        res = advance(client, max_rounds=5, prev_tick=prev)
+        time.sleep(settle_seconds)
+        tick = _read_status_tick(client)
+        round_log.append({
+            "round": rnd, "ok": res.get("ok"),
+            "blocked_by": res.get("blocked_by"),
+            "cleared": len(res.get("cleared") or []),
+            "tick": tick})
+        if tick is not None and prev is not None and tick > prev:
+            try:
+                set_paused(client, True)
+            except Exception:  # noqa: BLE001 - already verified
+                pass
+            return True, tick, round_log
+        prev = tick
+    try:
+        set_paused(client, True)
+    except Exception:  # noqa: BLE001 - already verified
+        pass
+    return False, prev, round_log

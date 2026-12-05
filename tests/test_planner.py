@@ -1261,6 +1261,59 @@ class DecideNoblesTests(unittest.TestCase):
         self.assertEqual(appts[0].kwargs["unit_id"],
                          state["units"]["citizens"][0]["id"])
 
+    def test_no_manager_skips_insane_first_citizen(self):
+        # Live 2026-12-05: Udib Kinrigoth (Melancholy) was first
+        # in observe order, so the old pick named him — and the
+        # appoint chooser never shows insane dwarves, so the call
+        # failed after 21 advances and left the Appoint screen
+        # open. The pick now falls to the next sane citizen and
+        # the reason names the skip.
+        state = load_state()
+        first = state["units"]["citizens"][0]
+        first["mood"] = 5
+        first["mood_name"] = "Melancholy"
+        decisions = decide(state, manager=False)
+        appts = [d for d in decisions if d.goal_key == "nobles:manager"]
+        self.assertEqual(len(appts), 1)
+        self.assertEqual(appts[0].action, "ui:appoint_noble")
+        self.assertEqual(appts[0].kwargs["unit_id"],
+                         state["units"]["citizens"][1]["id"])
+        self.assertIn(first["name"], appts[0].reason)
+        self.assertIn("Melancholy", appts[0].reason)
+        self.assertIn("skipped", appts[0].reason)
+
+    def test_no_manager_all_insane_fails_fast_without_chooser(self):
+        # No sane candidate exists: the appointment must NOT open
+        # the chooser at all — a log decision names the reason
+        # instead of a ui:appoint_noble that would advance 21
+        # times and leave the Appoint screen open.
+        state = load_state()
+        for c in state["units"]["citizens"]:
+            c["mood"] = 6
+            c["mood_name"] = "Raving"
+        decisions = decide(state, manager=False)
+        self.assertFalse([d for d in decisions
+                          if d.action == "ui:appoint_noble"])
+        appts = [d for d in decisions if d.goal_key == "nobles:manager"]
+        self.assertEqual(len(appts), 1)
+        self.assertEqual(appts[0].action, "log")
+        self.assertIn("no sane candidate", appts[0].reason)
+        self.assertIn("Raving", appts[0].reason)
+
+    def test_no_manager_malformed_mood_reads_sane(self):
+        # Fail open, like _is_mood_insane: a mood that cannot be
+        # read (a string where the int belongs, no name) never
+        # drops a dwarf from the pick.
+        state = load_state()
+        first = state["units"]["citizens"][0]
+        first["mood"] = "5"
+        first["mood_name"] = None
+        decisions = decide(state, manager=False)
+        appts = [d for d in decisions if d.goal_key == "nobles:manager"]
+        self.assertEqual(len(appts), 1)
+        self.assertEqual(appts[0].action, "ui:appoint_noble")
+        self.assertEqual(appts[0].kwargs["unit_id"], first["id"])
+
     def test_manager_unknown_no_noble_decision(self):
         state = load_state()
         decisions = decide(state, manager=None)

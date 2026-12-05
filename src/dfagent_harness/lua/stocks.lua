@@ -115,6 +115,17 @@ local ok, err = pcall(function()
     end, false)
   end
   local function add_mat(itype, it)
+    -- A rotten/forbidden PLANT is not brewable stock (the game
+    -- cancels its brew with "Needs unrotten DRINK_MAT-producing
+    -- plants"), so it never reaches the by_material units the
+    -- brewable-plants count sums — the same population as
+    -- brewable_stacks below, so units and stacks can never
+    -- contradict each other. Other types keep their legacy
+    -- totals (food_units is a total by design, VG-17).
+    if itype == df.item_type.PLANT
+      and (it.flags.rotten or it.flags.forbid) then
+      return
+    end
     local decoded = dfh_try(function()
       return dfhack.matinfo.decode(it:getMaterial(), it:getMaterialIndex())
     end, nil)
@@ -173,7 +184,18 @@ local ok, err = pcall(function()
   -- (all IN_PLAY, trader-filtered above, no in_building filter —
   -- plants are never construction material), so units >= stacks
   -- always and the two numbers can never contradict each other.
+  -- Only UNROTTEN, UNFORBIDDEN plants count (2026-12-05): the
+  -- game cancels a brew on rotten stock with "Needs unrotten
+  -- DRINK_MAT-producing plants", so rotten/forbidden stacks
+  -- counted as brewable made the model plan brews that could
+  -- never land (live: a scratch fort's 6 brewable stacks were
+  -- all rotten plump helmets). They are reported separately
+  -- below so the model can tell a rotten stock from an empty
+  -- one. Classification matches the probe: rotten first, then
+  -- forbidden (an item can be both; it reads as rotten).
   local brewable_stacks = 0
+  local brewable_rotten_stacks = 0
+  local brewable_forbidden_stacks = 0
   -- Usable stone/wood/beds (see header): only a boulder/rough/block,
   -- log, or bed a dwarf can actually pick up counts — construction
   -- material (in_building) never reaches these accumulators. A bed
@@ -229,7 +251,13 @@ local ok, err = pcall(function()
       empty_barrels = empty_barrels + 1
     end
     if t == df.item_type.PLANT and plant_is_brewable(it) then
-      brewable_stacks = brewable_stacks + 1
+      if it.flags.rotten then
+        brewable_rotten_stacks = brewable_rotten_stacks + 1
+      elseif it.flags.forbid then
+        brewable_forbidden_stacks = brewable_forbidden_stacks + 1
+      else
+        brewable_stacks = brewable_stacks + 1
+      end
     end
     local e = by_type[t]
     if not e then e = {stacks = 0, units = 0}; by_type[t] = e end
@@ -398,6 +426,8 @@ local ok, err = pcall(function()
       edible_raw_stacks = edible_raw_stacks,
       edible_raw_units = edible_raw_units,
       brewable_stacks = brewable_stacks,
+      brewable_rotten_stacks = brewable_rotten_stacks,
+      brewable_forbidden_stacks = brewable_forbidden_stacks,
       seeds_stacks = get(df.item_type.SEEDS).stacks,
       seeds_units = get(df.item_type.SEEDS).units,
       wood_stacks = wood_stacks,

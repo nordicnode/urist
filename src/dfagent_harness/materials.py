@@ -481,7 +481,10 @@ def brewable_plants(stocks: dict[str, Any]) -> int:
     a DRINK product. The planner's and the assembler's
     ``_brewable_plants`` both delegate here, so the rule lives in
     exactly one place (the old rule was copied in three modules
-    and all three were wrong together).
+    and all three were wrong together). Rotten/forbidden plants
+    never count: stocks.lua excludes them from the by_material
+    units (2026-12-05) — the game cancels their brew with
+    "Needs unrotten DRINK_MAT-producing plants".
     """
     total = 0
     for e in stocks.get("by_material") or []:
@@ -498,7 +501,11 @@ def brewable_plant_stacks(stocks: dict[str, Any]) -> Optional[int]:
     cannot be derived from a unit total), so an old collect
     without the key returns None (unknown, never zero — a failed
     collect must not invent a shortage). A malformed value
-    degrades the same way. Bools are never ints here."""
+    degrades the same way. Bools are never ints here. Rotten/
+    forbidden stacks never count (2026-12-05): stocks.lua
+    reports them separately as ``brewable_rotten_stacks`` /
+    ``brewable_forbidden_stacks``.
+    """
     if not isinstance(stocks, dict):
         return None
     value = stocks.get("brewable_stacks")

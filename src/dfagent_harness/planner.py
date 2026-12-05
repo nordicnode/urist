@@ -6517,15 +6517,27 @@ class Planner:
                             citizens: Optional[list[dict[str, Any]]] = None
                             ) -> None:
         """Feed one executed action to the loop detector (R2-1)
-        and act on any verdict it returns. ``fail_reason`` is the
-        action's result reason (why it failed) — the loop verdict
-        carries only the decision's rationale, not the failure
-        cause, and the block needs the cause. ``citizens`` is the
-        tick's citizen list, threaded to _block so a failure can
-        be attributed to its actor's stress (LP-stress)."""
+        and act on any verdict it returns. A FAILED action keys
+        on its failure cause (``fail_reason`` — the action
+        result's reason), not on the decision's rationale: the
+        model's prose varies run to run (live decisions 767 vs
+        772: same build_workshop at the same site, same no-stone
+        failure, different rationale — keyed apart, so the
+        detector never fired), while the cause is stable. A
+        succeeding action has no failure cause, so it keeps
+        keying on the rationale (the repeat shape is a success
+        whose complaint never changes). When a failure carries
+        no cause, the rationale is the fallback — an empty cause
+        must never become the key, or every unknown-cause
+        failure would collapse into one loop. ``citizens`` is
+        the tick's citizen list, threaded to _block so a failure
+        can be attributed to its actor's stress (LP-stress)."""
+        reason = d.reason
+        if ok is False and fail_reason and fail_reason.strip():
+            reason = fail_reason
         self._handle_loop_verdict(
             self._loop_detector.observe(
-                d.action, d.kwargs, d.reason,
+                d.action, d.kwargs, reason,
                 ok=ok, tick=tick, goal_key=d.goal_key),
             tick, now, ok=ok, kwargs=d.kwargs,
             fail_reason=fail_reason, citizens=citizens)

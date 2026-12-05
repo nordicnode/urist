@@ -703,9 +703,10 @@ def check_requirements(
     {need, have, label, fix}; empty when everything is covered or
     when the stocks section is missing a key (unknown, not short).
     ``count`` is how many copies of the job/build are wanted;
-    ``already_queued`` is how many copies are already in the world
-    job list — they hold the same stock (a brew already queued
-    holds one empty barrel), so the need is per_job *
+    ``already_queued`` is how many copies are already held —
+    queued in the world job list or in progress on a citizen —
+    they hold the same stock (a brew already queued holds one
+    empty barrel), so the need is per_job *
     (count + already_queued). Without it the model queued 4 brews
     against 2 empty barrels (run #12): each queue passed the
     check because it only ever saw the fresh stock."""
@@ -750,8 +751,9 @@ def check_job(job: str, stocks: dict[str, Any], count: int = 1,
               ) -> list[dict[str, Any]]:
     """Shortages for queueing ``count`` copies of a JOB_SPECS job.
     Unknown job -> [] (the caller validates the name itself).
-    ``already_queued`` counts copies already in the world job list
-    (see :func:`queued_count`) — they hold the same materials.
+    ``already_queued`` counts copies already held (queued in the
+    world job list or in progress on a citizen — see
+    :func:`brews_held`) — they hold the same materials.
     A job in JOB_MATERIAL_ALTERNATIVES is covered when ANY
     alternative set is fully covered (stone OR wood for a craft):
     short only when EVERY set is short, in which case the

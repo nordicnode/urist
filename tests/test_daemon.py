@@ -21,6 +21,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import actions  # noqa: E402
+from dfagent_harness import materials  # noqa: E402
 from dfagent_harness.daemon import (  # noqa: E402
     Daemon,
     DaemonConfig,
@@ -3856,6 +3857,151 @@ class TaskGatherSurfaceTests(unittest.TestCase):
             self.assertFalse(result["ok"])
             self.assertIn("surface level", result["reason"])
             self.assertEqual(calls["probe"], [])
+            self._close(daemon)
+
+
+class TaskBrewGuardTests(unittest.TestCase):
+    """task:brew's daemon guard counts HELD brews (queued + in
+    flight), not queued brews only. The hole: a brew claimed onto
+    a citizen leaves the world job list, so the queued-only count
+    missed it — live 2026-12-05 the model queued 6 more brews
+    against 6 stacks while 6 brews were already in flight. The
+    staged fort holds exactly enough for ONE brew (1 stack, 1
+    brewable plant, 1 empty barrel), so any single held brew
+    must refuse and zero held must allow."""
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+        daemon.client = mock.Mock()
+        daemon.server = mock.Mock()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _state(self, queued=(), in_flight=()):
+        # Exactly enough stock for one brew: 1 stack, 1 brewable
+        # plant unit, 1 empty barrel.
+        stocks = {"brewable_stacks": 1, "empty_barrels": 1,
+                  "by_material": [
+                      {"type": "PLANT",
+                       "material":
+                           "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+                       "brewable": True, "units": 1}]}
+        return {"stocks": stocks,
+                "buildings": {"list": [
+                    {"id": 8, "type": "Workshop",
+                     "subtype": "Still"}]},
+                "units": {"citizens": [
+                    {"id": 100 + i,
+                     "job": {"job_type": 211, "reaction": r}}
+                    for i, r in enumerate(in_flight)]},
+                "jobs": {"list": [
+                    {"job_type": 211, "reaction": r}
+                    for r in queued]},
+                "status": {"year_tick": 102635}}
+
+    def _run_brew(self, daemon, state, act_result=None):
+        """Run task:brew with the game stubbed. Returns
+        (result, act_mock)."""
+        act_mock = mock.Mock(return_value=act_result)
+
+        def _collect(client, sections=None):
+            if sections == ("jobs",):
+                return {"jobs": {"list": []}}
+            if sections == ("reports",):
+                return {"reports": {"reports": []}}
+            return state
+
+        patches = [
+            mock.patch("dfagent_harness.daemon.observe.collect",
+                       side_effect=_collect),
+            mock.patch("dfagent_harness.daemon.act", act_mock),
+            mock.patch("dfagent_harness.read_safety.paused_read",
+                       side_effect=lambda client, fn: fn()),
+            mock.patch("dfagent_harness.actions._wait_for_paused",
+                       side_effect=lambda client, fn, wait: fn()),
+        ]
+        for p in patches:
+            p.start()
+        try:
+            daemon._verify_task_postcondition = mock.Mock(
+                return_value=None)
+            return daemon.run_task("brew"), act_mock
+        finally:
+            for p in reversed(patches):
+                p.stop()
+
+    def test_in_flight_brew_blocks_duplicate(self):
+        # The hole: 0 queued, 1 in flight — the queued-only count
+        # is 0, so the old guard lets the duplicate through.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state(
+                in_flight=("BREW_DRINK_FROM_PLANT",))
+            self.assertEqual(materials.brews_held(state), 1)
+            self.assertEqual(
+                materials.queued_count(
+                    state["jobs"], 211, "BREW_DRINK_FROM_PLANT"),
+                0)
+            result, act_mock = self._run_brew(daemon, state)
+            self.assertFalse(result["ok"])
+            self.assertIn("cannot brew: material shortage",
+                          result["reason"])
+            act_mock.assert_not_called()
+            self._close(daemon)
+
+    def test_in_flight_growth_brew_blocks_duplicate(self):
+        # Fruit brews (PLANT_GROWTH) hold the same stock — an
+        # in-flight one must block too.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state(
+                in_flight=("BREW_DRINK_FROM_PLANT_GROWTH",))
+            self.assertEqual(materials.brews_held(state), 1)
+            result, act_mock = self._run_brew(daemon, state)
+            self.assertFalse(result["ok"])
+            self.assertIn("cannot brew: material shortage",
+                          result["reason"])
+            act_mock.assert_not_called()
+            self._close(daemon)
+
+    def test_queued_brew_still_blocks(self):
+        # Regression pin: the queued case the old guard already
+        # caught must keep refusing.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state(
+                queued=("BREW_DRINK_FROM_PLANT",))
+            self.assertEqual(materials.brews_held(state), 1)
+            result, act_mock = self._run_brew(daemon, state)
+            self.assertFalse(result["ok"])
+            self.assertIn("cannot brew: material shortage",
+                          result["reason"])
+            act_mock.assert_not_called()
+            self._close(daemon)
+
+    def test_no_brew_held_allows_queue(self):
+        # Nothing held and exactly enough stock: the guard must
+        # let the brew through to queue_job, and the task runs.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state()
+            self.assertEqual(materials.brews_held(state), 0)
+            queued = actions.ActionResult(
+                ok=True, action="queue_job", before={}, after={},
+                reason="queued", detail={"job_ids": [42]})
+            result, act_mock = self._run_brew(daemon, state,
+                                              act_result=queued)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(
+                result["reason"],
+                "brew x1 completed on building #8")
+            act_mock.assert_called_once()
+            call = act_mock.call_args
+            self.assertEqual(call.args[1], "queue_job")
+            self.assertEqual(call.kwargs["job"], "brew")
             self._close(daemon)
 
 

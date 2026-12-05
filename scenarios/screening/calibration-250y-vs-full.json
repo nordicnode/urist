@@ -1,0 +1,104 @@
+{
+  "method": "screen_seeds.screen_one, one fresh 250y gen per seed, preset SMALL REGION 250Y (gamelog-confirmed per run: 'Generating world using parameter set SMALL REGION 250Y'), display :97, RPC 5002, DF 0.47.05, profile M2_PROFILE. Full-history counts are the agreeing gen1+gen2 records in scenarios/records/.",
+  "measured_by": "track/screen-method-rebaseline, 2026-12-05, harness commit 87f0671",
+  "control": {
+    "seed": 20261127,
+    "matches_250y": 56,
+    "matches_full_history": 0,
+    "measurements_250y": [
+      "fresh gen region 7 (screen-preset-durable-home track)",
+      "reuse-world same world (screen-preset-durable-home track)",
+      "fresh gen region 6 (screen-preset-durable-home track)",
+      "fresh gen region 7 (this rebaseline, scratch/calibration-runs.log)",
+      "fresh gen region 7 via the --control path (this rebaseline, scratch/control-run.log)"
+    ],
+    "note": "56 at true 250y, 0 at full history (S1). The single false positive: a high 250y count does NOT predict a high full-history count. Region number does not matter (56 on regions 6 and 7)."
+  },
+  "pairs": [
+    {
+      "scenario": "S1",
+      "seed": 20261128,
+      "region": 6,
+      "matches_250y": 44,
+      "matches_full_history": 42,
+      "screen_250y_source": "this rebaseline (fresh gen)",
+      "note": "Close agreement. The old screening-record 42 was a fallback-era count, not true 250y."
+    },
+    {
+      "scenario": "S2",
+      "seed": 110276,
+      "region": 7,
+      "matches_250y": 4,
+      "matches_full_history": 6,
+      "screen_250y_source": "this rebaseline (fresh gen)",
+      "note": "Close agreement \u2014 and BELOW the screen bar of 5. At true 250y this verified seed would not auto-accept. The old screening-record 70 was a fallback-era count."
+    },
+    {
+      "scenario": "S3",
+      "seed": 310031,
+      "region": 8,
+      "matches_250y": 9,
+      "matches_full_history": 9,
+      "screen_250y_source": "this rebaseline (fresh gen)",
+      "note": "Exact agreement. The old screening-record 28 was a fallback-era count."
+    },
+    {
+      "scenario": "S4",
+      "seed": 410031,
+      "region": 9,
+      "matches_250y": 30,
+      "matches_full_history": 30,
+      "screen_250y_source": "scenarios/screening/S4.json (gamelog-confirmed true 250y)",
+      "note": "Exact agreement."
+    },
+    {
+      "scenario": "S5",
+      "seed": 510277,
+      "region": 10,
+      "matches_250y": 55,
+      "matches_full_history": 55,
+      "screen_250y_source": "this rebaseline (fresh gen; re-confirms scenarios/screening/S5.json)",
+      "note": "Exact agreement."
+    },
+    {
+      "scenario": "S6",
+      "seed": 610279,
+      "region": 11,
+      "matches_250y": 33,
+      "matches_full_history": 37,
+      "screen_250y_source": "scenarios/screening/S6.json (gamelog-confirmed true 250y)",
+      "note": "Close agreement."
+    }
+  ],
+  "fallback_counts_discarded": [
+    {
+      "scenario": "S1",
+      "seed": 20261128,
+      "count": 42,
+      "why": "Screened 2026-11-29, before the SMALL REGION 250Y preset existed anywhere on the machine; DF fell back to MEDIUM ISLAND 1050y. Not a 250y count."
+    },
+    {
+      "scenario": "S2",
+      "seed": 110276,
+      "count": 70,
+      "why": "Screened 2026-11-28, same fallback. Not a 250y count; the true-250y count is 4."
+    },
+    {
+      "scenario": "S3",
+      "seed": 310031,
+      "count": 28,
+      "why": "Screened 2026-11-29, same fallback. Not a 250y count; the true-250y count is 9."
+    },
+    {
+      "seed": 20261127,
+      "count": 0,
+      "why": "The control's original '0 at 250y' was measured on the same fallback world. Not a 250y count; the true-250y count is 56."
+    }
+  ],
+  "findings": [
+    "250y counts do NOT run systematically high. The high numbers were fallback-world counts. At true 250y the verified seeds track full history closely (44/42, 4/6, 9/9, 30/30, 55/55, 33/37) \u2014 except the control (56/0), the one false positive the verification gens exist to catch.",
+    "The screen can and cannot filter: 0 at true 250y still means dead by standing assumption (no counter-evidence; no 0-count seed has been verification-genned). A high 250y count means the seed is alive enough to spend verification gens on \u2014 nothing more.",
+    "S2's accepted seed screens 4 at true 250y, below ACCEPT_BAR 5. The bar is unvalidated at true 250y: it was set when the S2/S3 screen counts were believed to be 70 and 28. Changing the bar needs a separate coordinator decision; this track does not change it.",
+    "The 28-70 precedent's endpoints are the fallback-era screen counts of S2 (70) and S3 (28). At true 250y the accepted seeds span 4-55; at full history the verified seeds span 6-55. Do not cite 28-70 as a measured range of either."
+  ]
+}

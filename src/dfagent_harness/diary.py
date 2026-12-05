@@ -27,6 +27,7 @@ from __future__ import annotations
 import html
 import json
 import re
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -1143,11 +1144,29 @@ def write_ai_body(state_dir: str | Path, summary: dict[str, Any],
     return _store_entry(state_dir, summary, body)
 
 
+# GLM Tier 2: every diary.md write goes through _store_entry,
+# which is read-modify-write (read the whole file, replace or
+# append one entry, write it back). Two concurrent writers can
+# clobber each other — the bounded diary writer (daemon
+# _write_diary_entry) leaves a timed-out write running in the
+# background while a later day's write proceeds, so all stores
+# serialize here. Markers go through write_ai_body -> this
+# function too, so the lock covers every diary.md write.
+_STORE_LOCK = threading.Lock()
+
+
 def _store_entry(state_dir: str | Path, summary: dict[str, Any],
                  body: str) -> Path:
     """Store one entry body for summary['date'] in diary.md and
     regenerate diary.html. An entry for a date already present is
     replaced, not duplicated."""
+    with _STORE_LOCK:
+        return _store_entry_locked(state_dir, summary, body)
+
+
+def _store_entry_locked(state_dir: str | Path,
+                        summary: dict[str, Any],
+                        body: str) -> Path:
     md_path = diary_md_path(state_dir)
     fort = summary.get("fort_name") or "the fort"
     heading = f"## {summary['date']} — {summary['date_words']}"

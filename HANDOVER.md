@@ -23,7 +23,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-05 ~13:20 UTC)
+## Current state (2026-12-05 ~13:25 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -36,23 +36,41 @@ numbers); this file is the internal record and may carry them.
   median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
   writer. Thinking ON on decision calls; max_tokens cap 8192,
   budget 90/75/15.
-- **Live numbers** (tick 348919, ~12:30 UTC): drink **504**
-  (was 505), food **53 total (edible raw 14)** (was 91 —
-  FALLING FAST, 141 -> 130 -> 91 -> 53; decision 1733 (llm
-  ok=1) says 4.7 days left and knows cooking needs a manager
-  order (PrepareMeal), not queue_job; the farm does not grow
-  plants, so this is the known farm failure biting;
-  farm-root-cause-hunt is RUNNING), wood 243, stone 0,
-  brewable plants 5 stacks (15 plants), 5 more brews possible
-  (fort-wide), 683 ungathered shrubs in the gather box. Latest
-  decisions 1731–1734 on the new code (1734 rule "enable
-  WOOD_CRAFT on Catten Titthalnil (craft relief)" ok=1 — the
-  toggle LANDED on Catten; 1731 rule on Udib ok=0 — see the
-  audit #12 note below). daemon_error 46 total, all pre-move,
-  none since the move to his machine. Population 21 citizens
-  (was 22 — Udib Kinrigòth died, see below), 0 hostiles.
-  diary_error 323 (was 281 — cumulative; the diary-brew-feed
-  fix's effect shows over future days, not in the total).
+- **Live numbers** (tick 373630, ~13:25 UTC): drink **490**,
+  food **110 total (edible raw 46)** — RECOVERED from 9 (the
+  gather push worked: diary 336-12-02 "food rose by
+  twenty-nine"; food rising 10.3/day). Wood 240, stone 0,
+  brewable plants 15 stacks (53 plants), 2 brews already queued
+  or in progress — 13 more brews possible (fort-wide), 662
+  ungathered shrubs in the gather box [111, 38, 65, 121, 48,
+  65] (box re-derived). Latest decisions 1754–1757 on the new
+  code (1755 llm ok=1 "Gather the 673 unmarked brewable shrubs
+  to keep brewable stock up for future brews, using idle
+  herbalists"; 1756 llm ok=1 "Queue one brew at the idle
+  still"; 1757 rule ok=1 "make a wood craft (craft relief)").
+  Daemon pid 1369344. daemon_error 46 total, all pre-move, none
+  since the move to his machine. Population **19 citizens**
+  (was 21 — two more died ~336-11-28/29, see below), 0
+  hostiles. diary_error 327 (was 324 — cumulative; the
+  diary-brew-feed fix's effect shows over future days, not in
+  the total).
+- **Two more deaths, 2026-12-05** (population 21 -> 19, dead
+  total 12 -> 14): **Bëmbul Libashuzol**, Hunter, unit 10358 —
+  'died of wounds (3 wounds in the last sample)', tick
+  135839163. **Cog Kêshshakkilrud**, child, unit 14183 — death
+  row tick 135839226 (63 ticks after Bëmbul's) with cause
+  'unknown cause — last report: Bëmbul Libashuzol, Hunter has
+  been found dead.' — the cause NAMES ANOTHER DWARF'S DEATH:
+  the Store attached the most recent death report to Cog's row.
+  Diagnosis misattribution, queued as a candidate (sibling of
+  deaths-fort-attribution). Diary 336-12-02: "A dwarf died
+  today. No history for them, no name in the record. Bëmbul
+  Ustuthvúsh saw the body and felt sadness. Obok Sholididen
+  felt adoration — gave birth today." (Bëmbul Ustuthvúsh the
+  witness is a different dwarf from Bëmbul Libashuzol the dead
+  Hunter.) The deaths happened while food was at 9 — do NOT
+  claim starvation killed them: Bëmbul's diagnosed cause is
+  wounds, Cog's cause is unknown (misattributed).
 - **Catalog:** full 43,200 / live 37,500 pins. Headroom was 141
   compact at the audit #9 gate (43,059/43,200, omitted []) — TIGHT;
   re-measure on the rebased tree at every gate.
@@ -182,6 +200,7 @@ refresh — finished tracks live in Implemented, not here.
 | noble-appointment-insane (02d937d3) | `track/noble-appointment-insane` / `/home/mikey/urist-worktrees/noble-appointment-insane` | Noble appointment targets insane dwarves too (same sanity mismatch as the craft toggle): scratch "appoint a manager" ok=0 after 21 advances, and the open Appoint screen blocked the whole planner loop |
 | farm-plantseeds-rea (1c4b9703) | `track/farm-plantseeds-rea` / `~/workspace/df-agent-harness-worktrees/farm-plantseeds-rea` (VM) | REA on the DF 0.47.05 binary: name the missing state the PlantSeeds job-completion step needs that the harness's constructBuilding + plant_id-write path does not set (route (b) from the farm root-cause hunt; food 9, the address for the food emergency) |
 | verify-dig-down-stair (19f3ff57) | `track/verify-dig-down-stair` / `/home/mikey/urist-worktrees/verify-dig-down-stair` | `verify_dig` false-positive for down-stair on an existing stair tile (tile already reads "passage" -> verify passes before the carve) — from the clothing-weave finding |
+| task-brew-cancel-misattribution (cfb63a18) | `track/task-brew-cancel-misattribution` / `/home/mikey/urist-worktrees/task-brew-cancel-misattribution` | `_run_single_task` fails on ANY "cancel" report after start_tick with no job-name match — the brew-guard ALLOW attempt failed on Minkot's unrelated go-drink cancellation while the brew itself completed |
 
 ## Queued — every owed item, in priority order
 

@@ -191,6 +191,33 @@ class TestDetectMoods(unittest.TestCase):
             job={"type": "SeekArtifact", "id": 80, "pos": [10, 20, 130]})])
         self.assertEqual(recs[0]["stage"], "gathering")
 
+    def test_insane_mood_by_id_excluded(self):
+        # Live S2: Stukos, mood 5 Melancholy, was briefed as an
+        # "unknown mood (announced), no workshop claimed yet" with
+        # advice to provide demanded materials — but the mood
+        # already failed and he will never claim a workshop. An
+        # insane dwarf is not in a strange mood.
+        self.assertEqual(
+            detect_moods([_citizen(mood=5,
+                                   mood_name="Melancholy")]), [])
+
+    def test_insane_mood_by_name_excluded(self):
+        # The name alone excludes, even when the raw mood int
+        # lags at -1.
+        for name in ("Melancholy", "Raving", "Berserk"):
+            self.assertEqual(
+                detect_moods([_citizen(mood=-1, mood_name=name)]),
+                [], name)
+
+    def test_insane_mood_no_snapshot_line(self):
+        # ... and no snapshot line briefs him as an announced mood.
+        from dfagent_harness.moods import mood_snapshot_lines
+        state = {"units": {"citizens": [
+            _citizen(mood=5, mood_name="Melancholy")]},
+            "stocks": _stocks(),
+            "buildings": {"list": [_building()]}}
+        self.assertEqual(mood_snapshot_lines(state), [])
+
     def test_unknown_mood_type_kept(self):
         recs = detect_moods([_citizen(mood=9, mood_name="Weird")])
         self.assertEqual(recs[0]["mood_type"], "unknown")

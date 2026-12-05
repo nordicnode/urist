@@ -80,6 +80,7 @@ __all__ = [
     "MEAL_NEED",
     "NEED_FOCUS_DEEP",
     "CRAFT_LABOR",
+    "CRAFT_LABOR_BY_MATERIAL",
     "COOK_LABOR",
     "CONSTRUCTION_LABOR_BY_MATERIAL",
     "CRAFT_WORKSHOP_SUBTYPE",
@@ -104,9 +105,37 @@ MEAL_NEED = "EatGoodMeal"
 #: (CraftObject -70330, EatGoodMeal -28132).
 NEED_FOCUS_DEEP = -20000
 
+#: Crafts queued for the neediest dwarf that complete (or vanish)
+#: while his CraftObject focus keeps falling, before the planner
+#: backs the needs:craft queue off (audit #12). Live on S2 the
+#: rule re-queued one craft per completion for 236 completions
+#: while the needy dwarf's focus fell -69585 -> -130735 — the
+#: crafts were made by another dwarf, not the needy one, so the
+#: need never lifted and the loop detector fired.
+CRAFT_FUTILE_MAX = 3
+
 #: Relief labors (the STRESS.md §2.5 exception — see the module
 #: docstring). Fixture unit_labors carries both tokens.
 CRAFT_LABOR = "STONE_CRAFT"
+
+#: Craft labor by the material the queued craft will use (audit
+#: #12, scratch run 1, 2026-12-05): the relief toggle must enable
+#: the labor for the material the queue step picks — stone ->
+#: STONE_CRAFT, wood -> WOOD_CRAFT. The first version always
+#: toggled STONE_CRAFT while the queue picked wood whenever stone
+#: was 0 (live S2: stone 0, wood ~277u), so the neediest dwarf
+#: gained a labor for crafts that were never queued, Cog kept
+#: claiming the wood crafts, and the futility block cleared the
+#: instant it engaged (its cause check looked for STONE_CRAFT,
+#: which the needy dwarf already held). A MakeCrafts job with a
+#: stone item needs the stonecrafting labor, with wood the
+#: woodcrafting labor (DF job assignment); bone is not a queue
+#: material here — the queue step only picks stone/wood, same
+#: order as materials.JOB_MATERIAL_ALTERNATIVES["make_craft"].
+CRAFT_LABOR_BY_MATERIAL: dict[str, str] = {
+    "stone": "STONE_CRAFT",
+    "wood": "WOOD_CRAFT",
+}
 COOK_LABOR = "COOK"
 
 #: Build material (the "stone" / "wood" name craft_step picks,
@@ -315,15 +344,39 @@ def craft_step(summary: Any, workshop_sites: Any
     reads as built, the old behaviour). The workshop stands
     before either step fires — the rule waits on the
     construction instead of re-ordering or queueing past it.
+    Audit #12: the craft-labor toggle fires for the neediest dwarf
+    whenever he lacks the labor for the material the queue step
+    will pick (stone -> STONE_CRAFT, wood -> WOOD_CRAFT) — the old
+    nobody-holds gate left him permanently ineligible while an
+    incumbent crafter held it, so the incumbent made every craft
+    and the need never lifted; the first fix still toggled only
+    STONE_CRAFT while the queue picked wood (stone 0 on S2), so
+    the needy dwarf stayed ineligible for the crafts actually
+    queued. The planner backs the queue off after
+    CRAFT_FUTILE_MAX crafts complete while the neediest focus
+    keeps falling (see planner._craft_futility_observe).
     """
     if not isinstance(summary, dict):
         return None
     citizens = summary.get("citizen_list")
-    focus, _ = worst_need_focus(citizens, CRAFT_NEED)
+    focus, worst = worst_need_focus(citizens, CRAFT_NEED)
     if focus is None or focus > NEED_FOCUS_DEEP:
         return None
     stone = _count(summary.get("stone"))
     wood = _count(summary.get("wood"))
+    # The craft the queue step below will pick: stone when any is
+    # on hand, else wood (same order as the queue step and as
+    # materials.JOB_MATERIAL_ALTERNATIVES["make_craft"]). The
+    # relief labor must match it (see CRAFT_LABOR_BY_MATERIAL):
+    # the toggle and the queue below read the same values, so
+    # they cannot disagree about which labor the next craft needs.
+    # No material on hand: no craft can be queued, and the labor
+    # falls back to CRAFT_LABOR (the old behaviour) — the toggle
+    # is harmless either way there.
+    craft_material = ("stone" if stone >= 1 else "wood"
+                      if wood >= 1 else None)
+    craft_labor = (CRAFT_LABOR_BY_MATERIAL.get(craft_material)
+                   if craft_material is not None else CRAFT_LABOR)
     workshop = _workshop(summary, CRAFT_WORKSHOP_SUBTYPE)
     sites = workshop_sites if isinstance(workshop_sites, list) \
         else []
@@ -392,24 +445,46 @@ def craft_step(summary: Any, workshop_sites: Any
             "action": "build_workshop",
             "kwargs": {"kind": "craftsdwarf", "pos": list(sites[0])},
             "goal_key": "needs:craft:workshop"}
-    if not _has_labor(citizens, CRAFT_LABOR):
-        neediest = _neediest_without_labor(
-            citizens, CRAFT_NEED, CRAFT_LABOR)
-        if neediest is None:
-            return None
-        name = neediest.get("name") or f"#{neediest.get('id')}"
-        return {
-            "priority": 4, "domain": "needs",
-            "decision": f"enable {CRAFT_LABOR} on {name} "
-                        "(craft relief)",
-            "reason": (f"{name}'s CraftObject need is deeply "
-                       f"unmet (focus {focus}) and nobody holds "
-                       f"{CRAFT_LABOR} — relief labor (STRESS.md "
-                       f"§2.5 exception: the labor IS the relief)"),
-            "action": "labor_toggle",
-            "kwargs": {"unit": neediest.get("id"),
-                       "labor": CRAFT_LABOR, "on": True},
-            "goal_key": f"labor:{CRAFT_LABOR}:{neediest.get('id')}"}
+    # Audit #12: the relief labor belongs to the NEEDIEST dwarf,
+    # not to whoever already holds it — and it must be the labor
+    # for the material the queue step will pick (craft_labor
+    # above). The need is per-dwarf and only the maker is
+    # relieved: live on S2, Cog made every craft (his focus
+    # ~+350) while Udib's fell -69585 -> -130735, because the old
+    # gate only toggled when NOBODY held STONE_CRAFT — with an
+    # incumbent holder the neediest dwarf stayed permanently
+    # ineligible, the rule re-queued a craft per completion
+    # forever, and the loop detector fired; the first fix still
+    # toggled only STONE_CRAFT while the queue picked wood, so
+    # the needy dwarf stayed ineligible for the crafts actually
+    # queued. If the neediest dwarf himself lacks the matched
+    # labor, enable it on him first — even when an incumbent
+    # holds it — so he is eligible to claim the queued craft.
+    # When the neediest already holds it the queue step below
+    # fires instead. A citizen without a labors list fails closed
+    # (unknown labors are never read as "lacks it", like
+    # _neediest_without_labor), and one without a usable id never
+    # gets a toggle — a labor_toggle with unit=None would fail at
+    # execution and spam the failure memory, so the rule falls
+    # through to the queue step instead.
+    if isinstance(worst, dict):
+        worst_labors = worst.get("labors")
+        worst_id = worst.get("id")
+        if (_is_int(worst_id) and isinstance(worst_labors, list)
+                and craft_labor not in worst_labors):
+            name = worst.get("name") or f"#{worst_id}"
+            return {
+                "priority": 4, "domain": "needs",
+                "decision": f"enable {craft_labor} on {name} "
+                            "(craft relief)",
+                "reason": (f"{name}'s CraftObject need is deeply "
+                           f"unmet (focus {focus}) and {name} lacks "
+                           f"{craft_labor} — relief labor (STRESS.md "
+                           f"§2.5 exception: the labor IS the relief)"),
+                "action": "labor_toggle",
+                "kwargs": {"unit": worst_id,
+                           "labor": craft_labor, "on": True},
+                "goal_key": f"labor:{craft_labor}:{worst_id}"}
     if _queued_jobs(summary, "MakeCrafts") > 0:
         return None
     # LP-26 stress fix: a craft is stone OR wood (materials
@@ -420,8 +495,9 @@ def craft_step(summary: Any, workshop_sites: Any
     # so which one the dwarf takes is the live question.
     if stone < 1 and wood < 1:
         return None
-    _craft_material, _craft_amount = ("stone", stone) \
-        if stone >= 1 else ("wood", wood)
+    _craft_material = craft_material
+    _craft_amount = (stone if _craft_material == "stone"
+                     else wood)
     # VG-34: do not queue a craft on a workshop still under
     # construction (construction_stage exactly 0 — the
     # ConstructBuilding job is still pending). The job would sit

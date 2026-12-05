@@ -203,6 +203,12 @@ _FARM_CROPS: dict[str, tuple[frozenset, bool]] = {
 #: How long a failed goal waits before the planner retries it (s).
 DEFAULT_BACKOFF_S = 180.0
 
+#: Marker phrase for the craft-futility block reason (audit #12).
+#: _cause_still_holds matches on it and parses the "fell from <a>
+#: to <b>" focus pair out of the same reason, so keep the phrase
+#: and the reason format in _craft_futility_observe in sync.
+CRAFT_FUTILE_REASON = "craft relief is futile"
+
 #: The stale Athelunol z=42 site constants (WORKSHOP_SITES,
 #: BED_ORIGIN, FARM_SITE, FOOD_STOCKPILE_BOX) were removed
 #: 2026-11-26: they were the wrong fort (Erushtathtat's surface is
@@ -5396,6 +5402,19 @@ class Planner:
         # logged once per episode and again on each escalation.
         self._loop_detector = LoopDetector()
         self._loop_logged: dict[tuple[str, str], int] = {}
+        # Audit #12 craft futility: consecutive needs:craft queues
+        # that executed while the neediest dwarf's CraftObject
+        # focus kept falling (the crafts were made by another
+        # dwarf, not the needy one — live S2: 236 completions,
+        # focus -69585 -> -130735). {"count", "focus", "needy",
+        # "tick"}: the count of futile queues since the last
+        # improvement, the worst focus at the last executed queue,
+        # that dwarf's id, and the game tick it executed on (a
+        # same-tick re-queue carries no new evidence). Per daemon
+        # run, never persisted — a restart re-derives it from the
+        # next queues.
+        self._craft_futile: dict[str, Any] = {
+            "count": 0, "focus": None, "needy": None, "tick": None}
         # R2-1 intervention (Mikey 2026-11-29): the failure memory.
         # The detector only pauses (a 180s backoff) and then retries
         # the same failure — it detects, it does not redirect.
@@ -6852,6 +6871,150 @@ class Planner:
                 ok=ok, tick=tick, goal_key=d.goal_key),
             tick, now, ok=ok, kwargs=d.kwargs,
             fail_reason=fail_reason, citizens=citizens)
+        # Audit #12 craft futility (below): a needs:craft queue
+        # that executed while the neediest dwarf's focus kept
+        # falling counts toward the backoff. Advisory, so a
+        # failure here must never kill the tick — the loop
+        # detector above already fed.
+        try:
+            self._craft_futility_observe(
+                d, ok, tick, now, citizens=citizens)
+        except Exception:  # noqa: BLE001 - advisory only
+            pass
+
+    def _craft_futility_observe(self, d: Decision, ok: bool,
+                                tick: Optional[int], now: float,
+                                citizens: Optional[list[dict[str, Any]]]
+                                = None) -> None:
+        """Count futile needs:craft queues, and back off at N
+        (audit #12).
+
+        The audit's "vanishing job" was a misreading: live on S2
+        the MakeCrafts jobs mostly COMPLETED (236 of 244 queued,
+        job_accounting) while the needy dwarf's CraftObject focus
+        fell -69585 -> -130735 — the crafts were made by another
+        dwarf (Cog, focus ~+350), not the needy one (Udib), so
+        the need never lifted and the rule re-queued one craft
+        per completion forever. The futility signal is the NEED,
+        not the job: each executed-ok needs:craft queue is
+        compared against the worst focus at the previous executed
+        queue for the same neediest dwarf. A queue whose focus
+        did not improve counts one futile; an improvement, or a
+        change of neediest dwarf, restarts the count. At
+        CRAFT_FUTILE_MAX the queue is blocked in the failure
+        memory (_block, cause-gated — not a timer) and the goal
+        is recorded as failed (_record_failure, so the snapshot's
+        Blocked section names it for the model). The toggle step
+        is never blocked (different goal key): enabling the
+        matched craft labor on the needy dwarf is the fix path,
+        and the block clears when he gains it. Only an
+        executed-ok queue
+        counts — a failed or deferred queue queued no craft.
+        Malformed citizens (no needs, non-int focus) reset the
+        count, never raise: a corrupt collect must not kill the
+        tick or wedge the counter.
+        """
+        if d.action != "queue_job" or d.goal_key != "needs:craft":
+            return
+        if not ok or not isinstance(d.kwargs, dict):
+            return
+        if d.kwargs.get("job") != "make_craft":
+            return
+        from .stress_relief import (
+            CRAFT_FUTILE_MAX,
+            CRAFT_LABOR_BY_MATERIAL,
+            CRAFT_NEED,
+            NEED_FOCUS_DEEP,
+            worst_need_focus,
+        )
+        focus, worst = worst_need_focus(citizens, CRAFT_NEED)
+        if (focus is None
+                or not isinstance(focus, int)
+                or isinstance(focus, bool)
+                or focus > NEED_FOCUS_DEEP):
+            # Need no longer deep (or unreadable): the relief
+            # worked or the needy dwarf is gone — reset.
+            self._craft_futile = {"count": 0, "focus": None,
+                                  "needy": None, "tick": None}
+            return
+        needy = (worst.get("id") if isinstance(worst, dict)
+                 else None)
+        prev = self._craft_futile
+        prev_focus = prev.get("focus")
+        prev_tick = prev.get("tick")
+        # A same-tick (or rewound-tick, after a reload) re-queue
+        # carries no new evidence: the focus has not had a chance
+        # to move. Hold the count instead of incrementing on it.
+        stalled = (isinstance(tick, int)
+                   and not isinstance(tick, bool)
+                   and isinstance(prev_tick, int)
+                   and not isinstance(prev_tick, bool)
+                   and tick <= prev_tick)
+        if (prev_focus is not None
+                and isinstance(prev_focus, int)
+                and not isinstance(prev_focus, bool)
+                and prev.get("needy") == needy
+                and focus <= prev_focus):
+            count = (int(prev.get("count") or 0)
+                     if stalled
+                     else int(prev.get("count") or 0) + 1)
+        else:
+            # Focus improved since the last queue, or the neediest
+            # dwarf changed: the relief landed (or the target
+            # moved) — restart the count.
+            count = 0
+        self._craft_futile = {"count": count, "focus": focus,
+                              "needy": needy, "tick": tick}
+        if count < CRAFT_FUTILE_MAX:
+            return
+        name = (worst.get("name")
+                if isinstance(worst, dict)
+                and isinstance(worst.get("name"), str)
+                and worst.get("name") else f"#{needy}")
+        # Scratch run 1 (2026-12-05): the labor that would let
+        # the needy dwarf claim the next craft is the one for the
+        # material the queue names ("wood 273u on hand" ->
+        # WOOD_CRAFT). The first version always named STONE_CRAFT
+        # while the queue was wood, so the block cleared the
+        # instant it engaged — the needy dwarf already held
+        # STONE_CRAFT. Name the matched labor only when the
+        # neediest lacks it: the "Enable <LABOR>" phrase is what
+        # _cause_still_holds clears on. When he already holds it
+        # (or the queue names no material, e.g. a model-proposed
+        # queue), say so explicitly — then no labor change can
+        # clear the block, and only the need lifting can.
+        _mat = re.search(r"\b(stone|wood) \d+u on hand",
+                         d.reason or "")
+        _labor = (CRAFT_LABOR_BY_MATERIAL.get(_mat.group(1))
+                  if _mat is not None else None)
+        _holds = (isinstance(worst, dict)
+                  and isinstance(worst.get("labors"), list)
+                  and _labor is not None
+                  and _labor in worst["labors"])
+        if _labor is not None and not _holds:
+            _fix = (f"Enable {_labor} on {name} and let him make "
+                    f"the next craft instead of re-queueing.")
+        elif _labor is not None:
+            _fix = (f"{name} already holds {_labor}, the labor "
+                    f"for the next craft, yet still does not claim "
+                    f"it — no labor change can clear this; only "
+                    f"the need lifting can.")
+        else:
+            _fix = ("The queued craft names no material, so no "
+                    "relief labor can be named — only the need "
+                    "lifting can clear this.")
+        reason = (
+            f"{CRAFT_FUTILE_REASON}: {CRAFT_FUTILE_MAX} crafts "
+            f"queued while {name}'s CraftObject focus fell from "
+            f"{prev_focus} to {focus} — the crafts are made by "
+            f"another dwarf, not the needy one, so the need never "
+            f"lifts. {_fix}")
+        self._block("queue_job", "needs:craft",
+                    {"job": "make_craft"}, reason, tick,
+                    citizens=citizens)
+        self._record_failure("needs:craft", now, "queue_job",
+                             {"job": "make_craft"},
+                             fail_reason=reason)
 
     def _handle_loop_verdict(self, verdict: Optional[dict[str, Any]],
                              tick: Optional[int], now: float,
@@ -6946,7 +7109,11 @@ class Planner:
                tick: Optional[int],
                citizens: Optional[list[dict[str, Any]]] = None) -> None:
         """Record a failing action+site in the failure memory
-        (R2-1 intervention). The record is keyed on
+        (R2-1 intervention). The craft-futility backoff (audit
+        #12) also records here: its action SUCCEEDED, but its
+        effect never lands — the same cause-gated record is the
+        right shape, and the block clears when the cause does.
+        The record is keyed on
         (action, goal_key, site) and carries the failure reason —
         the cause. It is NOT a timer: it clears only when
         _cause_still_holds says the cause is gone (see
@@ -7223,6 +7390,65 @@ class Planner:
                         and isinstance(_per, int)
                         and not isinstance(_per, bool)
                         and _have >= _per):
+                    return False
+            return True
+        # Craft relief futility (audit #12): a needs:craft queue
+        # blocked because N crafts completed while the needy
+        # dwarf's focus kept falling — the maker is not the needy
+        # dwarf (live S2: Cog made every craft, Udib's focus
+        # -69585 -> -130735). The block clears when the need
+        # lifts (no citizen's CraftObject focus is deeply unmet),
+        # when the neediest dwarf has gained the labor the reason
+        # names in "Enable <LABOR>" (the toggle fix changed his
+        # eligibility for the material actually queued — the queue
+        # is worth re-testing), or when the worst focus rose above
+        # the focus the block engaged at (a craft by another route
+        # relieved the need, or the fort was reloaded to an earlier
+        # save and the need is genuinely less deep there — parsed
+        # from the reason, which
+        # carries "fell from <a> to <b>"; keep both phrases in
+        # sync with _craft_futility_observe). Scratch run 1: the
+        # first version cleared on STONE_CRAFT while the queue was
+        # wood, so the block cleared the instant it engaged — the
+        # needy dwarf already held STONE_CRAFT. Holding the OTHER
+        # craft labor does not clear it, and a reason with no
+        # "Enable" phrase (he already held the matched labor, or
+        # the queue named no material) clears on the need lifting
+        # only. A missing/malformed citizens section fails closed,
+        # like the other branches.
+        if CRAFT_FUTILE_REASON in reason:
+            from .stress_relief import (
+                CRAFT_NEED,
+                NEED_FOCUS_DEEP,
+                worst_need_focus,
+            )
+            _citizens = s.get("citizen_list")
+            if not isinstance(_citizens, list) or not _citizens:
+                return True
+            _focus, _worst = worst_need_focus(_citizens, CRAFT_NEED)
+            if (_focus is None or not isinstance(_focus, int)
+                    or isinstance(_focus, bool)):
+                return True
+            if _focus > NEED_FOCUS_DEEP:
+                return False
+            # NB: reason was lowercased on entry above, so
+            # match the phrase lowercase and upper-case the labor
+            # back — the citizen labors are uppercase tokens.
+            _m = re.search(
+                r"enable (stone_craft|wood_craft) on ", reason)
+            if _m is not None:
+                _labor = _m.group(1).upper()
+                if (isinstance(_worst, dict)
+                        and isinstance(_worst.get("labors"), list)
+                        and _labor in _worst["labors"]):
+                    return False
+            _m = re.search(r"fell from (-?\d+) to (-?\d+)", reason)
+            if _m is not None:
+                try:
+                    _engaged = int(_m.group(2))
+                except ValueError:
+                    return True
+                if _focus > _engaged:
                     return False
             return True
         return True

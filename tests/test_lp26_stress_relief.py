@@ -246,9 +246,9 @@ class TestCraftStep(unittest.TestCase):
         self.assertIsNotNone(step)
         self.assertEqual(step["action"], "labor_toggle")
         self.assertEqual(step["kwargs"],
-                         {"unit": 5073, "labor": "STONE_CRAFT",
+                         {"unit": 5073, "labor": "WOOD_CRAFT",
                           "on": True})
-        self.assertEqual(step["goal_key"], "labor:STONE_CRAFT:5073")
+        self.assertEqual(step["goal_key"], "labor:WOOD_CRAFT:5073")
 
     def test_queues_craft_when_workshop_and_labor(self):
         crafter = _citizen(labors=["BREWER", "STONE_CRAFT"])
@@ -286,8 +286,11 @@ class TestCraftStep(unittest.TestCase):
         # LP-26 stress fix: the live fort has stone 0 / wood 85
         # — the queue fires on wood, and the decision names the
         # material on hand (the bare job carries none; which one
-        # the dwarf takes is the live claimability check).
-        crafter = _citizen(labors=["BREWER", "STONE_CRAFT"])
+        # the dwarf takes is the live claimability check). The
+        # crafter holds WOOD_CRAFT: without the matched labor
+        # the toggle fires first instead (audit #12).
+        crafter = _citizen(
+            labors=["BREWER", "STONE_CRAFT", "WOOD_CRAFT"])
         step = craft_step(
             _summary([crafter], stone=0, wood=85,
                      buildings=[_workshop(21, "Craftsdwarfs")]),
@@ -396,6 +399,84 @@ class TestCraftStep(unittest.TestCase):
         # The holder exists, so no toggle: the queue step fires.
         self.assertIsNotNone(step)
         self.assertEqual(step["action"], "queue_job")
+
+    def test_toggle_for_neediest_even_when_holder_present(self):
+        # Audit #12, live S2 shape: Udib (deep, lacks the labor)
+        # + Cog (holds it, need already met). The old
+        # nobody-holds gate queued another craft for Cog; the
+        # toggle must fire for Udib instead, so he is eligible
+        # to claim the craft.
+        needy = _citizen(id=1, labors=["BREWER"], needs=[
+            {"need": "CraftObject", "level": 5, "focus": -80000}])
+        holder = _citizen(id=2, labors=["STONE_CRAFT"], needs=[
+            {"need": "CraftObject", "level": 5, "focus": -1000}])
+        step = craft_step(
+            _summary([needy, holder], stone=3,
+                     buildings=[_workshop(21, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 1, "labor": "STONE_CRAFT",
+                          "on": True})
+        self.assertEqual(step["goal_key"], "labor:STONE_CRAFT:1")
+
+    def test_no_toggle_when_neediest_holds_labor(self):
+        # The neediest dwarf already holds STONE_CRAFT; another
+        # dwarf lacking it must not divert the toggle — the queue
+        # fires for the neediest, who can claim it.
+        needy = _citizen(id=1, labors=["STONE_CRAFT"], needs=[
+            {"need": "CraftObject", "level": 5, "focus": -80000}])
+        other = _citizen(id=2, labors=["BREWER"], needs=[
+            {"need": "CraftObject", "level": 5, "focus": -25000}])
+        step = craft_step(
+            _summary([needy, other], stone=3,
+                     buildings=[_workshop(21, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "queue_job")
+        self.assertEqual(step["goal_key"], "needs:craft")
+
+    def test_toggle_wood_craft_when_stone_empty(self):
+        # Audit #12, scratch run 1: stone 0, wood on hand — the
+        # queue picks wood, so the relief labor is WOOD_CRAFT,
+        # not STONE_CRAFT. The first fix toggled STONE_CRAFT
+        # here while the queue picked wood, and the needy dwarf
+        # stayed ineligible for the crafts actually queued.
+        needy = _citizen(id=1, labors=["BREWER"], needs=[
+            {"need": "CraftObject", "level": 5, "focus": -80000}])
+        holder = _citizen(
+            id=2, labors=["STONE_CRAFT", "WOOD_CRAFT"], needs=[
+                {"need": "CraftObject", "level": 5,
+                 "focus": -1000}])
+        step = craft_step(
+            _summary([needy, holder], stone=0,
+                     buildings=[_workshop(21, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 1, "labor": "WOOD_CRAFT",
+                          "on": True})
+        self.assertEqual(step["goal_key"], "labor:WOOD_CRAFT:1")
+
+    def test_no_toggle_when_neediest_holds_matched_labor(self):
+        # Stone 0, wood queue: the neediest holds WOOD_CRAFT
+        # (but lacks STONE_CRAFT) — the toggle must not divert
+        # to STONE_CRAFT, a labor for crafts that will never be
+        # queued; the queue fires for the neediest, who can
+        # claim it.
+        needy = _citizen(id=1, labors=["WOOD_CRAFT"], needs=[
+            {"need": "CraftObject", "level": 5, "focus": -80000}])
+        other = _citizen(id=2, labors=["BREWER"], needs=[
+            {"need": "CraftObject", "level": 5, "focus": -25000}])
+        step = craft_step(
+            _summary([needy, other], stone=0,
+                     buildings=[_workshop(21, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "queue_job")
+        self.assertEqual(step["goal_key"], "needs:craft")
 
     def test_malformed_summary_is_none(self):
         for bad in (None, "state", [], {"citizen_list": "nope"}):

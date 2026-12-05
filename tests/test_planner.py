@@ -3509,6 +3509,384 @@ class PlannerLoopDetectorTests(unittest.TestCase):
             journal.close()
 
 
+class PlannerCraftFutilityTests(unittest.TestCase):
+    """Audit #12: the needs:craft queue backs off after N crafts
+    that complete while the neediest dwarf's focus keeps falling.
+
+    Live grounding (S2 journal/world copies, 2026-12-05): MakeCrafts
+    236 completed / 5 cancelled / 4 vanished of 244 queued — the
+    jobs did NOT vanish — while Udib's CraftObject focus fell
+    -69585 -> -130735 and Cog (focus ~+350) made every craft.
+    The futility signal is the need, not the job.
+    """
+
+    def _citizens(self, needy_focus, needy_id=1, holder_focus=-1000,
+                  needy_labors=("BREWER",)):
+        needy = {"id": needy_id, "name": "Udib Kinrigòth",
+                 "profession": "Manager",
+                 "labors": list(needy_labors),
+                 "needs": [{"need": "CraftObject", "level": 5,
+                            "focus": needy_focus}]}
+        holder = {"id": 2, "name": "Cog Melbilatöl",
+                  "profession": "Woodcrafter",
+                  "labors": ["STONE_CRAFT"],
+                  "needs": [{"need": "CraftObject", "level": 5,
+                             "focus": holder_focus}]}
+        return [needy, holder]
+
+    def _queue(self):
+        return Decision(priority=4, domain="needs",
+                        decision="make a wood craft (craft relief)",
+                        reason="a citizen's CraftObject need is "
+                               "deeply unmet (focus -80000); "
+                               "craftsdwarf's #19 idle, no craft "
+                               "queued \u2014 wood 85u on hand",
+                        action="queue_job",
+                        kwargs={"building_id": 19,
+                                "job": "make_craft", "count": 1},
+                        goal_key="needs:craft")
+
+    def _ok_act(self):
+        result = mock.Mock()
+        result.ok = True
+        result.reason = "queued make_craft x1 on building #19"
+        result.fix = None
+        result.error_kind = None
+        return result
+
+    def _blocked_events(self, journal: Journal) -> list[dict]:
+        return [e for e in journal.recent_events()
+                if e["kind"] == "loop_blocked"]
+
+    def _run_ticks(self, planner, journal, state, focuses,
+                  needy_ids=None):
+        queue = self._queue()
+        records = []
+        with mock.patch("dfagent_harness.planner.decide",
+                        return_value=[queue]), \
+                mock.patch("dfagent_harness.planner.act",
+                           return_value=self._ok_act()) as mock_act:
+            for i, focus in enumerate(focuses):
+                needy_id = (needy_ids[i] if needy_ids is not None
+                            else 1)
+                state["units"]["citizens"] = self._citizens(
+                    focus, needy_id=needy_id)
+                state["status"]["year_tick"] = 100000 + 3000 * i
+                records.append(planner.tick(
+                    state, manager=True, sites=_sites()))
+        return records, mock_act
+
+    def test_backs_off_after_three_futile_queues(self):
+        # Four executed queues, focus falling each time: the 4th
+        # engages the block (count 3); the 5th tick's queue is
+        # dropped as "blocked", never executed.
+        state = load_state()
+        _set_stock(state, stone_units=0, wood_units=85)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=60.0, max_actions_per_tick=1)
+            records, mock_act = self._run_ticks(
+                planner, journal, state,
+                [-80000, -80200, -80400, -80600, -80800])
+            self.assertEqual(
+                [r["status"] for r in records[0]], ["executed"])
+            self.assertEqual(
+                [r["status"] for r in records[3]], ["executed"])
+            self.assertEqual(planner._craft_futile["count"], 3)
+            blocked = self._blocked_events(journal)
+            self.assertEqual(len(blocked), 1)
+            self.assertIn("craft relief is futile",
+                          blocked[0]["detail"])
+            self.assertIn("Udib Kinrigòth", blocked[0]["detail"])
+            # The reason format is the contract _cause_still_holds
+            # parses: the engagement focus rides in it, and the
+            # labor it names is the matched one for the queued
+            # material (wood -> WOOD_CRAFT, not STONE_CRAFT).
+            self.assertIn("fell from -80400 to -80600",
+                          blocked[0]["detail"])
+            self.assertIn("Enable WOOD_CRAFT on Udib Kinrigòth",
+                          blocked[0]["detail"])
+            warnings = planner.loop_warnings()
+            self.assertEqual(len(warnings), 1)
+            self.assertEqual(warnings[0]["goal_key"], "needs:craft")
+            self.assertIn("craft relief is futile",
+                          warnings[0]["reason"])
+            goals = planner.blocked_goals()
+            self.assertEqual(len(goals), 1)
+            self.assertEqual(goals[0]["goal_key"], "needs:craft")
+            self.assertIn("craft relief is futile",
+                          goals[0]["reason"])
+            self.assertEqual(
+                [r["status"] for r in records[4]], ["blocked"])
+            # The returned blocked record carries no result; the
+            # journal row does — the blocker is what the model
+            # reads back.
+            rows = journal.recent_decisions(limit=100)
+            blocked_rows = [r for r in rows
+                            if r["status"] == "blocked"]
+            self.assertEqual(len(blocked_rows), 1)
+            self.assertIn("craft relief is futile",
+                          blocked_rows[0]["result"])
+            self.assertEqual(mock_act.call_count, 4)
+            journal.close()
+
+    def test_block_holds_until_named_labor_gained(self):
+        # Scratch run 1 (2026-12-05): the block engaged, then
+        # cleared the instant it engaged — the cause check looked
+        # for STONE_CRAFT, which the needy dwarf already held,
+        # while the queue was wood. The reason now names the
+        # matched labor (WOOD_CRAFT): the block holds while he
+        # lacks it, and clears the tick he gains it — one re-test
+        # queue, which re-engages when still futile (he already
+        # holds the matched labor then, so the second block can
+        # only clear on the need lifting).
+        state = load_state()
+        _set_stock(state, stone_units=0, wood_units=85)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            records, mock_act = self._run_ticks(
+                planner, journal, state,
+                [-80000, -80200, -80400, -80600, -80800])
+            self.assertEqual(
+                [r["status"] for r in records[4]], ["blocked"])
+            self.assertEqual(mock_act.call_count, 4)
+            # 6th tick, neediest gains WOOD_CRAFT: the block
+            # clears and the queue executes once (re-test).
+            queue = self._queue()
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[queue]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()) as act2:
+                state["units"]["citizens"] = self._citizens(
+                    -81000, needy_labors=("BREWER", "WOOD_CRAFT"))
+                state["status"]["year_tick"] = 100000 + 3000 * 5
+                rec6 = planner.tick(
+                    state, manager=True, sites=_sites())
+            self.assertEqual(
+                [r["status"] for r in rec6], ["executed"])
+            self.assertEqual(act2.call_count, 1)
+            # Still futile (focus still falling): the re-test
+            # re-engages — and the second block names no labor to
+            # enable, because he already holds the matched one.
+            blocked = self._blocked_events(journal)
+            self.assertEqual(len(blocked), 2)
+            # recent_events() is newest-first: [0] is the
+            # re-engagement (tick 6), [1] the original (tick 4).
+            self.assertIn("already holds WOOD_CRAFT",
+                          blocked[0]["detail"])
+            self.assertIn("Enable WOOD_CRAFT on Udib Kinrigòth",
+                          blocked[1]["detail"])
+            unblocked = [e for e in journal.recent_events()
+                         if e["kind"] == "loop_unblocked"]
+            self.assertEqual(len(unblocked), 1)
+            journal.close()
+
+    def test_focus_improvement_resets_the_count(self):
+        # The needy dwarf crafts on the 2nd queue (focus jumps):
+        # the count restarts, and four queues never engage.
+        state = load_state()
+        _set_stock(state, stone_units=0, wood_units=85)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=60.0, max_actions_per_tick=1)
+            records, mock_act = self._run_ticks(
+                planner, journal, state,
+                [-80000, -79000, -79200, -79400])
+            self.assertEqual(
+                [r["status"] for rec in records for r in rec],
+                ["executed"] * 4)
+            self.assertEqual(self._blocked_events(journal), [])
+            self.assertEqual(planner._craft_futile["count"], 2)
+            self.assertEqual(mock_act.call_count, 4)
+            journal.close()
+
+    def test_neediest_change_resets_the_count(self):
+        # Udib's need lifts after 2 queues and Athel (id 3) is
+        # neediest instead: a new dwarf, a new evaluation.
+        state = load_state()
+        _set_stock(state, stone_units=0, wood_units=85)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=60.0, max_actions_per_tick=1)
+            records, mock_act = self._run_ticks(
+                planner, journal, state,
+                [-80000, -80200, -90000, -90200],
+                needy_ids=[1, 1, 3, 3])
+            self.assertEqual(
+                [r["status"] for rec in records for r in rec],
+                ["executed"] * 4)
+            self.assertEqual(self._blocked_events(journal), [])
+            self.assertEqual(mock_act.call_count, 4)
+            journal.close()
+
+    def test_malformed_citizens_never_raise_or_block(self):
+        # A corrupt collect must not kill the tick or wedge the
+        # counter: no needs, non-int focus, citizens not a list.
+        state = load_state()
+        _set_stock(state, stone_units=0, wood_units=85)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            queue = self._queue()
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[queue]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=self._ok_act()):
+                for citizens in (None, "nope",
+                                 [{"needs": "not a list"}],
+                                 [{"needs": [{"need": "CraftObject",
+                                              "focus": "low"}]}]):
+                    state["units"]["citizens"] = citizens
+                    records = planner.tick(
+                        state, manager=True, sites=_sites())
+                    self.assertEqual(records[0]["status"],
+                                     "executed")
+            self.assertEqual(self._blocked_events(journal), [])
+            journal.close()
+
+    def test_failed_queue_does_not_count(self):
+        # A queue that fails at the precondition queued no craft:
+        # four failed queues must not engage the backoff.
+        state = load_state()
+        _set_stock(state, stone_units=0, wood_units=85)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            queue = self._queue()
+            failed = mock.Mock()
+            failed.ok = False
+            failed.reason = "cannot queue make_craft: shortage"
+            failed.fix = None
+            failed.error_kind = "precondition"
+            with mock.patch("dfagent_harness.planner.decide",
+                            return_value=[queue]), \
+                    mock.patch("dfagent_harness.planner.act",
+                               return_value=failed):
+                for i in range(4):
+                    state["units"]["citizens"] = self._citizens(
+                        -80000 - 200 * i)
+                    state["status"]["year_tick"] = 100000 + 3000 * i
+                    records = planner.tick(
+                        state, manager=True, sites=_sites())
+                    self.assertEqual(records[0]["status"], "failed")
+            self.assertEqual(self._blocked_events(journal), [])
+            journal.close()
+
+    def _futility_record(self):
+        return {"reason": (
+            "craft relief is futile: 3 crafts queued while Udib "
+            "Kinrigòth's CraftObject focus fell from -80000 to "
+            "-80600 — the crafts are made by another dwarf, not "
+            "the needy one, so the need never lifts. Enable "
+            "WOOD_CRAFT on Udib Kinrigòth and let him make the "
+            "next craft instead of re-queueing."),
+            "tick": 100000, "site": ()}
+
+    def _futility_state(self, citizens):
+        return {"units": {"citizens": citizens}, "status": {},
+                "stocks": {}, "buildings": {}, "jobs": {},
+                "items": {}}
+
+    def test_cause_clears_when_need_lifts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal)
+            citizens = self._citizens(-100)
+            self.assertFalse(planner._cause_still_holds(
+                self._futility_record(),
+                self._futility_state(citizens), None,
+                action="queue_job"))
+            journal.close()
+
+    def test_cause_clears_when_neediest_gains_labor(self):
+        # The toggle fix changed his eligibility: re-test the
+        # queue instead of holding the block.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal)
+            needy = {"id": 1, "name": "Udib Kinrigòth",
+                     "profession": "Manager",
+                     "labors": ["BREWER", "WOOD_CRAFT"],
+                     "needs": [{"need": "CraftObject", "level": 5,
+                                "focus": -81000}]}
+            citizens = [needy, self._citizens(-90000)[1]]
+            self.assertFalse(planner._cause_still_holds(
+                self._futility_record(),
+                self._futility_state(citizens), None,
+                action="queue_job"))
+            journal.close()
+
+    def test_cause_clears_when_focus_improves(self):
+        # A craft by another route relieved the need: worst focus
+        # above the engagement focus (-80600) clears.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal)
+            citizens = self._citizens(-80500)
+            self.assertFalse(planner._cause_still_holds(
+                self._futility_record(),
+                self._futility_state(citizens), None,
+                action="queue_job"))
+            journal.close()
+
+    def test_cause_holds_while_still_futile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal)
+            citizens = self._citizens(-80700)
+            self.assertTrue(planner._cause_still_holds(
+                self._futility_record(),
+                self._futility_state(citizens), None,
+                action="queue_job"))
+            journal.close()
+
+    def test_cause_holds_when_neediest_holds_only_stone_craft(self):
+        # Scratch run 1 (2026-12-05): the block cleared the
+        # instant it engaged — the cause check looked for
+        # STONE_CRAFT, which the needy dwarf already held, while
+        # the queue was wood. Holding the other craft labor must
+        # not clear a block whose reason names WOOD_CRAFT.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal)
+            needy = {"id": 1, "name": "Udib Kinrigòth",
+                     "profession": "Manager",
+                     "labors": ["BREWER", "STONE_CRAFT"],
+                     "needs": [{"need": "CraftObject", "level": 5,
+                              "focus": -80700}]}
+            citizens = [needy, self._citizens(-80700)[1]]
+            self.assertTrue(planner._cause_still_holds(
+                self._futility_record(),
+                self._futility_state(citizens), None,
+                action="queue_job"))
+            journal.close()
+
+    def test_cause_fails_closed_on_malformed_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal)
+            for citizens in (None, "nope", [], [{"needs": []}]):
+                self.assertTrue(planner._cause_still_holds(
+                    self._futility_record(),
+                    self._futility_state(citizens), None,
+                    action="queue_job"))
+            # Unparseable reason (marker, no focus pair): hold.
+            record = {"reason": "craft relief is futile",
+                      "tick": 1, "site": ()}
+            self.assertTrue(planner._cause_still_holds(
+                record,
+                self._futility_state(self._citizens(-80700)), None,
+                action="queue_job"))
+            journal.close()
+
+
 class PlannerLoopInterventionTests(unittest.TestCase):
     """R2-1 intervention (Mikey 2026-11-29): a severity >= 2 loop
     verdict blocks the failing action+site in the planner's
@@ -5514,6 +5892,7 @@ class DecideStressReliefTests(unittest.TestCase):
                 if d.goal_key.startswith("needs:craft")
                 or d.goal_key.startswith("needs:meal")
                 or d.goal_key.startswith("labor:STONE_CRAFT")
+                or d.goal_key.startswith("labor:WOOD_CRAFT")
                 or d.goal_key.startswith("labor:COOK")
                 # VG-33: the construction-labor toggle is a relief
                 # decision too (goal key labor:CARPENTER:<id> /
@@ -5567,22 +5946,23 @@ class DecideStressReliefTests(unittest.TestCase):
         self.assertEqual(builds["kitchen"].goal_key,
                          "needs:meal:kitchen")
 
-    def test_enables_stone_craft_on_breaking_dwarf(self):
+    def test_enables_wood_craft_on_breaking_dwarf(self):
         state = self._relief_state()
         _add_building(state, "Workshop", "Craftsdwarfs", bid=21)
         got = self._relief(state)
-        # The craft rule toggles STONE_CRAFT; the meal rule, with
-        # no kitchen, toggles CARPENTER for its kitchen build —
-        # one toggle per rule per tick.
+        # The craft rule toggles WOOD_CRAFT (stone 0, so the queue
+        # is wood); the meal rule, with no kitchen, toggles
+        # CARPENTER for its kitchen build — one toggle per rule
+        # per tick.
         self.assertEqual(len(got), 2)
         toggles = {d.kwargs["labor"]: d for d in got
                    if d.action == "labor_toggle"}
-        self.assertEqual(set(toggles), {"STONE_CRAFT", "CARPENTER"})
-        self.assertEqual(toggles["STONE_CRAFT"].kwargs,
-                         {"unit": 15196, "labor": "STONE_CRAFT",
+        self.assertEqual(set(toggles), {"WOOD_CRAFT", "CARPENTER"})
+        self.assertEqual(toggles["WOOD_CRAFT"].kwargs,
+                         {"unit": 15196, "labor": "WOOD_CRAFT",
                           "on": True})
-        self.assertEqual(toggles["STONE_CRAFT"].goal_key,
-                         "labor:STONE_CRAFT:15196")
+        self.assertEqual(toggles["WOOD_CRAFT"].goal_key,
+                         "labor:WOOD_CRAFT:15196")
 
     def test_queues_craft_when_workshop_and_labor(self):
         state = self._relief_state(

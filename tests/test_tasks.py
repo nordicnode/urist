@@ -690,7 +690,9 @@ class TestFarmTaskOffline(unittest.TestCase):
 
     def _run(self, state, site=None, seeds=None, crops=None,
              jobs_present=True, jobs_sequence=None,
-             year_tick=100800, task_kwargs=None):
+             year_tick=100800, task_kwargs=None,
+             plants_before=None, plants_after=None,
+             baseline_error=False, wait_calls=1):
         """Run _run_farm_task with stubbed helpers. ``jobs_present``
         True: PlantSeeds jobs appear, then leave (the planting was
         worked). False: no job ever appears (the diagnosis path).
@@ -699,7 +701,16 @@ class TestFarmTaskOffline(unittest.TestCase):
         ``year_tick`` is the live clock the plan reads (100800 =
         summer day 1, 84 days left). Unlisted crops get live-shaped
         default facts (seasons/growdur/depth from the 2026-12-04
-        scratch probe); ``crops`` overrides individual raws."""
+        scratch probe); ``crops`` overrides individual raws.
+        ``plants_before`` / ``plants_after`` are the counts of
+        crop-species plants the farm-plants probe returns at the
+        baseline read (first call) and later reads (default: none
+        before, five after — the planting grew); ``baseline_error``
+        makes the baseline probe fail (the guard then requires >= 1
+        plant after). ``wait_calls`` is how many times the
+        _wait_for_paused stub invokes its predicate per wait (the
+        stall test needs 2: the first call arms the tracker, the
+        second trips it)."""
         site = site if site is not None else {
             "ok": True,
             "farm": {"soil_tiles": 9, "stone_tiles": 0,
@@ -712,6 +723,9 @@ class TestFarmTaskOffline(unittest.TestCase):
                 "units": 5, "in_wagon_units": 5, "stacks": 1}},
             "total_stacks": 6}
         crops = crops if crops is not None else {}
+        plants_before = 0 if plants_before is None else plants_before
+        plants_after = 5 if plants_after is None else plants_after
+        probe_calls = {"n": 0}
         state = dict(state)
         state.setdefault("status", {"year": 125, "year_tick": year_tick,
                                     "date": "125-04-01"})
@@ -747,6 +761,37 @@ class TestFarmTaskOffline(unittest.TestCase):
                 return site
             if name == "probe_seeds.lua":
                 return seeds
+            if name == "probe_farm_plants.lua":
+                # First call: the baseline read before the crop is
+                # set; later calls: the verification reads after
+                # the jobs finish. One entry per farm-crop species
+                # per plant, so the task's species filter finds the
+                # planted crop whatever the plan chose.
+                probe_calls["n"] += 1
+                if probe_calls["n"] == 1:
+                    if baseline_error:
+                        return {"ok": False,
+                                "error": "probe boom"}
+                    count = plants_before
+                else:
+                    count = plants_after
+                species = ("MUSHROOM_HELMET_PLUMP", "BILBERRY",
+                           "RASPBERRY", "TURNIP", "FINGER_MILLET",
+                           "KANIWA", "REED_ROPE", "GRASS_LONGLAND",
+                           "GRASS_TAIL_PIG", "GRASS_WHEAT_CAVE",
+                           "POD_SWEET", "BUSH_QUARRY",
+                           "MUSHROOM_CUP_DIMPLE")
+                plants = [
+                    {"pos": [82, 82, 49], "species": raw,
+                     "grow_counter": 0, "is_shrub": False,
+                     "is_tree": False}
+                    for raw in species for _ in range(count)]
+                # Malformed-input shape: a non-dict entry must be
+                # ignored by the task's species filter, never
+                # counted as a plant.
+                plants.append("junk")
+                return {"ok": True, "probe": "farm_plants",
+                        "total": len(plants), "plants": plants}
             if name == "probe_crop.lua":
                 raw = params["crop"]
                 if raw in crops:
@@ -787,7 +832,10 @@ class TestFarmTaskOffline(unittest.TestCase):
             return {"jobs": {"list": []}}
 
         def fake_wait(client, fn, timeout):
-            return fn()
+            out = None
+            for _ in range(wait_calls):
+                out = fn()
+            return out
 
         daemon = self._daemon()
         with mock.patch.object(actions, "_run_helper",
@@ -839,6 +887,78 @@ class TestFarmTaskOffline(unittest.TestCase):
                          "MUSHROOM_HELMET_PLUMP")
         self.assertIn("5 of 9 tiles", res["reason"])
         self.assertIn("staple", res["reason"])
+        self.assertEqual(res["evidence"]["plants_found"], 5)
+        self.assertEqual(res["evidence"]["plants_baseline"], 0)
+
+    # The guard (farm-plant-guard, 2026-12-05): jobs finishing is
+    # not proof — 42 controlled jobs completed with zero plants
+    # ever growing, so the task fails honestly when no plant
+    # object of the crop species appears on the plot.
+
+    def test_guard_fails_when_no_plant_grows(self):
+        res, _ = self._run(self._plot_state(), plants_after=0)
+        self.assertFalse(res["ok"])
+        self.assertIn("no MUSHROOM_HELMET_PLUMP plant object",
+                      res["reason"])
+        self.assertIn("nothing grew", res["reason"])
+        self.assertEqual(res["evidence"]["plants_found"], 0)
+        self.assertIn("Do not re-run task:farm", res["fix"])
+
+    def test_guard_counts_only_new_plants(self):
+        # A wild plant of the same species already in the rect
+        # never satisfies the guard: baseline 1, still 1 after.
+        res, _ = self._run(self._plot_state(),
+                           plants_before=1, plants_after=1)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["evidence"]["plants_found"], 0)
+        self.assertEqual(res["evidence"]["plants_baseline"], 1)
+
+    def test_guard_passes_on_new_plants_over_baseline(self):
+        res, _ = self._run(self._plot_state(),
+                           plants_before=1, plants_after=3)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["evidence"]["plants_found"], 2)
+        self.assertIn("2 of 9 tiles growing", res["reason"])
+
+    def test_guard_falls_back_to_one_plant_on_baseline_error(self):
+        res, _ = self._run(self._plot_state(), baseline_error=True)
+        self.assertTrue(res["ok"], res)
+        self.assertIsNone(res["evidence"]["plants_baseline"])
+        self.assertEqual(res["evidence"]["plants_found"], 5)
+
+    # The F2 fix: a PlantSeeds job set unchanged for the stall
+    # window is stuck, not slow — the task suspends it and fails
+    # with the diagnosis instead of burning the whole wait.
+
+    def test_stuck_job_suspended_and_fails(self):
+        stuck = [{"id": 201, "type": "PlantSeeds",
+                  "pos": [82, 82, 49]}]
+        with mock.patch.object(daemon_mod, "FARM_JOB_STALL_S", 0.0):
+            res, calls = self._run(
+                self._plot_state(), jobs_sequence=[stuck],
+                wait_calls=2)
+        self.assertFalse(res["ok"])
+        self.assertIn("stalled", res["reason"])
+        self.assertIn("201", res["reason"])
+        self.assertEqual(res["evidence"]["stuck_job_ids"], [201])
+        self.assertEqual(res["evidence"]["suspended_job_ids"], [201])
+        self.assertEqual([c for c in calls["act"]
+                          if c[0] == "suspend_job"],
+                         [("suspend_job", {"job_id": 201})])
+        self.assertIn("Re-run task:farm", res["fix"])
+
+    def test_suspended_job_does_not_block_finish(self):
+        # A job a previous run left suspended neither satisfies
+        # the appear wait nor blocks the finish wait: the fresh
+        # job appears, the suspended one is ignored, the planting
+        # verifies.
+        jobs = [[{"id": 202, "type": "PlantSeeds",
+                  "pos": [82, 82, 49]}],
+                [{"id": 201, "type": "PlantSeeds", "suspend": True,
+                  "pos": [82, 82, 49]}]]
+        res, _ = self._run(self._plot_state(), jobs_sequence=jobs)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["evidence"]["plants_found"], 5)
 
     # The season plan (FARMING_PLAN.md Phase 1): the farm task
     # takes the plan's crop instead of its hardcoded choice. Dark

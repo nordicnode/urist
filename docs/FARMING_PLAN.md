@@ -173,9 +173,15 @@ cannot do yet is named here so the plan does not pretend otherwise.
   phases.
 - The suggestion (assembler.py) fires when no farm plot exists and
   seeds exist: build a plot, then run the farm task.
-- The farm task is verified live: plot #5 on the scratch fort,
-  summer plump helmet, 9 of 9 tiles planted. The spring harvest on
-  plot #2 produced 19 plump helmet plants in stock.
+- The farm task is NOT verified live end to end: the 2026-12-05
+  controlled replay (42 PlantSeeds jobs across 2 forts, 2
+  seasons, 3 crops, 6 plots, zero plants ever growing) withdrew
+  the summer "9 of 9 tiles planted" claim — it rested on
+  jobs-completed, not plants. The task now fails honestly when no
+  plant object of the crop species appears on a plot tile
+  (farm-plant-guard, 2026-12-05). The spring harvest on plot #2
+  (19 plump helmet plants in stock) happened, but the fixed
+  action does not reproduce it; the root-cause hunt is queued.
 - The brew math is verified live: 1 brewable plant plus 1 empty
   barrel makes 5 drink plus 1 seed (materials.py, and M1 runs #17
   and #18, which brewed drink 33 to 68). The planner already brews

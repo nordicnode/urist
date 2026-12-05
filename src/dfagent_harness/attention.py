@@ -338,7 +338,8 @@ def describe_arrival(data: dict[str, Any],
 def _death_items(deaths: Any, now_abs_tick: Optional[int],
                    year: Any, fort_save_dir: Any,
                    recent_ticks: int, same_fort_save: Any,
-                   ticks_per_year: int) -> list[dict[str, Any]]:
+                   ticks_per_year: int,
+                   live: bool = False) -> list[dict[str, Any]]:
     """One attention item per recent diagnosed death.
 
     ``deaths`` is the Store's death rows (``store.deaths()``:
@@ -360,7 +361,10 @@ def _death_items(deaths: Any, now_abs_tick: Optional[int],
     is the Store's diagnosis, never invented: a row with no
     usable cause is skipped, not guessed at. Most recent
     first, capped at MAX_DEATH_ITEMS; older deaths stay in
-    the Events section and the Store.
+    the Events section and the Store. ``live`` drops the
+    /v1/memory/why pointer from the item text: live play
+    cannot query, and the diagnosed cause already is the
+    full diagnosis.
     """
     if type(now_abs_tick) is not int or type(year) is not int:
         return []
@@ -403,10 +407,17 @@ def _death_items(deaths: Any, now_abs_tick: Optional[int],
         who = (f"{name.strip()} (unit {uid})"
                if isinstance(name, str) and name.strip()
                else f"unit {uid}")
+        # The diagnosed cause IS the full diagnosis (counters,
+        # insanity, slab — store.diagnose_death): the pointer is
+        # only the driver's way back to the raw history. Live
+        # play has no query route, so the live item carries the
+        # cause and no pointer; the driver keeps the pointer.
+        text = f"DEATH: {who} — {cause}."
+        if not live:
+            text += f" Full diagnosis: /v1/memory/why/{uid}."
         items.append({
             "priority": 1, "kind": "unit_death",
-            "text": (f"DEATH: {who} — {cause}. "
-                     f"Full diagnosis: /v1/memory/why/{uid}."),
+            "text": text,
             "unit_id": uid, "pos": None,
             "at_baseline": False, "tick": death["tick"],
             "briefing": _briefing_for("unit_death"),
@@ -430,7 +441,8 @@ def build_attention(state: dict[str, Any],
                     trends: Optional[dict[str, Any]] = None,
                     ghosts: Optional[list[dict[str, Any]]] = None,
                     deaths: Optional[list[dict[str, Any]]] = None,
-                    fort_save_dir: str = ""
+                    fort_save_dir: str = "",
+                    live: bool = False
                     ) -> list[dict[str, Any]]:
     """Build the attention list: threats first, then low stocks,
     then new arrivals.
@@ -448,8 +460,10 @@ def build_attention(state: dict[str, Any],
     (``store.deaths()``, optionally name-enriched by the caller):
     each recent one becomes a priority-1 ``unit_death`` item
     carrying the diagnosed cause and the ``unit_death`` briefing,
-    so the model learns WHY a dwarf died and where to read the
-    full diagnosis. Returns
+    so the model learns WHY a dwarf died. ``live`` drops the
+    /v1/memory/why pointer from the death item (live play
+    cannot query) — the cause is the full diagnosis, so
+    nothing is lost. Returns
     items sorted P0-first: {"priority", "kind", "text", "unit_id",
     "pos", "at_baseline", "tick"} (arrivals carry their tick;
     threats and stocks carry none).
@@ -1194,8 +1208,8 @@ def build_attention(state: dict[str, Any],
             })
     # Recent deaths (priority 1): a dwarf died, and the model
     # must learn WHY — the Store's diagnosis, in the item, with
-    # the unit_death briefing (which names the /v1/memory/why
-    # route) attached. The Events section carries the same cause
+    # the unit_death briefing attached. The Events section carries
+    # the same cause
     # on the death line; this item is the plain-words rendering
     # the briefing attaches to, not a third copy of it. A
     # failure here degrades to no death items, never a dead
@@ -1209,7 +1223,8 @@ def build_attention(state: dict[str, Any],
         _year = status.get("year")
         items.extend(_death_items(
             deaths, _now_abs, _year, fort_save_dir,
-            DEATH_RECENT_TICKS, same_fort_save, TICKS_PER_YEAR))
+            DEATH_RECENT_TICKS, same_fort_save, TICKS_PER_YEAR,
+            live=live))
     except Exception:  # noqa: BLE001 - attention must not die
         pass
     # LP-13 survival items (trend / distress / ghost): after the

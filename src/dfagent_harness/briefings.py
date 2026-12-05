@@ -30,11 +30,12 @@ BRIEFINGS: dict[str, dict[str, str]] = {
         "matters": ("Whether it is hostile, and how close it is to "
                     "your dwarves. A wild animal near the fort is a "
                     "threat; a visitor at the edge is usually not."),
-        "options": ("Watch it (query the unit for details), or "
-                    "leave it alone. If it is hostile and close, "
-                    "the harness locks the fort's doors when it "
-                    "closes in; there is no military to muster "
-                    "yet."),
+        "options": ("Watch it, or leave it alone. The line above "
+                    "already names what it is, where it is, and how "
+                    "close it is to your dwarves. If it is hostile "
+                    "and close, the harness locks the fort's doors "
+                    "when it closes in; there is no military to "
+                    "muster yet."),
         "cost": ("Ignoring a hostile creature near your dwarves "
                  "risks a dwarf being attacked. Ignoring a harmless "
                  "visitor costs nothing."),
@@ -240,15 +241,15 @@ BRIEFINGS: dict[str, dict[str, str]] = {
     },
     "unit_death": {
         "what": ("A dwarf has died. The cause is in the death "
-                 "record (see /v1/memory/why/<unit_id>)."),
+                 "line above."),
         "matters": ("WHY they died — thirst, hunger, a fight, a "
                  "fall. One death from thirst usually means the "
                  "drink supply is failing — unless the dwarf was "
                  "insane (melancholy, raving, berserk): an insane "
                  "dwarf will not drink however much is in stock, "
-                 "so check the diagnosis before brewing. Fix the "
-                 "cause or more will follow."),
-        "options": ("Read the death diagnosis first: brew more "
+                 "so read the cause in the death line before "
+                 "brewing. Fix the cause or more will follow."),
+        "options": ("Read the death line's cause first: brew more "
                     "drink or cook more food for a supply death, "
                     "lay a slab for a dwarf who died insane, deal "
                     "with the threat for a fight — and check the "

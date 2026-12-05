@@ -2440,6 +2440,19 @@ class TestBuild(unittest.TestCase):
         self.assertNotIn("mat NONE", r.reason)
 
 
+class TestAlternativeSiteNoPointer(unittest.TestCase):
+    def test_no_alternative_points_at_placement_section(self):
+        # Audit finding #9: a failed build's "no verified
+        # alternative" text used to tell the model to query
+        # /v1/sites — a route the live loop rejects. It now
+        # points at the snapshot's Placement section, which is
+        # live-legal in both modes.
+        text = actions._alternative_site(
+            None, "workshop", 3, 3, (90, 90, 175), None, None)
+        self.assertIn("Placement section", text)
+        self.assertNotIn("/v1/sites", text)
+
+
 class TestPendingWorkshopConstruction(unittest.TestCase):
     """VG-34: the pending-construction reader never raises on
     malformed sections — it fails open (None), so a bad read

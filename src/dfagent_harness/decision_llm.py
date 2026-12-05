@@ -371,7 +371,13 @@ def compact_catalog_text(cat: dict[str, Any] | None = None, *,
         text = json.dumps(cat, separators=(",", ":"))
     if omitted:
         cat["omitted_actions"] = sorted(omitted)
+        # Live play has no query route, so the live omitted-note
+        # must not point at /v1/catalog — the listed actions are
+        # the whole live catalog.
         cat["omitted_note"] = (
+            "These actions were omitted for size; use only the "
+            "actions listed above."
+            if not include_query_routes else
             "These actions were omitted for size; query "
             "/v1/catalog for their details.")
         text = json.dumps(cat, separators=(",", ":"))

@@ -227,6 +227,23 @@ class TestCatalogOffline(unittest.TestCase):
         self.assertIsNone(catalog.describe("bogus_action"))
 
 
+class TestLiveCatalogNoQueryRoute(unittest.TestCase):
+    def test_live_catalog_names_no_query_route(self):
+        # Audit finding #9: the live catalog (no tasks, no query
+        # routes) must not tell the model to GET a query route —
+        # the action param descriptions used to.
+        from dfagent_harness.decision_llm import \
+            compact_catalog_text
+        text, omitted = compact_catalog_text(
+            include_tasks=False, include_query_routes=False)
+        self.assertEqual(omitted, [])
+        self.assertNotIn("/v1/sites", text)
+        self.assertNotIn("/v1/trading", text)
+        self.assertNotIn("/v1/wiki", text)
+        self.assertNotIn("/v1/catalog", text)
+        self.assertNotIn("query_routes", text)
+
+
 class TestCatalogTasks(unittest.TestCase):
     """The catalog lists the composed tasks (GOAL.md step 5, layer
     2): runs #15/#16 used raw 'queue_job brew' instead of the

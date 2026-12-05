@@ -31,19 +31,21 @@ numbers); this file is the internal record and may carry them.
   Xvfb :99, DF `/home/mikey/urist/third_party/df_47_05`, repo
   `/home/mikey/urist`, state dir
   `/home/mikey/.config/df-agent-harness-scratch-s2`.
-- **Daemon:** healthy, pid 1160642, NRestarts=0. Decider
+- **Daemon:** healthy, pid 1170865, NRestarts=0. Decider
   deepseek-v4-flash (GLM tried and reverted 2026-12-03 — too slow:
   median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
   writer. Thinking ON on decision calls; max_tokens cap 8192,
   budget 90/75/15.
-- **Live numbers** (tick 282597, ~10:29 UTC): drink **381**
-  (was 331), food **192 total (edible raw 69)** (was 290 — FALLING
-  while drink rises; watch item, still far above the 31 trough),
-  wood 263, stone 0, brewable plants 30 stacks (81 plants), 2 brews
-  already queued or in progress, empty barrels 4. Latest decision
-  1682, llm ok=1 (need 2 more empty barrels for 2 more brews).
-  daemon_error 46 total, all pre-move, none since the move to his
-  machine. Population 20 citizens, 0 hostiles.
+- **Live numbers** (tick 289270, ~10:42 UTC): drink **394**
+  (was 381), food **126 total (edible raw 66)** (was 192 — FALLING
+  FAST, 290 -> 192 -> 126 across the last three reads; SURVIVAL
+  says 5.6 days left; the model sees it — decision 1683 proposes
+  cooking — but the farm does not grow plants, so this is the
+  known farm failure biting; escalating watch), wood 261, stone 0,
+  brewable plants 16 stacks (45 plants), 3 brews already queued or
+  in progress, 946 ungathered shrubs. Latest decision 1686, rule
+  ok=1. daemon_error 46 total, all pre-move, none since the move
+  to his machine. Population 20 citizens, 0 hostiles.
   diary_error 281 (validation rejections of AI diary entries;
   validator doing its job, diary still writes).
 - **Catalog:** full 43,200 / live 37,500 pins. Headroom was 141
@@ -90,7 +92,7 @@ Dec 3–5 in detail.
 
 | Commit | What it does | Live-proof status |
 |--------|--------------|-------------------|
-| `fc19146` (track `7e05ff1`) | Cold-cache tick-1 Gather gap: `_planner_tick` derives the gather box once BEFORE `_record_snapshot` while the cache is cold after a restart, so tick 1 carries the Gather line; the post-snapshot derivation is skipped that tick (`_gather_warmed_this_tick`), so the derivation still runs exactly once per tick; a None derivation renders no line, never a guessed box | Scratch-proved on region5 Udibendok across two true restarts: BEFORE tick 1 Gather empty (0 chars, the hole live); AFTER tick 1 carries the box (1220 shrubs, then 1222/1224); restart #2 tick 1 same box, 1226. One derivation per tick (gather_box_diag rows). Rule gathered from the tick-1 box: decision 55 (drink:gather, box = tick-1 box, ok=1); 21 GatherPlants live jobs after. Deployed; live proof owed: next live daemon restart whose tick-1 snapshot carries the Gather line |
+| `fc19146` (track `7e05ff1`) | Cold-cache tick-1 Gather gap: `_planner_tick` derives the gather box once BEFORE `_record_snapshot` while the cache is cold after a restart, so tick 1 carries the Gather line; the post-snapshot derivation is skipped that tick (`_gather_warmed_this_tick`), so the derivation still runs exactly once per tick; a None derivation renders no line, never a guessed box | Scratch-proved on region5 Udibendok across two true restarts: BEFORE tick 1 Gather empty (0 chars, the hole live); AFTER tick 1 carries the box (1220 shrubs, then 1222/1224); restart #2 tick 1 same box, 1226. One derivation per tick (gather_box_diag rows). Rule gathered from the tick-1 box: decision 55 (drink:gather, box = tick-1 box, ok=1); 21 GatherPlants live jobs after. **Live-proved on S2** — evidence chain: exactly one gather_box_diag row with tick=0 after this restart (id 6410, 10:38:11 UTC, box (100, 30, 65, 110, 40, 65), 946 unmarked shrubs) — the warm-up derivation ran once on the first tick; the live snapshot carries the Gather section with that exact box and count; code path verified in the diff. Honest gap: tick 0's snapshot TEXT itself was not captured (tick-0 curl timed out mid-tick; the Store keeps only the latest snapshot per section) |
 | `588f54a` (track `82783fd`) | Death re-diagnosis: `death_rediag.rediag_stale_deaths` re-runs the live `diagnose_death` on recorded need-death rows and rewrites only when the fresh cause differs AND names insanity ("while insane"); sane rows unchanged, world-history/combat rows never candidates, history-gone rows HELD; dry-run by default, idempotent; CLI `scripts/rediag_deaths.py --db <world.db> [--apply]` (refuses a nonexistent --db) | Verified on a COPY of the S2 world.db: full-table diff shows exactly 4 lines changed, cause field only — Goden, Mistêm, Avuz, Stukos now "died of thirst while insane"; Kib/Kadol (sane) unchanged; all 3,970 world-history rows untouched; `classify_death` on the 4 new strings → mood (was preventable). **Live-applied by the coordinator 2026-12-05 ~10:29 UTC** — dry-run on the live world.db (6 candidates, 4 rewritten, 2 unchanged, 0 held), `--apply` wrote the 4 rows, verified by direct read, second dry-run 0 rewritten (idempotent); deaths total still 3,978. The 2 new "unknown — no history recorded" rows (units 14742, 14884) are world-history noise, NOT new citizen deaths — population still 20. |
 | `14ad01b` (track `03f68f5`) | HELD-brews count: `_brew_affordable` and `_brew_short_on_plants` now count HELD brews (queued + in flight, both reactions) via a shared `_held_brews` helper reading `jobs` + `citizen_list` off the summary — the same `materials.queued_count` / `in_flight_count` the fail-fast and `brews_held` use; missing section reads as 0 held (fail-open) | Deterministic decide() replay on the live shape (6 stacks, 6 brews in flight, 0 queued): old code said affordable 6; new code says affordable 0 / short-on-plants true, and the drink rule gathers instead of queueing a doomed brew. 10 new tests. Deployed; live proof owed: next live brew-short situation where the planner counts in-flight brews (model gathering instead of queueing a doomed brew). Known imprecision (by design, fail-safe under-ask): a GROWTH (fruit) brew counts as holding a plant stack though it holds a barrel + fruit stack — only matters if fruit brews become common. Follow-ups: daemon task:brew guard (daemon.py:11257) counts queued only, no in-flight brews — same hole one layer down (queued); decision_llm.py live-catalog comment figure 36,772 stale vs measured 37,104 (trivial, fix on a future touch) |
 | `758ebf1` (track `cb8012e`) | Audit #13: Stocks head prints one entry — "food N total (edible raw M)" — instead of a bare "food N" beside a separate "edible raw M"; old collect without the key reads "food N total". Token pin re-measured 1098 → 1100 (+2, deliberate wording) | Scratch-proved on a real fort, same tick 390621 before/after via /v1/snapshot: BASE "food 281 … edible raw 266" as two entries; NEW "food 281 total (edible raw 266)" as one. **Live-proved on S2** — live snapshot Stocks line reads "food 290 total (edible raw 93)" at tick 273110, ~10:12 UTC |
@@ -224,7 +226,7 @@ the reason logged).
 | Ghost slab chain, workshop-present + stone 0 (from audit #11 finding 1) | Unbriefed candidate. Workshop present + stone 0 keeps the old engrave-and-place form — the make-slab step is also blocked at stone 0, so the same hole exists one step further down the chain |
 | Daemon task:brew guard in-flight gap (from held-brews finding 2) | **RUNNING** — `daemon-task-brew-guard` (agent 751daf4f), brief `daemon-task-brew-guard-brief.md`. The daemon `task:brew` guard (daemon.py:11257) counts queued PLANT + queued GROWTH but no in-flight brews — the same hole held-brews-count closed in the planner, one layer down |
 | Stukos fixture discrepancy (from death-re-diagnosis finding 2) | Trivial candidate. `tests/test_store.py::TestDiagnoseDeath::test_thirst_while_insane_names_insanity_not_supply` comments "Stukos Unollorbam (live S2): died melancholy with thirst 74184" — the stored S2 row has thirst 73909. Pre-existing, not fixed by the track; verify which value is right and fix the comment/expectation |
-| Dig-site tick-1 hole (from cold-cache finding 1) | Unbriefed candidate. `_dig_site` has the same tick-1 hole as Gather had (snapshot reads `self._dig_site`, set only by `_derive_dig_site` after the snapshot). Same warm-up would cover it; the Dig section already fails closed with an explicit `Do not propose a dig` line, so tick 1 costs nothing there — queued as a small follow-up for snapshot symmetry. Same note for `_sites_cache` / `_placement_cache` (finding 3) |
+| Dig-site tick-1 hole (from cold-cache finding 1) | **RUNNING** — `dig-site-tick1` (agent 06df8bec), brief `dig-site-tick1-brief.md`. `_dig_site` has the same tick-1 hole as Gather had (snapshot reads `self._dig_site`, set only by `_derive_dig_site` after the snapshot). Same warm-up would cover it; the Dig section already fails closed with an explicit `Do not propose a dig` line, so tick 1 costs nothing there — queued as a small follow-up for snapshot symmetry. Same note for `_sites_cache` / `_placement_cache` (finding 3) |
 | Stocks gloss in observe.py render_text (from audit #13 finding) | Unbriefed candidate. Same confusion lives in a second rendering: `observe.py:814-824` prints "food 346u (187 stacks), edible raw 329u" with no gloss. Follow-up: gloss it the same way as the assembler head |
 
 ### Gated / blocked / verifying

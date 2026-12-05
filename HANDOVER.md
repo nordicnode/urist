@@ -176,7 +176,7 @@ the reason logged).
 | #7 | Site hint: probe_site must name shrub/tree/sapling | **RUNNING** — `audit-probe-site-kind` (agent 0959da85), brief `audit-probe-site-kind-brief.md` |
 | Scoring-classify-death insanity order (from audit #1+#10 follow-up) | Unbriefed candidate. `scoring.classify_death` checks "thirst" before "insane", so an insane thirst death still scores as "preventable" in evals. Fixing it means reordering the classifier's checks — a deliberate eval-semantics change, needs its own small track |
 | #9 | Live snapshot carries forbidden query-route pointers | **RUNNING** — `audit-forbidden-routes` (agent 557feb82), brief `audit-forbidden-routes-brief.md` |
-| #6 | resume_job/suspend_job invite a dwarf NAME (smallest) | Unbriefed |
+| #6 | resume_job/suspend_job invite a dwarf NAME (smallest) | **RUNNING** — `audit-resume-name` (agent a6dc34b3), brief `audit-resume-name-brief.md` |
 | #13 | Stocks "food N" gloss (smallest) | Unbriefed |
 | #12 | needs:craft vanishing MakeCrafts job | Unbriefed |
 | #11 | Ghost item assumes mason's workshop exists | Unbriefed |

@@ -609,11 +609,42 @@ def _brewable_plants(summary: dict[str, Any]) -> int:
         {"by_material": summary.get("by_material") or []})
 
 
+def _held_brews(summary: dict[str, Any]) -> int:
+    """Brews already HELD — queued in the world job list OR in
+    progress on a citizen — the same count materials.brews_held
+    computes over the full state, read here off the summary's
+    own sections (``jobs`` + ``citizen_list``). DF moves an
+    assigned job off the world job list and onto the unit, so
+    the queued count alone misses brews already in progress —
+    and they hold the same stock: live 2026-12-05 the model
+    queued 6 more brews against 6 stacks while 6 brews were
+    already in flight, because the planner's remaining-brews
+    number only ever saw the unassigned list. Both reactions
+    count, exactly as brews_held does (a fruit brew holds a
+    barrel the same way). A missing/unreadable section reads
+    as 0 held, never an invented shortage (the fail-open
+    convention brews_held itself uses) — a summary without a
+    citizen list (an old collect, or a hand-built test
+    summary) simply counts queued brews, as before."""
+    from . import materials as _materials
+    jobs = {"list": summary.get("jobs") or []}
+    citizens = {"citizens": summary.get("citizen_list") or []}
+    return (_materials.queued_count(
+                jobs, 211, "BREW_DRINK_FROM_PLANT")
+            + _materials.queued_count(
+                jobs, 211, "BREW_DRINK_FROM_PLANT_GROWTH")
+            + _materials.in_flight_count(
+                citizens, 211, "BREW_DRINK_FROM_PLANT")
+            + _materials.in_flight_count(
+                citizens, 211, "BREW_DRINK_FROM_PLANT_GROWTH"))
+
+
 def _brew_affordable(summary: dict[str, Any]) -> int:
     """Brew copies queueable right now (VG-47): queue_job's
     fail-fast needs 1 brewable plant + 1 empty barrel per copy,
-    counting copies already queued (they hold the same stock —
-    run #12). A rule that asks for more than this fails fast
+    counting copies already HELD — queued or in flight (they
+    hold the same stock — run #12 for queued, 2026-12-05 for
+    in-flight). A rule that asks for more than this fails fast
     every tick and never lands a brew: live, 1 brewable plant
     against a x3 ask logged 11 identical postcondition 0 -> 0
     rows. The arithmetic mirrors the fail-fast's own
@@ -627,15 +658,12 @@ def _brew_affordable(summary: dict[str, Any]) -> int:
     3 drinks. The cap applies only when the summary carries
     the count (an old collect without it keeps the units cap,
     exactly as the fail-fast does for the same collect)."""
-    from . import materials as _materials
-    queued = _materials.queued_count(
-        {"list": summary.get("jobs") or []},
-        211, "BREW_DRINK_FROM_PLANT")
-    caps = [_brewable_plants(summary) - queued,
-            (summary.get("barrels") or 0) - queued]
+    held = _held_brews(summary)
+    caps = [_brewable_plants(summary) - held,
+            (summary.get("barrels") or 0) - held]
     stacks = summary.get("brewable_stacks")
     if isinstance(stacks, int) and not isinstance(stacks, bool):
-        caps.append(stacks - queued)
+        caps.append(stacks - held)
     return max(0, min(caps))
 
 
@@ -648,8 +676,9 @@ def _brew_short_on_plants(summary: dict[str, Any]) -> bool:
 
     The arithmetic is _brew_affordable's own, split by row: a
     brew needs 1 brewable plant unit AND 1 brewable plant stack
-    AND 1 empty barrel, less copies already queued (they hold
-    the same stock — run #12). Plants bind when the units row
+    AND 1 empty barrel, less copies already HELD — queued or in
+    flight (they hold the same stock — run #12 for queued,
+    2026-12-05 for in-flight). Plants bind when the units row
     or the known stacks row is at or below zero for one more
     copy; barrels must leave room, so a barrel shortage keeps
     the make_barrel step (rule 2's barrels branch) instead of
@@ -665,14 +694,11 @@ def _brew_short_on_plants(summary: dict[str, Any]) -> bool:
     at _brew_affordable, so when the count says a brew can land
     the ladder's brew does land.
     """
-    from . import materials as _materials
-    queued = _materials.queued_count(
-        {"list": summary.get("jobs") or []},
-        211, "BREW_DRINK_FROM_PLANT")
-    units_left = _brewable_plants(summary) - queued
-    barrels_left = (summary.get("barrels") or 0) - queued
+    held = _held_brews(summary)
+    units_left = _brewable_plants(summary) - held
+    barrels_left = (summary.get("barrels") or 0) - held
     stacks = summary.get("brewable_stacks")
-    stacks_left = (stacks - queued
+    stacks_left = (stacks - held
                    if isinstance(stacks, int)
                    and not isinstance(stacks, bool) else None)
     plant_short = (units_left <= 0
@@ -2276,7 +2302,8 @@ def decide(state: dict[str, Any],
                 # decision per idle Still. VG-47: the count is
                 # capped at what the fail-fast will accept
                 # (_brew_affordable: plants AND barrels, less
-                # copies already queued) — an uncapped x5 per
+                # copies already held, queued or in flight) — an
+                # uncapped x5 per
                 # Still against 1 plant fails fast every tick
                 # and never lands a brew. The remaining count
                 # is shared across the stills, so two idle

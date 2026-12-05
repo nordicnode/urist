@@ -1330,6 +1330,104 @@ class TestRecheck8Regression(unittest.TestCase):
         self.assertEqual(
             diary._validate_ai_entry(body, feed), body)
 
+    def test_stock_rise_passes_on_next_day_brewing(self):
+        # Live 336-05-13 (diary_error 5532/5533): drink rose
+        # 93 -> 103 on the ledger while the only brew
+        # (CustomReaction, tick 150511) completed the NEXT day.
+        # The ledger's end is the last sample at or before the
+        # next day's end, so the move belongs to the ledger's
+        # window, not only to the day — and the check counts the
+        # next day's completions (feed["events"]
+        # ["completions_next_day"]) alongside the day's own.
+        # The day's own completions hold no brewing at all.
+        feed = self._feed(
+            "336-05-13",
+            ({"drink": 93, "food": 67, "wood": 308, "stone": 0,
+              "population": 18},
+             {"drink": 103, "food": 67, "wood": 308, "stone": 0,
+              "population": 18}),
+            featured=("Cog Melbilatöl",),
+            completions=[
+                {"job": "Drink2", "count": 1, "routine": True,
+                 "name": "Tekkud Udilùst",
+                 "workers": ["Tekkud Udilùst"]},
+                {"job": "Eat", "count": 1, "routine": True,
+                 "name": "Cog Kêshshakkilrud",
+                 "workers": ["Cog Kêshshakkilrud"]}])
+        feed["events"]["completions_next_day"] = [
+            {"job": "CustomReaction", "count": 1,
+             "routine": False, "name": "Aban Godensat",
+             "workers": ["Aban Godensat"]}]
+        self.assertIsNone(diary._check_stock_intervals(
+            "Drink rose from 93 to 103.", feed))
+
+    def test_stock_rise_still_rejects_without_any_brewing(self):
+        # The next-day window is not a free pass: a rise with
+        # no brewing recorded on either day still fails, exactly
+        # as before.
+        feed = self._feed(
+            "336-05-13",
+            ({"drink": 93, "food": 67, "wood": 308, "stone": 0,
+              "population": 18},
+             {"drink": 103, "food": 67, "wood": 308, "stone": 0,
+              "population": 18}),
+            featured=("Cog Melbilatöl",),
+            completions=[
+                {"job": "Drink2", "count": 1, "routine": True,
+                 "name": "Tekkud Udilùst",
+                 "workers": ["Tekkud Udilùst"]}])
+        with self.assertRaises(ValueError) as ctx:
+            diary._check_stock_intervals(
+                "Drink rose from 93 to 103.", feed)
+        self.assertIn("no brewing", str(ctx.exception))
+        # And a next day with no brewing either does not save it.
+        feed["events"]["completions_next_day"] = [
+            {"job": "Eat", "count": 1, "routine": True,
+             "name": "Cog Kêshshakkilrud",
+             "workers": ["Cog Kêshshakkilrud"]}]
+        with self.assertRaises(ValueError) as ctx:
+            diary._check_stock_intervals(
+                "Drink rose from 93 to 103.", feed)
+        self.assertIn("no brewing", str(ctx.exception))
+
+    def test_stock_fall_passes_on_next_day_drinking(self):
+        # The mirror case (diary_error 5527, 336-05-09): drink
+        # fell 97 -> 93 on the ledger while the drinking was
+        # recorded the next day. A fall counts the next day's
+        # consumers the same way a rise counts its producers.
+        feed = self._feed(
+            "336-05-09",
+            ({"drink": 97, "food": 33, "wood": 309, "stone": 0,
+              "population": 18},
+             {"drink": 93, "food": 33, "wood": 309, "stone": 0,
+              "population": 18}),
+            featured=("Cog Melbilatöl",),
+            completions=[])
+        feed["events"]["completions_next_day"] = [
+            {"job": "Drink2", "count": 1, "routine": True,
+             "name": "Tekkud Udilùst",
+             "workers": ["Tekkud Udilùst"]}]
+        self.assertIsNone(diary._check_stock_intervals(
+            "Drink fell from ninety-seven to ninety-three.", feed))
+
+    def test_next_day_completions_malformed_never_crashes(self):
+        # A malformed completions_next_day reads as empty, never
+        # a raise — the same contract as completions.
+        feed = self._feed(
+            "336-05-13",
+            ({"drink": 93, "food": 67, "wood": 308, "stone": 0,
+              "population": 18},
+             {"drink": 103, "food": 67, "wood": 308, "stone": 0,
+              "population": 18}),
+            featured=("Cog Melbilatöl",),
+            completions=[])
+        for bad in ("x", [{"job": 5}],
+                    [{"job": "Eat", "count": "x"}]):
+            with self.subTest(bad=bad):
+                feed["events"]["completions_next_day"] = bad
+                self.assertIsNone(diary._check_stock_intervals(
+                    "Drink stood in the barrels.", feed))
+
     def test_quiet_day_four_sentences_fails(self):
         # Four sentences, no close-friend claim and no stock
         # sentence: only the shape check can fail this.

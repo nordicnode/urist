@@ -2411,6 +2411,30 @@ def build_diary_feed(store: Any, journal: Any,
                 if rec_date != summary.get("date"):
                     feed["lite_dwarf_record_date"] = rec_date
     feed["events"] = events
+    # The next day's completions, for the stock-interval check
+    # only (live 336-05-13, diary_error 5532/5533): the ledger's
+    # end is the last sample at or before the NEXT day's end, so
+    # a move the ledger reports for this day can be produced by
+    # a completion on the next day — drink rose 93 -> 103 on
+    # 336-05-13's ledger while the only brew (CustomReaction,
+    # tick 150511) completed on 336-05-14, and the day-exact
+    # completions held no brewing, so the validator rejected a
+    # true rise twice. _check_stock_intervals counts these
+    # alongside the day's own; the prompt never renders them
+    # (diary_prompt reads events["completions"] only), so the
+    # model still narrates this day only, and no other feed
+    # reader touches this key.
+    next_first = first + TICKS_PER_DAY
+    next_year = year
+    if next_first >= TICKS_PER_YEAR:
+        next_first -= TICKS_PER_YEAR
+        next_year += 1
+    next_events = read_day_events(
+        events_path, next_year, next_first, store_names,
+        watch_log_path=resolved_watch, store=store,
+        journal_refuted=journal_refuted)
+    feed["events"]["completions_next_day"] = (
+        next_events.get("completions") or [])
     # VG-40: deaths the feed gate refuted (a unit_death bus event
     # for a unit with a Store sample after the death tick — the
     # LP-25 false death reached the writer through this events
@@ -4494,15 +4518,29 @@ def _check_stock_intervals(body: str, feed: dict[str, Any]) -> None:
     day's events cannot account for without dating its interval
     (re-check 8, 06-12). A dated interval (both endpoints carry a
     day ordinal) passes whatever the events say; an undated one
-    needs a same-day completion moving that stock in that
-    direction. The values themselves are _check_numbers' job --
-    this check only asks whether the change is dated or
-    accounted for."""
+    needs a completion moving that stock in that direction inside
+    the ledger's window — this day or the next, because the
+    ledger's end reaches the next day's end (live 336-05-13:
+    drink rose 93 -> 103 on the ledger while the only brew
+    completed the next day, diary_error 5532/5533). The values
+    themselves are _check_numbers' job -- this check only asks
+    whether the change is dated or accounted for."""
     events = feed.get("events")
     if not isinstance(events, dict):
         return
     counts: dict[str, int] = {}
-    for c in _as_list(events.get("completions")):
+    # The ledger's end reaches a full day past this day (the end
+    # sample is the last at or before the NEXT day's end), so a
+    # stock move the ledger reports for this day can be produced
+    # by a completion on the next day. The feed carries those
+    # under completions_next_day (build_diary_feed) and they count
+    # here exactly like the day's own: the check still demands a
+    # real recorded completion moving the stock in that
+    # direction, in the same window the ledger already spans.
+    # The prompt never renders them, so the model still narrates
+    # this day only.
+    for c in (_as_list(events.get("completions"))
+              + _as_list(events.get("completions_next_day"))):
         if not isinstance(c, dict):
             continue
         job = c.get("job")
